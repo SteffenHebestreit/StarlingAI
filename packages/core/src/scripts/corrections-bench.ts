@@ -16,6 +16,8 @@ import { REPO_ROOT } from "../agent/eval-env-bootstrap.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
+import { PRODUCT } from "../product/index.js";
+
 interface CorrectionCase {
   id: string;
   language: string;
@@ -46,7 +48,7 @@ async function main(): Promise<number> {
     .split(/\r?\n/).filter((line) => line.trim() && !line.trim().startsWith("//"))
     .map((line) => JSON.parse(line) as CorrectionCase);
 
-  const outDir = resolve(REPO_ROOT, ".starlingai", "live-check", "corrections-bench", new Date().toISOString().replace(/[:.]/g, "-"));
+  const outDir = resolve(REPO_ROOT, PRODUCT.stateDirName, "live-check", "corrections-bench", new Date().toISOString().replace(/[:.]/g, "-"));
   mkdirSync(outDir, { recursive: true });
   // This run's provider calls are audited here, never in the gateway's log.
   process.env["SAI_AUDIT_LOG"] = join(outDir, "audit.jsonl");

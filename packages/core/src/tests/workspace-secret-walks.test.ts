@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * Security finding S1 (2026-10-05): the directory walkers that hand back file CONTENTS never
  * consulted the file tools' secrets denylist. The gateway mounts the repository root as
@@ -24,13 +26,13 @@ const SECRETS = {
 function seedWorkspace(ws: string): void {
   mkdirSync(join(ws, "docker"), { recursive: true });
   mkdirSync(join(ws, "packages", "app"), { recursive: true });
-  mkdirSync(join(ws, ".starlingai", "memory", "user"), { recursive: true });
+  mkdirSync(join(ws, PRODUCT.stateDirName, "memory", "user"), { recursive: true });
   mkdirSync(join(ws, ".git"), { recursive: true });
   writeFileSync(join(ws, ".env"), `OPENAI_API_KEY=${SECRETS.dotenv}\n`);
   writeFileSync(join(ws, "docker", "prod.env"), `DB_PASSWORD=${SECRETS.prodEnv}\n`);
   writeFileSync(join(ws, "packages", "app", ".env"), `TOKEN=${SECRETS.nestedEnv}\n`);
   writeFileSync(join(ws, ".env.json"), JSON.stringify({ key: SECRETS.dotenvJson }));
-  writeFileSync(join(ws, ".starlingai", "memory", "user", "facts.json"), JSON.stringify({ fact: SECRETS.stateMemory }));
+  writeFileSync(join(ws, PRODUCT.stateDirName, "memory", "user", "facts.json"), JSON.stringify({ fact: SECRETS.stateMemory }));
   writeFileSync(join(ws, ".git", "config"), `[remote "origin"]\n\turl = https://user:${SECRETS.gitConfig}@example.com/r.git\n`);
   writeFileSync(join(ws, ".env.example"), "OPENAI_API_KEY=canary-template-placeholder\n");
   writeFileSync(join(ws, "notes.md"), "The canary-public note is ordinary workspace text.\n");
@@ -58,7 +60,7 @@ describe("isSensitiveWorkspacePath covers dotenv files at any depth and name sha
     }
     // The template exemption never reopens a protected tree.
     expect(isSensitiveWorkspacePath(".git/.env.example")).toBe(true);
-    expect(isSensitiveWorkspacePath(".starlingai/.env.example")).toBe(true);
+    expect(isSensitiveWorkspacePath(`${PRODUCT.stateDirName}/.env.example`)).toBe(true);
   });
 
   it("covers dash/underscore variants, direnv and backup copies; keeps templates and env-named code readable", async () => {
@@ -113,7 +115,7 @@ describe("directory walkers skip protected workspace data", () => {
 
   it("grep_files rooted INSIDE a protected directory still refuses its contents", async () => {
     const t = await tool("grep_files", "../tools/code-navigation.js");
-    for (const path of [".starlingai", ".starlingai/memory", ".git"]) {
+    for (const path of [PRODUCT.stateDirName, `${PRODUCT.stateDirName}/memory`, ".git"]) {
       const r = await t.execute({ pattern: "canary", path }, ctx());
       expectNoSecret(`${r.output ?? ""}${r.error ?? ""}`);
     }
@@ -121,7 +123,7 @@ describe("directory walkers skip protected workspace data", () => {
 
   it("glob_files rooted inside a protected directory lists none of it", async () => {
     const t = await tool("glob_files", "../tools/code-navigation.js");
-    const r = await t.execute({ pattern: "**/*", path: ".starlingai" }, ctx());
+    const r = await t.execute({ pattern: "**/*", path: PRODUCT.stateDirName }, ctx());
     expect(String(r.output ?? "")).not.toContain("facts.json");
   });
 
@@ -129,7 +131,7 @@ describe("directory walkers skip protected workspace data", () => {
   // mount): the walk judged each entry relative to the link, and those paths read as innocent.
   it("grep_files and glob_files refuse a root that links into a protected directory", async () => {
     mkdirSync(join(ws, "generated"), { recursive: true });
-    symlinkSync(join(ws, ".starlingai"), join(ws, "generated", "link"), "junction");
+    symlinkSync(join(ws, PRODUCT.stateDirName), join(ws, "generated", "link"), "junction");
     const grep = await tool("grep_files", "../tools/code-navigation.js");
     const glob = await tool("glob_files", "../tools/code-navigation.js");
 
@@ -162,7 +164,7 @@ describe("directory walkers skip protected workspace data", () => {
       expect(named.error).toMatch(/Access denied/);
     }
 
-    const dir = await t.execute({ output_file: "protected-dir.zip", directories: [{ workspaceDir: ".starlingai" }] }, ctx());
+    const dir = await t.execute({ output_file: "protected-dir.zip", directories: [{ workspaceDir: PRODUCT.stateDirName }] }, ctx());
     expect(dir.success).toBe(false);
     expect(dir.error).toMatch(/Access denied/);
 
@@ -173,7 +175,7 @@ describe("directory walkers skip protected workspace data", () => {
     const names = zipEntryNames(zipPath);
     expect(names).toContain("notes.md");
     expect(names).toContain(".env.example");
-    for (const protectedEntry of [".env", "docker/prod.env", "packages/app/.env", ".env.json", ".starlingai/memory/user/facts.json", ".git/config"]) {
+    for (const protectedEntry of [".env", "docker/prod.env", "packages/app/.env", ".env.json", `${PRODUCT.stateDirName}/memory/user/facts.json`, ".git/config"]) {
       expect(names, protectedEntry).not.toContain(protectedEntry);
     }
     expectNoSecret(readFileSync(zipPath).toString("latin1"));   // stored, so contents would be plain text

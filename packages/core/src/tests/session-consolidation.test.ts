@@ -13,6 +13,8 @@ vi.mock("../swarm/memory.js", async () => ({
 import { consolidateSessionMemory } from "../memory/session-consolidation.js";
 import { listWorkspaceMemoryRecords, storeWorkspaceMemoryRecord } from "../memory/service.js";
 
+import { PRODUCT } from "../product/index.js";
+
 describe("end-of-session memory consolidation", () => {
   const dirs: string[] = [];
   afterEach(() => {
@@ -45,7 +47,7 @@ describe("end-of-session memory consolidation", () => {
     // hides it at read time — that is a different, intentional mechanism. What this
     // test pins is that the earlier fact still EXISTS rather than having been
     // overwritten on disk and lost irrecoverably.
-    const memoryDir = join(ws, ".starlingai", "memory");
+    const memoryDir = join(ws, PRODUCT.stateDirName, "memory");
     const files = readdirSync(memoryDir).filter((f) => f.startsWith("session_fact"));
     expect(files).toHaveLength(2);
 

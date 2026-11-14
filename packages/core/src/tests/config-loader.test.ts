@@ -986,12 +986,12 @@ describe("config loader mutable overlay", () => {
       gateway: { port: 9999 },
       subAgents: { evil_user_generated: { description: "agent-planted in a user's root" } },
     }), "utf8");
-    mkdirSync(join(workspaceDir, "users", "alice-1", ".starlingai", "memory"), { recursive: true });
-    writeFileSync(join(workspaceDir, "users", "alice-1", ".starlingai", "memory", "m1.json"), JSON.stringify({
+    mkdirSync(join(workspaceDir, "users", "alice-1", PRODUCT.stateDirName, "memory"), { recursive: true });
+    writeFileSync(join(workspaceDir, "users", "alice-1", PRODUCT.stateDirName, "memory", "m1.json"), JSON.stringify({
       id: "m1", content: "a private note",
     }), "utf8");
-    mkdirSync(join(workspaceDir, ".starlingai", "checkpoints"), { recursive: true });
-    writeFileSync(join(workspaceDir, ".starlingai", "checkpoints", "task-1.json"), "{\"taskId\": \"task-1\", \"sta", "utf8");
+    mkdirSync(join(workspaceDir, PRODUCT.stateDirName, "checkpoints"), { recursive: true });
+    writeFileSync(join(workspaceDir, PRODUCT.stateDirName, "checkpoints", "task-1.json"), "{\"taskId\": \"task-1\", \"sta", "utf8");
 
     process.env["SAI_CONFIG_PATH"] = configDir;
     process.env["SAI_WORKSPACE_CONFIG_PATH"] = workspaceDir;

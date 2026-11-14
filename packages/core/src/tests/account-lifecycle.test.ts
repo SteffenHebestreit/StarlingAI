@@ -6,6 +6,8 @@ import { join } from "node:path";
 import type { Identity } from "../runtime/accounts.js";
 import { bootstrapClaims, testAccount } from "./support/test-account.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * What ends with an account (S4).
  *
@@ -120,7 +122,7 @@ function configure(auth: Record<string, unknown>, extra: Record<string, unknown>
   mods.registry.resetAccountRegistryForTests();
   mods.tombstones.resetAccountTombstonesForTests();
   mods.authModule.resetAuthStateForTests();
-  mods.scheduled._setScheduledTasksPathForTests(join(workspace, ".starlingai", "scheduled-tasks.json"));
+  mods.scheduled._setScheduledTasksPathForTests(join(workspace, PRODUCT.stateDirName, "scheduled-tasks.json"));
 }
 
 function app(): Hono {
@@ -209,7 +211,7 @@ describe("deleting a builtin account", () => {
     expect(mods.channels.channelSenderRefusal("alice")).toBeDefined(); // her record holds it
     expect((await app().request("/api/auth/users/alice", { method: "DELETE", headers: await as("root", root.claims) })).status).toBe(200);
 
-    const file = JSON.parse(readFileSync(join(workspace, ".starlingai", "accounts-retired.json"), "utf8")) as { tombstones: unknown[] };
+    const file = JSON.parse(readFileSync(join(workspace, PRODUCT.stateDirName, "accounts-retired.json"), "utf8")) as { tombstones: unknown[] };
     expect(file.tombstones).toEqual([{ id: alice.id, username: "alice", kind: "builtin", retiredAt: expect.any(String), by: "root" }]);
 
     // A Telegram user or a mail From named alice is not served: its bucket is the one alice kept
@@ -229,7 +231,7 @@ describe("deleting a builtin account", () => {
     configure({ enabled: true, users: [root.record, alice.record] });
     const chat = mods.sessions.createSession({ channel: "webchat", ...ALICE, workspacePath: workspace });
     // The state directory is a file: nothing can be written under it.
-    writeFileSync(join(workspace, ".starlingai"), "not a directory");
+    writeFileSync(join(workspace, PRODUCT.stateDirName), "not a directory");
     const refused = await app().request("/api/auth/users/alice", { method: "DELETE", headers: await as("root", root.claims) });
     expect(refused.status).toBe(500);
     expect(mods.loader.getConfig().auth.users.map((user) => user.username)).toEqual(["root", "alice"]);
@@ -238,8 +240,8 @@ describe("deleting a builtin account", () => {
 
   it("holds every name while the tombstones cannot be read, and never writes over them", async () => {
     configure({ enabled: true, users: [root.record, alice.record] });
-    mkdirSync(join(workspace, ".starlingai"), { recursive: true });
-    const file = join(workspace, ".starlingai", "accounts-retired.json");
+    mkdirSync(join(workspace, PRODUCT.stateDirName), { recursive: true });
+    const file = join(workspace, PRODUCT.stateDirName, "accounts-retired.json");
     writeFileSync(file, "{ not the tombstones");
     expect(mods.channels.channelSenderRefusal("carol")).toMatch(/tombstones/);
     expect((await app().request("/api/auth/users/alice", { method: "DELETE", headers: await as("root", root.claims) })).status).toBe(500);
@@ -355,8 +357,8 @@ describe("a schedule of an ended account", () => {
 
     // A restart: the store is read from disk, and only root's schedule runs.
     mods.runner._resetScheduledTaskRuntimeForTests();
-    mods.scheduled._setScheduledTasksPathForTests(join(workspace, ".starlingai", "scheduled-tasks.json"));
-    expect(existsSync(join(workspace, ".starlingai", "scheduled-tasks.json"))).toBe(true);
+    mods.scheduled._setScheduledTasksPathForTests(join(workspace, PRODUCT.stateDirName, "scheduled-tasks.json"));
+    expect(existsSync(join(workspace, PRODUCT.stateDirName, "scheduled-tasks.json"))).toBe(true);
     mods.runner.rehydrateScheduledTasks();
     expect(mods.runner.activeScheduledTaskCount()).toBe(1);
   });

@@ -7,6 +7,8 @@ import type { Hono } from "hono";
 import type { AccountMigrationBackends, MigrationSql } from "../runtime/account-migration.js";
 import { bootstrapClaims, DUMMY_PASSWORD_HASH, testAccount, testAccountId } from "./support/test-account.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * The account migration (S5): per-account storage keyed by the username's segment moves to the
  * account's immutable id, but only where an admin names the pair.
@@ -208,7 +210,7 @@ function setup(options: Setup = {}): Deployment {
     auth: { enabled: true, provider: options.provider ?? "builtin", ...(options.shardUsers ? { users: options.shardUsers } : {}) },
   }), "utf8");
   writeFileSync(OVERLAY, JSON.stringify(options.overlayUsers ? { auth: { users: options.overlayUsers } } : {}), "utf8");
-  const state = join(ws, ".starlingai");
+  const state = join(ws, PRODUCT.stateDirName);
   mkdirSync(state, { recursive: true });
   // The bootstrap token's subject is on record already: resolving a bst token records it the first
   // time, and the dry-run snapshot must see the migration's writes only.
@@ -348,7 +350,7 @@ describe("the dry run", () => {
     bucket(d.ws, S("bob"));
     bucket(d.ws, S("admin"));
     bucket(d.ws, S("zed"));
-    appendLines(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), [outcome(S("alice"))]);
+    appendLines(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), [outcome(S("alice"))]);
     await mirrorSessions([legacySession("s-alice", "alice", d.ws)]);
     await mods.sessions.flushSessionStore();
     d.sql.jobs.push({ user_id: "alice", account_id: null });
@@ -541,7 +543,7 @@ describe("adoption is explicit", () => {
   it("without --adopt nothing moves: the record gets its id and its data stays held", async () => {
     const d = setup({ overlayUsers: [root.record, { username: "alice", passwordHash: DUMMY_PASSWORD_HASH, role: "operator" }] });
     bucket(d.ws, S("alice"));
-    appendLines(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), [outcome(S("alice"))]);
+    appendLines(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), [outcome(S("alice"))]);
     await mirrorSessions([legacySession("s-alice", "alice", d.ws)]);
     const plan = await dryRun(d);
     expect(identity(plan, "alice")).toMatchObject({ data: "hold", assignId: true, account: "fresh" });
@@ -551,9 +553,9 @@ describe("adoption is explicit", () => {
     expect(aliceId).toMatch(mods.accounts.ACCOUNT_ID_RE);
     expect(existsSync(join(d.ws, "users", S("alice"), "note.md"))).toBe(true);
     expect(existsSync(join(d.ws, "users", aliceId))).toBe(false);
-    expect(readFileSync(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), "utf8")).toContain(S("alice"));
+    expect(readFileSync(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), "utf8")).toContain(S("alice"));
     expect(mods.sessions.getSessionRecord("s-alice")?.isLegacy()).toBe(true);
-    const ledger = mods.accounts.readAccountLedger(join(d.ws, ".starlingai", "account-migrations.ndjson"));
+    const ledger = mods.accounts.readAccountLedger(join(d.ws, PRODUCT.stateDirName, "account-migrations.ndjson"));
     expect(ledger.some((line) => line.event === "assigned" && line.username === "alice" && line.id === aliceId)).toBe(true);
     expect(ledger.some((line) => line.event === "adopted")).toBe(false);
   });
@@ -585,11 +587,11 @@ describe("the apply", () => {
     bucket(d.ws, S("alice"));
     bucket(d.um, S("alice"), "facts.json", "[]");
     bucket(d.st, S("alice"), "user-model.json", "{}");
-    appendLines(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), [outcome(S("alice")), outcome(carol.id)]);
-    writeFileSync(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), `${readFileSync(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), "utf8")}{"ts":"torn
+    appendLines(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), [outcome(S("alice")), outcome(carol.id)]);
+    writeFileSync(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), `${readFileSync(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), "utf8")}{"ts":"torn
 `, "utf8");
-    appendLines(join(d.ws, ".starlingai", "flow_memory.ndjson"), [{ id: "f1", ts: "2026-09-01T00:00:00Z", scope: "prompt", request: "r", summary: "s", actions: [], outcome: "success", tags: [], account: S("alice") }]);
-    writeFileSync(join(d.ws, ".starlingai", "config_assistant_proposals.json"), JSON.stringify([{ id: "p1", ts: "2026-09-01T00:00:00Z", account: S("alice") }], null, 2) + "\n", "utf8");
+    appendLines(join(d.ws, PRODUCT.stateDirName, "flow_memory.ndjson"), [{ id: "f1", ts: "2026-09-01T00:00:00Z", scope: "prompt", request: "r", summary: "s", actions: [], outcome: "success", tags: [], account: S("alice") }]);
+    writeFileSync(join(d.ws, PRODUCT.stateDirName, "config_assistant_proposals.json"), JSON.stringify([{ id: "p1", ts: "2026-09-01T00:00:00Z", account: S("alice") }], null, 2) + "\n", "utf8");
     // One session the boot hydrated, one only the mirror holds (past the hydration cap).
     await mirrorSessions([legacySession("s-alice", "alice", d.ws), legacySession("s-alice-old", "alice", d.ws)], { hidden: ["s-alice-old"] });
     d.sql.jobs.push({ user_id: "alice", account_id: null }, { user_id: "alice", account_id: null }, { user_id: "bob", account_id: null });
@@ -617,13 +619,13 @@ describe("the apply", () => {
       expect(existsSync(join(base, "users", aliceId, file))).toBe(true);
     }
     // Stamps: alice's moved, carol's and the torn line untouched.
-    const outcomes = readFileSync(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), "utf8");
+    const outcomes = readFileSync(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), "utf8");
     expect(outcomes).not.toContain(S("alice"));
     expect(outcomes).toContain(aliceId);
     expect(outcomes).toContain(carol.id);
     expect(outcomes).toContain(`{"ts":"torn`);
-    expect(readFileSync(join(d.ws, ".starlingai", "flow_memory.ndjson"), "utf8")).toContain(aliceId);
-    expect(readFileSync(join(d.ws, ".starlingai", "config_assistant_proposals.json"), "utf8")).toContain(aliceId);
+    expect(readFileSync(join(d.ws, PRODUCT.stateDirName, "flow_memory.ndjson"), "utf8")).toContain(aliceId);
+    expect(readFileSync(join(d.ws, PRODUCT.stateDirName, "config_assistant_proposals.json"), "utf8")).toContain(aliceId);
     // Sessions: the hydrated one here and in the mirror, the mirror-only one in the mirror.
     const live = mods.sessions.getSessionRecord("s-alice")!;
     expect(live.account).toBe(aliceId);
@@ -642,7 +644,7 @@ describe("the apply", () => {
     expect(mods.scheduled.listScheduledTaskRecords().find((task) => task.id === "t-alice")).toMatchObject({ userId: "alice", account: aliceId });
     expect(JSON.parse(readFileSync(join(d.ws, "uploads", ".knowledge-bases.json"), "utf8")).kbs[0]).toMatchObject({ ownerId: "alice", ownerAccount: aliceId });
     // The ledger and the audit.
-    const ledger = mods.accounts.readAccountLedger(join(d.ws, ".starlingai", "account-migrations.ndjson"));
+    const ledger = mods.accounts.readAccountLedger(join(d.ws, PRODUCT.stateDirName, "account-migrations.ndjson"));
     expect(ledger.filter((line) => line.event === "moved")).toHaveLength(3);
     expect(ledger.some((line) => line.event === "adopted" && line.username === "alice" && line.id === aliceId)).toBe(true);
     expect(ledger.some((line) => line.event === "applied")).toBe(true);
@@ -684,7 +686,7 @@ describe("the apply", () => {
     bucket(d.ws, S("alice"), "trajectory_cache.ndjson", "{}\n");
     const plan = await dryRun(d, { adopt: ["alice"] });
     writeFileSync(join(d.ws, "users", S("alice"), "trajectory_cache.ndjson"), "{}\n{\"more\":1}\n", "utf8");
-    appendLines(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), [outcome(S("alice"))]);
+    appendLines(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), [outcome(S("alice"))]);
     expect((await dryRun(d, { adopt: ["alice"] })).hash).toBe(plan.hash);
 
     // A new identity is a new decision.
@@ -838,7 +840,7 @@ describe("reset and restore", () => {
     bucket(d.ws, S("admin"));
     bucket(d.ws, S("12345"));
     await mirrorSessions([legacySession("s-tg", "12345", d.ws, "telegram")]);
-    appendLines(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), [outcome(S("alice")), outcome(S("admin"))]);
+    appendLines(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), [outcome(S("alice")), outcome(S("admin"))]);
     const result = await apply(d, { reset: true });
     expect(result.applied.ok).toBe(true);
     const users = readdirSync(join(d.ws, "users"));
@@ -847,7 +849,7 @@ describe("reset and restore", () => {
     expect(users).not.toContain(S("alice"));
     expect(users).not.toContain(S("bob"));
     expect(readdirSync(join(d.ws, "users", ".retired")).sort().map((name) => name.replace(/-\d{8}T\d{6}Z$/, ""))).toEqual([S("alice"), S("bob")].sort());
-    const outcomes = readFileSync(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), "utf8");
+    const outcomes = readFileSync(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), "utf8");
     expect(outcomes).toContain(`retired:${S("alice")}`);
     expect(outcomes).toContain(`"account":"${S("admin")}"`);
     expect(String(rosterOf().find((user) => user["username"] === "alice")!["id"])).toMatch(mods.accounts.ACCOUNT_ID_RE);
@@ -881,7 +883,7 @@ describe("purge", () => {
     });
     bucket(d.ws, hank);
     bucket(d.um, hank);
-    appendLines(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), [outcome(hank), outcome(root.id)]);
+    appendLines(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), [outcome(hank), outcome(root.id)]);
     redis.store.set("s-hank", JSON.stringify({ ...legacySession("s-hank", "hank", d.ws), account: hank }));
     const plan = await dryRun(d, { purgeRetired: hank });
     expect(plan.purge).toMatchObject({ account: hank, username: "hank", removes: { directories: ["workspace", "user-memory"], stamps: 1, sessions: 1 } });
@@ -890,7 +892,7 @@ describe("purge", () => {
     expect(result.applied.ok).toBe(true);
     expect(existsSync(join(d.ws, "users", hank))).toBe(false);
     expect(existsSync(join(d.um, "users", hank))).toBe(false);
-    const outcomes = readFileSync(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), "utf8");
+    const outcomes = readFileSync(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), "utf8");
     expect(outcomes).not.toContain(hank);
     expect(outcomes).toContain(root.id);
     expect(redis.store.has("s-hank")).toBe(false);
@@ -920,7 +922,7 @@ describe("purge", () => {
 
     // alice is deleted.
     writeFileSync(OVERLAY, JSON.stringify({ auth: { users: [root.record] } }), "utf8");
-    writeFileSync(join(d.ws, ".starlingai", "accounts-retired.json"), JSON.stringify({
+    writeFileSync(join(d.ws, PRODUCT.stateDirName, "accounts-retired.json"), JSON.stringify({
       version: 1,
       tombstones: [{ id: aliceId, username: "alice", kind: "builtin", retiredAt: "2026-10-05T00:00:00Z", by: "root" }],
     }), "utf8");
@@ -944,7 +946,7 @@ describe("purge", () => {
 
     // A corpus another account reads too is kept, with that account's alias.
     const other = "carol-0123456789abcdef";
-    const aliasFile = join(d.ws, ".starlingai", "document-aliases.json");
+    const aliasFile = join(d.ws, PRODUCT.stateDirName, "document-aliases.json");
     writeFileSync(aliasFile, JSON.stringify({ version: 1, aliases: { [aliceId]: ["user:bob"], [other]: ["user:bob"] } }), "utf8");
     mods.aliases.resetDocumentAliasesForTests();
     removed.length = 0;
@@ -996,12 +998,12 @@ describe("purge", () => {
         tombstones: [{ id: hank, username: "hank", kind: "builtin", retiredAt: "2026-10-01T00:00:00Z", by: "root" }],
       });
       bucket(d.ws, hank);
-      appendLines(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), [outcome(hank)]);
+      appendLines(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), [outcome(hank)]);
       const plan = await dryRun(d, body);
       expect(plan.identities.map((entry: Record<string, unknown>) => entry["segment"]), JSON.stringify(body)).not.toContain(hank);
       expect((await apply(d, body)).applied.ok).toBe(true);
       expect(existsSync(join(d.ws, "users", hank, "note.md")), JSON.stringify(body)).toBe(true);
-      expect(readFileSync(join(d.ws, ".starlingai", "agent_outcomes.ndjson"), "utf8")).toContain(`"account":"${hank}"`);
+      expect(readFileSync(join(d.ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), "utf8")).toContain(`"account":"${hank}"`);
       expect(d.cypher.filter((call) => call.params["tenant"] === `retired:${hank}`)).toEqual([]);
 
       delete process.env["SAI_MAINTENANCE"];

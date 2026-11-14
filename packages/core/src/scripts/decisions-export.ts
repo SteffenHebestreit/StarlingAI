@@ -23,6 +23,8 @@ import { fileURLToPath } from "node:url";
 import { DECISION_POINTS, type DecisionPointDefinition, type DecisionPointId } from "../decisions/points.js";
 import { readLedgerRows, type LedgerRow } from "../decisions/ledger.js";
 
+import { PRODUCT } from "../product/index.js";
+
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -33,7 +35,7 @@ function arg(name: string): string | undefined {
 
 /** Where the gateway's decision ledger lies from the repository root, unless configured elsewhere: the default --ledger. */
 export function defaultLedgerPath(): string {
-  return join(repoRoot, ".starlingai", "decisions", "ledger.jsonl");
+  return join(repoRoot, PRODUCT.stateDirName, "decisions", "ledger.jsonl");
 }
 
 export interface TrainingItem {
@@ -94,7 +96,7 @@ async function writeJsonl(path: string, rows: ReadonlyArray<unknown>): Promise<v
 
 async function main(): Promise<void> {
   const ledger = arg("ledger") ?? defaultLedgerPath();
-  const out = arg("out") ?? join(repoRoot, ".starlingai", "laya", "data", "ledger-export.jsonl");
+  const out = arg("out") ?? join(repoRoot, PRODUCT.stateDirName, "laya", "data", "ledger-export.jsonl");
   const browserLedger = join(dirname(ledger), "browser-ledger.jsonl");
   const browserOut = join(dirname(out), "browser-export.jsonl");
   // Beside the ledger: the incumbents' labels for synthetic messages (decisions:bootstrap), training data only.

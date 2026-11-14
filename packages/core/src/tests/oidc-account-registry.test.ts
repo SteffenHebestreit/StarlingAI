@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * Which account an identity-provider sign-in is.
  *
@@ -119,7 +121,7 @@ async function boot(auth: Record<string, unknown> = oidcAuth()) {
     headers: { Authorization: `Bearer ${token ?? await adminToken()}` },
   });
   const entries = () => registry.accountRegistryEntries();
-  const registryFile = () => join(workspace, ".starlingai", "accounts.json");
+  const registryFile = () => join(workspace, PRODUCT.stateDirName, "accounts.json");
   return { app, authModule, loader, registry, sessions, accounts, begin, signIn, resolve, adminToken, adminPost, entries, registryFile };
 }
 
@@ -349,7 +351,7 @@ describe("an identity-provider subject owns one account", () => {
 
   it("never writes over a registry it cannot read, and signs nobody in through it", async () => {
     const { signIn, registryFile, adminPost } = await boot();
-    mkdirSync(join(workspace, ".starlingai"), { recursive: true });
+    mkdirSync(join(workspace, PRODUCT.stateDirName), { recursive: true });
     writeFileSync(registryFile(), "{ this is not the registry");
     const refused = await signIn({ sub: "subject-1", preferred_username: "gina" });
     expect(refused.token).toBeUndefined();
@@ -364,7 +366,7 @@ describe("an identity-provider subject owns one account", () => {
   it("creates no account when the registry cannot be written", async () => {
     const { signIn, entries } = await boot();
     // The state directory is a file: nothing can be written under it.
-    writeFileSync(join(workspace, ".starlingai"), "not a directory");
+    writeFileSync(join(workspace, PRODUCT.stateDirName), "not a directory");
     const failed = await signIn({ sub: "subject-1", preferred_username: "hugo" });
     expect(failed.token).toBeUndefined();
     expect(failed.location).toBe("http://localhost/#sai_error=sso_failed");

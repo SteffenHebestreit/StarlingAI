@@ -48,6 +48,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
+import { PRODUCT } from "../product/index.js";
+
 class UsageError extends Error {}
 
 const COMMANDS = ["validate", "import", "probe", "run", "harvest", "review", "nightly"] as const;
@@ -178,15 +180,15 @@ async function main(): Promise<number> {
   }
 
   // Read before the lab process points SAI_AUDIT_LOG at its own log: the live one is what --quiet watches.
-  const liveAuditLog = process.env["SAI_AUDIT_LOG"]?.trim() || resolve(REPO_ROOT, ".starlingai", "audit.jsonl");
+  const liveAuditLog = process.env["SAI_AUDIT_LOG"]?.trim() || resolve(REPO_ROOT, PRODUCT.stateDirName, "audit.jsonl");
   const { readNightlyState, readRunId, writeNightlyState, writeRunId } = await import("../harness-lab/replay.js");
   const nightly = command === "nightly";
-  const nightlyRoot = nightly ? resolveOutDir(value(flags, "out") ?? join(".starlingai", "harness-lab", "nightly")) : "";
+  const nightlyRoot = nightly ? resolveOutDir(value(flags, "out") ?? join(PRODUCT.stateDirName, "harness-lab", "nightly")) : "";
   const nightlyState = nightly ? readNightlyState(nightlyRoot) : {};
   const freshRunId = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 6)}`;
   const outDir = nightly
     ? (nightlyState.unfinished && existsSync(nightlyState.unfinished) ? nightlyState.unfinished : join(nightlyRoot, freshRunId))
-    : resolveOutDir(value(flags, "out") ?? join(".starlingai", "harness-lab", freshRunId));
+    : resolveOutDir(value(flags, "out") ?? join(PRODUCT.stateDirName, "harness-lab", freshRunId));
   // An --out that holds an earlier run is that run going on: its id, its recorded attempts and calls.
   const runId = readRunId(outDir) ?? freshRunId;
   const lab = await startLabProcess(outDir);

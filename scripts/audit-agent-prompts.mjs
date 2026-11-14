@@ -18,9 +18,10 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import { PRODUCT } from "./product.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const CONFIG_PATH = resolve(__dirname, "..", "starlingai.json");
+const CONFIG_PATH = resolve(__dirname, "..", PRODUCT.configFileName);
 
 const args = process.argv.slice(2);
 const thresholdIdx = args.indexOf("--threshold");

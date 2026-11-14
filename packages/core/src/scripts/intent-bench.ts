@@ -75,6 +75,8 @@ import { askIntentReadout, type IntentFacetDefinition } from "../decisions/inten
 import type { ChatProvider } from "../providers/lmstudio.js";
 import { runWithCallAttribution } from "../runtime/request-context.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /** More failed calls than this share and the run describes the environment, not the readout. */
 const MAX_FAILURE_SHARE = 0.2;
 const WARM_UP_MESSAGE = "Warm-up.";
@@ -108,7 +110,7 @@ async function main(): Promise<number> {
   }
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const outDir = args.out ? fromRoot(args.out) : join(REPO_ROOT, ".starlingai", "live-check", "intent-bench", stamp);
+  const outDir = args.out ? fromRoot(args.out) : join(REPO_ROOT, PRODUCT.stateDirName, "live-check", "intent-bench", stamp);
   await mkdir(outDir, { recursive: true });
   // This run's provider calls are audited here, never in the gateway's log; nothing writes a ledger, and should
   // anything try, it lands here too.

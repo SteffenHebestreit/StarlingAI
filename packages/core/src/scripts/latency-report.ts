@@ -33,6 +33,8 @@ import {
   type ReportInputs,
 } from "../agent/latency-attribution.js";
 
+import { PRODUCT } from "../product/index.js";
+
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
 export interface LatencyReportArgs {
@@ -57,7 +59,7 @@ export function parseLatencyReportArgs(argv: readonly string[], root: string = r
   const audits: string[] = [];
   const params: Partial<LatencyParams> = {};
   let json = false;
-  let out = join(root, ".starlingai", "live-check", "latency-report");
+  let out = join(root, PRODUCT.stateDirName, "live-check", "latency-report");
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i]!;
     if (flag === "--json") {
@@ -84,7 +86,7 @@ export function parseLatencyReportArgs(argv: readonly string[], root: string = r
     }
     throw new Error(`unknown argument: ${flag}`);
   }
-  if (audits.length === 0) audits.push(join(root, ".starlingai", "audit.jsonl"));
+  if (audits.length === 0) audits.push(join(root, PRODUCT.stateDirName, "audit.jsonl"));
   return { audits, json, out, params };
 }
 

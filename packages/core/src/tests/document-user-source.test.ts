@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { testAccount, testAccountId } from "./support/test-account.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * A user's document corpus is keyed by the account id under multi-user auth (S2).
  *
@@ -80,8 +82,8 @@ const RECREATED_ALICE = `alice-${"5".repeat(16)}`;
 /** This test's configuration, with an alias file that lets ALICE read the pre-id corpus of "alice". */
 function configure(authEnabled: boolean, users = [testAccount("alice").record]): void {
   workspace = mkdtempSync(join(FILE_DIR, "ws-"));
-  mkdirSync(join(workspace, ".starlingai"), { recursive: true });
-  writeFileSync(join(workspace, ".starlingai", "document-aliases.json"), JSON.stringify({ version: 1, aliases: { [ALICE]: ["user:alice"] } }), "utf8");
+  mkdirSync(join(workspace, PRODUCT.stateDirName), { recursive: true });
+  writeFileSync(join(workspace, PRODUCT.stateDirName, "document-aliases.json"), JSON.stringify({ version: 1, aliases: { [ALICE]: ["user:alice"] } }), "utf8");
   writeFileSync(CONFIG_PATH, JSON.stringify({
     gateway: { jwtSecret: "d".repeat(40) },
     workspacePath: workspace,

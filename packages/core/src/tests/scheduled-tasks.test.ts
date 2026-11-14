@@ -10,6 +10,8 @@ import {
   _setScheduledTasksPathForTests,
 } from "../runtime/scheduled-tasks.js";
 
+import { PRODUCT } from "../product/index.js";
+
 let dir = "";
 afterEach(() => {
   _setScheduledTasksPathForTests(null);
@@ -18,7 +20,7 @@ afterEach(() => {
 
 function tempStore(): string {
   dir = mkdtempSync(join(tmpdir(), "sched-"));
-  const p = join(dir, ".starlingai", "scheduled-tasks.json");
+  const p = join(dir, PRODUCT.stateDirName, "scheduled-tasks.json");
   _setScheduledTasksPathForTests(p);
   return p;
 }
