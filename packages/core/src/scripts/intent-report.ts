@@ -26,6 +26,8 @@ import { fileURLToPath } from "node:url";
 import { buildIntentReport, renderIntentReportMarkdown } from "../agent/intent-report.js";
 import { dedupeRows, parseAuditJsonl, type AuditRow } from "../agent/latency-attribution.js";
 
+import { PRODUCT } from "../product/index.js";
+
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
 export interface IntentReportArgs {
@@ -39,7 +41,7 @@ export function parseIntentReportArgs(argv: readonly string[], root: string = re
   const fromRoot = (path: string): string => (isAbsolute(path) ? path : resolve(root, path));
   const audits: string[] = [];
   let json = false;
-  let out = join(root, ".starlingai", "live-check", "intent-report");
+  let out = join(root, PRODUCT.stateDirName, "live-check", "intent-report");
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i]!;
     // pnpm passes a separating "--" through to the script (`pnpm intent:report -- --audit x`), as
@@ -59,7 +61,7 @@ export function parseIntentReportArgs(argv: readonly string[], root: string = re
     }
     throw new Error(`unknown argument: ${flag}`);
   }
-  if (audits.length === 0) audits.push(join(root, ".starlingai", "audit.jsonl"));
+  if (audits.length === 0) audits.push(join(root, PRODUCT.stateDirName, "audit.jsonl"));
   return { audits, json, out };
 }
 

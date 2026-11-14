@@ -21,6 +21,8 @@ import { REPO_ROOT } from "../agent/eval-env-bootstrap.js";
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
+import { PRODUCT } from "../product/index.js";
+
 export { REPO_ROOT };
 
 /** The shared stores the lab process is cut off from. */
@@ -53,7 +55,7 @@ export async function startLabProcess(outDir: string): Promise<LabProcess> {
   process.env["SAI_RECOVERY_NET_STATS"] = join(outDir, "recovery-net-stats.json");
   // The embedding cache is a file the gateway rewrites too: the lab works on a copy (still warm),
   // never on the file itself, which two writers could tear.
-  const liveCache = process.env["SAI_EMBEDDING_CACHE"]?.trim() || resolve(process.cwd(), ".starlingai", "embedding-cache.json");
+  const liveCache = process.env["SAI_EMBEDDING_CACHE"]?.trim() || resolve(process.cwd(), PRODUCT.stateDirName, "embedding-cache.json");
   const labCache = join(outDir, "embedding-cache.json");
   if (existsSync(liveCache)) copyFileSync(liveCache, labCache);
   process.env["SAI_EMBEDDING_CACHE"] = labCache;

@@ -143,7 +143,7 @@ function resolveGatewaySecret(): string {
 
 function readConfigJwtSecret(): string | undefined {
   const explicitConfigPath = process.env["SAI_CONFIG_PATH"]?.trim();
-  const configPath = explicitConfigPath ? resolve(explicitConfigPath) : resolve(repoRoot, "starlingai.json");
+  const configPath = explicitConfigPath ? resolve(explicitConfigPath) : resolve(repoRoot, PRODUCT.configFileName);
 
   try {
     const parsed = JSON5.parse(readFileSync(configPath, "utf8")) as { gateway?: { jwtSecret?: unknown } };

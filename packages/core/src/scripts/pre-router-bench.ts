@@ -77,6 +77,8 @@ import { captureEvaluationSourceState } from "../agent/evaluation-provenance.js"
 import { loadConfig } from "../config/loader.js";
 import type { TrainingItem } from "./decisions-export.js";
 
+import { PRODUCT } from "../product/index.js";
+
 const DEFAULT_CASES = ["eval/routing/live-cases.jsonl", "eval/routing/live-cases.example.jsonl"];
 const LAYA_TIMEOUT_MS = 10_000;
 /** The first question may wait for the checkpoint to load; it is asked once, untimed, before the rest. */
@@ -207,7 +209,7 @@ async function writeJsonl(path: string, rows: readonly unknown[]): Promise<void>
 
 async function run(args: PreRouterBenchArgs): Promise<number> {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const benchRoot = resolve(REPO_ROOT, ".starlingai", "live-check", "pre-router-bench");
+  const benchRoot = resolve(REPO_ROOT, PRODUCT.stateDirName, "live-check", "pre-router-bench");
   const outDir = args.out ? outputPath(args.out) : join(benchRoot, stamp);
   await mkdir(outDir, { recursive: true });
   // This run's audit rows (every resolveAgentRouting logs one) and agent vectors stay out of the

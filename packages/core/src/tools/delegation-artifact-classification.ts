@@ -179,7 +179,8 @@ export function looksLikeRawWorkspaceConfigDump(result: string): boolean {
   const text = result.trim();
   if (!text) return false;
   const compact = text.replace(/\s+/g, " ").slice(0, 12_000);
-  if (/\.starlingai\/\s+agent_outcomes\.ndjson\s+README\.md\s+agents\/\s+10-core-agents\.jsonc\s+2\d-[a-z-]+\.jsonc/i.test(compact)) {
+  // The state directory by shape, not by name: a fork's listing opens with its own (`.mfa-ai/`).
+  if (/\.[a-z0-9_-]+\/\s+agent_outcomes\.ndjson\s+README\.md\s+agents\/\s+10-core-agents\.jsonc\s+2\d-[a-z-]+\.jsonc/i.test(compact)) {
     return true;
   }
   if (/[{]\s*"(?:agents|subAgents)"\s*:\s*[{]/i.test(compact)

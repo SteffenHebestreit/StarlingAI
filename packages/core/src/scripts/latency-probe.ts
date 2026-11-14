@@ -54,6 +54,8 @@ import { captureEvaluationSourceState } from "../agent/evaluation-provenance.js"
 import type * as Scenarios from "../agent/latency-probe-scenarios.js";
 import { loadConfig } from "../config/loader.js";
 
+import { PRODUCT } from "../product/index.js";
+
 class UsageError extends Error {}
 
 const FLAGS_WITH_VALUE = new Set([
@@ -132,7 +134,7 @@ async function main(): Promise<void> {
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const outArg = values.get("out");
-  const outDir = outArg ? (isAbsolute(outArg) ? outArg : resolve(REPO_ROOT, outArg)) : resolve(REPO_ROOT, ".starlingai", "live-check", "latency-probe", stamp);
+  const outDir = outArg ? (isAbsolute(outArg) ? outArg : resolve(REPO_ROOT, outArg)) : resolve(REPO_ROOT, PRODUCT.stateDirName, "live-check", "latency-probe", stamp);
   await mkdir(outDir, { recursive: true });
   // Whatever an imported module audits lands beside the report, never in the gateway's log.
   process.env["SAI_AUDIT_LOG"] = join(outDir, "audit.jsonl");

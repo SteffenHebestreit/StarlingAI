@@ -26,6 +26,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { PRODUCT } from "../product/index.js";
+
 const streamMock = vi.hoisted(() => vi.fn());
 /** The intent readout, stubbed: what each test's request reads as. */
 const readoutMock = vi.hoisted(() => vi.fn());
@@ -126,9 +128,9 @@ async function load(opts: {
   const dir = mkdtempSync(join(tmpdir(), "sai-auto-artifact-prefetch-"));
   tempDirs.push(dir);
   const workspacePath = join(dir, "workspace");
-  mkdirSync(join(workspacePath, ".starlingai"), { recursive: true });
+  mkdirSync(join(workspacePath, PRODUCT.stateDirName), { recursive: true });
   if (opts.promoted) {
-    writeFileSync(join(workspacePath, ".starlingai", "promoted_agents.json"), JSON.stringify(opts.promoted), "utf8");
+    writeFileSync(join(workspacePath, PRODUCT.stateDirName, "promoted_agents.json"), JSON.stringify(opts.promoted), "utf8");
   }
   writeFileSync(join(dir, "starlingai.json"), JSON.stringify({
     workspacePath,

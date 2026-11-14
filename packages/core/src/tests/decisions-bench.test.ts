@@ -42,6 +42,8 @@ import {
 } from "../agent/decisions-bench.js";
 import { CONFIRM_SAMPLES, GATE_LEVELS, qualifiedLevel, recordAgreementSample, resetGateForTests, wilsonLowerBound } from "../decisions/gate.js";
 
+import { PRODUCT } from "../product/index.js";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CORE = resolve(HERE, "../..");
 const REPO = resolve(CORE, "../..");
@@ -774,7 +776,7 @@ describe("decisions:bootstrap and decisions:export", () => {
   it("bootstrap writes its labels where export reads them, unless the ledger is configured elsewhere", async () => {
     const { bootstrapLedgerPath } = await import("../scripts/decisions-bootstrap.js");
     delete process.env["SAI_DECISIONS_LEDGER"];
-    expect(bootstrapLedgerPath()).toBe(join(REPO, ".starlingai", "decisions", "bootstrap-ledger.jsonl"));
+    expect(bootstrapLedgerPath()).toBe(join(REPO, PRODUCT.stateDirName, "decisions", "bootstrap-ledger.jsonl"));
     process.env["SAI_DECISIONS_LEDGER"] = join(tempDir, "elsewhere", "ledger.jsonl");
     try {
       expect(bootstrapLedgerPath()).toBe(join(tempDir, "elsewhere", "bootstrap-ledger.jsonl"));

@@ -14,6 +14,8 @@ import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
 import type { PrincipalKind } from "./accounts.js";
 
+import { PRODUCT } from "../product/index.js";
+
 const log = childLogger("scheduled-tasks");
 
 export interface ScheduledTaskRecord {
@@ -85,7 +87,7 @@ let _pathOverride: string | null = null;
 
 function storePath(): string {
   if (_pathOverride) return _pathOverride;
-  return join(getConfig().workspacePath, ".starlingai", "scheduled-tasks.json");
+  return join(getConfig().workspacePath, PRODUCT.stateDirName, "scheduled-tasks.json");
 }
 
 function isValid(t: unknown): t is ScheduledTaskRecord {

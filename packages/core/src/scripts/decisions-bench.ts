@@ -76,6 +76,8 @@ import { labelFastLane, labelSourceSensitive } from "./decisions-bootstrap.js";
 import { buildTrainingItems } from "./decisions-export.js";
 import { buildDecisionReport } from "./decisions-report.js";
 
+import { PRODUCT } from "../product/index.js";
+
 class UsageError extends Error {}
 
 const VALUE_FLAGS = new Set([
@@ -185,7 +187,7 @@ async function main(): Promise<number> {
   if (orderSwap && !useLaya) throw new UsageError("--order-swap asks Laya twice: it needs the Laya arm");
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const outDir = fromRoot(values.get("out") ?? join(".starlingai", "live-check", "decisions-bench", stamp));
+  const outDir = fromRoot(values.get("out") ?? join(PRODUCT.stateDirName, "live-check", "decisions-bench", stamp));
   await mkdir(outDir, { recursive: true });
   // This run's provider calls are audited here, never in the gateway's log; nothing writes a decision ledger, and
   // should anything try, it lands here too, never where the gateway rebuilds its gate from.

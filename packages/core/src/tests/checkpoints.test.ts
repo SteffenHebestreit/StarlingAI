@@ -28,6 +28,8 @@ import {
   sweepExpiredCheckpoints,
 } from "../swarm/checkpoints.js";
 
+import { PRODUCT } from "../product/index.js";
+
 // In-memory task-checkpoint lifecycle (disk persistence fails gracefully, so this is safe to drive).
 describe("swarm task checkpoints", () => {
   it("drives a checkpoint create → pause → resume → complete", () => {
@@ -96,7 +98,7 @@ describe("checkpoint reclamation", () => {
     for (const id of ids) expect(completeCheckpoint(id)).toBe(true);
     expect(listCheckpoints().length).toBe(before);
 
-    const dir = join(TEST_WORKSPACE, ".starlingai", "checkpoints");
+    const dir = join(TEST_WORKSPACE, PRODUCT.stateDirName, "checkpoints");
     const remaining = existsSync(dir) ? readdirSync(dir).filter((f) => ids.some((id) => f.startsWith(id))) : [];
     expect(remaining).toEqual([]);
   });

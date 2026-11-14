@@ -7,6 +7,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isTimeZone, nextRunAt, parseTimeOfDay, releaseNightLock, takeNightLock } from "../harness-lab/timer.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * The lab's nightly timer inside the stack: when the next night starts, in a time zone and across
  * its DST days, and the lock that keeps two nights from running at once.
@@ -112,7 +114,7 @@ describe("harness-lab-timer --once", () => {
 
   it("skips the night with exit 5 while another one holds the lock, and starts no lab command", () => {
     const workspace = tmp("lab-timer-ws-");
-    const root = join(workspace, ".starlingai", "harness-lab", "nightly");
+    const root = join(workspace, PRODUCT.stateDirName, "harness-lab", "nightly");
     mkdirSync(root, { recursive: true });
     // Held by this test process, on this host, just now: alive and fresh.
     writeFileSync(join(root, "timer.lock"), JSON.stringify({ pid: process.pid, host: hostname(), startedAt: new Date().toISOString() }), "utf8");
