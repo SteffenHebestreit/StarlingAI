@@ -17,8 +17,12 @@
  * which remains the recommended structural fix for a gateway-process RCE.
  */
 
+import { pathHasStateDirSegment } from "../product/index.js";
+
+// The state directory is matched by the product's name for it (pathHasStateDirSegment), not
+// by a pattern here: one that named `.starlingai` let a fork's own state directory be bound.
 const SENSITIVE_MOUNT_SOURCE =
-  /(docker\.sock|(^|[/\\])\.env(\.|$)|(^|[/\\])\.starlingai([/\\]|$)|credential)/i;
+  /(docker\.sock|(^|[/\\])\.env(\.|$)|credential)/i;
 
 /**
  * A mount source path that must never be bound into a gateway-spawned container.
@@ -35,7 +39,8 @@ function isSensitiveMountSource(source: string): boolean {
   if (s === "/") return true;                                    // whole host FS
   if (/^\/(etc|root|proc|sys|boot|dev)(\/|$)/.test(s)) return true; // system dirs
   if (s === "/var/run" || s.startsWith("/var/run/")) return true;   // sockets (docker/podman)
-  return SENSITIVE_MOUNT_SOURCE.test(s);                          // docker.sock, .env, .starlingai, credential
+  if (pathHasStateDirSegment(s)) return true;                      // the gateway's state directory
+  return SENSITIVE_MOUNT_SOURCE.test(s);                          // docker.sock, .env, credential
 }
 
 function hostNamespaceValue(v: string): boolean {
