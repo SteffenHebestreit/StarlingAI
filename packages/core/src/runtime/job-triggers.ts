@@ -33,6 +33,9 @@ export function syncConfiguredJobTriggers(turnTimeoutMs: number): void {
           });
           log.info({ jobName: job.name, triggerKey: trigger.key, queuedJobId: queued.id }, "Configured cron trigger queued job run");
         },
+        // The trigger's own zone, else UTC — createCronJob's default, stated here so a
+        // trigger without one keeps firing when it did.
+        trigger.timeZone ?? "UTC",
       );
 
       configuredCronSchedules.set(trigger.key, schedule.id);
