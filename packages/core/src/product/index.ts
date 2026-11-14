@@ -190,6 +190,28 @@ export function stateDirUnder(base: string, ...segments: string[]): string {
 }
 
 /**
+ * Every name the state directory can have on disk: the current one, then the legacy names a
+ * renamed fork still reads from (`existingStateFile`). Read at call time, so it follows
+ * `reloadProduct()`.
+ */
+export function stateDirNames(): string[] {
+  return [...new Set([PRODUCT.stateDirName, ...PRODUCT.legacyStateDirNames])];
+}
+
+/**
+ * Whether one segment of a path is the state directory, under its current name or a legacy
+ * one, with either separator and in any case (a case-insensitive bind opens `.STARLINGAI/` as
+ * `.starlingai/`). What a guard that keeps tools out of the gateway's state asks: a guard that
+ * names only upstream's directory leaves a renamed fork's sessions, audit log and durable memory
+ * readable, and one that names only the current directory leaves what was written before the
+ * rename.
+ */
+export function pathHasStateDirSegment(path: string): boolean {
+  const names = stateDirNames().map((name) => name.toLowerCase());
+  return path.replace(/\\/g, "/").toLowerCase().split("/").some((segment) => names.includes(segment));
+}
+
+/**
  * Existing-path helper honoring legacy names: returns the first of
  * `<base>/<stateDirName>/<rel>`, then each `<base>/<legacyName>/<rel>` that
  * exists, else the canonical (non-legacy) path. Lets renamed forks keep

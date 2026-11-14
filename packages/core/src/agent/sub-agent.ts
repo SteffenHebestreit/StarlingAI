@@ -204,6 +204,8 @@ import {
   stripHallucinatedToolTags,
   type SubAgentOutcome,
 } from "./sub-agent-interruption.js";
+import { stateDirNames } from "../product/index.js";
+
 // Re-export pure helpers that were extracted from this module so existing
 // importers (and tests) of "../agent/sub-agent.js" keep working unchanged.
 export {
@@ -2020,7 +2022,7 @@ export function findUnfilledStubFiles(
 }
 
 function scanForStubMarkers(scanRoot: string, relPrefix: string, scope?: ArtifactScanScope): { files: string[]; count: number; markers: StubMarkerSite[] } {
-  const SKIP = new Set(["node_modules", ".git", ".starlingai", "dist", "build", ".cache"]);
+  const SKIP = new Set(["node_modules", ".git", ...stateDirNames(), "dist", "build", ".cache"]);
   const MAX_FILES = 400;
   const MAX_BYTES = 2_000_000;
   const MAX_DEPTH = 6;
