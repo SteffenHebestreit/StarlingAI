@@ -1501,9 +1501,25 @@ export const ApiJobTriggerSchema = z.object({
   params: z.record(z.string(), z.string()).optional(),
 });
 
+/** Whether the runtime knows an IANA zone name. A cron trigger with one it does not know would
+ *  throw when the schedule is created, at boot; refusing it here names the trigger instead. */
+function isKnownTimeZone(zone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const CronJobTriggerSchema = z.object({
   type: z.literal("cron"),
   expression: z.string().min(1),
+  /** The IANA zone the expression's clock is in, e.g. "Europe/Berlin". Without it the
+   *  expression runs on UTC, as before this field existed: "0 7 * * 1-5" then fires at 08:00
+   *  or 09:00 in Berlin, by the season. A scheduled task has carried the same field since it
+   *  was introduced (runtime/scheduled-tasks.ts). */
+  timeZone: z.string().min(1).refine(isKnownTimeZone, { message: "unknown IANA time zone" }).optional(),
   enabled: z.boolean().default(true),
   params: z.record(z.string(), z.string()).optional(),
 });
