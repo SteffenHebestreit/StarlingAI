@@ -1,5 +1,6 @@
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
+import { modelEndpointRefusal } from "../providers/endpoint-policy.js";
 
 const log = childLogger("guardrails:moderation");
 
@@ -28,6 +29,9 @@ export async function moderateToolResultText(text: string): Promise<ModerationOu
 
 async function classifyText(kind: string, text: string): Promise<ModerationOutcome | null> {
   const config = getConfig().guardrails.modelModeration;
+  // A model-endpoint policy that refuses the moderation endpoint (providers/endpoint-policy.ts): nothing is sent, and
+  // model moderation is skipped as it is when the endpoint does not answer.
+  if (modelEndpointRefusal({ purpose: "moderation", model: config.model, baseUrl: config.baseUrl })) return null;
   const truncated = text.slice(0, config.maxChars);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.timeoutMs);

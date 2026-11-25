@@ -95,7 +95,8 @@ import { appendOutcome, computeAdaptiveSubAgentTimeoutMs, extractTaskKeywords } 
 import { recordAccount } from "../runtime/user-scope.js";
 import { formatFlowMemoryGuidance } from "./flow-memory.js";
 import { acquireSlot, releaseSlot, DEFAULT_CONCURRENCY } from "../swarm/concurrency.js";
-import { applyActiveModelPreset, createChatProvider, getChatProviderForTier, resolveProviderEndpoint, tierModelDefaults } from "../providers/index.js";
+import { applyActiveModelPreset, createChatProvider, getChatProviderForTier, providerChainRefusal, resolveProviderEndpoint, tierModelDefaults } from "../providers/index.js";
+import { ModelEndpointRefusedError } from "../providers/endpoint-policy.js";
 import { loadTurnPlan } from "./turn-plan.js";
 import { computerSessionManager } from "./computer-session.js";
 import { browserSessionManager } from "./browser-session.js";
@@ -3571,8 +3572,17 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       const missingWorkerTools = (agentCfg.tools?.length ?? 0) > 0
         ? missingContainerTools(agentCfg.tools, WORKER_REGISTERED_TOOL_NAMES)
         : [];
+      // The worker process loads no extensions, so it cannot judge the model endpoints it is handed: the parent judges
+      // the chain here (providers/endpoint-policy.ts), and a refused chain is a failed delegation, like the one above.
+      const chainRefusal = providerChainRefusal(modelConfig, providerEndpoint);
       let containerRun;
-      if (missingWorkerTools.length > 0) {
+      if (chainRefusal) {
+        containerRun = {
+          output: `Sub-agent '${opts.agentName}' container error: ${new ModelEndpointRefusedError(chainRefusal).message}`,
+          metrics: { containerRuntimeMs: 0, heartbeatSupported: false },
+        };
+        log.error({ agentName: opts.agentName, source: chainRefusal.source }, "Refusing containerized dispatch — a model-endpoint policy refused the chain");
+      } else if (missingWorkerTools.length > 0) {
         containerRun = {
           output: `Sub-agent '${opts.agentName}' container error: ${formatMissingContainerToolsFailure(opts.agentName, missingWorkerTools, agentCfg.tools!.length)}`,
           metrics: { containerRuntimeMs: 0, heartbeatSupported: false },

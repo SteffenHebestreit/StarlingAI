@@ -22,6 +22,7 @@ What a manifest can declare:
 | `authProvider`   | Credential backend for the core `/api/auth` routes; one per process. A standalone scene worker registers it too, without `boot`: `getUserById` must answer without it |
 | `toolKeywords`   | Embedding-reranker routing keywords for domain vocabulary (pattern → keywords) |
 | `llmBoundary`    | LLM-boundary transformer for provider-bound messages / model responses |
+| `modelEndpointPolicy` | Which model endpoints may receive traffic (chat chain, presets, embeddings, vision, reranker, moderation); refusals fail closed |
 | `guardrails`     | `checkInput` / `checkOutput` hooks appended after built-ins      |
 | `routePolicies`  | Declarative RBAC: role-name lists per gateway route pattern      |
 | `rpcPolicies`    | Who may call which WebSocket RPC method: replace a method's default minimum role (`roles`) or refuse roles (`denyRoles`) |

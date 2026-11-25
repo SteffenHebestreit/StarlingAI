@@ -1,5 +1,6 @@
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
+import { modelEndpointRefusal, ModelEndpointRefusedError } from "../providers/endpoint-policy.js";
 
 const log = childLogger("retrieval:reranker");
 
@@ -132,6 +133,14 @@ export async function rerankCandidates(
   const now = Date.now();
   if (now < _circuitOpenUntil) {
     _skippedCircuitOpen += 1;
+    return null;
+  }
+  // A model-endpoint policy that refuses the reranker host (providers/endpoint-policy.ts): nothing is sent and the
+  // base order stays. Not a failure of the sidecar, so the circuit is left alone.
+  const refusal = modelEndpointRefusal({ purpose: "rerank", model: reranker.model, baseUrl: reranker.baseUrl });
+  if (refusal) {
+    _failed += 1;
+    _lastError = new ModelEndpointRefusedError(refusal).message;
     return null;
   }
   _attempted += 1;

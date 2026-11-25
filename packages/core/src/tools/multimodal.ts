@@ -70,6 +70,7 @@ import type { MultimodalImageGenerationConfig } from "../config/schemas/multimod
 import { deriveSharedSessionId } from "./memory.js";
 import { withScriptDataIfHtml } from "../retrieval/html-script-data.js";
 import { resolveProviderEndpointForModel } from "../providers/index.js";
+import { assertModelEndpointAllowed } from "../providers/endpoint-policy.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "./workspace-path.js";
 
@@ -1869,6 +1870,8 @@ export async function analyzeImageBytes(bytes: Uint8Array, contentType: string, 
     },
     config,
   );
+  // A refused vision endpoint (providers/endpoint-policy.ts): the tool fails and nothing is sent.
+  assertModelEndpointAllowed({ purpose: "vision", providerId: endpoint.providerId, model: configuredModel, baseUrl: endpoint.baseUrl });
   const baseUrl = endpoint.baseUrl.replace(/\/$/, "");
   const apiKey = endpoint.apiKey;
   const modelId = configuredModel.replace(/^[^/]+\//, "");
