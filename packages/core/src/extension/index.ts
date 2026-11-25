@@ -169,10 +169,19 @@ export interface ExtensionAgentRun {
 /** The reason an agent run is refused, or nothing to let it through. */
 export type ExtensionAgentRunAuthorizer = (run: ExtensionAgentRun) => string | undefined | Promise<string | undefined>;
 
+/**
+ * The process an extension runs in. Every process that runs agents loads the extensions, so their tools,
+ * guardrails, LLM-boundary transformers and policies hold there too; process-wide duties (timers, imports,
+ * migrations, watchers) belong to the gateway, and a boot hook checks `ctx.host` to leave them to it.
+ */
+export type ExtensionHost = "gateway" | "scene-worker" | "mcp-stdio";
+
 /** Per-extension context handed to routes/boot/shutdown. */
 export interface CoreExtensionContext {
   /** Extension name (= directory name). */
   readonly name: string;
+  /** The process the extension was loaded in (see ExtensionHost). Routes are mounted only in the gateway. */
+  readonly host: ExtensionHost;
   /** Child logger namespaced `ext:<name>`. */
   readonly log: Logger;
   /**
@@ -348,15 +357,6 @@ export function _recordExtensionAuthProvider(extension: string, provider: Extens
     );
   }
   _authProvider = { extension, provider };
-}
-
-/**
- * @internal loader-only: declares an extension's roles without loading it, for a process that runs
- * work for accounts but loads no extension (loader.ts registerCoreExtensionRoles). The extension is
- * not listed as loaded; its credential backend is registered beside, and nothing else of it.
- */
-export function _recordExtensionRoles(roles: readonly ExtensionRoleDef[]): void {
-  for (const role of roles) _roles.set(role.name, role);
 }
 
 /** The registered credential backend, if any extension declared one. */
