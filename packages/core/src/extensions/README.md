@@ -33,3 +33,12 @@ What a manifest can declare:
 Extensions are trusted code compiled with the repo — the same trust level as
 any other file here. For *runtime-installed, untrusted* tool packages use the
 Plugin SDK (`../plugin/`) instead.
+
+Every process that runs agents loads the extensions: the gateway, the
+standalone scene worker (`pnpm worker:scene`) and the stdio MCP server. A boot
+hook reads `ctx.host` (`"gateway"`, `"scene-worker"`, `"mcp-stdio"`) to leave
+process-wide duties (timers, imports, migrations, watchers) to the gateway;
+routes are mounted only there. A product that must not run without an
+extension names it in `product.json` (`"requiredExtensions": ["<name>"]`): each
+of those processes then refuses to start while it is missing, fails to load,
+has an invalid config slice or a failing boot hook.

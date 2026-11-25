@@ -2,8 +2,8 @@
  * Core-extension loader — discovers `src/extensions/<name>/index.{ts,js}`
  * directories at boot, validates their manifests, and registers everything
  * they declare (tools + tiers, audit events, roles, guardrail hooks, routes,
- * route and RPC policies, lifecycle hooks). The standalone scene worker loads
- * none of that; it declares only their roles (registerCoreExtensionRoles).
+ * route and RPC policies, lifecycle hooks), in every process that runs agents:
+ * the gateway, the standalone scene worker and the MCP stdio server.
  *
  * Failure semantics mirror the plugin loader: a broken extension is logged +
  * audited (`extension_load_failed`) and skipped; the gateway keeps booting.
@@ -31,6 +31,12 @@
  *      vitest) and compiled `dist/` because the tree shape is identical.
  * Directory names starting with `_` or `.` are skipped (the shipped
  * `_example` reference extension stays dormant).
+ *
+ * Every process that runs agents loads them: the gateway, the standalone scene
+ * worker and the stdio MCP server (startCoreExtensions). A process without them
+ * would run agents without the fork's tools, guardrails and LLM boundary. A
+ * product that must not run so names its extensions in product.json
+ * (`requiredExtensions`); assertRequiredExtensions() then refuses the start.
  */
 
 import { existsSync, readdirSync, statSync } from "node:fs";
@@ -39,8 +45,9 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { childLogger } from "../logger.js";
 import { logAudit } from "../audit/logger.js";
 import { getConfig } from "../config/loader.js";
+import { PRODUCT } from "../product/index.js";
 import { registerTool, registerToolCallAuthorizer, type ToolHandler } from "../tools/registry.js";
-import { ToolTier, isBuiltinTool, registerExtensionToolTier } from "../guardrails/tool-tiers.js";
+import { ToolTier, registerExtensionToolTier } from "../guardrails/tool-tiers.js";
 import { registerExtensionGroup } from "../tools/groups.js";
 import { registerManifestRoutePolicies, routePolicyUnknownRoles } from "../gateway/route-policies.js";
 import { registerManifestRpcPolicies } from "../gateway/rpc-policy.js";
@@ -50,12 +57,11 @@ import { registerModelEndpointPolicy } from "../providers/endpoint-policy.js";
 import {
   EXTENSION_AUDIT_EVENT_PATTERN,
   EXTENSION_NAME_PATTERN,
-  _recordExtensionAuthProvider,
-  _recordExtensionRoles,
   _recordLoadedExtension,
   listExtensionRoles,
   type CoreExtension,
   type CoreExtensionContext,
+  type ExtensionHost,
   type ExtensionRouteApp,
   type ExtensionToolDef,
 } from "./index.js";
@@ -67,10 +73,15 @@ interface ActiveExtension {
   ctx: CoreExtensionContext & { config: unknown };
   /** Set when configSchema validation failed — boot is skipped. */
   configError?: string;
+  /** Set when the boot hook threw. */
+  bootError?: string;
   booted: boolean;
 }
 
 const _active: ActiveExtension[] = [];
+/** Extensions whose import or manifest failed, by directory name (for the required check). */
+const _loadFailures = new Map<string, string>();
+let _host: ExtensionHost = "gateway";
 
 /**
  * Default extension importer — native ESM `import()` against a file:// URL so
@@ -265,6 +276,7 @@ function registerExtension(ext: CoreExtension, source: string): void {
 
   const ctx: ActiveExtension["ctx"] = {
     name: ext.name,
+    host: _host,
     log: childLogger(`ext:${ext.name}`),
     config: undefined,
   };
@@ -305,8 +317,11 @@ function registerExtension(ext: CoreExtension, source: string): void {
 /**
  * Discover + register all extensions. Idempotent per process (a second call
  * skips already-loaded names). Returns load counters for startup logging.
+ * `host` names the process (default the gateway); it reaches every extension
+ * as `ctx.host`.
  */
-export async function loadCoreExtensions(): Promise<{ loaded: number; failed: number; dir: string }> {
+export async function loadCoreExtensions(options: { host?: ExtensionHost } = {}): Promise<{ loaded: number; failed: number; dir: string }> {
+  if (_active.length === 0) _host = options.host ?? "gateway";
   const dir = resolveExtensionsDir();
   let loaded = 0;
   let failed = 0;
@@ -316,11 +331,13 @@ export async function loadCoreExtensions(): Promise<{ loaded: number; failed: nu
       const mod = await _importer(entry);
       validateManifest(name, mod.default);
       registerExtension(mod.default, entry);
+      _loadFailures.delete(name);
       loaded++;
       log.info({ extension: name, tools: mod.default.tools?.length ?? 0 }, "core extension loaded");
       logAudit("extension_loaded", { extension: name, source: entry });
     } catch (err) {
       failed++;
+      _loadFailures.set(name, String(err));
       log.error({ extension: name, entry, err }, "core extension failed to load — skipped");
       logAudit("extension_load_failed", { extension: name, source: entry, error: String(err) }, { severity: "error" });
     }
@@ -332,53 +349,6 @@ export async function loadCoreExtensions(): Promise<{ loaded: number; failed: nu
     log.error({ extension: source, ...(method ? { method } : {}), pattern, unknownRoles }, "route policy names a role no one holds");
   }
   return { loaded, failed, dir };
-}
-
-/**
- * Declares the core extensions' roles and registers their credential backend (authProvider), and
- * nothing else of them: no tools, hooks, policies, routes or boot. For a process that runs work for
- * accounts without loading the extensions: the standalone scene worker (scene-worker-main.ts) runs
- * each queued job with its owner's role as the auth layer holds it, and under multi-user auth a role
- * that nobody declares signs nobody in (gateway/auth.ts declaredRole). Without the roles, every job
- * and scheduled run of an account holding an extension's role failed there as one of an account that
- * no longer signs in. Without the credential backend, the worker looked the owners up in a store the
- * gateway does not use: an extension store's accounts were not there, and every job and scheduled
- * run of theirs failed the same way.
- *
- * The backend's boot hook does not run here: one that a standalone worker uses must answer
- * getUserById without it. A lookup that throws fails that job (agent/scene-worker.ts).
- *
- * An extension declares its roles here only when loadCoreExtensions would get as far as declaring
- * them: its module imports, its manifest is valid, no tool it would register shadows a built-in, and
- * no other extension registered a credential backend before it, when it declares one. Otherwise it is
- * logged and its roles stay undeclared, as in a gateway where it failed to load.
- */
-export async function registerCoreExtensionRoles(): Promise<{ registered: number; failed: number; dir: string; authProvider?: string }> {
-  const dir = resolveExtensionsDir();
-  let registered = 0;
-  let failed = 0;
-  let authProvider: string | undefined;
-  for (const { name, entry } of discoverEntryFiles(dir)) {
-    if (_active.some((a) => a.ext.name === name)) continue;
-    try {
-      const mod = await _importer(entry);
-      validateManifest(name, mod.default);
-      // registerExtension skips a malformed tool, then throws on one that shadows a built-in.
-      const shadowing = (mod.default.tools ?? []).find((tool) => toolProblem(tool) === null && isBuiltinTool(tool.name));
-      if (shadowing) throw new Error(`extension "${name}" must not shadow built-in tool "${shadowing.name}"`);
-      // Before the roles: a second credential backend refuses the extension, roles and all.
-      if (mod.default.authProvider) {
-        _recordExtensionAuthProvider(name, mod.default.authProvider);
-        authProvider = name;
-      }
-      _recordExtensionRoles(mod.default.roles ?? []);
-      registered++;
-    } catch (err) {
-      failed++;
-      log.error({ extension: name, entry, err }, "core extension failed to load — its roles are not declared in this process");
-    }
-  }
-  return { registered, failed, dir, ...(authProvider ? { authProvider } : {}) };
 }
 
 /**
@@ -419,10 +389,61 @@ export async function runExtensionBoot(): Promise<void> {
     try {
       await ext.boot?.(ctx);
       active.booted = true;
+      delete active.bootError;
     } catch (err) {
+      active.bootError = String(err);
       log.error({ extension: ext.name, err }, "extension boot hook failed — continuing startup");
     }
   }
+}
+
+/**
+ * Why each of `required` (default: product.json requiredExtensions) is not available in this process: not
+ * found, failed to load, config invalid, boot failed, or not booted yet. Empty when all are loaded and booted.
+ */
+export function requiredExtensionProblems(required: readonly string[] = PRODUCT.requiredExtensions): string[] {
+  const problems: string[] = [];
+  for (const name of required) {
+    const active = _active.find((a) => a.ext.name === name);
+    if (!active) {
+      const failure = _loadFailures.get(name);
+      problems.push(failure ? `${name}: failed to load (${failure})` : `${name}: not found in ${resolveExtensionsDir()}`);
+    } else if (active.configError) {
+      problems.push(`${name}: config extensions.${name} is invalid (${active.configError})`);
+    } else if (active.bootError) {
+      problems.push(`${name}: boot hook failed (${active.bootError})`);
+    } else if (!active.booted) {
+      problems.push(`${name}: not booted`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * Refuse the start when a required extension is not available (requiredExtensionProblems). Call after
+ * runExtensionBoot() and before the process serves, runs a job, a channel or a tool call. Logged, audited
+ * (`extension_load_failed`), then thrown.
+ */
+export function assertRequiredExtensions(required: readonly string[] = PRODUCT.requiredExtensions): void {
+  const problems = requiredExtensionProblems(required);
+  if (problems.length === 0) return;
+  const message =
+    `${PRODUCT.name} does not start without its required core extensions (product.json requiredExtensions): ` +
+    `${problems.join("; ")}. Agents would run without their tools, guardrails and LLM boundary.`;
+  log.fatal({ host: _host, problems }, message);
+  logAudit("extension_load_failed", { required: true, host: _host, problems }, { severity: "error" });
+  throw new Error(message);
+}
+
+/**
+ * Load, boot and check the extensions for a process other than the gateway (the gateway runs the same steps in
+ * its own order, with route mounting in between). Throws when a required extension is not available.
+ */
+export async function startCoreExtensions(host: Exclude<ExtensionHost, "gateway">): Promise<{ loaded: number; failed: number; dir: string }> {
+  const result = await loadCoreExtensions({ host });
+  await runExtensionBoot();
+  assertRequiredExtensions();
+  return result;
 }
 
 /** Run shutdown hooks in reverse load order. Errors are logged, not thrown. */
@@ -439,4 +460,6 @@ export async function runExtensionShutdown(): Promise<void> {
 /** Test hook: forget all loaded extensions (does not unregister their tools). */
 export function _resetExtensionLoaderForTests(): void {
   _active.length = 0;
+  _loadFailures.clear();
+  _host = "gateway";
 }

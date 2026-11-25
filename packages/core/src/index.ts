@@ -49,7 +49,7 @@ import { initEphemeralStore, registerEphemeralCleanupCron, shutdownEphemeralStor
 import { loadDynamicTools, watchDynamicToolsDirectory, shutdownDynamicTools } from "./tools/dynamic-tools.js";
 import { loadPlugins, watchPluginsDirectory, stopPluginWatcher, resolvePluginsDir } from "./plugin/loader.js";
 import { existsSync, readdirSync } from "node:fs";
-import { loadCoreExtensions, runExtensionBoot, runExtensionShutdown } from "./extension/loader.js";
+import { assertRequiredExtensions, loadCoreExtensions, runExtensionBoot, runExtensionShutdown } from "./extension/loader.js";
 import { loadCheckpointsFromDisk } from "./swarm/checkpoints.js";
 import { closeGraphDb } from "./db/neo4j.js";
 import { initGraphSchema } from "./db/graph-schema.js";
@@ -220,6 +220,9 @@ export async function main() {
   } catch (err) {
     log.warn({ err }, "Core extension loader threw — continuing without extensions");
   }
+  // A broken extension does not take the gateway down, unless the product names it as required
+  // (product.json requiredExtensions): then the gateway does not start rather than serve without it.
+  assertRequiredExtensions();
 
   // Recover persisted dev sessions, capability gaps, and task checkpoints
   await loadPersistedSessions();
