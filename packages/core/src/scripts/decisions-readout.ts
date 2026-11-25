@@ -158,6 +158,9 @@ async function main(): Promise<number> {
   // Loaded without writing its compiled copy: from the repo root that is ./starlingai.json, the live gateway's config.
   const config = loadConfig({ skipCompiledWrite: true });
   config.workspacePath = outDir;
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   // The parsed arm must be the parsed call alone: no Laya, no readout wrapped around it.
   config.decisions.baseUrl = "";
   config.decisions.readout = { ...config.decisions.readout, defaultMode: "off", points: {} };

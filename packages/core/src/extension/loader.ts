@@ -53,7 +53,7 @@ import { registerManifestRoutePolicies, routePolicyUnknownRoles } from "../gatew
 import { registerManifestRpcPolicies } from "../gateway/rpc-policy.js";
 import { registerExtensionToolKeywords } from "../providers/embeddings.js";
 import { registerLlmBoundaryTransformer } from "../providers/llm-boundary.js";
-import { registerModelEndpointPolicy } from "../providers/endpoint-policy.js";
+import { markExtensionRegistered, registerModelEndpointPolicy } from "../providers/endpoint-policy.js";
 import {
   EXTENSION_AUDIT_EVENT_PATTERN,
   EXTENSION_NAME_PATTERN,
@@ -312,6 +312,9 @@ function registerExtension(ext: CoreExtension, source: string): void {
   for (const problem of registerManifestRpcPolicies(ext.name, ext.rpcPolicies)) {
     log.error({ extension: ext.name, problem }, "extension rpc policy is malformed");
   }
+
+  // Last: from here on the required-extension gate lets this process call models (providers/endpoint-policy.ts).
+  markExtensionRegistered(ext.name);
 }
 
 /**

@@ -29,6 +29,7 @@ import { INVALID_REQUIRED_EXTENSIONS, PRODUCT, reloadProduct } from "../product/
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const dirs: string[] = [];
+const productFileBefore = process.env["SAI_PRODUCT_FILE"];
 
 function extensionsDir(names: string[]): string {
   const dir = mkdtempSync(join(tmpdir(), "sai-ext-hosts-"));
@@ -43,7 +44,8 @@ function extensionsDir(names: string[]): string {
 
 afterEach(() => {
   delete process.env["SAI_EXTENSIONS_DIR"];
-  delete process.env["SAI_PRODUCT_FILE"];
+  if (productFileBefore === undefined) delete process.env["SAI_PRODUCT_FILE"];
+  else process.env["SAI_PRODUCT_FILE"] = productFileBefore;
   reloadProduct();
   setExtensionImporterForTests(null);
   _resetExtensionLoaderForTests();
@@ -179,5 +181,66 @@ describe("the entry points", () => {
   it("the stdio MCP server loads them before it connects a client", () => {
     const text = source("mcp-stdio.ts");
     before(text, 'await startCoreExtensions("mcp-stdio");', "await server.connect(transport);");
+  });
+
+  it("the gateway registers them before it builds a provider (their boot hooks run later)", () => {
+    const text = source("index.ts");
+    before(text, "await loadCoreExtensions();", "await initProviders();");
+    before(text, "await initProviders();", "await runExtensionBoot();");
+  });
+
+  // Every developer script that calls models in its own process, with the first statement that reaches a model.
+  // A script that should be here and is not still calls no model in a product with required extensions: the
+  // required-extension gate refuses it (providers/endpoint-policy.ts); this list keeps the shipped ones working.
+  const CLI_SCRIPTS: Array<[file: string, firstModelUse: string]> = [
+    ["agent/evaluation-cli.ts", "await getChatProvider().checkHealth()"],
+    ["agent/scene-evaluation-cli.ts", "await initProviders();"],
+    ["agent/routing-canary-cli.ts", "getEmbeddingProvider()"],
+    ["agent/routing-eval-cli.ts", "getEmbeddingProvider()"],
+    ["harness-lab/bootstrap.ts", "await initProviders();"],
+    ["scripts/image-agent-live-eval.ts", "await runAttempt("],
+    ["scripts/decisions-bench.ts", "resolveRoutingTierProvider();"],
+    ["scripts/decisions-bootstrap.ts", "resolveRoutingTierProvider();"],
+    ["scripts/decisions-readout.ts", "resolveRoutingTierProvider();"],
+    ["scripts/corrections-bench.ts", "await initProviders();"],
+    ["scripts/pre-router-bench.ts", "getEmbeddingProvider();"],
+    ["scripts/qa-verdict-eval.ts", "getChatProvider();"],
+    ["scripts/intent-bench.ts", "resolveRoutingTierProvider();"],
+  ];
+
+  it.each(CLI_SCRIPTS)("%s loads them (host \"cli\") before its first model call", (file, firstModelUse) => {
+    const text = source(file);
+    const load = 'startCoreExtensions("cli")';
+    expect(text.split(load).length - 1, `${file}: one load`).toBe(1);
+    // The first model use AFTER the definitions at the top: the call inside main()/run().
+    const at = text.indexOf(load);
+    const use = text.indexOf(firstModelUse, text.lastIndexOf("async function", at));
+    expect(use, `${file}: ${firstModelUse}`).toBeGreaterThan(-1);
+    expect(at, `${file}: load before ${firstModelUse}`).toBeLessThan(use);
+  });
+});
+
+describe("the loader and the required-extension gate", () => {
+  it("marks a registered extension, so the gate lets this process call models", async () => {
+    const { unregisteredRequiredExtensions, _resetModelEndpointPoliciesForTests } = await import("../providers/endpoint-policy.js");
+    _resetModelEndpointPoliciesForTests();
+    try {
+      expect(unregisteredRequiredExtensions(["fork"])).toEqual(["fork"]);
+      extensionsDir(["fork"]);
+      setExtensionImporterForTests(async () => ({ default: { name: "fork", version: "1.0.0" } }));
+      await loadCoreExtensions();
+      expect(unregisteredRequiredExtensions(["fork"])).toEqual([]);
+    } finally {
+      _resetModelEndpointPoliciesForTests();
+    }
+  });
+
+  it("does not mark an extension that failed to load", async () => {
+    const { unregisteredRequiredExtensions, _resetModelEndpointPoliciesForTests } = await import("../providers/endpoint-policy.js");
+    _resetModelEndpointPoliciesForTests();
+    extensionsDir(["fork"]);
+    setExtensionImporterForTests(async () => ({ default: { name: "fork" } }));
+    await loadCoreExtensions();
+    expect(unregisteredRequiredExtensions(["fork"])).toEqual(["fork"]);
   });
 });

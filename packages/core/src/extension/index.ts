@@ -173,8 +173,9 @@ export type ExtensionAgentRunAuthorizer = (run: ExtensionAgentRun) => string | u
  * The process an extension runs in. Every process that runs agents loads the extensions, so their tools,
  * guardrails, LLM-boundary transformers and policies hold there too; process-wide duties (timers, imports,
  * migrations, watchers) belong to the gateway, and a boot hook checks `ctx.host` to leave them to it.
+ * "cli" is a developer script that calls models in its own process (evaluations, benches, the harness lab).
  */
-export type ExtensionHost = "gateway" | "scene-worker" | "mcp-stdio";
+export type ExtensionHost = "gateway" | "scene-worker" | "mcp-stdio" | "cli";
 
 /** Per-extension context handed to routes/boot/shutdown. */
 export interface CoreExtensionContext {

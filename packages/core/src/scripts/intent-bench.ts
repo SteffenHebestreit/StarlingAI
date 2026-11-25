@@ -123,6 +123,9 @@ async function main(): Promise<number> {
   const config = loadConfig({ skipCompiledWrite: true });
   config.workspacePath = outDir;
   config.decisions.ledger = { ...config.decisions.ledger, enabled: false };
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
 
   // The cases.
   const files = args.cases ? args.cases.map(fromRoot) : [defaultCaseFile()];

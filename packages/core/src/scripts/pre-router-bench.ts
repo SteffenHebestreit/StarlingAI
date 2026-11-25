@@ -264,6 +264,9 @@ async function run(args: PreRouterBenchArgs): Promise<number> {
   // Loaded without its compiled copy: from the repo root that copy is ./starlingai.json, which the
   // live gateway reads through its mount. Everything that reads config at import comes after.
   const config = loadConfig({ skipCompiledWrite: true });
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   // No promoted agents and no tripped circuit breakers from the live workspace: the bench routes
   // over the catalog the labels were written against.
   config.workspacePath = outDir;

@@ -60,6 +60,9 @@ async function main(): Promise<void> {
 
   const config = loadConfig({ skipCompiledWrite: true });
   const { buildQaVerdictInstruction, parseQaVerdict, QA_VERDICT_SYSTEM_PROMPT } = await import("../agent/qa-delivery-loop.js");
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   const { formatQaSourceBlock } = await import("../agent/qa-source-block.js");
   const { QA_VERDICT_EVAL_SCENARIOS, EXPECTED_PASS } = await import("../agent/qa-verdict-eval-scenarios.js");
   const { getChatProvider, getChatProviderWithOverride } = await import("../providers/index.js");

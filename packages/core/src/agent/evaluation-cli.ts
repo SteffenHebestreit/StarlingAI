@@ -110,6 +110,9 @@ async function main(): Promise<void> {
   // crashing with a cryptic "Sub-agent error:" and a misleading clean-baseline verdict.
   // --via-gateway routes through the gateway, which the connection check below covers.
   if (!viaGateway) {
+    // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+    // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+    await (await import("../extension/loader.js")).startCoreExtensions("cli");
     try {
       const { getChatProvider } = await import("../providers/index.js");
       const health = await getChatProvider().checkHealth();

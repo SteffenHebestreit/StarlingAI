@@ -84,6 +84,9 @@ export async function startLabProcess(outDir: string): Promise<LabProcess> {
   setSkillSnapshot(skillSnapshot);
   await import("../tools/register-builtins.js");
   const { initProviders } = await import("../providers/index.js");
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   await initProviders();
   // initProviders starts the agent index and does not wait for it: the first attempt would route
   // cold and get no capsule (harness-lab/warmup.ts).
