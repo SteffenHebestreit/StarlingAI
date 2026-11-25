@@ -72,6 +72,7 @@ import { readBodyWithin, sendChunkedTtsRequests } from "../multimodal/tts-chunki
 import { hubVoiceFor, requestHubSpeech, type HubConnection, type HubVoice } from "../multimodal/tts-stt-gateway.js";
 import { HubVoiceError, cancelTraining, cloneHubVoice, deleteHubVoice, designHubVoice, listTrainingJobs, startTraining } from "../multimodal/tts-stt-voices.js";
 import { resolveProviderEndpointForModel, syncChatProviderRuntimeStatus } from "../providers/index.js";
+import { assertModelEndpointAllowed, modelEndpointRefusal, ModelEndpointRefusedError } from "../providers/endpoint-policy.js";
 import { logAudit } from "../audit/logger.js";
 import { checkInput } from "../guardrails/input.js";
 import { jobTaskParams, screenWorkflowParams, templateParamNames, workflowParamRefusalMessage } from "../guardrails/workflow-params.js";
@@ -2049,6 +2050,8 @@ export function createGateway() {
           { baseUrl: multimodalConfig.files.visionBaseUrl, apiKey: multimodalConfig.files.visionApiKey },
           getConfig(),
         );
+        // A refused vision endpoint (providers/endpoint-policy.ts) fails like an unreachable one: nothing is sent.
+        assertModelEndpointAllowed({ purpose: "vision", providerId: visionEndpoint.providerId, model: multimodalConfig.files.visionModel, baseUrl: visionEndpoint.baseUrl });
         const visionBaseUrl = visionEndpoint.baseUrl.replace(/\/$/, "");
         const visionApiKey = visionEndpoint.apiKey;
         // Strip provider prefix (e.g. "lmstudio/qwen2-vl-7b-instruct" → "qwen2-vl-7b-instruct")
@@ -2698,6 +2701,8 @@ export function createGateway() {
       },
       cfg,
     );
+    const visionRefusal = modelEndpointRefusal({ purpose: "vision", providerId: visionEndpoint.providerId, model: visionModelRaw, baseUrl: visionEndpoint.baseUrl });
+    if (visionRefusal) return c.json({ error: new ModelEndpointRefusedError(visionRefusal).message }, 502);
     const visionBaseUrl = visionEndpoint.baseUrl.replace(/\/$/, "");
     const visionApiKey = visionEndpoint.apiKey;
 

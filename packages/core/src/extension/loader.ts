@@ -21,7 +21,9 @@
  *   - a tool whose `refuse` is not a function, or whose approval policy is
  *     malformed, is not registered;
  *   - an `authorizeToolCall` or `authorizeAgentRun` that is not a function
- *     refuses every tool call or agent run.
+ *     refuses every tool call or agent run;
+ *   - a `modelEndpointPolicy` without a `check` function refuses every
+ *     model endpoint.
  *
  * Discovery root resolution:
  *   1. `SAI_EXTENSIONS_DIR` env var (tests / unusual layouts)
@@ -44,6 +46,7 @@ import { registerManifestRoutePolicies, routePolicyUnknownRoles } from "../gatew
 import { registerManifestRpcPolicies } from "../gateway/rpc-policy.js";
 import { registerExtensionToolKeywords } from "../providers/embeddings.js";
 import { registerLlmBoundaryTransformer } from "../providers/llm-boundary.js";
+import { registerModelEndpointPolicy } from "../providers/endpoint-policy.js";
 import {
   EXTENSION_AUDIT_EVENT_PATTERN,
   EXTENSION_NAME_PATTERN,
@@ -200,6 +203,16 @@ function registerExtension(ext: CoreExtension, source: string): void {
 
   if (ext.llmBoundary) {
     registerLlmBoundaryTransformer(ext.name, ext.llmBoundary);
+  }
+
+  // A policy only restricts, so one left behind by an extension that fails further down still only refuses (as a
+  // route policy). One without a check function does not fail the load (module comment): asked, it throws, and a
+  // policy that throws refuses the endpoint, so it refuses every one.
+  if (ext.modelEndpointPolicy !== undefined) {
+    if (typeof (ext.modelEndpointPolicy as { check?: unknown } | null)?.check !== "function") {
+      log.error({ extension: ext.name }, "extension modelEndpointPolicy has no check function; it refuses every model endpoint until it is fixed");
+    }
+    registerModelEndpointPolicy(ext.name, ext.modelEndpointPolicy);
   }
 
   const toolNames: string[] = [];

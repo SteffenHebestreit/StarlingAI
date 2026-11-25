@@ -10,6 +10,14 @@ import { markRuntimeComponentAttempt, markRuntimeComponentFailure, markRuntimeCo
 import { logAudit } from "../audit/logger.js";
 import type { Config, ModelConfig, ModelPreset } from "../config/schema.js";
 import { wrapProviderWithBoundary } from "./llm-boundary.js";
+import {
+  RefusedChatProvider,
+  firstModelEndpointRefusal,
+  modelEndpointPolicyGeneration,
+  modelEndpointRefusal,
+  refuseProviderCalls,
+  type ModelEndpointRefusal,
+} from "./endpoint-policy.js";
 
 const log = childLogger("providers");
 
@@ -212,9 +220,21 @@ function anthropicDefaultModel(config: Config): string {
   return config.providers.anthropic?.defaultModel ?? ANTHROPIC_FALLBACK_DEFAULT_MODEL;
 }
 
+/** Whether the model-endpoint policies (endpoint-policy.ts) allow a preset's model as the primary chat endpoint. A
+ *  preset they refuse is not offered: the dashboard switch and the chat tool both choose from listModelPresets. */
+function presetAllowed(primary: string, config: Config): boolean {
+  let endpoint: ResolvedProviderEndpoint;
+  try {
+    endpoint = resolveEndpointForProviderModel(primary, {}, config, "primary");
+  } catch {
+    return false;
+  }
+  return modelEndpointRefusal(chatTarget(endpoint)) === null;
+}
+
 /** All switchable presets: configured `agents.defaults.modelPresets` plus an
  *  implicit "claude" preset whenever Claude is usable (config credential or a
- *  browser-connected subscription token). */
+ *  browser-connected subscription token), less those a model-endpoint policy refuses. */
 export function listModelPresets(config: Config = getConfig()): ModelPresetDescriptor[] {
   const configured = config.agents.defaults.modelPresets ?? {};
   const presets: ModelPresetDescriptor[] = Object.entries(configured).map(([name, preset]) => ({
@@ -231,7 +251,7 @@ export function listModelPresets(config: Config = getConfig()): ModelPresetDescr
       implicit: true,
     });
   }
-  return presets;
+  return presets.filter((preset) => presetAllowed(preset.primary, config));
 }
 
 export function findModelPreset(name: string, config: Config = getConfig()): ModelPreset | null {
@@ -326,9 +346,31 @@ export function resolveEmbeddingEndpoint(modelConfig: ModelConfig, config: Confi
   };
 }
 
+/** A chat-chain endpoint as the model-endpoint policies judge it (no credential). */
+function chatTarget(endpoint: ResolvedProviderEndpoint) {
+  return { purpose: "chat" as const, providerId: endpoint.providerId, model: endpoint.model, baseUrl: endpoint.baseUrl, priority: endpoint.priority };
+}
+
+/**
+ * The first model-endpoint policy refusal for the chain `modelConfig` resolves to (endpoint-policy.ts), or null. The
+ * check createChatProvider makes, exported for paths that hand the chain to another process without building a
+ * provider here (the containerized sub-agent dispatch: the worker loads no extensions, so it cannot judge).
+ */
+export function providerChainRefusal(
+  modelConfig: ModelConfig,
+  endpoint = resolveProviderEndpoint(modelConfig),
+  config: Config = getConfig(),
+): ModelEndpointRefusal | null {
+  return firstModelEndpointRefusal(resolveProviderChain(modelConfig, config, endpoint).map(chatTarget));
+}
+
 export function createChatProvider(modelConfig: ModelConfig, endpoint = resolveProviderEndpoint(modelConfig)): ChatProvider {
   const config = getConfig();
   const chain = resolveProviderChain(modelConfig, config, endpoint);
+  // Every endpoint of the chain is judged before anything is built: one refused endpoint refuses the chain, and the
+  // provider returned then fails every call without contacting any endpoint (endpoint-policy.ts).
+  const refusal = firstModelEndpointRefusal(chain.map(chatTarget));
+  if (refusal) return new RefusedChatProvider(refusal);
   const bindings: FailoverProviderBinding[] = chain.map((resolved): FailoverProviderBinding => {
     const perEndpointModelConfig: ModelConfig = {
       ...modelConfig,
@@ -357,7 +399,9 @@ export function getChatProvider(): ChatProvider {
   const config = getConfig();
   const modelConfig = applyActiveModelPreset(config.agents.defaults.model, config);
   const endpoint = resolveProviderEndpoint(modelConfig, config);
-  const signature = JSON.stringify({ endpoint, modelConfig });
+  // The policy generation is part of the signature: the provider is first built at startup, before the extensions
+  // (and their endpoint policies) are loaded, and must be built and judged again once they are.
+  const signature = JSON.stringify({ endpoint, modelConfig, policies: modelEndpointPolicyGeneration() });
 
   if (_chatProvider && _chatProviderSignature === signature) return _chatProvider;
 
@@ -446,15 +490,19 @@ export function getEmbeddingProvider(): LMStudioProvider {
   // default model / embeddingModel against an OpenAI-compatible endpoint.
   const modelConfig = config.agents.defaults.model;
   const endpoint = resolveEmbeddingEndpoint(modelConfig, config);
-  const signature = JSON.stringify({ endpoint, embeddingModel: modelConfig.embeddingModel });
+  const signature = JSON.stringify({ endpoint, embeddingModel: modelConfig.embeddingModel, policies: modelEndpointPolicyGeneration() });
 
   if (_embeddingProvider && _embeddingProviderSignature === signature) return _embeddingProvider;
 
   _embeddingProviderSignature = signature;
-  _embeddingProvider = new LMStudioProvider(endpoint.baseUrl, endpoint.apiKey, modelConfig, {
+  const provider = new LMStudioProvider(endpoint.baseUrl, endpoint.apiKey, modelConfig, {
     timeoutMs: endpoint.timeoutMs,
     maxRetries: endpoint.maxRetries,
   });
+  // A refused embedding endpoint keeps the provider type (callers use it as LMStudioProvider) but every request
+  // fails with the refusal, as an unreachable embedding model fails (endpoint-policy.ts).
+  const refusal = modelEndpointRefusal({ purpose: "embedding", providerId: endpoint.providerId, model: endpoint.model, baseUrl: endpoint.baseUrl });
+  _embeddingProvider = refusal ? refuseProviderCalls(provider, refusal) : provider;
   return _embeddingProvider;
 }
 

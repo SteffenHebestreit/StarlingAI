@@ -34,8 +34,10 @@ import type { RoutePolicy as RoutePolicyDef } from "../gateway/route-policies.js
 import type { RpcPolicyDef } from "../gateway/rpc-policy.js";
 import type { LlmBoundaryTransformer } from "../providers/llm-boundary.js";
 import type { ToolApprovalPolicy } from "../guardrails/tool-tiers.js";
+import type { ModelEndpointPolicy, ModelEndpointTarget, ModelEndpointVerdict } from "../providers/endpoint-policy.js";
 
 export type { LlmBoundaryTransformer };
+export type { ModelEndpointPolicy, ModelEndpointTarget, ModelEndpointVerdict };
 
 export type { RoutePolicyDef, RpcPolicyDef };
 
@@ -247,6 +249,14 @@ export interface CoreExtension {
    * (afterResponse, fails open). See providers/llm-boundary.ts.
    */
   llmBoundary?: LlmBoundaryTransformer;
+  /**
+   * Which model endpoints this process may send to: every chat-chain endpoint (default model, fallbacks, presets,
+   * tiers, per-agent models, containerized sub-agents), the embedding, vision, reranker and moderation endpoints
+   * are judged by it before anything is sent; a refusal fails closed, and a preset it refuses is not offered. A
+   * policy that throws refuses the endpoint, and one without a check function refuses every endpoint (logged at boot,
+   * the extension still loads). See providers/endpoint-policy.ts.
+   */
+  modelEndpointPolicy?: ModelEndpointPolicy;
   /** Guardrail pipeline hooks, appended after built-ins. */
   guardrails?: ExtensionGuardrailHooks;
   /**
