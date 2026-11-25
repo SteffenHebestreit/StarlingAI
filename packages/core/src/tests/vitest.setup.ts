@@ -27,6 +27,7 @@ import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeEach } from "vitest";
+import { _standInForRequiredExtensionsForTests } from "../providers/endpoint-policy.js";
 
 import { PRODUCT } from "../product/index.js";
 
@@ -67,6 +68,16 @@ afterEach(ensureUserMemoryRedirected);
 if (!process.env["SAI_CRED_STORE"]?.trim()) {
   process.env["SAI_CRED_STORE"] = join(mkdtempSync(join(tmpdir(), "sai-test-credentials-")), "credentials.enc");
 }
+
+// ── Required extensions ───────────────────────────────────────────────────────
+//
+// A product's required extensions (product.json requiredExtensions) gate every model endpoint in a process that has
+// not registered them (providers/endpoint-policy.ts). The test process stands in for one that has: before each test
+// the required ones count as registered, so the suite runs under a fork's identity (SAI_PRODUCT_FILE, or a fork's
+// own product.json) as it runs upstream. The set is process-wide, so re-evaluated modules see it too. Tests of the
+// gate itself clear it with _resetModelEndpointPoliciesForTests().
+_standInForRequiredExtensionsForTests();
+beforeEach(_standInForRequiredExtensionsForTests);
 
 // ── Network isolation ─────────────────────────────────────────────────────────
 //

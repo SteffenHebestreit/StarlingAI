@@ -55,6 +55,9 @@ async function main(): Promise<number> {
   const { loadConfig } = await import("../config/loader.js");
   loadConfig({ skipCompiledWrite: true });
   const { initProviders } = await import("../providers/index.js");
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   await initProviders();
   const { resolveRoutingTierProvider, routingTierModelId } = await import("../agent/routing-tier-provider.js");
   const { CORRECTION_JUDGE_SYSTEM, correctionJudgeUser, parseCorrectionVerdict } = await import("../agent/user-correction.js");

@@ -23,10 +23,16 @@
  * A policy that throws counts as a refusal. With no policy registered every endpoint is allowed (the upstream default).
  *
  * Not judged here: services that call models on their own (the RAG service, a file converter with its own vision
- * model), the decision service, image generation and the speech endpoints; and processes that load no extensions,
- * such as the standalone scene worker.
+ * model), the decision service, image generation and the speech endpoints.
+ *
+ * Required extensions gate every endpoint. A product that names core extensions in product.json
+ * (`requiredExtensions`) gets no model call in a process that has not registered them, whatever the process is
+ * (the gateway, a worker, a developer script, one added later): without them the call would go out without their
+ * LLM boundary and endpoint policies. That refusal comes first and fails closed like any other; the extension loader
+ * marks each registered extension (markExtensionRegistered).
  */
 import { childLogger } from "../logger.js";
+import { PRODUCT } from "../product/index.js";
 import type { ChatProvider, LLMResponse, StreamChunk } from "./lmstudio.js";
 
 const log = childLogger("model-endpoint-policy");
@@ -89,6 +95,16 @@ export class ModelEndpointRefusedError extends Error {
 
 const _policies: Array<{ source: string; policy: ModelEndpointPolicy }> = [];
 let _generation = 0;
+/**
+ * Core extensions registered in this process (for the required-extension gate). Kept on globalThis: it is a fact
+ * about the process, and a second instance of this module (re-evaluated modules in a test run, src and dist side
+ * by side) must see the same answer rather than an empty set.
+ */
+const REGISTERED_KEY = Symbol.for("starlingai.registeredCoreExtensions");
+function registeredExtensions(): Set<string> {
+  const holder = globalThis as unknown as Record<symbol, Set<string> | undefined>;
+  return (holder[REGISTERED_KEY] ??= new Set<string>());
+}
 
 /** @internal extension-loader-only. */
 export function registerModelEndpointPolicy(source: string, policy: ModelEndpointPolicy): void {
@@ -96,18 +112,43 @@ export function registerModelEndpointPolicy(source: string, policy: ModelEndpoin
   _generation++;
 }
 
+/** @internal extension-loader-only: `name` is registered in this process (its boundary and policies are in place). */
+export function markExtensionRegistered(name: string): void {
+  if (registeredExtensions().has(name)) return;
+  registeredExtensions().add(name);
+  _generation++;
+}
+
+/** The source name of a refusal by the required-extension gate (not an extension's policy). */
+export const REQUIRED_EXTENSIONS_SOURCE = "requiredExtensions";
+
+/** The product's required extensions this process has not registered (product.json requiredExtensions). */
+export function unregisteredRequiredExtensions(required: readonly string[] = PRODUCT.requiredExtensions): string[] {
+  const registered = registeredExtensions();
+  return required.filter((name) => !registered.has(name));
+}
+
 /**
- * Changes whenever the set of policies changes. Cached providers carry it in their signature: the chat provider is
- * first built at startup BEFORE the extensions are loaded, and without this a provider built then would be served,
- * unjudged, for the life of the process.
+ * Changes whenever the policies or the registered extensions change. Cached providers carry it in their signature:
+ * the chat provider is first built at startup BEFORE the extensions are loaded, and without this a provider built
+ * then would be served, unjudged, for the life of the process.
  */
-export function modelEndpointPolicyGeneration(): number {
-  return _generation;
+export function modelEndpointPolicyGeneration(): string {
+  return `${_generation}:${[...registeredExtensions()].sort().join(",")}`;
+}
+
+/**
+ * Test hook (the suite's setup, tests/vitest.setup.ts): the test process stands in for one that has registered the
+ * product's required extensions, so the suite runs under a fork's identity as it runs upstream.
+ */
+export function _standInForRequiredExtensionsForTests(): void {
+  for (const name of PRODUCT.requiredExtensions) markExtensionRegistered(name);
 }
 
 /** Test hook. */
 export function _resetModelEndpointPoliciesForTests(): void {
   _policies.length = 0;
+  registeredExtensions().clear();
   _generation++;
   _lastLogged.clear();
 }
@@ -129,8 +170,26 @@ function logRefusal(refusal: ModelEndpointRefusal): void {
   );
 }
 
-/** The first policy refusal for `target`, or null when every registered policy allows it. Fails closed. */
+/**
+ * The first refusal for `target`, or null when it may receive traffic. The required-extension gate first, then every
+ * registered policy in order. Fails closed.
+ */
 export function modelEndpointRefusal(target: ModelEndpointTarget): ModelEndpointRefusal | null {
+  const missing = unregisteredRequiredExtensions();
+  if (missing.length > 0) {
+    const several = missing.length > 1;
+    const refusal = {
+      source: REQUIRED_EXTENSIONS_SOURCE,
+      reason:
+        `${PRODUCT.name} requires the core extension${several ? "s" : ""} ${missing.join(", ")} (product.json ` +
+        `requiredExtensions), and this process has not loaded ${several ? "them" : "it"}: no model call goes out ` +
+        `without ${several ? "their" : "its"} LLM boundary and endpoint policies. A script loads the extensions with ` +
+        "startCoreExtensions (extension/loader.ts).",
+      target,
+    };
+    logRefusal(refusal);
+    return refusal;
+  }
   for (const { source, policy } of _policies) {
     let verdict: ModelEndpointVerdict;
     try {

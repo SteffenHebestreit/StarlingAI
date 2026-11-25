@@ -200,6 +200,9 @@ async function main(): Promise<number> {
   const config = loadConfig({ skipCompiledWrite: true });
   config.workspacePath = outDir;
   config.decisions.baseUrl = useLaya ? layaUrl : "";
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   // --protocol systemone: the Laya arm asks the decision model --model at --laya-url's /v1/systemone
   // (decisions.systemOne, laya-client.ts) instead of the sidecar.
   const protocol = values.get("protocol");

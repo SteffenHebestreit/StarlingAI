@@ -1072,6 +1072,9 @@ async function main(): Promise<void> {
   // Loaded without its compiled copy, before the two imports that would load it with one (above).
   const config = loadConfig({ skipCompiledWrite: true });
   ({ runSubAgentWithStats } = await import("../agent/sub-agent.js"));
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   // The whole built-in tool surface, as the in-process agent eval registers it: the agent under test
   // must call its real tools, not whatever a partial import happened to register.
   await import("../tools/register-builtins.js");

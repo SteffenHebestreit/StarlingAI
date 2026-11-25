@@ -71,6 +71,10 @@ const providers = await import("../providers/index.js");
 const policy = await import("../providers/endpoint-policy.js");
 const { LMStudioProvider } = await import("../providers/lmstudio.js");
 const { FailoverChatProvider } = await import("../providers/failover.js");
+const product = await import("../product/index.js");
+const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const { join } = await import("node:path");
 
 type Target = import("../providers/endpoint-policy.js").ModelEndpointTarget;
 
@@ -271,6 +275,60 @@ describe("the side paths: nothing is sent to a refused endpoint", () => {
     policy.registerModelEndpointPolicy("test", privateOnly());
     await expect(analyzeImageBytes(new Uint8Array([1, 2, 3]), "image/png", "lmstudio/qwen", "Was steht da?")).rejects.toBeInstanceOf(policy.ModelEndpointRefusedError);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("the required-extension gate (product.json requiredExtensions)", () => {
+  const productFileBefore = process.env["SAI_PRODUCT_FILE"];
+  let dir = "";
+
+  function requireExtensions(names: string[]): void {
+    dir = mkdtempSync(join(tmpdir(), "sai-product-"));
+    writeFileSync(join(dir, "product.json"), JSON.stringify({ name: "Fork", requiredExtensions: names }));
+    process.env["SAI_PRODUCT_FILE"] = join(dir, "product.json");
+    product.reloadProduct();
+  }
+
+  afterEach(() => {
+    if (productFileBefore === undefined) delete process.env["SAI_PRODUCT_FILE"];
+    else process.env["SAI_PRODUCT_FILE"] = productFileBefore;
+    product.reloadProduct();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = "";
+  });
+
+  it("refuses every model endpoint in a process that has not registered a required extension", async () => {
+    requireExtensions(["fork"]);
+    const chat = providers.createChatProvider(active.agents.defaults.model);
+    expect(chat).toBeInstanceOf(policy.RefusedChatProvider);
+    await expect(chat.complete([], [])).rejects.toThrow(/Fork requires the core extension fork \(product\.json requiredExtensions\), and this process has not loaded it/);
+    await expect(providers.getEmbeddingProvider().embed(["x"], "embed")).rejects.toBeInstanceOf(policy.ModelEndpointRefusedError);
+    expect(providers.providerChainRefusal(active.agents.defaults.model)?.source).toBe(policy.REQUIRED_EXTENSIONS_SOURCE);
+    expect(policy.modelEndpointRefusal({ purpose: "rerank", baseUrl: "http://10.0.0.5:80" })?.source).toBe(policy.REQUIRED_EXTENSIONS_SOURCE);
+  });
+
+  it("comes before the policies: a policy that allows everything does not lift it", () => {
+    requireExtensions(["fork"]);
+    policy.registerModelEndpointPolicy("lenient", { check: () => ({ allowed: true }) });
+    expect(providers.createChatProvider(active.agents.defaults.model)).toBeInstanceOf(policy.RefusedChatProvider);
+  });
+
+  it("opens once the extension is registered, and the provider cached before is judged again", () => {
+    requireExtensions(["fork", "other"]);
+    const before = providers.getChatProvider();
+    expect(before).toBeInstanceOf(policy.RefusedChatProvider);
+    expect(policy.unregisteredRequiredExtensions()).toEqual(["fork", "other"]);
+    policy.markExtensionRegistered("fork");
+    expect(providers.getChatProvider()).toBeInstanceOf(policy.RefusedChatProvider);
+    policy.markExtensionRegistered("other");
+    const after = providers.getChatProvider();
+    expect(after).not.toBeInstanceOf(policy.RefusedChatProvider);
+    expect(after).not.toBe(before);
+  });
+
+  it("is open when the product requires nothing (upstream)", () => {
+    requireExtensions([]);
+    expect(providers.createChatProvider(active.agents.defaults.model)).not.toBeInstanceOf(policy.RefusedChatProvider);
   });
 });
 

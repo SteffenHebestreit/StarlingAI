@@ -146,6 +146,21 @@ export async function main() {
   // no account holds, which grant nothing any more (a channel sender needs `principal:<raw>`).
   reportBareAclEntries();
 
+  // Register the first-party core extensions (src/extensions/<name>/ — fork-owned domain packages; see
+  // extension/index.ts) before the providers are built: their LLM-boundary transformers and endpoint policies
+  // must be in place for the first model call, and a product's required extensions gate every model endpoint
+  // (providers/endpoint-policy.ts). Registration adds their tools, tiers, roles, guardrail hooks and audit
+  // events; their boot hooks run further down, once the subsystems they use are up. Fault-isolated per
+  // extension, so a broken extension cannot take down the gateway (unless the product requires it, below).
+  try {
+    const ext = await loadCoreExtensions();
+    if (ext.loaded > 0 || ext.failed > 0) {
+      log.info({ loaded: ext.loaded, failed: ext.failed, dir: ext.dir }, "Core extension loader complete");
+    }
+  } catch (err) {
+    log.warn({ err }, "Core extension loader threw — continuing without extensions");
+  }
+
   // Check LLM provider health
   await initProviders();
   const bootEndpoints = await syncModelEndpointRuntimeStatus();
@@ -206,19 +221,12 @@ export async function main() {
     } catch { /* best-effort warning only */ }
   }
 
-  // Load first-party core extensions (src/extensions/<name>/ — fork-owned
-  // domain packages; see extension/index.ts). Registration adds their tools,
-  // tiers, roles, guardrail hooks, and audit events; boot hooks then run their
-  // async init (db schemas, knowledge loads). Both phases are per-extension
-  // fault-isolated, so a broken extension cannot take down the gateway.
+  // The core extensions' boot hooks (registered above): their async init (db schemas, knowledge loads),
+  // fault-isolated per extension.
   try {
-    const ext = await loadCoreExtensions();
-    if (ext.loaded > 0 || ext.failed > 0) {
-      log.info({ loaded: ext.loaded, failed: ext.failed, dir: ext.dir }, "Core extension loader complete");
-    }
     await runExtensionBoot();
   } catch (err) {
-    log.warn({ err }, "Core extension loader threw — continuing without extensions");
+    log.warn({ err }, "Core extension boot threw — continuing without extensions");
   }
   // A broken extension does not take the gateway down, unless the product names it as required
   // (product.json requiredExtensions): then the gateway does not start rather than serve without it.
