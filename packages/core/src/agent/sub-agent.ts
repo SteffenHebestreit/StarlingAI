@@ -97,6 +97,7 @@ import { formatFlowMemoryGuidance } from "./flow-memory.js";
 import { acquireSlot, releaseSlot, DEFAULT_CONCURRENCY } from "../swarm/concurrency.js";
 import { applyActiveModelPreset, createChatProvider, getChatProviderForTier, providerChainRefusal, resolveProviderEndpoint, tierModelDefaults } from "../providers/index.js";
 import { ModelEndpointRefusedError } from "../providers/endpoint-policy.js";
+import { hasLlmBoundaryTransformers } from "../providers/llm-boundary.js";
 import { loadTurnPlan } from "./turn-plan.js";
 import { computerSessionManager } from "./computer-session.js";
 import { browserSessionManager } from "./browser-session.js";
@@ -205,7 +206,7 @@ import {
   stripHallucinatedToolTags,
   type SubAgentOutcome,
 } from "./sub-agent-interruption.js";
-import { stateDirNames } from "../product/index.js";
+import { PRODUCT, stateDirNames } from "../product/index.js";
 
 // Re-export pure helpers that were extracted from this module so existing
 // importers (and tests) of "../agent/sub-agent.js" keep working unchanged.
@@ -3575,6 +3576,14 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // The worker process loads no extensions, so it cannot judge the model endpoints it is handed: the parent judges
       // the chain here (providers/endpoint-policy.ts), and a refused chain is a failed delegation, like the one above.
       const chainRefusal = providerChainRefusal(modelConfig, providerEndpoint);
+      // Nor can the worker apply the LLM-boundary transformers this process applies to every model call (a fork's
+      // pseudonymization), or load the extensions a product requires. While either is in play, a containerized run
+      // would send the task and its context to the model untransformed: refused, as a failed delegation.
+      const workerGap = hasLlmBoundaryTransformers()
+        ? "this process passes every model call through registered LLM-boundary transformers, which the agent-worker (it loads no extensions) cannot apply"
+        : PRODUCT.requiredExtensions.length > 0
+          ? `the product requires the core extensions ${PRODUCT.requiredExtensions.join(", ")} (product.json requiredExtensions), and the agent-worker loads none`
+          : null;
       let containerRun;
       if (chainRefusal) {
         containerRun = {
@@ -3591,6 +3600,12 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           { agentName: opts.agentName, missing: missingWorkerTools.slice(0, 20), declared: agentCfg.tools!.length },
           "Refusing containerized dispatch — the agent-worker registers none of this agent's tools",
         );
+      } else if (workerGap) {
+        containerRun = {
+          output: `Sub-agent '${opts.agentName}' container error: containerized dispatch refused: ${workerGap}. Run this agent in process (container.disabled).`,
+          metrics: { containerRuntimeMs: 0, heartbeatSupported: false },
+        };
+        log.error({ agentName: opts.agentName }, "Refusing containerized dispatch — the agent-worker cannot apply this process's LLM boundary or required extensions");
       } else {
         const maxConcurrent = agentCfg.maxConcurrent ?? DEFAULT_CONCURRENCY;
         await acquireSlot(opts.agentName, maxConcurrent, opts.parentSessionId);

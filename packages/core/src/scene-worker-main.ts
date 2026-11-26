@@ -75,16 +75,17 @@ export async function main() {
   // extension's credential backend is the only store its accounts are in. Registered first (imports only), before
   // anything here runs work for an account; booted once providers are up, as the gateway does; checked before any
   // job, channel or MCP bridge runs. `ctx.host` tells a boot hook to leave process-wide duties to the gateway.
+  // The audit sink first, so the extensions' load and boot failures (and a refused start) reach it too.
+  await initPostgresAudit();
   const extensions = await loadCoreExtensions({ host: "scene-worker" });
   if (extensions.loaded > 0 || extensions.failed > 0) log.info(extensions, "Core extension loader complete");
 
   startEventLoopMonitor();
   startProviderActivityMonitor();
   startRecoveryMetrics();
-  await initPostgresAudit();
   await initProviders();
   await runExtensionBoot();
-  assertRequiredExtensions();
+  await assertRequiredExtensions();
   syncWebhookTools();
   await initMcpServers();
   await syncAllChannels();

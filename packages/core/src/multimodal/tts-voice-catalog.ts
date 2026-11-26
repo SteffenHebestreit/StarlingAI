@@ -16,6 +16,7 @@ import {
   upstreamHeaders,
   upstreamUrl,
 } from "../gateway/upstream-http.js";
+import { assertSpeechEndpointAllowed } from "./speech-endpoint.js";
 
 export interface TtsCatalogConfig {
   api: "qwen-compatible" | "openai-compatible" | "tts-stt-gateway";
@@ -25,6 +26,8 @@ export interface TtsCatalogConfig {
 }
 
 export async function fetchTtsVoiceCatalog(config: TtsCatalogConfig): Promise<Record<string, unknown>> {
+  // A refused speech host gets no request and no key, not even for its catalog (asked as an inquiry).
+  assertSpeechEndpointAllowed(config.baseUrl, { inquiry: true });
   if (config.api === "tts-stt-gateway") {
     const { voices, engines } = await fetchHubVoiceCatalog(config);
     return { voices, engines, speakers: [], models: {} };

@@ -20,6 +20,7 @@
  */
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
+import { assertModelEndpointAllowed } from "../providers/endpoint-policy.js";
 
 const log = childLogger("retrieval:engram");
 
@@ -106,10 +107,19 @@ async function engramFetch(
   if (!opts?.bypassBreaker && engramInCooldown()) {
     throw new Error(`engram circuit open — skipping ${path} (last failure ${Math.round((Date.now() - _engramFailureAt!) / 1000)}s ago; retries after ${ENGRAM_BREAKER_COOLDOWN_MS / 1000}s)`);
   }
+  // Staff queries and documents go to engram, which embeds and summarizes them with its own models: it gets them
+  // only where the model-endpoint policies allow its endpoint (providers/endpoint-policy.ts, purpose "retrieval").
+  // The health probe asks as an inquiry. A refusal throws before the breaker is touched: engram is not down.
+  assertModelEndpointAllowed({
+    purpose: "retrieval",
+    baseUrl: getConfig().retrieval.documentRag.engramBaseUrl,
+    ...(path === "/health" ? { inquiry: true } : {}),
+  });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(engramUrl(path), { ...init, headers: { ...engramHeaders(), ...(init.headers ?? {}) }, signal: controller.signal });
+    // No redirect is followed: the body goes only to the judged host (a 3xx reads as a failed request).
+    const res = await fetch(engramUrl(path), { ...init, redirect: "manual", headers: { ...engramHeaders(), ...(init.headers ?? {}) }, signal: controller.signal });
     _engramFailureAt = null; // reachable (any response) → close the breaker
     return res;
   } catch (err) {

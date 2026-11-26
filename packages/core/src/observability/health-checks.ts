@@ -24,6 +24,7 @@ import { getAuditWriteStatus } from "../audit/logger.js";
 import { browserSessionManager } from "../agent/browser-session.js";
 import { engramConfigured, engramHealth } from "../retrieval/engram.js";
 import { layaConfigured, layaHealth } from "../decisions/laya-client.js";
+import { modelEndpointRefusal, ModelEndpointRefusedError } from "../providers/endpoint-policy.js";
 
 const log = childLogger("health-checks");
 
@@ -288,6 +289,11 @@ async function checkPrimaryModel(): Promise<SubsystemCheck> {
     ]);
     const cfg = getConfig();
     const endpoint = resolveProviderEndpoint(cfg.agents.defaults.model, cfg);
+    // A refused endpoint is not probed and does not read as up (providers/endpoint-policy.ts, as an inquiry).
+    const refusal = modelEndpointRefusal({ purpose: "chat", providerId: endpoint.providerId, model: endpoint.model, baseUrl: endpoint.baseUrl, priority: "primary", inquiry: true });
+    if (refusal) {
+      return { name: "primary_model", status: "unavailable", detail: new ModelEndpointRefusedError(refusal).message };
+    }
     if (endpoint.providerId === "anthropic") {
       return { name: "primary_model", status: "ok", detail: "hosted provider (Anthropic) — not actively probed" };
     }

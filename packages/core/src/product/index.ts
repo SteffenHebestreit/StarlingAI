@@ -120,7 +120,7 @@ export function resolveProductFile(): string | null {
     const p = isAbsolute(fromEnv) ? fromEnv : resolve(process.cwd(), fromEnv);
     if (existsSync(p)) return p;
     // An explicitly configured file that doesn't exist is a setup error worth surfacing.
-    console.warn(`[product] SAI_PRODUCT_FILE points at missing file: ${p} — using defaults`);
+    console.warn(`[product] SAI_PRODUCT_FILE points at missing file: ${p} — using defaults, and every agent process will refuse to start`);
     return null;
   }
   const cwdFile = resolve(process.cwd(), "product.json");
@@ -131,16 +131,27 @@ export function resolveProductFile(): string | null {
   return null;
 }
 
+/**
+ * Stands in for the required extensions of a product whose identity could not be read: SAI_PRODUCT_FILE names a file
+ * that does not exist, or the product file does not parse. Such a setup is broken, and it must not lose the product's
+ * requirements on the way (no extension has this name, so every agent process refuses to start and names it). With no
+ * product file at all and no SAI_PRODUCT_FILE, the defaults apply as before (upstream).
+ */
+export const UNREADABLE_PRODUCT_FILE = "(the product file could not be read)";
+
 function loadProduct(): ProductIdentity {
   const file = resolveProductFile();
-  if (!file) return { ...STARLINGAI_DEFAULTS, theme: { ...STARLINGAI_DEFAULTS.theme } };
+  if (!file) {
+    const explicit = Boolean(process.env["SAI_PRODUCT_FILE"]?.trim());
+    return { ...STARLINGAI_DEFAULTS, theme: { ...STARLINGAI_DEFAULTS.theme }, requiredExtensions: explicit ? [UNREADABLE_PRODUCT_FILE] : [] };
+  }
 
   let raw: Record<string, unknown>;
   try {
     raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
   } catch (err) {
-    console.warn(`[product] Failed to parse ${file}: ${String(err)} — using defaults`);
-    return { ...STARLINGAI_DEFAULTS, theme: { ...STARLINGAI_DEFAULTS.theme } };
+    console.warn(`[product] Failed to parse ${file}: ${String(err)} — using defaults, and every agent process will refuse to start`);
+    return { ...STARLINGAI_DEFAULTS, theme: { ...STARLINGAI_DEFAULTS.theme }, requiredExtensions: [UNREADABLE_PRODUCT_FILE] };
   }
 
   const slug = str(raw["slug"]);

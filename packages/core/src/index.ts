@@ -230,7 +230,7 @@ export async function main() {
   }
   // A broken extension does not take the gateway down, unless the product names it as required
   // (product.json requiredExtensions): then the gateway does not start rather than serve without it.
-  assertRequiredExtensions();
+  await assertRequiredExtensions();
 
   // Recover persisted dev sessions, capability gaps, and task checkpoints
   await loadPersistedSessions();

@@ -149,6 +149,10 @@ async function main(): Promise<void> {
 
   // Loaded without its compiled copy before anything that loads it with one (image-agent-live-eval.ts).
   const config = loadConfig({ skipCompiledWrite: true });
+  // The core extensions, as in the gateway: this script calls a model in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
+  const { judgedModelFetch, modelEndpointRefusal, ModelEndpointRefusedError } = await import("../providers/endpoint-policy.js");
   const S: typeof Scenarios = await import("../agent/latency-probe-scenarios.js");
   const { resolveProviderEndpoint } = await import("../providers/index.js");
   // The whole built-in tool surface: the orchestrator head carries the real tool schemas.
@@ -285,6 +289,16 @@ async function main(): Promise<void> {
 
   console.log(`latency probe ${runId}: ${baseUrl} model "${model}", ${selected.join(", ")} x reps ${reps}: ${plannedCalls} calls planned`);
 
+  // The endpoint is judged like any model endpoint first: refused, nothing is sent (not even the pre-flight).
+  const probeTarget = { purpose: "chat" as const, baseUrl, model };
+  const probeRefusal = modelEndpointRefusal(probeTarget);
+  if (probeRefusal) {
+    environmentReasons.push(new ModelEndpointRefusedError(probeRefusal).message);
+    await write();
+    console.error(`\nENVIRONMENT: ${environmentReasons.join("; ")}\nNo call was sent. Report: ${markdownPath}`);
+    process.exit(3);
+  }
+
   // Pre-flight: an unreachable endpoint is said once, plainly, and nothing is sent.
   try {
     const models = await getJson(`${baseUrl}/models`, authHeaders, 10_000);
@@ -329,7 +343,8 @@ async function main(): Promise<void> {
   const transport: Scenarios.ProbeTransport = {
     chatUrl: `${baseUrl}/chat/completions`,
     headers: authHeaders,
-    fetchImpl: fetch,
+    // Judged per call and without redirects (providers/endpoint-policy.ts).
+    fetchImpl: ((url: string | URL, init?: RequestInit) => judgedModelFetch(probeTarget, url, init ?? {})) as typeof fetch,
     now: () => performance.now(),
     callTimeoutMs,
   };

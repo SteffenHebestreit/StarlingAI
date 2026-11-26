@@ -220,16 +220,28 @@ function anthropicDefaultModel(config: Config): string {
   return config.providers.anthropic?.defaultModel ?? ANTHROPIC_FALLBACK_DEFAULT_MODEL;
 }
 
-/** Whether the model-endpoint policies (endpoint-policy.ts) allow a preset's model as the primary chat endpoint. A
- *  preset they refuse is not offered: the dashboard switch and the chat tool both choose from listModelPresets. */
-function presetAllowed(primary: string, config: Config): boolean {
-  let endpoint: ResolvedProviderEndpoint;
+/**
+ * Whether the model-endpoint policies (endpoint-policy.ts) allow the chat chain a preset would run on: its primary and
+ * the fallback applyActiveModelPreset gives it (its own, else the configured primary). A preset they refuse is not
+ * offered: the dashboard switch and the chat tool both choose from listModelPresets. Asked as an inquiry: listing a
+ * preset attempts no call, so a policy records nothing.
+ */
+function presetAllowed(preset: { primary: string; fallback?: string }, config: Config): boolean {
+  const base = config.agents.defaults.model;
+  const presetConfig: ModelConfig = {
+    ...base,
+    primary: preset.primary,
+    fallback: preset.fallback ?? base.primary,
+    cloudFallback: undefined,
+    baseUrl: undefined,
+    apiKey: undefined,
+  };
   try {
-    endpoint = resolveEndpointForProviderModel(primary, {}, config, "primary");
+    const chain = resolveProviderChain(presetConfig, config, resolveProviderEndpoint(presetConfig, config));
+    return firstModelEndpointRefusal(chain.map((endpoint) => ({ ...chatTarget(endpoint), inquiry: true }))) === null;
   } catch {
     return false;
   }
-  return modelEndpointRefusal(chatTarget(endpoint)) === null;
 }
 
 /** All switchable presets: configured `agents.defaults.modelPresets` plus an
@@ -251,7 +263,7 @@ export function listModelPresets(config: Config = getConfig()): ModelPresetDescr
       implicit: true,
     });
   }
-  return presets.filter((preset) => presetAllowed(preset.primary, config));
+  return presets.filter((preset) => presetAllowed({ primary: preset.primary, fallback: configured[preset.name]?.fallback }, config));
 }
 
 export function findModelPreset(name: string, config: Config = getConfig()): ModelPreset | null {
@@ -395,13 +407,28 @@ export function createChatProvider(modelConfig: ModelConfig, endpoint = resolveP
   return wrapProviderWithBoundary(provider);
 }
 
+/** A refusal as a cache key: which policy refused and why (null when allowed). */
+function refusalKey(refusal: ModelEndpointRefusal | null): [string, string] | null {
+  return refusal ? [refusal.source, refusal.reason] : null;
+}
+
 export function getChatProvider(): ChatProvider {
   const config = getConfig();
   const modelConfig = applyActiveModelPreset(config.agents.defaults.model, config);
   const endpoint = resolveProviderEndpoint(modelConfig, config);
-  // The policy generation is part of the signature: the provider is first built at startup, before the extensions
-  // (and their endpoint policies) are loaded, and must be built and judged again once they are.
-  const signature = JSON.stringify({ endpoint, modelConfig, policies: modelEndpointPolicyGeneration() });
+  // Judged on EVERY call, not only when built, and the verdict is part of the cache key: a policy's inputs can change
+  // without its registration changing (a config reload that revokes an allowance or fixes a refusal), and the cached
+  // provider must follow at once. The whole resolved chain is in the key too (a fallback repointed by a reload), and
+  // the policy generation (the provider is first built at startup, before the extensions and their policies load).
+  const chain = resolveProviderChain(modelConfig, config, endpoint);
+  const refusal = firstModelEndpointRefusal(chain.map(chatTarget));
+  const signature = JSON.stringify({
+    endpoint,
+    modelConfig,
+    chain: chain.map((entry) => [entry.priority, entry.providerId, entry.model, entry.baseUrl, entry.apiKey]),
+    policies: modelEndpointPolicyGeneration(),
+    refusal: refusalKey(refusal),
+  });
 
   if (_chatProvider && _chatProviderSignature === signature) return _chatProvider;
 
@@ -482,7 +509,8 @@ export function getChatProviderForTier(
   return getChatProviderWithOverride({ ...tierModelDefaults(tier), ...override, primary: tierModel });
 }
 
-export function getEmbeddingProvider(): LMStudioProvider {
+/** The embedding provider the configuration and the policies give at this moment (judged on every call). */
+function currentEmbeddingProvider(): LMStudioProvider {
   const config = getConfig();
   // Embeddings are deliberately NOT affected by the active model preset:
   // Anthropic has no embeddings endpoint, and swapping embedding models would
@@ -490,7 +518,14 @@ export function getEmbeddingProvider(): LMStudioProvider {
   // default model / embeddingModel against an OpenAI-compatible endpoint.
   const modelConfig = config.agents.defaults.model;
   const endpoint = resolveEmbeddingEndpoint(modelConfig, config);
-  const signature = JSON.stringify({ endpoint, embeddingModel: modelConfig.embeddingModel, policies: modelEndpointPolicyGeneration() });
+  // Judged on every call, the verdict in the cache key, as for getChatProvider.
+  const refusal = modelEndpointRefusal({ purpose: "embedding", providerId: endpoint.providerId, model: endpoint.model, baseUrl: endpoint.baseUrl });
+  const signature = JSON.stringify({
+    endpoint,
+    embeddingModel: modelConfig.embeddingModel,
+    policies: modelEndpointPolicyGeneration(),
+    refusal: refusalKey(refusal),
+  });
 
   if (_embeddingProvider && _embeddingProviderSignature === signature) return _embeddingProvider;
 
@@ -501,9 +536,33 @@ export function getEmbeddingProvider(): LMStudioProvider {
   });
   // A refused embedding endpoint keeps the provider type (callers use it as LMStudioProvider) but every request
   // fails with the refusal, as an unreachable embedding model fails (endpoint-policy.ts).
-  const refusal = modelEndpointRefusal({ purpose: "embedding", providerId: endpoint.providerId, model: endpoint.model, baseUrl: endpoint.baseUrl });
   _embeddingProvider = refusal ? refuseProviderCalls(provider, refusal) : provider;
   return _embeddingProvider;
+}
+
+let _embeddingFacade: LMStudioProvider | null = null;
+
+/**
+ * The embedding provider: one stable object whose every property access resolves the provider the configuration and
+ * the policies give at that moment (currentEmbeddingProvider). A holder that keeps it (providers/embeddings.ts keeps
+ * the provider buildAgentIndex was given, for every later query and text embedding) therefore follows a config reload
+ * that revokes an allowance, repoints the endpoint or fixes a refusal, instead of using what was judged when it was
+ * handed over.
+ */
+export function getEmbeddingProvider(): LMStudioProvider {
+  return (_embeddingFacade ??= new Proxy(Object.create(LMStudioProvider.prototype) as LMStudioProvider, {
+    get(_target, prop) {
+      const current = currentEmbeddingProvider();
+      const value = Reflect.get(current as object, prop, current);
+      return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(current) : value;
+    },
+    has(_target, prop) {
+      return Reflect.has(currentEmbeddingProvider() as object, prop);
+    },
+    getPrototypeOf() {
+      return LMStudioProvider.prototype;
+    },
+  }));
 }
 
 export function getLMStudioProvider(): ChatProvider {
@@ -650,6 +709,15 @@ export type { ChatProvider } from "./lmstudio.js";
  */
 export function isAnthropicInUse(config: Config = getConfig()): boolean {
   const anthropic = config.providers?.anthropic;
+  // No route can reach Anthropic while the model-endpoint policies refuse it (endpoint-policy.ts): then the token
+  // refresher has no consumer either and must not contact Anthropic. Asked as an inquiry (nothing is attempted).
+  if (modelEndpointRefusal({
+    purpose: "chat",
+    providerId: "anthropic",
+    model: `anthropic/${anthropicDefaultModel(config)}`,
+    baseUrl: anthropic?.baseUrl ?? ANTHROPIC_DEFAULT_BASE_URL,
+    inquiry: true,
+  })) return false;
   if (anthropic?.apiKey || anthropic?.authToken) return true;
   if (process.env["ANTHROPIC_API_KEY"] || process.env["ANTHROPIC_AUTH_TOKEN"]
       || process.env["CLAUDE_CODE_OAUTH_TOKEN"]) return true;

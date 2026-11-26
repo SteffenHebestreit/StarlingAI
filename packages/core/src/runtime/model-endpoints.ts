@@ -1,6 +1,7 @@
 import { getConfig } from "../config/loader.js";
 import { resolveEmbeddingEndpoint, resolveProviderChain, resolveProviderEndpointForModel } from "../providers/index.js";
 import { modelFingerprintsPath, scheduleModelFingerprintCheck, type ModelFingerprintTarget } from "./model-fingerprints.js";
+import { modelEndpointRefusal, ModelEndpointRefusedError, type ModelEndpointPurpose } from "../providers/endpoint-policy.js";
 import { markRuntimeComponentAttempt, markRuntimeComponentFailure, markRuntimeComponentSuccess } from "./status.js";
 
 export interface ModelEndpointHealth {
@@ -23,8 +24,11 @@ interface EndpointTarget {
   source?: string;
   /** How the endpoint is read: its OpenAI model list (the default), or a rerank server's /health. */
   probe?: "models" | "health";
+  /** What the endpoint is for, as the model-endpoint policies judge it before it is probed. */
+  purpose: ModelEndpointPurpose;
   /** The provider a chat or vision model is served by; the model id carries it as its prefix. */
   providerId?: string;
+  priority?: "primary" | "fallback" | "cloudFallback";
 }
 
 let lastSnapshot: ModelEndpointHealth[] = [];
@@ -171,6 +175,26 @@ async function embedsUnderConfiguredName(target: EndpointTarget): Promise<boolea
 }
 
 async function checkEndpoint(target: EndpointTarget): Promise<ModelEndpointHealth> {
+  // A refused endpoint is not probed: no request and no key go to it, and it reads as refused, not as up
+  // (providers/endpoint-policy.ts; asked as an inquiry, the probe attempts no model call).
+  const refusal = modelEndpointRefusal({
+    purpose: target.purpose,
+    baseUrl: target.baseUrl,
+    model: target.model,
+    ...(target.providerId ? { providerId: target.providerId } : {}),
+    ...(target.priority ? { priority: target.priority } : {}),
+    inquiry: true,
+  });
+  if (refusal) {
+    return {
+      role: target.role,
+      model: target.model,
+      baseUrl: target.baseUrl,
+      ok: false,
+      error: new ModelEndpointRefusedError(refusal).message,
+      ...(target.source ? { source: target.source } : {}),
+    };
+  }
   return target.probe === "health" ? checkHealthEndpoint(target) : checkModelsEndpoint(target);
 }
 
@@ -284,7 +308,9 @@ function collectTargets(): EndpointTarget[] {
         baseUrl: endpoint.baseUrl,
         apiKey: endpoint.apiKey,
         source: endpoint.priority === "primary" ? source : `${source}.${endpoint.priority}`,
+        purpose: "chat",
         providerId: endpoint.providerId,
+        priority: endpoint.priority,
       });
     }
   };
@@ -299,6 +325,8 @@ function collectTargets(): EndpointTarget[] {
       baseUrl: embeddingEndpoint.baseUrl,
       apiKey: embeddingEndpoint.apiKey,
       source: "agents.defaults.model.embeddingModel",
+      purpose: "embedding",
+      providerId: embeddingEndpoint.providerId,
     });
   }
 
@@ -322,6 +350,7 @@ function collectTargets(): EndpointTarget[] {
       baseUrl: visionEndpoint.baseUrl,
       apiKey: visionEndpoint.apiKey,
       source: "multimodal.files.visionModel",
+      purpose: "vision",
       providerId: visionEndpoint.providerId,
     });
   }
@@ -333,6 +362,7 @@ function collectTargets(): EndpointTarget[] {
       baseUrl: config.retrieval.reranker.baseUrl,
       apiKey: config.retrieval.reranker.apiKey,
       source: "retrieval.reranker",
+      purpose: "rerank",
       // "llm" scores through an OpenAI-compatible chat model; "tei" is a rerank server with no model list.
       probe: config.retrieval.reranker.mode === "llm" ? "models" : "health",
     });
@@ -345,6 +375,7 @@ function collectTargets(): EndpointTarget[] {
       baseUrl: config.guardrails.modelModeration.baseUrl,
       apiKey: config.guardrails.modelModeration.apiKey,
       source: "guardrails.modelModeration",
+      purpose: "moderation",
     });
   }
 

@@ -200,7 +200,9 @@ async function rerankViaTei(
   signal: AbortSignal,
 ): Promise<Map<string, number> | null> {
   const texts = candidates.map((c) => `${c.title}\n${c.content}`.slice(0, 2000));
+  // No redirect is followed: the body goes only to the judged host (providers/endpoint-policy.ts).
   const response = await fetch(`${reranker.baseUrl.replace(/\/$/, "")}/rerank`, {
+    redirect: "manual",
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -267,6 +269,7 @@ async function rerankViaLlm(
   };
 
   const response = await fetch(`${reranker.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+    redirect: "manual",
     method: "POST",
     headers: {
       "Content-Type": "application/json",

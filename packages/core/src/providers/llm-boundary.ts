@@ -60,7 +60,16 @@ export interface LlmStreamTransform {
   flush(): string;
 }
 
-const _transformers: Array<{ source: string; transformer: LlmBoundaryTransformer }> = [];
+/**
+ * The registered transformers, on globalThis: a fact about the process, as the model-endpoint policies are
+ * (endpoint-policy.ts). A second instance of this module (re-evaluated modules, src and dist side by side) applies the
+ * same transformers instead of none.
+ */
+const TRANSFORMERS_KEY = Symbol.for("starlingai.llmBoundaryTransformers");
+const _transformers: Array<{ source: string; transformer: LlmBoundaryTransformer }> = (() => {
+  const holder = globalThis as unknown as Record<symbol, Array<{ source: string; transformer: LlmBoundaryTransformer }> | undefined>;
+  return (holder[TRANSFORMERS_KEY] ??= []);
+})();
 
 /** @internal extension-loader-only. */
 export function registerLlmBoundaryTransformer(source: string, transformer: LlmBoundaryTransformer): void {
@@ -70,6 +79,40 @@ export function registerLlmBoundaryTransformer(source: string, transformer: LlmB
 /** Test hook. */
 export function _resetLlmBoundaryForTests(): void {
   _transformers.length = 0;
+}
+
+/**
+ * Whether any transformer is registered. A process that cannot apply them (the agent-worker container loads no
+ * extensions) must not be handed model traffic while this is true.
+ */
+export function hasLlmBoundaryTransformers(): boolean {
+  return _transformers.some(({ transformer }) => typeof transformer.beforeRequest === "function");
+}
+
+/**
+ * Pass provider-bound text that is not a chat message (a decision service's state, a classifier's input) through the
+ * outbound transformers, as the one user message of a message view. Fails CLOSED like beforeRequest: a transformer that
+ * throws aborts the caller's request.
+ */
+export function transformOutboundText(text: string): string {
+  if (_transformers.length === 0 || !text) return text;
+  const [message] = applyBeforeRequest([{ role: "user", content: text }]);
+  return typeof message?.content === "string" ? message.content : text;
+}
+
+/**
+ * transformOutboundText applied to every string in a JSON-like value (objects, arrays), keys untouched. For a
+ * structured request body such as a decision service's `state`.
+ */
+export function transformOutboundValue<T>(value: T): T {
+  if (_transformers.length === 0) return value;
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return transformOutboundText(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, inner]) => [k, walk(inner)]));
+    return v;
+  };
+  return walk(value) as T;
 }
 
 function boundaryContext(): LlmBoundaryContext {

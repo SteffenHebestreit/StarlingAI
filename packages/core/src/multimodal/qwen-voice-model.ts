@@ -18,6 +18,7 @@ import {
   upstreamUrl,
 } from "../gateway/upstream-http.js";
 import type { HubConnection } from "./tts-stt-gateway.js";
+import { assertSpeechEndpointAllowed } from "./speech-endpoint.js";
 
 /** A failure the service reported, with its status, for the route to pass on. */
 export class HubVoiceError extends Error {
@@ -30,8 +31,14 @@ export async function hubFailure(response: Response, fallback: string): Promise<
   throw new HubVoiceError(await extractUpstreamError(response, fallback), response.status);
 }
 
+/** fetchWithTimeout for connection's service, judged first (multimodal/speech-endpoint.ts). */
+export function hubFetch(connection: HubConnection, url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  assertSpeechEndpointAllowed(connection.baseUrl);
+  return fetchWithTimeout(url, init, timeoutMs);
+}
+
 export async function hubJson(connection: HubConnection, path: string, fallback: string): Promise<Record<string, unknown>> {
-  const response = await fetchWithTimeout(upstreamUrl(connection.baseUrl, path), { headers: upstreamHeaders(connection.apiKey) }, connection.timeoutMs);
+  const response = await hubFetch(connection, upstreamUrl(connection.baseUrl, path), { headers: upstreamHeaders(connection.apiKey) }, connection.timeoutMs);
   if (!response.ok) await hubFailure(response, fallback);
   return parseUpstreamJsonResponse(response, `${fallback}: the service returned a non-JSON response`);
 }
@@ -78,7 +85,7 @@ export function qwenModelSwitches(): number {
 
 export async function selectQwenModel(connection: HubConnection, model: string): Promise<void> {
   switches += 1;
-  const response = await fetchWithTimeout(
+  const response = await hubFetch(connection,
     upstreamUrl(connection.baseUrl, "/api/providers/qwen3/models/select"),
     { method: "POST", headers: upstreamHeaders(connection.apiKey, { "Content-Type": "application/json" }), body: JSON.stringify({ model }) },
     MODEL_SWITCH_TIMEOUT_MS,
