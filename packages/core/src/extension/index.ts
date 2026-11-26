@@ -261,8 +261,9 @@ export interface CoreExtension {
   llmBoundary?: LlmBoundaryTransformer;
   /**
    * Which model endpoints this process may send to: every chat-chain endpoint (default model, fallbacks, presets,
-   * tiers, per-agent models, containerized sub-agents), the embedding, vision, reranker and moderation endpoints
-   * are judged by it before anything is sent; a refusal fails closed, and a preset it refuses is not offered. A
+   * tiers, per-agent models, containerized sub-agents), the embedding, vision, reranker, moderation, speech, image and
+   * decision endpoints, the RAG service and the model endpoints it reports (retrieval/engram.ts) and the file
+   * converter are judged by it before anything is sent; a refusal fails closed, and a preset it refuses is not offered. A
    * policy that throws refuses the endpoint, and one without a check function refuses every endpoint (logged at boot,
    * the extension still loads). See providers/endpoint-policy.ts.
    */

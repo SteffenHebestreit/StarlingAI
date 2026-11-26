@@ -31,8 +31,9 @@
  * Requests to a judged endpoint do not follow redirects (judgedModelFetch): a redirect would carry the body to a host
  * nobody judged.
  *
- * Not judged here: what services do on their own once they have the content (the RAG service's and the file
- * converter's own model calls).
+ * The RAG service calls models of its own (retrieval/engram.ts): while a policy is registered it is asked which, and
+ * every model endpoint it reports is judged before a document or a query goes to it; one that reports none gets
+ * nothing. Not judged: the file converter's own model calls.
  *
  * Required extensions gate every endpoint. A product that names core extensions in product.json
  * (`requiredExtensions`) gets no model call in a process that has not registered them, whatever the process is
@@ -245,6 +246,14 @@ export function modelEndpointRefusal(target: ModelEndpointTarget): ModelEndpoint
     }
   }
   return null;
+}
+
+/**
+ * Whether any model-endpoint policy is registered. A service that calls models of its own and has to be asked where
+ * (retrieval/engram.ts) asks only then: with no policy every endpoint is allowed, and the question costs a request.
+ */
+export function hasModelEndpointPolicies(): boolean {
+  return state().policies.length > 0;
 }
 
 /** The first refusal among `targets` (in order), or null. */

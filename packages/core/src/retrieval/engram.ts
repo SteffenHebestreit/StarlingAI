@@ -17,10 +17,26 @@
  *
  * Every call degrades gracefully: failures return null/false and are logged, so
  * RAG being down never fails a turn.
+ *
+ * engram embeds, summarizes and reranks with models of its own, so what it gets
+ * is what a model gets. A search query passes the extensions' outbound
+ * LLM-boundary transformers first, as a chat message does (a fork's
+ * pseudonymization); a document is ingested as given, so an extension that
+ * pseudonymizes keeps raw documents away from engramIngest. Where model-endpoint
+ * policies apply, those models are judged too: a document or a query goes to
+ * engram only while every model endpoint it reports is allowed (see
+ * engramModelEndpointRefusal).
  */
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
-import { assertModelEndpointAllowed } from "../providers/endpoint-policy.js";
+import {
+  assertModelEndpointAllowed,
+  hasModelEndpointPolicies,
+  modelEndpointRefusal,
+  type ModelEndpointPurpose,
+  type ModelEndpointRefusal,
+} from "../providers/endpoint-policy.js";
+import { transformOutboundText } from "../providers/llm-boundary.js";
 
 const log = childLogger("retrieval:engram");
 
@@ -130,6 +146,114 @@ async function engramFetch(
   }
 }
 
+// ── engram's own model endpoints ─────────────────────────────────────────────
+// engram calls model servers of its own (embeddings, the per-chunk metadata LLM, the reranker), configured in its
+// environment, not in this config: judging engram's address says nothing about where the text goes next. engram
+// reports them in GET /health (`model_endpoints`, engram > 0.9.0, with `plugins`: how many plugins loaded, which may
+// call endpoints it cannot name). Where model-endpoint policies apply, a document or a query is sent only while
+// every reported endpoint is allowed; an engram that reports none, or runs a plugin, gets nothing (fails closed).
+// The report is read again after a minute (engram reads its environment once, at start); the verdict on every call.
+// Listing, invalidating and deleting send no content and stay open (an erasure must work).
+const ENGRAM_ENDPOINTS_TTL_MS = 60_000;
+const ENGRAM_POLICY_SOURCE = "retrieval:engram";
+
+interface EngramModelEndpoint {
+  role: string;
+  baseUrl: string;
+  model?: string;
+}
+
+type EngramEndpointReport = { endpoints: EngramModelEndpoint[] } | { problem: string };
+
+let _endpointReport: { at: number; report: EngramEndpointReport } | null = null;
+let _unjudgeableLoggedAt = 0;
+
+/** Test hook: forget engram's endpoint report. */
+export function _resetEngramEndpointReportForTests(): void {
+  _endpointReport = null;
+  _unjudgeableLoggedAt = 0;
+}
+
+/** What each reported role is, for the policies. A role this client does not know is judged as "other". */
+const ROLE_PURPOSE: Readonly<Record<string, ModelEndpointPurpose>> = {
+  embedding: "embedding",
+  sparse_embedding: "embedding",
+  llm: "chat",
+  extraction_llm: "chat",
+  reranker: "rerank",
+  colbert: "rerank",
+};
+
+const NO_ENDPOINT_REPORT =
+  "engram does not report the model endpoints it sends text to (GET /health model_endpoints, engram after 0.9.0), " +
+  "so they cannot be judged";
+
+function parseEndpointReport(body: unknown): EngramEndpointReport {
+  const report = (body ?? {}) as { model_endpoints?: unknown; plugins?: unknown };
+  if (!Array.isArray(report.model_endpoints)) return { problem: NO_ENDPOINT_REPORT };
+  if (typeof report.plugins !== "number" || !Number.isFinite(report.plugins)) {
+    return { problem: "engram does not say whether it runs plugins (GET /health plugins), which may call endpoints it cannot name" };
+  }
+  if (report.plugins > 0) {
+    return { problem: `engram runs ${report.plugins} plugin${report.plugins === 1 ? "" : "s"}, which may call model endpoints it cannot name` };
+  }
+  const endpoints: EngramModelEndpoint[] = [];
+  for (const row of report.model_endpoints as Array<Record<string, unknown> | null>) {
+    const baseUrl = row?.["base_url"];
+    if (typeof baseUrl !== "string" || !baseUrl.trim()) return { problem: "engram reported a model endpoint without a base URL" };
+    const model = row?.["model"];
+    endpoints.push({ role: String(row?.["role"] ?? "unknown"), baseUrl, ...(typeof model === "string" && model ? { model } : {}) });
+  }
+  return { endpoints };
+}
+
+async function engramEndpointReport(): Promise<EngramEndpointReport> {
+  if (_endpointReport && Date.now() - _endpointReport.at < ENGRAM_ENDPOINTS_TTL_MS) return _endpointReport.report;
+  let res: Response;
+  try {
+    res = await engramFetch("/health", { method: "GET" }, 5000);
+  } catch (err) {
+    // Not kept: the next call asks again (the circuit breaker spaces the attempts while engram is down).
+    return { problem: `engram's GET /health failed (${err instanceof Error ? err.message : String(err)})` };
+  }
+  if (!res.ok) return { problem: `engram's GET /health answered HTTP ${res.status}` };
+  const report = parseEndpointReport(await res.json().catch(() => null));
+  _endpointReport = { at: Date.now(), report };
+  return report;
+}
+
+/**
+ * The refusal to send a document or a query to engram, or null. Null without asking engram when no model-endpoint
+ * policy is registered (the upstream default). Otherwise every model endpoint engram reports is judged as the
+ * purpose its role names (an attempt: a refusal is logged and audited by the policy), and an engram whose endpoints
+ * cannot be judged is refused here.
+ */
+export async function engramModelEndpointRefusal(): Promise<ModelEndpointRefusal | null> {
+  if (!hasModelEndpointPolicies()) return null;
+  const report = await engramEndpointReport();
+  if ("problem" in report) {
+    const refusal = {
+      source: ENGRAM_POLICY_SOURCE,
+      reason: `${report.problem}; while model-endpoint policies apply, nothing is sent to it`,
+      target: { purpose: "retrieval" as const, baseUrl: getConfig().retrieval.documentRag.engramBaseUrl },
+    };
+    if (Date.now() - _unjudgeableLoggedAt >= ENGRAM_ENDPOINTS_TTL_MS) {
+      _unjudgeableLoggedAt = Date.now();
+      log.warn({ reason: refusal.reason }, "engram's model endpoints cannot be judged — no document or query is sent to it");
+    }
+    return refusal;
+  }
+  for (const endpoint of report.endpoints) {
+    const refusal = modelEndpointRefusal({
+      purpose: ROLE_PURPOSE[endpoint.role] ?? "other",
+      baseUrl: endpoint.baseUrl,
+      ...(endpoint.model ? { model: endpoint.model } : {}),
+    });
+    if (refusal) return refusal;
+  }
+  return null;
+}
+
 /** Liveness check (GET /health). Bypasses the circuit breaker so it always
  *  performs a real probe and can close the breaker the moment engram recovers. */
 export async function engramHealth(): Promise<boolean> {
@@ -157,6 +281,12 @@ export async function engramIngest(input: {
   if (!text || !input.source.trim()) return null;
   const cfg = getConfig().retrieval.documentRag;
   try {
+    // engram embeds the document and has its metadata LLM read every chunk: only while those endpoints are allowed.
+    const refusal = await engramModelEndpointRefusal();
+    if (refusal) {
+      log.warn({ source: input.source, refusedBy: refusal.source }, "engram ingest refused — its model endpoints are not allowed");
+      return null;
+    }
     const res = await engramFetch(
       "/documents",
       {
@@ -215,12 +345,21 @@ export async function engramSearchDetailed(input: {
   sources?: string[];
 }): Promise<EngramSearchOutcome | null> {
   if (!engramConfigured()) return null;
-  const query = input.query.trim();
-  if (!query) return null;
+  const rawQuery = input.query.trim();
+  if (!rawQuery) return null;
   const cfg = getConfig().retrieval.documentRag;
   const tuning: Record<string, unknown> = { ...(input.tuning ?? {}) };
   if (typeof input.finalTopK === "number") tuning["final_top_k"] = input.finalTopK;
   try {
+    // The query reaches engram's embedding model and reranker: through the outbound LLM boundary first (module
+    // comment). A transformer that throws fails the search closed, before anything is sent (caught below).
+    const query = transformOutboundText(rawQuery);
+    // ...and to those endpoints only while they are allowed.
+    const refusal = await engramModelEndpointRefusal();
+    if (refusal) {
+      log.warn({ refusedBy: refusal.source }, "engram search refused — its model endpoints are not allowed");
+      return null;
+    }
     const res = await engramFetch(
       "/search",
       {
