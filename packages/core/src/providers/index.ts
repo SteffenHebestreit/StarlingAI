@@ -547,9 +547,11 @@ let _embeddingFacade: LMStudioProvider | null = null;
  * the policies give at that moment (currentEmbeddingProvider). A holder that keeps it (providers/embeddings.ts keeps
  * the provider buildAgentIndex was given, for every later query and text embedding) therefore follows a config reload
  * that revokes an allowance, repoints the endpoint or fixes a refusal, instead of using what was judged when it was
- * handed over.
+ * handed over. It is also resolved when it is asked for, as before the facade: the provider is built and judged then
+ * (a refusal is logged then), not only at its first use.
  */
 export function getEmbeddingProvider(): LMStudioProvider {
+  currentEmbeddingProvider();
   return (_embeddingFacade ??= new Proxy(Object.create(LMStudioProvider.prototype) as LMStudioProvider, {
     get(_target, prop) {
       const current = currentEmbeddingProvider();
