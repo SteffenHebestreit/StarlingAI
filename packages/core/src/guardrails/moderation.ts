@@ -37,7 +37,9 @@ async function classifyText(kind: string, text: string): Promise<ModerationOutco
   const timer = setTimeout(() => controller.abort(), config.timeoutMs);
 
   try {
+    // No redirect is followed: the body goes only to the judged host (providers/endpoint-policy.ts).
     const response = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+      redirect: "manual",
       method: "POST",
       headers: {
         "Content-Type": "application/json",

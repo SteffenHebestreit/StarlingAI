@@ -43,7 +43,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { childLogger } from "../logger.js";
-import { logAudit } from "../audit/logger.js";
+import { flushAuditLog, logAudit } from "../audit/logger.js";
 import { getConfig } from "../config/loader.js";
 import { PRODUCT } from "../product/index.js";
 import { registerTool, registerToolCallAuthorizer, type ToolHandler } from "../tools/registry.js";
@@ -280,7 +280,6 @@ function registerExtension(ext: CoreExtension, source: string): void {
     log: childLogger(`ext:${ext.name}`),
     config: undefined,
   };
-  _active.push({ ext, ctx, booted: false });
 
   // An authorizeAgentRun that is not a function refuses every agent run instead of failing the load
   // (module comment): called, it would throw on every run, and a hook that throws refuses the run.
@@ -313,6 +312,9 @@ function registerExtension(ext: CoreExtension, source: string): void {
     log.error({ extension: ext.name, problem }, "extension rpc policy is malformed");
   }
 
+  // Active (booted, its routes mounted, counted by the required check) only once nothing above threw: an extension
+  // whose registration failed half way must not pass assertRequiredExtensions as loaded.
+  _active.push({ ext, ctx, booted: false });
   // Last: from here on the required-extension gate lets this process call models (providers/endpoint-policy.ts).
   markExtensionRegistered(ext.name);
 }
@@ -387,6 +389,7 @@ export async function runExtensionBoot(): Promise<void> {
         { extension: ext.name, err },
         `extensions.${ext.name} config is invalid — boot hook skipped, extension may misbehave`,
       );
+      logAudit("extension_load_failed", { extension: ext.name, phase: "config", error: String(err) }, { severity: "error" });
       continue;
     }
     try {
@@ -396,6 +399,7 @@ export async function runExtensionBoot(): Promise<void> {
     } catch (err) {
       active.bootError = String(err);
       log.error({ extension: ext.name, err }, "extension boot hook failed — continuing startup");
+      logAudit("extension_load_failed", { extension: ext.name, phase: "boot", error: String(err) }, { severity: "error" });
     }
   }
 }
@@ -408,9 +412,11 @@ export function requiredExtensionProblems(required: readonly string[] = PRODUCT.
   const problems: string[] = [];
   for (const name of required) {
     const active = _active.find((a) => a.ext.name === name);
-    if (!active) {
-      const failure = _loadFailures.get(name);
-      problems.push(failure ? `${name}: failed to load (${failure})` : `${name}: not found in ${resolveExtensionsDir()}`);
+    const failure = _loadFailures.get(name);
+    if (failure !== undefined) {
+      problems.push(`${name}: failed to load (${failure})`);
+    } else if (!active) {
+      problems.push(`${name}: not found in ${resolveExtensionsDir()}`);
     } else if (active.configError) {
       problems.push(`${name}: config extensions.${name} is invalid (${active.configError})`);
     } else if (active.bootError) {
@@ -425,9 +431,10 @@ export function requiredExtensionProblems(required: readonly string[] = PRODUCT.
 /**
  * Refuse the start when a required extension is not available (requiredExtensionProblems). Call after
  * runExtensionBoot() and before the process serves, runs a job, a channel or a tool call. Logged, audited
- * (`extension_load_failed`), then thrown.
+ * (`extension_load_failed`) and the audit flushed, then thrown: every entry point exits on it at once, and an
+ * audit row still queued would be lost.
  */
-export function assertRequiredExtensions(required: readonly string[] = PRODUCT.requiredExtensions): void {
+export async function assertRequiredExtensions(required: readonly string[] = PRODUCT.requiredExtensions): Promise<void> {
   const problems = requiredExtensionProblems(required);
   if (problems.length === 0) return;
   const message =
@@ -435,6 +442,11 @@ export function assertRequiredExtensions(required: readonly string[] = PRODUCT.r
     `${problems.join("; ")}. Agents would run without their tools, guardrails and LLM boundary.`;
   log.fatal({ host: _host, problems }, message);
   logAudit("extension_load_failed", { required: true, host: _host, problems }, { severity: "error" });
+  try {
+    await flushAuditLog();
+  } catch {
+    // The refusal stands whether or not the audit row could be written.
+  }
   throw new Error(message);
 }
 
@@ -445,7 +457,7 @@ export function assertRequiredExtensions(required: readonly string[] = PRODUCT.r
 export async function startCoreExtensions(host: Exclude<ExtensionHost, "gateway">): Promise<{ loaded: number; failed: number; dir: string }> {
   const result = await loadCoreExtensions({ host });
   await runExtensionBoot();
-  assertRequiredExtensions();
+  await assertRequiredExtensions();
   return result;
 }
 

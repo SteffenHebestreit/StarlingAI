@@ -72,7 +72,8 @@ import { readBodyWithin, sendChunkedTtsRequests } from "../multimodal/tts-chunki
 import { hubVoiceFor, requestHubSpeech, type HubConnection, type HubVoice } from "../multimodal/tts-stt-gateway.js";
 import { HubVoiceError, cancelTraining, cloneHubVoice, deleteHubVoice, designHubVoice, listTrainingJobs, startTraining } from "../multimodal/tts-stt-voices.js";
 import { resolveProviderEndpointForModel, syncChatProviderRuntimeStatus } from "../providers/index.js";
-import { assertModelEndpointAllowed, modelEndpointRefusal, ModelEndpointRefusedError } from "../providers/endpoint-policy.js";
+import { assertModelEndpointAllowed, modelEndpointRefusal, ModelEndpointRefusedError, type ModelEndpointPurpose } from "../providers/endpoint-policy.js";
+import { assertSpeechEndpointAllowed } from "../multimodal/speech-endpoint.js";
 import { logAudit } from "../audit/logger.js";
 import { checkInput } from "../guardrails/input.js";
 import { jobTaskParams, screenWorkflowParams, templateParamNames, workflowParamRefusalMessage } from "../guardrails/workflow-params.js";
@@ -445,6 +446,8 @@ export function createGateway() {
     language?: string;
     prompt?: string;
   }): Promise<Response> {
+    // Staff dictation is what was said: only to a speech service the model-endpoint policies allow.
+    assertSpeechEndpointAllowed(input.baseUrl, { model: input.model });
     const normalizedLanguage = normalizeSttLanguage(input.language);
 
     if (input.api === "transcribe-only") {
@@ -570,6 +573,7 @@ export function createGateway() {
     language?: string;
     prompt?: string;
   }): Promise<Response> {
+    assertSpeechEndpointAllowed(input.baseUrl);
     const fallbackForm = new FormData();
     fallbackForm.append("audio", input.audioBlob, input.filename);
     if (input.language) fallbackForm.append("language", input.language);
@@ -808,6 +812,8 @@ export function createGateway() {
     gender?: string;
     speed?: number;
   }): Promise<Response> {
+    // A reply read aloud, or a voice sample: only to a speech service the policies allow.
+    assertSpeechEndpointAllowed(input.baseUrl, input.model ? { model: input.model } : {});
     const language = normalizeTtsLanguage(input.language, input.api);
     const model = input.model?.trim();
 
@@ -1611,11 +1617,20 @@ export function createGateway() {
     const token = extractBearerToken(c.req.header("Authorization"));
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
     const multimodalConfig = currentMultimodalConfig();
+    // A service the model-endpoint policies refuse is not probed (no request, no key) and reads as refused, not as
+    // up or down (providers/endpoint-policy.ts; asked as an inquiry, a probe attempts no call).
+    const refusedService = (purpose: ModelEndpointPurpose, baseUrl: string | undefined, extra: { model?: string; providerId?: string } = {}) => {
+      if (!baseUrl?.trim()) return null;
+      const refusal = modelEndpointRefusal({ purpose, baseUrl, ...extra, inquiry: true });
+      return refusal ? disabledServiceStatus(new ModelEndpointRefusedError(refusal).message) : null;
+    };
+    const sttRefused = refusedService("speech", multimodalConfig.stt.baseUrl, { model: multimodalConfig.stt.model });
+    const ttsRefused = refusedService("speech", multimodalConfig.tts.baseUrl);
 
     const imageGenHealthPromise = multimodalConfig.imageGeneration
       ? checkImageGenerationHealth(multimodalConfig.imageGeneration)
       : Promise.resolve(null);
-    const ttsCapabilityPromise = multimodalConfig.tts.api === "qwen-compatible" && multimodalServiceConfigured(multimodalConfig.tts.baseUrl)
+    const ttsCapabilityPromise = !ttsRefused && multimodalConfig.tts.api === "qwen-compatible" && multimodalServiceConfigured(multimodalConfig.tts.baseUrl)
       ? getQwenTtsCapabilitySnapshot({
           baseUrl: multimodalConfig.tts.baseUrl,
           apiKey: multimodalConfig.tts.apiKey,
@@ -1625,7 +1640,15 @@ export function createGateway() {
       : Promise.resolve(null);
 
     const visionModel = multimodalConfig.files.visionModel;
-    const vision = visionModel
+    const visionEndpointForStatus = visionModel
+      ? resolveProviderEndpointForModel(visionModel, { baseUrl: multimodalConfig.files.visionBaseUrl, apiKey: multimodalConfig.files.visionApiKey }, getConfig())
+      : null;
+    const visionRefusedStatus = visionEndpointForStatus
+      ? refusedService("vision", visionEndpointForStatus.baseUrl, { model: visionModel, providerId: visionEndpointForStatus.providerId })
+      : null;
+    const vision = visionRefusedStatus
+      ? Promise.resolve(visionRefusedStatus)
+      : visionModel
       ? checkEndpointHealth({
           baseUrl: resolveProviderEndpointForModel(
             visionModel,
@@ -1648,15 +1671,16 @@ export function createGateway() {
         })
       : Promise.resolve(null);
 
+    const filesRefused = refusedService("conversion", multimodalConfig.files.baseUrl);
     const [files, stt, tts, imageGeneration, visionHealth, ttsCapabilitySnapshot] = await Promise.all([
-      checkEndpointHealth({
+      filesRefused ? Promise.resolve(filesRefused) : checkEndpointHealth({
         baseUrl: multimodalConfig.files.baseUrl,
         apiKey: multimodalConfig.files.apiKey,
         timeoutMs: multimodalConfig.files.timeoutMs,
         path: "/api/health",
       }),
-      checkSttHealthByApi(multimodalConfig.stt.api, multimodalConfig.stt.baseUrl, multimodalConfig.stt.apiKey, multimodalConfig.stt.timeoutMs, multimodalConfig.stt.model),
-      !multimodalServiceConfigured(multimodalConfig.tts.baseUrl)
+      sttRefused ? Promise.resolve(sttRefused) : checkSttHealthByApi(multimodalConfig.stt.api, multimodalConfig.stt.baseUrl, multimodalConfig.stt.apiKey, multimodalConfig.stt.timeoutMs, multimodalConfig.stt.model),
+      ttsRefused ? Promise.resolve(ttsRefused) : !multimodalServiceConfigured(multimodalConfig.tts.baseUrl)
         ? Promise.resolve(disabledServiceStatus("Disabled: no TTS endpoint configured."))
         : multimodalConfig.tts.api === "openai-compatible"
           ? checkOpenAiTtsHealth({
@@ -2001,6 +2025,8 @@ export function createGateway() {
     }
 
     try {
+      // The whole file goes to the converter: only where the model-endpoint policies allow it (purpose "conversion").
+      assertModelEndpointAllowed({ purpose: "conversion", baseUrl: multimodalConfig.files.baseUrl });
       const upstream = await fetchWithTimeout(
         upstreamUrl(multimodalConfig.files.baseUrl, `/api/tools/${multimodalConfig.files.toolName}`),
         {
@@ -2224,6 +2250,8 @@ export function createGateway() {
     }
 
     try {
+      // The sample is what was said: only to a speech service the policies allow.
+      assertSpeechEndpointAllowed(multimodalConfig.tts.baseUrl);
       if (multimodalConfig.tts.model?.trim()) {
         const loadModelResponse = await fetchWithTimeout(
           upstreamUrl(multimodalConfig.tts.baseUrl, "/load_model"),
@@ -2315,6 +2343,7 @@ export function createGateway() {
     }
 
     try {
+      assertSpeechEndpointAllowed(multimodalConfig.tts.baseUrl, { inquiry: true });
       const upstream = await fetchWithTimeout(
         upstreamUrl(multimodalConfig.tts.baseUrl, `/voices/${encodeURIComponent(voiceId)}`),
         {

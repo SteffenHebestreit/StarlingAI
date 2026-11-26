@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { Agent as UndiciAgent } from "undici";
 import { getConfig } from "../config/loader.js";
+import { assertModelEndpointAllowed } from "../providers/endpoint-policy.js";
 import type { MultimodalComfyUiConfig } from "../config/schemas/multimodal.js";
 import { applyEditorDrawnWidgetValues, applySubgraphWidgetValues, runnableGraph, type ApiGraph, type NodeCatalog } from "./comfyui-graph.js";
 
@@ -58,8 +59,15 @@ async function request(endpoint: ComfyUiEndpoint, path: string, init: RequestIni
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const target = url(endpoint, path, init.query);
+  // Workflows carry prompts and images: ComfyUI gets them only where the model-endpoint policies allow it
+  // (providers/endpoint-policy.ts, purpose "image"); refused, nothing is sent and the caller fails.
+  assertModelEndpointAllowed({ purpose: "image", baseUrl: endpoint.baseUrl });
   try {
-    return await fetch(target, { ...init, signal: controller.signal, dispatcher: comfyDispatcher } as RequestInit);
+    const response = await fetch(target, { ...init, redirect: "manual", signal: controller.signal, dispatcher: comfyDispatcher } as RequestInit);
+    if (response.status >= 300 && response.status < 400) {
+      throw new ComfyUiError(`ComfyUI answered ${path} with a redirect (HTTP ${response.status}); multimodal.comfyui.baseUrl must name the server itself`);
+    }
+    return response;
   } catch (error) {
     if (controller.signal.aborted) throw new ComfyUiSlowAnswerError(`ComfyUI did not answer ${path} within ${Math.round(timeoutMs / 1000)} s`);
     const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;

@@ -11,19 +11,28 @@
  * - "embedding": the endpoint getEmbeddingProvider() builds.
  * - "vision": the image analysis requests (the file-upload fallback, /api/multimodal/analyze-image, analyze_image).
  * - "rerank" and "moderation": the reranker and the model moderation requests.
- * A model preset whose model a policy refuses is not offered (listModelPresets), so neither the dashboard switch nor
+ * - "speech" (speech recognition and synthesis), "image" (image generation), "decision" (the decision service),
+ *   "retrieval" (the RAG service), "conversion" (the file converter) and "other" (an extension's own model service).
+ * A model preset whose chain a policy refuses is not offered (listModelPresets), so neither the dashboard switch nor
  * the chat tool can select it.
+ *
+ * The cached providers (getChatProvider, getEmbeddingProvider) are judged on every call, not only when built: a
+ * policy's inputs can change without its registration changing (a config reload that revokes an allowance), and the
+ * verdict is part of their cache key.
  *
  * Refusal fails CLOSED and nothing is sent to the refused endpoint:
  * - chat: one refused endpoint refuses the whole chain. createChatProvider() then returns a provider whose every call
  *   fails with ModelEndpointRefusedError and whose health check reads unhealthy with the reason; the chain is not
  *   pruned to its allowed endpoints, so a refused configuration is seen, not silently replaced.
  * - embedding: getEmbeddingProvider() returns the provider with its request methods failing the same way.
- * - vision, rerank, moderation: the request is not made; each path fails as it fails on an unreachable endpoint.
+ * - the other purposes: the request is not made; each path fails as it fails on an unreachable endpoint.
+ * - status probes ask with `inquiry: true` and do not contact a refused endpoint either.
  * A policy that throws counts as a refusal. With no policy registered every endpoint is allowed (the upstream default).
+ * Requests to a judged endpoint do not follow redirects (judgedModelFetch): a redirect would carry the body to a host
+ * nobody judged.
  *
- * Not judged here: services that call models on their own (the RAG service, a file converter with its own vision
- * model), the decision service, image generation and the speech endpoints.
+ * Not judged here: what services do on their own once they have the content (the RAG service's and the file
+ * converter's own model calls).
  *
  * Required extensions gate every endpoint. A product that names core extensions in product.json
  * (`requiredExtensions`) gets no model call in a process that has not registered them, whatever the process is
@@ -37,7 +46,18 @@ import type { ChatProvider, LLMResponse, StreamChunk } from "./lmstudio.js";
 
 const log = childLogger("model-endpoint-policy");
 
-export type ModelEndpointPurpose = "chat" | "embedding" | "vision" | "rerank" | "moderation";
+export type ModelEndpointPurpose =
+  | "chat"
+  | "embedding"
+  | "vision"
+  | "rerank"
+  | "moderation"
+  | "speech"
+  | "image"
+  | "decision"
+  | "retrieval"
+  | "conversion"
+  | "other";
 
 /** One endpoint the runtime is about to send model traffic to. Never carries a credential. */
 export interface ModelEndpointTarget {
@@ -45,12 +65,18 @@ export interface ModelEndpointTarget {
   /** Base URL of the endpoint, as the request will use it. */
   baseUrl: string;
   /** The configured provider id ("lmstudio", "anthropic", a named openaiCompatible provider), when the endpoint is a
-   *  configured model provider (chat, embedding, vision). Absent for the reranker and the moderation endpoint. */
+   *  configured model provider (chat, embedding, vision). Absent for the other services. */
   providerId?: string;
   /** The model id as configured (e.g. "lmstudio/qwen"), when one is known. */
   model?: string;
   /** The endpoint's place in a chat chain. */
   priority?: "primary" | "fallback" | "cloudFallback";
+  /**
+   * The caller only asks and sends nothing whatever the answer: a model preset being listed, a status probe deciding
+   * whether to probe. A policy must not record an inquiry as an attempted call (no audit row), and a refusal of one is
+   * not logged as a warning.
+   */
+  inquiry?: boolean;
 }
 
 export type ModelEndpointVerdict = { allowed: true } | { allowed: false; reason: string };
@@ -93,30 +119,39 @@ export class ModelEndpointRefusedError extends Error {
   }
 }
 
-const _policies: Array<{ source: string; policy: ModelEndpointPolicy }> = [];
-let _generation = 0;
 /**
- * Core extensions registered in this process (for the required-extension gate). Kept on globalThis: it is a fact
- * about the process, and a second instance of this module (re-evaluated modules in a test run, src and dist side
- * by side) must see the same answer rather than an empty set.
+ * The policies, the core extensions registered in this process (for the required-extension gate) and the generation,
+ * on ONE object on globalThis. They are facts about the process, and they must agree: a second instance of this module
+ * (re-evaluated modules in a test run, src and dist side by side) sees the same policies and the same registrations.
+ * Were only the registrations shared, a second instance would pass the gate with no policy at all.
  */
-const REGISTERED_KEY = Symbol.for("starlingai.registeredCoreExtensions");
+interface PolicyState {
+  policies: Array<{ source: string; policy: ModelEndpointPolicy }>;
+  registered: Set<string>;
+  generation: number;
+  lastLogged: Map<string, number>;
+}
+
+const STATE_KEY = Symbol.for("starlingai.modelEndpointPolicyState");
+function state(): PolicyState {
+  const holder = globalThis as unknown as Record<symbol, PolicyState | undefined>;
+  return (holder[STATE_KEY] ??= { policies: [], registered: new Set<string>(), generation: 0, lastLogged: new Map() });
+}
 function registeredExtensions(): Set<string> {
-  const holder = globalThis as unknown as Record<symbol, Set<string> | undefined>;
-  return (holder[REGISTERED_KEY] ??= new Set<string>());
+  return state().registered;
 }
 
 /** @internal extension-loader-only. */
 export function registerModelEndpointPolicy(source: string, policy: ModelEndpointPolicy): void {
-  _policies.push({ source, policy });
-  _generation++;
+  state().policies.push({ source, policy });
+  state().generation++;
 }
 
 /** @internal extension-loader-only: `name` is registered in this process (its boundary and policies are in place). */
 export function markExtensionRegistered(name: string): void {
   if (registeredExtensions().has(name)) return;
   registeredExtensions().add(name);
-  _generation++;
+  state().generation++;
 }
 
 /** The source name of a refusal by the required-extension gate (not an extension's policy). */
@@ -134,7 +169,7 @@ export function unregisteredRequiredExtensions(required: readonly string[] = PRO
  * then would be served, unjudged, for the life of the process.
  */
 export function modelEndpointPolicyGeneration(): string {
-  return `${_generation}:${[...registeredExtensions()].sort().join(",")}`;
+  return `${state().generation}:${[...registeredExtensions()].sort().join(",")}`;
 }
 
 /**
@@ -147,23 +182,26 @@ export function _standInForRequiredExtensionsForTests(): void {
 
 /** Test hook. */
 export function _resetModelEndpointPoliciesForTests(): void {
-  _policies.length = 0;
-  registeredExtensions().clear();
-  _generation++;
-  _lastLogged.clear();
+  const s = state();
+  s.policies.length = 0;
+  s.registered.clear();
+  s.generation++;
+  s.lastLogged.clear();
 }
 
-/** A refusal is logged at most once a minute per endpoint (a refused chain is rebuilt on every turn and tier call). */
+/** A refusal is logged at most once a minute per endpoint (a refused chain is judged on every turn and tier call). */
 const LOG_EVERY_MS = 60_000;
-const _lastLogged = new Map<string, number>();
 
 function logRefusal(refusal: ModelEndpointRefusal): void {
   const t = refusal.target;
+  // An inquiry attempted nothing (a preset being listed, a status probe that will not probe): not a warning.
+  if (t.inquiry) return;
   const key = `${refusal.source}|${t.purpose}|${t.priority ?? ""}|${t.providerId ?? ""}|${t.model ?? ""}|${endpointHost(t.baseUrl)}`;
   const now = Date.now();
-  const last = _lastLogged.get(key);
+  const lastLogged = state().lastLogged;
+  const last = lastLogged.get(key);
   if (last !== undefined && now - last < LOG_EVERY_MS) return;
-  _lastLogged.set(key, now);
+  lastLogged.set(key, now);
   log.warn(
     { source: refusal.source, purpose: t.purpose, priority: t.priority, provider: t.providerId, model: t.model, host: endpointHost(t.baseUrl), reason: refusal.reason },
     "model endpoint refused by policy — nothing is sent to it",
@@ -190,7 +228,7 @@ export function modelEndpointRefusal(target: ModelEndpointTarget): ModelEndpoint
     logRefusal(refusal);
     return refusal;
   }
-  for (const { source, policy } of _policies) {
+  for (const { source, policy } of state().policies) {
     let verdict: ModelEndpointVerdict;
     try {
       verdict = policy.check({ ...target });
@@ -222,6 +260,59 @@ export function firstModelEndpointRefusal(targets: readonly ModelEndpointTarget[
 export function assertModelEndpointAllowed(target: ModelEndpointTarget): void {
   const refusal = modelEndpointRefusal(target);
   if (refusal) throw new ModelEndpointRefusedError(refusal);
+}
+
+/** A judged endpoint answered with a redirect: the request is not repeated elsewhere. */
+export class ModelEndpointRedirectError extends Error {
+  readonly code = "model_endpoint_redirect";
+  readonly status: number;
+
+  constructor(target: ModelEndpointTarget, status: number) {
+    super(
+      `Model endpoint at ${endpointHost(target.baseUrl)} (${target.purpose}) answered with a redirect (HTTP ${status}); ` +
+      "requests to a model endpoint do not follow redirects, so the configured address must name the server itself",
+    );
+    this.name = "ModelEndpointRedirectError";
+    this.status = status;
+  }
+}
+
+/**
+ * fetch() for a request to a model endpoint outside the provider classes: judge `target` first (throws
+ * ModelEndpointRefusedError, nothing is sent), never follow a redirect (a 3xx throws ModelEndpointRedirectError, so
+ * the body reaches only the judged host). `fetchImpl` is the caller's fetch (a timeout wrapper, a dispatcher).
+ */
+export async function judgedModelFetch(
+  target: ModelEndpointTarget,
+  url: string | URL,
+  init: RequestInit = {},
+  fetchImpl: (url: string | URL, init: RequestInit) => Promise<Response> = fetch,
+): Promise<Response> {
+  assertModelEndpointAllowed(target);
+  const response = await fetchImpl(url, { ...init, redirect: "manual" });
+  if (response.status >= 300 && response.status < 400) {
+    try { await response.body?.cancel(); } catch { /* the redirect's body is not read */ }
+    throw new ModelEndpointRedirectError(target, response.status);
+  }
+  return response;
+}
+
+/**
+ * A fetch for an SDK client (the OpenAI client of the provider classes) that never follows a redirect: the 3xx is
+ * turned into ModelEndpointRedirectError. The endpoint itself is judged where the provider is built.
+ */
+export function noRedirectFetch(
+  target: Pick<ModelEndpointTarget, "purpose" | "baseUrl">,
+  fetchImpl: typeof fetch = fetch,
+): typeof fetch {
+  return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const response = await fetchImpl(input, { ...init, redirect: "manual" });
+    if (response.status >= 300 && response.status < 400) {
+      try { await response.body?.cancel(); } catch { /* the redirect's body is not read */ }
+      throw new ModelEndpointRedirectError(target as ModelEndpointTarget, response.status);
+    }
+    return response;
+  }) as typeof fetch;
 }
 
 /**

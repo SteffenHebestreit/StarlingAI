@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfigSchema } from "../config/schema.js";
 
 /**
@@ -214,17 +214,163 @@ describe("the embedding provider", () => {
     expect((await embedder.checkHealth()).healthy).toBe(false);
   });
 
-  it("is the plain provider for an allowed endpoint, and is judged again once a policy is registered", async () => {
-    const { types } = await import("node:util");
-    active = configWith({ model: { embeddingBaseUrl: "https://embed.example.com/v1" } });
-    const unjudged = providers.getEmbeddingProvider();
-    expect(types.isProxy(unjudged)).toBe(false);
+  it("is one stable object that follows the configuration and the policies at every call (a holder keeps it)", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown) => {
+      calls.push(String(input instanceof Request ? input.url : input));
+      return new Response(JSON.stringify({ object: "list", data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2] }], model: "embed", usage: { prompt_tokens: 1, total_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+    }));
+    try {
+      policy.registerModelEndpointPolicy("test", privateOnly());
+      // What providers/embeddings.ts does: keep the provider it was handed, for every later embedding.
+      const held = providers.getEmbeddingProvider();
+      expect(providers.getEmbeddingProvider()).toBe(held);
+      await held.embed(["eins"], "embed");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toContain("10.0.0.5");
+      // A config reload repoints the endpoint outside the private network: the held object refuses at once.
+      active = configWith({ model: { embeddingBaseUrl: "https://embed.example.com/v1" } });
+      await expect(held.embed(["zwei"], "embed")).rejects.toBeInstanceOf(policy.ModelEndpointRefusedError);
+      expect(calls).toHaveLength(1);
+      // And a reload back to the practice host works again, through the same object.
+      active = configWith();
+      await held.embed(["drei"], "embed");
+      expect(calls).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
+describe("a policy's inputs change without a new registration (a config reload)", () => {
+  it("the cached default chat provider is judged again on every call", () => {
+    let allow = true;
+    policy.registerModelEndpointPolicy("switch", { check: () => (allow ? { allowed: true } : { allowed: false, reason: "revoked" }) });
+    const first = providers.getChatProvider();
+    expect(first).not.toBeInstanceOf(policy.RefusedChatProvider);
+    expect(providers.getChatProvider()).toBe(first);
+    allow = false;
+    expect(providers.getChatProvider()).toBeInstanceOf(policy.RefusedChatProvider);
+    allow = true;
+    expect(providers.getChatProvider()).not.toBeInstanceOf(policy.RefusedChatProvider);
+  });
+
+  it("a fallback repointed by a reload is judged again", () => {
     policy.registerModelEndpointPolicy("test", privateOnly());
-    expect(types.isProxy(providers.getEmbeddingProvider())).toBe(true);
+    active = configWith({
+      providers: { openaiCompatible: { second: { baseUrl: "http://10.0.0.6:8080/v1", apiKey: "k" } } },
+      model: { fallback: "second/big" },
+    });
+    expect(providers.getChatProvider()).not.toBeInstanceOf(policy.RefusedChatProvider);
+    active = configWith({
+      providers: { openaiCompatible: { second: { baseUrl: "https://second.example.com/v1", apiKey: "k" } } },
+      model: { fallback: "second/big" },
+    });
+    expect(providers.getChatProvider()).toBeInstanceOf(policy.RefusedChatProvider);
+  });
+});
 
-    active = configWith();
-    expect(types.isProxy(providers.getEmbeddingProvider())).toBe(false);
+describe("listing presets and probing endpoints are inquiries", () => {
+  it("a preset is judged as the whole chain it would run on, and listing it is an inquiry", () => {
+    const seen: Target[] = [];
+    policy.registerModelEndpointPolicy("test", privateOnly(seen));
+    active = configWith({
+      providers: { openaiCompatible: { hosted: { baseUrl: "https://models.example.com/v1", apiKey: "k" } } },
+      defaults: { modelPresets: { mixed: { primary: "lmstudio/qwen-big", fallback: "hosted/big" }, local: { primary: "lmstudio/qwen-big" } } },
+    });
+    expect(providers.listModelPresets(active).map((p) => p.name)).toEqual(["local"]);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const target of seen) expect(target.inquiry).toBe(true);
+  });
+
+  it("the endpoint status probe does not contact a refused endpoint and reports it refused", async () => {
+    const fetched: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown) => {
+      fetched.push(String(input instanceof Request ? input.url : input));
+      return new Response(JSON.stringify({ data: [{ id: "qwen" }] }), { status: 200, headers: { "content-type": "application/json" } });
+    }));
+    try {
+      policy.registerModelEndpointPolicy("test", privateOnly());
+      active = configWith({ model: { cloudFallback: "anthropic/claude-sonnet-4-6" } });
+      const { syncModelEndpointRuntimeStatus } = await import("../runtime/model-endpoints.js");
+      const snapshot = await syncModelEndpointRuntimeStatus();
+      const cloud = snapshot.find((entry) => entry.baseUrl.includes("anthropic"));
+      expect(cloud).toMatchObject({ ok: false });
+      expect(cloud?.error).toMatch(/Model endpoint refused/);
+      expect(fetched.some((url) => url.includes("anthropic"))).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("the other model services", () => {
+  const sent: Array<{ url: string; body: string }> = [];
+  beforeEach(() => {
+    sent.length = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+      sent.push({ url: String(input instanceof Request ? input.url : input), body: typeof init?.body === "string" ? init.body : "" });
+      return new Response(JSON.stringify({ answers: {} }), { status: 200, headers: { "content-type": "application/json" } });
+    }));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("the decision service: refused means no request and the incumbent decides; allowed means the state goes out through the LLM boundary", async () => {
+    const { askLaya, resetLayaClientForTests } = await import("../decisions/laya-client.js");
+    const { FAST_LANE } = await import("../decisions/points.js");
+    const boundary = await import("../providers/llm-boundary.js");
+    resetLayaClientForTests();
+    policy.registerModelEndpointPolicy("test", privateOnly());
+    active = ConfigSchema.parse({ decisions: { systemOne: { baseUrl: "https://decide.example.com", model: "kev-4b" } } });
+    expect(await askLaya(FAST_LANE, { message: "Frau Müller ist da" })).toBeNull();
+    expect(sent).toEqual([]);
+
+    boundary.registerLlmBoundaryTransformer("redact", {
+      beforeRequest: (messages) => messages.map((m) => (typeof m.content === "string" ? { ...m, content: m.content.replaceAll("Frau Müller", "[PATIENT_A]") } : m)),
+    });
+    try {
+      active = ConfigSchema.parse({ decisions: { systemOne: { baseUrl: "http://10.0.0.7:8090", model: "kev-4b" } } });
+      await askLaya(FAST_LANE, { message: "Frau Müller ist da", nested: ["Frau Müller"] });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.url).toBe("http://10.0.0.7:8090/v1/systemone");
+      expect(sent[0]!.body).not.toContain("Frau Müller");
+      expect(JSON.parse(sent[0]!.body).state).toEqual({ message: "[PATIENT_A] ist da", nested: ["[PATIENT_A]"] });
+    } finally {
+      boundary._resetLlmBoundaryForTests();
+      resetLayaClientForTests();
+    }
+  });
+
+  it("speech, image generation: refused means nothing is sent", async () => {
+    policy.registerModelEndpointPolicy("test", privateOnly());
+    const { requestHubSpeech } = await import("../multimodal/tts-stt-gateway.js");
+    await expect(requestHubSpeech({ baseUrl: "https://speech.example.com", timeoutMs: 1000, text: "Ihr Termin ist morgen", language: "de" }))
+      .rejects.toBeInstanceOf(policy.ModelEndpointRefusedError);
+    const { requestImageGeneration, checkImageGenerationHealth } = await import("../multimodal/image-generation.js");
+    const image = { api: "openai-compatible" as const, baseUrl: "https://images.example.com/v1", timeoutMs: 1000, model: "img" };
+    await expect(requestImageGeneration(image, { prompt: "Röntgenbild" } as never)).rejects.toBeInstanceOf(policy.ModelEndpointRefusedError);
+    expect(await checkImageGenerationHealth(image)).toMatchObject({ ok: false });
+    expect(sent).toEqual([]);
+  });
+
+  it("a judged request does not follow a redirect", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 307, headers: { location: "https://elsewhere.example.com/v1" } })));
+    policy.registerModelEndpointPolicy("test", privateOnly());
+    await expect(policy.judgedModelFetch({ purpose: "decision", baseUrl: "http://10.0.0.7:8090" }, "http://10.0.0.7:8090/v1/decide", { method: "POST", body: "{}" }))
+      .rejects.toBeInstanceOf(policy.ModelEndpointRedirectError);
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    expect(fetchMock.mock.calls[0]![1]).toMatchObject({ redirect: "manual" });
+  });
+
+  it("the outbound transform reaches every string of a structured value", async () => {
+    const boundary = await import("../providers/llm-boundary.js");
+    boundary.registerLlmBoundaryTransformer("upper", { beforeRequest: (messages) => messages.map((m) => ({ ...m, content: String(m.content).toUpperCase() })) });
+    try {
+      expect(boundary.transformOutboundValue({ a: "x", b: ["y", { c: "z" }], n: 3 })).toEqual({ a: "X", b: ["Y", { c: "Z" }], n: 3 });
+      expect(boundary.hasLlmBoundaryTransformers()).toBe(true);
+    } finally {
+      boundary._resetLlmBoundaryForTests();
+    }
   });
 });
 

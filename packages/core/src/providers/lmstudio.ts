@@ -5,6 +5,7 @@ import { logAudit } from "../audit/logger.js";
 import { currentCallAttribution } from "../runtime/request-context.js";
 import { recordTurnModelCall } from "../agent/turn-metrics.js";
 import { Agent as UndiciAgent } from "undici";
+import { ModelEndpointRedirectError } from "./endpoint-policy.js";
 import type { ChatCompletion, ChatCompletionChunk, ChatCompletionMessageParam, ChatCompletionTool } from "openai/resources/chat/completions";
 import type { Stream } from "openai/streaming";
 import { childLogger } from "../logger.js";
@@ -1674,11 +1675,18 @@ export class LMStudioProvider {
       // (verified: a 29K-token streaming call from inside the gateway container).
       // Native fetch, but routed through providerDispatcher so undici's default
       // 300s bodyTimeout cannot pre-empt this file's own per-chunk stall guard.
-      fetch: ((input: unknown, init?: Record<string, unknown>) =>
-        (globalThis.fetch as unknown as (i: unknown, o?: Record<string, unknown>) => Promise<unknown>)(
+      // No redirect is followed: the body goes only to the judged host (providers/endpoint-policy.ts).
+      fetch: (async (input: unknown, init?: Record<string, unknown>) => {
+        const response = await (globalThis.fetch as unknown as (i: unknown, o?: Record<string, unknown>) => Promise<{ status: number; body?: { cancel?: () => Promise<void> } | null }>)(
           input,
-          { ...(init ?? {}), dispatcher: providerDispatcher },
-        )) as unknown as NonNullable<ConstructorParameters<typeof OpenAI>[0]>["fetch"],
+          { ...(init ?? {}), dispatcher: providerDispatcher, redirect: "manual" },
+        );
+        if (response.status >= 300 && response.status < 400) {
+          try { await response.body?.cancel?.(); } catch { /* not read */ }
+          throw new ModelEndpointRedirectError({ purpose: "chat", baseUrl }, response.status);
+        }
+        return response;
+      }) as unknown as NonNullable<ConstructorParameters<typeof OpenAI>[0]>["fetch"],
     });
   }
 
