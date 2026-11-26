@@ -21,7 +21,7 @@ What a manifest can declare:
 | `roles`          | Auth roles + badge metadata, surfaced via `GET /api/product`. Under multi-user auth an account holding a role that no loaded extension declares cannot sign in (`docs/security.md`, "Roles Nobody Declares") |
 | `authProvider`   | Credential backend for the core `/api/auth` routes; one per process. A standalone scene worker registers it too, without `boot`: `getUserById` must answer without it |
 | `toolKeywords`   | Embedding-reranker routing keywords for domain vocabulary (pattern → keywords) |
-| `llmBoundary`    | LLM-boundary transformer for provider-bound messages / model responses |
+| `llmBoundary`    | LLM-boundary transformer for provider-bound messages / model responses / tool-call arguments |
 | `modelEndpointPolicy` | Which model endpoints may receive traffic (chat chain, presets, embeddings, vision, reranker, moderation, speech, images, decisions, the RAG service and the models it reports, the file converter); refusals fail closed |
 | `guardrails`     | `checkInput` / `checkOutput` hooks appended after built-ins      |
 | `routePolicies`  | Declarative RBAC: role-name lists per gateway route pattern      |

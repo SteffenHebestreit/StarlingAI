@@ -10,6 +10,10 @@
  *   provider-bound copy is transformed.
  * - `afterResponse` sees the model's text content (and reasoning) on the
  *   non-streaming paths before any caller stores or displays it.
+ * - `inboundToolArguments` (optional) sees the arguments of every tool call
+ *   before the tool runs (tools/registry.ts executeTool): a model that only
+ *   ever saw a transformed view writes its tool calls in that view, and the
+ *   tool needs them as the person meant them (a pseudonym back to the name).
  * - `createStreamTransform` (optional) transforms streaming text/reasoning
  *   deltas with cross-chunk buffering, so a replacement marker split across
  *   deltas ("[PAT" + "IENT_A]") is handled. Without it, streaming deltas pass
@@ -35,6 +39,11 @@ export interface LlmBoundaryContext {
   stateKey: string;
 }
 
+export interface LlmBoundaryToolContext extends LlmBoundaryContext {
+  /** The tool about to run. */
+  tool: string;
+}
+
 export interface LlmBoundaryTransformer {
   /**
    * Transform the outbound message view. Return the (possibly new) array.
@@ -44,6 +53,14 @@ export interface LlmBoundaryTransformer {
   beforeRequest?(messages: LLMMessage[], ctx: LlmBoundaryContext): LLMMessage[];
   /** Transform inbound model text (content + reasoning) on non-streaming paths. Fails open. */
   afterResponse?(text: string, ctx: LlmBoundaryContext): string;
+  /**
+   * Transform the arguments of a tool call before the tool runs: the inbound counterpart of beforeRequest for what a
+   * model hands a tool, on every path (a chat turn's, a sub-agent's, a plan's or pipeline's step, streamed or not).
+   * Return the (possibly new) arguments; do not mutate the given object. Fails open: a transformer that throws leaves
+   * the arguments as they were, with a log. The core's own record of the requested call (audit tool_call_requested)
+   * keeps what the model wrote.
+   */
+  inboundToolArguments?(args: Record<string, unknown>, ctx: LlmBoundaryToolContext): Record<string, unknown>;
   /**
    * Factory for a per-stream, stateful inbound transform on the streaming path.
    * When present, streamed text and reasoning deltas are piped through it (each
@@ -113,6 +130,29 @@ export function transformOutboundValue<T>(value: T): T {
     return v;
   };
   return walk(value) as T;
+}
+
+/**
+ * A tool call's arguments through the transformers' inboundToolArguments, in registration order, before the tool runs
+ * (tools/registry.ts executeTool). The arguments as given when no transformer has the hook. Fails open per
+ * transformer: one that throws, or returns something that is not an object, leaves them as they were.
+ */
+export function transformInboundToolArguments(tool: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (_transformers.length === 0) return args;
+  let out = args;
+  let ctx: LlmBoundaryToolContext | null = null;
+  for (const { source, transformer } of _transformers) {
+    if (typeof transformer.inboundToolArguments !== "function") continue;
+    ctx ??= { ...boundaryContext(), tool };
+    try {
+      const next = transformer.inboundToolArguments(out, ctx);
+      if (next && typeof next === "object" && !Array.isArray(next)) out = next;
+      else log.warn({ source, tool }, "inboundToolArguments returned no object — the arguments stay as they were");
+    } catch (err) {
+      log.warn({ source, tool, err }, "inboundToolArguments transformer failed — the arguments stay as they were");
+    }
+  }
+  return out;
 }
 
 function boundaryContext(): LlmBoundaryContext {

@@ -255,8 +255,9 @@ export interface CoreExtension {
   toolKeywords?: Array<{ pattern: RegExp; keywords: string[] }>;
   /**
    * LLM-boundary transformer: rewrite the provider-bound message view
-   * (beforeRequest, fails closed) and non-streaming model text
-   * (afterResponse, fails open). See providers/llm-boundary.ts.
+   * (beforeRequest, fails closed), non-streaming model text (afterResponse,
+   * fails open) and the arguments of every tool call before the tool runs
+   * (inboundToolArguments, fails open). See providers/llm-boundary.ts.
    */
   llmBoundary?: LlmBoundaryTransformer;
   /**
