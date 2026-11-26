@@ -374,6 +374,106 @@ describe("the other model services", () => {
   });
 });
 
+const engram = await import("../retrieval/engram.js");
+const boundary = await import("../providers/llm-boundary.js");
+
+describe("the RAG service (engram): its own model endpoints, and the query", () => {
+  const calls: Array<{ path: string; method: string; body: string }> = [];
+  let health: unknown;
+  const paths = () => calls.map((call) => call.path);
+
+  beforeEach(() => {
+    calls.length = 0;
+    health = {
+      status: "ok",
+      model_endpoints: [
+        { role: "embedding", base_url: "http://10.0.0.5:1234/v1", model: "qwen3-embedding" },
+        { role: "reranker", base_url: "http://10.0.0.6:80", model: "Qwen/Qwen3-Reranker-0.6B" },
+      ],
+      plugins: 0,
+    };
+    active = ConfigSchema.parse({ retrieval: { documentRag: { enabled: true, engramBaseUrl: "http://10.0.0.8:8088" } } });
+    engram._resetEngramBreakerForTests();
+    engram._resetEngramEndpointReportForTests();
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      calls.push({ path: url.pathname, method, body: typeof init?.body === "string" ? init.body : "" });
+      const json = url.pathname === "/health" ? health
+        : url.pathname === "/search" ? { results: [] }
+        : url.pathname === "/documents" && method === "POST" ? { document_id: "d1", chunk_count: 1, keywords: [] }
+        : {};
+      return new Response(JSON.stringify(json), { status: 200, headers: { "content-type": "application/json" } });
+    }));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    boundary._resetLlmBoundaryForTests();
+  });
+
+  it("without a policy engram is not asked where it sends text (the upstream default)", async () => {
+    expect(await engram.engramSearchDetailed({ query: "Leitlinie Asthma" })).toMatchObject({ results: [] });
+    expect(paths()).toEqual(["/search"]);
+  });
+
+  it("with a policy, a query and a document go out only while every endpoint engram reports is allowed; an erasure always does", async () => {
+    const seen: Target[] = [];
+    policy.registerModelEndpointPolicy("test", privateOnly(seen));
+    expect(await engram.engramSearchDetailed({ query: "Leitlinie Asthma" })).not.toBeNull();
+    expect(await engram.engramIngest({ text: "Leitlinie Asthma, Stufe 2", source: "kb:leitlinien" })).toMatchObject({ documentId: "d1" });
+    // engram is asked once a minute; its endpoints are judged on every call, as the purpose their role names.
+    expect(paths()).toEqual(["/health", "/search", "/documents"]);
+    const judged = seen.filter((target) => target.purpose !== "retrieval").map((target) => [target.purpose, target.baseUrl, target.model]);
+    expect(judged).toEqual([
+      ["embedding", "http://10.0.0.5:1234/v1", "qwen3-embedding"],
+      ["rerank", "http://10.0.0.6:80", "Qwen/Qwen3-Reranker-0.6B"],
+      ["embedding", "http://10.0.0.5:1234/v1", "qwen3-embedding"],
+      ["rerank", "http://10.0.0.6:80", "Qwen/Qwen3-Reranker-0.6B"],
+    ]);
+
+    // Its metadata LLM moves to the cloud (engram restarted with another environment): nothing more goes to it.
+    health = { status: "ok", model_endpoints: [{ role: "extraction_llm", base_url: "https://api.example.com/v1", model: "big" }], plugins: 0 };
+    engram._resetEngramEndpointReportForTests();
+    calls.length = 0;
+    expect(await engram.engramSearchDetailed({ query: "Leitlinie Asthma" })).toBeNull();
+    expect(await engram.engramIngest({ text: "Leitlinie Asthma, Stufe 2", source: "kb:leitlinien" })).toBeNull();
+    expect(paths()).toEqual(["/health"]);
+    expect(await engram.engramModelEndpointRefusal()).toMatchObject({ source: "test", target: { purpose: "chat", baseUrl: "https://api.example.com/v1" } });
+    // Deleting sends no content: an erasure (Art. 17) still reaches engram.
+    expect(await engram.engramDeleteDocument("d1", "user:u1")).toBe(true);
+    expect(paths()).toEqual(["/health", "/documents/d1"]);
+  });
+
+  it.each([
+    ["an engram that reports no endpoints (0.9.0)", { status: "ok" }],
+    ["one that runs a plugin", { status: "ok", model_endpoints: [], plugins: 1 }],
+    ["one that does not say whether it runs plugins", { status: "ok", model_endpoints: [] }],
+    ["an endpoint without a base URL", { status: "ok", model_endpoints: [{ role: "llm", model: "big" }], plugins: 0 }],
+  ])("with a policy, %s gets nothing", async (_label, report) => {
+    health = report;
+    policy.registerModelEndpointPolicy("test", privateOnly());
+    expect(await engram.engramSearchDetailed({ query: "Leitlinie Asthma" })).toBeNull();
+    expect(await engram.engramIngest({ text: "Leitlinie Asthma", source: "kb:leitlinien" })).toBeNull();
+    expect(paths()).toEqual(["/health"]);
+    expect(await engram.engramModelEndpointRefusal()).toMatchObject({ source: "retrieval:engram", target: { purpose: "retrieval" } });
+  });
+
+  it("the query goes out through the LLM boundary, and a transformer that throws sends nothing", async () => {
+    boundary.registerLlmBoundaryTransformer("redact", {
+      beforeRequest: (messages) => messages.map((m) => (typeof m.content === "string" ? { ...m, content: m.content.replaceAll("Frau Müller", "[PATIENT_A]") } : m)),
+    });
+    await engram.engramSearchDetailed({ query: "Medikation von Frau Müller" });
+    expect(calls.at(-1)?.path).toBe("/search");
+    expect(JSON.parse(calls.at(-1)!.body).query).toBe("Medikation von [PATIENT_A]");
+
+    boundary._resetLlmBoundaryForTests();
+    boundary.registerLlmBoundaryTransformer("broken", { beforeRequest: () => { throw new Error("pseudonymizer down"); } });
+    calls.length = 0;
+    expect(await engram.engramSearchDetailed({ query: "Medikation von Frau Müller" })).toBeNull();
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("the side paths: nothing is sent to a refused endpoint", () => {
   function sideConfig() {
     return ConfigSchema.parse({
