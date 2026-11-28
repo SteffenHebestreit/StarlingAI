@@ -9,6 +9,7 @@
  * memory_store  — write or overwrite an entry by key
  * memory_search — full-text substring search across keys, content, and tags
  */
+import { profileNoteGate } from "../guardrails/consent-check.js";
 import { randomUUID } from "node:crypto";
 import { rootSessionOf } from "../agent/session-ids.js";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -424,6 +425,8 @@ function resolveDurableWriteScope(
   return { scope: requested, downgraded: false };
 }
 
+const UNCONFIRMED_PROFILE_NOTE = " (kept in the workspace, marked unconfirmed, not in the user's profile: no message of the user states it; ask them if it should be part of their profile)";
+
 const SCOPE_DOWNGRADE_NOTE = " (requested scope 'user' was stored to workspace: no authenticated user on this session)";
 
 const AGENT_SCOPE_NOT_SEARCHED_NOTE = "Agent lessons are searchable only by the account they were recorded for, and this request has no account: the agent scope was not searched.";
@@ -506,13 +509,18 @@ registerTool({
     }
     const resolved = resolveDurableWriteScope(requestedScope, ctx);
     if ("refused" in resolved) return { success: false, output: "", error: resolved.refused };
-    const { scope, downgraded } = resolved;
+    const { downgraded } = resolved;
+    // A note for the person's profile must be their word (guardrails/consent-check.ts): one no
+    // message of theirs states is kept in the workspace, marked unconfirmed, under enforce.
+    const unconfirmed = resolved.scope === "user"
+      && !(await profileNoteGate(`${subject ? `${subject}: ` : ""}${content}`, { key, sessionId: ctx.sessionId })).toProfile;
+    const scope: DurableMemoryScope = unconfirmed ? "workspace" : resolved.scope;
 
     try {
       const entry = (scope === "user" ? storeUserMemoryRecord : storeWorkspaceMemoryRecord)(ctx.workspacePath, {
         key,
         content,
-        tags,
+        tags: unconfirmed ? [...tags, "unconfirmed"] : tags,
         kind: kind || undefined,
         subject: subject || undefined,
       }, {
@@ -522,13 +530,15 @@ registerTool({
       return {
         success: true,
         output: `${scope === "user" ? "User" : "Workspace"} memory stored: '${entry.key ?? key}' as ${entry.kind} (${content.length} chars)`
-          + (downgraded ? SCOPE_DOWNGRADE_NOTE : ""),
+          + (downgraded ? SCOPE_DOWNGRADE_NOTE : "")
+          + (unconfirmed ? UNCONFIRMED_PROFILE_NOTE : ""),
         metadata: {
           key: entry.key ?? key,
           kind: entry.kind,
           subject: entry.subject,
           scope: entry.scope,
-          ...(downgraded ? { requestedScope } : {}),
+          ...(downgraded || unconfirmed ? { requestedScope } : {}),
+          ...(unconfirmed ? { unconfirmed: true } : {}),
         },
       };
     } catch (err) {

@@ -87,7 +87,7 @@ export function lookupSiteCredential(
   if (configMatch) {
     const [matchedHost, configEntry] = configMatch;
     if (!canAccessResource(who, { allowedUsers: (configEntry as { allowedUsers?: string[] }).allowedUsers })) {
-      logAudit("guardrail_flagged", { type: "credential_access_denied", hostname: matchedHost, source: "config" }, { sessionId, severity: "warn" });
+      logAudit("guardrail_flagged", { type: "credential_access_denied", hostname: matchedHost, source: "config" }, { sessionId, userId: who?.userId, severity: "warn" });
       return { status: "denied", hostname: matchedHost };
     }
     const password = resolvePasswordRef(configEntry.password, matchedHost);
@@ -95,7 +95,7 @@ export function lookupSiteCredential(
       log.warn({ host: matchedHost }, "Site credential in config but password could not be resolved");
       return { status: "unresolved", hostname: matchedHost };
     }
-    logAudit("credential_accessed", { hostname: matchedHost, source: "config" }, { sessionId });
+    logAudit("credential_accessed", { hostname: matchedHost, source: "config" }, { sessionId, userId: who?.userId });
     return {
       status: "resolved",
       credential: {
@@ -117,7 +117,7 @@ export function lookupSiteCredential(
   const stored = getStoredSiteCredentialRecord(host);
   if (stored) {
     if (!canAccessResource(who, { allowedUsers: stored.allowedUsers })) {
-      logAudit("guardrail_flagged", { type: "credential_access_denied", hostname: stored.hostname, source: "store" }, { sessionId, severity: "warn" });
+      logAudit("guardrail_flagged", { type: "credential_access_denied", hostname: stored.hostname, source: "store" }, { sessionId, userId: who?.userId, severity: "warn" });
       return { status: "denied", hostname: stored.hostname };
     }
     const resolvedUsername = resolveStoredCredentialRef(stored.username, stored.hostname, "username");
@@ -127,7 +127,7 @@ export function lookupSiteCredential(
       return { status: "unresolved", hostname: stored.hostname };
     }
 
-    logAudit("credential_accessed", { hostname: stored.hostname, source: "store" }, { sessionId });
+    logAudit("credential_accessed", { hostname: stored.hostname, source: "store" }, { sessionId, userId: who?.userId });
     return {
       status: "resolved",
       credential: {

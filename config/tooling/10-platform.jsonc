@@ -223,17 +223,18 @@
       // Connects to the headed browser-vnc Chrome over CDP instead of launching
       // its own headless browser, so the browser the swarm drives is the same one
       // the operator can take over in the dashboard (human reCAPTCHA handoff).
-      // On starlingai-public to reach browser-vnc:9222 (and the internet).
+      // On starlingai-browser to reach browser-vnc:9222 (and the internet), the browser's own
+      // network: nothing else the stack runs is on it but the gateway.
       "playwright": {
         "transport": "docker",
         "image": "mcp/playwright:latest",
         // Must be the EXPLICIT network name (no compose project-prefix): the
-        // starlingai-public network is declared `name: starlingai-public` in
+        // starlingai-browser network is declared `name: starlingai-browser` in
         // docker-compose.yml so raw `docker run --network` can attach to it.
-        // The prefixed form `starlingai_starlingai-public` does not exist, so the
+        // A prefixed form (`starlingai_starlingai-public` once) does not exist, so the
         // MCP docker child exited immediately with "Connection closed" and every
         // browser_* tool failed with "Playwright MCP server is not connected".
-        "network": "starlingai-public",
+        "network": "starlingai-browser",
         "args": ["--cdp-endpoint", "http://browser-vnc:9222"],
         "autoStart": true
       },

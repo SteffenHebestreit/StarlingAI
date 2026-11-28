@@ -55,6 +55,8 @@ export {
   EffortSchema,
 } from "./schemas/effort.js";
 export type { EffortProfile, EffortTier, EffortConfig } from "./schemas/effort.js";
+export { BrowserSchema } from "./schemas/browser.js";
+export type { BrowserConfig } from "./schemas/browser.js";
 
 // Value imports used to assemble ConfigSchema below.
 import { ChannelsSchema } from "./schemas/channels.js";
@@ -64,6 +66,7 @@ import { RenderSchema } from "./schemas/render.js";
 import { OrchestrationSchema } from "./schemas/orchestration.js";
 import { EffortSchema } from "./schemas/effort.js";
 import { DecisionsSchema } from "./schemas/decisions.js";
+import { BrowserSchema } from "./schemas/browser.js";
 
 export const LMStudioProviderSchema = z.object({
   baseUrl: z.string().url().default("http://host.docker.internal:1234/v1"),
@@ -2176,6 +2179,8 @@ export const ConfigSchema = z.object({
   decisions: DecisionsSchema.prefault({}),
   render: RenderSchema,
   mcp: McpConfigSchema.prefault({}),
+  /** The browser the swarm drives: one shared context, or one per person (config/schemas/browser.ts). */
+  browser: BrowserSchema,
   sites: SitesSchema.default({}),
   webhooks: WebhooksSchema.default({}),
   approvalChannels: ApprovalChannelsSchema.default({}),

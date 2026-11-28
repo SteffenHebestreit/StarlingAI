@@ -33,6 +33,14 @@ import { logAudit } from "../audit/logger.js";
 
 const log = childLogger("tool:credentials");
 
+/** Playwright's answer for a ref the page does not have: nothing was clicked. */
+// "Ref e12 not found in the current page snapshot", '"#submit" does not match any elements' (@playwright/mcp).
+const UNRESOLVED_REF_RE = /\bref\b[^\n]{0,80}\bnot found\b|not found in the (?:current )?(?:page )?snapshot|does not match any elements/i;
+
+function refNeverResolved(error: unknown): boolean {
+  return UNRESOLVED_REF_RE.test(error instanceof Error ? error.message : String(error));
+}
+
 // ── The page a credential may be typed into ───────────────────────────────────
 // The fill typed the stored username and password into whatever page the browser was on, and a
 // redirect, a page's own script or a look-alike link can put a foreign site there. Accepting any
@@ -446,7 +454,7 @@ registerTool({
 
     const refusal = credentialPageRefusal(cred, pageUrl);
     if (refusal) {
-      logAudit("guardrail_flagged", { type: "credential_fill_refused", hostname: cred.hostname, reason: refusal }, { sessionId: ctx.sessionId, severity: "warn" });
+      logAudit("guardrail_flagged", { type: "credential_fill_refused", hostname: cred.hostname, reason: refusal }, { sessionId: ctx.sessionId, userId: ctx.userId, severity: "warn" });
       return { success: false, output: "", error: refusal, metadata: { hostname: cred.hostname, refused: true } };
     }
 
@@ -457,7 +465,7 @@ registerTool({
     const sinceUncertain = uncertainAt === undefined ? undefined : Date.now() - uncertainAt;
     if (sinceUncertain !== undefined && sinceUncertain < UNCERTAIN_SIGN_IN_WINDOW_MS) {
       const waitSeconds = Math.ceil((UNCERTAIN_SIGN_IN_WINDOW_MS - sinceUncertain) / 1000);
-      logAudit("guardrail_flagged", { type: "credential_refill_refused", hostname: cred.hostname, kind }, { sessionId: ctx.sessionId, severity: "warn" });
+      logAudit("guardrail_flagged", { type: "credential_refill_refused", hostname: cred.hostname, kind }, { sessionId: ctx.sessionId, userId: ctx.userId, severity: "warn" });
       return {
         success: false,
         output: "",
@@ -506,7 +514,7 @@ registerTool({
       locatedSubmitRef = located.submitRef;
     }
 
-    logAudit("credential_fill", { hostname: cred.hostname, source: cred.source, target: "browser", kind }, { sessionId: ctx.sessionId });
+    logAudit("credential_fill", { hostname: cred.hostname, source: cred.source, target: "browser", kind }, { sessionId: ctx.sessionId, userId: ctx.userId });
 
     const results: string[] = [];
     const typedTexts = fields.map((field) => field.text);
@@ -555,7 +563,10 @@ registerTool({
         results.push(`Submit button (ref ${submitRef}): clicked ✓`);
         submit = "clicked";
       } catch (primaryErr) {
-        if (locatedSubmitRef && locatedSubmitRef !== submitRef) {
+        // The located button is tried only when the hinted one was never there to click (a stale or
+        // unknown ref). After any other failure — a timeout, a navigation during the click — the
+        // form may already have gone, and a second click on another button would send it twice.
+        if (locatedSubmitRef && locatedSubmitRef !== submitRef && refNeverResolved(primaryErr)) {
           try {
             await callPlaywrightTool("browser_click", { element: "submit / login button", ref: locatedSubmitRef });
             results.push(`Submit button (ref ${locatedSubmitRef}, auto-located): clicked ✓`);
@@ -581,7 +592,7 @@ registerTool({
     // page from running again until the page shows what happened.
     if (submit === "failed") {
       noteUnknownOutcome(chat, FILL_TOOL, signIn);
-      logAudit("guardrail_flagged", { type: "credential_fill_uncertain", hostname: cred.hostname, kind }, { sessionId: ctx.sessionId, severity: "warn" });
+      logAudit("guardrail_flagged", { type: "credential_fill_uncertain", hostname: cred.hostname, kind }, { sessionId: ctx.sessionId, userId: ctx.userId, severity: "warn" });
       return {
         success: false,
         output: [

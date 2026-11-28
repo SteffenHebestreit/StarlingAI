@@ -158,6 +158,21 @@ export function credentialStoreRevision(): number {
   return _revision;
 }
 
+/**
+ * A secret that is kept in a file of its own rather than in the store, encrypted with the store's
+ * key: a person's browser logins (mcp/browser-pool.ts) run to megabytes, and the store is one blob
+ * that every credential write rewrites whole. Same format as the store's file. Throws when
+ * SAI_MASTER_KEY is not set, as the store does.
+ */
+export function sealWithStoreKey(plaintext: string): Buffer {
+  return encrypt(plaintext);
+}
+
+/** The text sealWithStoreKey sealed; throws when the key differs or the bytes were changed. */
+export function openWithStoreKey(sealed: Buffer): string {
+  return decrypt(sealed);
+}
+
 function resolveStorePath(): string {
   const explicit = process.env["SAI_CRED_STORE"];
   if (explicit?.trim()) return resolve(explicit);
