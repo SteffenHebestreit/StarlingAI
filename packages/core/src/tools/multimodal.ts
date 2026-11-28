@@ -7,6 +7,8 @@ import { sendChunkedTtsRequests } from "../multimodal/tts-chunking.js";
 import { hubVoiceFor, requestHubSpeech } from "../multimodal/tts-stt-gateway.js";
 import { fetchTtsVoiceCatalog } from "../multimodal/tts-voice-catalog.js";
 import { getMcpConnections, reconnectAfterFailedCall } from "../mcp/registry.js";
+import { leasePooledPlaywrightConnection } from "../mcp/browser-pool.js";
+import type { McpClientConnection } from "../mcp/client.js";
 import { checkFieldValue, checkRadioClick, parseRadioChoice, RADIO_CHOICE_FUNCTION } from "./browser-form-gate.js";
 import { browserWatchdog } from "./browser-watchdog.js";
 import {
@@ -2016,12 +2018,36 @@ function adaptElementArgument(args: Record<string, unknown>, inputSchema: Record
 const MCP_CONNECTION_GONE_RE = /\bNot connected\b|\bConnection closed\b/i;
 
 export async function callPlaywrightTool(toolName: string, args: Record<string, unknown>): Promise<string> {
-  const connection = getMcpConnections().get("playwright");
+  // With browser.isolation "per-user" the call goes to the browser context of the person the work
+  // is for, looked up now from the request context it runs in (mcp/browser-pool.ts); shared mode,
+  // and work that runs for nobody, keep the one shared connection.
+  const pooled = await leasePooledPlaywrightConnection(toolName, args);
+  try {
+    return await callPlaywrightOn(
+      pooled?.connection ?? getMcpConnections().get("playwright"),
+      pooled ? pooled.reconnect : () => reconnectAfterFailedCall("playwright"),
+      toolName,
+      args,
+    );
+  } catch (err) {
+    pooled?.release(err);
+    throw err;
+  } finally {
+    pooled?.release();
+  }
+}
+
+async function callPlaywrightOn(
+  connection: McpClientConnection | undefined,
+  reconnect: () => Promise<McpClientConnection | null>,
+  toolName: string,
+  args: Record<string, unknown>,
+): Promise<string> {
   if (!connection) {
     throw new Error("Playwright MCP server is not connected");
   }
 
-  const call = (conn: typeof connection) => {
+  const call = (conn: McpClientConnection) => {
     const availableTools = new Set((conn.tools ?? []).map((tool) => tool.name));
     const resolvedToolName = toolName === "browser_screenshot" && !availableTools.has(toolName) && availableTools.has("browser_take_screenshot")
       ? "browser_take_screenshot"
@@ -2044,7 +2070,7 @@ export async function callPlaywrightTool(toolName: string, args: Record<string, 
     answered = await call(connection);
   } catch (err) {
     if (!MCP_CONNECTION_GONE_RE.test(err instanceof Error ? err.message : String(err))) throw err;
-    const reconnected = await reconnectAfterFailedCall("playwright");
+    const reconnected = await reconnect();
     if (!reconnected) throw err;
     answered = await call(reconnected);
   }

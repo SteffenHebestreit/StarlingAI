@@ -156,6 +156,20 @@ describe("an MCP server reconnected after a failed call is bridged again", () =>
     rmSync(tempDir, { recursive: true, force: true });
   });
 
+  it("never bridges the browser tools that hand out cookies or storage, whatever the server lists", async () => {
+    // A server started with --caps storage lists them; the next connect of this one does.
+    (fake.queued["playwright"] ??= []).push(async () => [
+      "browser_navigate", "browser_snapshot", "browser_cookie_get", "browser_cookie_list",
+      "browser_localstorage_get", "browser_sessionstorage_list", "browser_storage_state", "browser_set_storage_state",
+      "browser_network_state_set",
+    ]);
+    blip("playwright");
+
+    await call("mcp__playwright__browser_snapshot");
+
+    expect(bridged("playwright")).toEqual(names("playwright", ["browser_navigate", "browser_snapshot", "browser_network_state_set"]));
+  });
+
   it("registers the same tools again on the new connection, with the browser guard on them", async () => {
     const before = bridged("playwright");
     const old = blip("playwright");
