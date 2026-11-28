@@ -912,6 +912,8 @@ export const useGatewayStore = defineStore("gateway", () => {
     args: Record<string, unknown>;
     timeoutMs?: number;
     expiresAt?: string;
+    /** Why a step that would not normally ask is asked: no message of the person's covers it. */
+    reason?: string;
   }
 
   interface PendingInputRequest {
@@ -3327,6 +3329,7 @@ export const useGatewayStore = defineStore("gateway", () => {
           args: (data["args"] ?? {}) as Record<string, unknown>,
           timeoutMs: typeof data["timeoutMs"] === "number" ? data["timeoutMs"] : undefined,
           expiresAt: typeof data["expiresAt"] === "string" ? String(data["expiresAt"]) : undefined,
+          ...(typeof data["reason"] === "string" && data["reason"] ? { reason: String(data["reason"]) } : {}),
         };
         notifications.pushLocalNotification({
           id: `approval:${approvalId}`,

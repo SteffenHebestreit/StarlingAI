@@ -12,6 +12,12 @@ vi.mock("../storage/scanner.js", () => ({
   }),
 }));
 
+// The access check (tools/mail-access-check.ts) finds no sign-in code or link in these messages;
+// its own behaviour is tested in mail-access-check.test.ts.
+vi.mock("../agent/routing-tier-provider.js", () => ({
+  resolveRoutingTierProvider: () => ({ complete: async () => ({ content: "NONE", tool_calls: [] }) }),
+}));
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }

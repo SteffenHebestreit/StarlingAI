@@ -3,6 +3,9 @@
  * Scans LLM output for accidentally leaked secrets before sending to user.
  */
 import { getGuardrails } from "./store.js";
+import { credentialStoreRevision, getCredential, listCredentialNames } from "../credentials/store.js";
+import { getConfig } from "../config/loader.js";
+import { isSecretConfigKey, isSecretReference } from "../gateway/config-secrets.js";
 import { getExtensionGuardrailHooks } from "../extension/index.js";
 
 export interface OutputScanResult {
@@ -92,6 +95,74 @@ function collectSecretValues(): string[] {
 /** Reset the memoized secret-value list (e.g. after a credential rotation). */
 export function refreshSecretValueCache(): void {
   _secretValuesCache = null;
+  _knownSecrets = undefined;
+}
+
+/**
+ * Credential-store entries that hold no secret: what a login is called and how its page is
+ * filled, not its password. Everything else in the store is a secret (passwords, channel tokens,
+ * OAuth token sets, `secret:` values).
+ */
+const NON_SECRET_STORE_ENTRY = /:(?:username|loginUrl|urls|selectors|notes|allowedUsers)$/;
+/** Inside a JSON value kept in the store (a token set, a channel's settings): the fields that are secrets. */
+const SECRET_JSON_FIELD = /token|secret|password|passwd|passphrase|api_?key|private/i;
+
+/** The secret strings in one stored or configured value: the value itself, or a JSON value's secret fields. */
+function addSecretStrings(value: unknown, into: Set<string>, field?: string): void {
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (text.length < MIN_SECRET_VALUE_LEN || NON_SECRET_VALUES.has(text.toLowerCase()) || isSecretReference(text)) return;
+    if (field === undefined && (text.startsWith("{") || text.startsWith("["))) {
+      try {
+        addSecretStrings(JSON.parse(text), into, "");
+        return;
+      } catch { /* not JSON: the string is the secret */ }
+    }
+    if (field === undefined || SECRET_JSON_FIELD.test(field)) into.add(text);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) addSecretStrings(entry, into, field ?? "");
+  } else if (value && typeof value === "object") {
+    for (const [key, entry] of Object.entries(value)) addSecretStrings(entry, into, key);
+  }
+}
+
+/** Keys typed into the dashboard live in the config in plain text (gateway/config-secrets.ts masks them on the way out). */
+function addConfigSecrets(value: unknown, into: Set<string>, depth = 0): void {
+  if (depth > 12 || !value || typeof value !== "object") return;
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry === "string") {
+      if (isSecretConfigKey(key)) addSecretStrings(entry, into, key);
+    } else {
+      addConfigSecrets(entry, into, depth + 1);
+    }
+  }
+}
+
+let _knownSecrets: { revision: number; config: unknown; values: string[] } | undefined;
+
+/**
+ * Every secret value this process knows, longest first: the environment's, the credential
+ * store's and the config's. Only the environment's used to count, so a site password from the
+ * store, a channel token or a key typed into the dashboard reached the model and the audit log
+ * whenever a page or a tool echoed it (a login page that repeats the account's password, a tool
+ * error that quotes its request), unless its shape happened to match a pattern.
+ */
+function knownSecretValues(): string[] {
+  const revision = credentialStoreRevision();
+  let config: unknown;
+  try { config = getConfig(); } catch { config = undefined; }
+  if (_knownSecrets && _knownSecrets.revision === revision && _knownSecrets.config === config) return _knownSecrets.values;
+  const values = new Set(collectSecretValues());
+  try {
+    for (const name of listCredentialNames()) {
+      if (!NON_SECRET_STORE_ENTRY.test(name)) addSecretStrings(getCredential(name), values);
+    }
+  } catch { /* an unreadable store holds nothing to redact */ }
+  addConfigSecrets(config, values);
+  _knownSecrets = { revision, config, values: [...values].sort((a, b) => b.length - a.length) };
+  return _knownSecrets.values;
 }
 
 export function scanOutput(output: string): OutputScanResult {
@@ -115,7 +186,7 @@ export function scanOutput(output: string): OutputScanResult {
   }
 
   // Known-value redaction — ALWAYS on (leaking our own secrets is never allowed).
-  for (const secret of collectSecretValues()) {
+  for (const secret of knownSecretValues()) {
     if (result.includes(secret)) {
       detected.push("env_secret_value");
       result = result.split(secret).join("[REDACTED:secret]");

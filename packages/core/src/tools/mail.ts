@@ -5,6 +5,15 @@ import { childLogger } from "../logger.js";
 import { scanBytes } from "../storage/scanner.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { callMailService, formatMailServiceError, ok, fail, type MailServiceResponse } from "./mail-service-client.js";
+import {
+  accessSecretsHidden,
+  screenEmails,
+  withheldAttachmentError,
+  withheldEnvelope,
+  withheldListingNotice,
+  withheldReadNotice,
+  type EmailForCheck,
+} from "./mail-access-check.js";
 import { resolveWorkspaceWritePath } from "./workspace-path.js";
 import { currentRequestContext } from "../runtime/request-context.js";
 import { rootSessionOf } from "../agent/session-ids.js";
@@ -40,7 +49,41 @@ function searchResult(response: MailServiceResponse<unknown>): { messages: Messa
 function messageLine(message: MessageSummary): string {
   const attachments = Number(message["attachmentCount"] ?? 0);
   const attachmentNote = attachments > 0 ? ` — ${attachments} attachment${attachments === 1 ? "" : "s"}` : "";
-  return `- [${String(message["accountId"])}] ${String(message["subject"])} from ${String(message["from"])} (${String(message["mailbox"])}#${String(message["uid"])} on ${String(message["date"])})${attachmentNote}`;
+  const subject = message["withheld"] ? "(subject withheld)" : String(message["subject"]);
+  return `- [${String(message["accountId"])}] ${subject} from ${String(message["from"])} (${String(message["mailbox"])}#${String(message["uid"])} on ${String(message["date"])})${attachmentNote}`;
+}
+
+/** What the access check reads of a listed message: its subject and preview, all a listing carries. */
+function listedForCheck(message: MessageSummary): EmailForCheck {
+  return { from: String(message["from"] ?? ""), subject: String(message["subject"] ?? ""), text: String(message["textPreview"] ?? "") };
+}
+
+/** What the access check reads of a read message: also its HTML, for the links, and its attachments' names. */
+function readForCheck(message: Record<string, unknown>): EmailForCheck {
+  const attachments = Array.isArray(message["attachments"]) ? message["attachments"] as Array<Record<string, unknown>> : [];
+  return {
+    from: String(message["from"] ?? ""),
+    subject: String(message["subject"] ?? ""),
+    text: String(message["textBody"] ?? ""),
+    ...(typeof message["html"] === "string" ? { html: message["html"] } : {}),
+    attachmentNames: attachments.map((entry) => String(entry?.["filename"] ?? "")).filter(Boolean),
+  };
+}
+
+/**
+ * A listing with every message that gives access to an account, or could not be checked, cut to
+ * its envelope (tools/mail-access-check.ts), and the note that says so. The envelope also replaces
+ * the message in the metadata, which the audit log and the transcript keep.
+ */
+async function screenListing(messages: MessageSummary[], ctx: ToolContext, tool: string): Promise<{ messages: MessageSummary[]; notice: string }> {
+  const verdicts = await screenEmails(messages.map(listedForCheck), { signal: ctx.signal, sessionId: ctx.sessionId, tool });
+  return {
+    messages: messages.map((message, i) => {
+      const verdict = verdicts[i] ?? "unchecked";
+      return verdict === "shown" ? message : withheldEnvelope(message, verdict);
+    }),
+    notice: withheldListingNotice(verdicts),
+  };
 }
 
 /**
@@ -207,7 +250,7 @@ registerTool({
       limit: { type: "number", description: "Maximum number of messages to return.", default: 20 },
     },
   },
-  async execute(args: Record<string, unknown>): Promise<ToolResult> {
+  async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const response = await callMailService<unknown>("/api/messages/search", {
       method: "POST",
       body: JSON.stringify({
@@ -221,10 +264,12 @@ registerTool({
     if (response.status >= 400) {
       return fail(formatMailServiceError(response));
     }
-    const { messages, counts } = searchResult(response);
+    const { counts, messages: found } = searchResult(response);
+    const { messages, notice } = await screenListing(found, ctx, "mail_search");
     const output = [
       ...coverageLines(messages, counts),
       ...(messages.length === 0 ? ["No messages matched the query."] : messages.map(messageLine)),
+      ...(notice ? [notice] : []),
     ].join("\n");
     return ok(output, { messages, counts });
   },
@@ -247,7 +292,7 @@ registerTool({
       limit: { type: "number", description: "Maximum unread messages to return.", default: 20 },
     },
   },
-  async execute(args: Record<string, unknown>): Promise<ToolResult> {
+  async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const response = await callMailService<unknown>("/api/messages/search", {
       method: "POST",
       body: JSON.stringify({
@@ -260,10 +305,12 @@ registerTool({
     if (response.status >= 400) {
       return fail(formatMailServiceError(response));
     }
-    const { messages, counts } = searchResult(response);
+    const { counts, messages: found } = searchResult(response);
+    const { messages, notice } = await screenListing(found, ctx, "mail_list_unread");
     const output = [
       ...coverageLines(messages, counts),
       ...(messages.length === 0 ? ["No unread messages found."] : messages.map(messageLine)),
+      ...(notice ? [notice] : []),
     ].join("\n");
     return ok(output, { messages, counts });
   },
@@ -282,7 +329,7 @@ registerTool({
     },
     required: ["accountId", "mailbox", "uid"],
   },
-  async execute(args: Record<string, unknown>): Promise<ToolResult> {
+  async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const accountId = String(args["accountId"] ?? "").trim();
     const mailbox = String(args["mailbox"] ?? "").trim();
     const uid = Number(args["uid"] ?? 0);
@@ -297,6 +344,18 @@ registerTool({
       return fail(formatMailServiceError(response));
     }
     const message = response.body;
+    const [verdict = "unchecked"] = await screenEmails([readForCheck(message)], { signal: ctx.signal, sessionId: ctx.sessionId, tool: "mail_read" });
+    if (verdict !== "shown") {
+      // A success, not a failure: the read worked, and an error would only be retried.
+      return ok([
+        "Subject: (withheld)",
+        `From: ${String(message["from"] ?? "")}`,
+        `To: ${String(message["to"] ?? "")}`,
+        `Date: ${String(message["date"] ?? "")}`,
+        "",
+        withheldReadNotice(verdict),
+      ].join("\n"), { message: withheldEnvelope(message, verdict) });
+    }
     const output = [
       `Subject: ${String(message["subject"] ?? "")}`,
       `From: ${String(message["from"] ?? "")}`,
@@ -332,12 +391,29 @@ registerTool({
     if (!accountId || !mailbox || !Number.isInteger(uid) || uid <= 0 || !Number.isInteger(index) || index <= 0) {
       return fail("accountId, mailbox, a positive integer uid and a positive integer index are required");
     }
-    const response = await callMailService<Record<string, unknown>>("/api/messages/attachment", {
+    const attachmentCall = callMailService<Record<string, unknown>>("/api/messages/attachment", {
       method: "POST",
       body: JSON.stringify({ accountId, mailbox, uid, index }),
     });
+    // The attachment of an email that gives access is withheld with it: saved, extract_file_content
+    // would hand the model the recovery codes its mail_read withheld. The message is read beside the
+    // attachment, so the check adds only its own time; one that cannot be read is not saved.
+    const messageRead = accessSecretsHidden()
+      ? callMailService<Record<string, unknown>>("/api/messages/read", {
+        method: "POST",
+        body: JSON.stringify({ accountId, mailbox, uid }),
+      }).catch(() => undefined)
+      : undefined;
+    const response = await attachmentCall;
     if (response.status >= 400) {
       return fail(formatMailServiceError(response));
+    }
+    if (messageRead) {
+      const read = await messageRead;
+      const [verdict = "unchecked"] = read && read.status < 400
+        ? await screenEmails([readForCheck(read.body)], { signal: ctx.signal, sessionId: ctx.sessionId, tool: "mail_save_attachment" })
+        : [];
+      if (verdict !== "shown") return fail(withheldAttachmentError(verdict));
     }
     const filename = String(response.body["filename"] ?? `attachment-${index}`);
     const contentType = String(response.body["contentType"] ?? "application/octet-stream");

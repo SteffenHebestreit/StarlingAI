@@ -35,6 +35,8 @@ export type CoreAuditEventType =
   | "effect_receipt"
   | "effect_approval_would_block"
   | "effect_retry_after_unknown"
+  /** Did the person ask for this step (guardrails/consent-check.ts): the verdict and the words it rests on. */
+  | "consent_check"
   | "contract_narrowing_clamped"
   | "delegation_contract_attached"
   | "tool_output_framing_neutralized"

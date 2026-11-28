@@ -9,6 +9,7 @@
  * tool-call XML. Pure string/state shaping only: no I/O, no registry access,
  * no audit calls — the runner owns those.
  */
+import { unframeUntrusted } from "../guardrails/untrusted-content.js";
 import type { LLMMessage } from "../providers/lmstudio.js";
 import type { SwarmState, SwarmTaskState } from "../tools/registry.js";
 import { looksLikeProviderErrorEcho, looksLikeHallucinatedTruncationClaim } from "./container-failure.js";
@@ -311,7 +312,7 @@ export function resolveInterruptedEvidenceSnippets(params: {
     .reverse();
 
   for (const message of toolMessages) {
-    const rawContent = typeof message.content === "string" ? message.content.trim() : "";
+    const rawContent = typeof message.content === "string" ? unframeUntrusted(message.content).trim() : "";
     if (!rawContent) continue;
     const extracted = extractUsefulInterruptedToolEvidence(rawContent) ?? rawContent;
     const normalized = stripToolResultLabel(extracted)

@@ -704,8 +704,12 @@ services:
     environment:
       - SCREEN_GEOMETRY=${BROWSER_SCREEN_GEOMETRY:-1600x900x24}
       - VNC_PASSWORD=${VNC_PASSWORD:-starling}
+    # Public network only. Pages this Chrome loads run their scripts, subresources and form posts
+    # from inside the container, and the gateway's address checks see only where a navigation
+    # goes: on the internal network a page could reach postgres, redis, the docker socket proxy
+    # and the rest. Nothing needs it there — the gateway (on both networks) and the Playwright MCP
+    # server (public only) reach :6080 and :9222 over starlingai-public.
     networks:
-      - starlingai-internal
       - starlingai-public
     healthcheck:
       test: ["CMD-SHELL", "ss -tlnp | grep -q 6080 && ss -tlnp | grep -q 9222"]
