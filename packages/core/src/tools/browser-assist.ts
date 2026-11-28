@@ -2,6 +2,7 @@ import { registerTool } from "./registry.js";
 import { browserSessionManager } from "../agent/browser-session.js";
 import { userInputBroker } from "../agent/user-input-broker.js";
 import { MAX_USER_INPUT_TIMEOUT_MS, clampUserInputTimeoutMs } from "../agent/user-input.js";
+import { holdCallerBrowserContext } from "../mcp/browser-pool.js";
 
 /**
  * request_human_assist — hand the live browser to a human, then resume.
@@ -84,6 +85,10 @@ registerTool({
     // or until the turn is stopped — the handoff itself waits out its own deadline.
     const endHumanWait = userInputBroker.beginHumanWait(context.sessionId);
     context.signal?.addEventListener("abort", endHumanWait, { once: true });
+    // With a browser context per person (browser.isolation "per-user") the window the person works
+    // in is this run's own context: it stays open however long they take, and what they signed in
+    // to is saved when they are done (mcp/browser-pool.ts).
+    const endBrowserHold = holdCallerBrowserContext();
     let outcome: Awaited<ReturnType<typeof browserSessionManager.requestAssist>>;
     try {
       outcome = await browserSessionManager.requestAssist(session.id, reason, {
@@ -93,6 +98,7 @@ registerTool({
     } finally {
       context.signal?.removeEventListener("abort", endHumanWait);
       endHumanWait();
+      endBrowserHold();
     }
 
     if (outcome === "resolved") {

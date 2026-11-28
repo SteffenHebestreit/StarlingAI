@@ -6,6 +6,7 @@
  * - Handles graceful shutdown
  */
 import { cleanupConfiguredDockerMcpContainers, connectMcpServer, type McpClientConnection } from "./client.js";
+import { drainBrowserContextPool, leasePooledPlaywrightConnection, type PooledPlaywrightLease } from "./browser-pool.js";
 import { registerTool, unregisterTool, warmToolEmbeddings, type ToolResult } from "../tools/registry.js";
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
@@ -38,6 +39,12 @@ export async function syncMcpServers(): Promise<void> {
     const servers = config.mcp?.servers ?? {};
     const desiredEntries = Object.entries(servers).filter(([, cfg]) => cfg.autoStart);
     const desiredNames = new Set(desiredEntries.map(([name]) => name));
+
+    // The per-person browser contexts were started from the playwright server's config as it was;
+    // they are closed (their logins saved) with the servers a sync restarts, and open again from
+    // the new config on their person's next call. Before the cleanup below, which would remove
+    // their containers from under them.
+    await drainBrowserContextPool();
 
     if (_connections.size === 0) {
       await cleanupConfiguredDockerMcpContainers(desiredEntries.map(([, cfg]) => cfg));
@@ -114,6 +121,9 @@ export async function syncMcpServers(): Promise<void> {
 
 export async function shutdownMcpServers(): Promise<void> {
   cancelFailedServerRetry();
+  // The per-person browser contexts first: each saves its logins as it closes, the part a
+  // shutdown cut short would lose.
+  await drainBrowserContextPool();
   // A server that a reconnect is still connecting is not in _connections, so it is torn down
   // by name as well: that moves its epoch, and the reconnect closes what it opened instead of
   // bridging it after the shutdown.
@@ -174,26 +184,56 @@ function _registerBridgedTool(
             },
             SpanKind.CLIENT,
           );
+        const callWithOneReconnect = async (
+          live: McpClientConnection,
+          reconnect: () => Promise<McpClientConnection | null>,
+        ): Promise<ToolResult> => {
+          try {
+            return await runCall(live);
+          } catch (err) {
+            // One lazy reconnect + retry when the server dropped (config-gated, throttled),
+            // so a restarted MCP server self-heals instead of every call staying dead.
+            const reconnected = await reconnect();
+            // The server came back with the tools it lists now, which need not include this one;
+            // its tool is unregistered then, and the call is not retried on a server that no
+            // longer offers it.
+            if (reconnected && !reconnected.tools.some((tool) => tool.name === mcpToolName)) {
+              return { success: false, output: "", error: `MCP call failed: ${String(err)}. After reconnecting, ${serverName} no longer offers ${mcpToolName}.` };
+            }
+            if (reconnected) {
+              try { return await runCall(reconnected); }
+              catch (retryErr) { return { success: false, output: "", error: `MCP call failed after reconnect: ${String(retryErr)}` }; }
+            }
+            return { success: false, output: "", error: `MCP call failed: ${String(err)}` };
+          }
+        };
+        // With browser.isolation "per-user" a playwright call goes to the browser context of the
+        // person the work is for, looked up now from the context this call runs in: the tool is
+        // registered once for everyone, and a sub-agent's call must not reach whoever's browser
+        // the registration saw (mcp/browser-pool.ts). Undefined in shared mode and for work that
+        // runs for nobody, which keep the shared connection below.
+        if (serverName === "playwright") {
+          let pooled: PooledPlaywrightLease | undefined;
+          try {
+            pooled = await leasePooledPlaywrightConnection(mcpToolName, args);
+          } catch (err) {
+            return { success: false, output: "", error: `MCP call failed: ${err instanceof Error ? err.message : String(err)}` };
+          }
+          if (pooled) {
+            let result: ToolResult | undefined;
+            try {
+              result = await callWithOneReconnect(pooled.connection, pooled.reconnect);
+              return result;
+            } finally {
+              // The server reports a browser that went away as an answer under "### Error".
+              const failure = !result ? "the call threw" : !result.success ? result.error : result.output.startsWith("### Error") ? result.output : undefined;
+              pooled.release(failure);
+            }
+          }
+        }
         // Re-fetch connection in case of reconnect
         const live = _connections.get(serverName) ?? conn;
-        try {
-          return await runCall(live);
-        } catch (err) {
-          // One lazy reconnect + retry when the server dropped (config-gated, throttled),
-          // so a restarted MCP server self-heals instead of every call staying dead.
-          const reconnected = await reconnectAfterFailedCall(serverName);
-          // The server came back with the tools it lists now, which need not include this one;
-          // its tool is unregistered then, and the call is not retried on a server that no
-          // longer offers it.
-          if (reconnected && !reconnected.tools.some((tool) => tool.name === mcpToolName)) {
-            return { success: false, output: "", error: `MCP call failed: ${String(err)}. After reconnecting, ${serverName} no longer offers ${mcpToolName}.` };
-          }
-          if (reconnected) {
-            try { return await runCall(reconnected); }
-            catch (retryErr) { return { success: false, output: "", error: `MCP call failed after reconnect: ${String(retryErr)}` }; }
-          }
-          return { success: false, output: "", error: `MCP call failed: ${String(err)}` };
-        }
+        return callWithOneReconnect(live, () => reconnectAfterFailedCall(serverName));
       },
     };
     registerTool({
@@ -243,7 +283,8 @@ const MCP_RECONNECT_THROTTLE_MS = 10_000;
  * The server connected again after a call to it failed: when mcp.autoReconnect is on, once per
  * MCP_RECONNECT_THROTTLE_MS per server. Null when it was not tried or did not connect. Every
  * caller of a server goes through here, the bridged mcp__<server>__* tools and the gateway's own
- * browser tools alike (tools/multimodal.ts callPlaywrightTool).
+ * browser tools alike (tools/multimodal.ts callPlaywrightTool). A person's own browser context
+ * (browser.isolation "per-user") is reconnected by its pool instead (mcp/browser-pool.ts).
  */
 export async function reconnectAfterFailedCall(serverName: string): Promise<McpClientConnection | null> {
   if (!getConfig().mcp?.autoReconnect) return null;
@@ -367,6 +408,15 @@ async function retryFailedServers(): Promise<void> {
  * registered. Now the connection already there is replaced in one step: its tools are unregistered
  * before this connection's are registered, and it is closed afterwards.
  */
+/**
+ * Browser tools that hand out a context's session state: its cookies, local and session storage,
+ * the whole storage state. @playwright/mcp offers them with `--caps storage`; bridged, any agent,
+ * or a page that talks one round, could read and copy every signed-in session. They are never
+ * bridged, whatever the server's args say. The browser pool saves and restores logins itself,
+ * without them (mcp/browser-pool.ts).
+ */
+const SESSION_STATE_TOOL_RE = /^browser_(?:cookie_|localstorage_|sessionstorage_|storage_state$|set_storage_state$)/;
+
 async function _bridgeServer(name: string, conn: McpClientConnection): Promise<void> {
   const replaced = _connections.get(name);
   for (const toolName of _serverToolNames.get(name) ?? []) {
@@ -375,6 +425,10 @@ async function _bridgeServer(name: string, conn: McpClientConnection): Promise<v
   _connections.set(name, conn);
   const toolNames: string[] = [];
   for (const tool of conn.tools) {
+    if (SESSION_STATE_TOOL_RE.test(tool.name)) {
+      log.info({ server: name, tool: tool.name }, "Not bridged: it hands out the browser's session state");
+      continue;
+    }
     toolNames.push(_registerBridgedTool(name, tool.name, tool.description, tool.inputSchema, conn));
   }
   _serverToolNames.set(name, toolNames);

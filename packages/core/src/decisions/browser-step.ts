@@ -33,6 +33,7 @@ import { detectTextLanguage } from "../agent/text-language.js";
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
 import { getMcpConnections } from "../mcp/registry.js";
+import { pooledPlaywrightTools } from "../mcp/browser-pool.js";
 import { getChatProviderForTier } from "../providers/index.js";
 import { runWithCallAttribution } from "../runtime/request-context.js";
 import { languageBucket, layaMayDecide, modelsWithSamples, qualifiedLevel, recordAgreementSample, type LanguageBucket } from "./gate.js";
@@ -436,12 +437,17 @@ export function createBrowserDecider(deps: BrowserDeciderDeps): BrowserDecider |
   return new LayaBrowserDecider(deps);
 }
 
-/** The decider on the gateway's own Playwright connection, with its SSRF guard for the links it would follow. */
+/**
+ * The decider on the gateway's own Playwright connection, with its SSRF guard for the links it would
+ * follow. Its calls go through callPlaywrightTool, which finds the browser of the person the run is
+ * for at each call (browser.isolation); the schemas are read from that person's server when one is
+ * open, else from the shared one, which lists the same tools.
+ */
 export function createBrowserDeciderForRun(run: Pick<BrowserDeciderDeps, "agentName" | "sessionId" | "task" | "toolNames">): BrowserDecider | null {
   return createBrowserDecider({
     ...run,
     callTool: async (name, args) => (await import("../tools/multimodal.js")).callPlaywrightTool(name, args),
-    toolSchema: (name) => getMcpConnections().get("playwright")?.tools?.find((tool) => tool.name === name)?.inputSchema as Record<string, unknown> | undefined,
+    toolSchema: (name) => (pooledPlaywrightTools() ?? getMcpConnections().get("playwright")?.tools)?.find((tool) => tool.name === name)?.inputSchema as Record<string, unknown> | undefined,
     checkUrl: async (url) => (await import("../tools/web.js")).checkUrlSsrf(url),
   });
 }
