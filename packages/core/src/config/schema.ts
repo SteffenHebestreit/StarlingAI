@@ -1301,6 +1301,15 @@ export const MailServiceSchema = z.object({
   serviceUrl: z.string().url().default("http://mail-service:5020"),
   timeoutMs: z.number().int().min(1000).max(300000).default(20000),
   authToken: z.string().min(1).optional(),
+  /**
+   * Withhold from the model every email that gives access to an account: a one-time or
+   * verification code, a sign-in or password-reset link, a temporary password, recovery codes,
+   * an API key. Shown to the model, a prompt injection elsewhere could get it to use or forward
+   * one. The routing-tier model judges each email the mail tools return (tools/mail-access-check.ts);
+   * a withheld one keeps its sender, recipients, date and ids, and the agent asks the user to open
+   * it. False shows every email as it is.
+   */
+  hideAccessSecrets: z.boolean().default(true),
 });
 
 // ─── Data Feeds ───────────────────────────────────────────────────────────────
@@ -1339,6 +1348,15 @@ export const GuardrailsSchema = z.object({
    *  WOULD have been required without blocking; `enforce` requires approval.
    *  Rollout: shadow first, enforce after receipt calibration. */
   effectContracts: z.enum(["off", "shadow", "enforce"]).default("off"),
+  /** Did the person ask for this step (guardrails/consent-check.ts)? Before a step that acts outside
+   *  without a person approving it (a browser click that submits, a webhook, a gated tool under
+   *  --auto), a checker decides from the person's own words alone whether one of their messages
+   *  covers it. `shadow` records the verdict next to the step; `enforce` sends an uncovered step to
+   *  a person, or refuses it where nobody can be asked. */
+  consentCheck: z.enum(["off", "shadow", "enforce"]).default("off"),
+  /** Mark web pages, mail, MCP and other outside content in a tool result as data, not instructions
+   *  (guardrails/untrusted-content.ts), before a model reads it. */
+  untrustedContentFrame: z.boolean().default(false),
   modelModeration: z.object({
     enabled: z.boolean().default(false),
     baseUrl: z.string().url().default("http://host.docker.internal:1234/v1"),

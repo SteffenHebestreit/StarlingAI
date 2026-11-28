@@ -20,6 +20,7 @@
  */
 
 import { execFile, execFileSync } from "node:child_process";
+import { envWithoutGatewaySecrets } from "../../guardrails/child-env.js";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -192,7 +193,7 @@ export class RdpComputerAdapter implements ComputerAdapter {
     const proc = spawn(cmd, args, {
       detached: true,
       stdio: "ignore",
-      env: { ...process.env, DISPLAY: display },
+      env: envWithoutGatewaySecrets({ DISPLAY: display }),
     });
     proc.unref();
     this.xfreerdpPid = proc.pid ?? null;

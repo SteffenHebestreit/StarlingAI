@@ -85,6 +85,7 @@ import { withSpan, genAi } from "../observability/tracing.js";
 import { runSubAgentInContainer } from "./container-runner.js";
 import { agentRunRefusal, runCaller } from "./full-scope-agent-floor.js";
 import { userWordsBlockForRun, type TurnUserWords } from "./delegation-user-words.js";
+import { frameUntrustedToolMessages, untrustedFramingEnabled } from "../guardrails/untrusted-content.js";
 import { attachedFilesBlock } from "./conversation-attachments.js";
 import { looksLikeContainerLevelFailure, looksLikeModelTemplateArtifact, looksLikeProviderErrorEcho, looksLikeHallucinatedTruncationClaim } from "./container-failure.js";
 import { WORKER_REGISTERED_TOOL_NAMES, missingContainerTools, formatMissingContainerToolsFailure } from "./container-tool-support.js";
@@ -7549,6 +7550,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       if (browserDecider && !drivenStep) await browserDecider.beforeModelActions(response.tool_calls, signal);
 
       const toolResults: LLMMessage[] = [];
+      // Web pages, mail and MCP answers go into the history marked as data (guardrails/untrusted-content.ts);
+      // framed here, where every answer of the iteration joins the history, replays included.
+      const framesOutsideContent = untrustedFramingEnabled();
       // Which calls announced a start on the progress channel, and which announced an end.
       // See the sweep after the call loop: the two must match.
       const progressStarted = new Set<string>();
@@ -8969,6 +8973,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           // exactly as the normal end-of-iteration push at the bottom of the
           // loop would do. Skipping it discards the last failed tool output
           // (and its annotation) the synthesis pass is supposed to work from.
+          if (framesOutsideContent) frameUntrustedToolMessages(toolResults, response.tool_calls);
           history.push(...toolResults);
           break;
         }
@@ -9269,6 +9274,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // a usable result, return it. If not, fall through and let the next
         // iteration try with whatever budget remains.
         if (turnTimeoutMs && !signal?.aborted) {
+          if (framesOutsideContent) frameUntrustedToolMessages(toolResults, response.tool_calls);
           history.push(...toolResults);
           toolResults.length = 0;
           const elapsed = Date.now() - runStartedAt;
@@ -9312,7 +9318,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         );
       }
 
-      history.push(...toolResults);
+      if (framesOutsideContent) frameUntrustedToolMessages(toolResults, response.tool_calls);
+          history.push(...toolResults);
       const refreshedSharedFacts = await formatSharedFactsContext(subSessionId);
       if (refreshedSharedFacts.content && refreshedSharedFacts.signature !== lastSharedFactsSignature) {
         lastSharedFactsSignature = refreshedSharedFacts.signature;

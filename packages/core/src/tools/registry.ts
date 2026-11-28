@@ -13,6 +13,7 @@ import { childLogger } from "../logger.js";
 import { isToolDisabled, resolveToolGroup } from "./groups.js";
 import { getConfig } from "../config/loader.js";
 import { logAudit } from "../audit/logger.js";
+import { consentGate } from "../guardrails/consent-check.js";
 import { enforceAfterToolCall, enforceBeforeToolCall } from "./enforcement-hooks.js";
 import { policyAdmitsRole } from "../gateway/route-policies.js";
 import {
@@ -166,6 +167,16 @@ export function resourceGuardIdentity(ctx: Pick<ToolContext, "userId" | "identit
 export interface ApprovalRequest {
   /** The call is a step the scene names in humanInLoopSteps. A person answers it, under --auto too. */
   humanInLoopStep: boolean;
+  /** Why a person is asked when the tool alone would not ask: the consent check found no message of theirs that covers the step. */
+  reason?: string;
+}
+
+/** Callbacks made by autoApprovingCallback: their yes is no person's (guardrails/consent-check.ts). */
+const autoApprovingCallbacks = new WeakSet<ApprovalCallback>();
+
+/** Whether `callback` answers approvals itself (--auto) instead of asking a person. */
+export function isAutoApprovingCallback(callback: ApprovalCallback | undefined): boolean {
+  return callback !== undefined && autoApprovingCallbacks.has(callback);
 }
 
 /** Asks whether a tool call may run. A callback that decides by the tool's name alone ignores `request`. */
@@ -184,13 +195,15 @@ export type ApprovalCallback = (
  * they run are asked for too.
  */
 export function autoApprovingCallback(askPerson?: ApprovalCallback, humanInLoopSteps?: readonly string[]): ApprovalCallback {
-  return async (toolName, args, request) => {
+  const callback: ApprovalCallback = async (toolName, args, request) => {
     if (!request?.humanInLoopStep && !humanInLoopSteps?.includes(toolName)) return true;
     if (!askPerson) {
       throw new Error(`Tool '${toolName}' requires human approval (a humanInLoopSteps step, which auto-approval never answers) but no approval channel is available`);
     }
-    return askPerson(toolName, args, { humanInLoopStep: true });
+    return askPerson(toolName, args, { humanInLoopStep: true, ...(request?.reason ? { reason: request.reason } : {}) });
   };
+  autoApprovingCallbacks.add(callback);
+  return callback;
 }
 
 export interface ToolContext {
@@ -922,6 +935,29 @@ export function _resetUnknownEffectsForTests(): void {
   _unknownEffects.clear();
 }
 
+// The same ledger, for a handler that tells its requests apart better than its arguments can: a
+// sign-in (tools/credentials.ts) is the same request on the same page and a new one once the page
+// has moved on, and only the handler sees the page. `requestKey` names the request within `tool`
+// (it never collides with the argument hashes above, which are 16 hex digits); entries expire with
+// the ledger's TTL, and the handler may hold a shorter window when it reads them.
+
+/** Mark `requestKey` of `tool` in this session as having an unknown outcome. */
+export function noteUnknownOutcome(sessionId: string, tool: string, requestKey: string): void {
+  sweepUnknownEffects();
+  _unknownEffects.set(unknownEffectKey(sessionId, tool, requestKey), Date.now());
+}
+
+/** When `requestKey` was last marked unknown in this session, or undefined (never, expired or since cleared). */
+export function unknownOutcomeRecordedAt(sessionId: string, tool: string, requestKey: string): number | undefined {
+  sweepUnknownEffects();
+  return _unknownEffects.get(unknownEffectKey(sessionId, tool, requestKey));
+}
+
+/** The request's outcome is known now: drop its mark. */
+export function clearUnknownOutcome(sessionId: string, tool: string, requestKey: string): void {
+  _unknownEffects.delete(unknownEffectKey(sessionId, tool, requestKey));
+}
+
 // ── Tool-call authorizers (CoreExtension.authorizeToolCall) ──────────────────
 /** A call an authorizer is asked about. `ctx.userRole` is the role the call answers to, resolved
  *  as the call's own role or else the one its work carries (RequestContext.callerRole). */
@@ -1210,12 +1246,29 @@ export async function executeTool(
   }
   const requiresApproval = tierRequiresApproval || (effectDemandsApproval && effectContractsMode === "enforce");
 
+  // DID THE PERSON ASK FOR THIS? (guardrails/consent-check.ts). A step a person approves on its own
+  // card needs no second opinion; every other step that acts outside — a browser click that
+  // submits, a webhook, an external mutation, a gated tool under --auto — is checked against the
+  // person's own words. Shadow mode records the verdict; enforce mode sends an uncovered step to a
+  // person, marked as a humanInLoopStep so auto-approval passes it on instead of answering it.
+  const personApproves = requiresApproval && (def.approval !== undefined
+    || (context.approvalCallback !== undefined && !isAutoApprovingCallback(context.approvalCallback)));
+  const consent = requiresApproval && !def.approval && !context.approvalCallback
+    ? { kind: "proceed" as const } // refused below: nobody could be asked anyway
+    : await consentGate(name, args, {
+      externalMutation: isExternalMutation,
+      requiresApproval,
+      personApproves,
+      sessionId: context.sessionId,
+    });
+  const consentAsks = consent.kind === "ask_person";
+
   // What the handler runs with: the call's own context, or for a tool with an approval policy a
   // copy that says how this call was approved (ToolContext.approval). Such a call asks the approval
   // callback below only when the policy leaves it to the requester's own card (`cardPolicy`, whose
   // answer is credited after it); otherwise an approver has decided it already.
   let handlerContext = context;
-  let asksApprovalCallback = requiresApproval;
+  let asksApprovalCallback = requiresApproval || consentAsks;
   let cardPolicy: ToolApprovalPolicy | undefined;
   if (requiresApproval && def.approval) {
     const gate = await approveUnderPolicy(name, args, context, def.approval);
@@ -1236,7 +1289,10 @@ export async function executeTool(
     if (context.approvalCallback) {
       let approved: boolean;
       try {
-        approved = await context.approvalCallback(name, args, { humanInLoopStep: sceneRequiresApproval });
+        approved = await context.approvalCallback(name, args, {
+          humanInLoopStep: sceneRequiresApproval || consentAsks,
+          ...(consent.kind === "ask_person" ? { reason: consent.question } : {}),
+        });
       } catch (err) {
         // The approval callback may reject for two reasons:
         //   1. Timeout (no user response within the window) — message includes "timed out"
@@ -1254,7 +1310,13 @@ export async function executeTool(
       }
     } else {
       // No approval channel available — block the call rather than silently skip the gate
-      return { success: false, output: "", error: `Tool '${name}' requires human approval but no approval channel is available` };
+      return {
+        success: false,
+        output: "",
+        error: consent.kind === "ask_person" && !requiresApproval
+          ? `Tool '${name}' was not run: no message from the person covers this step, and nobody can be asked here. Tell the person what you would do and let them ask for it.`
+          : `Tool '${name}' requires human approval but no approval channel is available`,
+      };
     }
   }
   if (cardPolicy) {

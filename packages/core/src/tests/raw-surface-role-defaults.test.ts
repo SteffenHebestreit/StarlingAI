@@ -175,8 +175,9 @@ async function bootGateway(options: BootOptions = {}) {
     params: { agentId: "researcher", message: { role: "user", parts: [{ type: "text", text: "Summarise the notes." }] } },
   });
   /** The HTTP status that refused the upgrade, or the close code of the opened socket. */
-  const vnc = async (name: string): Promise<{ refused?: number; closed?: number }> => {
-    const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws/browser-vnc?token=${encodeURIComponent(await tokenOf(name))}`);
+  const vnc = async (name: string, browserSession?: string): Promise<{ refused?: number; closed?: number }> => {
+    const path = browserSession ? `/ws/browser-vnc/${encodeURIComponent(browserSession)}` : "/ws/browser-vnc";
+    const ws = new WebSocket(`ws://127.0.0.1:${address.port}${path}?token=${encodeURIComponent(await tokenOf(name))}`);
     return new Promise((resolve) => {
       ws.on("unexpected-response", (_req, res) => { resolve({ refused: res.statusCode }); ws.terminate(); });
       ws.on("close", (code) => resolve({ closed: code }));
@@ -318,14 +319,25 @@ describe("tasks/send at /a2a/v1", () => {
 });
 
 describe("the browser VNC bridge under multi-user auth", () => {
-  it("refuses a viewer at the upgrade and admits an operator", async () => {
+  it("refuses a viewer at the upgrade, and opens a browser session's view to its owner and admins only", async () => {
     const gw = await bootGateway();
     try {
-      expect(await gw.vnc("vera")).toEqual({ refused: 403 });
-      expect(await gw.vnc("gus")).toEqual({ refused: 403 });
-      // Past the check, the unconfigured preview backend closes the socket.
-      expect(await gw.vnc("otto")).toEqual({ closed: 4404 });
-      expect(await gw.vnc("eddie")).toEqual({ closed: 4404 });
+      const { createSession } = await import("../agent/session.js");
+      const { browserSessionManager } = await import("../agent/browser-session.js");
+      createSession({ sessionId: "chat-otto-vnc", channel: "web", userId: "otto", account: accounts.otto!.id });
+      const ottosBrowser = browserSessionManager.register({ agentName: "browser_agent", parentSessionId: "chat-otto-vnc" });
+
+      expect(await gw.vnc("vera", ottosBrowser.id)).toEqual({ refused: 403 });
+      expect(await gw.vnc("gus", ottosBrowser.id)).toEqual({ refused: 403 });
+      // Past the checks, the unconfigured preview backend closes the socket.
+      expect(await gw.vnc("otto", ottosBrowser.id)).toEqual({ closed: 4404 });
+      expect(await gw.vnc("ada", ottosBrowser.id)).toEqual({ closed: 4404 });
+      // An operator-rank account that does not own the run may not watch or drive it.
+      expect(await gw.vnc("eddie", ottosBrowser.id)).toEqual({ refused: 403 });
+      // No session named, or an unknown one: an admin's alone.
+      expect(await gw.vnc("otto")).toEqual({ refused: 403 });
+      expect(await gw.vnc("otto", "no-such-browser-session")).toEqual({ refused: 403 });
+      expect(await gw.vnc("ada")).toEqual({ closed: 4404 });
     } finally {
       await gw.stop();
     }

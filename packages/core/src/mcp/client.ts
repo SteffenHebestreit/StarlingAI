@@ -154,7 +154,11 @@ function buildTransport(serverName: string, config: McpServerConfig, containerNa
       return new StdioClientTransport({
         command: config.command,
         args: config.args,
-        env: config.env ? { ...process.env, ...config.env } as Record<string, string> : undefined,
+        // Only what the server is given, on top of the SDK's safe defaults (PATH, HOME, …): it used
+        // to get the gateway's whole environment as soon as it set one variable, the credential
+        // store's master key, the session-signing secret and the model keys included. A server
+        // that needs a gateway variable names it: "GITHUB_TOKEN": "$GITHUB_TOKEN".
+        env: resolveMcpHeaderEnvRefs(config.env, serverName, "env"),
       });
 
     case "docker": {
@@ -227,6 +231,7 @@ function buildTransport(serverName: string, config: McpServerConfig, containerNa
 export function resolveMcpHeaderEnvRefs(
   headers: Record<string, string> | undefined,
   serverName: string,
+  where: "headers" | "env" = "headers",
 ): Record<string, string> | undefined {
   if (!headers) return undefined;
   const missing: string[] = [];
@@ -248,9 +253,11 @@ export function resolveMcpHeaderEnvRefs(
     throw new Error(
       `MCP server "${serverName}" references unset environment ${
         missing.length === 1 ? "variable" : "variables"
-      } ${missing.map((k) => `$${k}`).join(", ")} in its headers. `
+      } ${missing.map((k) => `$${k}`).join(", ")} in its ${where}. `
         + `Set ${missing.length === 1 ? "it" : "them"} in the gateway environment, or remove the reference — `
-        + `sending the header unexpanded would fail at the remote end as a bad credential.`,
+        + (where === "headers"
+          ? `sending the header unexpanded would fail at the remote end as a bad credential.`
+          : `starting the server with the variable empty would fail inside it, far from the cause.`),
     );
   }
   return resolved;

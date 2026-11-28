@@ -27,6 +27,8 @@ const SITE_SELECTORS_KEY = (host: string) => `site:${host}:selectors`;
 const SITE_NOTES_KEY     = (host: string) => `site:${host}:notes`;
 const SITE_URLS_KEY      = (host: string) => `site:${host}:urls`;
 const SITE_ALLOWED_USERS_KEY = (host: string) => `site:${host}:allowedUsers`;
+/** The login's authenticator key (credentials/site-totp.ts), kept beside it for config and stored logins alike. */
+export const SITE_TOTP_KEY = (host: string) => `site:${host}:totp`;
 
 export interface ResolvedSiteCredential {
   hostname: string;
@@ -169,6 +171,18 @@ export function hasConfigSiteCredential(hostname: string): boolean {
   return findConfiguredSite(hostname, getConfig().sites) !== null;
 }
 
+/**
+ * The host of the login a lookup of `hostname` uses (the configured one first, then the stored
+ * one, matched as lookupSiteCredential matches), without resolving its secrets or checking who
+ * may use it; null when there is none. What a login keeps beside its password, its authenticator
+ * key, is found through this, so it always belongs to the login the same name resolves to.
+ */
+export function siteCredentialHost(hostname: string): string | null {
+  const configMatch = findConfiguredSite(hostname, getConfig().sites);
+  if (configMatch) return configMatch[0];
+  return getStoredSiteCredentialRecord(normalizeHost(hostname))?.hostname ?? null;
+}
+
 // ─── CRUD for API-managed site credentials ────────────────────────────────────
 
 export interface SiteCredentialInput {
@@ -228,6 +242,9 @@ export function deleteSiteCredential(hostname: string): void {
   deleteCredential(SITE_SELECTORS_KEY(host));
   deleteCredential(SITE_NOTES_KEY(host));
   deleteCredential(SITE_ALLOWED_USERS_KEY(host));
+  // The authenticator key goes with its login: left behind it is a secret no list shows, and a
+  // login added again under the host later would silently take it over.
+  deleteCredential(SITE_TOTP_KEY(host));
   log.info({ host }, "Site credential deleted from store");
 }
 
@@ -241,14 +258,7 @@ export function getStoredSiteCredentialRecord(hostname: string): StoredSiteCrede
 
   const selectors = parseJsonRecord(getCredential(SITE_SELECTORS_KEY(lookupHost)));
   const urls = parseJsonRecord(getCredential(SITE_URLS_KEY(lookupHost)));
-  const allowedUsersRaw = getCredential(SITE_ALLOWED_USERS_KEY(lookupHost));
-  let allowedUsers: string[] | undefined;
-  if (allowedUsersRaw) {
-    try {
-      const parsed = JSON.parse(allowedUsersRaw);
-      if (Array.isArray(parsed)) allowedUsers = parsed.map((u) => String(u));
-    } catch { /* ignore malformed */ }
-  }
+  const allowedUsers = storedAllowedUsers(lookupHost);
   return {
     hostname: lookupHost,
     username,
@@ -263,16 +273,53 @@ export function getStoredSiteCredentialRecord(hostname: string): StoredSiteCrede
   };
 }
 
+/** The users a stored login is restricted to; undefined when it is shared. */
+function storedAllowedUsers(host: string): string[] | undefined {
+  const raw = getCredential(SITE_ALLOWED_USERS_KEY(host));
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    // Malformed is not "shared": an unreadable restriction keeps the login restricted to nobody.
+    return Array.isArray(parsed) ? parsed.map((u) => String(u)) : [""];
+  } catch {
+    return [""];
+  }
+}
+
 export interface SiteCredentialSummary {
   hostname: string;
   username: string;
   loginUrl?: string;
   urls?: Record<string, string>;
   notes?: string;
+  /** How the agent finds the page's fields (stored logins; not secret). */
+  usernameSelector?: string;
+  passwordSelector?: string;
+  submitSelector?: string;
+  /** Who may use it; unset = shared. */
+  allowedUsers?: string[];
   source: "config" | "store";
 }
 
-export function listSiteCredentials(): SiteCredentialSummary[] {
+/** A stored login's field selectors, for the dashboard form that edits them. */
+function selectorsOf(host: string): Pick<SiteCredentialSummary, "usernameSelector" | "passwordSelector" | "submitSelector"> {
+  const selectors = parseJsonRecord(getCredential(SITE_SELECTORS_KEY(host)));
+  return {
+    ...(selectors["username"] ? { usernameSelector: selectors["username"] } : {}),
+    ...(selectors["password"] ? { passwordSelector: selectors["password"] } : {}),
+    ...(selectors["submit"] ? { submitSelector: selectors["submit"] } : {}),
+  };
+}
+
+/**
+ * The site credentials a caller may see: those it may use. Without `who` (single operator, a
+ * script) every entry. A restricted login is nobody else's business, its host and username
+ * included: listing them all told every signed-in user, viewers too, which sites another user
+ * keeps a login for and under which name.
+ */
+export function listSiteCredentials(who?: Identity, options: { all?: boolean } = {}): SiteCredentialSummary[] {
+  const visible = (allowedUsers: string[] | undefined) =>
+    options.all === true || who === undefined || canAccessResource(who, { allowedUsers });
   const results: SiteCredentialSummary[] = [];
   const seen = new Set<string>();
 
@@ -280,7 +327,13 @@ export function listSiteCredentials(): SiteCredentialSummary[] {
   const config = getConfig();
   for (const [host, entry] of Object.entries(config.sites)) {
     seen.add(normalizeHost(host));
-    results.push({ hostname: normalizeHost(host), username: entry.username, loginUrl: entry.loginUrl, urls: entry.urls, notes: entry.notes, source: "config" });
+    const allowedUsers = (entry as { allowedUsers?: string[] }).allowedUsers;
+    if (!visible(allowedUsers)) continue;
+    results.push({
+      hostname: normalizeHost(host), username: entry.username, loginUrl: entry.loginUrl, urls: entry.urls, notes: entry.notes,
+      ...(allowedUsers && allowedUsers.length > 0 ? { allowedUsers } : {}),
+      source: "config",
+    });
   }
 
   // From encrypted store
@@ -288,6 +341,8 @@ export function listSiteCredentials(): SiteCredentialSummary[] {
     if (!key.startsWith("site:") || !key.endsWith(":username")) continue;
     const host = key.slice("site:".length, -":username".length);
     if (seen.has(host)) continue;
+    const allowedUsers = storedAllowedUsers(host);
+    if (!visible(allowedUsers)) continue;
     const username = getCredential(SITE_USERNAME_KEY(host)) ?? "";
     const urls = parseJsonRecord(getCredential(SITE_URLS_KEY(host)));
     results.push({
@@ -296,6 +351,8 @@ export function listSiteCredentials(): SiteCredentialSummary[] {
       loginUrl: getCredential(SITE_LOGIN_URL_KEY(host)) ?? undefined,
       urls: Object.keys(urls).length > 0 ? urls : undefined,
       notes: getCredential(SITE_NOTES_KEY(host)) ?? undefined,
+      ...selectorsOf(host),
+      ...(allowedUsers && allowedUsers.length > 0 ? { allowedUsers } : {}),
       source: "store",
     });
   }
@@ -305,7 +362,8 @@ export function listSiteCredentials(): SiteCredentialSummary[] {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function normalizeHost(raw: string): string {
+/** A host as logins are keyed under: lower case, without a leading "www." (a full URL gives its hostname). */
+export function normalizeHost(raw: string): string {
   try {
     // Handle full URLs gracefully
     if (raw.includes("://")) return new URL(raw).hostname.toLowerCase();
