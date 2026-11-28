@@ -21,6 +21,7 @@ import { checkToolOutput } from "../guardrails/input.js";
 import { moderateToolResultText } from "../guardrails/moderation.js";
 import { classifyToolIntervention, type InterventionNotice } from "./interventions.js";
 import { buildModelVisibleToolResult } from "./tool-result-format.js";
+import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import type { LLMMessage } from "../providers/lmstudio.js";
 import type { ToolResult } from "../tools/registry.js";
 import type { AgentSession } from "./session.js";
@@ -150,11 +151,11 @@ export const postProcessToolResult = async (
 
   if (ctx.onToolResult) ctx.onToolResult(tc.id, tc.name, resultText, result.metadata);
 
-  const modelVisibleResultText = buildModelVisibleToolResult(tc.name, resultText, result.metadata, {
+  const modelVisibleResultText = frameOutsideResult(tc.name, buildModelVisibleToolResult(tc.name, resultText, result.metadata, {
     runtimeNote: ctx.runtimeNote,
     retrievalShown: ctx.retrievalShown,
     workflowShown: ctx.workflowShown,
-  });
+  }));
 
   ctx.toolResultMessages.push({
     role: "tool",

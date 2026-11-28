@@ -935,7 +935,7 @@ const TOOL_TIER_MAP: Readonly<Record<string, ToolTierDef>> = Object.freeze({
   },
   site_fill_credentials: {
     tier: ToolTier.TWO_EXECUTE,
-    description: "Securely fill browser login form fields with stored credentials (password never visible to LLM)",
+    description: "Securely fill browser login form fields with stored credentials or the login's current authenticator code (password, key and code never visible to LLM)",
     requiresPerCallApproval: true,
     requiresSandbox: false,
   },

@@ -8,6 +8,19 @@ import type { RunTurnOptions, TurnOutput } from "../agent/turn-types.js";
 import { PRODUCT } from "../product/index.js";
 import { testAccount } from "./support/test-account.js";
 
+// The browser view opens only for the owner of the browser session it names; that rule has its own
+// test (raw-surface-role-defaults.test.ts). Here the view is just one of the surfaces under test, so
+// every id names a session its caller may watch, as every caller could before the rule.
+vi.mock("../agent/browser-session.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../agent/browser-session.js")>();
+  actual.browserSessionManager.getSession = ((id: string) => ({ id })) as never;
+  return actual;
+});
+vi.mock("../gateway/session-route-access.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/session-route-access.js")>()),
+  callerMayUseBrowserSession: () => true,
+}));
+
 /**
  * A WebSocket's caller is the account the stores hold now, not the one its handshake named.
  *

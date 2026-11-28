@@ -8,9 +8,17 @@ export interface SiteSummary {
   loginUrl?: string;
   urls?: Record<string, string>;
   notes?: string;
+  usernameSelector?: string;
+  passwordSelector?: string;
+  submitSelector?: string;
+  /** Who may use the login; unset = everyone. */
+  allowedUsers?: string[];
+  /** The login keeps an authenticator key (never shown). */
+  hasTotp?: boolean;
   source: "config" | "store";
 }
 
+/** A field sent empty clears it; a field left out keeps the stored value. */
 export interface SiteInput {
   username: string;
   password?: string;
@@ -20,6 +28,9 @@ export interface SiteInput {
   usernameSelector?: string;
   passwordSelector?: string;
   submitSelector?: string;
+  allowedUsers?: string[];
+  /** Write-only: a base32 key or an otpauth:// link; "" removes it; left out keeps it. */
+  totpSecret?: string;
 }
 
 export const useSitesStore = defineStore("sites", () => {

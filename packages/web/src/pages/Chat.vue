@@ -441,6 +441,7 @@
             <span class="approval-banner__eyebrow">{{ chatText.approvalRequired(uiLanguage) }}</span>
             <span v-if="approvalCountdownLabel" class="approval-banner__timer">{{ approvalCountdownLabel }}</span>
           </div>
+          <p v-if="gateway.pendingApproval.reason" class="approval-banner__copy">{{ gateway.pendingApproval.reason }}</p>
           <p class="approval-banner__copy">
             The agent wants to call
             <code class="approval-banner__tool">{{ gateway.pendingApproval.toolName }}</code>

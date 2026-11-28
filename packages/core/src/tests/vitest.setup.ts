@@ -57,6 +57,15 @@ ensureUserMemoryRedirected();
 beforeEach(ensureUserMemoryRedirected);
 afterEach(ensureUserMemoryRedirected);
 
+// And for the credential store: with SAI_CRED_STORE unset it is packages/core/.starlingai/
+// credentials.enc, the developer's own store, and credentials/store.ts fixes that path when it
+// loads. A test that imported it before setting the variable wrote its fixtures there, and one
+// with another test key then found the store undecryptable and left .corrupt backups beside it
+// (found 2026-11-28). A test that sets its own path still wins; one that does not gets a temp one.
+if (!process.env["SAI_CRED_STORE"]?.trim()) {
+  process.env["SAI_CRED_STORE"] = join(mkdtempSync(join(tmpdir(), "sai-test-credentials-")), "credentials.enc");
+}
+
 // ── Network isolation ─────────────────────────────────────────────────────────
 //
 // The suite must give the same answer on a laptop next to a model cluster as on a CI
