@@ -151,6 +151,8 @@ services:
       - starlingai-public
       # Generated serve_app containers join only this isolated app network.
       - starlingai-app
+      # The automation browser's network (browser-vnc, the Playwright MCP server, this gateway).
+      - starlingai-browser
     extra_hosts:
       - "host.docker.internal:host-gateway"  # Access LM Studio on host
     # The gateway waits on its datastores (Postgres + Redis + the graph/telemetry
@@ -704,13 +706,14 @@ services:
     environment:
       - SCREEN_GEOMETRY=${BROWSER_SCREEN_GEOMETRY:-1600x900x24}
       - VNC_PASSWORD=${VNC_PASSWORD:-starling}
-    # Public network only. Pages this Chrome loads run their scripts, subresources and form posts
+    # Its own network only. Pages this Chrome loads run their scripts, subresources and form posts
     # from inside the container, and the gateway's address checks see only where a navigation
-    # goes: on the internal network a page could reach postgres, redis, the docker socket proxy
-    # and the rest. Nothing needs it there — the gateway (on both networks) and the Playwright MCP
-    # server (public only) reach :6080 and :9222 over starlingai-public.
+    # goes: on the internal network a page could reach postgres, redis and the docker socket
+    # proxy, on the public one mail-service, engram, comfyui and the rest. On starlingai-browser
+    # it finds only the gateway (which reaches :6080 and :9222 there) and the Playwright MCP
+    # server, and the internet through the bridge.
     networks:
-      - starlingai-public
+      - starlingai-browser
     healthcheck:
       test: ["CMD-SHELL", "ss -tlnp | grep -q 6080 && ss -tlnp | grep -q 9222"]
       interval: 15s
@@ -1006,3 +1009,10 @@ networks:
     driver: bridge
   starlingai-pentest:
     driver: bridge    # External internet access allowed for active scanning
+  # The automation browser's network: browser-vnc, the Playwright MCP server the gateway starts
+  # on it, and the gateway — no datastore, sidecar or control plane. A bridge, so pages still
+  # reach the internet. Named (no project prefix) because the MCP server is started with a raw
+  # `docker run --network starlingai-browser` (config/tooling/10-platform.jsonc).
+  starlingai-browser:
+    name: starlingai-browser
+    driver: bridge

@@ -10,6 +10,7 @@ import { dirname, posix } from "node:path";
 import { analyzeImageBytes, callPlaywrightTool, extractDocumentBytesToMarkdown } from "./multimodal.js";
 import { resolveWorkspaceWritePath } from "./workspace-path.js";
 import { getMcpConnections } from "../mcp/registry.js";
+import { currentBrowserKey } from "../mcp/browser-pool.js";
 import { rootSessionOf } from "../agent/session-ids.js";
 import {
   extractHtmlLinks,
@@ -1140,8 +1141,10 @@ export async function checkUrlSsrf(rawUrl: string): Promise<string | null> {
  * This saves a lookup per answer while the browser stays on one page: a per-URL dedup, not a
  * security cache. A name that rebinds to a private address while the browser sits on its page is
  * not caught by it, since the URL does not change (the browser's connection is made by then).
+ * Kept per browser (mcp/browser-pool.ts currentBrowserKey): with a context per person, the page
+ * one person's browser is on says nothing about the page another's is on.
  */
-let lastClearedPageUrl: string | undefined;
+const lastClearedPageUrls = new Map<string, string>();
 
 /**
  * Why the browser may not show the page it reports being on, or null when every one of
@@ -1153,14 +1156,15 @@ let lastClearedPageUrl: string | undefined;
  * belongs to the URL inside it; read as a page of no host, blob:http://10.0.0.5/… passed.
  */
 export async function refusedBrowserPage(pageUrls: Iterable<string>): Promise<string | null> {
+  const browser = currentBrowserKey();
   for (const pageUrl of pageUrls) {
-    if (pageUrl === lastClearedPageUrl) continue;
+    if (pageUrl === lastClearedPageUrls.get(browser)) continue;
     const refused = await pageAddressRefusal(pageUrl);
     if (refused) {
-      lastClearedPageUrl = undefined;
+      lastClearedPageUrls.delete(browser);
       return refused;
     }
-    if (/^https?:\/\//i.test(innerPageUrl(pageUrl))) lastClearedPageUrl = pageUrl;
+    if (/^https?:\/\//i.test(innerPageUrl(pageUrl))) lastClearedPageUrls.set(browser, pageUrl);
   }
   return null;
 }
@@ -1228,7 +1232,7 @@ function showsFrames(output: string): boolean {
 /** browser_evaluate's function for the tab's address and its frames' (FRAME_ADDRESSES), as one JSON string. */
 const PAGE_ADDRESSES = `() => JSON.stringify({ u: location.href, f: ${FRAME_ADDRESSES} })`;
 
-/** The address of the page the shared browser tab is on and its frames', read now; null where they cannot be read. */
+/** The address of the page the caller's browser tab is on (the shared one, or their own: browser.isolation) and its frames', read now; null where they cannot be read. */
 async function readPageAddresses(): Promise<{ page: string | null; frames: string[] | null }> {
   try {
     const output = await callPlaywrightTool("browser_evaluate", { function: PAGE_ADDRESSES });
@@ -1267,7 +1271,7 @@ export async function refusedBrowserAnswer(outputs: readonly string[]): Promise<
   return refusedFrameUrls(read.frames);
 }
 
-/** Sends the shared browser tab to about:blank after a refused page, so no later call starts on it. */
+/** Sends the caller's browser tab to about:blank after a refused page, so no later call starts on it. */
 export async function leaveRefusedPage(): Promise<void> {
   try {
     await callPlaywrightTool("browser_navigate", { url: "about:blank" });
@@ -1786,17 +1790,24 @@ async function searchSearxng(query: string, maxResults: number, baseUrl: string,
  * prefetchParallelToolCalls) would each read whichever page the other navigated to last. They take
  * the page one at a time here. This orders only these two paths: the browser agent's own steps,
  * the login helpers and the accessibility check still drive the page directly.
+ *
+ * With a browser context per person (browser.isolation "per-user", mcp/browser-pool.ts) each
+ * person's browser has a page of its own, and is taken one at a time on its own: one person's
+ * fetch never waits behind another's.
  */
-let sharedBrowserPageTail: Promise<void> = Promise.resolve();
+const browserPageTails = new Map<string, Promise<void>>();
 export async function withSharedBrowserPage<T>(fn: () => Promise<T>): Promise<T> {
-  const previous = sharedBrowserPageTail;
+  const browser = currentBrowserKey();
+  const previous = browserPageTails.get(browser) ?? Promise.resolve();
   let release!: () => void;
-  sharedBrowserPageTail = new Promise<void>((resolve) => { release = resolve; });
+  const tail = new Promise<void>((resolve) => { release = resolve; });
+  browserPageTails.set(browser, tail);
   try {
     await previous;
     return await fn();
   } finally {
     release();
+    if (browserPageTails.get(browser) === tail) browserPageTails.delete(browser);
   }
 }
 

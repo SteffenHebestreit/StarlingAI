@@ -306,7 +306,7 @@ describe("site_fill_credentials never repeats a sign-in blindly", () => {
   const ctx: ToolContext = { sessionId: "session-uncertain-sign-in", workspacePath: "/workspace" };
 
   /** The browser on `url`'s login form; typed values show in the snapshot, the typed field is focused and refs move on. */
-  function browser(url: string, behaviour: { clickError?: string; typeError?: (ref: string) => string | undefined } = {}) {
+  function browser(url: string, behaviour: { clickError?: string; clickErrorFor?: (ref: string) => string | undefined; typeError?: (ref: string) => string | undefined } = {}) {
     const page = { url, notice: undefined as string | undefined, values: new Map<string, string>(), focused: undefined as string | undefined, generation: 0 };
     const ref = (n: number) => `e${page.generation * 10 + n}`;
     const field = (n: number, name: string) => {
@@ -342,6 +342,8 @@ describe("site_fill_credentials never repeats a sign-in blindly", () => {
       if (input.name === "browser_click" && behaviour.clickError) {
         return { content: [{ type: "text", text: behaviour.clickError }], isError: true };
       }
+      const clickError = input.name === "browser_click" ? behaviour.clickErrorFor?.(String(input.arguments["ref"])) : undefined;
+      if (clickError) return { content: [{ type: "text", text: clickError }], isError: true };
       return { content: [{ type: "text", text: "done" }], isError: false };
     });
     mcpConnections.set("playwright", { client: { callTool } });
@@ -360,6 +362,20 @@ describe("site_fill_credentials never repeats a sign-in blindly", () => {
     expect(r.dispatchUncertain).toBe(true);
     expect(r.error).toBe("The click on the submit button did not confirm, so whether the sign-in to example.com went through is unknown. Take a browser_snapshot and check the page before anything else; do not fill or submit again unless it shows the form still waiting for input.");
     expect(r.metadata).toMatchObject({ outcomeUnknown: true });
+  });
+
+  it("tries the located button when the suggested one was never on the page, and never after a click that may have landed", async () => {
+    const missing = browser("https://example.com/login", {
+      clickErrorFor: (ref) => (ref === "e99" ? "### Result\nError: Ref e99 not found in the current page snapshot. Try capturing new snapshot." : undefined),
+    });
+    const recovered = await getTool("site_fill_credentials")!.execute({ hostname: "example.com", submitRef: "e99" }, { ...ctx, sessionId: "session-stale-submit-ref" });
+    expect(typed(missing.callTool).filter((input) => input.name === "browser_click")).toHaveLength(2);
+    expect(recovered.success).toBe(true);
+
+    const timedOut = browser("https://example.com/login", { clickErrorFor: (ref) => (ref === "e99" ? CLICK_TIMEOUT : undefined) });
+    const uncertain = await getTool("site_fill_credentials")!.execute({ hostname: "example.com", submitRef: "e99" }, { ...ctx, sessionId: "session-timed-out-submit" });
+    expect(typed(timedOut.callTool).filter((input) => input.name === "browser_click")).toHaveLength(1);
+    expect(uncertain.dispatchUncertain).toBe(true);
   });
 
   it("refuses the same fill on the unchanged page, though its fields now show what was typed", async () => {
