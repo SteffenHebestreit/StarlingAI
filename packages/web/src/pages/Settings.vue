@@ -1055,6 +1055,8 @@
                   <span :class="site.source === 'config' ? 'badge-config' : 'badge-store'">{{ site.source }}</span>
                 </div>
                 <div class="text-xs text-gray-500 mt-0.5">{{ site.username }}</div>
+                <div v-if="site.allowedUsers?.length" class="text-xs text-gray-500 mt-0.5">Only for {{ site.allowedUsers.join(", ") }}</div>
+                <div v-if="site.hasTotp" class="text-xs text-gray-500 mt-0.5">Authenticator code: entered by the agent</div>
                 <div v-if="site.loginUrl" class="text-xs text-gray-600 truncate mt-0.5">{{ site.loginUrl }}</div>
                 <div v-if="site.urls && Object.keys(site.urls).length" class="flex flex-wrap gap-1 mt-1.5">
                   <span v-for="(url, label) in site.urls" :key="label"
@@ -1927,6 +1929,21 @@
         <div>
           <label class="field-label">Notes</label>
           <input v-model="siteForm.notes" type="text" class="input-box" placeholder="Optional reminder" />
+        </div>
+
+        <div>
+          <label for="site-totp" class="field-label">Authenticator key
+            <span class="ml-1 text-gray-600 font-normal text-xs">(the setup key or otpauth:// link shown next to the QR code; the agent enters the current code, never seeing it<template v-if="siteForm.hasTotp">; a key is stored, leave empty to keep it</template>)</span></label>
+          <input id="site-totp" v-model="siteForm.totpSecret" type="password" class="input-box" autocomplete="off" placeholder="Optional" />
+          <label v-if="siteForm.hasTotp" class="flex items-center gap-2 mt-1 text-xs text-gray-500">
+            <input v-model="siteForm.removeTotp" type="checkbox" /> Remove the stored key
+          </label>
+        </div>
+
+        <div>
+          <label for="site-allowed-users" class="field-label">Who may use it
+            <span class="ml-1 text-gray-600 font-normal text-xs">(usernames, comma-separated; empty = everyone)</span></label>
+          <input id="site-allowed-users" v-model="siteForm.allowedUsers" type="text" class="input-box" placeholder="e.g. alex, account:…" />
         </div>
 
         <details class="text-xs text-gray-500">
@@ -3166,6 +3183,8 @@ const siteForm = reactive({
   hostname: "", username: "", password: "", loginUrl: "",
   urlEntries: [] as UrlEntry[],
   notes: "", usernameSelector: "", passwordSelector: "", submitSelector: "",
+  allowedUsers: "",
+  totpSecret: "", hasTotp: false, removeTotp: false,
   error: "",
 });
 
@@ -3185,14 +3204,18 @@ function openSiteForm(site: SiteSummary | null) {
     siteForm.loginUrl = site.loginUrl ?? "";
     siteForm.urlEntries = Object.entries(site.urls ?? {}).map(([label, url]) => ({ label, url }));
     siteForm.notes = site.notes ?? "";
-    siteForm.usernameSelector = "";
-    siteForm.passwordSelector = "";
-    siteForm.submitSelector = "";
+    siteForm.usernameSelector = site.usernameSelector ?? "";
+    siteForm.passwordSelector = site.passwordSelector ?? "";
+    siteForm.submitSelector = site.submitSelector ?? "";
+    siteForm.allowedUsers = (site.allowedUsers ?? []).join(", ");
+    siteForm.totpSecret = ""; siteForm.hasTotp = site.hasTotp === true; siteForm.removeTotp = false;
   } else {
     siteForm.editing = null;
     siteForm.hostname = ""; siteForm.username = ""; siteForm.password = "";
     siteForm.loginUrl = ""; siteForm.urlEntries = []; siteForm.notes = "";
     siteForm.usernameSelector = ""; siteForm.passwordSelector = ""; siteForm.submitSelector = "";
+    siteForm.allowedUsers = "";
+    siteForm.totpSecret = ""; siteForm.hasTotp = false; siteForm.removeTotp = false;
   }
   siteForm.open = true;
   rememberDialog("site", siteForm);
@@ -3211,15 +3234,20 @@ async function submitSiteForm() {
     if (e.label.trim() && e.url.trim()) urls[e.label.trim()] = e.url.trim();
   }
 
+  // Every field the form shows is sent, empty ones too, so clearing one clears it; the password
+  // is sent only when typed, so an edit keeps the stored one.
   await sites.save(siteForm.hostname.trim(), {
     username: siteForm.username.trim(),
     password: siteForm.password.trim() || undefined,
-    loginUrl: siteForm.loginUrl.trim() || undefined,
-    urls: Object.keys(urls).length ? urls : undefined,
-    notes: siteForm.notes.trim() || undefined,
-    usernameSelector: siteForm.usernameSelector.trim() || undefined,
-    passwordSelector: siteForm.passwordSelector.trim() || undefined,
-    submitSelector: siteForm.submitSelector.trim() || undefined,
+    loginUrl: siteForm.loginUrl.trim(),
+    urls,
+    notes: siteForm.notes.trim(),
+    usernameSelector: siteForm.usernameSelector.trim(),
+    passwordSelector: siteForm.passwordSelector.trim(),
+    submitSelector: siteForm.submitSelector.trim(),
+    allowedUsers: siteForm.allowedUsers.split(",").map((name) => name.trim()).filter(Boolean),
+    // Like the password: sent only when typed, or "" to remove the stored key.
+    ...(siteForm.totpSecret.trim() ? { totpSecret: siteForm.totpSecret.trim() } : siteForm.removeTotp ? { totpSecret: "" } : {}),
   });
 
   if (sites.error) {

@@ -256,7 +256,7 @@ Code/command execution; per-invocation approval; always sandboxed.
 | `run_test_suite` | per-call | required | Run a named test suite inside a Docker sandbox and return the output |
 | `run_workflow` | — | — | Execute a reusable scene or job inline inside a temporary workflow session |
 | `shell_exec` | per-call | required | Execute shell command in Docker sandbox |
-| `site_fill_credentials` | per-call | — | Securely fill browser login form fields with stored credentials (password never visible to LLM) |
+| `site_fill_credentials` | per-call | — | Securely fill browser login form fields with stored credentials or the login's current authenticator code (password, key and code never visible to LLM) |
 | `sql_query` | per-call | — | Run a parameterised SQL query against a PostgreSQL or MySQL/MariaDB database |
 | `swarm_define_agent` | per-call | — | Durably author a new sub-agent shard and apply it live (validated, approval-gated) |
 | `swarm_delegate` | — | — | Delegate a task without naming an agent — the swarm routing system picks the best specialist |

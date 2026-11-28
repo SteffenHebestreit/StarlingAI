@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { envWithoutGatewaySecrets } from "../guardrails/child-env.js";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -59,11 +60,8 @@ function resolveK8sClient(): {
 }
 
 function buildClientEnv(kubeconfigPath?: string): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  if (kubeconfigPath) {
-    env["KUBECONFIG"] = kubeconfigPath;
-  }
-  return env;
+  // kubectl keeps what a cloud sign-in plugin reads, not the gateway's own keys.
+  return envWithoutGatewaySecrets(kubeconfigPath ? { KUBECONFIG: kubeconfigPath } : {});
 }
 
 function appendContext(args: string[], explicitContext: unknown, defaultContext?: string): string[] {

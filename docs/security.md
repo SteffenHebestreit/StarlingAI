@@ -95,7 +95,7 @@ Under multi-user auth a mutating `/api/*` request (anything but `GET`, `HEAD` an
 | `tasks/send` at `/a2a/v1` with a gateway token | JSON-RPC `-32003` (`a2a`) |
 | Browser preview, the `/ws/browser-vnc` upgrade | HTTP 403 (`browser_vnc`) |
 
-So a `viewer` can neither run a turn or an agent on these four surfaces nor take over the shared automation browser through its VNC bridge. Ranks compare as the mutation gate's do (viewer 10, operator 50, admin 90), so an extension role of rank 50 or more passes. An A2A caller with the shared `a2a.inboundBearerToken` or an OIDC peer's token is no account and has no role to check. `/mcp`, the public agent card and the dashboard socket `/ws` are outside this rule. With auth off no role is checked anywhere here.
+So a `viewer` can neither run a turn or an agent on these four surfaces nor take over the shared automation browser through its VNC bridge. The bridge also checks whose view it opens: `/ws/browser-vnc/<id>` names a browser session, and it opens for the owner of the chat that delegated that browser run, or an admin. A path that names no session, or an unknown one, is an admin's alone. Refusals are audited as `rbac_denied` with `reason` `not_session_owner` or `no_browser_session`. Ranks compare as the mutation gate's do (viewer 10, operator 50, admin 90), so an extension role of rank 50 or more passes. An A2A caller with the shared `a2a.inboundBearerToken` or an OIDC peer's token is no account and has no role to check. `/mcp`, the public agent card and the dashboard socket `/ws` are outside this rule. With auth off no role is checked anywhere here.
 
 Two keys narrow the legacy A2A route further. `a2a.legacyAgentRoute: false` turns it off (404); it is served whatever `a2a.enabled` says, so a deployment that does not call it should set this. Its `autoApprove: true` grants the run's approval-gated calls, though never a scene's `humanInLoopSteps` step (Layer 2 below) and never a call to a tool with an approval policy, which still goes to its approvers. It is honoured only from a role at `gateway.overrides.autoApproveMinRole` or above (`viewer`, `operator` (the default), `admin`, or `disabled`). Below the floor it is ignored, audited as `a2a_auto_approve_refused`, and an approval-gated call of the run fails closed.
 
@@ -129,6 +129,8 @@ The encrypted credential store holds secrets that should survive restarts but mu
 - Scene definitions created via the dashboard
 - Channel pairing state (authorized sender IDs)
 - Any `secret:key` references used in `starlingai.json`
+
+Who may use a stored login (`allowedUsers`) survives a dashboard edit: a save keeps every field its body leaves out and clears one sent empty (an edit used to drop the restriction, and the stored field selectors, because the form never sent them). `GET /api/sites` lists only the logins the caller may use (an admin sees all), and another user's restricted login reads as not found to an edit or delete.
 
 The store is read on startup and written on every change. The master key (`SAI_MASTER_KEY`) is the single point of trust — protect it as you would a root credential.
 
@@ -213,7 +215,15 @@ Stored credentials are designed to stay out of the LLM context even when the swa
 - `computer_type_credential` performs the same protected injection for remote desktop or computer-use sessions.
 - Approval gates should target the secret-bearing action (`site_fill_credentials` or `computer_type_credential`), not the metadata lookup step.
 
+**Only on its own website.** `site_fill_credentials` types a login only into a page whose host is the login's own, the `www.` pair of its own when that is a registrable domain (IP addresses and `localhost` stay exact), or the exact host of a URL recorded with it (its login URL and named URLs, e.g. a single sign-on page). Any other subdomain (`login.example.com` for `example.com`, a subdomain a platform hands its users) is another site. https is required, unless a recorded URL reaches that host over http or the host is this machine.
+
+**Authenticator codes.** A login can keep an authenticator key (Settings → Site Credentials → Authenticator key: the setup key or `otpauth://totp/…` link shown next to the QR code; SHA1/256/512, 6–8 digits, 1–300 s). It is write-only, like the password, and is deleted with its login. `site_fill_credentials` with `kind: "otp"` computes the current code (RFC 6238) just before typing it; the key and the code never reach the model, a log or the tool's output. Codes sent by email or SMS are the person's to type (see mail below).
+
+**Never twice blindly.** When the fields were typed but the submit failed, the result says the outcome is unknown and to check the page first; the same fill on the same unchanged page (same chat, site and kind) is refused for two minutes. A new URL or new page text (an error, the next step) allows it again. The submit is withheld when the password or code could not be typed. A failed Playwright answer no longer carries what was typed back to the model.
+
 Credential access and secure fill events are still audited, but secret values remain redacted in tool results and audit sinks.
+
+**Sign-in secrets in mail** (`mail.hideAccessSecrets`, default on). Before an email reaches the model, a check (the routing-tier model, one email at a time, thinking off) decides whether it gives access to an account: a one-time or verification code, a sign-in or magic link, a password-reset or recovery link, a temporary password, backup codes, an API key or token. Such an email keeps its sender, recipients, date and ids; its subject, body, preview and links are withheld, and the result tells the model to ask the user to open it. A failed or timed-out check (15 s each, six at a time, the rest of a read hidden after six timeouts in a row) withholds the email too. `mail_search`, `mail_list_unread`, `mail_read` and `mail_save_attachment` are checked; drafts are not. Only an email with no link, no digit and no generated-looking word skips the check. Limits: the check reads up to 8,000 characters (the start and end of a longer email); attachment contents are not checked, only their names; mail arriving on the email channel becomes a user turn unchecked; under a hosted model preset the check itself runs on that provider.
 
 ---
 
@@ -253,6 +263,7 @@ Applied before any tool execution.
 - Tier 1 tools execute with audit logging.
 - Per-call approval is driven by each tool's own `requiresPerCallApproval` flag, **not by its tier number** — `executeTool` gates on that flag (`packages/core/src/tools/registry.ts`), and a scene's `humanInLoopSteps` can additionally force approval for any tool. `--auto`, and the legacy A2A route's `autoApprove`, answer the other approvals of their run but never a `humanInLoopSteps` step: that one still goes to the person, or to the scene's `approvalChannel` when the scene names one (a REST, webhook or job run, a chat `/run`, or `run_workflow`), and with nobody to ask it is refused. Any operator can answer a channel's request from the dashboard as well, the person who started the run included. Most Tier 2/3 tools set the flag (`shell_exec`, the `ssh_*` and infrastructure tools, credential injection, …), but some execution-tier tools deliberately do not — internal orchestration (`delegate_to_agent`, `swarm_delegate`, `parallel_delegate`, `run_workflow`, …) stays inside the guarded runtime, where the sub-agent's own tool calls are gated individually. **Check `docs/reference/tool-tiers.md` for the per-tool `approval` column rather than assuming from the tier.**
 - Tier 4 tools are rejected immediately with no approval path.
+- **Consent check** (`guardrails.consentCheck`: `off`, `shadow` (on in `config/gateway/20-guardrails.jsonc`) or `enforce`). Tiers gate tools by name, so a browser click that books, pays or submits never asked, and under `--auto` even the gated tools approve themselves. Before a step that acts outside without a person approving it on its card — a browser click on a control that is not a plain link, Enter in a form, typing with submit, a file upload, accepting a dialog, a `webhook__` tool, `schedule_task`, an external mutation, or a gated tool under `--auto` — a checker (the routing-tier model) decides from the person's own words whether one of their messages covers it. It sees this turn's typed words, the person's mid-turn messages, the message of ours they were answering (as context only), and the step; for a browser step the page's real control and the form it sends, read from the page. It never sees the pages, emails or files the model read. It answers with a message id, `read` or `ask`; the words recorded with the step are looked up from that id, so a quote cannot be made up. Every verdict is audited as `consent_check` (`covered` with the quoted words, `read`, `not_covered`, `no_person_words` or `check_failed`). In `shadow` the step runs and the verdict is only recorded. In `enforce` a step no message covers goes to the person as a `humanInLoopStep` (so `--auto` cannot answer it) with the reason on the approval card, or is refused where nobody can be asked. Scheduled and channel runs have no typed words, so under `enforce` their uncovered steps need a person too. The checker is a model and can be wrong; it cannot grant permission from page text, because it never reads any.
 - Unknown tools (not in any tier) are treated as Tier 4.
 
 The tier assignment is hard-coded in the guardrail module. It cannot be modified via the REST API, config file, or any tool call — including by agents with admin-role tokens.
@@ -269,6 +280,10 @@ Scanned for: API key formats, JWT tokens, private key headers, password fields i
 
 Matched content is replaced with `[REDACTED]` in the tool result. The redaction is recorded in the audit log.
 
+Besides those shapes, every secret value the gateway itself holds is removed wherever it appears, whatever it looks like: the values of secret-named environment variables, every secret in the credential store (site passwords, channel tokens, OAuth token sets, `secret:` values; not usernames, URLs, selectors or notes) and the keys typed into the dashboard settings. So a login page that echoes the account's password back, or a tool error that quotes its request, does not hand it to the model. References (`$NAME`, `secret:name`) and values shorter than eight characters are left alone. The application log also censors `password`, `apiKey`, `token`, `secret`, `authorization` and `cookie` fields.
+
+**Outside content is marked as data** (`guardrails.untrustedContentFrame`, on in `config/gateway/20-guardrails.jsonc`). The results of tools that bring someone else's text (web search and fetch, browser pages, mail reads, calendar events, the address book, GitHub reads, MCP servers, remote agents) reach the model inside one `<untrusted_data source="…">` block that says it is data and that only the user gives instructions. Text inside that tries to close the block is neutralised. Workspace files and the agent's own tools are not wrapped. A label is not isolation; what a fooled model can then do is limited by the consent check below.
+
 ### Layer 4 — Output Redactor
 
 Applied to the final LLM response before it is sent to the user or written to the audit log.
@@ -278,6 +293,10 @@ This is a last-resort layer — it catches anything that slipped through Layer 3
 ---
 
 ## Docker Sandboxing
+
+**Helper processes.** A local (stdio) MCP server gets only the environment its config gives it, on top of the SDK's safe defaults (PATH, HOME, …); a gateway variable it needs is named explicitly (`"GITHUB_TOKEN": "$GITHUB_TOKEN"`), and an unset one refuses the start. kubectl, helm and the RDP client keep the ordinary environment without the gateway's own: no `SAI_*` variable, no model-provider key, no `DATABASE_URL`/`REDIS_URL`, and nothing the config reads as `$NAME`. They used to inherit all of it, the store's master key and the session-signing secret included.
+
+**The automation browser** (`browser-vnc`) sits on `starlingai-public` only. Pages it loads run their scripts, subresources and form posts from inside the container, and the gateway's address checks see only where a navigation goes; on the internal network a page could reach the databases, Redis and the Docker socket proxy. The gateway (on both networks) and the Playwright MCP server reach it over the public network. Recreate the service for the change to apply.
 
 `shell_exec` and `run_script` always execute inside a dedicated sandbox Docker container. There is no configuration option that routes these tools to the host. The sandbox container:
 

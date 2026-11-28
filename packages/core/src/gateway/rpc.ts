@@ -1702,13 +1702,14 @@ export class RpcConnection implements AccountConnection {
           // Only the card carries the requester mark, so inside such a /run a tool with an approval
           // policy is routed to its approvers (approval/routed.ts), never to the channel and not to
           // this card.
-          approvalCallback: routeSceneStepsToChannel(runScene, requesterApprovalCallback(async (toolName, args) => {
+          approvalCallback: routeSceneStepsToChannel(runScene, requesterApprovalCallback(async (toolName, args, request?: { reason?: string }) => {
             const approvalId = randomUUID();
             const approvalTimeoutMs = getConfig().gateway.approvalTimeoutMs;
             const expiresAt = new Date(Date.now() + approvalTimeoutMs).toISOString();
             this.sendEvent({
               type: "agent.approval_needed",
-              data: { requestId, toolName, args, approvalId, timeoutMs: approvalTimeoutMs, expiresAt },
+              // `reason`: why a step the tool alone would not ask about is asked (the consent check).
+              data: { requestId, toolName, args, approvalId, timeoutMs: approvalTimeoutMs, expiresAt, ...(request?.reason ? { reason: request.reason } : {}) },
             });
 
             return new Promise<boolean>((resolve, reject) => {

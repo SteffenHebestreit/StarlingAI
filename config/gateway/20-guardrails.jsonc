@@ -8,6 +8,12 @@
     // metadata (webhooks, send_email) emit effect receipts, and calls the policy
     // WOULD gate are recorded (effect_approval_would_block) without blocking.
     // Flip to "enforce" after calibrating on receipt telemetry.
-    "effectContracts": "shadow"
+    "effectContracts": "shadow",
+    // Did the person ask for this step? Browser clicks that submit, webhooks and gated tools under
+    // --auto are checked against the person's own words; SHADOW records the verdict (audit
+    // consent_check) and blocks nothing. Flip to "enforce" once the verdicts read right.
+    "consentCheck": "shadow",
+    // Web pages, mail, MCP results and other outside content reach the model marked as data.
+    "untrustedContentFrame": true
   }
 }

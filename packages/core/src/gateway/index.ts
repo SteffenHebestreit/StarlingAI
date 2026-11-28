@@ -90,7 +90,7 @@ import { listCapabilityGaps } from "../agent/self-improve.js";
 import { getWardenAlerts } from "../agent/warden.js";
 import { ModelConfigSchema, RetrievalRerankerSchema, SkillLibrarySchema, ToolPipelineSchema, DocumentRagSchema, EffortSchema, EFFORT_TIERS, type Config } from "../config/schema.js";
 import { mergeOrchestrationConfigUpdate } from "./orchestration-config-merge.js";
-import { callerMayUseSession, visibleSessionsFor } from "./session-route-access.js";
+import { callerMayUseBrowserSession, callerMayUseSession, visibleSessionsFor } from "./session-route-access.js";
 import { checkMultimodalConfigSave, mergeMultimodalConfigUpdate } from "./multimodal-config-merge.js";
 import {
   agentModelSecretDestinations,
@@ -4452,6 +4452,33 @@ export function createGateway() {
         socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
         socket.destroy();
         return;
+      }
+      // Whose browser view it is. The path names a browser session (/ws/browser-vnc/<id>), and the
+      // proxy used to ignore it: any operator-rank account — every account's default role — could
+      // watch and drive the browser while another user's run had it, signed-in pages and all. Now
+      // the view opens for the session's owner (the chat that delegated the run) or an admin, the
+      // rule the REST routes for the same session already apply; a path with no session or an
+      // unknown one is an admin's alone.
+      if (multiUser && vncUser) {
+        let viewId = "";
+        try {
+          viewId = pathname.startsWith("/ws/browser-vnc/") ? decodeURIComponent(pathname.slice("/ws/browser-vnc/".length)) : "";
+        } catch { /* a malformed id names no session */ }
+        const viewed = viewId ? browserSessionManager.getSession(viewId) : undefined;
+        const allowed = viewed ? callerMayUseBrowserSession(vncUser, viewed) : userHasRole(vncUser, "admin");
+        if (!allowed) {
+          logAudit("rbac_denied", {
+            surface: "browser_vnc",
+            username: vncUser.username,
+            role: vncUser.role,
+            method: "GET",
+            path: pathname,
+            reason: viewed ? "not_session_owner" : "no_browser_session",
+          }, { userId: vncUser.username, severity: "warn" });
+          socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+          socket.destroy();
+          return;
+        }
       }
       handOver(vncWss, (ws) => vncWss.emit("connection", ws, req));
       return;
