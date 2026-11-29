@@ -1,6 +1,6 @@
 {
   "name": "@starlingai/core",
-  "version": "0.53.6",
+  "version": "0.53.7",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
