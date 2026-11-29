@@ -266,9 +266,11 @@ async function cmdStart() {
   if (useGpu) composeOverlays.push("docker-compose.gpu.yml");
   if (wantRag) {
     profileArgs.push("--profile", "rag");
-    ok(useGpu
-      ? "RAG enabled (engram + reranker) — GPU detected, reranker on GPU"
-      : "RAG enabled (engram + reranker) — no GPU, reranker on CPU");
+    ok(process.env.SAI_RERANKER_REMOTE_MODEL
+      ? `RAG enabled (engram + reranker) — reranking on the model server (${process.env.SAI_RERANKER_REMOTE_MODEL}), no model on this machine`
+      : useGpu
+        ? "RAG enabled (engram + reranker) — GPU detected, reranker on GPU"
+        : "RAG enabled (engram + reranker) — no GPU, reranker on CPU");
   }
   if (wantLab) {
     ok(`Harness lab nightly timer enabled: every day at ${process.env.SAI_HARNESS_LAB_AT || "02:30"} (${process.env.SAI_HARNESS_LAB_TZ || "UTC"})`);

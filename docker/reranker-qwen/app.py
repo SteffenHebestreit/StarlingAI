@@ -29,11 +29,22 @@ Endpoints:
 Both models load lazily, on the first /health or the first request that needs them, so the
 container starts fast and the healthcheck gates it. MODEL_NAME / EMBED_MODEL_NAME / USE_FP16 /
 MAX_LENGTH are env-tunable.
+
+Remote reranking. With REMOTE_RERANK_MODEL set, /rerank loads no model: it asks that model on
+an OpenAI-style server (REMOTE_RERANK_URL, its /v1 base; REMOTE_RERANK_KEY as a bearer key),
+for example a llama.cpp reranker behind llama-swap, and answers in the same two formats. The
+callers' thresholds were tuned on the local model's raw logits, and llama.cpp answers a Qwen3
+reranker's score as p(yes), a softmax over its yes/no logits. REMOTE_RERANK_SCORES=probability
+(the default) turns each one back into that logit, ln(p / (1 - p)); "logit" passes scores on as
+they come. torch is never imported in this mode, so the container holds no GPU memory.
 """
 
+import http.client
+import json
 import math
 import os
 import threading
+import urllib.parse
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
@@ -44,6 +55,14 @@ EMBED_MODEL_NAME = os.environ.get("EMBED_MODEL_NAME", "")
 EMBED_NORMALIZE = os.environ.get("EMBED_NORMALIZE", "true").lower() == "true"
 USE_FP16 = os.environ.get("USE_FP16", "true").lower() == "true"
 MAX_LENGTH = int(os.environ.get("MAX_LENGTH", "512"))
+REMOTE_MODEL = os.environ.get("REMOTE_RERANK_MODEL", "").strip()
+REMOTE_URL = os.environ.get("REMOTE_RERANK_URL", "").strip().rstrip("/")
+REMOTE_KEY = os.environ.get("REMOTE_RERANK_KEY", "").strip()
+REMOTE_SCORES = os.environ.get("REMOTE_RERANK_SCORES", "probability").strip().lower()
+REMOTE_TIMEOUT = float(os.environ.get("REMOTE_RERANK_TIMEOUT", "15"))
+# A probability this close to 0 or 1 is float32 rounding; clamping keeps its logit finite
+# (about +-16), beyond anything a Qwen3 reranker gives a real pair.
+_PROBABILITY_EPSILON = 1e-7
 
 app = FastAPI(title="engram qwen reranker + embedding sidecar")
 _model = None
@@ -95,6 +114,92 @@ def embed_model():
     return _embed_model
 
 
+class RemoteRerankError(Exception):
+    """The remote reranker failed or answered something unusable. `status` is what /rerank
+    answers: the remote's own 4xx (a request it declined), else 502."""
+
+    def __init__(self, message, status=502):
+        super().__init__(message)
+        self.status = status
+
+
+def as_logit(score):
+    """The logit a probability came from, ln(p / (1 - p)); a score passed on unchanged when
+    the remote answers logits already."""
+    if REMOTE_SCORES != "probability":
+        return score
+    p = min(max(score, _PROBABILITY_EPSILON), 1.0 - _PROBABILITY_EPSILON)
+    return math.log(p / (1.0 - p))
+
+
+# One kept-alive connection per worker thread. A new connection per call, TLS handshake
+# included, made each rerank take about 230 ms where the model server answers in about 105.
+_connections = threading.local()
+
+
+def _connection():
+    url = urllib.parse.urlsplit(REMOTE_URL)
+    connection = getattr(_connections, "current", None)
+    if connection is None:
+        kind = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        connection = kind(url.hostname, url.port, timeout=REMOTE_TIMEOUT)
+        _connections.current = connection
+    return connection, url.path.rstrip("/")
+
+
+def _post(path_tail, body, headers):
+    """POST on this thread's connection, once more on a fresh one when the kept one was closed."""
+    for attempt in (1, 2):
+        connection, base = _connection()
+        try:
+            connection.request("POST", f"{base}{path_tail}", body=body, headers=headers)
+            response = connection.getresponse()
+            return response.status, response.read()
+        except (http.client.HTTPException, ConnectionError, OSError) as exc:
+            connection.close()
+            _connections.current = None
+            if attempt == 2 or isinstance(exc, TimeoutError):
+                raise
+    raise AssertionError("unreachable")
+
+
+def remote_scores(query, texts):
+    """One score per text, in the texts' order, from the remote reranker."""
+    if not REMOTE_URL:
+        raise RemoteRerankError("REMOTE_RERANK_MODEL is set but REMOTE_RERANK_URL is empty")
+    body = json.dumps({"model": REMOTE_MODEL, "query": query, "texts": texts}).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if REMOTE_KEY:
+        headers["Authorization"] = f"Bearer {REMOTE_KEY}"
+    try:
+        status, raw = _post("/rerank", body, headers)
+    except (http.client.HTTPException, OSError) as exc:
+        raise RemoteRerankError(f"remote reranker unreachable: {type(exc).__name__}") from None
+    if status >= 400:
+        raise RemoteRerankError(f"remote reranker answered HTTP {status}", status if status < 500 else 502)
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise RemoteRerankError("remote reranker answered no JSON") from None
+    rows = payload["results"] if isinstance(payload, dict) and "results" in payload else payload
+    scores = [None] * len(texts)
+    for row in rows if isinstance(rows, list) else []:
+        index = row.get("index") if isinstance(row, dict) else None
+        score = row.get("relevance_score", row.get("score")) if isinstance(row, dict) else None
+        if isinstance(index, int) and 0 <= index < len(texts) and isinstance(score, (int, float)) and math.isfinite(score):
+            scores[index] = as_logit(float(score))
+    if any(score is None for score in scores):
+        raise RemoteRerankError(f"remote reranker scored {sum(s is not None for s in scores)} of {len(texts)} texts")
+    return scores
+
+
+def score_pairs(query, texts):
+    """Relevance of each text to the query, remote when REMOTE_RERANK_MODEL is set."""
+    if REMOTE_MODEL:
+        return remote_scores(query, texts)
+    return [float(s) for s in model().predict([(query, t) for t in texts])]
+
+
 # Readiness. /health used to answer 200 without touching a model, so a sidecar whose model
 # could not load (the meta-tensor failure above) or could not run (no C compiler for
 # triton) stayed healthy while every /rerank answered 500. The first /health now starts a
@@ -111,7 +216,7 @@ _check_lock = threading.Lock()
 def _check_models():
     """Load every model this sidecar serves and run each once on a probe input. Raises
     when a model cannot load or answers with anything but finite numbers."""
-    scores = [float(s) for s in model().predict([("readiness probe", "readiness probe")])]
+    scores = score_pairs("readiness probe", ["readiness probe"])
     if len(scores) != 1 or not math.isfinite(scores[0]):
         raise RuntimeError(f"reranker scored one pair as {scores!r}")
     if EMBED_MODEL_NAME:
@@ -161,7 +266,8 @@ def health():
     ready, error = _readiness()
     body = {
         "status": "ok" if ready else ("error" if error else "loading"),
-        "model": MODEL_NAME,
+        "model": REMOTE_MODEL or MODEL_NAME,
+        "remote": bool(REMOTE_MODEL),
         "loaded": _model is not None,
         "embed_model": EMBED_MODEL_NAME or None,
         "embed_loaded": _embed_model is not None,
@@ -183,7 +289,10 @@ def rerank(req: RerankRequest):
     if not texts:
         return {"results": []} if jina else []
 
-    scores = [float(s) for s in model().predict([(req.query, t) for t in texts])]
+    try:
+        scores = score_pairs(req.query, texts)
+    except RemoteRerankError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
     if jina:
         ranked = sorted(
             ({"index": i, "relevance_score": s} for i, s in enumerate(scores)),
