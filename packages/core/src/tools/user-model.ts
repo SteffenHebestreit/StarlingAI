@@ -11,6 +11,7 @@
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { logAudit } from "../audit/logger.js";
 import { childLogger } from "../logger.js";
+import { profileNoteGate } from "../guardrails/consent-check.js";
 import {
   formatUserModelGuidance,
   loadUserModel,
@@ -75,6 +76,33 @@ registerTool({
       reset: args["reset"] === true,
     };
 
+    // What the model asserts about the person is checked against the person's own words, like a
+    // profile note (guardrails/consent-check.ts): anything the model read could otherwise write
+    // "who the user is" for every later session. Under enforce an update no message supports does
+    // not become the profile: its claims are kept as open questions, marked unconfirmed, the field
+    // meant for hypotheses still being verified, and a reset is not made.
+    const asserted = (["goals", "expertise", "workingStyle", "communication"] as const)
+      .flatMap((field) => (update[field] ?? []).map((item) => `${field}: ${item}`));
+    let unconfirmed = false;
+    if (asserted.length > 0 || update.reset) {
+      const gate = await profileNoteGate(update.reset ? `Reset the user model. ${asserted.join("; ")}` : asserted.join("; "), {
+        key: "user_model_update",
+        sessionId: ctx.sessionId,
+      });
+      if (!gate.toProfile) {
+        if (update.reset) {
+          return { success: false, output: "", error: "Not reset: no message of the user asks for it. Ask them first." };
+        }
+        unconfirmed = true;
+        update.openQuestions = [...(update.openQuestions ?? []), ...asserted.map((claim) => `Unconfirmed, not from the user's own words — ${claim}`)];
+        update.goals = undefined;
+        update.expertise = undefined;
+        update.workingStyle = undefined;
+        update.communication = undefined;
+        update.append = true;
+      }
+    }
+
     try {
       const profile = updateUserModel(update, "assistant");
       logAudit("user_model_updated", {
@@ -84,8 +112,10 @@ registerTool({
       log.info({ revision: profile.revision }, "user_model_update");
       return {
         success: true,
-        output: `User model updated (revision ${profile.revision}).`,
-        metadata: { revision: profile.revision },
+        output: unconfirmed
+          ? `User model updated (revision ${profile.revision}): no message of the user states these, so they were kept as open questions, not as facts about the user.`
+          : `User model updated (revision ${profile.revision}).`,
+        metadata: { revision: profile.revision, ...(unconfirmed ? { unconfirmed: true } : {}) },
       };
     } catch (err) {
       return {
