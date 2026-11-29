@@ -365,6 +365,7 @@
           <div v-else-if="artifactPreview.kind === 'markdown'" class="artifact-preview-markdown prose-content" v-html="artifactPreview.html" />
           <pre v-else-if="artifactPreview.kind === 'text'">{{ artifactPreview.text }}</pre>
           <audio v-else-if="artifactPreview.kind === 'audio'" :src="artifactPreview.url" controls class="artifact-preview-audio" />
+          <ModelViewer v-else-if="artifactPreview.kind === 'model' && artifactPreview.url" :src="artifactPreview.url" />
         </div>
       </div>
     </div>
@@ -392,7 +393,7 @@ async function loadMermaid(): Promise<MermaidModule> {
 <script setup lang="ts">
 import { chatText } from "@/composables/chatText";
 import { writeClipboard } from "@/composables/clipboard";
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import DOMPurify from "dompurify";
 import { useProductStore } from "@/stores/product";
 import TurnStepStream from "@/components/TurnStepStream.vue";
@@ -407,6 +408,8 @@ import { useFocusTrap } from "@/composables/useFocusTrap";
 import { finishReasonNeedsAttention as needsAttention } from "@/composables/finishReasons";
 import "highlight.js/styles/github-dark.css";
 import { sanitizeAssistantMessageContent, useGatewayStore, type ChatAttachment, type ChatMessage } from "@/stores/gateway";
+// three.js and its loaders load only when a 3D model is opened.
+const ModelViewer = defineAsyncComponent(() => import("@/components/ModelViewer.vue"));
 
 // Product name comes from GET /api/product so a fork rebrands without editing this
 // file (docs/fork-boilerplate-plan.md WS1).
@@ -415,7 +418,7 @@ const product = useProductStore();
 interface ArtifactPreviewState {
   title: string;
   filename: string;
-  kind: "html" | "pdf" | "text" | "markdown" | "audio" | "mermaid" | "website";
+  kind: "html" | "pdf" | "text" | "markdown" | "audio" | "mermaid" | "website" | "model";
   url?: string;
   /** For kind=website only — rendered into an iframe srcdoc with theme/asset CSS inlined. */
   srcdoc?: string;
@@ -710,6 +713,8 @@ function attachmentLabel(attachment: ChatAttachment): string {
       return "PDF artifact";
     case "audio":
       return "Audio artifact";
+    case "model":
+      return "3D model";
     case "image":
       return "Image attachment";
     case "mermaid":
@@ -736,7 +741,7 @@ function formatAttachmentSize(bytes?: number): string {
 
 function isPreviewable(attachment: ChatAttachment): boolean {
   return Boolean(attachment.relativePath || attachment.externalUrl)
-    && ["html", "pdf", "text", "markdown", "json", "audio", "image", "mermaid", "website"].includes(attachment.previewMode ?? "download");
+    && ["html", "pdf", "text", "markdown", "json", "audio", "image", "mermaid", "website", "model"].includes(attachment.previewMode ?? "download");
 }
 
 async function ensureMermaidInitialized(): Promise<MermaidModule> {
@@ -1068,7 +1073,7 @@ async function previewAttachment(attachment: ChatAttachment): Promise<void> {
     artifactPreview.value = {
       title: attachment.title || filename,
       filename,
-      kind: attachment.previewMode === "audio" ? "audio" : attachment.previewMode === "pdf" ? "pdf" : "html",
+      kind: attachment.previewMode === "model" ? "model" : attachment.previewMode === "audio" ? "audio" : attachment.previewMode === "pdf" ? "pdf" : "html",
       url,
       sandbox: attachment.previewMode === "html" ? "allow-scripts" : undefined,
     };

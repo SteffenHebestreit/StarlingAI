@@ -201,7 +201,7 @@ export interface SessionTranscriptAttachment {
   relativePath?: string;
   externalUrl?: string;
   contentType?: string;
-  previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "mermaid" | "website" | "download";
+  previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "mermaid" | "website" | "model" | "download";
   size?: number;
   isDirectory?: boolean;
   title?: string;

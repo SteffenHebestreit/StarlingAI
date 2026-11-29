@@ -113,6 +113,9 @@ const MIME_TYPES: Record<string, string> = {
   ".ico": "image/x-icon",
   // Audio
   ".wav": "audio/wav",
+  // 3D models
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
   ".mp3": "audio/mpeg",
   ".m4a": "audio/mp4",
   ".ogg": "audio/ogg",
@@ -1207,10 +1210,11 @@ function inferArtifactContentType(relativePath: string): string {
   return MIME_TYPES[extname(relativePath).toLowerCase()] ?? "application/octet-stream";
 }
 
-function inferArtifactPreviewMode(contentType: string): "image" | "html" | "pdf" | "text" | "json" | "audio" | "download" {
+function inferArtifactPreviewMode(contentType: string): "image" | "html" | "pdf" | "text" | "json" | "audio" | "model" | "download" {
   if (contentType.startsWith("image/svg")) return "html"; // SVGs render in an iframe
   if (contentType.startsWith("image/")) return "image";
   if (contentType.startsWith("audio/")) return "audio";
+  if (contentType.startsWith("model/gltf")) return "model";
   if (contentType.startsWith("video/")) return "download"; // no inline video viewer yet
   if (contentType.startsWith("text/html")) return "html";
   if (contentType.startsWith("application/pdf")) return "pdf";
