@@ -1423,3 +1423,75 @@ describe("web_search's zero-result streak and the run it belongs to", () => {
     expect((await search("a2a-in")).metadata?.["hardBlocked"]).toBe(true);
   });
 });
+
+describe("web_search can look only at recent pages, and says how old a page is", () => {
+  async function searxngOnly() {
+    const loaderModule = await import("../config/loader.js");
+    const realConfig = loaderModule.getConfig();
+    vi.spyOn(loaderModule, "getConfig").mockReturnValue({
+      ...realConfig,
+      retrieval: { ...realConfig.retrieval, search: { backend: "searxng", searxngBaseUrl: "http://search.local", timeoutMs: 12000 } },
+    } as Config);
+  }
+  const run = async (args: Record<string, unknown>, sessionId = "session-recency") => {
+    const { getTool } = await import("../tools/registry.js");
+    return getTool("web_search")!.execute({ maxResults: 5, ...args }, { sessionId, workspacePath: "/workspace" });
+  };
+
+  it("sends the window to SearXNG and puts each page's date on its title line", async () => {
+    await searxngOnly();
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return Response.json({ results: [
+        { title: "Image to model, natively", url: "https://docs.example.org/3d/image-to-model", content: "The new nodes turn one picture into a textured model.", publishedDate: "2026-08-31T09:00:00" },
+        { title: "An older reconstruction model", url: "https://code.example.org/old-model", content: "Feed-forward reconstruction from one image.", publishedDate: null },
+      ] });
+    }));
+
+    const result = await run({ query: "image to 3d model", recency: "month" });
+    expect(urls[0]).toContain("&time_range=month");
+    expect(result.output).toContain("**Image to model, natively** (published 2026-08-31)");
+    expect(result.output).toMatch(/\*\*An older reconstruction model\*\*\n/);
+    expect(result.output).toContain("Only pages from the last month.");
+
+    await run({ query: "image to 3d model" });
+    expect(urls[1]).not.toContain("time_range");
+  });
+
+  it("ignores a window it does not know, and the DuckDuckGo fallbacks get the same window", async () => {
+    const { duckDuckGoSearchUrl, parseSearchRecency, publishedDay } = await import("../tools/web.js");
+    expect(parseSearchRecency("Week")).toBe("week");
+    expect(parseSearchRecency("decade")).toBeUndefined();
+    expect(duckDuckGoSearchUrl("q", "year")).toMatch(/&df=y$/);
+    expect(duckDuckGoSearchUrl("q")).not.toContain("df=");
+    expect(publishedDay("not a date")).toBeUndefined();
+    expect(publishedDay("2999-01-01")).toBeUndefined();
+
+    await searxngOnly();
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return Response.json({ results: [{ title: "A page", url: "https://example.org/a", content: "Text." }] });
+    }));
+    await run({ query: "anything", recency: "decade" });
+    expect(urls[0]).not.toContain("time_range");
+  });
+
+  it("does not count nothing-that-recent as a backend outage", async () => {
+    await searxngOnly();
+    const { clearSearchSessionState } = await import("../tools/web.js");
+    clearSearchSessionState("session-recency-empty");
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ results: [] })));
+
+    for (let i = 0; i < 4; i += 1) {
+      const result = await run({ query: "a release from today", recency: "day" }, "session-recency-empty");
+      expect(result.success).toBe(true);
+      expect(result.output).toContain("Nothing from the last day: widen the recency or leave it out.");
+      expect(result.metadata?.["searchDegraded"]).toBe(false);
+    }
+    // Without the window an empty answer still counts, as before.
+    const plain = await run({ query: "a release from today" }, "session-recency-empty");
+    expect(plain.metadata?.["consecutiveZeroResults"]).toBe(1);
+  });
+});

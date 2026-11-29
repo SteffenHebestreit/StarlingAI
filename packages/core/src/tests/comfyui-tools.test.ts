@@ -60,6 +60,9 @@ interface Server {
   uploads: string[];
   promptReply: () => Response;
   cancels: number;
+  /** What a finished run saved, and what /view serves for it; a picture when left out. */
+  outputs?: Record<string, unknown>;
+  view?: { bytes: Uint8Array<ArrayBuffer>; type: string };
 }
 
 function stubComfy(server: Server) {
@@ -91,9 +94,9 @@ function stubComfy(server: Server) {
       return server.promptReply();
     }
     if (path.startsWith("/history/")) {
-      return json({ p1: { status: { status_str: "success", completed: true, messages: [] }, outputs: { "10": { images: [{ filename: "fox_00001_.png", subfolder: "", type: "output" }] } } } });
+      return json({ p1: { status: { status_str: "success", completed: true, messages: [] }, outputs: server.outputs ?? { "10": { images: [{ filename: "fox_00001_.png", subfolder: "", type: "output" }] } } } });
     }
-    if (path === "/view") return new Response(PNG_1X1, { status: 200, headers: { "Content-Type": "image/png" } });
+    if (path === "/view") return new Response(server.view?.bytes ?? PNG_1X1, { status: 200, headers: { "Content-Type": server.view?.type ?? "image/png" } });
     if (path === "/upload/image") {
       const form = init?.body as FormData;
       const file = form.get("image") as File;
@@ -459,6 +462,37 @@ describe("comfyui tools", () => {
     expect(result.success).toBe(true);
     expect(server.uploads).toEqual(["starlingai/photo.png"]);
     expect((server.prompts[0]!["prompt"] as Record<string, { inputs: Record<string, unknown> }>)["20"]!.inputs["image"]).toBe("starlingai/photo.png");
+
+    // The node alone, by type or id, when it has one picture input: the lab's agent wrote {"LoadImage": ...}.
+    for (const key of ["LoadImage", "20"]) {
+      const named = await call("comfyui_run", { workflow: "comfyui/edit.json", images: { [key]: "photo.png" } });
+      expect(named.success, key).toBe(true);
+      expect(named.output).toContain(`${key}=photo.png`);
+    }
+    expect(server.uploads).toHaveLength(3);
+  });
+
+  it("saves a 3D model as one, with the triangles the saved file has", async () => {
+    // A GLB with one indexed triangle-list primitive of 2,100 indices: 700 triangles.
+    let json = JSON.stringify({ asset: { version: "2.0" }, meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }], accessors: [{ count: 400 }, { count: 2100 }] });
+    while (json.length % 4) json += " ";
+    const chunk = Buffer.from(json);
+    const header = Buffer.alloc(20);
+    header.write("glTF", 0, "latin1");
+    header.writeUInt32LE(2, 4);
+    header.writeUInt32LE(20 + chunk.length, 8);
+    header.writeUInt32LE(chunk.length, 12);
+    header.write("JSON", 16, "latin1");
+    server.outputs = { "322": { "3d": [{ filename: "ComfyUI_00001_.glb", subfolder: "3d", type: "output" }] } };
+    server.view = { bytes: new Uint8Array(Buffer.concat([header, chunk])), type: "application/octet-stream" };
+    await call("comfyui_workflow", { path: "comfyui/model.json", start_from: "template:image_qwen_image_2_1_t2i" });
+
+    const result = await call("comfyui_run", { workflow: "comfyui/model.json", output_name: "robot" });
+
+    expect(result.success).toBe(true);
+    expect(result.output).toMatch(/Saved: generated\/comfyui\/robot\.glb \(3D model, 700 triangles, 0\.0 MB\)\./);
+    expect(result.output).not.toContain("Each saved PNG");
+    expect(result.metadata).toMatchObject({ outputPath: "generated/comfyui/robot.glb", contentType: "model/gltf-binary", triangles: 700 });
   });
 
   it("finds a picture this tool saved by the name the agent gives it", async () => {

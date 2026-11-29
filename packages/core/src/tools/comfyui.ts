@@ -10,6 +10,7 @@
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, extname } from "node:path";
+import { glbTriangleCount } from "../agent/artifact-validators.js";
 import { childLogger } from "../logger.js";
 import {
   COMFYUI_NOT_CONFIGURED,
@@ -37,6 +38,7 @@ import {
 import {
   GraphOperationError,
   applyOperations,
+  applyEditorDrawnWidgetValues,
   applySubgraphWidgetValues,
   checkGraph,
   completeChoices,
@@ -48,8 +50,10 @@ import {
   isEditorWorkflow,
   keyInputs,
   markSamplePrompts,
+  nodeInputs,
   readPngWorkflow,
   resolveInputRef,
+  resolveNodeRef,
   runnableGraph,
   searchNodes,
   seedInputs,
@@ -111,6 +115,7 @@ async function asApiGraph(endpoint: ComfyUiEndpoint, value: unknown, from: strin
   if (isEditorWorkflow(value)) {
     const graph = await convertToApi(endpoint, value);
     applySubgraphWidgetValues(value, graph);
+    applyEditorDrawnWidgetValues(value, graph, await getNodeCatalog(endpoint));
     return { graph, from: `${from} (converted from the editor format)` };
   }
   throw new ComfyUiError(`${from} holds no ComfyUI workflow`);
@@ -528,6 +533,24 @@ function splitKey(key: string, graph: ApiGraph): [string, string] | null {
   }
 }
 
+/**
+ * Where a picture goes: "<node>.<input>", or a node alone when it has exactly one input that takes
+ * an uploaded picture. The lab's image_creator wrote {"LoadImage": ...} for the 3D template's one
+ * picture, was refused, and spent a turn writing "122.image".
+ */
+function pictureTarget(key: string, graph: ApiGraph, catalog: NodeCatalog): [string, string] | null {
+  const split = splitKey(key, graph);
+  if (split) return split;
+  try {
+    const id = resolveNodeRef(graph, key, "images");
+    const def = catalog[graph[id]!.class_type];
+    const uploads = def ? nodeInputs(def, graph[id]!.inputs).filter((input) => input.config["image_upload"]) : [];
+    return uploads.length === 1 ? [id, uploads[0]!.name] : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A checkGraph line that names the fix, worth adding to ComfyUI's own refusal. */
 function isFixHint(hint: string): boolean {
   return hint.includes("closest") || hint.includes("load it with") || hint.includes("comfyui_run's images") || hint.includes("gives one");
@@ -593,6 +616,23 @@ function pngSize(bytes: Uint8Array): { width: number; height: number } | null {
   return { width: view.readUInt32BE(16), height: view.readUInt32BE(20) };
 }
 
+/** What a 3D file is, which ComfyUI's /view answers as application/octet-stream. */
+const MODEL_CONTENT_TYPES: Record<string, string> = {
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
+  ".obj": "model/obj",
+  ".stl": "model/stl",
+  ".ply": "application/x-ply",
+  ".fbx": "application/octet-stream",
+  ".usdz": "model/vnd.usdz+zip",
+};
+
+/** A saved file's content type: ComfyUI's, unless it knows no better than octet-stream. */
+export function outputContentType(filename: string, served: string): string {
+  const known = MODEL_CONTENT_TYPES[extname(filename).toLowerCase()];
+  return known && (!served || served === "application/octet-stream") ? known : served;
+}
+
 async function saveOutputs(endpoint: ComfyUiEndpoint, outputs: OutputRef[], base: string, ctx: ToolContext): Promise<Array<Record<string, unknown>>> {
   // Saved results first; previews only when a workflow saves nothing.
   const kept = outputs.some((o) => o.type === "output") ? outputs.filter((o) => o.type === "output") : outputs;
@@ -604,9 +644,36 @@ async function saveOutputs(endpoint: ComfyUiEndpoint, outputs: OutputRef[], base
     const { resolved, relativePath } = resolveWorkspaceWritePath(name, ctx.workspacePath);
     await mkdir(dirname(resolved), { recursive: true });
     await writeFile(resolved, bytes);
-    saved.push({ outputPath: relativePath, filename: basename(relativePath), contentType, bytes: bytes.byteLength, node: ref.nodeId, ...(pngSize(bytes) ?? {}) });
+    const triangles = extension === ".glb" ? glbTriangleCount(bytes) : null;
+    saved.push({
+      outputPath: relativePath,
+      filename: basename(relativePath),
+      contentType: outputContentType(ref.filename, contentType),
+      bytes: bytes.byteLength,
+      node: ref.nodeId,
+      ...(pngSize(bytes) ?? {}),
+      ...(triangles !== null ? { triangles } : {}),
+    });
   }
   return saved;
+}
+
+/**
+ * One saved file as the answer names it. The size is how a stage shows it ran: the lab's
+ * image_creator got a 4992x3328 picture it had itself named "original", and reported the
+ * upscale as failed. A 3D model says so, with its size: the user opens it in the chat's viewer.
+ */
+function describeSaved(saved: Record<string, unknown>): string {
+  const path = String(saved["outputPath"]);
+  if (saved["width"]) return `${path} (${String(saved["width"])}x${String(saved["height"])})`;
+  if (String(saved["contentType"]).startsWith("model/")) {
+    const megabytes = Number(saved["bytes"] ?? 0) / (1024 * 1024);
+    // The saved model's own count: a node's text before the remesh (6.9 million faces) was
+    // what the lab's image_creator reported for a 700k-triangle file.
+    const triangles = typeof saved["triangles"] === "number" ? `${saved["triangles"].toLocaleString("en-US")} triangles, ` : "";
+    return `${path} (3D model, ${triangles}${megabytes >= 10 ? Math.round(megabytes) : megabytes.toFixed(1)} MB)`;
+  }
+  return path;
 }
 
 registerTool({
@@ -674,7 +741,7 @@ registerTool({
       for (const [id, name] of targets) completed.push(...completeChoices(id, graph[id]!, catalog[graph[id]!.class_type], [name]));
       const uploadFolder = libraryFolder(ctx);
       for (const [key, path] of Object.entries((args["images"] as Record<string, unknown> | undefined) ?? {})) {
-        const target = splitKey(key, graph);
+        const target = pictureTarget(key, graph, catalog);
         if (!target) return unknownKey("images", key, graph, catalog);
         if (typeof path !== "string") return fail(`images: "${key}" takes a workspace image path`, { rejectedBeforeEffect: true });
         const file = await readInputPicture(path, ctx);
@@ -705,16 +772,20 @@ registerTool({
       const firstImage = saved.find((s) => String(s["contentType"]).startsWith("image/"));
       if (firstImage) await publishImageArtifact(ctx.sessionId, String(firstImage["outputPath"]));
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
-      const textLines = Object.entries(outcome.texts).map(([node, values]) => `node ${node} says: ${values.join(" ").slice(0, 500)}`);
+      // What a node showed while the workflow ran describes that step, not the saved file: the
+      // 3D template's mesh info counts the raw mesh before its remesh (6.9 million faces for a
+      // 700k-triangle model), and the lab's image_creator reported that as the model's size.
+      const textLines = Object.entries(outcome.texts).map(([node, values]) => {
+        const type = runnable.graph[node]?.class_type;
+        return `node ${node}${type ? ` (${type})` : ""}, a step inside the workflow, showed: ${values.join(" ").slice(0, 500)}`;
+      });
       const allCached = saved.length > 0 && outcome.cached.length >= Object.keys(runnable.graph).length;
       const sample = samplePromptNotice(graph, catalog);
       const lines = [
         // First: a picture of the wrong thing is the news, and the lines below read as a success.
         ...(sample ? [`NOTE: the prompt was the template's own text, unchanged (${sample.where}: "${sample.text}"). If the picture should show something else, run again with prompt.`] : []),
         saved.length
-          // The size is how a stage shows it ran: the lab's image_creator got a 4992x3328 picture
-          // it had itself named "original", and reported the upscale as failed.
-          ? `Ran ${loaded.from} in ${seconds} s. Saved: ${saved.map((s) => `${String(s["outputPath"])}${s["width"] ? ` (${String(s["width"])}x${String(s["height"])})` : ""}`).join(", ")}.`
+          ? `Ran ${loaded.from} in ${seconds} s. Saved: ${saved.map(describeSaved).join(", ")}.`
           : `Ran ${loaded.from} in ${seconds} s; it saved no files (it has no SaveImage or similar output).`,
         ...(changes.length ? [`For this run: ${changes.join(", ")}.`] : []),
         ...(completed.length ? [`${completed.join("; ")}.`] : []),
@@ -722,7 +793,9 @@ registerTool({
         ...(danglingNotice(graph, catalog) ? [danglingNotice(graph, catalog)!.replace("will not run", "did not run")] : []),
         ...(allCached ? ["NOTE: nothing changed since the last run, so ComfyUI returned the earlier result. For a new picture use new_seed or change an input."] : []),
         ...textLines,
-        "Each saved PNG carries its workflow: dragged onto the ComfyUI page it opens the workflow behind it.",
+        ...(saved.some((s) => String(s["outputPath"]).toLowerCase().endsWith(".png"))
+          ? ["Each saved PNG carries its workflow: dragged onto the ComfyUI page it opens the workflow behind it."]
+          : []),
       ];
       const [first, ...rest] = saved;
       return {

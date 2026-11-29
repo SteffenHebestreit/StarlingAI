@@ -38,10 +38,13 @@ Starting it also hands the gateway its address. `SAI_COMFYUI_URL` (default `http
 | `qwen-image-2.1` | Qwen-Image 2.1 int8 DiT, Qwen3-VL-8B int8 text encoder, VAE (Comfy-Org) | ~17 GB | Qwen licence |
 | `flux-3-klein` | FLUX 3 Image Klein int8 distilled DiT + Qwen3-VL-4B int8 (black-forest-labs), FLUX.2 VAE | ~11 GB | FLUX Kommunity License, **gated** |
 | `upscale` | Real-ESRGAN x4plus | 67 MB | BSD-3-Clause |
+| `3d` | Pixal3D int8 (Comfy-Org), its DINOv3 encoder, the TRELLIS.2 shape and texture VAEs, MoGe and BiRefNet: one picture to a textured 3D model | ~10 GB | MIT |
+| `3d-trellis2` | TRELLIS.2 4B int8: the other model behind the same template's switch. Optional: loads only when named | ~5 GB | MIT |
+| `3d-multiview` | Pixal3D multi-view int8: front, back, left and right pictures to one model. Optional: loads only when named | ~6 GB | MIT |
 
 The file names match ComfyUI's official templates, so those templates run unchanged.
 
-- `COMFYUI_MODEL_SETS` picks sets by name, comma separated. Empty means all, `none` means nothing.
+- `COMFYUI_MODEL_SETS` picks sets by name, comma separated. Empty means every set not marked optional, `none` means nothing.
 - `COMFYUI_FETCH_MODELS=0` turns the download off.
 - The gated FLUX files need `HF_TOKEN` from a Hugging Face account that has accepted the model's licence. Without a token they are skipped with a note and the other sets still load.
 
@@ -58,6 +61,7 @@ The file names match ComfyUI's official templates, so those templates run unchan
 ### What happens to a workflow on the way
 
 - **Templates and editor workflows** are converted to the API format by the converter node. The converter leaves out the values typed on a subgraph's own node: the official templates show prompt, seed, steps and model files there. Those values are written into the flattened inner nodes afterwards (`applySubgraphWidgetValues`). There is one value per widget input of the subgraph, and socket inputs have none.
+- **Inputs the editor draws itself** are put back too. A 3D save or preview node (`Save3DAdvanced`, `Preview3DAdvanced`) has a required viewport input of its own type (`LOAD_3D`). The editor draws the 3D view there and saves its value between the file name and the size. The converter counts only the plain widget types, so every value after the viewport moved up one place. The official Pixal3D template's save node then got an empty width and no viewport. ComfyUI refused it, and the run saved the texture pictures but never the model. Such a node's values are read again from the editor workflow, but only when their number matches its inputs (`applyEditorDrawnWidgetValues`). A viewport that holds no object becomes `{}`, which is all the node needs when it runs headless.
 - **Before a run**, a switch set to a fixed value is replaced by the branch it picks, and nodes no output needs are left out (`runnableGraph`). ComfyUI checks every reachable node, a switched-off branch included. The Qwen-Image 2.1 template keeps a 9 GB prompt enhancer behind a switch that is off, and without this step the whole run was refused for that missing file. An editor-drawn required input with no saved value, such as ImageCompare's view, gets an empty value.
 - **ComfyUI's check is the final word.** A refused part is reported per node and input, together with the closest valid choice (for example the right model file name). When ComfyUI refuses some outputs but runs others (HTTP 200 with `node_errors`), the run fails only if nothing was saved. Otherwise the result carries a note.
 - **Export to the editor** writes the workflow as it runs, with switches resolved and unused branches left out. The editor resolves no switch, so the full template opened with its switched-off enhancer flagged for a missing model, and Run would have been refused. The export is laid out left to right, with seeds set to `fixed` so that pressing Run reproduces the result. The copy is then read back through the converter and compared with the workflow, and any difference is reported. Checked in a real browser: for the exported Qwen template, what the editor would send on Run is identical to the workflow.
@@ -92,10 +96,31 @@ The patch also gets the grain of the photo around it, measured on both sides of 
 
 On this stack's ComfyUI, with the model already loaded, a 640×480 region was upscaled in 2.9 s and a 1000×750 region in 6.2 s. The first run after a start loads the model, and a 320×240 region took 6.2 s. The rebuilt flower edit of a 3072×4096 photo took 1.4 s longer with the model than with interpolation.
 
+### 3D models
+
+ComfyUI 0.34 and later run Pixal3D and TRELLIS.2 natively, with no extra node packs and no CUDA extensions to build. The `3d` model set makes the official template `3d_pixal3d_trellis2_image_to_model` ready. In one run that template:
+
+1. removes the background;
+2. estimates the camera with MoGe;
+3. builds shape and texture;
+4. remeshes and decimates the result;
+5. unwraps UVs, bakes the PBR maps and saves a GLB.
+
+`image_creator` uses it like any other template:
+
+- **From a picture**, the user's upload or one it made, it calls `comfyui_run` with the picture in `images`.
+- **From words alone**, it first makes a picture of the object by itself (whole object, plain background, even light), then turns that picture into the model.
+- **More than one view:** the `3d-multiview` set makes `3d_pixal3d_multi_views` ready, which takes front, back, left and right pictures.
+
+The saved `.glb` is typed `model/gltf-binary` (ComfyUI serves it as octet-stream). The chat opens it in a 3D viewer: drag to turn, scroll to zoom. The viewer is a three.js canvas that exists only while the preview is open. The artifact check accepts a GLB only with a valid header, the length it declares, a glTF 2.0 JSON chunk and at least one mesh.
+
+The weights are MIT. Hunyuan3D, which ComfyUI also runs, is left out on purpose: its licence excludes the EU, the UK and South Korea.
+
 ### Measured on an RTX 4080 (16 GB), ComfyUI 0.44.0
 
 - Official Qwen-Image 2.1 text-to-image template, 1 MP, 25 steps: 25 s cold (model load included), 12–14 s warm.
 - Official Qwen-Image 2.1 image-edit template with two uploaded references: 26–35 s.
+- Official Pixal3D template, one 1024×1024 picture to a textured model: 120 s. The whole GPU peaked at 13.8 of 16 GB, with the reranker and the Laya sidecar loaded. The GLB was 55 MB: 700k triangles and three 4096 px PNG maps (base colour, metal/roughness/occlusion, normal), about 27 MB of it textures. Text to picture to model, both through `comfyui_run`, took 166 s + 120 s. The picture step was slow because the 3D weights were downloading at the same time.
 - The text-to-image template with a Real-ESRGAN x4 stage inserted, 4096×4096 output: 20 s warm.
 - The same at 4992×3328 while the reranker and the Laya sidecar also hold the GPU (15.8 of 16.4 GB in use): 371 s, with no answer to a status poll for over two minutes of it.
 - "Mach mit ComfyUI ein Foto von einem roten Fuchs im Schnee und skaliere es danach auf die vierfache Größe", A/B with the local Qwen model, 6 runs per arm: 6 of 6 real 4096×4096 pictures once `image_creator` is told that a picture and its upscaled version are one workflow and one run, against 4 of 6 without. Without it the coordinator's "generate, then upscale separately" sent the agent through a second workflow built from the interpolation template, where both failures happened.

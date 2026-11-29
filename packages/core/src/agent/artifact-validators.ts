@@ -79,6 +79,7 @@ export async function validateArtifactBytes(path: string, bytes: Uint8Array): Pr
       case ".gif": return validateGif(bytes);
       case ".webp": return validateWebp(bytes);
       case ".wav": return validateWav(bytes);
+      case ".glb": return validateGlb(bytes);
       case ".json": return validateJson(bytes);
       case ".html":
       case ".htm": return validateHtml(bytes);
@@ -253,6 +254,64 @@ function validateWav(bytes: Uint8Array): ValidationResult {
     return fail("audio_structure", `not a WAV — bad RIFF/WAVE signature, found ${describeLeadingBytes(bytes)}`);
   }
   return pass("audio_structure", `valid WAV, ${bytes.length} bytes`);
+}
+
+/**
+ * How many triangles a GLB's meshes draw, read from its JSON chunk: each triangle-list primitive
+ * counts its indices (or, unindexed, its positions) over three. Null when it is no readable GLB.
+ */
+export function glbTriangleCount(bytes: Uint8Array): number | null {
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (buffer.length < 20 || buffer.toString("latin1", 0, 4) !== "glTF" || buffer.toString("latin1", 16, 20) !== "JSON") return null;
+  const jsonLength = buffer.readUInt32LE(12);
+  if (20 + jsonLength > buffer.length) return null;
+  try {
+    const gltf = JSON.parse(buffer.toString("utf8", 20, 20 + jsonLength)) as {
+      meshes?: Array<{ primitives?: Array<{ mode?: number; indices?: number; attributes?: Record<string, number> }> }>;
+      accessors?: Array<{ count?: number }>;
+    };
+    let triangles = 0;
+    for (const mesh of gltf.meshes ?? []) {
+      for (const primitive of mesh.primitives ?? []) {
+        if ((primitive.mode ?? 4) !== 4) continue;
+        const accessor = primitive.indices !== undefined ? primitive.indices : primitive.attributes?.["POSITION"];
+        triangles += Math.floor((gltf.accessors?.[accessor ?? -1]?.count ?? 0) / 3);
+      }
+    }
+    return triangles;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A binary glTF 2.0 file: the 12-byte header (magic "glTF", version 2, total length), then a
+ * JSON chunk that declares the asset version and at least one mesh. A model cut short in the
+ * download, or a GLB with no geometry in it, opens to an empty viewer.
+ */
+function validateGlb(bytes: Uint8Array): ValidationResult {
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (buffer.length < 20 || buffer.toString("latin1", 0, 4) !== "glTF") {
+    return fail("model_structure", `not a GLB — bad glTF signature, found ${describeLeadingBytes(bytes)}`);
+  }
+  const version = buffer.readUInt32LE(4);
+  if (version !== 2) return fail("model_structure", `GLB version ${version}, only glTF 2.0 is shown`);
+  const declared = buffer.readUInt32LE(8);
+  if (declared !== buffer.length) return fail("model_structure", `GLB declares ${declared} bytes but the file has ${buffer.length} — cut short or padded`);
+  const jsonLength = buffer.readUInt32LE(12);
+  if (buffer.toString("latin1", 16, 20) !== "JSON" || 20 + jsonLength > buffer.length) {
+    return fail("model_structure", "GLB has no readable JSON chunk");
+  }
+  let gltf: { asset?: { version?: string }; meshes?: unknown[] };
+  try {
+    gltf = JSON.parse(buffer.toString("utf8", 20, 20 + jsonLength)) as typeof gltf;
+  } catch {
+    return fail("model_structure", "GLB's JSON chunk does not parse");
+  }
+  if (gltf.asset?.version !== "2.0") return fail("model_structure", "GLB's JSON names no glTF 2.0 asset");
+  const meshes = Array.isArray(gltf.meshes) ? gltf.meshes.length : 0;
+  if (meshes === 0) return fail("model_structure", "GLB holds no mesh — nothing to show");
+  return pass("model_structure", `valid GLB, ${meshes} mesh(es), ${bytes.length} bytes`);
 }
 
 // ── Textual formats ──────────────────────────────────────────────────────────
@@ -498,5 +557,5 @@ function describeLeadingBytes(bytes: Uint8Array): string {
 /** True when this extension is one the validators understand at all. */
 export function isValidatableExtension(ext: string): boolean {
   return TEXTUAL.has(ext)
-    || [".pdf", ".docx", ".pptx", ".xlsx", ".zip", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".wav"].includes(ext);
+    || [".pdf", ".docx", ".pptx", ".xlsx", ".zip", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".wav", ".glb"].includes(ext);
 }

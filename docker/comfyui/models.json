@@ -19,6 +19,34 @@
       ]
     },
     {
+      "name": "3d",
+      "description": "Pixal3D, int8 (MIT): one picture to a textured 3D model (GLB with PBR materials), the official template 3d_pixal3d_trellis2_image_to_model; with its DINOv3 encoder, TRELLIS.2 shape and texture VAEs, MoGe camera estimate and BiRefNet background removal",
+      "files": [
+        { "folder": "diffusion_models", "name": "pixal3d_int8_convrot.safetensors", "repo": "Comfy-Org/Pixal3D", "revision": "f37641be376725d324c56626007cc477f1249a69", "path": "diffusion_models/pixal3d_int8_convrot.safetensors" },
+        { "folder": "clip_vision", "name": "dino_v3_L_naf_fp32.safetensors", "repo": "Comfy-Org/Pixal3D", "revision": "f37641be376725d324c56626007cc477f1249a69", "path": "clip_vision/dino_v3_L_naf_fp32.safetensors" },
+        { "folder": "vae", "name": "trellis_2_shape_vae_bf16.safetensors", "repo": "Comfy-Org/Pixal3D", "revision": "f37641be376725d324c56626007cc477f1249a69", "path": "vae/trellis_2_shape_vae_bf16.safetensors" },
+        { "folder": "vae", "name": "trellis_2_texture_vae_bf16.safetensors", "repo": "Comfy-Org/Pixal3D", "revision": "f37641be376725d324c56626007cc477f1249a69", "path": "vae/trellis_2_texture_vae_bf16.safetensors" },
+        { "folder": "geometry_estimation", "name": "moge_2_vitl_normal_fp16.safetensors", "repo": "Comfy-Org/MoGe", "revision": "1484985258ba7ef45c314144fcf0e90924ffbf44", "path": "geometry_estimation/moge_2_vitl_normal_fp16.safetensors" },
+        { "folder": "background_removal", "name": "birefnet.safetensors", "repo": "Comfy-Org/BiRefNet", "revision": "884af709e9b795d89dafbf97f29c8d6a2386f5c6", "path": "background_removal/birefnet.safetensors" }
+      ]
+    },
+    {
+      "name": "3d-trellis2",
+      "optional": true,
+      "description": "TRELLIS.2 4B, int8 (MIT): the other model behind the same template's switch; needs the 3d set",
+      "files": [
+        { "folder": "diffusion_models", "name": "trellis_2_int8_convrot.safetensors", "repo": "Comfy-Org/TRELLIS.2", "revision": "430a9d09b2416687018c8fe8edced2ad4858a439", "path": "diffusion_models/trellis_2_int8_convrot.safetensors" }
+      ]
+    },
+    {
+      "name": "3d-multiview",
+      "optional": true,
+      "description": "Pixal3D multi-view, int8 (MIT): front, back, left and right pictures to one 3D model, the template 3d_pixal3d_multi_views; needs the 3d set",
+      "files": [
+        { "folder": "diffusion_models", "name": "pixal3d_multiview_int8_convrot.safetensors", "repo": "Comfy-Org/Pixal3D", "revision": "f37641be376725d324c56626007cc477f1249a69", "path": "diffusion_models/pixal3d_multiview_int8_convrot.safetensors" }
+      ]
+    },
+    {
       "name": "upscale",
       "description": "Real-ESRGAN x4plus (BSD-3-Clause): 4x upscaling",
       "files": [
