@@ -1543,6 +1543,9 @@ const GATEWAY_BOUND_SERVICE_TOOL_NAMES = new Set<string>([
   "comfyui_catalog",
   "comfyui_workflow",
   "comfyui_run",
+  "model3d_check",
+  "model3d_process",
+  "model3d_open_in_blender",
   "analyze_image",
   "synthesize_speech",
   "transcribe_audio",
@@ -1620,7 +1623,7 @@ export const IDEMPOTENT_TOOLS = new Set<string>([
 // different settings for it. The turn loop exempts the same tool (STATE_DEPENDENT_TOOL_NAMES).
 // comfyui_run names its workflow by file, and comfyui_workflow changes that file between two
 // identical calls: a replay would hand back the picture of the workflow before the change.
-export const NEVER_REPLAYED_TOOLS = new Set<string>(["generate_image", "comfyui_run"]);
+export const NEVER_REPLAYED_TOOLS = new Set<string>(["generate_image", "comfyui_run", "model3d_process"]);
 
 // The tools a run publishes a fact to the session's shared memory with (tools/memory.ts), and the
 // arguments of theirs that identify the fact and its source instead of stating anything. See the

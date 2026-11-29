@@ -245,6 +245,7 @@ export const ARTIFACT_PRODUCING_TOOLS = new Set([
   // when it was written.
   "generate_image", "transform_image", "generate_svg", "generate_qr_code",
   "comfyui_run", "comfyui_workflow",
+  "model3d_process",
   "synthesize_speech",
   "generate_chart_html", "generate_mermaid_diagram",
   "spreadsheet_write", "pdf_fill", "pentest_report", "export_evidence_ledger",

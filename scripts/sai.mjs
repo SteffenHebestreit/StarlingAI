@@ -168,6 +168,7 @@ async function cmdStart() {
       rag:               { type: "boolean", default: false },
       laya:              { type: "boolean", default: false },
       comfyui:           { type: "boolean", default: false },
+      blender:           { type: "boolean", default: false },
       "harness-lab":     { type: "boolean", default: false },
       companions:        { type: "boolean", default: false },
       all:               { type: "boolean", default: false },
@@ -262,6 +263,17 @@ async function cmdStart() {
     process.env.SAI_COMFYUI_EDITOR_URL = process.env.SAI_COMFYUI_EDITOR_URL || `http://localhost:${process.env.SAI_COMFYUI_PORT || "8188"}`;
     profileArgs.push("--profile", "comfyui");
   }
+  // The headless Blender worker (docker/blender-worker) behind the `blender` profile: CPU only, so
+  // --all takes it everywhere. Running it is what hands the gateway its address, so the model3d_*
+  // tools are off exactly when it is not there.
+  const wantBlender = values.blender || values.all || /^(1|true|yes|on)$/i.test(process.env.SAI_ENABLE_BLENDER || "");
+  if (wantBlender) {
+    process.env.SAI_BLENDER_URL = process.env.SAI_BLENDER_URL || "http://blender-worker:8095";
+    profileArgs.push("--profile", "blender");
+  }
+  // Where the gateway's /workspace is on this computer, so model3d_open_in_blender can hand the
+  // Blender open here a path it can read.
+  process.env.SAI_HOST_PROJECT_DIR = process.env.SAI_HOST_PROJECT_DIR || process.cwd();
   const useGpu = (wantRag || wantLaya || wantComfy) && gpuAvailable();
   if (useGpu) composeOverlays.push("docker-compose.gpu.yml");
   if (wantRag) {
@@ -279,6 +291,10 @@ async function cmdStart() {
     ok(useGpu
       ? "Laya decision sidecar enabled — GPU detected, decisions in milliseconds"
       : "Laya decision sidecar enabled — no GPU, it runs on CPU (tens to hundreds of ms per decision)");
+  }
+  if (wantBlender) ok("Blender worker enabled — 3D model repair, print export (3MF/STL) and previews, on the CPU");
+  if (/^(1|true|yes|on)$/i.test(process.env.SAI_BLENDER_DESKTOP || "")) {
+    ok(`Blender on this computer connected through its MCP add-on (port ${process.env.SAI_BLENDER_DESKTOP_PORT || "9876"}); its tools are the admin's alone`);
   }
   if (wantComfy) {
     if (useGpu) ok(`ComfyUI enabled — GPU detected; editor at ${process.env.SAI_COMFYUI_EDITOR_URL}`);
@@ -481,7 +497,7 @@ async function cmdStop() {
   });
 
   const composeOverlays = [];
-  const allProfiles = ["--profile", "pentest", "--profile", "computer-desktop", "--profile", "rag", "--profile", "laya", "--profile", "comfyui", "--profile", "harness-lab"];
+  const allProfiles = ["--profile", "pentest", "--profile", "computer-desktop", "--profile", "rag", "--profile", "laya", "--profile", "comfyui", "--profile", "blender", "--profile", "harness-lab"];
   // The e2e test services (`pnpm e2e:env up`) run in this project on the stack's networks;
   // `down` has to remove them too, or it cannot remove those networks.
   if (existsSync("docker-compose.e2e.yml")) {
@@ -848,6 +864,9 @@ ${BOLD}Commands:${RESET}
     --laya                             Include the Laya decision sidecar (fast local
                                        decisions; GPU when present). Persist with
                                        SAI_ENABLE_LAYA=1 in .env
+    --blender                          Include the headless Blender worker (3D model
+                                       repair, 3MF/STL print export, previews; CPU).
+                                       Persist with SAI_ENABLE_BLENDER=1 in .env
     --harness-lab                      Include the harness lab's nightly timer (a night
                                        of lab runs at SAI_HARNESS_LAB_AT in
                                        SAI_HARNESS_LAB_TZ). Persist with
