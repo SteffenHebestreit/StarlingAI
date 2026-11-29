@@ -116,6 +116,10 @@ const MIME_TYPES: Record<string, string> = {
   // 3D models
   ".glb": "model/gltf-binary",
   ".gltf": "model/gltf+json",
+  ".stl": "model/stl",
+  ".3mf": "model/3mf",
+  ".usdz": "model/vnd.usdz+zip",
+  ".ply": "application/x-ply",
   ".mp3": "audio/mpeg",
   ".m4a": "audio/mp4",
   ".ogg": "audio/ogg",
@@ -1214,7 +1218,8 @@ function inferArtifactPreviewMode(contentType: string): "image" | "html" | "pdf"
   if (contentType.startsWith("image/svg")) return "html"; // SVGs render in an iframe
   if (contentType.startsWith("image/")) return "image";
   if (contentType.startsWith("audio/")) return "audio";
-  if (contentType.startsWith("model/gltf")) return "model";
+  // The chat's 3D viewer reads glTF, STL and 3MF.
+  if (/^model\/(gltf|stl|3mf)/.test(contentType)) return "model";
   if (contentType.startsWith("video/")) return "download"; // no inline video viewer yet
   if (contentType.startsWith("text/html")) return "html";
   if (contentType.startsWith("application/pdf")) return "pdf";

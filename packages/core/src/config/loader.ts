@@ -679,6 +679,44 @@ function mergeEnvOverrides(raw: Record<string, unknown>): Record<string, unknown
     if (typeof configured === "string" && configured.trim()) continue;
     raw["multimodal"] = { ...mm, comfyui: { ...comfy, [key]: value } };
   }
+  // The Blender worker: `sai start --blender` runs it and sets this, so the model3d_* tools find it
+  // exactly when it runs. An address written in config wins.
+  const blenderUrl = env["SAI_BLENDER_URL"]?.trim();
+  if (blenderUrl) {
+    const mm = (raw["multimodal"] as Record<string, unknown> | undefined) ?? {};
+    const blender = (mm["blender"] as Record<string, unknown> | undefined) ?? {};
+    if (!(typeof blender["baseUrl"] === "string" && blender["baseUrl"].trim())) {
+      raw["multimodal"] = { ...mm, blender: { ...blender, baseUrl: blenderUrl } };
+    }
+  }
+  // The Blender someone has open on this computer, through the Blender Foundation's MCP server
+  // (docker/blender-mcp), run per session like the Playwright one. Opt-in: it needs that Blender
+  // running with the MCP add-on, and its tools are the owner's alone (guardrails/desktop-blender.ts).
+  // The server reaches the add-on's socket on the host; a `blender` server written in config wins.
+  if (/^(1|true|yes|on)$/i.test(env["SAI_BLENDER_DESKTOP"]?.trim() ?? "")) {
+    const mcp = (raw["mcp"] as Record<string, unknown> | undefined) ?? {};
+    const servers = (mcp["servers"] as Record<string, unknown> | undefined) ?? {};
+    if (!servers["blender"]) {
+      raw["mcp"] = {
+        ...mcp,
+        servers: {
+          ...servers,
+          blender: {
+            transport: "docker",
+            image: "starlingai/blender-mcp:dev",
+            // The default bridge: the add-on listens on the host, which --network=none cannot reach.
+            network: "bridge",
+            addHosts: ["host.docker.internal:host-gateway"],
+            env: {
+              BLENDER_MCP_HOST: env["SAI_BLENDER_DESKTOP_HOST"]?.trim() || "host.docker.internal",
+              BLENDER_MCP_PORT: env["SAI_BLENDER_DESKTOP_PORT"]?.trim() || "9876",
+            },
+            autoStart: true,
+          },
+        },
+      };
+    }
+  }
   // Primary model provider endpoint — provider-NEUTRAL. The primary provider may be LM Studio,
   // Ollama, vLLM, llama.cpp, LocalAI, OpenRouter, or ANY OpenAI-compatible server; it just
   // happens to be wired through the `lmstudio` provider slot (an OpenAI-compatible adapter).

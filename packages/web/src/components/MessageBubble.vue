@@ -365,7 +365,7 @@
           <div v-else-if="artifactPreview.kind === 'markdown'" class="artifact-preview-markdown prose-content" v-html="artifactPreview.html" />
           <pre v-else-if="artifactPreview.kind === 'text'">{{ artifactPreview.text }}</pre>
           <audio v-else-if="artifactPreview.kind === 'audio'" :src="artifactPreview.url" controls class="artifact-preview-audio" />
-          <ModelViewer v-else-if="artifactPreview.kind === 'model' && artifactPreview.url" :src="artifactPreview.url" />
+          <ModelViewer v-else-if="artifactPreview.kind === 'model' && artifactPreview.url" :src="artifactPreview.url" :format="artifactPreview.filename.split('.').pop() || 'glb'" />
         </div>
       </div>
     </div>

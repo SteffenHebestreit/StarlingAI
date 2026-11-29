@@ -88,9 +88,23 @@ Always allowed; no side effects.
 | `mail_list_unread` | — | — | List unread messages across one or more configured mail accounts |
 | `mail_read` | — | — | Read a specific mail message by account, mailbox, and UID |
 | `mail_search` | — | — | Search messages across one or more configured mail accounts |
+| `mcp__blender__get_blendfile_summary_datablocks` | — | — | Count the data-blocks of the user's open Blender file (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__get_blendfile_summary_missing_files` | — | — | List files the user's open Blender file refers to but cannot find (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__get_blendfile_summary_of_linked_libraries` | — | — | List the libraries the user's open Blender file links (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__get_blendfile_summary_path_info` | — | — | Show where the user's open Blender file and its assets are (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__get_blendfile_summary_usage_guess` | — | — | Guess what the user's open Blender file is for (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__get_object_detail_summary` | — | — | Describe one object of the user's open Blender: mesh, modifiers, materials (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__get_objects_summary` | — | — | List the scenes, collections and objects of the user's open Blender (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__get_python_api_docs` | — | — | Blender Python API documentation (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__get_screenshot_of_area_as_image` | — | — | Screenshot of one area of the user's Blender window (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__get_screenshot_of_window_as_image` | — | — | Screenshot of the user's Blender window (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__get_screenshot_of_window_as_json` | — | — | The layout of the user's Blender window (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__search_api_docs` | — | — | Search Blender's Python API documentation (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__search_manual_docs` | — | — | Search Blender's user manual (Blender MCP; owner only, guardrails/desktop-blender.ts) |
 | `memory_search` | — | — | Search RAG memory store |
 | `metric_list_tables` | — | — | List available QuestDB time-series tables |
 | `metric_query` | — | — | Run read-only SQL queries against QuestDB time-series data |
+| `model3d_check` | — | — | Report on a 3D model in the workspace (size, watertight, wall thickness, overhangs) on the Blender worker |
 | `prometheus_query` | — | — | Run a PromQL query against an external Prometheus instance (read-only) |
 | `rag_search` | — | — | Semantic search over previously ingested RAG documents (pgvector) |
 | `read_file` | — | — | Read file within workspace directory |
@@ -181,12 +195,18 @@ Write operations inside the workspace; session-level consent once.
 | `mail_save_attachment` | — | — | Save a mail attachment into the workspace after a virus scan |
 | `mail_update_draft` | — | — | Update an existing mail draft |
 | `manage_knowledge_base` | — | — | Re-crawl, cancel a crawl, or delete a knowledge base and its indexed pages |
+| `mcp__blender__jump_to_tab_by_name` | — | — | Switch the user's Blender to a workspace tab (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__jump_to_tab_by_space_type` | — | — | Switch the user's Blender to an editor type (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__jump_to_view3d_object_by_name` | — | — | Frame an object in the user's Blender viewport (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__blender__jump_to_view3d_object_data_by_name` | — | — | Frame an object's data in the user's Blender viewport (Blender MCP; owner only, guardrails/desktop-blender.ts) |
 | `memory_compact` | — | — | Compact and deduplicate durable workspace memory |
 | `memory_export` | — | — | Mirror durable memory into an Obsidian-style Markdown vault for review |
 | `memory_import` | — | — | Re-ingest edited memory-vault notes back into the durable store |
 | `memory_promote` | — | — | Promote session or agent memory into durable workspace memory |
 | `memory_store` | — | — | Store entry in RAG memory |
 | `metric_write` | — | — | Write a measurement into QuestDB time-series storage |
+| `model3d_open_in_blender` | — | — | Import a workspace 3D model into the Blender the user has open on this computer (fixed code; owner only) |
+| `model3d_process` | — | — | Repair, size and export a 3D model (3MF/STL for printing, GLB, FBX, USDZ, OBJ, PLY) on the Blender worker and save the results inside the workspace |
 | `pentest_report` | — | — | Generate a structured pentest report from collected findings and save it to the workspace |
 | `rag_forget` | — | — | Delete this session's ingested RAG documents from the pgvector store |
 | `rag_ingest` | — | — | Chunk + embed large text/attachments into the pgvector RAG store for later retrieval |
