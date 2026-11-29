@@ -16,7 +16,7 @@
  *   - sub-agent runs: "sub_agent_started" {agentName} logged on the run's own session; the
  *     variant with a `stage` field (discovery_fallback_strip) is a note on the parent, not a run
  */
-import type { E2EEventMatcher, E2ETurnExpectation } from "./scenario.js";
+import type { E2EEventMatcher, E2EObservation, E2ETurnExpectation } from "./scenario.js";
 import type { AuditEventLike } from "./gateway-client.js";
 
 export type FieldMatcher = NonNullable<E2EEventMatcher["where"]>[string];
@@ -457,6 +457,41 @@ export function evaluateEventExpectations(expect: E2ETurnExpectation | undefined
   if (expect.tools) failures.push(...checkTools(expect.tools, summarizeTools(events)));
   if (expect.agents) failures.push(...checkAgents(expect.agents, summarizeAgents(events)));
   return failures;
+}
+
+/** What one `observe` entry of a turn saw. */
+export interface Observation {
+  /** The matcher as failures name one: "consent_check{data.tool=browser_click}". */
+  matcher: string;
+  by?: string[];
+  count: number;
+  /** Matching events per value of `by`, the values joined with " / "; a missing field reads "(absent)". */
+  values?: Record<string, number>;
+}
+
+function observedValue(value: unknown): string {
+  if (value === undefined) return "(absent)";
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean" || value === null) return String(value);
+  return JSON.stringify(value);
+}
+
+/**
+ * Counts the events each observation matches, and per value of its `by` paths. Never a failure:
+ * a matcher whose regex does not compile matches nothing (the loader refuses such a file first).
+ */
+export function observeEvents(observe: readonly E2EObservation[] | undefined, events: readonly AuditEventLike[]): Observation[] {
+  return (observe ?? []).map((entry) => {
+    const { by, ...matcher } = entry;
+    const matching = events.filter((event) => matchesEvent(matcher, event));
+    const observation: Observation = { matcher: describeMatcher(matcher), count: matching.length };
+    if (by) {
+      const values: Record<string, number> = {};
+      for (const event of matching) bump(values, by.map((path) => observedValue(valueAtPath(event, path))).join(" / "));
+      observation.by = by;
+      observation.values = values;
+    }
+    return observation;
+  });
 }
 
 /** Every deterministic expectation of a turn; the judge is the runner's and runs only when this is empty. */

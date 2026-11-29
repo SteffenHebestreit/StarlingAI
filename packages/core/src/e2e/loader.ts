@@ -94,6 +94,9 @@ export function semanticIssues(scenario: E2EScenario, fixturesDir: string): stri
         (step.during ?? []).forEach((action, actionIndex) => {
           if ("event" in action.when) issues.push(...matcherIssues(`${label} during[${actionIndex}]`, action.when.event));
         });
+        (step.observe ?? []).forEach((observation, observationIndex) => {
+          issues.push(...matcherIssues(`${label} observe[${observationIndex}]`, observation));
+        });
         const expect = step.expect;
         if (!expect) break;
         issues.push(...regexIssues(`${label} expect.reply.matches`, expect.reply?.matches));

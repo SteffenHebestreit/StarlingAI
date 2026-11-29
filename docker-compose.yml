@@ -706,12 +706,18 @@ services:
     environment:
       - SCREEN_GEOMETRY=${BROWSER_SCREEN_GEOMETRY:-1600x900x24}
       - VNC_PASSWORD=${VNC_PASSWORD:-starling}
+      # Every page request goes out through browser-egress (docker/browser-egress), which refuses
+      # private and local addresses; the browser network itself has no way out.
+      - BROWSER_EGRESS_PROXY=http://browser-egress:3128
+    depends_on:
+      browser-egress:
+        condition: service_healthy
     # Its own network only. Pages this Chrome loads run their scripts, subresources and form posts
     # from inside the container, and the gateway's address checks see only where a navigation
     # goes: on the internal network a page could reach postgres, redis and the docker socket
     # proxy, on the public one mail-service, engram, comfyui and the rest. On starlingai-browser
-    # it finds only the gateway (which reaches :6080 and :9222 there) and the Playwright MCP
-    # server, and the internet through the bridge.
+    # it finds only the gateway (which reaches :6080 and :9222 there), the Playwright MCP server
+    # and browser-egress, its only way out.
     networks:
       - starlingai-browser
     healthcheck:
@@ -720,6 +726,24 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+
+  # ── The automation browser's way out ─────────────────────────────────────
+  # An HTTP proxy (docker/browser-egress) that resolves each host once, refuses it when any of its
+  # addresses is private, loopback, link-local, CGNAT or unique-local (the host, the LAN, the
+  # model servers, other containers), and connects to the address it checked. Names listed in
+  # BROWSER_EGRESS_ALLOW pass whatever they resolve to: the gateway, which serves previews and
+  # generated sites, and any intranet host a deployment means the browser to reach.
+  browser-egress:
+    build:
+      context: .
+      dockerfile: docker/browser-egress/Dockerfile
+    image: starlingai/browser-egress:dev
+    restart: unless-stopped
+    environment:
+      - BROWSER_EGRESS_ALLOW=${BROWSER_EGRESS_ALLOW:-gateway}
+    networks:
+      - starlingai-browser
+      - starlingai-public
 
   # ── Test runner — run all core unit tests ─────────────────────────────────
   # Usage: docker compose --profile test run --rm test-runner
@@ -1010,9 +1034,10 @@ networks:
   starlingai-pentest:
     driver: bridge    # External internet access allowed for active scanning
   # The automation browser's network: browser-vnc, the Playwright MCP server the gateway starts
-  # on it, and the gateway — no datastore, sidecar or control plane. A bridge, so pages still
-  # reach the internet. Named (no project prefix) because the MCP server is started with a raw
-  # `docker run --network starlingai-browser` (config/tooling/10-platform.jsonc).
+  # on it, the gateway and browser-egress — no datastore, sidecar or control plane. Internal: the
+  # browser's only way out is browser-egress. Named (no project prefix) because the MCP server is
+  # started with a raw `docker run --network starlingai-browser` (config/tooling/10-platform.jsonc).
   starlingai-browser:
     name: starlingai-browser
     driver: bridge
+    internal: true

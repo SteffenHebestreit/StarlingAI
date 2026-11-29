@@ -64,7 +64,8 @@ stderr_logfile=/tmp/xvfb-err.log
 # --remote-debugging-address=0.0.0.0 is ignored for BINDING (Chrome still binds
 # 127.0.0.1) but it disables the DNS-rebinding Host-header check, so requests
 # arriving via socat with Host: browser-vnc:9222 are accepted.
-command=/usr/bin/google-chrome --no-sandbox --disable-gpu --disable-software-rasterizer --disable-crashpad --disable-breakpad --no-first-run --no-default-browser-check --disable-dev-shm-usage --remote-debugging-address=0.0.0.0 --remote-debugging-port=%(ENV_CDP_INTERNAL_PORT)s --remote-allow-origins=* --user-data-dir=/home/browser/profile --window-position=0,0 --window-size=1600,900 --start-maximized about:blank
+# Flags in /usr/local/bin/start-chrome (below): it adds the egress proxy when one is set.
+command=/usr/local/bin/start-chrome
 user=browser
 environment=DISPLAY=":1",HOME="/home/browser"
 autorestart=true
@@ -134,6 +135,21 @@ server {
     }
 }
 NGINX
+
+# Chrome's command line. With BROWSER_EGRESS_PROXY set (docker-compose.yml browser-egress), every
+# request a page makes goes through that proxy, which refuses private and local addresses when the
+# connection opens: --proxy-bypass-list=<-loopback> sends even localhost through it (so a page
+# cannot reach the CDP port on 127.0.0.1), and WebRTC may not send UDP around it. Without the
+# variable Chrome starts as it always did.
+RUN cat <<'CHROME' > /usr/local/bin/start-chrome
+#!/bin/sh
+PROXY_ARGS=""
+if [ -n "$BROWSER_EGRESS_PROXY" ]; then
+  PROXY_ARGS="--proxy-server=$BROWSER_EGRESS_PROXY --proxy-bypass-list=<-loopback> --force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+fi
+exec /usr/bin/google-chrome --no-sandbox --disable-gpu --disable-software-rasterizer --disable-crashpad --disable-breakpad --no-first-run --no-default-browser-check --disable-dev-shm-usage --remote-debugging-address=0.0.0.0 --remote-debugging-port="$CDP_INTERNAL_PORT" --remote-allow-origins=* --user-data-dir=/home/browser/profile --window-position=0,0 --window-size=1600,900 --start-maximized $PROXY_ARGS about:blank
+CHROME
+RUN sed -i 's/\r$//' /usr/local/bin/start-chrome && chmod +x /usr/local/bin/start-chrome
 
 # Entrypoint: run supervisord. No VNC password setup — see x11vnc supervisord
 # block above for why. $VNC_PASSWORD is accepted but ignored.

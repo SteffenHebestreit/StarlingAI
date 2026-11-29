@@ -78,6 +78,12 @@ services:
       # The browser is on its own network (docker-compose.yml): the fixture shop joins it.
       starlingai-browser:
         aliases: [www.nordlicht-werkzeuge.test]
+
+  # The fixture shop is a container on a private address, which the browser's egress proxy
+  # refuses unless it is listed.
+  browser-egress:
+    environment:
+      - BROWSER_EGRESS_ALLOW=gateway,www.nordlicht-werkzeuge.test
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
       interval: 10s
