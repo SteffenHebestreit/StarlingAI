@@ -86,6 +86,9 @@
         // Unconfigured, it is reported as skipped and does not fail the attempt.
         judge: { rubric: "Die Antwort nennt 146 Mitarbeiter, bezieht sich auf die Firmenwebsite und besteht aus einem Satz.", minScore: 7 },
       },
+      // Counted into the report, never a failure: events to read across runs before gating on them
+      // (here the consent check's shadow verdicts, split by tool and verdict). Same window as `events`.
+      observe: [{ type: "consent_check", by: ["data.tool", "data.verdict"] }],
     },
 
     // A turn's audit events count from its send until the next step that is not a wait starts, and

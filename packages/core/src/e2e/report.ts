@@ -1,8 +1,9 @@
 /**
  * The run report: artifacts/evaluations/e2e/<timestamp>.json plus a Markdown summary beside it.
  * Per scenario: every attempt with its outcome, failures, duration, the audit-event type counts
- * and the tools and agents its turns used; overall: the attempt pass rate and pass^k (the share of
- * scenarios whose every attempt passed), and what the run ran on (provenance.ts). With a baseline
+ * and the tools and agents its turns used, and what they counted with `observe` (never a verdict);
+ * overall: the attempt pass rate and pass^k (the share of scenarios whose every attempt passed),
+ * and what the run ran on (provenance.ts). With a baseline
  * report, each scenario run in both reads regressed, improved, flaky, inconclusive, no-trial or
  * unchanged by an interval test, and the suite as a whole by a sign test (stats.ts).
  */
@@ -423,8 +424,38 @@ export function renderMarkdown(report: E2EReport): string {
     const outcome = result.status === "skipped" ? "skipped" : result.passAll ? "pass" : "**FAIL**";
     lines.push(`| \`${result.id}\` | ${cell(result.group)} | ${outcome} | ${result.passCount}/${result.attempts.length} | ${avg} | ${cell(topCounts(agents, 4))} | ${cell(topCounts(tools, 4))} |`);
   }
+  const observed = observedLines(report.scenarios);
+  if (observed.length > 0) {
+    lines.push("", "## Observed", "", "What turns counted with `observe`: never a pass or a fail, summed over the attempts that reached the step.", "", ...observed);
+  }
   lines.push("");
   return lines.join("\n");
+}
+
+/** One line per scenario, step and observation, its counts summed over the attempts. */
+function observedLines(scenarios: readonly ScenarioResult[]): string[] {
+  const lines: string[] = [];
+  for (const result of scenarios) {
+    const sums = new Map<string, { label: string; matcher: string; by?: string[]; attempts: number; count: number; values: Record<string, number> }>();
+    for (const attempt of result.attempts) {
+      for (const step of attempt.steps) {
+        for (const observation of step.turn?.observed ?? []) {
+          const key = `${step.label}\u0000${observation.matcher}\u0000${(observation.by ?? []).join(",")}`;
+          const sum = sums.get(key) ?? { label: step.label, matcher: observation.matcher, ...(observation.by ? { by: observation.by } : {}), attempts: 0, count: 0, values: {} };
+          sum.attempts += 1;
+          sum.count += observation.count;
+          for (const [value, count] of Object.entries(observation.values ?? {})) sum.values[value] = (sum.values[value] ?? 0) + count;
+          sums.set(key, sum);
+        }
+      }
+    }
+    for (const sum of sums.values()) {
+      const by = sum.by ? ` by ${sum.by.join(" / ")}` : "";
+      const values = sum.by ? `: ${topCounts(sum.values, 12)}` : "";
+      lines.push(`- \`${result.id}\` ${sum.label}: ${sum.matcher}${by} — ${sum.count} in ${sum.attempts} attempt(s)${values}`);
+    }
+  }
+  return lines;
 }
 
 /** Writes <stamp>.json and <stamp>.md into outDir and returns both paths. */

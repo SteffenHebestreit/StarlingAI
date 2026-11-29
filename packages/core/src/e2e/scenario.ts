@@ -93,6 +93,17 @@ export const TurnExpectationSchema = z.object({
   judge: z.object({ rubric: z.string().min(10), minScore: z.number().min(0).max(10) }).strict().optional(),
 }).strict();
 
+/**
+ * Events a turn records in the report without ever failing on them. A guardrail that runs in
+ * shadow mode only writes down what it would have decided; before it may block anything, someone
+ * has to read those verdicts across many runs, and a pass/fail expectation would either gate on a
+ * verdict nobody has calibrated yet or throw it away. `by` names dotted paths ("data.verdict")
+ * whose values the matching events are counted under; without it, only how many matched.
+ */
+export const ObservationSchema = EventMatcherSchema.extend({
+  by: z.array(z.string().min(1)).min(1).optional(),
+}).strict();
+
 /** Mid-turn interaction: when the trigger fires during the turn, do the action once. */
 const DuringActionSchema = z.object({
   when: z.union([
@@ -128,6 +139,8 @@ const TurnStepSchema = z.object({
   timeoutMs: z.number().int().positive().optional(),
   during: z.array(DuringActionSchema).optional(),
   expect: TurnExpectationSchema.optional(),
+  /** Events counted into the report from the same window as `expect.events`; they never fail the turn. */
+  observe: z.array(ObservationSchema).optional(),
 }).strict();
 
 const HttpStepSchema = z.object({
@@ -208,5 +221,6 @@ export type E2EHttpStep = z.infer<typeof HttpStepSchema>;
 export type E2EMailStep = z.infer<typeof MailStepSchema>;
 export type E2ETurnExpectation = z.infer<typeof TurnExpectationSchema>;
 export type E2EEventMatcher = z.infer<typeof EventMatcherSchema>;
+export type E2EObservation = z.infer<typeof ObservationSchema>;
 export type E2EIdentity = z.infer<typeof IdentitySchema>;
 export type E2EService = z.infer<typeof ServiceSchema>;

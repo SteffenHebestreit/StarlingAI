@@ -35,9 +35,11 @@ import {
   evaluateEventExpectations,
   eventTypeCounts,
   matchesEvent,
+  observeEvents,
   summarizeAgents,
   summarizeTools,
   type ArtifactRef,
+  type Observation,
   type ToolSummary,
 } from "./assertions.js";
 import { judgeReply, JudgeError, type JudgeConfig } from "./judge.js";
@@ -153,6 +155,8 @@ export interface TurnRecord {
   eventTypeCounts: Record<string, number>;
   tools: ToolSummary;
   agents: Record<string, number>;
+  /** The step's `observe` entries, counted over the same events as its expectations (never a failure). */
+  observed?: Observation[];
   artifacts: string[];
   /** WS message types the turn produced (status, agent.chunk, agent.tool_start, …). */
   wsMessageCounts: Record<string, number>;
@@ -1161,6 +1165,7 @@ async function closeTurnWindow(window: OpenTurnWindow, result: StepResult, ctx: 
   turn.eventTypeCounts = counts;
   turn.tools = summarizeTools(events);
   turn.agents = summarizeAgents(events);
+  if (window.step.observe) turn.observed = observeEvents(window.step.observe, events);
 
   const failures: string[] = [];
   if (turn.status !== "timeout") failures.push(...evaluateEventExpectations(window.step.expect, events));

@@ -738,6 +738,67 @@ describe("e2e harness against a fake gateway", () => {
       .toEqual(["step 1 turn: events.must intent_readout_shadow: expected ≥1, saw 0"]);
   });
 
+  it("counts observed events into the report, late ones included, and never fails on them", async () => {
+    // A shadow guardrail's verdicts, as the consent check logs them: one on a sub-agent's session
+    // during the turn, one after the final status (the check answers after the step has run).
+    gateway.setScripts([{ match: /^observe/, run: async (turn) => {
+      turn.audit("consent_check", { tool: "browser_click", mode: "shadow", verdict: "covered", control: { form: "GET shop.test" } }, `sub:${turn.sessionId}:browser_agent:1`);
+      turn.audit("consent_check", { tool: "browser_click", mode: "shadow", verdict: "read" }, `sub:${turn.sessionId}:browser_agent:1`);
+      turn.audit("guardrail_flagged", { type: "mail_access_withheld", access: 1 });
+      turn.finish("ok", "Done.");
+      setTimeout(() => turn.audit("consent_check", { tool: "mail_send_draft", mode: "shadow", verdict: "not_covered" }), 300);
+    } }]);
+    const scenario: E2EScenario = {
+      id: "fake-observe",
+      title: "Observed events",
+      group: "core",
+      steps: [
+        {
+          kind: "turn",
+          id: "act",
+          message: "observe these",
+          observe: [
+            { type: "consent_check", by: ["data.tool", "data.verdict"] },
+            { type: "consent_check", where: { "data.control.form": { exists: true } } },
+            { type: "consent_check", by: ["data.control.form"] },
+            { type: "memory_support_check", by: ["data.verdict"] },
+          ],
+        },
+        { kind: "wait", ms: 700 },
+      ],
+    };
+    const result = await runScenario(loaded(scenario), deps(), FAST);
+    // A not_covered verdict is what the scenario is there to count, not a failure.
+    expect(result.attempts[0]!.failures).toEqual([]);
+    expect(result.status).toBe("passed");
+    expect(result.attempts[0]!.steps[0]!.turn!.observed).toEqual([
+      { matcher: "consent_check", by: ["data.tool", "data.verdict"], count: 3, values: { "browser_click / covered": 1, "browser_click / read": 1, "mail_send_draft / not_covered": 1 } },
+      { matcher: "consent_check{data.control.form exists}", count: 1 },
+      { matcher: "consent_check", by: ["data.control.form"], count: 3, values: { "GET shop.test": 1, "(absent)": 2 } },
+      // Nothing matched: still listed, so a report tells "none seen" from "not observed".
+      { matcher: "memory_support_check", by: ["data.verdict"], count: 0, values: {} },
+    ]);
+    // A turn without `observe` records none.
+    const plain = await runScenario(loaded({ id: "fake-observe-none", title: "No observations", group: "core", steps: [helloTurn] }), deps(), FAST);
+    expect(plain.attempts[0]!.steps[0]!.turn!.observed).toBeUndefined();
+
+    const report = buildReport([result, plain], {
+      startedAt: "2026-10-07T10:00:00.000Z",
+      finishedAt: "2026-10-07T10:00:05.000Z",
+      gatewayUrl: gateway.url,
+      repeat: 1,
+      concurrency: 1,
+      filters: { groups: [], tags: [], ids: [] },
+      judge: null,
+      mail: null,
+    });
+    const markdown = readFileSync(writeReport(report, join(scratch, "reports-observe")).markdownPath, "utf8");
+    expect(markdown).toContain("## Observed");
+    expect(markdown).toContain('- `fake-observe` step 1 turn "act": consent_check by data.tool / data.verdict — 3 in 1 attempt(s): browser_click / covered×1, browser_click / read×1, mail_send_draft / not_covered×1');
+    expect(markdown).toContain('- `fake-observe` step 1 turn "act": consent_check{data.control.form exists} — 1 in 1 attempt(s)');
+    expect(markdown).not.toContain("fake-observe-none` step");
+  });
+
   it("fails a turn that ends in a different status, by default expecting ok", async () => {
     gateway.setScripts([{ match: /^broken/, run: async (turn) => turn.finish("error", "", { error: "Error: provider exploded" }) }]);
     const scenario: E2EScenario = { id: "fake-error", title: "Fake error turn", group: "core", steps: [{ kind: "turn", message: "broken please" }] };
@@ -1523,7 +1584,7 @@ describe("e2e harness — loader", () => {
       title: "Semantic issues",
       group: "core",
       steps: [
-        { kind: "turn", message: "x", attachments: ["missing.txt", "../escape.txt"], expect: { reply: { matches: ["("], minChars: 10, maxChars: 5 }, events: { must: [{ type: "a", min: 3, max: 1, where: { "data.x": { regex: "[" } } }] } } },
+        { kind: "turn", message: "x", attachments: ["missing.txt", "../escape.txt"], expect: { reply: { matches: ["("], minChars: 10, maxChars: 5 }, events: { must: [{ type: "a", min: 3, max: 1, where: { "data.x": { regex: "[" } } }] } }, observe: [{ type: "b", where: { "data.y": { regex: "(" } }, by: ["data.verdict"] }] },
         { kind: "http", method: "GET", path: "/api/x/{session}" },
         { kind: "mail", action: "deliver" },
         { kind: "mail", action: "clear", match: { subjectIncludes: ["x"] } },
@@ -1546,6 +1607,8 @@ describe("e2e harness — loader", () => {
       'semantic.jsonc: semantic-issues: steps[0] (turn): attachment "missing.txt" not found in eval/e2e/fixtures/',
       'semantic.jsonc: semantic-issues: steps[0] (turn): attachment "../escape.txt" must be a path inside eval/e2e/fixtures/',
       expect.stringMatching(/^semantic\.jsonc: semantic-issues: steps\[0\] \(turn\) expect\.reply\.matches: \/\(\/ does not compile/),
+      // An observation never fails a turn, so a regex that cannot compile would only ever count nothing.
+      expect.stringMatching(/^semantic\.jsonc: semantic-issues: steps\[0\] \(turn\) observe\[0\]: where\.data\.y regex \/\(\/ does not compile/),
       "semantic.jsonc: semantic-issues: steps[0] (turn): expect.reply.minChars 10 > maxChars 5",
       expect.stringMatching(/^semantic\.jsonc: semantic-issues: steps\[0\] \(turn\) expect\.events\.must\[0\]: where\.data\.x regex \/\[\/ does not compile/),
       "semantic.jsonc: semantic-issues: steps[0] (turn) expect.events.must[0] a: min 3 > max 1",
