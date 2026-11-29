@@ -44,6 +44,7 @@ import "./web.js";
 import "./web-table.js";
 import "./multimodal.js";
 import "./comfyui.js";
+import "./model3d.js";
 import "./document-output.js";
 import "./render-pdf.js";
 import "./code-navigation.js";

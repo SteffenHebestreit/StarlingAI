@@ -117,6 +117,14 @@ services:
       # Set by `sai start --comfyui`; empty turns the comfyui_* tools off. The editor URL is the
       # address a person's browser opens, handed to the user with an exported workflow.
       - SAI_COMFYUI_URL=${SAI_COMFYUI_URL:-}
+      # Set by `sai start --blender` (and --all); empty turns the model3d_* tools off.
+      - SAI_BLENDER_URL=${SAI_BLENDER_URL:-}
+      # SAI_BLENDER_DESKTOP=1 (in .env) connects the Blender open on this computer through the
+      # blender-mcp image; SAI_HOST_PROJECT_DIR (set by `sai start`) is where /workspace is on it.
+      - SAI_BLENDER_DESKTOP=${SAI_BLENDER_DESKTOP:-}
+      - SAI_BLENDER_DESKTOP_HOST=${SAI_BLENDER_DESKTOP_HOST:-}
+      - SAI_BLENDER_DESKTOP_PORT=${SAI_BLENDER_DESKTOP_PORT:-}
+      - SAI_HOST_PROJECT_DIR=${SAI_HOST_PROJECT_DIR:-}
       - SAI_COMFYUI_EDITOR_URL=${SAI_COMFYUI_EDITOR_URL:-}
       - SAI_MAIL_SERVICE_TOKEN=${SAI_MAIL_SERVICE_TOKEN:?run pnpm sai setup first — it generates internal service credentials}
       - SAI_COMPUTER_REMOTE_URL=${SAI_COMPUTER_REMOTE_URL:-http://computer-remote:8890}
@@ -589,6 +597,44 @@ services:
       timeout: 10s
       retries: 5
       start_period: 180s
+
+  blender-worker:
+    # Headless Blender 5.2 LTS (docker/blender-worker) for the model3d_* tools: repairs, sizes and
+    # exports 3D models (3MF and STL for a printer's slicer, GLB, FBX, USDZ, OBJ, PLY) and renders
+    # previews with Cycles on the CPU. OFF unless the `blender` profile is on (`sai start
+    # --blender`, --all, or SAI_ENABLE_BLENDER=1), which also hands the gateway SAI_BLENDER_URL.
+    # It runs only its own fixed operations with values it checks, never code from a request; no
+    # network beyond the internal one, a read-only file system, and each job in its own folder on
+    # a tmpfs that is gone with the job.
+    profiles: ["blender"]
+    build:
+      context: ./docker/blender-worker
+    image: starlingai/blender-worker:dev
+    restart: unless-stopped
+    environment:
+      - BLENDER_JOB_TIMEOUT=${BLENDER_JOB_TIMEOUT:-900}
+    read_only: true
+    tmpfs:
+      # A job holds its model (up to 400 MB) and its exports.
+      - /tmp:size=6g
+    deploy:
+      resources:
+        limits:
+          memory: 8g
+    networks:
+      - starlingai-internal
+
+  blender-mcp:
+    # The Blender Foundation's MCP server (docker/blender-mcp), built here and run by the gateway per
+    # session (`docker run -i`, like the Playwright one) when SAI_BLENDER_DESKTOP=1: never started
+    # by compose, hence no replicas.
+    profiles: ["blender"]
+    build:
+      context: ./docker/blender-mcp
+    image: starlingai/blender-mcp:dev
+    deploy:
+      replicas: 0
+    network_mode: none
 
   mail-service:
     build:

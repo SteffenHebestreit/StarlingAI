@@ -73,6 +73,8 @@ export const STATE_DEPENDENT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "generate_image",
   // Runs the workflow file as it is NOW: comfyui_workflow changes it between identical calls.
   "comfyui_run",
+  // Works on the model file as it is now, which the turn may just have made again.
+  "model3d_process",
   // Takes no required arguments, so its signature never varies — and its result depends entirely on
   // the plan and the outcomes recorded against it, both of which change between calls. Its resume
   // path is a second call with the same shape.

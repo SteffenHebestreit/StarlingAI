@@ -17,10 +17,13 @@
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
+import { ThreeMFLoader } from "three/examples/jsm/loaders/3MFLoader.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 
-const props = withDefaults(defineProps<{ src: string; fill?: boolean }>(), { fill: false });
+// `format` is the file's own extension: the preview gets a blob: URL, which names no type.
+const props = withDefaults(defineProps<{ src: string; fill?: boolean; format?: string }>(), { fill: false, format: "glb" });
 
 const stageEl = ref<HTMLElement | null>(null);
 const state = ref<"loading" | "ready" | "error">("loading");
@@ -110,18 +113,51 @@ function setUp(): void {
   loop();
 }
 
+/** A model by its format: glTF as it is (y up); an STL or 3MF, print files that count z up and
+ *  carry no colours, stood upright in a matte grey. */
+async function loadModel(src: string, format: string): Promise<THREE.Object3D> {
+  const kind = format.toLowerCase().replace(/^\./, "");
+  if (kind === "stl") {
+    const geometry = await new STLLoader().loadAsync(src);
+    geometry.computeVertexNormals();
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0xb4b8c0, roughness: 0.6, metalness: 0 }));
+    mesh.rotation.x = -Math.PI / 2;
+    const holder = new THREE.Group();
+    holder.add(mesh);
+    holder.updateMatrixWorld(true);
+    return holder;
+  }
+  if (kind === "3mf") {
+    const group = await new ThreeMFLoader().loadAsync(src);
+    group.rotation.x = -Math.PI / 2;
+    group.updateMatrixWorld(true);
+    group.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      // The 3MF loader builds no normals, and an unlit mesh shows as a flat silhouette.
+      if (!mesh.geometry.getAttribute("normal")) mesh.geometry.computeVertexNormals();
+      if (!(mesh.material as THREE.MeshStandardMaterial)?.map) {
+        mesh.material = new THREE.MeshStandardMaterial({ color: 0xb4b8c0, roughness: 0.6, metalness: 0 });
+      }
+    });
+    const holder = new THREE.Group();
+    holder.add(group);
+    return holder;
+  }
+  return (await new GLTFLoader().loadAsync(src)).scene;
+}
+
 async function load(src: string): Promise<void> {
   const token = ++loadToken;
   state.value = "loading";
   stats.value = "";
   clearModel();
   try {
-    const gltf = await new GLTFLoader().loadAsync(src);
+    const model = await loadModel(src, props.format);
     if (token !== loadToken || !scene || !camera || !controls) {
-      disposeObject(gltf.scene);
+      disposeObject(model);
       return;
     }
-    const model = gltf.scene;
     // Centre it and fit the camera to its size: generated models come in any scale.
     const box = new THREE.Box3().setFromObject(model);
     const size = box.getSize(new THREE.Vector3());
@@ -165,7 +201,7 @@ onMounted(() => {
   void load(props.src);
 });
 
-watch(() => props.src, (src) => { void load(src); });
+watch(() => [props.src, props.format], () => { void load(props.src); });
 
 onBeforeUnmount(() => {
   loadToken += 1;

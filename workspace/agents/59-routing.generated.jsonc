@@ -478,14 +478,15 @@
         "inputModality": [
           "text"
         ],
-        "riskTier": "reversible_write",
+        "riskTier": "mutating_external",
         "executionShape": "single_agent",
         "surface": [
-          "workspace"
+          "workspace",
+          "desktop_host"
         ],
-        "oneLiner": "Generates and EDITS visuals (diffusion raster/SVG/QR, img2img, ComfyUI workflows, GLB 3D models, local sharpen/crop/resize); distinct from image_sourcer(find). Unreachable by any scene.",
-        "sourceHash": "4bb17412a6460890",
-        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated); re-labelled 2026-11-11 for the reordered description, verdict unchanged: input stays text, so a flagged turn's step naming it is still redirected to research (a step asking which open model is best for ComfyUI was named for it); re-labelled 2026-11-19 for the photo-editing wording (an uploaded photo whose cars were to be removed was answered \"no tool can do this\"), verdict unchanged: it already PRODUCEs and EDITS images, and input stays text on purpose (an upload's path is handed to it in the task text; a file_upload input would exempt it from the research redirect); re-labelled 2026-11-29 for 3D models (GLB through ComfyUI, from a picture or from words via a picture first), verdict unchanged: the deliverable stays image (the taxonomy has no 3D kind, and a model is a visual the same agent makes), input stays text",
+        "oneLiner": "Generates and EDITS visuals (diffusion/SVG/QR, img2img, ComfyUI, GLB 3D models, 3MF/STL print export, local resize); distinct from image_sourcer(find). Unreachable by any scene.",
+        "sourceHash": "09190499e4dc1b6b",
+        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated); re-labelled 2026-11-11 for the reordered description, verdict unchanged: input stays text, so a flagged turn's step naming it is still redirected to research (a step asking which open model is best for ComfyUI was named for it); re-labelled 2026-11-19 for the photo-editing wording (an uploaded photo whose cars were to be removed was answered \"no tool can do this\"), verdict unchanged: it already PRODUCEs and EDITS images, and input stays text on purpose (an upload's path is handed to it in the task text; a file_upload input would exempt it from the research redirect); re-labelled 2026-11-29 for 3D models (GLB through ComfyUI, from a picture or from words via a picture first), verdict unchanged: the deliverable stays image (the taxonomy has no 3D kind, and a model is a visual the same agent makes), input stays text; re-labelled 2026-11-29 again for model3d_check/model3d_process (repair, print sizing, 3MF/STL/FBX/USDZ/OBJ exports on the Blender worker), verdict unchanged: the deliverable stays image, the risk tier reversible_write (workspace files only); re-labelled 2026-11-29 for the Blender open on the user's computer (model3d_open_in_blender and mcp__blender__* incl. execute_blender_code): riskTier mutating_external and surface desktop_host, because that code can change the user's files; only workflows are gated by the tier, so routing to this agent is unchanged",
         "labeledAt": "2026-11-29"
       }
     },

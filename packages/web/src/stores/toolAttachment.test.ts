@@ -15,6 +15,12 @@ describe("a tool's saved file in the chat", () => {
     expect(gltf).toMatchObject({ contentType: "model/gltf+json", previewMode: "model" });
   });
 
+  it("opens the print files the Blender worker makes in the viewer too", () => {
+    expect(buildToolAttachment("model3d_process", { outputPath: "generated/models/robot.3mf", contentType: "model/3mf" })?.previewMode).toBe("model");
+    expect(buildToolAttachment("model3d_process", { outputPath: "generated/models/robot.stl", contentType: "application/octet-stream" }))
+      .toMatchObject({ contentType: "model/stl", previewMode: "model" });
+  });
+
   it("keeps a real type the server gave, and an unknown file stays a download", () => {
     expect(buildToolAttachment("comfyui_run", { outputPath: "generated/comfyui/fox.png", contentType: "image/png" })?.previewMode).toBe("image");
     expect(buildToolAttachment("comfyui_run", { outputPath: "generated/comfyui/robot.fbx", contentType: "application/octet-stream" })?.previewMode).toBe("download");

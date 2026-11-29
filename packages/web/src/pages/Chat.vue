@@ -407,6 +407,7 @@
               <ModelViewer
                 v-else-if="panelArtifactPreview.kind === 'model' && panelArtifactPreview.url"
                 :src="panelArtifactPreview.url"
+                :format="selectedPanelArtifact?.filename.split('.').pop() || 'glb'"
                 fill
               />
               <!-- Website preview: served directly from gateway so relative imports work -->

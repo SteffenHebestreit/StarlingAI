@@ -428,13 +428,15 @@ function inferContentTypeFromPath(path: string): string {
   if (normalized.endsWith(".webm")) return "audio/webm";
   if (normalized.endsWith(".glb")) return "model/gltf-binary";
   if (normalized.endsWith(".gltf")) return "model/gltf+json";
+  if (normalized.endsWith(".stl")) return "model/stl";
+  if (normalized.endsWith(".3mf")) return "model/3mf";
   return "application/octet-stream";
 }
 
 function inferPreviewMode(contentType: string): ChatAttachment["previewMode"] {
   if (contentType.startsWith("image/")) return "image";
   if (contentType.startsWith("audio/")) return "audio";
-  if (contentType.startsWith("model/gltf")) return "model";
+  if (/^model\/(gltf|stl|3mf)/.test(contentType)) return "model";
   if (contentType.startsWith("text/html")) return "html";
   if (contentType.startsWith("application/pdf")) return "pdf";
   if (contentType.startsWith("application/json")) return "json";

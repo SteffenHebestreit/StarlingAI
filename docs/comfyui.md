@@ -116,6 +116,8 @@ The saved `.glb` is typed `model/gltf-binary` (ComfyUI serves it as octet-stream
 
 The weights are MIT. Hunyuan3D, which ComfyUI also runs, is left out on purpose: its licence excludes the EU, the UK and South Korea.
 
+For a 3D printer or another 3D program the model goes on to the Blender worker (docs/blender.md): print size in millimetres, one closed shell, a flat base, 3MF or STL, FBX, USDZ, OBJ.
+
 ### Measured on an RTX 4080 (16 GB), ComfyUI 0.44.0
 
 - Official Qwen-Image 2.1 text-to-image template, 1 MP, 25 steps: 25 s cold (model load included), 12–14 s warm.
