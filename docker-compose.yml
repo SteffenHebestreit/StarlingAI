@@ -494,6 +494,16 @@ services:
       - USE_FP16=true
       - HF_HOME=/root/.cache/huggingface
       - HUGGINGFACE_HUB_TOKEN=${HUGGINGFACE_HUB_TOKEN:-}
+      # Reranking on the model server instead: with SAI_RERANKER_REMOTE_MODEL set (in .env) this
+      # sidecar loads no model and holds no GPU memory. It forwards each /rerank to that model on
+      # SAI_PRIMARY_MODEL_URL with its key (or SAI_RERANKER_REMOTE_URL/_KEY) and turns the p(yes)
+      # a llama.cpp Qwen3 reranker answers back into the logit the gateway's and engram's
+      # thresholds were tuned on (SAI_RERANKER_REMOTE_SCORES=logit passes scores on unchanged).
+      # The gateway and engram keep calling http://reranker:80.
+      - REMOTE_RERANK_MODEL=${SAI_RERANKER_REMOTE_MODEL:-}
+      - REMOTE_RERANK_URL=${SAI_RERANKER_REMOTE_URL:-${SAI_PRIMARY_MODEL_URL:-}}
+      - REMOTE_RERANK_KEY=${SAI_RERANKER_REMOTE_KEY:-${SAI_PRIMARY_MODEL_KEY:-}}
+      - REMOTE_RERANK_SCORES=${SAI_RERANKER_REMOTE_SCORES:-probability}
     volumes:
       - gc-engram-reranker-cache:/root/.cache/huggingface
     networks:

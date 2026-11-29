@@ -90,7 +90,7 @@ export interface ChatMessage {
     relativePath?: string;
     externalUrl?: string;
     contentType?: string;
-    previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "mermaid" | "website" | "download";
+    previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "mermaid" | "website" | "model" | "download";
     size?: number;
     isDirectory?: boolean;
     title?: string;
@@ -359,7 +359,7 @@ export interface ChatAttachment {
   relativePath?: string;
   externalUrl?: string;
   contentType?: string;
-  previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "mermaid" | "website" | "download";
+  previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "mermaid" | "website" | "model" | "download";
   size?: number;
   isDirectory?: boolean;
   title?: string;
@@ -426,12 +426,15 @@ function inferContentTypeFromPath(path: string): string {
   if (normalized.endsWith(".m4a")) return "audio/mp4";
   if (normalized.endsWith(".ogg")) return "audio/ogg";
   if (normalized.endsWith(".webm")) return "audio/webm";
+  if (normalized.endsWith(".glb")) return "model/gltf-binary";
+  if (normalized.endsWith(".gltf")) return "model/gltf+json";
   return "application/octet-stream";
 }
 
 function inferPreviewMode(contentType: string): ChatAttachment["previewMode"] {
   if (contentType.startsWith("image/")) return "image";
   if (contentType.startsWith("audio/")) return "audio";
+  if (contentType.startsWith("model/gltf")) return "model";
   if (contentType.startsWith("text/html")) return "html";
   if (contentType.startsWith("application/pdf")) return "pdf";
   if (contentType.startsWith("application/json")) return "json";
@@ -455,7 +458,7 @@ function filenameFromExternalUrl(url: string): string {
   }
 }
 
-function buildToolAttachment(name: string, value: Record<string, unknown>): ChatAttachment | null {
+export function buildToolAttachment(name: string, value: Record<string, unknown>): ChatAttachment | null {
   const outputPath = typeof value["outputPath"] === "string" ? value["outputPath"] : "";
   const dataUrl = typeof value["dataUrl"] === "string" ? value["dataUrl"] : undefined;
   const externalUrl = typeof value["externalUrl"] === "string"
@@ -472,7 +475,7 @@ function buildToolAttachment(name: string, value: Record<string, unknown>): Chat
       : dataUrl
         ? "generated-image.png"
         : "artifact";
-  const contentType = typeof value["contentType"] === "string"
+  const contentType = typeof value["contentType"] === "string" && !(outputPath && value["contentType"] === "application/octet-stream")
     ? value["contentType"]
     : outputPath
       ? inferContentTypeFromPath(outputPath)

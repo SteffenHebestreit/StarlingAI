@@ -341,8 +341,11 @@ export function checkGraph(graph: ApiGraph, catalog: NodeCatalog): GraphProblems
       }
       if (!input.widget) {
         // A socket of any type (a V3 switch's branch) takes a plain value as well as a link, and
-        // an editor-drawn input (ImageCompare's view) only ever holds a value.
+        // an editor-drawn input (ImageCompare's view) only ever holds a value. So does one the
+        // editor draws without saying so (a 3D node's viewport): a plain object is no link and
+        // is what the editor stores there (applyEditorDrawnWidgetValues).
         if (input.type === "*" || input.socketless) continue;
+        if (value && typeof value === "object" && !Array.isArray(value)) continue;
         errors.push(`node ${id}.${name} takes a ${input.type} link like ["<node id>", <output index>], not a value`);
         continue;
       }
@@ -1010,6 +1013,70 @@ export function applySubgraphWidgetValues(editorWorkflow: unknown, graph: ApiGra
   return filled;
 }
 
+/** INT inputs the editor follows with a "control after generate" value of its own. */
+function hasEditorControlValue(input: InputInfo): boolean {
+  return input.type === "INT" && (input.config["control_after_generate"] === true || input.name === "seed" || input.name === "noise_seed");
+}
+
+/**
+ * Puts back the values of inputs the editor draws itself, which the converter does not count.
+ *
+ * A 3D save or preview node (Save3DAdvanced, Preview3DAdvanced) has a required viewport input
+ * of a type of its own (LOAD_3D). It is no socket: the editor draws the 3D view there, and the
+ * saved file keeps its value in widgets_values between the file name and the size. The
+ * workflow-to-API converter counts only the plain widget types, so every value after it moved
+ * up one place: the official Pixal3D template's Save3DAdvanced got width "" and no viewport,
+ * ComfyUI refused it, and the run saved the texture pictures but never the model.
+ *
+ * Only nodes with such an input are re-read, and only when the editor's values are exactly as
+ * many as the inputs that keep one; anything else is left as the converter made it. Run
+ * headless, the viewport needs no content (the node takes any object), so a value that is no
+ * object becomes {}.
+ */
+export function applyEditorDrawnWidgetValues(editorWorkflow: unknown, graph: ApiGraph, catalog: NodeCatalog): string[] {
+  const workflow = editorWorkflow as { nodes?: EditorNode[]; definitions?: { subgraphs?: EditorSubgraph[] } };
+  const subgraphs = new Map((workflow.definitions?.subgraphs ?? []).map((sg) => [sg.id, sg]));
+  const fixed: string[] = [];
+  const visit = (nodes: EditorNode[], prefix: string, depth: number): void => {
+    if (depth > 8) return;
+    for (const node of nodes) {
+      const ownId = `${prefix}${node.id}`;
+      const definition = subgraphs.get(node.type);
+      if (definition) {
+        visit(definition.nodes ?? [], `${ownId}:`, depth + 1);
+        continue;
+      }
+      const def = catalog[node.type];
+      const apiNode = graph[ownId];
+      const values = Array.isArray(node.widgets_values) ? node.widgets_values : null;
+      if (!def || !apiNode || !values) continue;
+      const sockets = new Set((node.inputs ?? []).filter((input) => !input.widget).map((input) => input.name));
+      const inputs = nodeInputs(def, apiNode.inputs);
+      const drawn = (input: InputInfo): boolean => !input.widget && !input.socketless && input.required
+        && input.type !== "*" && !input.openPrefix && !input.grown && !sockets.has(input.name);
+      if (!inputs.some(drawn)) continue;
+      const slots: Array<{ input: InputInfo; index: number }> = [];
+      let count = 0;
+      for (const input of inputs) {
+        if (!input.widget && !drawn(input)) continue;
+        slots.push({ input, index: count });
+        count += hasEditorControlValue(input) ? 2 : 1;
+      }
+      if (count !== values.length) continue;
+      for (const { input, index } of slots) {
+        if (isLink(apiNode.inputs[input.name])) continue;
+        const value = values[index];
+        const next = drawn(input) ? (value && typeof value === "object" && !Array.isArray(value) ? value : {}) : value;
+        if (JSON.stringify(apiNode.inputs[input.name]) === JSON.stringify(next)) continue;
+        apiNode.inputs[input.name] = next;
+        fixed.push(`${ownId}.${input.name}`);
+      }
+    }
+  };
+  visit(workflow.nodes ?? [], "", 0);
+  return fixed;
+}
+
 /** The "prompt" (API) and "workflow" (editor) records ComfyUI writes into each PNG it saves. */
 export function readPngWorkflow(bytes: Buffer): { prompt?: unknown; workflow?: unknown } {
   const signature = "89504e470d0a1a0a";
@@ -1400,7 +1467,18 @@ function classifiedInputs(graph: ApiGraph, catalog: NodeCatalog): ClassifiedInpu
 export function setPrompt(graph: ApiGraph, catalog: NodeCatalog, text: string): string {
   const places = classifiedInputs(graph, catalog).filter((entry) => entry.group === "prompt" && entry.conditioning);
   const [place] = places;
-  if (!place) throw new GraphOperationError("prompt: this workflow has no prompt to set: none of its texts becomes conditioning");
+  if (!place) {
+    // A workflow made from a picture (image to 3D, upscale) has no words to set. The lab's
+    // image_creator handed the 3D template a teapot prompt, was refused, and fell back to a
+    // slow render elsewhere: the way on is a picture first, then this workflow with it.
+    const takesPicture = Object.values(graph).some((node) => {
+      const def = catalog[node.class_type];
+      return def !== undefined && nodeInputs(def, node.inputs).some((input) => input.config["image_upload"]);
+    });
+    throw new GraphOperationError(takesPicture
+      ? "prompt: this workflow has no prompt to set: it starts from a picture, not from words. Make the picture first (a ready text-to-image template, by comfyui_run with prompt), then run this workflow with that picture in comfyui_run's images"
+      : "prompt: this workflow has no prompt to set: none of its texts becomes conditioning");
+  }
   if (places.length > 1) {
     throw new GraphOperationError(`prompt: this workflow has several prompt texts (${places.map((entry) => `${entry.id}.${entry.input}`).join(", ")}): write the ones meant with set`);
   }
