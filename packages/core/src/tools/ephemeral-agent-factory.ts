@@ -59,6 +59,8 @@ const GRANTABLE_TOOLS = new Set([
   // ComfyUI node workflows: a temporary agent for an ad-hoc pipeline (upscale a folder, a
   // ControlNet pass, a LoRA test) builds and runs it without a permanent ComfyUI specialist.
   "comfyui_catalog", "comfyui_workflow", "comfyui_run",
+  // 3D models after they are made: report, repair, size for printing, export.
+  "model3d_check", "model3d_process",
   // Native live-site inspection + read-only web audits, so a temporary agent
   // spun up for an ad-hoc "evaluate site X (optionally against knowledge base Y)"
   // task can actually inspect the running page — not just fetch its HTML. All

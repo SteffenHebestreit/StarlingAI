@@ -290,6 +290,17 @@ export const MultimodalComfyUiSchema = z.object({
   runTimeoutMs: z.number().int().min(10_000).max(3_600_000).default(900_000),
 });
 
+/** The headless Blender worker (docker/blender-worker) the model3d_* tools repair, size and
+ *  export 3D models with: STL and 3MF for printing, GLB, FBX, USDZ, OBJ, PLY, and previews. */
+export const MultimodalBlenderSchema = z.object({
+  /** Where the gateway reaches the worker. Empty turns the model3d_* tools off.
+   *  `sai start --blender` (and --all) runs the bundled worker and sets SAI_BLENDER_URL. */
+  baseUrl: OptionalEndpointUrlSchema.default(""),
+  /** How long one job may take, queue included: a watertight remesh of a large model and four
+   *  Cycles previews on the CPU take minutes. */
+  jobTimeoutMs: z.number().int().min(10_000).max(3_600_000).default(900_000),
+});
+
 export const MultimodalSchema = z.object({
   maxUploadBytes: z.number().int().min(1024).max(104_857_600).default(20_971_520),
   files: MultimodalFileServiceSchema.prefault({}),
@@ -298,6 +309,7 @@ export const MultimodalSchema = z.object({
   wakeWord: MultimodalWakeWordSchema.prefault({}),
   imageGeneration: MultimodalImageGenerationSchema.optional(),
   comfyui: MultimodalComfyUiSchema.prefault({}),
+  blender: MultimodalBlenderSchema.prefault({}),
 });
 
 export type MultimodalFileConfig = z.infer<typeof MultimodalFileServiceSchema>;

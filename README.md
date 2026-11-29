@@ -106,6 +106,7 @@ pnpm sai start --rag               # include document-RAG stack (engram + rerank
 pnpm sai start --pentest           # include Kali Linux pentest service
 pnpm sai start --computer-desktop  # include VNC desktop for computer-use
 pnpm sai start --comfyui           # include ComfyUI (NVIDIA GPU; fetches ~28 GB of models on first start)
+pnpm sai start --blender           # include the headless Blender worker (3D repair, 3MF/STL print export; CPU)
 pnpm sai start --all               # all remaining optional services
 
 pnpm sai stop                  # stop all services
@@ -167,7 +168,7 @@ pnpm sai dev web               # start web UI in dev mode
 </div>
 
 - **Image generation** — up to three engine tiers (fast, balanced, quality), each an image backend you point it at. A change inside a picture is an edit that keeps the rest of it, a painted mask confines it to a region, and sharpening, cropping or resizing run locally without the model. In the chat you can review the settings before a render, or skip it.
-- **ComfyUI workflows** — with the bundled ComfyUI container on an NVIDIA GPU, `image_creator` builds node workflows from the official templates your installed models can run, adds a stage (an upscaler, a LoRA, a filter) onto the connection it belongs on, runs the result, and hands it to the ComfyUI editor. Every picture carries the workflow that made it. It also turns a picture, or a description by way of a picture, into a textured 3D model (GLB) that you turn and zoom right in the chat. Ask what the server has installed and the answer comes from the server, not from memory. ([docs](docs/comfyui.md))
+- **ComfyUI workflows** — with the bundled ComfyUI container on an NVIDIA GPU, `image_creator` builds node workflows from the official templates your installed models can run, adds a stage (an upscaler, a LoRA, a filter) onto the connection it belongs on, runs the result, and hands it to the ComfyUI editor. Every picture carries the workflow that made it. It also turns a picture, or a description by way of a picture, into a textured 3D model (GLB) that you turn and zoom right in the chat, and a headless Blender prepares it for a 3D printer (3MF/STL in millimetres, watertight, flat base) or other 3D programs; with Blender open on your computer it can put the model into your scene ([docs](docs/blender.md)). Ask what the server has installed and the answer comes from the server, not from memory. ([docs](docs/comfyui.md))
 - **Documents and sites** — decks, Word documents, PDFs, charts, diagrams and small web apps are written to the workspace as files you can open, preview and download from the answer.
 
 ### It follows up
@@ -325,6 +326,7 @@ workspace/              # Durable workspace definitions and runtime overlays
 | [docs/channel-setup.md](docs/channel-setup.md) | Channel onboarding walkthrough |
 | [docs/knowledge-bases.md](docs/knowledge-bases.md) | Crawled corpora: crawler scope/safety, storage, retrieval |
 | [docs/comfyui.md](docs/comfyui.md) | ComfyUI workflows: the GPU container, its models, and the tools that build, run and export them |
+| [docs/blender.md](docs/blender.md) | 3D models after they are made: the headless Blender worker (print export, repair, previews) and the Blender on your own computer |
 | [docs/mail-service.md](docs/mail-service.md) | Headless mail-service architecture and API |
 | [docs/forking.md](docs/forking.md) | Fork StarlingAI into a specialized swarm, stay rebase-clean |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute |
