@@ -94,6 +94,10 @@ interface ResolvedSearchBackendConfig {
   timeoutMs: number;
 }
 
+/** How far back web_search may look (declared before the tool: its schema reads it at load). */
+export const SEARCH_RECENCIES = ["day", "week", "month", "year"] as const;
+export type SearchRecency = (typeof SEARCH_RECENCIES)[number];
+
 registerTool({
   name: "web_search",
   description: "Search the web using the configured search backend. Prefers SearXNG when configured and can fall back to DuckDuckGo.",
@@ -103,12 +107,18 @@ registerTool({
     properties: {
       query: { type: "string", description: "Search query" },
       maxResults: { type: "number", description: "Max results to return (1-10)", default: 5 },
+      recency: {
+        type: "string",
+        enum: [...SEARCH_RECENCIES],
+        description: "Only pages from the last day, week, month or year. Use it when the newest or current state of something is asked; a query naming what you already know finds what you already know.",
+      },
     },
     required: ["query"],
   },
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const query = String(args["query"] ?? "");
     const maxResults = Math.min(10, Math.max(1, Number(args["maxResults"] ?? 5)));
+    const recency = parseSearchRecency(args["recency"]);
     const searchConfig = resolveSearchBackendConfig();
     const sessionId = ctx.sessionId;
 
@@ -149,17 +159,17 @@ registerTool({
         let searchOutcome: { results: SearchResult[]; rewrittenQuery: string; ranking: SearchRankingMetadata; unresponsiveEngines?: string[] };
 
         if (backend === "searxng") {
-          searchOutcome = await searchSearxng(query, maxResults, searchConfig.searxngBaseUrl!, searchConfig.timeoutMs);
+          searchOutcome = await searchSearxng(query, maxResults, searchConfig.searxngBaseUrl!, searchConfig.timeoutMs, recency);
         } else if (backend === "playwright") {
-          searchOutcome = await searchPlaywright(query, maxResults, searchConfig.timeoutMs);
+          searchOutcome = await searchPlaywright(query, maxResults, searchConfig.timeoutMs, recency);
         } else {
-          searchOutcome = await searchDuckDuckGo(query, maxResults, searchConfig.timeoutMs);
+          searchOutcome = await searchDuckDuckGo(query, maxResults, searchConfig.timeoutMs, recency);
         }
 
         const { results, rewrittenQuery, ranking } = searchOutcome;
-        const queryNote = rewrittenQuery !== query.trim()
+        const queryNote = (rewrittenQuery !== query.trim()
           ? `\nSearched as: "${rewrittenQuery}"`
-          : "";
+          : "") + (recency ? `\nOnly pages from the last ${recency}.` : "");
 
         if (results.length === 0) {
           // If there are more backends left to try, fall through silently rather
@@ -173,7 +183,8 @@ registerTool({
             continue;
           }
 
-          const streak = recordZeroResultSearch(sessionId);
+          // Nothing from the last week is an answer about the web, not a sign the backend is down.
+          const streak = recency ? getZeroResultStreak(sessionId) : recordZeroResultSearch(sessionId);
           const degraded = streak >= SEARCH_DEGRADED_THRESHOLD;
 
           let output = `No results found for "${query}" from the ${backend} backend.${queryNote}`;
@@ -193,7 +204,9 @@ registerTool({
               "or synthesize your answer from the information you already have and clearly state that live search data was unavailable.";
             log.warn({ sessionId, streak, query, backend }, "Search backend appears degraded — consecutive zero-result streak");
           } else {
-            output += "\nTry rephrasing or use different keywords.";
+            output += recency
+              ? `\nNothing from the last ${recency}: widen the recency or leave it out.`
+              : "\nTry rephrasing or use different keywords.";
           }
 
           return {
@@ -217,8 +230,10 @@ registerTool({
         // Successful results — reset the streak
         resetZeroResultStreak(sessionId);
 
+        // The date rides on the title line: result shaping keeps the title and the first line
+        // after the URL, and a page's age is what tells a current answer from an old one.
         const formatted = results
-          .map(r => `**${r.title}**\n${r.url}\n${r.snippet}`)
+          .map(r => `**${r.title}**${r.published ? ` (published ${r.published})` : ""}\n${r.url}\n${r.snippet}`)
           .join("\n\n");
         const partialNote = searchOutcome.unresponsiveEngines?.length
           ? `\n(Partial results: ${searchOutcome.unresponsiveEngines.length} search engine(s) did not respond — ${searchOutcome.unresponsiveEngines.join(", ")}.)`
@@ -1492,6 +1507,26 @@ interface SearchResult {
   title: string;
   url: string;
   snippet: string;
+  /** YYYY-MM-DD, when the backend knows when the page was published. */
+  published?: string;
+}
+
+export function parseSearchRecency(value: unknown): SearchRecency | undefined {
+  const text = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return (SEARCH_RECENCIES as readonly string[]).includes(text) ? (text as SearchRecency) : undefined;
+}
+
+/** DuckDuckGo's HTML endpoint names the same windows d, w, m and y. */
+export function duckDuckGoSearchUrl(query: string, recency?: SearchRecency): string {
+  return `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kl=wt-wt${recency ? `&df=${recency[0]}` : ""}`;
+}
+
+/** A backend's publication date as YYYY-MM-DD; anything unreadable or in the future is dropped. */
+export function publishedDay(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time) || time > Date.now() + 86_400_000) return undefined;
+  return new Date(time).toISOString().slice(0, 10);
 }
 
 export function resolveSearchBackendConfig(config: Config = getConfig()): ResolvedSearchBackendConfig {
@@ -1727,14 +1762,14 @@ function describeUnresponsiveEngines(raw: unknown): string[] {
   }).filter(Boolean);
 }
 
-async function searchSearxng(query: string, maxResults: number, baseUrl: string, timeoutMs: number): Promise<{
+async function searchSearxng(query: string, maxResults: number, baseUrl: string, timeoutMs: number, recency?: SearchRecency): Promise<{
   results: SearchResult[];
   rewrittenQuery: string;
   ranking: SearchRankingMetadata;
   unresponsiveEngines: string[];
 }> {
   const rewrittenQuery = expandSearchQuery(query);
-  const url = `${baseUrl.replace(/\/$/, "")}/search?q=${encodeURIComponent(rewrittenQuery)}&format=json&categories=general&language=auto`;
+  const url = `${baseUrl.replace(/\/$/, "")}/search?q=${encodeURIComponent(rewrittenQuery)}&format=json&categories=general&language=auto${recency ? `&time_range=${recency}` : ""}`;
   const res = await fetchWithTimeout(url, timeoutMs, {
     headers: {
       "Accept": "application/json",
@@ -1743,12 +1778,13 @@ async function searchSearxng(query: string, maxResults: number, baseUrl: string,
   });
 
   if (!res.ok) throw new Error(`SearXNG returned HTTP ${res.status}`);
-  const data = await res.json() as { results?: Array<{ title?: string; url?: string; content?: string }>; unresponsive_engines?: unknown };
+  const data = await res.json() as { results?: Array<{ title?: string; url?: string; content?: string; publishedDate?: unknown }>; unresponsive_engines?: unknown };
 
   const rawResults = (data.results ?? []).map(r => ({
     title: r.title ?? "",
     url: r.url ?? "",
     snippet: r.content ?? "",
+    ...(publishedDay(r.publishedDate) ? { published: publishedDay(r.publishedDate) } : {}),
   })).filter(r => r.title && r.url);
 
   // An empty result list while engines did not answer is an OUTAGE, not an empty web: SearXNG
@@ -1811,13 +1847,13 @@ export async function withSharedBrowserPage<T>(fn: () => Promise<T>): Promise<T>
   }
 }
 
-async function searchPlaywright(query: string, maxResults: number, _timeoutMs: number): Promise<{
+async function searchPlaywright(query: string, maxResults: number, _timeoutMs: number, recency?: SearchRecency): Promise<{
   results: SearchResult[];
   rewrittenQuery: string;
   ranking: SearchRankingMetadata;
 }> {
   const rewrittenQuery = expandSearchQuery(query);
-  const searchUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(rewrittenQuery)}&kl=wt-wt`;
+  const searchUrl = duckDuckGoSearchUrl(rewrittenQuery, recency);
 
   // One page at a time, as web_fetch's browser fallback (withSharedBrowserPage).
   const snapshot = await withSharedBrowserPage(async () => {
@@ -1901,13 +1937,13 @@ function parsePlaywrightSearchSnapshot(snapshot: string): SearchResult[] {
   return results;
 }
 
-async function searchDuckDuckGo(query: string, maxResults: number, timeoutMs: number): Promise<{
+async function searchDuckDuckGo(query: string, maxResults: number, timeoutMs: number, recency?: SearchRecency): Promise<{
   results: SearchResult[];
   rewrittenQuery: string;
   ranking: SearchRankingMetadata;
 }> {
   const rewrittenQuery = expandSearchQuery(query);
-  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(rewrittenQuery)}&kl=wt-wt`;
+  const url = duckDuckGoSearchUrl(rewrittenQuery, recency);
   const res = await fetchWithTimeout(url, timeoutMs, {
     headers: {
       "Accept": "text/html,application/xhtml+xml",

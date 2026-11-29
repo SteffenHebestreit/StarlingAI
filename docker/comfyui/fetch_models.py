@@ -4,7 +4,8 @@ Files already in place are skipped, so it runs at every start. Each file lands u
 temporary name and is renamed only when complete, so ComfyUI never lists half a model.
 
 COMFYUI_MODEL_SETS picks the sets from models.json by name, comma separated; empty means
-every set, "none" means nothing. A gated file needs HF_TOKEN from an account that has
+every set not marked "optional", "none" means nothing. An optional set (an alternative model
+for a template another set already makes ready) loads only when named. A gated file needs HF_TOKEN from an account that has
 accepted the model's license; without it that file is skipped with a note, not an error.
 """
 
@@ -28,7 +29,7 @@ def selected_sets(manifest: dict) -> list:
     raw = os.environ.get("COMFYUI_MODEL_SETS", "").strip()
     sets = manifest["sets"]
     if not raw:
-        return sets
+        return [s for s in sets if not s.get("optional")]
     if raw == "none":
         return []
     wanted = [name.strip() for name in raw.split(",") if name.strip()]

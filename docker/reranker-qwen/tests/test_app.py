@@ -227,3 +227,119 @@ def test_an_embedder_that_returns_no_finite_vector_keeps_health_at_503(models, l
     failed = settle(client)
     assert failed.status_code == 503
     assert failed.json()["error"] == "RuntimeError: embedder returned no finite vector for one input"
+
+
+# ── Remote reranking (REMOTE_RERANK_MODEL) ────────────────────────────────────────────────────
+# The model moved to the AI cluster (llama.cpp behind llama-swap), which answers a Qwen3
+# reranker's score as p(yes). The gateway's and engram's thresholds were tuned on the local
+# model's raw logits, so the sidecar turns each probability back into its logit.
+
+import http.server
+import json
+import math as _math
+
+
+class Remote:
+    """A stand-in llama-swap: records each request and answers what the test sets."""
+
+    def __init__(self):
+        self.requests = []
+        self.status = 200
+        self.answer = None  # callable(body) -> payload
+        handler = self._handler()
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+
+    def _handler(self):
+        remote = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                remote.requests.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+                payload = remote.answer(body) if remote.answer else {}
+                data = json.dumps(payload).encode()
+                self.send_response(remote.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        return Handler
+
+    def close(self):
+        self.server.shutdown()
+
+
+@pytest.fixture
+def remote(monkeypatch):
+    remote = Remote()
+    # llama.cpp's shape: TEI rows, highest first, scores as p(yes).
+    probabilities = {"relevant": 0.9995, "unrelated": 1.389e-5, "readiness probe": 0.73}
+    remote.answer = lambda body: sorted(
+        ({"index": i, "score": probabilities.get(text, 0.5)} for i, text in enumerate(body["texts"])),
+        key=lambda row: -row["score"],
+    )
+    monkeypatch.setenv("REMOTE_RERANK_MODEL", "qwen3-reranker-0.6b")
+    monkeypatch.setenv("REMOTE_RERANK_URL", remote.url)
+    monkeypatch.setenv("REMOTE_RERANK_KEY", "test-key")
+    monkeypatch.delenv("REMOTE_RERANK_SCORES", raising=False)
+    yield remote
+    remote.close()
+
+
+def test_remote_rerank_answers_logits_in_the_callers_order_and_loads_no_model(models, load_app, remote):
+    client = TestClient(load_app().app)
+
+    tei = client.post("/rerank", json={"query": "q", "texts": ["unrelated", "relevant"]}).json()
+
+    assert [row["index"] for row in tei] == [0, 1]
+    assert tei[0]["score"] == pytest.approx(_math.log(1.389e-5 / (1 - 1.389e-5)))
+    assert tei[1]["score"] == pytest.approx(7.6, abs=0.05)
+    jina = client.post("/rerank", json={"query": "q", "documents": ["unrelated", "relevant"], "top_n": 1}).json()
+    assert jina == {"results": [{"index": 1, "relevance_score": pytest.approx(7.6, abs=0.05)}]}
+    assert remote.requests[0] == {
+        "path": "/v1/rerank",
+        "auth": "Bearer test-key",
+        "body": {"model": "qwen3-reranker-0.6b", "query": "q", "texts": ["unrelated", "relevant"]},
+    }
+    assert models.built["CrossEncoder"] == 0
+
+
+def test_remote_scores_pass_unchanged_when_the_remote_answers_logits(models, load_app, remote, monkeypatch):
+    monkeypatch.setenv("REMOTE_RERANK_SCORES", "logit")
+    remote.answer = lambda body: {"results": [{"index": i, "relevance_score": 3.0 - i} for i in range(len(body["texts"]))]}
+    client = TestClient(load_app().app)
+    assert client.post("/rerank", json={"query": "q", "texts": ["a", "b"]}).json() == [
+        {"index": 0, "score": 3.0},
+        {"index": 1, "score": 2.0},
+    ]
+
+
+def test_a_remote_failure_is_the_sidecars_failure_and_a_declined_request_stays_declined(models, load_app, remote):
+    client = TestClient(load_app().app)
+    remote.status = 500
+    assert client.post("/rerank", json={"query": "q", "texts": ["relevant"]}).status_code == 502
+    remote.status = 400
+    assert client.post("/rerank", json={"query": "q", "texts": ["relevant"]}).status_code == 400
+    remote.status = 200
+    remote.answer = lambda body: [{"index": 0, "score": 0.9}]
+    # Two texts, one score: an answer that leaves a text out is no answer.
+    assert client.post("/rerank", json={"query": "q", "texts": ["relevant", "unrelated"]}).status_code == 502
+
+
+def test_health_in_remote_mode_is_the_remote_answering(models, load_app, remote):
+    client = TestClient(load_app().app)
+    ready = settle(client)
+    assert ready.status_code == 200
+    assert ready.json()["remote"] is True and ready.json()["model"] == "qwen3-reranker-0.6b"
+
+    remote.status = 503
+    down = settle(TestClient(load_app().app))
+    assert down.status_code == 503
+    assert "502" not in down.json()["error"] and "HTTP 503" in down.json()["error"]

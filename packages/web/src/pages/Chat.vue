@@ -404,6 +404,11 @@
                 controls
                 class="panel-artifact-audio"
               />
+              <ModelViewer
+                v-else-if="panelArtifactPreview.kind === 'model' && panelArtifactPreview.url"
+                :src="panelArtifactPreview.url"
+                fill
+              />
               <!-- Website preview: served directly from gateway so relative imports work -->
               <iframe
                 v-else-if="panelArtifactPreview.kind === 'website'"
@@ -1456,6 +1461,7 @@ import type { TurnLanguage } from "@/composables/turnText";
 const product = useProductStore();
 
 const OrbCanvas = defineAsyncComponent(() => import("@/components/OrbCanvas.vue"));
+const ModelViewer = defineAsyncComponent(() => import("@/components/ModelViewer.vue"));
 
 const gateway = useGatewayStore();
 const agentsStore = useAgentsStore();
@@ -2572,7 +2578,7 @@ const panelArtifactLoading = ref(false);
 const panelArtifactError = ref<string | null>(null);
 
 interface PanelArtifactPreview {
-  kind: "html" | "pdf" | "audio" | "website" | "text" | "download";
+  kind: "html" | "pdf" | "audio" | "website" | "text" | "model" | "download";
   url?: string;
   text?: string;
 }
@@ -2593,6 +2599,7 @@ function panelArtifactIcon(att: ChatAttachment): string {
     case "html":     return "⟨/⟩";
     case "pdf":      return "⊞";
     case "audio":    return "♪";
+    case "model":    return "◈";
     case "website":  return "⊕";
     case "markdown": return "✎";
     case "json":     return "{}";
@@ -2645,7 +2652,7 @@ async function selectPanelArtifact(att: ChatAttachment): Promise<void> {
     }
 
     const { blob } = await gateway.fetchWorkspaceArtifactBlob(att.relativePath, { disposition: "inline" });
-    if (att.previewMode === "html" || att.previewMode === "pdf" || att.previewMode === "audio") {
+    if (att.previewMode === "html" || att.previewMode === "pdf" || att.previewMode === "audio" || att.previewMode === "model") {
       const url = URL.createObjectURL(blob);
       currentPanelObjectUrl = url;
       panelArtifactPreview.value = { kind: att.previewMode, url };

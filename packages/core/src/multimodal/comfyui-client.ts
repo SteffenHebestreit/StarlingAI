@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { Agent as UndiciAgent } from "undici";
 import { getConfig } from "../config/loader.js";
 import type { MultimodalComfyUiConfig } from "../config/schemas/multimodal.js";
-import { applySubgraphWidgetValues, runnableGraph, type ApiGraph, type NodeCatalog } from "./comfyui-graph.js";
+import { applyEditorDrawnWidgetValues, applySubgraphWidgetValues, runnableGraph, type ApiGraph, type NodeCatalog } from "./comfyui-graph.js";
 
 /** Undici's own timeouts off: a ComfyUI answer can take long, and our timer is the fuse. */
 const comfyDispatcher = new UndiciAgent({ headersTimeout: 0, bodyTimeout: 0, keepAliveTimeout: 30_000 });
@@ -207,6 +207,7 @@ export async function templateReadiness(endpoint: ComfyUiEndpoint, templates: Co
         if (missingModels.size > 0 && anyInstalled && missingNodes.size === 0) {
           const graph = await convertToApi(endpoint, workflow);
           applySubgraphWidgetValues(workflow, graph);
+          applyEditorDrawnWidgetValues(workflow, graph, catalog);
           const used = new Set<string>();
           for (const node of Object.values(runnableGraph(graph, catalog).graph)) {
             for (const value of Object.values(node.inputs ?? {})) if (typeof value === "string") used.add(value);

@@ -163,6 +163,8 @@ export function registerWorkspaceRoutes(app: Hono): void {
       ".flac": "audio/flac",
       // Video
       ".mp4": "video/mp4",
+      ".glb": "model/gltf-binary",
+      ".gltf": "model/gltf+json",
       ".mov": "video/quicktime",
       ".avi": "video/x-msvideo",
       ".mkv": "video/x-matroska",
