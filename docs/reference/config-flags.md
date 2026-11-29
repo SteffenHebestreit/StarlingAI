@@ -176,7 +176,7 @@ Every public schema field, where it is declared, and how many production files r
 | `enableThinking` | packages/core/src/config/schema.ts:204 | 27 |
 | `endpoint` | packages/core/src/config/schema.ts:566 | 91 |
 | `endpointUnits` | packages/core/src/config/schema.ts:1911 | 1 |
-| `enforce` | packages/core/src/config/schema.ts:641 | 26 |
+| `enforce` | packages/core/src/config/schema.ts:641 | 27 |
 | `enforcementHooks` | packages/core/src/config/schema.ts:2197 | 5 |
 | `engramApiKey` | packages/core/src/config/schemas/retrieval.ts:94 | 2 |
 | `engramBaseUrl` | packages/core/src/config/schemas/retrieval.ts:92 | 2 |
@@ -247,7 +247,7 @@ Every public schema field, where it is declared, and how many production files r
 | `keywords` | packages/core/src/config/schemas/multimodal.ts:275 | 31 |
 | `kubeconfigPath` | packages/core/src/config/schema.ts:1184 | 1 |
 | `kubectlBinary` | packages/core/src/config/schema.ts:1182 | 1 |
-| `label` | packages/core/src/config/schema.ts:309 | 190 |
+| `label` | packages/core/src/config/schema.ts:309 | 191 |
 | `labeledAt` | packages/core/src/config/schema.ts:1018 | 1 |
 | `labeledBy` | packages/core/src/config/schema.ts:1017 | 1 |
 | `language` | packages/core/src/config/schemas/multimodal.ts:39 | 137 |
@@ -321,7 +321,7 @@ Every public schema field, where it is declared, and how many production files r
 | `minSamples` | packages/core/src/config/schemas/decisions.ts:80 | 6 |
 | `minStepsToAuthor` | packages/core/src/config/schema.ts:1683 | 2 |
 | `minVramMb` | packages/core/src/config/schema.ts:937 | 1 |
-| `mode` | packages/core/src/config/schema.ts:581 | 169 |
+| `mode` | packages/core/src/config/schema.ts:581 | 170 |
 | `model` | packages/core/src/config/schema.ts:1367 | 344 |
 | `modelModeration` | packages/core/src/config/schema.ts:1363 | 4 |
 | `modelPresets` | packages/core/src/config/schema.ts:1941 | 1 |

@@ -425,6 +425,8 @@ function resolveDurableWriteScope(
   return { scope: requested, downgraded: false };
 }
 
+const PROMOTION_NOT_ASKED = "Not promoted into the user's profile: no message of the user asks for it. Ask them first, or keep the notes in the workspace.";
+
 const UNCONFIRMED_PROFILE_NOTE = " (kept in the workspace, marked unconfirmed, not in the user's profile: no message of the user states it; ask them if it should be part of their profile)";
 
 const SCOPE_DOWNGRADE_NOTE = " (requested scope 'user' was stored to workspace: no authenticated user on this session)";
@@ -836,6 +838,12 @@ registerTool({
     const resolved = resolveDurableWriteScope(requestedDestinationScope, ctx);
     if ("refused" in resolved) return { success: false, output: "", error: resolved.refused };
     const { scope: destinationScope, downgraded } = resolved;
+    // Promoting into the person's profile is the person's call, like memory_store into it
+    // (guardrails/consent-check.ts): under enforce, one no message of theirs asks for is not made.
+    if (destinationScope === "user"
+      && !(await profileNoteGate(`Make these notes part of the user's profile: ${query}`, { key: "memory_promote", sessionId: ctx.sessionId })).toProfile) {
+      return { success: false, output: "", error: PROMOTION_NOT_ASKED };
+    }
 
     try {
       // A list naming no source scope ("user", the user destination itself) asks for nothing: left
