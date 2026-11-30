@@ -10,6 +10,7 @@ import { basename, dirname } from "node:path";
 import Jimp from "jimp";
 import { cleanupConfiguredDockerMcpContainers, connectMcpServer, type McpClientConnection } from "./client.js";
 import { drainBrowserContextPool, leasePooledPlaywrightConnection, type PooledPlaywrightLease } from "./browser-pool.js";
+import { BLENDER_NOT_DRAWING, BLENDER_PIXEL_TOOLS, blenderWindowDraws } from "./blender-window.js";
 import { registerTool, unregisterTool, warmToolEmbeddings, type ToolContext, type ToolResult } from "../tools/registry.js";
 import { resolveWorkspaceWritePath } from "../tools/workspace-path.js";
 import { decodesWithinDeclaredSize, readImageHeaderSize } from "../multimodal/image-generation.js";
@@ -214,6 +215,23 @@ export async function readMcpAnswer(
   return { output: lines.join("\n"), artifacts };
 }
 
+/** Fixed code in the desktop Blender, through its server's own code tool; the answer's text. */
+async function runBlenderCode(connection: McpClientConnection, code: string): Promise<string> {
+  const result = await connection.client.callTool({ name: "execute_blender_code", arguments: { code } });
+  return ((result.content ?? []) as McpContentPart[]).map((part) => part.text ?? "").join("");
+}
+
+/** A screenshot of the desktop Blender, taken only once its window has drawn (mcp/blender-window.ts). */
+async function screenshotOfDrawnWindow(
+  take: () => Promise<ToolResult>,
+  runCode: (code: string) => Promise<string>,
+): Promise<ToolResult> {
+  if (await blenderWindowDraws(runCode) === false) {
+    return { success: false, output: "", error: BLENDER_NOT_DRAWING, rejectedBeforeEffect: true };
+  }
+  return take();
+}
+
 // ─── Tool bridge ─────────────────────────────────────────────────────────────
 
 /**
@@ -330,7 +348,9 @@ function _registerBridgedTool(
       parameters: inputSchema,
       execute: (args, ctx) => serverName === "playwright"
         ? guardBrowserCall(mcpToolName, args, () => bridged.execute(args, ctx))
-        : bridged.execute(args, ctx),
+        : serverName === "blender" && BLENDER_PIXEL_TOOLS.test(mcpToolName)
+          ? screenshotOfDrawnWindow(() => bridged.execute(args, ctx), (code) => runBlenderCode(_connections.get(serverName) ?? conn, code))
+          : bridged.execute(args, ctx),
     });
     log.debug({ safeName, serverName, mcpToolName }, "Bridged MCP tool registered");
   } catch (err) {

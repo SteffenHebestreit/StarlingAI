@@ -2237,15 +2237,6 @@ export function describeMutatedWorkspaceFiles(
   return lines;
 }
 
-/**
- * Tools that observe or mutate LIVE, changing state — a browser page or a remote
- * desktop. Their result is never safe to dedup/cache against an earlier identical
- * call, because the state changes between calls: e.g. after site_fill_credentials
- * submits a login, re-navigating to the same URL or re-snapshotting must fetch the
- * NEW post-login page, not replay the stale pre-login form. Caching these makes a
- * successful login look like it failed (and trips the blocked-iteration loop
- * detector). The loop detector still catches genuinely stuck repeats.
- */
 /** A step laya-browser took, as the response of the model call it replaces: one tool call, no text, no tokens. */
 function drivenStepResponse(step: DrivenStep): LLMResponse {
   return {
@@ -2256,8 +2247,22 @@ function drivenStepResponse(step: DrivenStep): LLMResponse {
   };
 }
 
+/**
+ * Tools that observe or mutate LIVE, changing state — a browser page, a remote desktop, or the
+ * Blender open on the user's computer. Their result is never safe to dedup/cache against an
+ * earlier identical call, because the state changes between calls: e.g. after
+ * site_fill_credentials submits a login, re-navigating to the same URL or re-snapshotting must
+ * fetch the NEW post-login page, not replay the stale pre-login form. Caching these makes a
+ * successful login look like it failed (and trips the blocked-iteration loop detector). The loop
+ * detector still catches genuinely stuck repeats.
+ *
+ * A bridged MCP tool goes by its own name (mcp__playwright__browser_snapshot). The desktop
+ * Blender's tools read a scene that changes under them: image_creator's second window screenshot
+ * after an import was answered with the first one's file, taken before the import was drawn.
+ */
 export function isLiveStateTool(name: string): boolean {
-  return name.startsWith("browser_") || name.startsWith("computer_");
+  const own = name.replace(/^mcp__[a-z0-9_]+?__/i, "");
+  return own.startsWith("browser_") || own.startsWith("computer_") || name.startsWith("mcp__blender__");
 }
 
 function isApprovalGateFailure(text: string | undefined): boolean {

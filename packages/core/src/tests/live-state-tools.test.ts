@@ -19,6 +19,20 @@ describe("isLiveStateTool (dedup exemption)", () => {
     }
   });
 
+  // A second window screenshot of the user's Blender, after an import, was answered with the
+  // first one's file: the scene had changed and the cache said it had not.
+  it("treats the desktop Blender's tools and bridged browser tools as live-state", () => {
+    for (const name of [
+      "mcp__blender__get_screenshot_of_window_as_image",
+      "mcp__blender__get_objects_summary",
+      "mcp__blender__execute_blender_code",
+      "mcp__playwright__browser_snapshot",
+      "mcp__playwright__browser_take_screenshot",
+    ]) {
+      expect(isLiveStateTool(name)).toBe(true);
+    }
+  });
+
   it("treats pure read-only / query tools as cacheable (not live-state)", () => {
     for (const name of [
       "read_file",
@@ -28,6 +42,8 @@ describe("isLiveStateTool (dedup exemption)", () => {
       "search_agents",
       "get_site_credentials",
       "site_fill_credentials",
+      "mcp__filesystem__read_file",
+      "mcp__filesystem__list_directory",
     ]) {
       expect(isLiveStateTool(name)).toBe(false);
     }
