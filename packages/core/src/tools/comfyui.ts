@@ -761,14 +761,23 @@ registerTool({
       // graph, so a picture dragged into the editor runs there as it ran here.
       const runnable = runnableGraph(graph, catalog);
       runGraph = runnable.graph;
-      const { promptId, skipped: refused } = await submitGraph(endpoint, runnable.graph, toEditorWorkflow(runnable.graph, catalog));
+      const { promptId, skipped: refused, leftOut } = await submitGraph(endpoint, runnable.graph, toEditorWorkflow(runnable.graph, catalog));
       const outcome = await waitForRun(endpoint, promptId);
-      const saved = await saveOutputs(endpoint, outcome.outputs, outputName(text(args["output_name"])), ctx);
-      if (refused.length && saved.length === 0) {
-        // The outputs that would have saved something were the ones ComfyUI refused.
+      // ComfyUI refused part of the run and nothing it ran saved a result (its own "output"
+      // type; previews come back as "temp"). The 3D template's GLB save was refused for a model
+      // file and only its background mask and cropped picture ran: kept as the result, those two
+      // previews were reported to the user as "the 3D model".
+      if (refused.length && !outcome.outputs.some((output) => output.type === "output")) {
         const hints = checkGraph(runnable.graph, catalog).errors.filter((hint) => isFixHint(hint) && !uploaded.has(hintTarget(hint)));
-        return fail(`ComfyUI refused part of the workflow and nothing was saved:\n- ${refused.join("\n- ")}${hints.length ? `\nHints:\n- ${hints.join("\n- ")}` : ""}`);
+        const dropped = leftOut.map((id) => `${id} ${runnable.graph[id]?.class_type ?? ""}`.trim());
+        const ran = outcome.outputs.length;
+        return fail(
+          `ComfyUI refused part of the workflow, and nothing that saves a result ran${ran ? ` (only ${ran} preview${ran === 1 ? "" : "s"} of steps along the way, not kept)` : ""}. Nothing this workflow makes was made:\n- ${refused.join("\n- ")}`
+          + (dropped.length ? `\nOutputs that did not run: ${dropped.join(", ")}.` : "")
+          + (hints.length ? `\nHints:\n- ${hints.join("\n- ")}` : ""),
+        );
       }
+      const saved = await saveOutputs(endpoint, outcome.outputs, outputName(text(args["output_name"])), ctx);
       const firstImage = saved.find((s) => String(s["contentType"]).startsWith("image/"));
       if (firstImage) await publishImageArtifact(ctx.sessionId, String(firstImage["outputPath"]));
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
