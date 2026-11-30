@@ -310,7 +310,7 @@ export function describeRejection(body: Record<string, unknown>): string[] {
   return problems;
 }
 
-export async function submitGraph(endpoint: ComfyUiEndpoint, graph: ApiGraph, editorWorkflow?: unknown): Promise<{ promptId: string; skipped: string[] }> {
+export async function submitGraph(endpoint: ComfyUiEndpoint, graph: ApiGraph, editorWorkflow?: unknown): Promise<{ promptId: string; skipped: string[]; leftOut: string[] }> {
   const response = await request(endpoint, "/prompt", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -336,7 +336,10 @@ export async function submitGraph(endpoint: ComfyUiEndpoint, graph: ApiGraph, ed
   const skipped = nodeErrors && typeof nodeErrors === "object" && Object.keys(nodeErrors).length > 0
     ? describeRejection({ node_errors: nodeErrors })
     : [];
-  return { promptId, skipped };
+  // The outputs that will not run: ComfyUI lists them under each refused node.
+  const leftOut = [...new Set(Object.values((nodeErrors ?? {}) as Record<string, { dependent_outputs?: unknown }>)
+    .flatMap((entry) => (Array.isArray(entry?.dependent_outputs) ? entry.dependent_outputs.map(String) : [])))];
+  return { promptId, skipped, leftOut };
 }
 
 export interface RunOutcome {
