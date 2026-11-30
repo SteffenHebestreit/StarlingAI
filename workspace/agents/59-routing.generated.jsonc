@@ -225,9 +225,9 @@
           "desktop_host"
         ],
         "oneLiner": "Controls a local/remote desktop via VNC/RDP (keyboard/mouse/screen); domain=desktop in config. Brand/mechanism tags lm-studio/vscode/vnc/rdp/ip-address (lint). Unreachable by any scene.",
-        "sourceHash": "fe182838b0d73189",
-        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
-        "labeledAt": "2026-09-19"
+        "sourceHash": "4892cadf88d211fd",
+        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated); re-labelled 2026-11-30 for the sentence that the user's open Blender is image_creator's (\"open the mask in my Blender and show me a screenshot\" went here at 0.97 and failed on a desktop that is not the user's), verdict unchanged",
+        "labeledAt": "2026-11-30"
       }
     },
     "content_writer": {
@@ -485,9 +485,9 @@
           "desktop_host"
         ],
         "oneLiner": "Generates and EDITS visuals (diffusion/SVG/QR, img2img, ComfyUI, GLB 3D models, 3MF/STL print export, local resize); distinct from image_sourcer(find). Unreachable by any scene.",
-        "sourceHash": "09190499e4dc1b6b",
-        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated); re-labelled 2026-11-11 for the reordered description, verdict unchanged: input stays text, so a flagged turn's step naming it is still redirected to research (a step asking which open model is best for ComfyUI was named for it); re-labelled 2026-11-19 for the photo-editing wording (an uploaded photo whose cars were to be removed was answered \"no tool can do this\"), verdict unchanged: it already PRODUCEs and EDITS images, and input stays text on purpose (an upload's path is handed to it in the task text; a file_upload input would exempt it from the research redirect); re-labelled 2026-11-29 for 3D models (GLB through ComfyUI, from a picture or from words via a picture first), verdict unchanged: the deliverable stays image (the taxonomy has no 3D kind, and a model is a visual the same agent makes), input stays text; re-labelled 2026-11-29 again for model3d_check/model3d_process (repair, print sizing, 3MF/STL/FBX/USDZ/OBJ exports on the Blender worker), verdict unchanged: the deliverable stays image, the risk tier reversible_write (workspace files only); re-labelled 2026-11-29 for the Blender open on the user's computer (model3d_open_in_blender and mcp__blender__* incl. execute_blender_code): riskTier mutating_external and surface desktop_host, because that code can change the user's files; only workflows are gated by the tier, so routing to this agent is unchanged",
-        "labeledAt": "2026-11-29"
+        "sourceHash": "fef0b49b792e31d6",
+        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated); re-labelled 2026-11-11 for the reordered description, verdict unchanged: input stays text, so a flagged turn's step naming it is still redirected to research (a step asking which open model is best for ComfyUI was named for it); re-labelled 2026-11-19 for the photo-editing wording (an uploaded photo whose cars were to be removed was answered \"no tool can do this\"), verdict unchanged: it already PRODUCEs and EDITS images, and input stays text on purpose (an upload's path is handed to it in the task text; a file_upload input would exempt it from the research redirect); re-labelled 2026-11-29 for 3D models (GLB through ComfyUI, from a picture or from words via a picture first), verdict unchanged: the deliverable stays image (the taxonomy has no 3D kind, and a model is a visual the same agent makes), input stays text; re-labelled 2026-11-29 again for model3d_check/model3d_process (repair, print sizing, 3MF/STL/FBX/USDZ/OBJ exports on the Blender worker), verdict unchanged: the deliverable stays image, the risk tier reversible_write (workspace files only); re-labelled 2026-11-29 for the Blender open on the user's computer (model3d_open_in_blender and mcp__blender__* incl. execute_blender_code): riskTier mutating_external and surface desktop_host, because that code can change the user's files; only workflows are gated by the tier, so routing to this agent is unchanged; re-labelled 2026-11-30 for a lead naming images, 3D, ComfyUI and that Blender (the request to open a model in it and show a screenshot went to computer_use_agent), verdict unchanged",
+        "labeledAt": "2026-11-30"
       }
     },
     "image_sourcer": {

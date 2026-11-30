@@ -4,18 +4,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Jimp from "jimp";
 
-// One fake MCP server answering from `answers` with content parts.
-const { answers, callTool } = vi.hoisted(() => {
+// One fake MCP server answering from `answers` with content parts. Its code tool answers the
+// draw check (mcp/blender-window.ts) as `window.drawn` says: undefined = an add-on that cannot tell.
+const { answers, callTool, window } = vi.hoisted(() => {
   const answers: Record<string, Array<Record<string, string>>> = {};
-  const callTool = vi.fn(async (input: { name: string }) => ({ content: answers[input.name] ?? [] }));
-  return { answers, callTool };
+  const window: { drawn: boolean | undefined } = { drawn: undefined };
+  const callTool = vi.fn(async (input: { name: string; arguments?: Record<string, unknown> }) => {
+    if (input.name === "execute_blender_code") {
+      const code = String(input.arguments?.["code"] ?? "");
+      if (window.drawn === undefined) return { content: [{ type: "text", text: '{"status": "error", "message": "unknown"}' }] };
+      const result = code.includes("draw_handler_add") ? '{"armed": 4}' : `{"drawn": ${window.drawn}}`;
+      return { content: [{ type: "text", text: `{"status": "ok", "result": ${result}}` }] };
+    }
+    return { content: answers[input.name] ?? [] };
+  });
+  return { answers, callTool, window };
 });
 
 vi.mock("../mcp/client.js", () => ({
   connectMcpServer: vi.fn(async (serverName: string) => ({
     serverName,
     client: { callTool },
-    tools: ["get_screenshot_of_window_as_image"].map((name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } })),
+    tools: ["get_screenshot_of_window_as_image", "execute_blender_code"].map((name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } })),
     disconnect: vi.fn(async () => {}),
   })),
   cleanupConfiguredDockerMcpContainers: vi.fn(async () => {}),
@@ -58,6 +68,35 @@ describe("a picture in a bridged MCP answer is kept as a workspace file", () => 
 
   afterEach(() => {
     for (const key of Object.keys(answers)) delete answers[key];
+    window.drawn = undefined;
+    callTool.mockClear();
+  });
+
+  const called = () => callTool.mock.calls.map(([input]) =>
+    input.name === "execute_blender_code"
+      ? (String(input.arguments?.["code"]).includes("draw_handler_add") ? "arm draw check" : "read draw check")
+      : input.name);
+
+  // A minimized Blender drew nothing: its screenshot was the last picture it had drawn, a scene
+  // without the model just imported, and the agent explained that as a view not yet turned to it.
+  it("takes no screenshot of a Blender window that does not draw, and says why", async () => {
+    window.drawn = false;
+    answers["get_screenshot_of_window_as_image"] = [{ type: "image", data: await png((x) => x), mimeType: "image/png" }];
+
+    const r = await getTool(TOOL)!.execute({}, ctx);
+    expect(r.success).toBe(false);
+    expect(r.error).toBe("No screenshot taken: Blender's window is not drawing, as when it is minimized, so the picture would be an old one or empty. Ask the user to bring the Blender window up, then take it again.");
+    expect(called()).toEqual(["arm draw check", "read draw check"]);
+  });
+
+  it("takes the screenshot once the window has drawn", async () => {
+    window.drawn = true;
+    answers["get_screenshot_of_window_as_image"] = [{ type: "image", data: await png((x) => x), mimeType: "image/png" }];
+
+    const r = await getTool(TOOL)!.execute({}, ctx);
+    expect(r.success).toBe(true);
+    expect(r.output).toMatch(/^Picture saved as /);
+    expect(called()).toEqual(["arm draw check", "read draw check", "get_screenshot_of_window_as_image"]);
   });
 
   afterAll(async () => {

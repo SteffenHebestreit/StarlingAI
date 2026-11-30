@@ -97,9 +97,23 @@ The server is used over stdio only. Its HTTP mode has no login, no DNS-rebinding
 | `mcp__blender__search_api_docs` | Blender's Python API documentation | no |
 | `mcp__blender__execute_blender_code` | Any Python in your Blender | **every time** |
 
-The window screenshot is saved as a picture in the workspace (`generated/mcp/`). The answer names the file, `analyze_image` tells the agent what it shows, and the chat shows it too. A minimized Blender draws nothing, so its screenshot is one flat colour: the answer says so, and the agent asks you to bring the window up instead of reporting an empty scene. This holds for every MCP server that answers with a picture, except Playwright, whose screenshots its address check looks at first.
+The window screenshot is saved as a picture in the workspace (`generated/mcp/`). The answer names the file, `analyze_image` tells the agent what it shows, and the chat shows it too. This holds for every MCP server that answers with a picture, except Playwright, whose screenshots its address check looks at first. A picture of one flat colour says so in the answer.
 
-Measured against Blender 5.3 on this computer: importing a 35 MB generated GLB (one mesh, its material, three textures) took 2.5 s, and the scene was back as it was after the test removed exactly what the import added.
+The screenshot shows what the window last drew, and a minimized Blender draws nothing. So its screenshot was either empty or an old picture without the model that had just been imported. Before a window or area screenshot the gateway therefore checks that Blender draws (`mcp/blender-window.ts`):
+
+1. It puts a draw handler on every kind of editor the window shows and asks every area to redraw.
+2. 0.6 s later it asks whether a handler ran, and takes the handlers off again.
+3. If the window drew, the screenshot is taken, and it shows what the last step changed. If not, no screenshot is taken, and the agent asks you to bring the window up.
+
+A Blender behind other windows draws and counts as up. The check costs about 1 s. If it cannot tell (an older add-on), the screenshot is taken as before.
+
+The desktop Blender's tools read a scene that changes, so the agent's loop never answers a repeated call from its cache. A second screenshot is always a new one.
+
+Measured against Blender 5.3 on this computer:
+
+- Importing a 35 MB generated GLB (one mesh, its material, three textures) took 2.5 s. The scene was back as it was after the test removed exactly what the import added.
+- `image_creator`, asked to open the model and show it with a screenshot: import, draw check, screenshot, `analyze_image`, 35 s in all. The model was in the screenshot, inside the default cube, which is larger than it.
+- The same with Blender minimized: the screenshot was refused, and nothing was left in Blender by the check.
 
 The server's other tools are there too:
 

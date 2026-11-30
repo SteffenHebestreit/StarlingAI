@@ -1,4 +1,5 @@
 import { childLogger } from "../../logger.js";
+import { resolveSecretRef } from "../../tools/infrastructure-shared.js";
 import type { RemoteAccessServiceConfig, RemoteAdapterConfig, SshAdapterConfig } from "../../config/computer-use-schema.js";
 import type { ActionResult, ComputerAction, ComputerAdapter, WindowInfo } from "./base.js";
 import type { ComputerSession, ComputerSessionSnapshot, DisplayTopology } from "../computer-session.js";
@@ -34,7 +35,9 @@ export class RemoteBridgeComputerAdapter implements ComputerAdapter {
     this.name = target.adapter;
     this.baseUrl = service.baseUrl.replace(/\/$/, "");
     this.timeoutMs = service.timeoutMs;
-    this.authToken = service.authToken?.trim() || undefined;
+    // The shipped config names the token as "$SAI_COMPUTER_REMOTE_TOKEN". Sent as written, it was
+    // refused with 401 from the day compose made the token mandatory (2026-07-21) on.
+    this.authToken = resolveSecretRef(service.authToken?.trim())?.trim() || undefined;
   }
 
   async initialize(session: ComputerSession): Promise<void> {
