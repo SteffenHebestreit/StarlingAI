@@ -222,7 +222,7 @@ Every public schema field, where it is declared, and how many production files r
 | `id` | packages/core/src/config/schema.ts:448 | 389 |
 | `idleMinutes` | packages/core/src/config/schemas/browser.ts:28 | 1 |
 | `ignoreCase` | packages/core/src/config/schema.ts:1500 | 2 |
-| `image` | packages/core/src/config/schema.ts:795 | 122 |
+| `image` | packages/core/src/config/schema.ts:795 | 123 |
 | `imapHost` | packages/core/src/config/schemas/channels.ts:57 | 6 |
 | `imapPassword` | packages/core/src/config/schemas/channels.ts:60 | 7 |
 | `imapPort` | packages/core/src/config/schemas/channels.ts:58 | 4 |
@@ -336,7 +336,7 @@ Every public schema field, where it is declared, and how many production files r
 | `narration` | packages/core/src/config/schema.ts:286 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:116 | 8 |
 | `network` | packages/core/src/config/schema.ts:799 | 62 |
-| `node` | packages/core/src/config/schema.ts:1157 | 302 |
+| `node` | packages/core/src/config/schema.ts:1157 | 303 |
 | `normalizeDelegationToEnglish` | packages/core/src/config/schemas/orchestration.ts:611 | 3 |
 | `notes` | packages/core/src/config/schema.ts:905 | 72 |
 | `oneLiner` | packages/core/src/config/schema.ts:1014 | 3 |
@@ -454,7 +454,7 @@ Every public schema field, where it is declared, and how many production files r
 | `runTimeoutMs` | packages/core/src/config/schemas/multimodal.ts:290 | 1 |
 | `sampleRate` | packages/core/src/config/schema.ts:661 | 4 |
 | `sandboxShellExec` | packages/core/src/config/schema.ts:1345 | 2 |
-| `scene` | packages/core/src/config/schema.ts:1475 | 114 |
+| `scene` | packages/core/src/config/schema.ts:1475 | 115 |
 | `scopes` | packages/core/src/config/schema.ts:500 | 25 |
 | `searchTimeoutMs` | packages/core/src/config/schemas/retrieval.ts:97 | 2 |
 | `searxngBaseUrl` | packages/core/src/config/schemas/retrieval.ts:77 | 1 |
@@ -585,4 +585,4 @@ Every public schema field, where it is declared, and how many production files r
 | `windowMs` | packages/core/src/config/schema.ts:327 | 8 |
 | `workspaceAccess` | packages/core/src/config/schema.ts:1055 | 6 |
 | `workspaceName` | packages/core/src/config/schemas/retrieval.ts:160 | 3 |
-| `workspacePath` | packages/core/src/config/schema.ts:2259 | 147 |
+| `workspacePath` | packages/core/src/config/schema.ts:2259 | 148 |
