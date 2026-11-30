@@ -97,6 +97,10 @@ The server is used over stdio only. Its HTTP mode has no login, no DNS-rebinding
 | `mcp__blender__search_api_docs` | Blender's Python API documentation | no |
 | `mcp__blender__execute_blender_code` | Any Python in your Blender | **every time** |
 
+The window screenshot is saved as a picture in the workspace (`generated/mcp/`). The answer names the file, `analyze_image` tells the agent what it shows, and the chat shows it too. A minimized Blender draws nothing, so its screenshot is one flat colour: the answer says so, and the agent asks you to bring the window up instead of reporting an empty scene. This holds for every MCP server that answers with a picture, except Playwright, whose screenshots its address check looks at first.
+
+Measured against Blender 5.3 on this computer: importing a 35 MB generated GLB (one mesh, its material, three textures) took 2.5 s, and the scene was back as it was after the test removed exactly what the import added.
+
 The server's other tools are there too:
 
 - the render tools write a file wherever their path says, so they ask first;

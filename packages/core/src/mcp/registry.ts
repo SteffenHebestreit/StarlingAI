@@ -5,9 +5,14 @@
  * - Routes tool calls to the right MCP server
  * - Handles graceful shutdown
  */
+import { mkdir, writeFile } from "node:fs/promises";
+import { basename, dirname } from "node:path";
+import Jimp from "jimp";
 import { cleanupConfiguredDockerMcpContainers, connectMcpServer, type McpClientConnection } from "./client.js";
 import { drainBrowserContextPool, leasePooledPlaywrightConnection, type PooledPlaywrightLease } from "./browser-pool.js";
-import { registerTool, unregisterTool, warmToolEmbeddings, type ToolResult } from "../tools/registry.js";
+import { registerTool, unregisterTool, warmToolEmbeddings, type ToolContext, type ToolResult } from "../tools/registry.js";
+import { resolveWorkspaceWritePath } from "../tools/workspace-path.js";
+import { decodesWithinDeclaredSize, readImageHeaderSize } from "../multimodal/image-generation.js";
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
 import { logAudit } from "../audit/logger.js";
@@ -136,6 +141,79 @@ export function getMcpConnections(): ReadonlyMap<string, McpClientConnection> {
   return _connections;
 }
 
+// ─── Pictures in an answer ──────────────────────────────────────────────────
+
+interface McpContentPart { type: string; text?: string; data?: string; mimeType?: string }
+
+const PICTURE_EXTENSIONS: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp" };
+/** A screenshot of an 8K screen; a picture that declares more is kept, not decoded. */
+const MAX_CHECKED_PIXELS = 40_000_000;
+
+/**
+ * Whether a picture is one flat colour. Blender's window screenshot of a minimized window is: the
+ * agent read it as an empty scene. Undefined when the picture is not decoded (too large, a format
+ * Jimp does not read, or a header the decode guard refuses).
+ */
+export async function isFlatPicture(bytes: Buffer): Promise<boolean | undefined> {
+  const size = readImageHeaderSize(bytes);
+  if (!size || size.width * size.height > MAX_CHECKED_PIXELS || !decodesWithinDeclaredSize(bytes)) return undefined;
+  const image = await Jimp.read(bytes).catch(() => undefined);
+  if (!image) return undefined;
+  const { data } = image.bitmap;
+  // Every 97th pixel: a prime stride lands on other columns in each row.
+  for (let i = 4 * 97; i + 3 < data.length; i += 4 * 97) {
+    for (let c = 0; c < 4; c++) if (Math.abs(data[i + c]! - data[c]!) > 2) return false;
+  }
+  return true;
+}
+
+/**
+ * An MCP answer as the agent reads it. A picture in it was JSON text with the base64 inside, which
+ * the tool-result cap cut into noise: no agent ever saw Blender's window. Each picture is kept as a
+ * workspace file now, and the answer names it, for analyze_image to look at and the chat to show.
+ */
+export async function readMcpAnswer(
+  parts: McpContentPart[],
+  serverName: string,
+  toolName: string,
+  ctx: ToolContext | undefined,
+): Promise<{ output: string; artifacts: Array<Record<string, unknown>> }> {
+  const lines: string[] = [];
+  const artifacts: Array<Record<string, unknown>> = [];
+  const pictures = parts.filter((part) => part.type === "image");
+  const base = `mcp/${serverName}_${toolName}_${Date.now()}`.replace(/[^a-z0-9_/]/gi, "_");
+  for (const part of parts) {
+    if (part.type === "text") { lines.push(part.text ?? ""); continue; }
+    const extension = part.type === "image" && typeof part.data === "string" ? PICTURE_EXTENSIONS[part.mimeType ?? ""] : undefined;
+    if (!extension) { lines.push(JSON.stringify(part)); continue; }
+    if (!ctx?.workspacePath) { lines.push("(A picture came back; with no workspace it is not kept.)"); continue; }
+    const index = pictures.indexOf(part);
+    try {
+      const bytes = Buffer.from(part.data!, "base64");
+      const { resolved, relativePath } = resolveWorkspaceWritePath(`${base}${pictures.length > 1 ? `_${index + 1}` : ""}${extension}`, ctx.workspacePath);
+      await mkdir(dirname(resolved), { recursive: true });
+      await writeFile(resolved, bytes);
+      const size = readImageHeaderSize(bytes);
+      const flat = await isFlatPicture(bytes);
+      lines.push(
+        `Picture saved as ${relativePath}${size ? ` (${size.width}x${size.height})` : ""}. Pass it to analyze_image to see what it shows.`
+        + (flat ? " It is one flat colour, so it shows nothing: a screenshot of a minimized window looks like this. Ask the user to bring the window up, then take it again." : ""),
+      );
+      artifacts.push({
+        outputPath: relativePath,
+        filename: basename(relativePath),
+        contentType: part.mimeType,
+        bytes: bytes.byteLength,
+        ...(size ? { width: size.width, height: size.height } : {}),
+        ...(flat ? { flat: true } : {}),
+      });
+    } catch (err) {
+      lines.push(`(A picture came back but could not be kept: ${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+  return { output: lines.join("\n"), artifacts };
+}
+
 // ─── Tool bridge ─────────────────────────────────────────────────────────────
 
 /**
@@ -155,7 +233,7 @@ function _registerBridgedTool(
 
   try {
     const bridged = {
-      async execute(args: Record<string, unknown>): Promise<ToolResult> {
+      async execute(args: Record<string, unknown>, ctx?: ToolContext): Promise<ToolResult> {
         const runCall = async (connection: McpClientConnection) =>
           // Wrap the remote call in its own span so an external MCP server's
           // latency is visible in the trace even if it ignores `_meta`, and
@@ -177,10 +255,20 @@ function _registerBridgedTool(
                 arguments: args,
                 ...(meta ? { _meta: meta } : {}),
               });
-              const output = (result.content as Array<{ type: string; text?: string }>)
-                .map(c => (c.type === "text" ? (c.text ?? "") : JSON.stringify(c)))
-                .join("\n");
-              return { success: true as const, output, metadata: { mcpServer: serverName, mcpTool: mcpToolName } };
+              const parts = (result.content ?? []) as McpContentPart[];
+              // Playwright's pictures stay in the answer: its guard reads the page a screenshot
+              // shows only after the call, and a file kept before that check would hold an
+              // internal page the guard then refuses (guardBrowserCall).
+              if (serverName === "playwright") {
+                const output = parts.map(c => (c.type === "text" ? (c.text ?? "") : JSON.stringify(c))).join("\n");
+                return { success: true as const, output, metadata: { mcpServer: serverName, mcpTool: mcpToolName } };
+              }
+              const { output, artifacts } = await readMcpAnswer(parts, serverName, mcpToolName, ctx);
+              return {
+                success: true as const,
+                output,
+                metadata: { mcpServer: serverName, mcpTool: mcpToolName, ...(artifacts.length > 0 ? { artifacts } : {}) },
+              };
             },
             SpanKind.CLIENT,
           );
@@ -240,9 +328,9 @@ function _registerBridgedTool(
       name: safeName,
       description: `[MCP:${serverName}] ${description}`,
       parameters: inputSchema,
-      execute: (args) => serverName === "playwright"
-        ? guardBrowserCall(mcpToolName, args, () => bridged.execute(args))
-        : bridged.execute(args),
+      execute: (args, ctx) => serverName === "playwright"
+        ? guardBrowserCall(mcpToolName, args, () => bridged.execute(args, ctx))
+        : bridged.execute(args, ctx),
     });
     log.debug({ safeName, serverName, mcpToolName }, "Bridged MCP tool registered");
   } catch (err) {
