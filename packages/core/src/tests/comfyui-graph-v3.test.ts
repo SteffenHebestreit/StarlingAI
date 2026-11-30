@@ -177,6 +177,32 @@ describe("runnableGraph", () => {
     expect(checkGraph(runnable, v3).errors).toEqual([]);
   });
 
+  // The official Pixal3D template sets its model switches from one "Switch to Trellis2" Boolean,
+  // false. Read as unset, the switch kept the TRELLIS.2 loader, an optional download: the
+  // catalogue called the template not ready and ComfyUI refused the GLB behind it.
+  it("resolves a switch set by a linked constant, and only by a constant", () => {
+    const catalog: NodeCatalog = {
+      ...v3,
+      PrimitiveBoolean: { category: "utilities/primitive", input: { required: { value: ["BOOLEAN", {}] } }, output: ["BOOLEAN"] },
+      BooleanNot: { category: "logic", input: { required: { value: ["BOOLEAN", {}] } }, output: ["BOOLEAN"] },
+    };
+    const linked: ApiGraph = { ...structuredClone(graph), "9": { class_type: "PrimitiveBoolean", inputs: { value: false } } };
+    linked["3"]!.inputs["switch"] = ["9", 0];
+    const { graph: runnable, skipped } = runnableGraph(linked, catalog);
+    expect(runnable["4"]!.inputs["source"]).toBe("the user's prompt");
+    expect(Object.keys(runnable).sort()).toEqual(["4", "5", "6", "7", "8"]);
+    expect(skipped[0]).toBe("switch 3 (off) resolved");
+
+    linked["9"]!.inputs["value"] = true;
+    expect(runnableGraph(linked, catalog).graph["4"]!.inputs["source"]).toEqual(["2", 0]);
+
+    // A node that computes its boolean is no constant: the switch stays for ComfyUI to decide.
+    linked["9"] = { class_type: "BooleanNot", inputs: { value: false } };
+    const computed = runnableGraph(linked, catalog).graph;
+    expect(computed["3"]).toBeDefined();
+    expect(computed["4"]!.inputs["source"]).toEqual(["3", 0]);
+  });
+
   it("follows a switch that is on, and gives an editor-drawn required input a value", () => {
     const on = structuredClone(graph);
     on["3"]!.inputs["switch"] = true;

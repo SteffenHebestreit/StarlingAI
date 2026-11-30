@@ -1312,8 +1312,10 @@ export function runnableGraph(graph: ApiGraph, catalog: NodeCatalog): { graph: A
   const skipped: string[] = [];
   for (const [id, node] of Object.entries(out)) {
     const inputs = node.inputs ?? {};
-    if (typeof inputs["switch"] !== "boolean" || !("on_true" in inputs || "on_false" in inputs)) continue;
-    const chosen = inputs["switch"] ? inputs["on_true"] : inputs["on_false"];
+    if (!("on_true" in inputs || "on_false" in inputs)) continue;
+    const on = fixedSwitchValue(inputs["switch"], out, catalog);
+    if (on === undefined) continue;
+    const chosen = on ? inputs["on_true"] : inputs["on_false"];
     if (chosen === undefined) continue;
     for (const other of Object.values(out)) {
       for (const [name, value] of Object.entries(other.inputs ?? {})) {
@@ -1321,7 +1323,7 @@ export function runnableGraph(graph: ApiGraph, catalog: NodeCatalog): { graph: A
       }
     }
     delete out[id];
-    skipped.push(`switch ${id} (${inputs["switch"] ? "on" : "off"}) resolved`);
+    skipped.push(`switch ${id} (${on ? "on" : "off"}) resolved`);
   }
   // An editor-drawn input the saved workflow carries no value for (ImageCompare's view): ComfyUI
   // still requires it, and refused the official image-edit template's compare node without it.
@@ -1346,6 +1348,23 @@ export function runnableGraph(graph: ApiGraph, catalog: NodeCatalog): { graph: A
   for (const id of unused) delete out[id];
   if (unused.length) skipped.push(`${unused.length} node(s) no output uses: ${unused.map((id) => `${id} ${graph[id]?.class_type ?? ""}`.trim()).join(", ")}`);
   return { graph: out, skipped };
+}
+
+/**
+ * A switch's value when nothing at run time can change it: a plain boolean, or a link to a
+ * constant that holds one (ComfyUI files its constants under the category "utilities/primitive";
+ * they hand their value out unchanged). The official Pixal3D template sets its three model
+ * switches from one "Switch to Trellis2" Boolean, false. Read only as a plain boolean, those
+ * switches kept the TRELLIS.2 loader, whose file is an optional download: the catalogue called
+ * the template not ready, and ComfyUI refused every output behind it, the saved GLB among them.
+ */
+function fixedSwitchValue(value: unknown, graph: ApiGraph, catalog: NodeCatalog): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (!isLink(value) || value[1] !== 0) return undefined;
+  const source = graph[value[0]];
+  if (!source || !/(^|\/)primitive$/i.test(catalog[source.class_type]?.category ?? "")) return undefined;
+  const held = Object.values(source.inputs ?? {});
+  return held.length === 1 && typeof held[0] === "boolean" ? held[0] : undefined;
 }
 
 const SETTING_NAMES = new Set(["steps", "cfg", "denoise", "width", "height", "megapixels", "aspect_ratio", "batch_size", "resolution", "length", "fps"]);
@@ -1433,7 +1452,8 @@ function classifiedInputs(graph: ApiGraph, catalog: NodeCatalog): ClassifiedInpu
     const node = graph[id]!;
     const def = catalog[node.class_type];
     if (!def) continue;
-    const isSwitch = typeof node.inputs["switch"] === "boolean";
+    const switchOn = "on_true" in node.inputs || "on_false" in node.inputs ? fixedSwitchValue(node.inputs["switch"], graph, catalog) : undefined;
+    const isSwitch = switchOn !== undefined;
     if (!running.has(id) && !isSwitch) continue;
     for (const input of nodeInputs(def, node.inputs)) {
       const value = node.inputs[input.name];
@@ -1444,7 +1464,7 @@ function classifiedInputs(graph: ApiGraph, catalog: NodeCatalog): ClassifiedInpu
         found.push({ group: /neg/i.test(input.name) || side === "negative" ? "negative prompt" : "prompt", id, input: input.name, value, conditioning: side !== null });
       };
       if (isSwitch) {
-        if (input.name === (node.inputs["switch"] ? "on_true" : "on_false") && typeof value === "string") addText();
+        if (input.name === (switchOn ? "on_true" : "on_false") && typeof value === "string") addText();
         continue;
       }
       if (input.config["control_after_generate"]) add("seed");

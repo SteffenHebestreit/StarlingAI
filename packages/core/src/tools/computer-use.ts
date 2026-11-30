@@ -431,8 +431,10 @@ registerTool({
         return ok("No computer nodes configured. Add nodes in computerUse.nodes in starlingai.json.");
       }
 
+      // A single-entry adapter has no node name: "(default)" is only how it is listed, and the
+      // agent that called computer_session_start(node: '(default)') got "node not found".
       const lines = entries.map((e) =>
-        `• ${e.name} — protocol: ${e.adapter}${e.host ? `, host: ${e.host}` : ""}${e.label && e.label !== e.name ? ` [${e.label}]` : ""}\n  → Connect with: computer_session_start(node: '${e.name}')`,
+        `• ${e.name} — protocol: ${e.adapter}${e.host ? `, host: ${e.host}` : ""}${e.label && e.label !== e.name ? ` [${e.label}]` : ""}\n  → Connect with: computer_session_start(${e.name === "(default)" ? `adapter: '${e.adapter}'` : `node: '${e.name}'`})`,
       );
       return ok(
         `Available computer nodes:\n${lines.join("\n")}\n\n` +

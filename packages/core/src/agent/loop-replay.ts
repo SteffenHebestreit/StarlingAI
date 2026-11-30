@@ -47,7 +47,9 @@ import { truncateToolAuditText } from "./sub-agent-interruption.js";
 
 /** Tools the brake never answers from a cache, as in agent/sub-agent.ts (isLiveStateTool, NEVER_REPLAYED_TOOLS). */
 function neverReplayed(tool: string): boolean {
-  return tool.startsWith("browser_") || tool.startsWith("computer_") || tool === "generate_image" || tool === "comfyui_run" || tool === "model3d_process";
+  const own = tool.replace(/^mcp__[a-z0-9_]+?__/i, "");
+  return own.startsWith("browser_") || own.startsWith("computer_") || tool.startsWith("mcp__blender__")
+    || tool === "generate_image" || tool === "comfyui_run" || tool === "model3d_process";
 }
 
 /** agent/sub-agent.ts IDEMPOTENT_TOOLS: the tools the A→B→A cache answers. A copy, because this module

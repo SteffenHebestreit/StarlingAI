@@ -585,6 +585,26 @@ describe("comfyui tools", () => {
     vi.stubGlobal("fetch", noFiles);
     const nothing = await call("comfyui_run", { workflow: "comfyui/fox.json" });
     expect(nothing.success).toBe(false);
-    expect(nothing.error).toContain("ComfyUI refused part of the workflow and nothing was saved");
+    expect(nothing.error).toContain("ComfyUI refused part of the workflow, and nothing that saves a result ran. Nothing this workflow makes was made:");
+  });
+
+  // The 3D template's GLB save was refused for a missing model file and only two previews ran
+  // (the background mask and the cropped picture); kept as the result, the agent reported them
+  // to the user as "the 3D model".
+  it("fails a run whose refusal took the saving output, when only previews ran, and keeps none of them", async () => {
+    await call("comfyui_workflow", { path: "comfyui/fox.json", start_from: "template:image_qwen_image_2_1_t2i" });
+    server.promptReply = () => new Response(JSON.stringify({
+      prompt_id: "p1",
+      node_errors: { "4": { class_type: "UNETLoader", dependent_outputs: ["10"], errors: [{ message: "Value not in list", details: "unet_name: 'other.safetensors' not in [...]", extra_info: { input_name: "unet_name" } }] } },
+    }), { status: 200 });
+    server.outputs = { "12": { images: [{ filename: "mask_00001_.png", subfolder: "", type: "temp" }, { filename: "crop_00001_.png", subfolder: "", type: "temp" }] } };
+
+    const result = await call("comfyui_run", { workflow: "comfyui/fox.json", output_name: "model" });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("nothing that saves a result ran (only 2 previews of steps along the way, not kept)");
+    expect(result.error).toContain("node 4 (UNETLoader).unet_name: Value not in list");
+    expect(result.error).toContain("Outputs that did not run: 10 SaveImage.");
+    expect(existsSync(join(tempDir, "generated", "comfyui", "model_1.png"))).toBe(false);
   });
 });

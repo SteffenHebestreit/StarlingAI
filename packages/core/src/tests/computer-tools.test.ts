@@ -377,6 +377,19 @@ describe("computer tools", () => {
     expect(sessions.output).toContain("Prefer computer_session_attach");
   });
 
+  // The listing said "computer_session_start(node: '(default)')" for a single-entry adapter, and
+  // the agent that did so got "Computer node '(default)' not found".
+  it("lists each target with a start call that works: a node by name, a default adapter by adapter", async () => {
+    const ctx = { sessionId: "controller-list", workspacePath: tempDir, approvalCallback: async () => true };
+    const listed = await executeTool("computer_list_nodes", {}, ctx);
+    expect(listed.output).toContain("computer_session_start(node: 'desktop')");
+    expect(listed.output).toContain("computer_session_start(adapter: 'remote_node')");
+    expect(listed.output).not.toContain("node: '(default)'");
+
+    const start = await executeTool("computer_session_start", { adapter: "remote_node" }, ctx);
+    expect(start.success).toBe(true);
+  });
+
   it("routes named remote_vnc nodes through the remote access sidecar", async () => {
     const ctx = {
       sessionId: "controller-sidecar",
