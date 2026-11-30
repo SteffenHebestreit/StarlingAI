@@ -1,6 +1,6 @@
 {
   "name": "@starlingai/web",
-  "version": "0.53.11",
+  "version": "0.53.12",
   "private": true,
   "type": "module",
   "scripts": {
