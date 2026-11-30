@@ -1,6 +1,6 @@
 {
   "name": "starlingai",
-  "version": "0.53.10",
+  "version": "0.53.11",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.6.0",
