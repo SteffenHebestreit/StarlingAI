@@ -46,7 +46,7 @@ What it can do, in this order:
 1. **Repair**, always: merges duplicate points, drops loose ones, fills small holes and points the normals outwards.
 2. **Turn** the model (`rotate_x_deg` and the y and z versions).
 3. **Size** it to `height_mm`, `width_mm`, `depth_mm` or `max_mm`. A print export needs a size. Without one, the agent uses 100 mm on the longest side and says so.
-4. **Watertight:** one closed shell, rebuilt by a voxel remesh. On by default for 3MF and STL. Loose crumbs left by the remesh are removed. The texture goes, which a print does not have anyway.
+4. **Watertight:** one closed shell. On by default for 3MF and STL. A model that is already closed and in one piece after the repair is kept as it is, so a 12-triangle cube stays a 684-byte STL. An open or split one, or any model when `detail_mm` is given, is rebuilt by a voxel remesh, and the loose crumbs it leaves are removed. The rebuild drops the texture, which a print does not have anyway.
 5. **Flat base** (`flat_base_mm`): cuts the bottom off so the model stands on a flat face.
 6. **Reduce** to `max_triangles` (keeps the texture). Print exports are held to 600,000 triangles by default.
 7. **Quads** (`quad_faces`): rebuilt with QuadriFlow for editing or rigging; the texture goes.
@@ -68,7 +68,9 @@ STL and 3MF open in the chat's 3D viewer too, standing upright in matte grey.
 
 ### Measured (toy robot, 700k triangles in, Core i7-13700K, 24 threads for Docker)
 
-- Repair, 120 mm, watertight at 0.2 mm, 1 mm flat base, 3MF + STL, preview: 32 s. The result: 600,000 triangles, one piece, 63.7 cm³, thinnest sampled wall 0.15 mm (one spot; 5% under 2.9 mm), STL 30 MB, 3MF 7.5 MB.
+- Repair, 120 mm, watertight rebuild at 0.2 mm (`detail_mm`), 1 mm flat base, 3MF + STL, preview: 32 s. The result: 600,000 triangles, one piece, 63.7 cm³, thinnest sampled wall 0.15 mm (one spot; 5% under 2.9 mm), STL 30 MB, 3MF 7.5 MB.
+- The same without `detail_mm`: the generated model is closed after the repair, so it keeps its own geometry. 1 mm flat base and 3MF: 28 s, still one closed piece of 63.7 cm³.
+- A closed 20 mm cube scaled to 40 mm, 3MF + STL: 2.8 s, 12 triangles, an STL of 684 bytes and a volume of 63,998.5 mm³ (40³ = 64,000).
 - Reduce to 100,000 triangles with the texture, then GLB, FBX, USDZ, OBJ and PLY: 17 s.
 - QuadriFlow to 8,000 quads: 18 s.
 

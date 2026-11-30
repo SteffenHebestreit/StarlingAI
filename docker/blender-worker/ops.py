@@ -548,7 +548,15 @@ def main():
             millimetres = True
             result["steps"].append(f"scaled: {job['size']['axis']} {job['size']['mm']} mm")
         to_floor(obj)
-        if job.get("watertight"):
+        # A closed single piece is printable as it is: remeshing it anyway turned a 12-triangle
+        # cube into 600,000 voxel triangles and a 30 MB STL. Only an open or split model, or an
+        # explicit detail size, is rebuilt.
+        # The report welds seams on a copy; only a repaired mesh is welded itself.
+        closed = report(obj, millimetres)
+        already_closed = job.get("repair", True) and closed["watertight"] and closed["separate_parts"] == 1
+        if job.get("watertight") and already_closed and not job.get("detail_mm"):
+            result["steps"].append("already watertight and in one piece: kept as it is")
+        elif job.get("watertight"):
             voxel = watertight(obj, job.get("detail_mm"))
             textured = False
             crumbs = drop_debris(obj)
@@ -568,8 +576,10 @@ def main():
                 if quad["faces_after"] != quad["faces_before"] else "quad remesh did NOT run (QuadriFlow left the mesh as it was)"
             )
         if job.get("max_triangles"):
+            had = triangle_count(obj)
             count = reduce_to(obj, int(job["max_triangles"]))
-            result["steps"].append(f"reduced to {count} triangles")
+            if count < had:
+                result["steps"].append(f"reduced to {count} triangles")
         to_floor(obj)
         result["after"] = report(obj, millimetres)
         note("processed")
