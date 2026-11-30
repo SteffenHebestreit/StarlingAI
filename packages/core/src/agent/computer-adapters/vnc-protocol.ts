@@ -16,7 +16,7 @@
  */
 
 import { Socket } from "node:net";
-import { createCipheriv } from "node:crypto";
+import { desEncryptBlock } from "./des.js";
 import { deflate, deflateSync } from "node:zlib";
 import { promisify } from "node:util";
 import { Buffer } from "node:buffer";
@@ -220,19 +220,9 @@ function deriveVncDesKey(password: string): Buffer {
 
 function vncDesEncrypt(challenge: Buffer, password: string): Buffer {
   const key = deriveVncDesKey(password);
-  // ECB mode, encrypt two 8-byte blocks
-  const result = Buffer.alloc(16);
-  const cipher1 = createCipheriv("des-ecb", key, null);
-  cipher1.setAutoPadding(false);
-  cipher1.update(challenge.subarray(0, 8)).copy(result, 0);
-  cipher1.final(); // discard
-
-  const cipher2 = createCipheriv("des-ecb", key, null);
-  cipher2.setAutoPadding(false);
-  cipher2.update(challenge.subarray(8, 16)).copy(result, 8);
-  cipher2.final(); // discard
-
-  return result;
+  // ECB: each 8-byte half of the challenge on its own. Not node:crypto's des-ecb: OpenSSL 3
+  // (Node 17+) keeps DES in its legacy provider and refused it, so no password session started.
+  return Buffer.concat([desEncryptBlock(key, challenge.subarray(0, 8)), desEncryptBlock(key, challenge.subarray(8, 16))]);
 }
 
 // ── Stream Reader ─────────────────────────────────────────────────────────────

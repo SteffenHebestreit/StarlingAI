@@ -87,9 +87,12 @@ fi
 python3 -c "
 import os, struct, sys
 pw = os.environ.get('VNC_PASSWORD', 'starling').encode('latin-1')[:8].ljust(8, b'\x00')
-# VNC reverses the bits of each key byte before DES
-key = bytes(int('{:08b}'.format(b)[::-1], 2) for b in pw)
-# DES-ECB encrypt 8 zero bytes — minimal pure-Python DES (single block)
+# The passwd file is the password itself, DES-encrypted with VNC's fixed key (d3des key
+# {23,82,107,6,35,78,88,7}, bit-reversed per byte for standard DES), as vncpasswd writes it.
+# It used to hold DES(key = password, 8 zero bytes) with a wrong S-box 8: the server then
+# expected a password nobody knew, and every VNC login failed.
+VNC_FIXED_KEY = bytes.fromhex('e84ad660c4721ae0')
+# Minimal pure-Python DES (one block, encryption only)
 def des_encrypt(key8, block8):
     def bits(bs): return [(bs[i>>3]>>(7-(i&7)))&1 for i in range(len(bs)*8)]
     def frombits(b):
@@ -110,7 +113,7 @@ def des_encrypt(key8, block8):
      [2,12,4,1,7,10,11,6,8,5,3,15,13,0,14,9,14,11,2,12,4,7,13,1,5,0,15,10,3,9,8,6,4,2,1,11,10,13,7,8,15,9,12,5,6,3,0,14,11,8,12,7,1,14,2,13,6,15,0,9,10,4,5,3],
      [12,1,10,15,9,2,6,8,0,13,3,4,14,7,5,11,10,15,4,2,7,12,9,5,6,1,13,14,0,11,3,8,9,14,15,5,2,8,12,3,7,0,4,10,1,13,11,6,4,3,2,12,9,5,15,10,11,14,1,7,6,0,8,13],
      [4,11,2,14,15,0,8,13,3,12,9,7,5,10,6,1,13,0,11,7,4,9,1,10,14,3,5,12,2,15,8,6,1,4,11,13,12,3,7,14,10,15,6,8,0,5,9,2,6,11,13,8,1,4,10,7,9,5,0,15,14,2,3,12],
-     [13,2,8,4,6,15,11,1,10,9,3,14,5,0,12,7,1,15,13,8,10,3,7,4,12,5,6,2,0,14,9,11,7,0,9,3,4,6,10,2,8,5,14,12,11,15,1,13,11,14,4,1,13,2,0,11,3,8,9,4,5,10,12,7],
+     [13,2,8,4,6,15,11,1,10,9,3,14,5,0,12,7,1,15,13,8,10,3,7,4,12,5,6,11,0,14,9,2,7,11,4,1,9,12,14,2,0,6,10,13,15,3,5,8,2,1,14,7,4,10,8,13,15,12,9,0,3,5,6,11],
     ]
     P=[16,7,20,21,29,12,28,17,1,15,23,26,5,18,31,10,2,8,24,14,32,27,3,9,19,13,30,6,22,11,4,25]
     SHIFTS=[1,1,2,2,2,2,2,2,1,2,2,2,2,2,2,1]
@@ -140,7 +143,7 @@ def des_encrypt(key8, block8):
     cipher=[combined[i-1]for i in FP]
     return frombits(cipher)
 with open('/home/agent/.vnc/passwd','wb') as f:
-    f.write(des_encrypt(key, b'\x00'*8))
+    f.write(des_encrypt(VNC_FIXED_KEY, pw))
 " && chmod 600 /home/agent/.vnc/passwd
 exec /usr/bin/supervisord -c /etc/supervisor/conf.d/desktop.conf
 ENTRY
