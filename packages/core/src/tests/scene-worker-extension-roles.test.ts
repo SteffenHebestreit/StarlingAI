@@ -82,7 +82,7 @@ const pat = testAccount("pat", "patient");
 // A role nobody declares: a typo of "doctor".
 const tom = testAccount("tom", "docter");
 
-const ENV_KEYS = ["SAI_CONFIG_PATH", "SAI_EXTENSIONS_DIR", "SAI_JOB_WAKE_DISABLED", "SAI_SESSION_STORE", "SAI_AUDIT_LOG"] as const;
+const ENV_KEYS = ["SAI_CONFIG_PATH", "SAI_EXTENSIONS_DIR", "SAI_JOB_WAKE_DISABLED", "SAI_SESSION_STORE", "SAI_AUDIT_LOG", "SAI_PRODUCT_FILE"] as const;
 const savedEnv = new Map<string, string | undefined>();
 const dirs: string[] = [];
 /** The role each turn's session held, by the session's user. */
@@ -172,6 +172,13 @@ const signalListeners = { SIGINT: [] as Array<(...args: unknown[]) => void>, SIG
 beforeEach(() => {
   for (const key of ENV_KEYS) savedEnv.set(key, process.env[key]);
   delete process.env["SAI_JOB_WAKE_DISABLED"];
+  // A product that requires no extension, whatever product.json this checkout has: a fork's
+  // requiredExtensions name an extension these deployments do not hold, and the worker would refuse to
+  // start (extension-hosts.test.ts covers that refusal).
+  const product = mkdtempSync(join(tmpdir(), "sai-worker-ext-roles-product-"));
+  dirs.push(product);
+  writeFileSync(join(product, "product.json"), JSON.stringify({ name: "Upstream" }), "utf8");
+  process.env["SAI_PRODUCT_FILE"] = join(product, "product.json");
   signalListeners.SIGINT = process.listeners("SIGINT") as Array<(...args: unknown[]) => void>;
   signalListeners.SIGTERM = process.listeners("SIGTERM") as Array<(...args: unknown[]) => void>;
   vi.resetModules();
