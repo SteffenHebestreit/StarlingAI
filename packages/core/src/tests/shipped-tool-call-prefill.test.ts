@@ -132,10 +132,10 @@ describe("the shipped default model sends the prefilled tool call the orchestrat
   it("names the qwen-xml syntax for its primary and its fallback, and for no other id", async () => {
     const { toolCallPrefillSyntaxFor } = await import("../providers/lmstudio.js");
     const model = shippedDefaultModel();
-    // Each id must be a Qwen3.5/3.6 served by llama.cpp's Qwen3-Coder handler: an opener another
-    // model's grammar does not take fails the request.
-    expect(model.primary).toMatch(/^lmstudio\/qwen(?:-27b)?$/);
-    expect(model.fallback).toMatch(/^lmstudio\/qwen(?:-27b)?$/);
+    // Each id must be a Qwen served through llama.cpp's Qwen3-Coder XML tool-call syntax (Qwen3.5/3.6,
+    // and Qwen4 since 2026-12-04): an opener another model's grammar does not take fails the request.
+    expect(model.primary).toMatch(/^lmstudio\/qwen(?:4-35b-a3b)?$/);
+    expect(model.fallback).toMatch(/^lmstudio\/qwen(?:4-35b-a3b)?$/);
     expect(model.cloudFallback).toBeUndefined();
     expect(model.toolCallPrefill).toEqual({ [model.primary]: "qwen-xml", [model.fallback!]: "qwen-xml" });
     // Each endpoint of the chain is a config with its own id as primary (createChatProvider).
@@ -204,7 +204,7 @@ describe("a model id that replaces the shipped one gets no opener", () => {
   });
 
   it("an env pin that names a shipped id keeps the opener", async () => {
-    for (const id of ["lmstudio/qwen", "lmstudio/qwen-27b"]) {
+    for (const id of ["lmstudio/qwen", "lmstudio/qwen4-35b-a3b"]) {
       const { model, createChatProvider } = await loadShipped({ SAI_PRIMARY_MODEL: id });
       const bodies = await send(createChatProvider(model), FORCED_BUILD);
       expect(bodies).toHaveLength(1);

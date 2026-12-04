@@ -579,7 +579,7 @@ describe("a refused prefill: the call is retried once without it, and the endpoi
     const { provider: refusing } = mockProvider(QWEN_XML, refusePrefilled);
     await refusing.complete(messages, tools, undefined, FORCED_PREFILLED);
 
-    const { provider: other, bodies } = mockProvider({ ...QWEN_XML, primary: "lmstudio/qwen/qwen3.6-27b" });
+    const { provider: other, bodies } = mockProvider({ ...QWEN_XML, primary: "lmstudio/qwen4-35b-a3b" });
     await other.complete(messages, tools, undefined, FORCED_PREFILLED);
 
     expect(lastWireMessage(bodies[0]!)).toEqual({ role: "assistant", content: PREFILL_OPENER });
