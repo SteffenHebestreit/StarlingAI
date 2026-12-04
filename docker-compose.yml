@@ -422,18 +422,23 @@ services:
       # accepts json_schema/text), so disable JSON mode — engram still parses the
       # JSON object out of the plain text reply.
       - LLM_JSON_MODE=${ENGRAM_LLM_JSON_MODE:-false}
-      # Per-chunk metadata extraction (the high-volume, low-difficulty LLM call) is split
-      # OFF the strong LLM_MODEL onto a tiny fast model for "best quality + speed": the LLM
-      # extractor keeps semantic keywords/summaries (better graph than statistical `yake`),
-      # but runs them on qwen3-0.6b with json_schema constrained decoding — measured ~0.33s
-      # warm vs ~6-8s on the 35B, valid JSON guaranteed, and the schema constraint suppresses
-      # chain-of-thought (the only reasoning-off that this LM Studio honours; it rejects
-      # json_object). HyDE/contextual/community still use the strong LLM_MODEL above. Short
-      # chunks (< MIN_CHARS) skip the round trip and fall back to statistical yake.
+      # Per-chunk metadata extraction (the high-volume, low-difficulty LLM call): semantic
+      # keywords + a one-line summary per chunk, a better graph than statistical `yake`.
+      # It runs on the same `qwen` selector with thinking OFF (reasoning_effort "none") and
+      # json_schema constrained decoding. The old default, qwen3-0.6b, was never served by
+      # llama-swap: every chunk 404'd and silently fell back to yake. Measured on Qwen4 with
+      # engram's own extraction body (2026-12-04): 3/3 valid JSON, 0 reasoning, ~110
+      # completion tokens, ~3.7 s a chunk. 96 max tokens cut all three off (finish "length",
+      # invalid JSON -> yake), hence 256. Never pair enable_thinking:false with an effort
+      # other than "none": Qwen4 answers that with HTTP 500. Concurrency 2 keeps a KB crawl
+      # from taking four of the cluster's slots away from the agents. Short chunks
+      # (< MIN_CHARS) skip the round trip and use yake.
       - METADATA_EXTRACTOR=${ENGRAM_METADATA_EXTRACTOR:-default}
-      - EXTRACTION_LLM_MODEL=${ENGRAM_EXTRACTION_LLM_MODEL:-qwen3-0.6b}
+      - EXTRACTION_LLM_MODEL=${ENGRAM_EXTRACTION_LLM_MODEL:-qwen}
+      - 'EXTRACTION_EXTRA_BODY=${ENGRAM_EXTRACTION_EXTRA_BODY:-{"reasoning_effort":"none"}}'
       - EXTRACTION_RESPONSE_FORMAT=${ENGRAM_EXTRACTION_RESPONSE_FORMAT:-json_schema}
-      - EXTRACTION_MAX_TOKENS=${ENGRAM_EXTRACTION_MAX_TOKENS:-96}
+      - EXTRACTION_MAX_TOKENS=${ENGRAM_EXTRACTION_MAX_TOKENS:-256}
+      - EXTRACTION_CONCURRENCY=${ENGRAM_EXTRACTION_CONCURRENCY:-2}
       - EXTRACTION_MIN_CHARS=${ENGRAM_EXTRACTION_MIN_CHARS:-200}
       # Qwen3-Reranker-0.6B via the shared `reranker` GPU service (the measured
       # +3.15/+3.84 nDCG@10 upgrade) — the same reranker the gateway uses.
