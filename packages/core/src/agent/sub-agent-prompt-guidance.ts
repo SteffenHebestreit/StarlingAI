@@ -10,6 +10,7 @@
  */
 
 import { getConfig } from "../config/loader.js";
+import { resolveModelProfile } from "../providers/model-profiles.js";
 import { withoutPlanStepTurnContext } from "./plan-step-task.js";
 
 export const ORCHESTRATION_DISCOVERY_TOOL_NAMES = new Set<string>([
@@ -623,7 +624,8 @@ export function isDirectRemoteCliTask(agentName: string, task: string): boolean 
 }
 
 export function buildModelExecutionGuidance(modelId: string | undefined, enableThinking: boolean | undefined): string {
-  if (!modelId || !modelId.toLowerCase().includes("gemma-4-e4b-it")) {
+  // The model's profile names the block (built in for gemma-4-e4b-it, providers/model-profiles.ts).
+  if (!modelId || resolveModelProfile(modelId).promptGuidance !== "compact-specialist") {
     return "";
   }
 

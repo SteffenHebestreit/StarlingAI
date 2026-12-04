@@ -206,6 +206,15 @@ export function getConfig(): Config {
   return _config;
 }
 
+/**
+ * The config already in force, or null when none has been loaded. Never loads one: for code on
+ * every model call (providers/model-profiles.ts) that reads an optional section and must not pull
+ * the workspace's config into a process, or a unit test, that never asked for it.
+ */
+export function peekConfig(): Config | null {
+  return _config;
+}
+
 export function watchConfig(onChange: (config: Config, changedSections: string[]) => void): void {
   clearConfigWatchers();
 

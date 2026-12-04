@@ -65,6 +65,7 @@ import { currentCallAttribution, currentRequestContext } from "../runtime/reques
 import { recordTurnModelCall } from "../agent/turn-metrics.js";
 import { logAudit } from "../audit/logger.js";
 import { readServerTimings } from "../providers/lmstudio.js";
+import { resolveModelProfile } from "../providers/model-profiles.js";
 import type { MultimodalImageGenerationConfig } from "../config/schemas/multimodal.js";
 import { deriveSharedSessionId } from "./memory.js";
 import { resolveProviderEndpointForModel } from "../providers/index.js";
@@ -1874,8 +1875,9 @@ export async function analyzeImageBytes(bytes: Uint8Array, contentType: string, 
 
   // Disable thinking mode for vision calls — models like Qwen3.5 default
   // to thinking-on, which consumes most of max_tokens on <think> reasoning
-  // and leaves the actual content field empty.
-  const needsThinkingOff = /(qwen|gemma-4)/i.test(modelId);
+  // and leaves the actual content field empty. Which models: their profile's
+  // vision.disableThinking (built in for Qwen and Gemma 4, providers/model-profiles.ts).
+  const needsThinkingOff = resolveModelProfile(modelId).visionDisableThinking;
 
   // ONE provider_model_call ROW PER VISION CALL, shaped like the chat provider's.
   //

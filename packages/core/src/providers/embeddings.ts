@@ -7,6 +7,7 @@
  * Gracefully falls back to keyword search if no embedding model is available.
  */
 import type { LMStudioProvider } from "./lmstudio.js";
+import { resolveModelProfile } from "./model-profiles.js";
 import type { SubAgentConfig } from "../config/schema.js";
 import { childLogger } from "../logger.js";
 import { createHash } from "node:crypto";
@@ -848,15 +849,14 @@ export async function computeTextEmbeddings(texts: string[]): Promise<Array<Floa
  * and stays bare, including both sides of a query-to-query comparison such as the trajectory
  * cache. The flag is part of the cache key, so the two forms cannot collide.
  *
- * Gated on the model actually being a Qwen3 embedding model: the format is that family's
- * convention, and prepending it to a model that was not trained on it is just noise in the input.
+ * Gated on the model's profile naming a query instruction (the built-in "qwen3-embedding"
+ * profile does, providers/model-profiles.ts): the format is that family's convention, and
+ * prepending it to a model that was not trained on it is just noise in the input.
  */
-const QWEN3_EMBED_INSTRUCTION =
-  "Given a web search query, retrieve relevant passages that answer the query";
-
 export function wrapEmbeddingQueryForModel(text: string, model: string): string {
-  if (!/qwen\d*[-.]?\d*-?embedding/i.test(model)) return text;
-  return `Instruct: ${QWEN3_EMBED_INSTRUCTION}\nQuery: ${text}`;
+  const instruction = resolveModelProfile(model).embeddingQueryInstruction;
+  if (!instruction) return text;
+  return `Instruct: ${instruction}\nQuery: ${text}`;
 }
 
 async function getOrComputeQueryEmbedding(
