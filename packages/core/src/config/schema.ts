@@ -1071,6 +1071,15 @@ export const SubAgentConfigSchema = z.object({
    * the swarm itself.
    */
   workspaceAccess: z.enum(["full", "generated"]).optional(),
+  /**
+   * The agent answers from an authoritative source of its own, one the web does not hold: a
+   * deployment's own documents (a practice's procedures, a company handbook) read by a tool only
+   * this agent has. On a source-sensitive turn a delegation that names it keeps its agent and its
+   * task, instead of being rewritten into the web-research frame and redirected to a researcher
+   * that cannot read that source (agent/authoritative-source.ts). The operator's vouch: honoured
+   * from configuration only, never from a promoted agent.
+   */
+  authoritativeSource: z.boolean().optional(),
 });
 
 export const SubAgentsSchema = z.record(z.string(), SubAgentConfigSchema);
