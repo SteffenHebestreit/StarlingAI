@@ -34,6 +34,8 @@ const state = {
   saved: [{ id: "luna", name: "Luna", model_used: BIG_BASE }] as Array<Record<string, unknown>>,
   trainingEnabled: true,
   designFails: false,
+  /** The service reports the loaded model as an object ({ id, name, ... }); an older one sent the bare id. */
+  bareId: false,
 };
 
 async function readRequest(req: IncomingMessage): Promise<Seen> {
@@ -72,7 +74,7 @@ beforeAll(async () => {
     if (method === "GET" && path === "/api/providers/qwen3/models") {
       return json(res, {
         provider: "qwen3",
-        current_model: state.current,
+        current_model: state.bareId || !state.current ? state.current : { id: state.current, name: "loaded", capabilities: [] },
         models: [
           { id: BASE, capabilities: ["voice_clone"] },
           { id: BIG_BASE, capabilities: ["voice_clone"] },
@@ -113,6 +115,7 @@ beforeEach(() => {
   state.current = BASE;
   state.trainingEnabled = true;
   state.designFails = false;
+  state.bareId = false;
 });
 
 const hub = () => ({ baseUrl, timeoutMs: 5_000 });
@@ -162,6 +165,13 @@ describe("designing a voice", () => {
     expect(selects()).toEqual([DESIGN, BASE]);
     expect(state.current).toBe(BASE);
     expect(seen.find((entry) => entry.path.endsWith("/voice-design"))?.json).toEqual({ text: "Hallo", voice_description: "warm, calm", lang: "de" });
+  });
+
+  it("reads the loaded model from a bare id as well", async () => {
+    state.bareId = true;
+    state.current = BIG_BASE;
+    await designHubVoice(hub(), { description: "x", text: "y" });
+    expect(selects()).toEqual([DESIGN, BIG_BASE]);
   });
 
   it("loads the model back even when the design fails", async () => {

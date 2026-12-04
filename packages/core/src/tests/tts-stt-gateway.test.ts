@@ -22,6 +22,27 @@ const seen: Seen[] = [];
 let server: Server;
 let baseUrl = "";
 
+/**
+ * The qwen3 engine holds one model, and a saved voice plays only on the Base model it was saved
+ * with (2026-12-04: the service's own page had loaded 1.7B CustomVoice for a built-in speaker, and
+ * every Listen failed with "does not support voice clone"; Luna, saved with 0.6B Base, is refused
+ * by 1.7B Base too). The fake answers as the service does.
+ */
+const SMALL_BASE = "Qwen/Qwen3-TTS-12Hz-0.6B-Base";
+const BIG_BASE = "Qwen/Qwen3-TTS-12Hz-1.7B-Base";
+const CUSTOM = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice";
+const MODELS = [
+  { id: BIG_BASE, capabilities: ["tts", "voice_clone"] },
+  { id: SMALL_BASE, capabilities: ["tts", "voice_clone"] },
+  { id: CUSTOM, capabilities: ["tts", "custom_voice"] },
+  { id: "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign", capabilities: ["tts", "voice_design"] },
+];
+const SAVED = [
+  { id: "anna", name: "Anna", language: "German", model_used: BIG_BASE },
+  { id: "luna", name: "Luna", language: "German", model_used: SMALL_BASE },
+];
+let current: string | null = SMALL_BASE;
+
 async function readRequest(req: IncomingMessage): Promise<Seen> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk as Buffer);
@@ -37,13 +58,25 @@ async function readRequest(req: IncomingMessage): Promise<Seen> {
   return entry;
 }
 
-const json = (res: ServerResponse, body: unknown) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify(body)); };
+const json = (res: ServerResponse, body: unknown, status = 200) => {
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(body));
+};
 
 beforeAll(async () => {
   server = createServer(async (req, res) => {
     const entry = await readRequest(req);
     seen.push(entry);
-    if (req.method === "POST" && (entry.path === "/api/tts" || entry.path.startsWith("/api/providers/qwen3/saved-voices/"))) {
+    const savedTts = /^\/api\/providers\/qwen3\/saved-voices\/([^/]+)\/tts$/.exec(entry.path);
+    if (req.method === "POST" && savedTts) {
+      const voice = SAVED.find((saved) => saved.id === savedTts[1]);
+      if (!voice) return json(res, { detail: `Voice '${savedTts[1]}' not found` }, 404);
+      if (!MODELS.find((model) => model.id === current)?.capabilities.includes("voice_clone")) {
+        return json(res, { detail: `Current model '${current}' does not support voice clone. Please switch to a Base model.` }, 400);
+      }
+      if (current !== voice.model_used) return json(res, { detail: `Voice '${voice.name}' was saved with another model size.` }, 400);
+    }
+    if (req.method === "POST" && (entry.path === "/api/tts" || savedTts)) {
       res.writeHead(200, { "Content-Type": "audio/wav" });
       res.end(Buffer.from("RIFF"));
       return;
@@ -54,8 +87,14 @@ beforeAll(async () => {
     if (entry.path === "/api/providers/piper/voices") {
       return json(res, { voices: [{ id: "de_DE-thorsten-medium", name: "de_DE-thorsten-medium", language: "de_DE", kind: "default" }] });
     }
-    if (entry.path === "/api/providers/qwen3/saved-voices") {
-      return json(res, { provider: "qwen3", voices: [{ id: "luna", name: "Luna", language: "German" }] });
+    if (entry.path === "/api/providers/qwen3/saved-voices") return json(res, { provider: "qwen3", voices: SAVED });
+    // The service reports the loaded model as an object, not a bare id.
+    if (entry.path === "/api/providers/qwen3/models") {
+      return json(res, { provider: "qwen3", current_model: current ? { id: current, name: current } : null, models: MODELS });
+    }
+    if (req.method === "POST" && entry.path === "/api/providers/qwen3/models/select") {
+      current = String(entry.json?.["model"]);
+      return json(res, { provider: "qwen3", model: { id: current } });
     }
     res.writeHead(404, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ detail: "not found" }));
@@ -69,7 +108,13 @@ afterAll(() => {
   server.close();
 });
 
-beforeEach(() => { seen.length = 0; });
+beforeEach(() => {
+  seen.length = 0;
+  current = SMALL_BASE;
+});
+
+const paths = () => seen.map((entry) => entry.path);
+const selected = () => seen.filter((entry) => entry.path.endsWith("/models/select")).map((entry) => entry.json?.["model"]);
 
 describe("voice references", () => {
   it("name an engine's voice, or a saved voice, and nothing without an engine", () => {
@@ -101,7 +146,30 @@ describe("requestHubSpeech", () => {
   it("speaks a saved voice at its saved-voice route, with the language as `lang`", async () => {
     const response = await requestHubSpeech({ ...connection(), text: "Einen Moment.", language: "de-DE", voice: { kind: "saved", id: "luna" } });
     expect(response.status).toBe(200);
-    expect(seen[0]).toEqual({ path: "/api/providers/qwen3/saved-voices/luna/tts", form: { text: "Einen Moment.", lang: "de" } });
+    expect(seen).toEqual([{ path: "/api/providers/qwen3/saved-voices/luna/tts", form: { text: "Einen Moment.", lang: "de" } }]);
+  });
+
+  it("found a model that speaks no saved voice loaded, loads the voice's own and speaks", async () => {
+    current = CUSTOM;
+    const response = await requestHubSpeech({ ...connection(), text: "Hallo.", language: "de", voice: { kind: "saved", id: "luna" } });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("RIFF");
+    expect(selected()).toEqual([SMALL_BASE]);
+    expect(paths().filter((path) => path.endsWith("/tts"))).toHaveLength(2);
+  });
+
+  it("loads the Base model of the voice's size: a voice saved with 1.7B is refused by 0.6B", async () => {
+    const response = await requestHubSpeech({ ...connection(), text: "Hallo.", language: "de", voice: { kind: "saved", id: "anna" } });
+    expect(response.status).toBe(200);
+    expect(selected()).toEqual([BIG_BASE]);
+  });
+
+  it("a refusal no model fixes (an unknown voice) comes back as the service sent it, nothing switched", async () => {
+    const response = await requestHubSpeech({ ...connection(), text: "Hallo.", language: "de", voice: { kind: "saved", id: "nobody" } });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ detail: "Voice 'nobody' not found" });
+    expect(selected()).toEqual([]);
+    expect(paths().filter((path) => path.endsWith("/tts"))).toHaveLength(1);
   });
 
   it("speaks an engine's voice at /api/tts, as WAV, in the request's language", async () => {
@@ -124,6 +192,7 @@ describe("fetchHubVoiceCatalog", () => {
     expect(catalog.engines).toEqual(["piper", "qwen3"]);
     expect(catalog.voices).toEqual([
       { id: "piper:de_DE-thorsten-medium", name: "de_DE-thorsten-medium", engine: "piper", kind: "builtin", language: "de_DE" },
+      { id: "saved:anna", name: "Anna", engine: "qwen3", kind: "saved", language: "German" },
       { id: "saved:luna", name: "Luna", engine: "qwen3", kind: "saved", language: "German" },
     ]);
   });
