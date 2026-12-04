@@ -6,7 +6,7 @@ import { getGuardrails } from "./store.js";
 import { credentialStoreRevision, getCredential, listCredentialNames } from "../credentials/store.js";
 import { getConfig } from "../config/loader.js";
 import { isSecretConfigKey, isSecretReference } from "../gateway/config-secrets.js";
-import { getExtensionGuardrailHooks } from "../extension/index.js";
+import { getExtensionGuardrailHooks, type OutputCheckContext, type OutputSurface } from "../extension/index.js";
 
 export interface OutputScanResult {
   safe: boolean;
@@ -165,8 +165,14 @@ function knownSecretValues(): string[] {
   return _knownSecrets.values;
 }
 
-export function scanOutput(output: string): OutputScanResult {
+/**
+ * `options.surface`: where the text goes, for the extensions' hooks (ExtensionGuardrailHooks.checkOutput): the
+ * model's answer to the person (`response`, the default), a tool's result on its way into a model's context
+ * (`tool_output`), or a value of an audit row (`audit`). The built-in stages are the same on every surface.
+ */
+export function scanOutput(output: string, options: { surface?: OutputSurface } = {}): OutputScanResult {
   if (!output) return { safe: true };
+  const context: OutputCheckContext = { surface: options.surface ?? "response" };
 
   let result = output;
   const detected: string[] = [];
@@ -202,7 +208,7 @@ export function scanOutput(output: string): OutputScanResult {
   for (const { extension, hooks } of getExtensionGuardrailHooks()) {
     if (!hooks.checkOutput) continue;
     try {
-      const hookResult = hooks.checkOutput(result);
+      const hookResult = hooks.checkOutput(result, context);
       if (typeof hookResult.redacted === "string") {
         if (hookResult.redacted !== result) detected.push(`ext:${extension}`);
         result = hookResult.redacted;

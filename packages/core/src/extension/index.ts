@@ -123,8 +123,21 @@ export interface ExtensionRoleDef {
 export interface ExtensionGuardrailHooks {
   /** Layer 1 — user input before it reaches the LLM. */
   checkInput?: (input: string) => GuardrailResult;
-  /** Layer 3 — model output before it reaches the user. May rewrite via `redacted`. */
-  checkOutput?: (output: string) => GuardrailResult & { redacted?: string };
+  /**
+   * Layer 3 — a text on its way out (guardrails/output.ts scanOutput). May rewrite via `redacted`. `context.surface`
+   * says where it goes: the model's answer to the person (`response`), a tool's result on its way into a model's
+   * context (`tool_output`), or a value of an audit row (`audit`). Redaction belongs on every surface; a rule about
+   * what the person reads (a label an answer must carry, a warning in front of it) belongs on `response` only: put in
+   * front of a tool's result it reads as the tool's failure, and in an audit row it changes the record.
+   */
+  checkOutput?: (output: string, context: OutputCheckContext) => GuardrailResult & { redacted?: string };
+}
+
+/** Where a text the output guardrail scans is going (ExtensionGuardrailHooks.checkOutput). */
+export type OutputSurface = "response" | "tool_output" | "audit";
+
+export interface OutputCheckContext {
+  surface: OutputSurface;
 }
 
 /**
