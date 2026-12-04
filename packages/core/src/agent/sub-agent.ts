@@ -2704,7 +2704,7 @@ function firstToolErrorLine(result: ToolResult): string {
   const text = result.error?.trim() || result.output.trim();
   // Redact BEFORE cutting: a secret that straddles the cut would keep a prefix too short for any
   // pattern to recognise, and this line travels to the browser and into stored metadata.
-  const scan = scanOutput(text);
+  const scan = scanOutput(text, { surface: "tool_output" });
   const redacted = !scan.safe && scan.redacted ? scan.redacted : text;
   const line = (redacted.split(/\r?\n/).find((entry) => entry.trim()) ?? "").trim().slice(0, 240);
   return neutralizeToolResultFraming(line);
@@ -8397,7 +8397,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         }
 
         // Redact any secrets leaked into the tool output before the sub-agent sees it.
-        const toolOutputScan = scanOutput(resultContent);
+        const toolOutputScan = scanOutput(resultContent, { surface: "tool_output" });
         if (!toolOutputScan.safe && toolOutputScan.redacted) {
           resultContent = toolOutputScan.redacted;
           logAudit(
