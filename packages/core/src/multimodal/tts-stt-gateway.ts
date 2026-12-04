@@ -15,6 +15,7 @@ import {
   upstreamHeaders,
   upstreamUrl,
 } from "../gateway/upstream-http.js";
+import { loadSavedVoiceModel, qwenModelSwitches } from "./qwen-voice-model.js";
 
 export type HubVoice = { kind: "saved"; id: string } | { kind: "engine"; engine: string; voice?: string };
 
@@ -82,14 +83,26 @@ export async function requestHubSpeech(input: HubConnection & {
 }): Promise<Response> {
   const lang = hubLanguage(input.language);
   if (input.voice?.kind === "saved") {
-    const form = new FormData();
-    form.append("text", input.text);
-    form.append("lang", lang);
-    return fetchWithTimeout(
-      upstreamUrl(input.baseUrl, `/api/providers/qwen3/saved-voices/${encodeURIComponent(input.voice.id)}/tts`),
-      { method: "POST", headers: upstreamHeaders(input.apiKey), body: form },
-      input.timeoutMs,
-    );
+    const voiceId = input.voice.id;
+    const speak = () => {
+      const form = new FormData();
+      form.append("text", input.text);
+      form.append("lang", lang);
+      return fetchWithTimeout(
+        upstreamUrl(input.baseUrl, `/api/providers/qwen3/saved-voices/${encodeURIComponent(voiceId)}/tts`),
+        { method: "POST", headers: upstreamHeaders(input.apiKey), body: form },
+        input.timeoutMs,
+      );
+    };
+    const switchesSeen = qwenModelSwitches();
+    const response = await speak();
+    if (response.ok || response.status >= 500) return response;
+    // Refused: the engine may hold a model that speaks no saved voice (a CustomVoice one, loaded for a
+    // built-in speaker). Load one that does and ask once more; otherwise the refusal stands as it came.
+    const retry = await loadSavedVoiceModel(input, voiceId, switchesSeen).catch(() => false);
+    if (!retry) return response;
+    await response.body?.cancel();
+    return speak();
   }
   const engine = input.voice?.engine ?? HUB_DEFAULT_ENGINE;
   return fetchWithTimeout(
