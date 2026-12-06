@@ -12,9 +12,8 @@
  * Base URLs and keys are never printed.
  */
 import { getConfig } from "../config/loader.js";
-import type { Config } from "../config/schema.js";
 import { detectThinkingFamily } from "../providers/lmstudio.js";
-import { resolveProviderEndpointForModel } from "../providers/index.js";
+import { configuredModelId, configuredModels, endpointForConfiguredModel, profileModelId } from "../providers/model-profile-catalog.js";
 import { resolveModelProfile } from "../providers/model-profiles.js";
 import { readModelServerInfo, type ModelServerInfo } from "../providers/model-server-info.js";
 import { ALL_PROBE_PARTS, diffSuggestion, httpProbeTransport, probeModel, suggestProfileFromProbe, type ProbePart } from "../providers/model-probe.js";
@@ -34,39 +33,9 @@ for (let index = 1; index < args.length; index += 1) {
   if (!arg.startsWith("--")) positional.push(arg);
 }
 
-function providerIds(config: Config): Set<string> {
-  return new Set(["lmstudio", "anthropic", "ollama", ...Object.keys(config.providers.openaiCompatible ?? {})]);
-}
-
-/** The configured id for what the operator typed: a known provider prefix is kept, anything else is lmstudio's. */
-function configuredId(raw: string, config: Config): string {
-  const first = raw.split("/")[0] ?? "";
-  return raw.includes("/") && providerIds(config).has(first) ? raw : `lmstudio/${raw}`;
-}
-
+/** The server's id for a configured one: without its provider prefix. */
 function serverId(configured: string): string {
-  return configured.split("/").slice(1).join("/");
-}
-
-function configuredModels(config: Config): Array<{ id: string; usedBy: string[] }> {
-  const uses = new Map<string, Set<string>>();
-  const note = (id: string | undefined, by: string) => {
-    if (!id) return;
-    if (!uses.has(id)) uses.set(id, new Set());
-    uses.get(id)!.add(by);
-  };
-  const defaults = config.agents.defaults.model;
-  note(defaults.primary, "default");
-  note(defaults.fallback, "fallback");
-  note(defaults.cloudFallback, "cloudFallback");
-  for (const [tier, id] of Object.entries(defaults.tiers ?? {})) note(typeof id === "string" ? id : undefined, `tier:${tier}`);
-  for (const [name, preset] of Object.entries(config.agents.defaults.modelPresets ?? {})) note(preset.primary, `preset:${name}`);
-  for (const [name, agent] of Object.entries(config.subAgents ?? {})) {
-    const model = (agent as { model?: { primary?: string; fallback?: string } }).model;
-    note(model?.primary, name);
-    note(model?.fallback, `${name} (fallback)`);
-  }
-  return [...uses.entries()].map(([id, by]) => ({ id, usedBy: [...by] })).sort((a, b) => a.id.localeCompare(b.id));
+  return profileModelId(configured);
 }
 
 function printInfo(info: ModelServerInfo): void {
@@ -109,13 +78,13 @@ async function main(): Promise<void> {
     process.exitCode = sub ? 1 : 0;
     return;
   }
-  const id = configuredId(raw, config);
-  const endpoint = resolveProviderEndpointForModel(id, {}, config);
+  const id = configuredModelId(raw, config);
+  const endpoint = endpointForConfiguredModel(id, config);
   if (endpoint.providerId === "anthropic") {
     console.log(`${id}: the Anthropic provider has no model server to read or probe.`);
     return;
   }
-  const info = await readModelServerInfo({ baseUrl: endpoint.baseUrl, apiKey: endpoint.apiKey, model: serverId(id) });
+  const info = await readModelServerInfo({ baseUrl: endpoint.baseUrl, apiKey: endpoint.apiKey, model: endpoint.serverId });
 
   if (sub === "info") {
     if (has("json")) {
@@ -142,7 +111,7 @@ async function main(): Promise<void> {
     console.log(`probing ${parts.join(", ")} (${repeats} run${repeats === 1 ? "" : "s"} per thinking condition)…`);
   }
   const report = await probeModel({
-    model: serverId(id),
+    model: endpoint.serverId,
     transport: httpProbeTransport(endpoint.baseUrl, endpoint.apiKey),
     parts,
     repeats: Number.isFinite(repeats) ? repeats : 1,

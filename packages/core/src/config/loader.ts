@@ -305,6 +305,20 @@ export function previewConfigUpdate(mutator: (raw: Record<string, unknown>) => v
     : applyMutableOverlay(baseRaw, written));
 }
 
+/**
+ * One config value as each layer holds it: `files`, the config files merged (removals applied), and
+ * `runtime`, what the runtime overlay that updateConfig writes says at the path (undefined when it
+ * says nothing). `separateRuntimeLayer` is false when the config is one file that updateConfig
+ * writes whole: then everything is in the files. For a page that says where a value comes from.
+ */
+export function readConfigLayers(path: readonly string[]): { files: unknown; runtime: unknown; separateRuntimeLayer: boolean } {
+  const at = (raw: Record<string, unknown>): unknown =>
+    path.reduce<unknown>((node, key) => (isPlainObject(node) ? node[key] : undefined), raw);
+  const files = at(getBaseRawConfig());
+  if (CONFIG_SOURCE.mutablePath === CONFIG_SOURCE.basePath) return { files, runtime: undefined, separateRuntimeLayer: false };
+  return { files, runtime: at(readRawConfigFile(CONFIG_SOURCE.mutablePath, "mutable")), separateRuntimeLayer: true };
+}
+
 /** What updateConfig writes for the mutated effective config: the whole file, or the overlay on the base. */
 function persistedRawConfig(baseRaw: Record<string, unknown>, raw: Record<string, unknown>): Record<string, unknown> {
   return CONFIG_SOURCE.mutablePath === CONFIG_SOURCE.basePath

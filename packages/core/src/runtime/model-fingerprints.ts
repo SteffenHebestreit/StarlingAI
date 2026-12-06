@@ -87,14 +87,37 @@ function readFingerprintFile(path: string): FingerprintFile | undefined {
   }
 }
 
-/** The records that changed, newest first: what the model page shows as "re-probe". */
-export function listModelFingerprintChanges(path: string): Array<ModelFingerprintRecord & { instance: string }> {
+/** The records that changed and nobody has acknowledged, newest first: what the model page shows
+ *  as "re-probe". `key` names the record for acknowledgeModelFingerprintChange; it holds a hash of
+ *  the server, never its address. */
+export function listModelFingerprintChanges(path: string): Array<ModelFingerprintRecord & { instance: string; key: string }> {
   const file = readFingerprintFile(path);
   if (!file) return [];
   return Object.entries(file.instances)
     .filter(([, record]) => record.changed)
-    .map(([key, record]) => ({ instance: key.slice(key.indexOf("|") + 1), ...record }))
+    .map(([key, record]) => ({ instance: key.slice(key.indexOf("|") + 1), key, ...record }))
     .sort((a, b) => (b.changed!.at > a.changed!.at ? 1 : b.changed!.at < a.changed!.at ? -1 : 0));
+}
+
+/**
+ * Take a change off the list once someone has looked at it (probed the new model, or decided the
+ * profile still fits). The record keeps its current fingerprint, so the same model is not reported
+ * again; a later change is. False when there is no such change or the file cannot be read or
+ * written (an unreadable file is never written over).
+ */
+export function acknowledgeModelFingerprintChange(path: string, key: string): boolean {
+  const file = readFingerprintFile(path);
+  const record = file && Object.hasOwn(file.instances, key) ? file.instances[key] : undefined;
+  if (!file || !record?.changed) return false;
+  const { changed: _acknowledged, ...rest } = record;
+  file.instances[key] = rest;
+  try {
+    writeJsonStateFileSync(path, file);
+    return true;
+  } catch (err) {
+    log.warn({ err: err instanceof Error ? err.message : String(err) }, "The model fingerprint file could not be written");
+    return false;
+  }
 }
 
 /** One fetch per URL and key for a whole check: ids that share a server, or a selector and the

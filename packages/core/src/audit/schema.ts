@@ -64,6 +64,10 @@ export type CoreAuditEventType =
   | "anthropic_oauth_connected"
   | "anthropic_oauth_disconnected"
   | "anthropic_models_refreshed"
+  // The dashboard's Models page: a profile saved to or taken off the runtime overlay, a probe started
+  | "model_profile_saved"
+  | "model_profile_reverted"
+  | "model_probe_started"
   | "agent_message_sent"
   | "channel_delivery_failed"
   // A channel message refused because its sender may not be served under multi-user auth (an

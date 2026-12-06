@@ -26,6 +26,7 @@ import { buildContentDisposition } from "./content-disposition.js";
 import { discardUnreadBody } from "./unread-body.js";
 import { deadLetterAccess, registerChannelRoutes } from "./channels-routes.js";
 import { registerModelPresetRoutes } from "./model-preset-routes.js";
+import { registerModelProfileRoutes } from "./model-profile-routes.js";
 import { registerUserRoutes } from "./user-routes.js";
 import { registerAuthRoutes } from "./auth-routes.js";
 import { registerAccountRoutes } from "./account-routes.js";
@@ -1487,6 +1488,8 @@ export function createGateway() {
 
   // ── Model presets + Claude OAuth routes — extracted to ./model-preset-routes.ts ──
   registerModelPresetRoutes(app);
+  // The Models page: profiles, server facts, the probe, fingerprint changes (./model-profile-routes.ts).
+  registerModelProfileRoutes(app);
 
   // Keys masked on the way out and a masked key kept on the way in, as for the multimodal config.
   app.get("/api/model-endpoints/config", async (c) => {

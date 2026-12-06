@@ -34,6 +34,7 @@ const router = createRouter({
     { path: "/mcp", component: () => import("@/pages/McpServers.vue") },
     { path: "/a2a", component: () => import("@/pages/A2APeers.vue") },
     { path: "/cost", component: () => import("@/pages/Cost.vue") },
+    { path: "/models", component: () => import("@/pages/Models.vue") },
     { path: "/definitions", redirect: "/agents" },
     { path: "/config-assistant", redirect: "/agents" },
     // Fork-owned web extensions (src/extensions/<name>/) contribute routes

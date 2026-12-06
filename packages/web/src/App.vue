@@ -795,6 +795,7 @@ const allNavEntries: NavEntry[] = [
     operatorOnly: true,
     items: [
       { to: "/agents", label: "Agent tuning", hint: "Models & routing" },
+      { to: "/models", label: "Models", hint: "Profiles, server facts & probe", operatorOnly: true },
       { to: "/plugins", label: "Plugins", hint: "Third-party tools", operatorOnly: true },
       { to: "/mcp", label: "MCP", hint: "External servers + publish self", operatorOnly: true },
       { to: "/a2a", label: "A2A", hint: "Agent-to-Agent peers", operatorOnly: true },

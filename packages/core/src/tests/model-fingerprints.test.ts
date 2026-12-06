@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   _resetModelFingerprintScheduleForTests,
+  acknowledgeModelFingerprintChange,
   checkModelFingerprints,
   listModelFingerprintChanges,
   modelFingerprintsPath,
@@ -182,6 +183,48 @@ describe("checkModelFingerprints", () => {
     }) as typeof fetch;
     await checkModelFingerprints({ targets: [{ model: "qwen", baseUrl: BASE }, { model: "qwen-a", baseUrl: BASE }], path, now: T1, fetchImpl });
     expect(urls.sort()).toEqual(["http://model-host.invalid:9000/upstream/qwen-a/props", `${BASE}/models`]);
+  });
+});
+
+describe("acknowledgeModelFingerprintChange", () => {
+  async function changedFile(): Promise<string> {
+    const path = tempFile();
+    const targets = [{ model: "qwen", baseUrl: BASE }, { model: "gemma", baseUrl: BASE }];
+    await checkModelFingerprints({ targets, path, now: T1, read: reader({ qwen: [instance("qwen-a", "Old-35B.gguf")], gemma: [instance("gemma-a", "G1.gguf")] }) });
+    await checkModelFingerprints({ targets, path, now: T2, read: reader({ qwen: [instance("qwen-a", "New-35B.gguf")], gemma: [instance("gemma-a", "G2.gguf")] }) });
+    return path;
+  }
+
+  it("takes one change off the list by its key and keeps the instance's current fingerprint", async () => {
+    const path = await changedFile();
+    const listed = listModelFingerprintChanges(path);
+    expect(listed.map((entry) => entry.instance).sort()).toEqual(["gemma-a", "qwen-a"]);
+    const qwen = listed.find((entry) => entry.instance === "qwen-a")!;
+    // The key names the record by a hash of the server, never its address.
+    expect(qwen.key).toMatch(/^[0-9a-f]{12}\|qwen-a$/);
+
+    expect(acknowledgeModelFingerprintChange(path, qwen.key)).toBe(true);
+    expect(listModelFingerprintChanges(path).map((entry) => entry.instance)).toEqual(["gemma-a"]);
+    const file = JSON.parse(readFileSync(path, "utf8")) as { instances: Record<string, { fingerprint: string; changed?: unknown; models: string[] }> };
+    expect(file.instances[qwen.key]).toEqual({ fingerprint: "New-35B.gguf#t1", modelFile: "New-35B.gguf", templateHash: "t1", models: ["qwen"], since: T2.toISOString() });
+
+    // The same model is not reported again; a later change is.
+    const targets = [{ model: "qwen", baseUrl: BASE }];
+    expect(await checkModelFingerprints({ targets, path, now: T2, read: reader({ qwen: [instance("qwen-a", "New-35B.gguf")] }) })).toEqual([]);
+    expect(await checkModelFingerprints({ targets, path, now: T2, read: reader({ qwen: [instance("qwen-a", "Newer-35B.gguf")] }) })).toHaveLength(1);
+  });
+
+  it("is false for a key with no change, an unknown key, and a file it cannot read, which it leaves as it is", async () => {
+    const path = await changedFile();
+    const key = listModelFingerprintChanges(path)[0]!.key;
+    expect(acknowledgeModelFingerprintChange(path, key)).toBe(true);
+    expect(acknowledgeModelFingerprintChange(path, key)).toBe(false);
+    expect(acknowledgeModelFingerprintChange(path, "000000000000|nobody")).toBe(false);
+    expect(acknowledgeModelFingerprintChange(path, "constructor")).toBe(false);
+
+    writeFileSync(path, "{ not json", "utf8");
+    expect(acknowledgeModelFingerprintChange(path, key)).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe("{ not json");
   });
 });
 
