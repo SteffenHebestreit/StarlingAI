@@ -163,12 +163,12 @@ for a while, never on disk.
 | Method | Path | Notes |
 | --- | --- | --- |
 | `GET` | `/api/models/profiles` | `{ models, builtins, configured, separateRuntimeLayer, watchFingerprints, fingerprintChanges, runningProbe, canChange }`; each model has `fields: [{ path, value, source }]` |
-| `GET` | `/api/models/server-info?id=<configured id>` | the model server's facts (context per slot, slots, file, template conventions); never loads a model; only configured ids |
+| `GET` | `/api/models/server-info?id=<configured id>` | the model server's facts (context per slot, slots, file, template conventions); never loads a model; only configured ids; `server.kind: "refused"` when a model-endpoint policy refuses the server, which is then not contacted |
 | `POST` | `/api/models/profiles/preview` | body `{ name, profile }` (`profile: null` previews a removal) → `{ models: [{ id, appliedBefore, appliedAfter, changes }] }`; `400 { errors }` for an invalid profile, an unknown field included |
 | `PUT` | `/api/models/profiles/:name` | admin; body `{ profile }` → saved to the runtime overlay; returns the `GET` payload |
 | `DELETE` | `/api/models/profiles/:name` | admin; takes the runtime copy off; `404` when there is none |
 | `GET` | `/api/models/profiles/export` | `{ names, text }`: the runtime overlay's profiles as config text, each as it is in force |
-| `POST` | `/api/models/probe` | admin; body `{ id, parts?, repeats? }` (parts of `thinking`, `tools`, `json`, `vision`; repeats 1-5) → `202 { job }`; `409` while another probe runs |
+| `POST` | `/api/models/probe` | admin; body `{ id, parts?, repeats? }` (parts of `thinking`, `tools`, `json`, `vision`; repeats 1-5) → `202 { job }`; `409` while another probe runs; `403` when a model-endpoint policy refuses the model's server (every request of a running probe is judged too) |
 | `GET` | `/api/models/probe/:jobId` | `{ job }`: state, progress lines, and when done `result: { server, report, suggestion, changes }` |
 | `POST` | `/api/models/probe/:jobId/cancel` | admin; aborts the probe's requests |
 | `POST` | `/api/models/fingerprints/acknowledge` | admin; body `{ key }` → takes a "different model behind this id" notice off the list |

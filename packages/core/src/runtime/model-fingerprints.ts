@@ -22,6 +22,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { childLogger } from "../logger.js";
 import { PRODUCT } from "../product/index.js";
+import type { ModelEndpointTarget } from "../providers/endpoint-policy.js";
 import { readModelServerInfo, type ModelServerInfo } from "../providers/model-server-info.js";
 import { writeJsonStateFileSync } from "./state-file.js";
 
@@ -32,6 +33,8 @@ export interface ModelFingerprintTarget {
   model: string;
   baseUrl: string;
   apiKey?: string;
+  /** The endpoint as the model-endpoint policies judge it before its server is read (model-server-info.ts). */
+  endpoint: Omit<ModelEndpointTarget, "baseUrl" | "inquiry">;
 }
 
 export interface InstanceFingerprint {
@@ -155,7 +158,7 @@ export async function checkModelFingerprints(input: CheckModelFingerprintsInput)
   for (const target of input.targets) unique.set(`${serverKey(target.baseUrl)}|${target.model.toLowerCase()}`, target);
   const reads = await Promise.all([...unique.values()].map(async (target) => {
     try {
-      const info = await read({ baseUrl: target.baseUrl, apiKey: target.apiKey, model: target.model, fetchImpl });
+      const info = await read({ baseUrl: target.baseUrl, apiKey: target.apiKey, model: target.model, endpoint: target.endpoint, fetchImpl });
       return { target, info };
     } catch {
       return { target, info: undefined as ModelServerInfo | undefined };

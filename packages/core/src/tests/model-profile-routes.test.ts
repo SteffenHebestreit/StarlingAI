@@ -20,7 +20,9 @@ let role: string | null = "admin";
 let app: Hono;
 let fingerprintsPath = "";
 const audit: Array<{ type: string; data: Record<string, unknown> }> = [];
-const serverReads: Array<{ baseUrl: string; model: string }> = [];
+const serverReads: Array<{ baseUrl: string; model: string; endpoint?: unknown }> = [];
+/** The real server read instead of the canned one (it judges the server first). */
+let realServerRead = false;
 let probeRunner: ModelProbeRunner;
 let pendingProbe: Promise<ModelProbeJobResult> | null = null;
 
@@ -48,6 +50,7 @@ beforeEach(async () => {
   role = "admin";
   audit.length = 0;
   serverReads.length = 0;
+  realServerRead = false;
   pendingProbe = null;
   probeRunner = async () => pendingProbe ?? PROBE_RESULT;
 
@@ -62,13 +65,18 @@ beforeEach(async () => {
     ...(await importOriginal<typeof import("../audit/logger.js")>()),
     logAudit: (type: string, data: Record<string, unknown>) => { audit.push({ type, data }); },
   }));
-  vi.doMock("../providers/model-server-info.js", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("../providers/model-server-info.js")>()),
-    readModelServerInfo: async ({ baseUrl, model }: { baseUrl: string; model: string }) => {
-      serverReads.push({ baseUrl, model });
+  vi.doMock("../providers/model-server-info.js", async (importOriginal) => {
+    const original = await importOriginal<typeof import("../providers/model-server-info.js")>();
+    return {
+    ...original,
+    readModelServerInfo: async (input: Parameters<typeof original.readModelServerInfo>[0]) => {
+      const { baseUrl, model, endpoint } = input;
+      serverReads.push({ baseUrl, model, endpoint });
+      if (realServerRead) return original.readModelServerInfo(input);
       return { model, kind: "llama-swap", listed: true, instances: [{ id: "house-a", nCtx: 32768, totalSlots: 4 }], notLoaded: [], errors: [] };
     },
-  }));
+    };
+  });
   const loader = await import("../config/loader.js");
   loader.loadConfig();
   const { registerModelProfileRoutes } = await import("../gateway/model-profile-routes.js");
@@ -88,6 +96,7 @@ afterEach(async () => {
   vi.doUnmock("../providers/model-preset-change.js");
   vi.doUnmock("../audit/logger.js");
   vi.doUnmock("../providers/model-server-info.js");
+  (await import("../providers/endpoint-policy.js"))._resetModelEndpointPoliciesForTests();
   vi.resetModules();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -144,7 +153,12 @@ describe("reading", () => {
   it("reads the server of a configured model only, by its server id, and says nothing of the address", async () => {
     const { status, json, text } = await call("GET", "/api/models/server-info?id=lmstudio/house-7b");
     expect(status).toBe(200);
-    expect(serverReads).toEqual([{ baseUrl: SERVER_URL, model: "house-7b" }]);
+    // The read is judged as the runtime's call would be: the default chat model, as the chain's primary.
+    expect(serverReads).toEqual([{
+      baseUrl: SERVER_URL,
+      model: "house-7b",
+      endpoint: { purpose: "chat", baseUrl: SERVER_URL, providerId: "lmstudio", model: "lmstudio/house-7b", priority: "primary" },
+    }]);
     expect(json.server.instances[0]).toMatchObject({ id: "house-a", nCtx: 32768 });
     expect(json.fields).toContainEqual({ path: "sampling.thinking.temperature", value: 0.9, source: "config:fileprofile" });
     expect(text).not.toContain("models.invalid");
@@ -268,6 +282,42 @@ describe("the probe", () => {
     ];
     expect(statuses).toEqual([404, 400, 400, 400, 400, 400, 400]);
     expect(audit).toEqual([]);
+  });
+
+  it("does not start a probe of a server a model-endpoint policy refuses, and says why without its address", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    (await import("../providers/endpoint-policy.js")).registerModelEndpointPolicy("house-rule", {
+      check: (target) => {
+        seen.push({ ...target });
+        return { allowed: false, reason: "only the house server, not http://models.invalid:9000" };
+      },
+    });
+    let ran = 0;
+    probeRunner = async () => { ran += 1; return PROBE_RESULT; };
+    const refused = await call("POST", "/api/models/probe", { id: "lmstudio/house-7b" });
+    expect(refused.status).toBe(403);
+    expect(refused.json.error).toBe('Not probed: refused by the "house-rule" model-endpoint policy: only the house server, not <url>');
+    expect(refused.text).not.toContain("models.invalid");
+    expect(seen).toEqual([{ purpose: "chat", baseUrl: SERVER_URL, providerId: "lmstudio", model: "lmstudio/house-7b", priority: "primary", inquiry: true }]);
+    await flush();
+    expect(ran).toBe(0);
+    expect(audit).toEqual([]);
+    expect((await call("GET", "/api/models/profiles")).json.runningProbe).toBeNull();
+  });
+
+  it("the real probe sends nothing to a server a policy refuses: it stops at the server read, without the address", async () => {
+    realServerRead = true;
+    (await import("../providers/endpoint-policy.js")).registerModelEndpointPolicy("house-rule", { check: () => ({ allowed: false, reason: "only the house server" }) });
+    const sent = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", sent);
+    try {
+      const { defaultModelProbeRunner } = await import("../runtime/model-probe-jobs.js");
+      const run = defaultModelProbeRunner({ modelId: "lmstudio/house-7b", parts: ["json"], repeats: 1, signal: new AbortController().signal, onProgress: () => undefined });
+      await expect(run).rejects.toThrow(/^refused by the "house-rule" model-endpoint policy: only the house server$/);
+      expect(sent).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

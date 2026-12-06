@@ -434,7 +434,18 @@ export function modelFingerprintTargets(
     if (!healthy.has(`${target.role}::${target.baseUrl}::${target.model}`)) continue;
     const prefix = `${target.providerId}/`;
     const model = target.model.startsWith(prefix) ? target.model.slice(prefix.length) : target.model;
-    out.set(`${target.baseUrl}::${target.apiKey ?? ""}::${model}`, { model, baseUrl: target.baseUrl, ...(target.apiKey ? { apiKey: target.apiKey } : {}) });
+    out.set(`${target.baseUrl}::${target.apiKey ?? ""}::${model}`, {
+      model,
+      baseUrl: target.baseUrl,
+      ...(target.apiKey ? { apiKey: target.apiKey } : {}),
+      // Judged again when its server is read: a policy may have changed since the status probe found it healthy.
+      endpoint: {
+        purpose: target.purpose,
+        providerId: target.providerId,
+        model: target.model,
+        ...(target.priority ? { priority: target.priority } : {}),
+      },
+    });
   }
   return [...out.values()];
 }

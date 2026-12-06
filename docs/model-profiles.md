@@ -166,6 +166,14 @@ The suggestion is conservative:
 
 A suggestion is never named after a built-in. A configured profile with a built-in's name edits that built-in, so the name gets a `-probed` suffix. Adopting a suggestion means copying it into `models.profiles` and running `sai config build`, or saving it on the Models page. A change to the swarm's thinking is still eval-gated.
 
+**Endpoint policies.** `info`, `probe`, the Models page and the fingerprint watch reach the model server like any other model call, so a core extension's model-endpoint policy judges them first (`packages/core/src/providers/endpoint-policy.ts`):
+
+- Reading the server only asks, the way the status probes do. A refused server gets no request and no key. `info` reports it as refused, and the Models page says the same.
+- A probe of a refused server does not start. Each request a probe sends is judged as a chat call, or as a vision call for a model used only for image analysis. A refusal while it runs ends the probe, and no suggestion is made.
+- No redirect is followed, so the key reaches only the judged host.
+
+`sai models info` and `sai models probe` load the core extensions first, as the gateway does. When a product's required extension is missing, they stop.
+
 ## Noticing a different model behind the same id
 
 An id on llama-swap is a name the operator moves. Every ten minutes the gateway reads the fingerprint of each loaded instance behind the configured chat and vision models: the model file and a hash of the chat template. It reads the same way `info` does and never loads anything. When an instance's fingerprint changes, it logs a warning naming the ids that route to the instance and says to run `sai models probe <id>`.

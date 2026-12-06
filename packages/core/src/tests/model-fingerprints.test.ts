@@ -10,6 +10,7 @@ import {
   modelFingerprintsPath,
   scheduleModelFingerprintCheck,
 } from "../runtime/model-fingerprints.js";
+import { _resetModelEndpointPoliciesForTests, registerModelEndpointPolicy } from "../providers/endpoint-policy.js";
 import { readModelServerInfo, type ModelInstanceInfo, type ModelServerInfo } from "../providers/model-server-info.js";
 
 /**
@@ -21,6 +22,7 @@ import { readModelServerInfo, type ModelInstanceInfo, type ModelServerInfo } fro
 const tempDirs: string[] = [];
 afterEach(async () => {
   await _resetModelFingerprintScheduleForTests();
+  _resetModelEndpointPoliciesForTests();
   vi.unstubAllGlobals();
   delete process.env["SAI_CONFIG_PATH"];
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -33,6 +35,7 @@ function tempFile(): string {
 }
 
 const BASE = "http://model-host.invalid:9000/v1";
+const CHAT = { purpose: "chat", providerId: "lmstudio", model: "lmstudio/qwen" } as const;
 
 function info(model: string, instances: ModelInstanceInfo[]): ModelServerInfo {
   return { model, kind: "llama-swap", listed: true, instances, notLoaded: [], errors: [] };
@@ -54,7 +57,7 @@ describe("checkModelFingerprints", () => {
   it("records an instance seen for the first time without reporting it, and keeps the address out of the file", async () => {
     const path = tempFile();
     const changes = await checkModelFingerprints({
-      targets: [{ model: "qwen", baseUrl: BASE, apiKey: "sk-invented" }],
+      targets: [{ model: "qwen", endpoint: CHAT, baseUrl: BASE, apiKey: "sk-invented" }],
       path,
       now: T1,
       read: reader({ qwen: [instance("qwen-a", "Old-35B.gguf")] }),
@@ -72,7 +75,7 @@ describe("checkModelFingerprints", () => {
 
   it("reports a different model file behind the same instance, once", async () => {
     const path = tempFile();
-    const targets = [{ model: "qwen", baseUrl: BASE }];
+    const targets = [{ model: "qwen", endpoint: CHAT, baseUrl: BASE }];
     await checkModelFingerprints({ targets, path, now: T1, read: reader({ qwen: [instance("qwen-a", "Old-35B.gguf")] }) });
 
     const changes = await checkModelFingerprints({ targets, path, now: T2, read: reader({ qwen: [instance("qwen-a", "New-35B.gguf")] }) });
@@ -93,7 +96,7 @@ describe("checkModelFingerprints", () => {
 
   it("reports a changed chat template under the same model file", async () => {
     const path = tempFile();
-    const targets = [{ model: "qwen", baseUrl: BASE }];
+    const targets = [{ model: "qwen", endpoint: CHAT, baseUrl: BASE }];
     await checkModelFingerprints({ targets, path, now: T1, read: reader({ qwen: [instance("qwen-a", "Same.gguf", "t1")] }) });
     const changes = await checkModelFingerprints({ targets, path, now: T2, read: reader({ qwen: [instance("qwen-a", "Same.gguf", "t2")] }) });
     expect(changes.map((change) => [change.from.templateHash, change.to.templateHash])).toEqual([["t1", "t2"]]);
@@ -101,7 +104,7 @@ describe("checkModelFingerprints", () => {
 
   it("does not take an instance that unloaded, or a second one that loaded, for a change", async () => {
     const path = tempFile();
-    const targets = [{ model: "qwen", baseUrl: BASE }];
+    const targets = [{ model: "qwen", endpoint: CHAT, baseUrl: BASE }];
     await checkModelFingerprints({ targets, path, now: T1, read: reader({ qwen: [instance("qwen-a", "A.gguf"), instance("qwen-b", "B.gguf")] }) });
     expect(await checkModelFingerprints({ targets, path, now: T2, read: reader({ qwen: [instance("qwen-b", "B.gguf")] }) })).toEqual([]);
     expect(await checkModelFingerprints({ targets, path, now: T2, read: reader({ qwen: [instance("qwen-a", "A.gguf"), instance("qwen-c", "C.gguf")] }) })).toEqual([]);
@@ -111,9 +114,9 @@ describe("checkModelFingerprints", () => {
   it("keeps the same instance id on two servers apart", async () => {
     const path = tempFile();
     const read = reader({ qwen: [instance("qwen-a", "A.gguf")] });
-    await checkModelFingerprints({ targets: [{ model: "qwen", baseUrl: BASE }], path, now: T1, read });
+    await checkModelFingerprints({ targets: [{ model: "qwen", endpoint: CHAT, baseUrl: BASE }], path, now: T1, read });
     const other = await checkModelFingerprints({
-      targets: [{ model: "qwen", baseUrl: "http://other-host.invalid/v1" }],
+      targets: [{ model: "qwen", endpoint: CHAT, baseUrl: "http://other-host.invalid/v1" }],
       path,
       now: T2,
       read: reader({ qwen: [instance("qwen-a", "Different.gguf")] }),
@@ -123,7 +126,7 @@ describe("checkModelFingerprints", () => {
 
   it("names every configured id that routes to a changed instance", async () => {
     const path = tempFile();
-    const targets = [{ model: "qwen", baseUrl: BASE }, { model: "qwen4-35b-a3b", baseUrl: BASE }];
+    const targets = [{ model: "qwen", endpoint: CHAT, baseUrl: BASE }, { model: "qwen4-35b-a3b", endpoint: CHAT, baseUrl: BASE }];
     const before = instance("node-a", "Old.gguf");
     await checkModelFingerprints({ targets, path, now: T1, read: reader({ qwen: [before], "qwen4-35b-a3b": [before] }) });
     const after = instance("node-a", "New.gguf");
@@ -134,9 +137,9 @@ describe("checkModelFingerprints", () => {
 
   it("never writes over a file it cannot read", async () => {
     const path = tempFile();
-    await checkModelFingerprints({ targets: [{ model: "qwen", baseUrl: BASE }], path, now: T1, read: reader({ qwen: [instance("qwen-a", "A.gguf")] }) });
+    await checkModelFingerprints({ targets: [{ model: "qwen", endpoint: CHAT, baseUrl: BASE }], path, now: T1, read: reader({ qwen: [instance("qwen-a", "A.gguf")] }) });
     writeFileSync(path, "{ not json", "utf8");
-    const changes = await checkModelFingerprints({ targets: [{ model: "qwen", baseUrl: BASE }], path, now: T2, read: reader({ qwen: [instance("qwen-a", "B.gguf")] }) });
+    const changes = await checkModelFingerprints({ targets: [{ model: "qwen", endpoint: CHAT, baseUrl: BASE }], path, now: T2, read: reader({ qwen: [instance("qwen-a", "B.gguf")] }) });
     expect(changes).toEqual([]);
     expect(readFileSync(path, "utf8")).toBe("{ not json");
     expect(listModelFingerprintChanges(path)).toEqual([]);
@@ -145,16 +148,16 @@ describe("checkModelFingerprints", () => {
   it("does not write when nothing is new", async () => {
     const path = tempFile();
     const read = reader({ qwen: [instance("qwen-a", "A.gguf")] });
-    await checkModelFingerprints({ targets: [{ model: "qwen", baseUrl: BASE }], path, now: T1, read });
+    await checkModelFingerprints({ targets: [{ model: "qwen", endpoint: CHAT, baseUrl: BASE }], path, now: T1, read });
     writeFileSync(path, readFileSync(path, "utf8").replace(T1.toISOString(), "marker"), "utf8");
-    await checkModelFingerprints({ targets: [{ model: "qwen", baseUrl: BASE }], path, now: T2, read });
+    await checkModelFingerprints({ targets: [{ model: "qwen", endpoint: CHAT, baseUrl: BASE }], path, now: T2, read });
     expect(readFileSync(path, "utf8")).toContain("marker");
   });
 
   it("survives a reader that throws, and an instance without a fingerprint", async () => {
     const path = tempFile();
     const changes = await checkModelFingerprints({
-      targets: [{ model: "broken", baseUrl: BASE }, { model: "bare", baseUrl: BASE }],
+      targets: [{ model: "broken", endpoint: CHAT, baseUrl: BASE }, { model: "bare", endpoint: CHAT, baseUrl: BASE }],
       path,
       now: T1,
       read: async ({ model }) => {
@@ -181,15 +184,28 @@ describe("checkModelFingerprints", () => {
       if (url.endsWith("/upstream/qwen-a/props")) return new Response(JSON.stringify({ model_path: "/m/A.gguf", chat_template: "x" }));
       return new Response("", { status: 404 });
     }) as typeof fetch;
-    await checkModelFingerprints({ targets: [{ model: "qwen", baseUrl: BASE }, { model: "qwen-a", baseUrl: BASE }], path, now: T1, fetchImpl });
+    await checkModelFingerprints({ targets: [{ model: "qwen", endpoint: CHAT, baseUrl: BASE }, { model: "qwen-a", endpoint: CHAT, baseUrl: BASE }], path, now: T1, fetchImpl });
     expect(urls.sort()).toEqual(["http://model-host.invalid:9000/upstream/qwen-a/props", `${BASE}/models`]);
+  });
+
+  it("reads no server a model-endpoint policy refuses, and records nothing for it", async () => {
+    const path = tempFile();
+    registerModelEndpointPolicy("house-rule", { check: () => ({ allowed: false, reason: "only the house server" }) });
+    const urls: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request) => {
+      urls.push(String(input));
+      return new Response("{}");
+    }) as typeof fetch;
+    expect(await checkModelFingerprints({ targets: [{ model: "qwen", endpoint: CHAT, baseUrl: BASE, apiKey: "sk-invented" }], path, now: T1, fetchImpl })).toEqual([]);
+    expect(urls).toEqual([]);
+    expect(existsSync(path)).toBe(false);
   });
 });
 
 describe("acknowledgeModelFingerprintChange", () => {
   async function changedFile(): Promise<string> {
     const path = tempFile();
-    const targets = [{ model: "qwen", baseUrl: BASE }, { model: "gemma", baseUrl: BASE }];
+    const targets = [{ model: "qwen", endpoint: CHAT, baseUrl: BASE }, { model: "gemma", endpoint: CHAT, baseUrl: BASE }];
     await checkModelFingerprints({ targets, path, now: T1, read: reader({ qwen: [instance("qwen-a", "Old-35B.gguf")], gemma: [instance("gemma-a", "G1.gguf")] }) });
     await checkModelFingerprints({ targets, path, now: T2, read: reader({ qwen: [instance("qwen-a", "New-35B.gguf")], gemma: [instance("gemma-a", "G2.gguf")] }) });
     return path;
@@ -209,7 +225,7 @@ describe("acknowledgeModelFingerprintChange", () => {
     expect(file.instances[qwen.key]).toEqual({ fingerprint: "New-35B.gguf#t1", modelFile: "New-35B.gguf", templateHash: "t1", models: ["qwen"], since: T2.toISOString() });
 
     // The same model is not reported again; a later change is.
-    const targets = [{ model: "qwen", baseUrl: BASE }];
+    const targets = [{ model: "qwen", endpoint: CHAT, baseUrl: BASE }];
     expect(await checkModelFingerprints({ targets, path, now: T2, read: reader({ qwen: [instance("qwen-a", "New-35B.gguf")] }) })).toEqual([]);
     expect(await checkModelFingerprints({ targets, path, now: T2, read: reader({ qwen: [instance("qwen-a", "Newer-35B.gguf")] }) })).toHaveLength(1);
   });
@@ -233,7 +249,7 @@ describe("scheduleModelFingerprintCheck", () => {
     const path = tempFile();
     let reads = 0;
     const read: typeof readModelServerInfo = async ({ model }) => { reads += 1; return info(model, []); };
-    const input = { targets: [{ model: "qwen", baseUrl: BASE }], path, read, minIntervalMs: 600_000 };
+    const input = { targets: [{ model: "qwen", endpoint: CHAT, baseUrl: BASE }], path, read, minIntervalMs: 600_000 };
     expect(scheduleModelFingerprintCheck({ ...input, nowMs: 1_000_000 })).toBe(true);
     expect(scheduleModelFingerprintCheck({ ...input, nowMs: 2_000_000 })).toBe(false); // one is running
     await _resetModelFingerprintScheduleForTests();
@@ -301,6 +317,9 @@ describe("the gateway's fingerprint targets", () => {
     const targets = endpoints.modelFingerprintTargets();
     expect(targets.map((target) => target.model).sort()).toEqual(["qwen", "vision-model"]);
     expect(targets.every((target) => target.baseUrl === "http://models.test/v1" && target.apiKey === "key")).toBe(true);
+    // What the policies judge when the watch reads the server: the purpose, provider and configured id of the status probe's target.
+    expect(targets.find((target) => target.model === "qwen")?.endpoint).toMatchObject({ purpose: "chat", providerId: "lmstudio", model: "lmstudio/qwen" });
+    expect(targets.find((target) => target.model === "vision-model")?.endpoint).toMatchObject({ purpose: "vision", providerId: "lmstudio", model: "lmstudio/vision-model" });
   });
 
   it("are watched when models.watchFingerprints is on, and never read when it is off", async () => {

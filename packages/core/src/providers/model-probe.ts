@@ -17,6 +17,7 @@
  */
 import { deflateSync } from "node:zlib";
 import type { ModelProfile } from "../config/schemas/models.js";
+import { judgedModelFetch, type ModelEndpointRedirectError, type ModelEndpointRefusedError, type ModelEndpointTarget } from "./endpoint-policy.js";
 import { BUILTIN_MODEL_PROFILES, type ResolvedModelProfile } from "./model-profiles.js";
 import type { ModelServerInfo } from "./model-server-info.js";
 
@@ -66,27 +67,53 @@ export interface ProbeModelInput {
 /** Small enough to finish inside the cap, hard enough that a thinking model deliberates a little. */
 const THINKING_PROMPT = [{ role: "user", content: "Pens cost 2 euros for a pack of 3 or 1 euro each. What is the cheapest price for exactly 14 pens? Answer with the amount only." }];
 
-/** Make an HTTP transport for a chat completions endpoint. Errors never carry the URL. */
-export function httpProbeTransport(baseUrl: string, apiKey: string | undefined, timeoutMs = 300_000, fetchImpl: typeof fetch = fetch): ProbeTransport {
-  const url = `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
+/**
+ * Make an HTTP transport for a chat completions endpoint. Errors never carry the URL.
+ *
+ * Every request is judged by the model-endpoint policies first and follows no redirect
+ * (judgedModelFetch): a probe is a model call like any other. A refusal or a redirect ends the
+ * probe (it throws) instead of reading as one failed condition, so no suggestion is built from
+ * requests that never reached the model.
+ */
+export function httpProbeTransport(target: ModelEndpointTarget, apiKey: string | undefined, timeoutMs = 300_000, fetchImpl: typeof fetch = fetch): ProbeTransport {
+  const url = `${target.baseUrl.replace(/\/+$/, "")}/chat/completions`;
   return async (body) => {
     const started = Date.now();
     try {
-      const response = await fetchImpl(url, {
+      const response = await judgedModelFetch(target, url, {
         method: "POST",
         headers: { "content-type": "application/json", ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
-      });
+      }, fetchImpl);
       const text = await response.text();
       let json: unknown;
       try { json = JSON.parse(text); } catch { json = { error: { message: text.slice(0, 300) } }; }
       return { status: response.status, json, ms: Date.now() - started };
     } catch (err) {
+      if (endsTheProbe(err)) throw err;
       const message = (err instanceof Error ? err.message : String(err)).replace(/https?:\/\/\S+/g, "<url>");
       return { status: 0, json: { error: { message } }, ms: Date.now() - started };
     }
   };
+}
+
+/** A policy refusal or a redirect: by code, so an error from a second copy of the policy module counts too. */
+function endsTheProbe(err: unknown): err is ModelEndpointRefusedError | ModelEndpointRedirectError {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === "model_endpoint_refused" || code === "model_endpoint_redirect";
+}
+
+/** What stopped a probe, said without the server's address (the policy errors name its host). */
+export function probeStopMessage(err: unknown): string {
+  if (endsTheProbe(err)) {
+    if (err.code === "model_endpoint_refused") {
+      const refused = err as ModelEndpointRefusedError;
+      return `refused by the "${refused.source}" model-endpoint policy: ${refused.reason}`;
+    }
+    return `the model server answered with a redirect (HTTP ${(err as ModelEndpointRedirectError).status}), which is not followed: the configured address must name the server itself`;
+  }
+  return err instanceof Error ? err.message : String(err);
 }
 
 function readResult(status: number, json: unknown, ms: number): ProbeCallResult {

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { _resetModelEndpointPoliciesForTests, registerModelEndpointPolicy, type ModelEndpointTarget } from "../providers/endpoint-policy.js";
 import { instanceFromProps, parseChatTemplate, readModelServerInfo } from "../providers/model-server-info.js";
 
 // Every template fragment and id below is invented for the test: the shapes match what llama.cpp
@@ -50,6 +51,9 @@ function fakeFetch(routes: Record<string, FakeRoute | (() => never)>) {
 
 const BASE = "http://model-host.invalid:9000/v1";
 const ROOT = "http://model-host.invalid:9000";
+const CHAT = { purpose: "chat", providerId: "lmstudio", model: "lmstudio/chat" } as const;
+
+afterEach(() => _resetModelEndpointPoliciesForTests());
 
 function props(template: string, file = "/models/Invented-9B-Q4_K_M.gguf"): Record<string, unknown> {
   return {
@@ -79,7 +83,7 @@ describe("readModelServerInfo", () => {
       [`${ROOT}/upstream/chat-a/props`]: { body: props(GRADED_TEMPLATE) },
       [`${ROOT}/upstream/chat-b/props`]: { body: props(GRADED_TEMPLATE) },
     });
-    const info = await readModelServerInfo({ baseUrl: BASE, model: "chat", fetchImpl: impl });
+    const info = await readModelServerInfo({ endpoint: CHAT, baseUrl: BASE, model: "chat", fetchImpl: impl });
 
     expect(info.kind).toBe("llama-swap");
     expect(info.listed).toBe(true);
@@ -101,21 +105,21 @@ describe("readModelServerInfo", () => {
 
   it("resolves an alias to its entry", async () => {
     const { impl } = fakeFetch({ [`${BASE}/models`]: { body: swapModels }, [`${ROOT}/upstream/chat-a/props`]: { body: props(GRADED_TEMPLATE) } });
-    const info = await readModelServerInfo({ baseUrl: BASE, model: "CHAT-ALIAS", fetchImpl: impl });
+    const info = await readModelServerInfo({ endpoint: CHAT, baseUrl: BASE, model: "CHAT-ALIAS", fetchImpl: impl });
     expect(info.listed).toBe(true);
     expect(info.targets).toEqual(["chat-a", "chat-b"]);
   });
 
   it("skips a plain llama-swap model that is not loaded, and reads one that is", async () => {
     const sleeping = fakeFetch({ [`${BASE}/models`]: { body: swapModels }, [`${ROOT}/upstream/sleeper/props`]: { body: props(GRADED_TEMPLATE) } });
-    const asleep = await readModelServerInfo({ baseUrl: BASE, model: "sleeper", fetchImpl: sleeping.impl });
+    const asleep = await readModelServerInfo({ endpoint: CHAT, baseUrl: BASE, model: "sleeper", fetchImpl: sleeping.impl });
     expect(asleep.instances).toEqual([]);
     expect(asleep.notLoaded).toEqual(["sleeper"]);
     expect(asleep.fingerprint).toBeUndefined();
     expect(sleeping.calls).toHaveLength(1);
 
     const running = fakeFetch({ [`${BASE}/models`]: { body: swapModels }, [`${ROOT}/upstream/awake/props`]: { body: props(BARE_THINKING_TEMPLATE) } });
-    const awake = await readModelServerInfo({ baseUrl: `${BASE}/`, model: "awake", fetchImpl: running.impl });
+    const awake = await readModelServerInfo({ endpoint: CHAT, baseUrl: `${BASE}/`, model: "awake", fetchImpl: running.impl });
     expect(awake.targets).toBeUndefined();
     expect(awake.instances.map((instance) => instance.id)).toEqual(["awake"]);
     expect(awake.instances[0]!.template?.thinkingToggle).toBe("thinking");
@@ -126,7 +130,7 @@ describe("readModelServerInfo", () => {
       [`${BASE}/models`]: { body: { data: [{ id: "solo.gguf", owned_by: "llamacpp", meta: { n_ctx: 8192 } }] } },
       [`${ROOT}/props`]: { body: props(NO_SYSTEM_TEMPLATE) },
     });
-    const info = await readModelServerInfo({ baseUrl: BASE, model: "solo.gguf", fetchImpl: impl });
+    const info = await readModelServerInfo({ endpoint: CHAT, baseUrl: BASE, model: "solo.gguf", fetchImpl: impl });
     expect(info.kind).toBe("llama-server");
     expect(info.listedContextLength).toBe(8192);
     expect(calls.map((call) => call.url)).toEqual([`${BASE}/models`, `${ROOT}/props`]);
@@ -137,7 +141,7 @@ describe("readModelServerInfo", () => {
     const { impl, calls } = fakeFetch({
       [`${BASE}/models`]: { body: { data: [{ id: "some-model", owned_by: "organization_owner", context_length: 4096 }] } },
     });
-    const info = await readModelServerInfo({ baseUrl: BASE, model: "some-model", apiKey: "sk-invented", fetchImpl: impl });
+    const info = await readModelServerInfo({ endpoint: CHAT, baseUrl: BASE, model: "some-model", apiKey: "sk-invented", fetchImpl: impl });
     expect(info.kind).toBe("openai-compatible");
     expect(info.listedContextLength).toBe(4096);
     expect(info.instances).toEqual([]);
@@ -147,7 +151,7 @@ describe("readModelServerInfo", () => {
 
   it("reports an id the list does not name, without reading anything else", async () => {
     const { impl, calls } = fakeFetch({ [`${BASE}/models`]: { body: swapModels } });
-    const info = await readModelServerInfo({ baseUrl: BASE, model: "missing", fetchImpl: impl });
+    const info = await readModelServerInfo({ endpoint: CHAT, baseUrl: BASE, model: "missing", fetchImpl: impl });
     expect(info.listed).toBe(false);
     expect(info.kind).toBe("llama-swap");
     expect(calls).toHaveLength(1);
@@ -157,7 +161,7 @@ describe("readModelServerInfo", () => {
     const { impl } = fakeFetch({
       [`${BASE}/models`]: () => { throw new Error(`connect ECONNREFUSED ${BASE}/models`); },
     });
-    const info = await readModelServerInfo({ baseUrl: BASE, model: "chat", fetchImpl: impl });
+    const info = await readModelServerInfo({ endpoint: CHAT, baseUrl: BASE, model: "chat", fetchImpl: impl });
     expect(info.kind).toBe("unreachable");
     expect(info.errors).toHaveLength(1);
     expect(info.errors[0]).toContain("<url>");
@@ -166,12 +170,12 @@ describe("readModelServerInfo", () => {
 
   it("reports an HTTP error on the model list and a props failure per instance", async () => {
     const denied = fakeFetch({ [`${BASE}/models`]: { status: 401, body: { error: "unauthorized" } } });
-    const refused = await readModelServerInfo({ baseUrl: BASE, model: "chat", fetchImpl: denied.impl });
+    const refused = await readModelServerInfo({ endpoint: CHAT, baseUrl: BASE, model: "chat", fetchImpl: denied.impl });
     expect(refused.kind).toBe("unreachable");
     expect(refused.errors).toEqual(["model list answered HTTP 401"]);
 
     const broken = fakeFetch({ [`${BASE}/models`]: { body: swapModels }, [`${ROOT}/upstream/chat-a/props`]: { status: 503, body: "busy" } });
-    const partial = await readModelServerInfo({ baseUrl: BASE, model: "chat", fetchImpl: broken.impl });
+    const partial = await readModelServerInfo({ endpoint: CHAT, baseUrl: BASE, model: "chat", fetchImpl: broken.impl });
     expect(partial.instances).toEqual([{ id: "chat-a", error: "props answered HTTP 503" }]);
     expect(partial.errors).toEqual(["chat-a: props answered HTTP 503"]);
     expect(partial.fingerprint).toBeUndefined();
@@ -180,13 +184,53 @@ describe("readModelServerInfo", () => {
   it("changes the fingerprint when a different model or template is served under the same id", async () => {
     const read = async (template: string, file?: string) => {
       const { impl } = fakeFetch({ [`${BASE}/models`]: { body: swapModels }, [`${ROOT}/upstream/chat-a/props`]: { body: props(template, file) } });
-      return (await readModelServerInfo({ baseUrl: BASE, model: "chat", fetchImpl: impl })).fingerprint;
+      return (await readModelServerInfo({ endpoint: CHAT, baseUrl: BASE, model: "chat", fetchImpl: impl })).fingerprint;
     };
     const first = await read(GRADED_TEMPLATE);
     expect(first).toMatch(/^[0-9a-f]{16}$/);
     expect(await read(GRADED_TEMPLATE)).toBe(first);
     expect(await read(`${GRADED_TEMPLATE}\n`)).not.toBe(first);
     expect(await read(GRADED_TEMPLATE, "/models/Other-9B-Q8_0.gguf")).not.toBe(first);
+  });
+
+  it("asks the model-endpoint policies first, as an inquiry, and contacts no refused server", async () => {
+    const seen: ModelEndpointTarget[] = [];
+    registerModelEndpointPolicy("house-rule", {
+      check: (target) => {
+        seen.push(target);
+        return { allowed: false, reason: "only the house server, not http://model-host.invalid:9000" };
+      },
+    });
+    const { impl, calls } = fakeFetch({ [`${BASE}/models`]: { body: swapModels } });
+    const info = await readModelServerInfo({ endpoint: CHAT, baseUrl: BASE, model: "chat", apiKey: "sk-invented", fetchImpl: impl });
+    expect(calls).toEqual([]);
+    expect(info.kind).toBe("refused");
+    expect(info.listed).toBe(false);
+    expect(info.errors).toEqual(['refused by the "house-rule" model-endpoint policy: only the house server, not <url>']);
+    expect(seen).toEqual([{ purpose: "chat", providerId: "lmstudio", model: "lmstudio/chat", baseUrl: BASE, inquiry: true }]);
+  });
+
+  it("reads a server the policies allow", async () => {
+    registerModelEndpointPolicy("house-rule", { check: () => ({ allowed: true }) });
+    const { impl, calls } = fakeFetch({ [`${BASE}/models`]: { body: swapModels }, [`${ROOT}/upstream/chat-a/props`]: { body: props(GRADED_TEMPLATE) } });
+    const info = await readModelServerInfo({ endpoint: CHAT, baseUrl: BASE, model: "chat", fetchImpl: impl });
+    expect(info.kind).toBe("llama-swap");
+    expect(calls.length).toBeGreaterThan(0);
+  });
+
+  it("follows no redirect: the key goes to the judged host only", async () => {
+    const inits: RequestInit[] = [];
+    const redirecting = (async (_input: string | URL | Request, init?: RequestInit) => {
+      inits.push(init ?? {});
+      return new Response(null, { status: 307, headers: { location: "http://elsewhere.invalid/v1/models" } });
+    }) as typeof fetch;
+    const info = await readModelServerInfo({ endpoint: CHAT, baseUrl: BASE, model: "chat", apiKey: "sk-invented", fetchImpl: redirecting });
+    expect(inits).toHaveLength(1);
+    expect(inits[0]!.redirect).toBe("manual");
+    expect(info.kind).toBe("unreachable");
+    expect(info.errors).toHaveLength(1);
+    expect(info.errors[0]).toContain("redirect (HTTP 307)");
+    expect(info.errors[0]).not.toContain("elsewhere.invalid");
   });
 });
 

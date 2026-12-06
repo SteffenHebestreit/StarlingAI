@@ -103,7 +103,8 @@ export interface ServerInstance {
 
 export interface ServerInfo {
   model: string;
-  kind: "llama-swap" | "llama-server" | "openai-compatible" | "unreachable";
+  /** "refused": a model-endpoint policy refuses the server, so it was not contacted. */
+  kind: "llama-swap" | "llama-server" | "openai-compatible" | "unreachable" | "refused";
   listed: boolean;
   entryType?: string;
   status?: string;
@@ -266,6 +267,11 @@ export function configuredIdsForChange(change: FingerprintChange, models: readon
 /** Whether the page may offer a probe for a model: a chat or vision model off the Anthropic provider. */
 export function probeable(model: CatalogModel): boolean {
   return model.provider !== "anthropic" && (model.uses.includes("chat") || model.uses.includes("vision"));
+}
+
+/** Whether the server's model list was read: an unreachable or refused server says nothing about the id. */
+export function serverWasRead(info: Pick<ServerInfo, "kind">): boolean {
+  return info.kind !== "unreachable" && info.kind !== "refused";
 }
 
 /** Requests a probe sends, roughly: nine thinking conditions per repeat, three tool calls, one each for JSON and vision. */

@@ -13,6 +13,7 @@
 import { getConfig, previewConfigUpdate, readConfigLayers, updateConfig } from "../config/loader.js";
 import type { Config } from "../config/schema.js";
 import { MODEL_PROFILE_NAME_RE, ModelProfileSchema, type ModelProfile } from "../config/schemas/models.js";
+import type { ModelEndpointTarget } from "./endpoint-policy.js";
 import { resolveEmbeddingEndpoint, resolveProviderEndpointForModel } from "./index.js";
 import { BUILTIN_MODEL_PROFILES, resolveModelProfile, type ResolvedModelProfile } from "./model-profiles.js";
 
@@ -96,6 +97,18 @@ export interface ModelEndpoint {
   apiKey: string | undefined;
   /** The id as the server receives it: the configured id without its provider prefix. */
   serverId: string;
+  /** The endpoint as the model-endpoint policies judge it (providers/endpoint-policy.ts): the purpose
+   *  the runtime calls it for, its provider, the configured id, its place in the default chain. No key. */
+  target: ModelEndpointTarget;
+}
+
+/** The default chain's place of a model, for the policies: the most guarded one when it holds several
+ *  (a model that is also the cloud fallback is judged as the cloud fallback). */
+function chainPriority(usedBy: readonly string[]): ModelEndpointTarget["priority"] {
+  if (usedBy.includes("cloudFallback")) return "cloudFallback";
+  if (usedBy.includes("fallback")) return "fallback";
+  if (usedBy.includes("default")) return "primary";
+  return undefined;
 }
 
 /**
@@ -109,23 +122,32 @@ export function endpointForConfiguredModel(id: string, config: Config = getConfi
   let providerId: string;
   let baseUrl: string;
   let apiKey: string | undefined;
+  let purpose: ConfiguredModelUse;
   if (!uses.includes("chat") && uses.includes("embedding") && !uses.includes("vision")) {
     const endpoint = resolveEmbeddingEndpoint(config.agents.defaults.model, config);
     providerId = endpoint.providerId;
     baseUrl = endpoint.baseUrl;
     apiKey = endpoint.apiKey;
+    purpose = "embedding";
   } else {
     const files = config.multimodal?.files;
-    const overrides = !uses.includes("chat") && uses.includes("vision")
-      ? { baseUrl: files?.visionBaseUrl, apiKey: files?.visionApiKey }
-      : {};
+    const visionOnly = !uses.includes("chat") && uses.includes("vision");
+    const overrides = visionOnly ? { baseUrl: files?.visionBaseUrl, apiKey: files?.visionApiKey } : {};
     const endpoint = resolveProviderEndpointForModel(id, overrides, config);
     providerId = endpoint.providerId;
     baseUrl = endpoint.baseUrl;
     apiKey = endpoint.apiKey;
+    purpose = visionOnly ? "vision" : "chat";
   }
   const prefix = `${providerId}/`;
-  return { providerId, baseUrl, apiKey, serverId: id.startsWith(prefix) ? id.slice(prefix.length) : id };
+  const priority = purpose === "chat" ? chainPriority(entry?.usedBy ?? []) : undefined;
+  return {
+    providerId,
+    baseUrl,
+    apiKey,
+    serverId: id.startsWith(prefix) ? id.slice(prefix.length) : id,
+    target: { purpose, baseUrl, providerId, model: id, ...(priority ? { priority } : {}) },
+  };
 }
 
 /** The id the profile is resolved for: the server's id (a provider prefix matches either way). */

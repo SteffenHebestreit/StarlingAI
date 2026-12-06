@@ -16,7 +16,7 @@ import { detectThinkingFamily } from "../providers/lmstudio.js";
 import { configuredModelId, configuredModels, endpointForConfiguredModel, profileModelId } from "../providers/model-profile-catalog.js";
 import { resolveModelProfile } from "../providers/model-profiles.js";
 import { readModelServerInfo, type ModelServerInfo } from "../providers/model-server-info.js";
-import { ALL_PROBE_PARTS, diffSuggestion, httpProbeTransport, probeModel, suggestProfileFromProbe, type ProbePart } from "../providers/model-probe.js";
+import { ALL_PROBE_PARTS, diffSuggestion, httpProbeTransport, probeModel, probeStopMessage, suggestProfileFromProbe, type ProbePart } from "../providers/model-probe.js";
 
 const args = process.argv.slice(2);
 const sub = args[0];
@@ -39,7 +39,7 @@ function serverId(configured: string): string {
 }
 
 function printInfo(info: ModelServerInfo): void {
-  console.log(`  server: ${info.kind}${info.listed ? "" : " — the model list does NOT name this id"}${info.entryType ? `, ${info.entryType}` : ""}${info.status ? ` (${info.status})` : ""}`);
+  console.log(`  server: ${info.kind}${info.listed || info.kind === "unreachable" || info.kind === "refused" ? "" : " — the model list does NOT name this id"}${info.entryType ? `, ${info.entryType}` : ""}${info.status ? ` (${info.status})` : ""}`);
   if (info.targets) console.log(`  routes to: ${info.targets.join(", ")}`);
   if (info.listedContextLength) console.log(`  listed context: ${info.listedContextLength}`);
   for (const instance of info.instances) {
@@ -84,7 +84,10 @@ async function main(): Promise<void> {
     console.log(`${id}: the Anthropic provider has no model server to read or probe.`);
     return;
   }
-  const info = await readModelServerInfo({ baseUrl: endpoint.baseUrl, apiKey: endpoint.apiKey, model: endpoint.serverId });
+  // The core extensions, as in the gateway: this command reads and calls the model server from its own process, and
+  // the model-endpoint policies judge every request (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
+  const info = await readModelServerInfo({ baseUrl: endpoint.baseUrl, apiKey: endpoint.apiKey, model: endpoint.serverId, endpoint: endpoint.target });
 
   if (sub === "info") {
     if (has("json")) {
@@ -105,6 +108,13 @@ async function main(): Promise<void> {
     return;
   }
   const repeats = Number(flag("repeats") ?? "1");
+  if (info.kind === "refused") {
+    console.log(id);
+    printInfo(info);
+    console.log("not probed: a model-endpoint policy refuses this server.");
+    process.exitCode = 1;
+    return;
+  }
   if (!has("json")) {
     console.log(id);
     printInfo(info);
@@ -112,7 +122,7 @@ async function main(): Promise<void> {
   }
   const report = await probeModel({
     model: endpoint.serverId,
-    transport: httpProbeTransport(endpoint.baseUrl, endpoint.apiKey),
+    transport: httpProbeTransport(endpoint.target, endpoint.apiKey),
     parts,
     repeats: Number.isFinite(repeats) ? repeats : 1,
     serverInfo: info,
@@ -133,6 +143,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  console.error((err instanceof Error ? err.message : String(err)).replace(/https?:\/\/\S+/g, "<url>"));
+  console.error(probeStopMessage(err).replace(/https?:\/\/\S+/g, "<url>"));
   process.exitCode = 1;
 });

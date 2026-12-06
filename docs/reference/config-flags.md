@@ -92,7 +92,7 @@ Every public schema field, where it is declared, and how many production files r
 | `clientId` | packages/core/src/config/schema.ts:512 | 6 |
 | `clientSecret` | packages/core/src/config/schema.ts:514 | 5 |
 | `cloudFallback` | packages/core/src/config/schema.ts:137 | 7 |
-| `command` | packages/core/src/config/schema.ts:805 | 71 |
+| `command` | packages/core/src/config/schema.ts:805 | 72 |
 | `completes` | packages/core/src/config/schema.ts:1021 | 17 |
 | `completionPer1m` | packages/core/src/config/schema.ts:639 | 1 |
 | `composer` | packages/core/src/config/schema.ts:1644 | 22 |
@@ -179,7 +179,7 @@ Every public schema field, where it is declared, and how many production files r
 | `embeddingModel` | packages/core/src/config/schema.ts:197 | 29 |
 | `enabled` | packages/core/src/config/schema.ts:367 | 160 |
 | `enableThinking` | packages/core/src/config/schema.ts:221 | 27 |
-| `endpoint` | packages/core/src/config/schema.ts:584 | 122 |
+| `endpoint` | packages/core/src/config/schema.ts:584 | 125 |
 | `endpointUnits` | packages/core/src/config/schema.ts:1954 | 1 |
 | `enforce` | packages/core/src/config/schema.ts:659 | 27 |
 | `enforcementHooks` | packages/core/src/config/schema.ts:2242 | 5 |
@@ -197,7 +197,7 @@ Every public schema field, where it is declared, and how many production files r
 | `exposeTools` | packages/core/src/config/schema.ts:877 | 1 |
 | `expression` | packages/core/src/config/schema.ts:1526 | 24 |
 | `extends` | packages/core/src/config/schemas/models.ts:83 | 114 |
-| `extensions` | packages/core/src/config/schema.ts:2303 | 50 |
+| `extensions` | packages/core/src/config/schema.ts:2303 | 51 |
 | `failedResearchHonestyBackstop` | packages/core/src/config/schemas/orchestration.ts:154 | 1 |
 | `fallback` | packages/core/src/config/schema.ts:136 | 127 |
 | `finalResponseQaGate` | packages/core/src/config/schemas/effort.ts:49 | 3 |
@@ -222,7 +222,7 @@ Every public schema field, where it is declared, and how many production files r
 | `historyLimit` | packages/core/src/config/schemas/channels.ts:22 | 5 |
 | `holdoutRate` | packages/core/src/config/schema.ts:1748 | 2 |
 | `honestSynthesisOnPartialEvidence` | packages/core/src/config/schemas/orchestration.ts:640 | 1 |
-| `host` | packages/core/src/config/schema.ts:394 | 155 |
+| `host` | packages/core/src/config/schema.ts:394 | 156 |
 | `http` | packages/core/src/config/schema.ts:885 | 81 |
 | `humanInLoopSteps` | packages/core/src/config/schema.ts:1469 | 23 |
 | `id` | packages/core/src/config/schema.ts:466 | 403 |
@@ -320,7 +320,7 @@ Every public schema field, where it is declared, and how many production files r
 | `mcpServer` | packages/core/src/config/schemas/multimodal.ts:16 | 3 |
 | `mechanism` | packages/core/src/config/schemas/models.ts:37 | 21 |
 | `memoryMb` | packages/core/src/config/schema.ts:944 | 5 |
-| `message` | packages/core/src/config/schema.ts:1697 | 424 |
+| `message` | packages/core/src/config/schema.ts:1697 | 422 |
 | `messages` | packages/core/src/config/schemas/models.ts:94 | 127 |
 | `method` | packages/core/src/config/schema.ts:1165 | 110 |
 | `midTurnSteering` | packages/core/src/config/schemas/orchestration.ts:928 | 3 |
@@ -411,7 +411,7 @@ Every public schema field, where it is declared, and how many production files r
 | `promptPer1m` | packages/core/src/config/schema.ts:638 | 1 |
 | `protocol` | packages/core/src/config/schema.ts:833 | 60 |
 | `provider` | packages/core/src/config/schema.ts:559 | 179 |
-| `providers` | packages/core/src/config/schema.ts:1361 | 132 |
+| `providers` | packages/core/src/config/schema.ts:1361 | 133 |
 | `publicUrl` | packages/core/src/config/schema.ts:408 | 7 |
 | `qaDeliveryLoop` | packages/core/src/config/schemas/orchestration.ts:333 | 5 |
 | `qaDeliveryLoopEscalateToCoordinator` | packages/core/src/config/schemas/orchestration.ts:359 | 1 |
@@ -576,7 +576,7 @@ Every public schema field, where it is declared, and how many production files r
 | `ungroundedFactualAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:166 | 2 |
 | `untrustedContentFrame` | packages/core/src/config/schema.ts:1389 | 1 |
 | `upfrontSourceSensitiveClassifier` | packages/core/src/config/schemas/orchestration.ts:199 | 4 |
-| `url` | packages/core/src/config/schema.ts:691 | 178 |
+| `url` | packages/core/src/config/schema.ts:691 | 179 |
 | `urlFetchEnforcement` | packages/core/src/config/schemas/orchestration.ts:146 | 1 |
 | `urlNotFetchedShortAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:299 | 1 |
 | `urls` | packages/core/src/config/schema.ts:919 | 15 |
