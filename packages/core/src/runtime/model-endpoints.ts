@@ -1,5 +1,6 @@
 import { getConfig } from "../config/loader.js";
 import { resolveEmbeddingEndpoint, resolveProviderChain, resolveProviderEndpointForModel } from "../providers/index.js";
+import { modelFingerprintsPath, scheduleModelFingerprintCheck, type ModelFingerprintTarget } from "./model-fingerprints.js";
 import { markRuntimeComponentAttempt, markRuntimeComponentFailure, markRuntimeComponentSuccess } from "./status.js";
 
 export interface ModelEndpointHealth {
@@ -22,6 +23,8 @@ interface EndpointTarget {
   source?: string;
   /** How the endpoint is read: its OpenAI model list (the default), or a rerank server's /health. */
   probe?: "models" | "health";
+  /** The provider a chat or vision model is served by; the model id carries it as its prefix. */
+  providerId?: string;
 }
 
 let lastSnapshot: ModelEndpointHealth[] = [];
@@ -281,6 +284,7 @@ function collectTargets(): EndpointTarget[] {
         baseUrl: endpoint.baseUrl,
         apiKey: endpoint.apiKey,
         source: endpoint.priority === "primary" ? source : `${source}.${endpoint.priority}`,
+        providerId: endpoint.providerId,
       });
     }
   };
@@ -318,6 +322,7 @@ function collectTargets(): EndpointTarget[] {
       baseUrl: visionEndpoint.baseUrl,
       apiKey: visionEndpoint.apiKey,
       source: "multimodal.files.visionModel",
+      providerId: visionEndpoint.providerId,
     });
   }
 
@@ -383,6 +388,39 @@ export function getModelEndpointHealthSnapshot(): ModelEndpointHealth[] {
 }
 
 /**
+ * The chat and vision models whose server answered in the last probe, as their server knows them
+ * (no provider prefix). The Anthropic provider has no server of its own to read. Exported for tests.
+ */
+export function modelFingerprintTargets(
+  targets: EndpointTarget[] = collectTargets(),
+  snapshot: ModelEndpointHealth[] = lastSnapshot,
+): ModelFingerprintTarget[] {
+  const healthy = new Set(snapshot.filter((entry) => entry.ok).map((entry) => `${entry.role}::${entry.baseUrl}::${entry.model}`));
+  // Every agent is a target and most name the same model: one entry per server, key and model.
+  const out = new Map<string, ModelFingerprintTarget>();
+  for (const target of targets) {
+    if (!target.providerId || target.providerId === "anthropic") continue;
+    if (!healthy.has(`${target.role}::${target.baseUrl}::${target.model}`)) continue;
+    const prefix = `${target.providerId}/`;
+    const model = target.model.startsWith(prefix) ? target.model.slice(prefix.length) : target.model;
+    out.set(`${target.baseUrl}::${target.apiKey ?? ""}::${model}`, { model, baseUrl: target.baseUrl, ...(target.apiKey ? { apiKey: target.apiKey } : {}) });
+  }
+  return [...out.values()];
+}
+
+/** Start a model fingerprint check in the background when `models.watchFingerprints` is on (it
+ *  throttles itself to one every ten minutes). See runtime/model-fingerprints.ts. */
+export function watchModelFingerprints(): void {
+  try {
+    const config = getConfig();
+    if (config.models?.watchFingerprints === false) return;
+    scheduleModelFingerprintCheck({ targets: modelFingerprintTargets(), path: modelFingerprintsPath(config.workspacePath) });
+  } catch {
+    // A watch that cannot start is no reason to disturb the probe loop.
+  }
+}
+
+/**
  * Probes the model endpoints again on its own: every minute while one fails, so the dashboard clears
  * once it answers, and every ten minutes while all answer, so one that goes away is noticed.
  *
@@ -394,6 +432,8 @@ export function getModelEndpointHealthSnapshot(): ModelEndpointHealth[] {
 export function startModelEndpointRechecks(options: {
   initiallyHealthy: boolean;
   probe?: () => Promise<ModelEndpointHealth[]>;
+  /** Runs after each completed re-probe with its result; never delays or breaks the loop. */
+  afterProbe?: (endpoints: ModelEndpointHealth[]) => void;
   healthyEveryMs?: number;
   unhealthyEveryMs?: number;
 }): () => void {
@@ -406,7 +446,10 @@ export function startModelEndpointRechecks(options: {
     if (stopped) return;
     timer = setTimeout(() => {
       void probe()
-        .then((endpoints) => endpoints.every((endpoint) => endpoint.ok), () => false)
+        .then((endpoints) => {
+          try { options.afterProbe?.(endpoints); } catch { /* the loop goes on */ }
+          return endpoints.every((endpoint) => endpoint.ok);
+        }, () => false)
         .then(schedule);
     }, healthy ? healthyEveryMs : unhealthyEveryMs);
     // A pending re-probe never keeps the process alive.

@@ -57,7 +57,7 @@ process.chdir(repoRoot);
 const BUILTIN_COMMANDS = new Set([
   "setup", "start", "stop", "wipe", "config", "memory",
   "env-check", "token", "health", "dev", "help", "--help", "-h",
-  "migrate-account-ids",
+  "migrate-account-ids", "models",
 ]);
 
 /**
@@ -126,6 +126,7 @@ async function main() {
     case "wipe":    await cmdWipe(); break;
     case "config":  await cmdConfig(); break;
     case "memory":  await cmdMemory(); break;
+    case "models":  await cmdModels(); break;
     case "env-check": await cmdEnvCheck(); break;
     case "token":   await cmdToken(); break;
     case "migrate-account-ids": await cmdMigrateAccountIds(); break;
@@ -648,6 +649,16 @@ async function cmdMemory() {
   ]);
 }
 
+// The model profiles from the host (packages/core/src/cli/models.ts): list the configured models,
+// read what their server says about one, or probe it and print a suggested profile. Reads the
+// compiled config and .env from the repo root; writes nothing. Model servers only, no gateway.
+async function cmdModels() {
+  loadDotEnv();
+  await run(["npx", "tsx", "packages/core/src/cli/models.ts", ...restArgs.map((arg) => JSON.stringify(arg))], undefined, {
+    env: { ...process.env, LOG_LEVEL: process.env.LOG_LEVEL || "error" },
+  });
+}
+
 async function cmdEnvCheck() {
   hdr("Env reference check");
   // Pass through flags (e.g. --strict) after "env-check".
@@ -889,6 +900,12 @@ ${BOLD}Commands:${RESET}
   memory export [--vault <path>]     Mirror durable memory → Obsidian-style Markdown vault
     [--no-sessions]                    (skip recent-session summaries)
   memory import [--vault <path>]     Re-ingest edited managed vault notes into the store
+  models list                        Configured chat models, their profiles and thinking family
+  models info <id> [--json]          What the model server says (context per slot, template,
+                                     model file; never loads a model) + the profile in force
+  models probe <id> [--parts thinking,tools,json,vision] [--repeats N] [--json]
+                                     Measure the model and print a suggested profile with
+                                     its diff (nothing is written; adopt it in config)
   env-check [--strict]               Report config $VAR refs not satisfied by .env
   token [--user X] [--role X]        Generate dashboard JWT
   migrate-account-ids [flags]        Move per-account storage to account ids (a dry run
