@@ -205,6 +205,38 @@ export function prependUnverifiedQaCaveat(text: string): string {
   return `${caveat}\n\n${text.trim()}`;
 }
 
+const PLAN_STEPS_NOT_RUN_LISTED = 4;
+const PLAN_STEP_LABEL_MAX_CHARS = 120;
+
+/**
+ * Caveat for an answer the QA gate failed while steps the turn's plan meant to run did not run
+ * (tools/plan-executor.ts planStepsNotRunThisTurn), so no repair was tried: a rewrite cannot do
+ * the missing work. It names the steps (as the plan described them) and says that what the answer
+ * calls checked is not backed by them. Session 7afef123 shipped "verifiziert" with neither the
+ * consistency check nor the web check it had planned having run, and no word about it. Same
+ * bilingual shape and sentinel dedup as prependUnverifiedQaCaveat. Pure.
+ */
+export function prependPlanStepsNotRunCaveat(text: string, stepDescriptions: readonly string[]): string {
+  if (text.includes("planned steps did not run")) return text;
+  const labels = stepDescriptions
+    .map((description) => description.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .map((description) => (description.length > PLAN_STEP_LABEL_MAX_CHARS ? `${description.slice(0, PLAN_STEP_LABEL_MAX_CHARS - 1).trimEnd()}…` : description));
+  const shown = labels.slice(0, PLAN_STEPS_NOT_RUN_LISTED);
+  const more = labels.length - shown.length;
+  const deList = shown.length > 0 ? `: ${shown.map((label) => `„${label}“`).join("; ")}${more > 0 ? ` und ${more} weitere` : ""}` : "";
+  const enList = shown.length > 0 ? `: ${shown.map((label) => `“${label}”`).join("; ")}${more > 0 ? ` and ${more} more` : ""}` : "";
+  const de = `> ⚠️ **Nicht alles geprüft** — geplante Schritte wurden nicht ausgeführt${deList}. `
+    + "Was diese Antwort als geprüft, verifiziert oder bestätigt bezeichnet, ist durch diese Schritte NICHT belegt.";
+  const en = `> ⚠️ **Not everything was checked** — planned steps did not run${enList}. `
+    + "Anything this answer calls checked, verified or confirmed is NOT backed by those steps.";
+  const german = bannerLeadsInGerman(text);
+  const caveat = german
+    ? `${de}\n> _(${en.replace(/^> /, "")})_`
+    : `${en}\n> _(${de.replace(/^> /, "")})_`;
+  return `${caveat}\n\n${text.trim()}`;
+}
+
 /**
  * STRUCTURAL, language-free detection of source citations in an answer: a markdown link to an
  * http(s) URL, or a bare http(s) URL. The citation-honesty guard uses this to catch an answer

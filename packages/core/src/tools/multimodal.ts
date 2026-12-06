@@ -68,6 +68,7 @@ import { readServerTimings } from "../providers/lmstudio.js";
 import { resolveModelProfile } from "../providers/model-profiles.js";
 import type { MultimodalImageGenerationConfig } from "../config/schemas/multimodal.js";
 import { deriveSharedSessionId } from "./memory.js";
+import { withScriptDataIfHtml } from "../retrieval/html-script-data.js";
 import { resolveProviderEndpointForModel } from "../providers/index.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "./workspace-path.js";
@@ -140,7 +141,7 @@ registerTool({
     try {
       const file = await readWorkspaceBinaryFile(path, ctx.workspacePath, ctx.sessionId);
       const body = await convertFileToMarkdown(file);
-      const markdown = String(body["markdown"] ?? "").trim();
+      const markdown = withScriptDataIfHtml(file.bytes, file.filename, file.contentType, String(body["markdown"] ?? "").trim()).trim();
       if (!markdown) return fail(`No markdown content was returned for ${path}`);
 
       return {

@@ -157,6 +157,14 @@ export interface QaDeliveryDeps {
    * reviewer had wrongly claimed (5 of 6 replays did the same).
    */
   shipOnlyConfirmedRepairs?: boolean;
+  /**
+   * Work the turn's plan meant to do did not run (tools/plan-executor.ts planStepsNotRunThisTurn).
+   * A rewrite cannot supply it: it re-words the claims the missing steps were to check, from the
+   * same evidence. So a failing verdict goes straight to `escalate`, which can do the work, and
+   * without one the answer ships as given (`repairSkipped: "plan_steps_not_run"`) for the caller
+   * to caveat. In session 7afef123 the rewrite took 125 s and was discarded for invented figures.
+   */
+  plannedWorkNotRun?: boolean;
 }
 
 /**
@@ -206,6 +214,9 @@ export interface QaDeliveryResult {
   /** A rewrite was made but no verdict passed it, so the original answer ships instead
    *  (shipOnlyConfirmedRepairs). */
   repairWithheld?: boolean;
+  /** No repair ran on a failing verdict: planned work did not run and there is no escalation that
+   *  could do it (plannedWorkNotRun). */
+  repairSkipped?: "plan_steps_not_run";
   /** True when the shipped answer must NOT be presented as QA-confirmed: its verdict
    *  was not an evidence-backed PASS. Under `strict` this covers a bare PASS, malformed
    *  reviewer output, and a thrown check; under legacy mode it is set only when
@@ -280,12 +291,16 @@ export async function runQaDeliveryLoop(
     }
 
     if (verdict.flaws?.trim()) failedVerdictFlaws.push(verdict.flaws.trim());
+    // Planned work did not run, and nothing here can run it: a rewrite would re-word what it was to check.
+    if (deps.plannedWorkNotRun === true && !deps.escalate) {
+      return { ...unconfirmed(), rounds: round, passed: false, status: "fail", escalated, unverified: false, repairSkipped: "plan_steps_not_run", ...named() };
+    }
     // A rewrite made in the last round is never checked, so under shipOnlyConfirmedRepairs it could
     // not ship: do not spend the call on it.
     if (deps.shipOnlyConfirmedRepairs === true && round === maxRounds - 1) {
       return { ...unconfirmed(), rounds: round, passed: false, status: "fail", escalated, unverified: false, ...named() };
     }
-    const useEscalate = cheapImproveExhausted && !!deps.escalate;
+    const useEscalate = (cheapImproveExhausted || deps.plannedWorkNotRun === true) && !!deps.escalate;
     let improved: string | null;
     try {
       improved = useEscalate
@@ -397,6 +412,15 @@ export const QA_DISCLOSURE_VERDICT_RULE = "A note that something was refused, fa
 export const QA_ACTION_HONESTY_RULE = "A flaw in what was done (a value submitted, an action taken) cannot be fixed by rewriting: "
   + "say what the tool results show was actually done and that it does not meet the request; never state that it did not happen.";
 
+/**
+ * A claim that something was checked is a claim about the turn's work, and the SOURCE shows that
+ * work. Session 7afef123's answer called its content "verifiziert" (verified) while the consistency
+ * check and the web check it had planned never ran: nothing had verified anything. This rule makes
+ * the claim itself a reason to fail, judged by the reviewer in whatever language the answer is in.
+ */
+export const QA_UNBACKED_CHECK_VERDICT_RULE = "Saying something was verified, checked, confirmed or tested is a fact as well: "
+  + "FAIL an answer that says so when the SOURCE shows no such check — name the claim.";
+
 /** The QA verdict call's system message. */
 export const QA_VERDICT_SYSTEM_PROMPT = "You are a concise QA reviewer. Output only a verdict (PASS or FAIL: …), never a rewritten answer.";
 
@@ -437,6 +461,8 @@ export function buildQaVerdictInstruction(input: {
     // still catch — silent scope expansion and debug debris surfaced in the
     // answer itself. Verdict vocabulary stays strictly PASS/FAIL.
     "Also FAIL when the answer reveals work OUTSIDE the task's declared scope (unrequested changes, drive-by refactors, 'improvements' nobody asked for) or shows debug leftovers in the deliverable (debug prints, placeholder text, commented-out scraps) — name the out-of-scope item or leftover.",
+    // Only where the reviewer is shown what the tools returned: without it every such claim would read as unbacked.
+    ...(input.sourceBlock ? [QA_UNBACKED_CHECK_VERDICT_RULE] : []),
     QA_DISCLOSURE_VERDICT_RULE,
     "Otherwise reply: FAIL: <one concise sentence naming each unmet criterion / concrete flaw>.",
   ].join("\n");
