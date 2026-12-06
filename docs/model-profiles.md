@@ -139,9 +139,40 @@ With this profile:
 - `enableThinking: false` sends `reasoning_effort: "none"`.
 - `enable_thinking` is never combined with a graded level, which Qwen4 answers with HTTP 500.
 
+## Finding the right profile: `sai models`
+
+Run these from the repo root. They read the compiled config and `.env`, talk to the model server only, and write nothing. Addresses and keys are never printed.
+
+```
+sai models list                      # every configured chat model, the profiles that apply, its thinking family
+sai models info <id> [--json]        # what the server says about it, plus the profile in force
+sai models probe <id> [--parts thinking,tools,json,vision] [--repeats N] [--json]
+```
+
+`<id>` is a configured id (`lmstudio/qwen`) or the bare server id (`qwen`, read as `lmstudio/qwen`).
+
+**`info`** reads the OpenAI model list and, on llama.cpp, each instance's `/props`: context per slot, slots, model file, vision, and the chat template's declared conventions (the tool-call syntax, the thinking toggle, the `reasoning_effort` values it accepts and its default, whether it refuses the toggle together with a level, whether it has a system role). It never loads a model. Behind llama-swap, `/upstream/<id>/props` starts a model that is not running, so props are read only for instances llama-swap lists as loaded. The others are named as not loaded.
+
+**`probe`** sends real requests and reads the answers. For thinking it tries no control, the toggle off and on, every `reasoning_effort` level, and the toggle off together with a level. It also checks tool calls (`auto`, `required`, and the qwen-xml opener when the template uses that syntax), `json_schema`, and whether the model names the colour of a generated picture. Then it prints findings, a suggested profile and the diff against the profile in force.
+
+The suggestion is conservative:
+
+- It proposes `effort` only on evidence that the levels mean something: the template declares them, the server refuses one, or repeated runs (`--repeats 3` or more) separate the levels by more than they vary within one. A server that accepts every level is not enough. Qwen3.6 took every level with HTTP 200 and reasoned the same amount at each. Otherwise it proposes the toggle.
+- A refused level maps to `null`, so it sends nothing.
+- It proposes the qwen-xml prefill only when a prefilled call came back parsed.
+- It proposes `vision.disableThinking` only for a model that sees and thinks by default.
+- A model that reasons under no control gets no thinking controls at all.
+- Sampling is never measured: take it from the model card.
+
+A suggestion is never named after a built-in. A configured profile with a built-in's name edits that built-in, so the name gets a `-probed` suffix. Adopting a suggestion means copying it into `models.profiles` and running `sai config build`. A change to the swarm's thinking is still eval-gated.
+
+## Noticing a different model behind the same id
+
+An id on llama-swap is a name the operator moves. Every ten minutes the gateway reads the fingerprint of each loaded instance behind the configured chat and vision models: the model file and a hash of the chat template. It reads the same way `info` does and never loads anything. When an instance's fingerprint changes, it logs a warning naming the ids that route to the instance and says to run `sai models probe <id>`.
+
+Fingerprints are kept per instance in `<workspace>/.starlingai/model-fingerprints.json`. A server is keyed by a hash of its URL, so the file holds no address. An instance seen for the first time is recorded but not reported. An instance that unloads is not a change. `models.watchFingerprints: false` turns the watch off; then nothing is read or written.
+
 ## What comes next
 
-- Read capabilities from the server: `/v1/models`, llama.cpp `/props`, chat template and context size.
-- A probe that measures a model's thinking levels, tool calls and vision, and offers the result as a profile (`sai models probe <id>`).
-- A warning when a selector's model changes behind the same id.
-- A "Models" page in the dashboard that shows each field's source and saves to the runtime overlay, with an export to config.
+- A "Models" page in the dashboard that shows each field's source, runs the probe, shows the fingerprint changes, and saves to the runtime overlay, with an export to config.
+- A Qwen4 profile (graded effort, the card's sampling), adopted only after an eval.

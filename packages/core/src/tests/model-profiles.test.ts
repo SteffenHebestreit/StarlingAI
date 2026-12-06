@@ -198,7 +198,7 @@ describe("matching", () => {
     expect(matchesAny(["qwen4-35b-a3b"], "QWEN4-35B-A3B")).toBe(true);
     expect(matchesAny(["lmstudio/qwen4-35b-a3b"], "qwen4-35b-a3b")).toBe(true);
     expect(matchesAny(["qwen4-35b-a3b"], "lmstudio/qwen4-35b-a3b")).toBe(true);
-    expect(matchesAny(["qwen4*"], "qwen4-35b-a3b-evox2")).toBe(true);
+    expect(matchesAny(["qwen4*"], "qwen4-35b-a3b-node2")).toBe(true);
     expect(matchesAny(["qwen4*"], "qwen")).toBe(false);
     expect(matchesAny(["qwen?"], "qwen4")).toBe(true);
     expect(matchesAny(["qwen?"], "qwen")).toBe(false);

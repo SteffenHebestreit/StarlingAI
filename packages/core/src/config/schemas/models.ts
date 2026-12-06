@@ -123,6 +123,13 @@ export const MODEL_PROFILE_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 export const ModelsSchema = z.object({
   /** Model profiles by name. A name that is also a built-in's edits that built-in. */
   profiles: z.record(z.string().regex(MODEL_PROFILE_NAME_RE), ModelProfileSchema).default({}),
+  /**
+   * Notice a different model or chat template served under a configured id: every ten minutes
+   * the gateway reads each LOADED llama.cpp instance's props (never one that is not loaded) and
+   * warns when its model file or template changed, because the id's profile may no longer fit.
+   * Kept in `<workspace>/.starlingai/model-fingerprints.json`. Off: nothing is read or written.
+   */
+  watchFingerprints: z.boolean().default(true),
 });
 export type ModelsConfig = z.infer<typeof ModelsSchema>;
 
