@@ -223,9 +223,9 @@ Every public schema field, where it is declared, and how many production files r
 | `holdoutRate` | packages/core/src/config/schema.ts:1748 | 2 |
 | `honestSynthesisOnPartialEvidence` | packages/core/src/config/schemas/orchestration.ts:640 | 1 |
 | `host` | packages/core/src/config/schema.ts:394 | 156 |
-| `http` | packages/core/src/config/schema.ts:885 | 81 |
+| `http` | packages/core/src/config/schema.ts:885 | 82 |
 | `humanInLoopSteps` | packages/core/src/config/schema.ts:1469 | 23 |
-| `id` | packages/core/src/config/schema.ts:466 | 403 |
+| `id` | packages/core/src/config/schema.ts:466 | 404 |
 | `idleMinutes` | packages/core/src/config/schemas/browser.ts:28 | 1 |
 | `ignoreCase` | packages/core/src/config/schema.ts:1543 | 2 |
 | `image` | packages/core/src/config/schema.ts:813 | 128 |
@@ -320,7 +320,7 @@ Every public schema field, where it is declared, and how many production files r
 | `mcpServer` | packages/core/src/config/schemas/multimodal.ts:16 | 3 |
 | `mechanism` | packages/core/src/config/schemas/models.ts:37 | 21 |
 | `memoryMb` | packages/core/src/config/schema.ts:944 | 5 |
-| `message` | packages/core/src/config/schema.ts:1697 | 422 |
+| `message` | packages/core/src/config/schema.ts:1697 | 423 |
 | `messages` | packages/core/src/config/schemas/models.ts:94 | 127 |
 | `method` | packages/core/src/config/schema.ts:1165 | 110 |
 | `midTurnSteering` | packages/core/src/config/schemas/orchestration.ts:928 | 3 |
@@ -571,7 +571,7 @@ Every public schema field, where it is declared, and how many production files r
 | `trustModelRouting` | packages/core/src/config/schema.ts:363 | 2 |
 | `trustProxyHeader` | packages/core/src/config/schema.ts:569 | 1 |
 | `turnTimeoutMs` | packages/core/src/config/schema.ts:404 | 23 |
-| `type` | packages/core/src/config/schema.ts:1106 | 612 |
+| `type` | packages/core/src/config/schema.ts:1106 | 613 |
 | `unbackedActionClaims` | packages/core/src/config/schemas/orchestration.ts:970 | 1 |
 | `ungroundedFactualAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:166 | 2 |
 | `untrustedContentFrame` | packages/core/src/config/schema.ts:1389 | 1 |
