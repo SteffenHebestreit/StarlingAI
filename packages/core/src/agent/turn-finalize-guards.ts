@@ -66,6 +66,7 @@ import {
   looksLikeUnsourcedSpecificClaims,
   prependUnverifiedSourceCaveat,
   prependUnverifiedQaCaveat,
+  prependPlanStepsNotRunCaveat,
 } from "./citation-honesty.js";
 import { applyCitationHonestyGuard } from "./turn-terminal-guards.js";
 import { findRecentDelegateEvidence } from "./interrupted-delegation-evidence.js";
@@ -100,8 +101,9 @@ interface QaDeliveryGateResult {
   noVerdict?: boolean;
   /** What each failing verdict named, in round order. */
   flaws?: string[];
-  /** The repair did not run: the answer was too long to hand it whole (answerFitsRepair). */
-  repairSkipped?: "answer_exceeds_repair_budget";
+  /** The repair did not run: the answer was too long to hand it whole (answerFitsRepair), or
+   *  planned work did not run and no escalation could do it (QaDeliveryDeps.plannedWorkNotRun). */
+  repairSkipped?: "answer_exceeds_repair_budget" | "plan_steps_not_run";
   /** A rewrite was made, no verdict passed it, and the original answer shipped. */
   repairWithheld?: boolean;
 }
@@ -215,6 +217,7 @@ export interface TerminalGuardContext {
     maxRounds: number,
     escalate?: (current: string, flaws: string, crit: string[]) => Promise<string | null>,
     requireEvidence?: boolean,
+    plannedWorkNotRun?: boolean,
   ) => Promise<QaDeliveryGateResult>;
   runDeliverableConsistencyGate: (
     session: AgentSession,
@@ -649,6 +652,10 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     const criteria = dlPlan?.acceptanceCriteria ?? [];
     if (criteria.length > 0) {
       acceptanceCriteriaQaRan = true;
+      // The plan's steps that did not run: a rewrite cannot do their work, so a failing verdict gets
+      // no rewrite (the escalation below can do it), and the answer that ships says which ones.
+      const { planStepsNotRunThisTurn } = await import("../tools/plan-executor.js");
+      const stepsNotRun = dlPlan ? planStepsNotRunThisTurn(dlPlan, session.getHistory()) : [];
       // Coordinator escalation (orchestration.qaDeliveryLoopEscalateToCoordinator):
       // when a cheap re-synthesis round has already failed the re-check, the gap
       // needs NEW work, not a rewrite — hand the flaws to the coordinator to make a
@@ -668,6 +675,9 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
               + `${QA_ACTION_HONESTY_RULE} Do not repeat an action that already took effect (a submission, a sent message, a booking).`
               + "\n\nUnmet criteria / flaws:\n" + flaws
               + "\n\nAcceptance criteria:\n" + crit.map((c, i) => `${i + 1}. ${c}`).join("\n")
+              + (stepsNotRun.length > 0
+                ? "\n\nPlanned steps that did not run this turn:\n" + stepsNotRun.map((step) => `- ${step.id}: ${step.description}`).join("\n")
+                : "")
               + currentAnswerBlock(current);
             try {
               const callId = `qaescalate_${Date.now().toString(36)}`;
@@ -704,6 +714,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
         effectiveOrchestration().qaDeliveryLoopMaxRounds,
         qaEscalate,
         effectiveOrchestration().qaEvidenceRequired,
+        stepsNotRun.length > 0,
       ));
       if (gate.changed) {
         finalResponse = gate.answer;
@@ -722,6 +733,12 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
       if (gate.unverified) {
         finalResponse = prependUnverifiedQaCaveat(finalResponse);
         guardrailEvents.push({ type: "guardrail_flagged", details: "qa_delivery_loop_unverified" });
+      }
+      // Failed, unrepaired, and planned work missing: the answer says which steps did not run and
+      // that its "checked" is not backed by them, instead of shipping silently.
+      if (stepsNotRun.length > 0 && gate.status === "fail" && !gate.changed) {
+        finalResponse = prependPlanStepsNotRunCaveat(finalResponse, stepsNotRun.map((step) => step.description));
+        guardrailEvents.push({ type: "guardrail_flagged", details: "qa_plan_steps_not_run" });
       }
       if (ctx.scorecardSignals) {
         ctx.scorecardSignals.criteriaTotal = criteria.length;
@@ -746,7 +763,8 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
         ...qaFlawsForAudit(gate.flaws),
         ...(gate.repairSkipped ? { repairSkipped: gate.repairSkipped } : {}),
         ...(gate.repairWithheld ? { repairWithheld: true } : {}),
-      }, { sessionId: session.id, severity: gate.changed || gate.unverified ? "warn" : "info" });
+        ...(stepsNotRun.length > 0 ? { planStepsNotRun: stepsNotRun.map((step) => step.id) } : {}),
+      }, { sessionId: session.id, severity: gate.changed || gate.unverified || stepsNotRun.length > 0 ? "warn" : "info" });
     }
   }
 

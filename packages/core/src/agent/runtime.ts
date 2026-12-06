@@ -81,6 +81,7 @@ import {
 import { buildDirectiveDelegationContext, delegationRanAgent, isDelegationToAgent, nestedCallRanAgent } from "./directive-agent.js";
 import { remainingWorkflowStepAgents, renderWorkflowStepContinuationDirective, renderWorkflowStepStartDirective, WORKFLOW_STEP_DISCOVERY_TOOL_NAMES } from "./workflow-step-pipeline.js";
 import { longRunningGenerationManager } from "./long-running-generation.js";
+import { turnDocumentEvidence } from "./turn-document-evidence.js";
 import { recordUnconsumedSteering, turnSteeringManager, type SteeringMessage } from "./turn-steering.js";
 import { registerSessionAbortController, deregisterSessionAbortController } from "./warden.js";
 import { consumePendingSessionCancel } from "../swarm/control.js";
@@ -156,6 +157,8 @@ import {
   delegationCarriesOwnEvidence,
   looksLikeDelegatedFailureEvidence,
   looksLikeStructuralDelegationFailure,
+  retrievalEvidenceTurnBudget,
+  type RetrievalEvidenceTally,
 } from "./tool-result-format.js";
 
 // Re-export the originally-exported buildModelVisibleToolResult so existing imports
@@ -2138,7 +2141,7 @@ async function _runTurn(
   // the file-MCP extractor) and injects the most relevant excerpts as a transient
   // [DOCUMENT CONTEXT] system message so the assistant answers from the source.
   // No-op when documentRag is disabled / engram is unreachable. Never fatal.
-  const { documentRagFoundDocs } = await prepareDocumentRag({
+  const { documentRagFoundDocs, documentsAttachedThisTurn, shownExcerpts: documentContextExcerpts } = await prepareDocumentRag({
     detectedDynamicGuidance,
     userMessage,
     opts,
@@ -2443,9 +2446,9 @@ async function _runTurn(
   // The QA verdict checks the answer against what the user typed this turn. The terminal guards
   // are handed the gate as a plain function, so it is bound to this turn's words here, once.
   const runQaDeliveryGateForTurn: TerminalGuardContext["runQaDeliveryGate"] = (
-    gateSession, gateProvider, gateSignal, answer, criteria, maxRounds, escalate, requireEvidence,
+    gateSession, gateProvider, gateSignal, answer, criteria, maxRounds, escalate, requireEvidence, plannedWorkNotRun,
   ) => runQaDeliveryGate(
-    gateSession, gateProvider, gateSignal, answer, criteria, maxRounds, escalate, requireEvidence, toolContext.turnUserWords,
+    gateSession, gateProvider, gateSignal, answer, criteria, maxRounds, escalate, requireEvidence, toolContext.turnUserWords, plannedWorkNotRun,
   );
   let turnUsedSwarmTools = false;
   const getTurnSwarmState = (): SwarmState | undefined => selectPersistableSwarmState(
@@ -2465,8 +2468,17 @@ async function _runTurn(
   const _lastToolResultByName = new Map<string, string>();
   const _lastToolCallSig = new Map<string, { args: string; result: string; metadata?: Record<string, unknown>; success?: boolean }>();
   // The retrieval evidence this turn's frames have shown the model, in characters: the turn's
-  // retrieval results share one budget (tool-result-format.ts retrievalEvidenceAllowance).
-  const _turnRetrievalShown = { chars: 0 };
+  // retrieval results share one budget (tool-result-format.ts retrievalEvidenceAllowance), a larger
+  // one on a turn the user attached a document to (retrievalEvidenceTurnBudget). The excerpts the
+  // [DOCUMENT CONTEXT] message carries are counted as shown, so no search shows them again.
+  const _turnRetrievalBudget = retrievalEvidenceTurnBudget(documentsAttachedThisTurn);
+  const _turnRetrievalShown: RetrievalEvidenceTally = {
+    chars: 0,
+    ...(_turnRetrievalBudget !== undefined ? { budget: _turnRetrievalBudget } : {}),
+    ...(documentContextExcerpts.length > 0
+      ? { excerpts: new Map(documentContextExcerpts.map((excerpt) => [excerpt.key, excerpt.chars] as const)) }
+      : {}),
+  };
   // ...and the workflow-run frames, which share one budget too (workflowRunResultAllowance).
   const _turnWorkflowShown = { chars: 0 };
   const IDENTICAL_OUTPUT_LOOP_THRESHOLD = 3;
@@ -2828,6 +2840,61 @@ async function _runTurn(
     }, { sessionId: session.id, channel: session.channel, severity: "warn" });
     return true;
   };
+  // A LOOP BRAKE DOES NOT END A PLAN THAT STILL HAS SPECIALIST STEPS TO RUN (session 7afef123,
+  // 2026-12-05). The plan's first step was the orchestrator's own: read the attached plan with
+  // search_documents. A consistency check (quality_supervisor) and a web check (researcher) waited
+  // on it. The orchestrator searched for three rounds and never called execute_plan({completed:
+  // ["s1"]}); the streak brake forced the answer, neither specialist ran, and the answer called the
+  // plan "verified". At the brake, when the plan recorded this turn has steps that would dispatch
+  // once the orchestrator's own steps count as done (planContinuationAfterLoopBrake), the next
+  // iteration is that execute_plan call, made by the runtime instead of the model, and the turn goes
+  // on with the plan's report in front of it. The dispatched steps get what the turn has read from
+  // the documents beside their task (turnDocumentEvidence): the orchestrator's step was the reading,
+  // and a specialist does not see the conversation. Once a turn, and not for a brake on the plan
+  // tools themselves.
+  let planContinuationAtBrakeUsed = false;
+  let pendingPlanContinuationCall: { id: string; name: string; arguments: Record<string, unknown> } | undefined;
+  let planContinuationDocuments: { toolCallId: string; documents: string } | undefined;
+  const planContinuationAtBrake = async (exit: string, loopedTools: readonly string[]): Promise<boolean> => {
+    if (
+      planContinuationAtBrakeUsed
+      || signal.aborted
+      || longRunningGenerationManager.isStopRequested(session.id)
+      || !allowedToolNameSet.has("execute_plan")
+      || loopedTools.some((tool) => tool === "execute_plan" || tool === "record_plan")
+    ) return false;
+    const plan = await loadTurnPlan(session.id);
+    if (!plan) return false;
+    const recordedAt = Date.parse(plan.createdAt);
+    if (!Number.isFinite(recordedAt) || recordedAt < turnStartedAt) return false;
+    const { planContinuationAfterLoopBrake } = await import("../tools/plan-executor.js");
+    const continuation = planContinuationAfterLoopBrake(plan);
+    if (!continuation) return false;
+    planContinuationAtBrakeUsed = true;
+    const id = `plan_continuation_${randomUUID()}`;
+    pendingPlanContinuationCall = {
+      id,
+      name: "execute_plan",
+      arguments: continuation.completed.length > 0 ? { completed: continuation.completed } : {},
+    };
+    const documents = turnDocumentEvidence(session.getHistory());
+    planContinuationDocuments = documents ? { toolCallId: id, documents } : undefined;
+    // One iteration for the dispatch and one for the answer from its report, even at the cap.
+    iterationCeiling = Math.max(iterationCeiling, iterationCount + 2);
+    _toolIterationStreak.clear();
+    _iterationToolSets.length = 0;
+    logAudit("guardrail_flagged", {
+      type: "plan_continued_at_loop_brake",
+      exit,
+      loopedTools: [...loopedTools],
+      completed: continuation.completed,
+      dispatched: continuation.dispatched,
+      documentEvidenceChars: documents?.length ?? 0,
+      iteration: iterationCount,
+    }, { sessionId: session.id, channel: session.channel, severity: "warn" });
+    guardrailEvents.push({ type: "guardrail_flagged", details: `plan_continued_at_loop_brake:${continuation.dispatched.join(",")}` });
+    return true;
+  };
   // ── G33: Trajectory cache lookup ─────────────────────────────────────────
   // Cached-trajectory injection (semantic recent-query reuse) lifted to
   // lookupTrajectoryInjection in turn-setup.ts (god-file seam).
@@ -3173,7 +3240,11 @@ async function _runTurn(
 
     let llmResponse: LLMResponse;
     const llmStartedAt = Date.now();
-    llmCalls += 1;
+    // The plan's continuation at a loop brake is this iteration's call, made by the runtime: no
+    // model call is spent on it (planContinuationAtBrake).
+    const planContinuationCall = pendingPlanContinuationCall;
+    pendingPlanContinuationCall = undefined;
+    if (!planContinuationCall) llmCalls += 1;
     try {
       const suppressInitialInlineStreaming = iterationCount === 0 && (
         requiresDelegatedResearch
@@ -3273,7 +3344,9 @@ async function _runTurn(
           && (getConfig().orchestration?.forceToolChoiceWhenOrchestrationRequired ?? true),
         planRecorded: async () => (await loadTurnPlan(session.id)) !== null,
       });
-      iterationToolRestriction = restriction;
+      // The runtime's own call is not the model's choice, and no restriction on the model's choices
+      // applies to it.
+      iterationToolRestriction = planContinuationCall ? undefined : restriction;
       // WHICH FORCED CALLS START INSIDE THEIR TOOL CALL (ModelConfig.toolCallPrefill). "required" does
       // not make the call come first on the deployed llama.cpp: it only keeps the turn from ending
       // until a call is complete, so a model that wants to answer itself writes prose up to the
@@ -3308,7 +3381,12 @@ async function _runTurn(
         : (requiresArtifactDelegation || autonomousArtifactBuild) && forcedPlanState?.planRecorded === false
           ? {}
           : undefined;
-      llmResponse = await collectStream(
+      llmResponse = planContinuationCall ? {
+        content: null,
+        tool_calls: [{ ...planContinuationCall }],
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        finishReason: "tool_calls",
+      } : await collectStream(
         provider.stream(
           messages,
           streamTools,
@@ -5054,6 +5132,11 @@ async function _runTurn(
       if (tc.name === "delegate_to_agent" && directiveDispatchDocuments?.toolCallId === tc.id) {
         toolContext.delegationDocuments = directiveDispatchDocuments.documents;
       }
+      // ...and so does the plan's continuation at a loop brake: what the turn read from the
+      // documents, for every step it dispatches (planContinuationAtBrake).
+      if (tc.name === "execute_plan" && planContinuationDocuments?.toolCallId === tc.id) {
+        toolContext.delegationDocuments = planContinuationDocuments.documents;
+      }
       const result = await executeTool(tc.name, tc.arguments, toolContext, { toolCallId: tc.id })
         .finally(() => { delete toolContext.delegationDocuments; });
       const toolDurationMs = Date.now() - toolStartedAt;
@@ -5855,6 +5938,7 @@ async function _runTurn(
         iterations: iterationCount,
       }, { sessionId: session.id, severity: "warn" });
       if (workflowStepStartBackstop("iteration_tool_set_repeat")) continue;
+      if (await planContinuationAtBrake("iteration_tool_set_repeat", [...new Set(iterToolNames)])) continue;
       log.warn({ iterationCount, toolSet: iterToolSet }, "Same tool-call set repeated across iterations — forcing synthesis");
       terminalFinishReason = "iteration_tool_set_repeat";
       break; // falls through to forceSynthesis below
@@ -5876,6 +5960,7 @@ async function _runTurn(
         if (!currentIterTools.has(toolName)) _toolIterationStreak.delete(toolName);
       }
       let streakLoop = false;
+      let streakTool = "";
       for (const [toolName, streak] of _toolIterationStreak) {
         if (streak >= TOOL_STREAK_THRESHOLD) {
           logAudit("tool_loop_detected", {
@@ -5886,10 +5971,12 @@ async function _runTurn(
           }, { sessionId: session.id, severity: "warn" });
           log.warn({ toolName, streak, iterationCount }, "Tool repeated across too many consecutive iterations — forcing synthesis");
           streakLoop = true;
+          streakTool = toolName;
           break;
         }
       }
       if (streakLoop && workflowStepStartBackstop("tool_streak_across_iterations")) continue;
+      if (streakLoop && await planContinuationAtBrake("tool_streak_across_iterations", [streakTool])) continue;
       if (streakLoop) {
         loopBrakeExit = "tool_streak_across_iterations";
         // The turn ended at the brake, not at the iteration cap (LOOP_BRAKE_FINISH_REASONS).
@@ -6524,7 +6611,8 @@ async function runQaDeliveryGate(
   escalate?: (current: string, flaws: string, crit: string[]) => Promise<string | null>,
   requireEvidence = false,
   turnUserWords?: TurnUserWords,
-): Promise<{ answer: string; changed: boolean; rounds: number; passed: boolean; status: QaVerdictStatus; evidence?: string; artifactProbeStatus: ArtifactProbeStatus; artifactProbeCount: number; escalated: boolean; unverified: boolean; noVerdict?: boolean; flaws?: string[]; repairSkipped?: "answer_exceeds_repair_budget"; repairWithheld?: boolean }> {
+  plannedWorkNotRun = false,
+): Promise<{ answer: string; changed: boolean; rounds: number; passed: boolean; status: QaVerdictStatus; evidence?: string; artifactProbeStatus: ArtifactProbeStatus; artifactProbeCount: number; escalated: boolean; unverified: boolean; noVerdict?: boolean; flaws?: string[]; repairSkipped?: "answer_exceeds_repair_budget" | "plan_steps_not_run"; repairWithheld?: boolean }> {
   const verdictProvider = getChatProviderForTier("synthesis") ?? provider;
 
   // Tool-equipped clean-context judge (orchestration.qaToolJudge): when this turn produced
@@ -6707,6 +6795,7 @@ async function runQaDeliveryGate(
     requireEvidence: effectiveRequireEvidence,
     strict: effectiveOrchestration().qaStrictVerdicts,
     shipOnlyConfirmedRepairs: effectiveOrchestration().qaShipUnconfirmedRepairs !== true,
+    plannedWorkNotRun,
     ...(escalate ? { escalate } : {}),
   });
 
@@ -6735,6 +6824,7 @@ async function runQaDeliveryGate(
       }
     } catch { /* the map is observational */ }
   }
+  const skippedRepair = repairSkipped ?? result.repairSkipped;
   return {
     answer: result.answer,
     changed: result.answer.trim() !== answer.trim(),
@@ -6748,7 +6838,7 @@ async function runQaDeliveryGate(
     unverified: result.unverified,
     ...(result.noVerdict ? { noVerdict: true } : {}),
     ...(result.flaws ? { flaws: result.flaws } : {}),
-    ...(repairSkipped ? { repairSkipped } : {}),
+    ...(skippedRepair ? { repairSkipped: skippedRepair } : {}),
     ...(result.repairWithheld ? { repairWithheld: true } : {}),
   };
 }

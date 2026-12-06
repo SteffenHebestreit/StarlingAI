@@ -35,6 +35,7 @@ import { isWebReachingToolName } from "./agent-routing.js";
 import { createFanOutExecutionRecords, readExecutionRecord, unbackedFiguresMasked } from "../agent/delegated-run-record.js";
 import { UNOBSERVED_FIGURE_MARKER } from "../agent/figure-provenance.js";
 import { progressFileNames, progressStepOf } from "../agent/turn-progress.js";
+import { currentTurnStartIndex } from "../agent/turn-boundary.js";
 // The labels of the turn context a step's task carries after its own line, shared with the readers
 // that measure what the step itself asks (taskOwnWordChars, delegationAsksForFile).
 import {
@@ -265,6 +266,134 @@ function dispatchTargetOf(step: TurnPlanStep): string | null {
  */
 export function planHasDispatchableStep(plan: Pick<TurnPlan, "steps">): boolean {
   return plan.steps.some((step) => dispatchTargetOf(step) !== null);
+}
+
+/**
+ * What execute_plan would run if the turn called it now, marking the orchestrator's own steps done:
+ * `completed`, the `direct` steps that are the orchestrator's (no tool to dispatch, reported YOURS TO
+ * DO or not run yet) and that a step about to be dispatched waits on, and `dispatched`, the steps
+ * that would then go out. Null when nothing would be dispatched.
+ *
+ * Read by the turn loop when a loop brake stops a turn that recorded a plan (agent/runtime.ts). In
+ * session 7afef123 the plan's first step was the orchestrator's own document search and the next
+ * two were a consistency check and a web check by specialists. The orchestrator searched three
+ * rounds without calling execute_plan({completed:["s1"]}), the brake forced the answer, and neither
+ * specialist ran: the answer said "verified" with nothing verified. The brake now hands the plan on
+ * instead, once (the turn loop's own rule).
+ *
+ * Failed steps stay failed: whether to retry one is the orchestrator's call, and the plan report
+ * names it. A `reuse` step naming no workflow is not the orchestrator's either; it stays owed.
+ */
+export function planContinuationAfterLoopBrake(plan: Pick<TurnPlan, "steps" | "outcomes">): { completed: string[]; dispatched: string[] } | null {
+  const statuses = new Map((plan.outcomes ?? []).map((outcome) => [outcome.id, outcome.status]));
+  const status = (id: string): TurnPlanStepStatus => statuses.get(id) ?? "pending";
+  const byId = new Map(plan.steps.map((step) => [step.id, step]));
+  const ownWork = new Set(plan.steps
+    .filter((step) => step.kind === "direct" && dispatchTargetOf(step) === null)
+    .filter((step) => status(step.id) === "manual" || status(step.id) === "pending" || status(step.id) === "running")
+    .filter((step) => !isReasoningOnlyLeaf(plan as TurnPlan, step))
+    .map((step) => step.id));
+  const settled = new Set([...plan.steps.filter((step) => status(step.id) === "done").map((step) => step.id), ...ownWork]);
+  const waiting = plan.steps.filter((step) => dispatchTargetOf(step) !== null && (status(step.id) === "pending" || status(step.id) === "running"));
+  const willRun = new Set<string>();
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const step of waiting) {
+      if (willRun.has(step.id)) continue;
+      const deps = step.dependsOn ?? [];
+      if (deps.every((dep) => byId.has(dep) && (settled.has(dep) || willRun.has(dep)))) {
+        willRun.add(step.id);
+        grew = true;
+      }
+    }
+  }
+  if (willRun.size === 0) return null;
+  // Only the orchestrator's steps something about to run waits on, directly or further back.
+  const needed = new Set<string>();
+  const visit = (id: string): void => {
+    for (const dep of byId.get(id)?.dependsOn ?? []) {
+      if (needed.has(dep)) continue;
+      needed.add(dep);
+      visit(dep);
+    }
+  };
+  for (const id of willRun) visit(id);
+  return {
+    completed: plan.steps.filter((step) => ownWork.has(step.id) && needed.has(step.id)).map((step) => step.id),
+    dispatched: plan.steps.filter((step) => willRun.has(step.id)).map((step) => step.id),
+  };
+}
+
+interface PlanHistoryMessage {
+  role: string;
+  content?: unknown;
+  tool_call_id?: string;
+  tool_calls?: Array<{ id: string; function?: { name?: string; arguments?: string } }>;
+  metadata?: Record<string, unknown> | undefined;
+}
+
+function argsOf(raw: string | undefined): Record<string, unknown> {
+  try {
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The plan's dispatchable steps that did not run this turn: pending, still running, or failed, and
+ * not done by hand either (the orchestrator delegating to the step's agent, running its workflow or
+ * calling its tool itself, with a result that is not an error). Empty when the executor never ran
+ * the plan: its outcomes are the only record of which step ran, and without them a step the
+ * orchestrator worked through call by call cannot be told from one nobody did.
+ *
+ * Read by the QA delivery gate (agent/turn-finalize-guards.ts). In session 7afef123 the plan's
+ * consistency check and web check never ran; the reviewer failed the answer for claims nothing had
+ * checked, and the rewrite it got, 125 s of synthesis, could only re-word the same unchecked claims
+ * (it was discarded for figures it invented). A rewrite cannot do the work a step was planned for.
+ */
+export function planStepsNotRunThisTurn(
+  plan: Pick<TurnPlan, "steps" | "outcomes">,
+  history: readonly PlanHistoryMessage[],
+): TurnPlanStep[] {
+  if (!plan.outcomes) return [];
+  const statuses = new Map(plan.outcomes.map((outcome) => [outcome.id, outcome.status]));
+  const owed = plan.steps.filter((step) => {
+    const status = statuses.get(step.id) ?? "pending";
+    return dispatchTargetOf(step) !== null && (status === "pending" || status === "running" || status === "failed");
+  });
+  if (owed.length === 0) return [];
+  // What the turn ran itself, call by call, and got a result from.
+  const turn = history.slice(currentTurnStartIndex(history) + 1);
+  const calls = new Map<string, { name: string; args: Record<string, unknown> }>();
+  const agents = new Set<string>();
+  const workflows = new Set<string>();
+  const tools = new Set<string>();
+  for (const message of turn) {
+    if (message.role === "assistant" && Array.isArray(message.tool_calls)) {
+      for (const call of message.tool_calls) {
+        if (call.id && call.function?.name) calls.set(call.id, { name: call.function.name, args: argsOf(call.function.arguments) });
+      }
+      continue;
+    }
+    if (message.role !== "tool" || !message.tool_call_id) continue;
+    const call = calls.get(message.tool_call_id);
+    const content = typeof message.content === "string" ? message.content.trim() : "";
+    if (!call || /^Error:/i.test(content)) continue;
+    tools.add(call.name);
+    if (call.name === "delegate_to_agent") {
+      const ran = delegationAgentsOf(message.metadata).agentName ?? call.args["agentName"];
+      if (typeof ran === "string") agents.add(ran);
+    } else if (call.name === "run_workflow" && typeof call.args["name"] === "string") {
+      workflows.add(call.args["name"]);
+    }
+  }
+  return owed.filter((step) => {
+    if (step.kind === "delegate") return !(step.agent && agents.has(step.agent));
+    if (step.kind === "reuse") return !(step.workflow && workflows.has(step.workflow));
+    return !(step.tool && tools.has(step.tool));
+  });
 }
 
 /**

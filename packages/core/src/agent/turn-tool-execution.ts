@@ -20,7 +20,7 @@ import { scanOutput } from "../guardrails/output.js";
 import { checkToolOutput } from "../guardrails/input.js";
 import { moderateToolResultText } from "../guardrails/moderation.js";
 import { classifyToolIntervention, type InterventionNotice } from "./interventions.js";
-import { buildModelVisibleToolResult } from "./tool-result-format.js";
+import { buildModelVisibleToolResult, type RetrievalEvidenceTally } from "./tool-result-format.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import type { LLMMessage } from "../providers/lmstudio.js";
 import type { ToolResult } from "../tools/registry.js";
@@ -43,7 +43,7 @@ export interface ToolResultPostProcessContext {
   readonly runtimeNote?: string;
   /** The turn's tally of the retrieval evidence its frames have shown, which the frame reads and
    *  advances in place (tool-result-format.ts ToolResultFrameContext). */
-  readonly retrievalShown?: { chars: number };
+  readonly retrievalShown?: RetrievalEvidenceTally;
   /** The turn's tally of the workflow-run frames it has shown, likewise. */
   readonly workflowShown?: { chars: number };
 
