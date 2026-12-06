@@ -429,7 +429,6 @@ const log = childLogger("agent:runtime");
 // which watches what a run PRODUCES, is what stops one that is not.
 const DEFAULT_MAX_TOOL_ITERATIONS = 40;
 const MAX_LENGTH_CONTINUATION_ATTEMPTS = 2;
-const MAX_CONTINUATION_OVERLAP_CHARS = 400;
 /**
  * A FORCED TOOL CALL IS A DISPATCH, NOT A DELIBERATION.
  *
@@ -481,6 +480,8 @@ export type { RunTurnOptions, TurnOutput } from "./turn-types.js";
 // (god-file seam). The functions runtime.ts still calls internally are imported below;
 // the originally-exported ones are re-exported so existing imports from runtime.js
 // (tests, tools) keep working unchanged.
+// The continuation stitch is shared with the sub-agent loop (agent/answer-continuation.ts).
+import { appendNonDuplicatedContinuation } from "./answer-continuation.js";
 import {
   formatSharedFactsForFinalSynthesis,
   getSharedFactsEvidenceForFinalSynthesis,
@@ -7163,21 +7164,6 @@ export function collectTurnArtifactAttachments(session: AgentSession): Array<Rec
     extractArtifactsFromMetadata(msg.metadata, attachments, seen);
   }
   return attachments;
-}
-
-function appendNonDuplicatedContinuation(existing: string, continuation: string): string {
-  if (!continuation) return existing;
-  if (!existing) return continuation;
-  if (existing.endsWith(continuation)) return existing;
-
-  const maxOverlap = Math.min(existing.length, continuation.length, MAX_CONTINUATION_OVERLAP_CHARS);
-  for (let size = maxOverlap; size > 0; size -= 1) {
-    if (existing.slice(-size) === continuation.slice(0, size)) {
-      return `${existing}${continuation.slice(size)}`;
-    }
-  }
-
-  return `${existing}${continuation}`;
 }
 
 /**

@@ -25,6 +25,7 @@ import type { LLMMessage, LLMResponse, LLMToolDef, ChatProvider, CompletionCallO
 import { DeadlineAbort, estimatePromptTokensForRequest } from "../providers/lmstudio.js";
 import { wireHeadSignature } from "../providers/prompt-head.js";
 import { composeSubAgentMessages, trimSubAgentHistory } from "./sub-agent-history.js";
+import { CONTINUE_CUT_ANSWER_INSTRUCTION, continueCutAnswer, cutByOutputCap } from "./answer-continuation.js";
 import { createSubAgentHeadRewarm, type SubAgentHeadRewarm } from "./sub-agent-head-rewarm.js";
 import { orderSubAgentTools } from "./sub-agent-tool-order.js";
 import { bindRequestUserInput, HUMAN_WAIT_RECHECK_MS, trackHumanWaits } from "./user-input-broker.js";
@@ -1063,6 +1064,9 @@ export const DISTILL_CALL_DEADLINE_MS = 60_000;
  * orchestration.qaVerdictReasoning can switch back to deliberating); nothing here touches them.
  */
 export const SYNTHESIS_CALL_CONTROLS = { enableThinking: false, reasoningEffort: "none" } as const;
+
+/** Continuation calls for a final answer the output cap cut (agent/answer-continuation.ts); as many as the turn runtime makes. */
+export const SUB_AGENT_ANSWER_CONTINUATIONS = 2;
 
 /**
  * The tools whose calls in one response may run side by side: reads over the network that change
@@ -7128,6 +7132,50 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
 
       // No tool calls — final answer
       if (response.tool_calls.length === 0) {
+        // AN ANSWER THE OUTPUT CAP CUT IS NOT FINISHED (agent/answer-continuation.ts).
+        //
+        // On a thinking model the reasoning and the answer share max_tokens, so a long answer
+        // can stop mid-word with finishReason "length". The turn runtime continues the main
+        // assistant's answer; this run's answer went to the coordinator cut, and a relayed one
+        // to the person (a downstream fork, 2026-12-04: a patient history ended "auf W"). Continued
+        // here before any check below reads it, at most SUB_AGENT_ANSWER_CONTINUATIONS times,
+        // thinking off (the plan is made; only the rest of the text is missing), with the
+        // run's own signal so the deadline still holds. A deadline, transport or reasoning-burn
+        // cut is marked by the provider and never continued (cutByOutputCap).
+        if (cutByOutputCap(response) && !lrgOperatorStop && !supervisorStop && !opts.signal?.aborted) {
+          const continued = await continueCutAnswer({
+            response,
+            messagesFor: (partial) => composeSubAgentMessages(
+              systemPrompt,
+              [...history, { role: "assistant", content: partial }],
+              [CONTINUE_CUT_ANSWER_INSTRUCTION],
+            ),
+            call: (messages) => completeWithoutTools(synthProvider, messages, llmSignal),
+            maxAttempts: SUB_AGENT_ANSWER_CONTINUATIONS,
+            stopped: () =>
+              turnTimeoutReached
+              || lrgOperatorStop
+              || supervisorStop
+              || Boolean(opts.signal?.aborted)
+              || Boolean(llmSignal?.aborted)
+              || longRunningGenerationManager.isStopRequested(subSessionId),
+          });
+          if (continued.calls > 0) {
+            usage.promptTokens += continued.usage.promptTokens;
+            usage.completionTokens += continued.usage.completionTokens;
+            usage.totalTokens += continued.usage.totalTokens;
+            response = continued.response;
+          }
+          logAudit("sub_agent_answer_continued", {
+            agentName: opts.agentName,
+            runSessionId: subSessionId,
+            calls: continued.calls,
+            end: continued.end,
+            answerChars: response.content?.length ?? 0,
+            iterations,
+          }, { sessionId: opts.parentSessionId, severity: continued.end === "complete" ? "info" : "warn" });
+        }
+
         // AN ANNOUNCEMENT IS NOT A DELIVERABLE WHILE THE ARTIFACT IS STILL UNFINISHED.
         //
         // Run db88fa5b ended here, and it is the clearest failure measured so far. web_coder
