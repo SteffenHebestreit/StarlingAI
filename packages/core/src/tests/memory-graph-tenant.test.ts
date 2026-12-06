@@ -5,6 +5,8 @@ import { join } from "node:path";
 import type { MemoryRecord } from "../memory/service.js";
 import { testAccount, testAccountId } from "./support/test-account.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * WORKSPACE MEMORY STAYS WITH ITS ACCOUNT IN THE GRAPH (found 2026-10-07).
  *
@@ -77,7 +79,7 @@ describe("workspace-scope graph nodes are partitioned by account", () => {
   it("tags a workspace node with the account whose root stores it, or as shared", async () => {
     const { graph, scope } = await load(true);
     const alice = scope.safeUserSegment("alice");
-    await graph.upsertMemoryToGraph(record(), undefined, undefined, null, join("/workspace", "users", alice, ".starlingai", "memory"));
+    await graph.upsertMemoryToGraph(record(), undefined, undefined, null, join("/workspace", "users", alice, PRODUCT.stateDirName, "memory"));
     await graph.upsertMemoryToGraph(record({ id: "mem-2" }), undefined, undefined, null, "C:\\workspace\\.starlingai\\memory");
     expect(mergeParams().map((p) => p["tenant"])).toEqual([alice, graph.SHARED_WORKSPACE_TENANT]);
   });
@@ -148,7 +150,7 @@ describe("workspace-scope graph nodes are partitioned by account", () => {
 
   it("leaves a single-operator install unpartitioned", async () => {
     const { graph, context } = await load(false);
-    await graph.upsertMemoryToGraph(record(), undefined, undefined, null, join("/workspace", ".starlingai", "memory"));
+    await graph.upsertMemoryToGraph(record(), undefined, undefined, null, join("/workspace", PRODUCT.stateDirName, "memory"));
     await context.runWithRequestContext({ identity: { userId: "alice" } }, () => graph.graphL0Layer());
     expect(mergeParams()[0]!["tenant"]).toBeNull();
     const read = runCypher.mock.calls.find(([query]) => String(query).includes("['decision', 'preference']"));

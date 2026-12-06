@@ -19,6 +19,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DiscoveryCapsuleAgent } from "../agent/discovery-prefetch.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /** Scores as the embedding path ranks them, on routing's 0..1 scale. */
 const semanticScores = vi.hoisted(() => ({ current: {} as Record<string, number> }));
 
@@ -52,7 +54,7 @@ async function load(scores: Record<string, number>) {
   const dir = mkdtempSync(join(tmpdir(), "sai-prefetch-semantic-arming-"));
   tempDirs.push(dir);
   const workspacePath = join(dir, "workspace");
-  mkdirSync(join(workspacePath, ".starlingai"), { recursive: true });
+  mkdirSync(join(workspacePath, PRODUCT.stateDirName), { recursive: true });
   writeFileSync(join(dir, "starlingai.json"), JSON.stringify({
     workspacePath,
     agents: { defaults: { model: { primary: "lmstudio/qwen", embeddingModel: "test-embedding" } } },

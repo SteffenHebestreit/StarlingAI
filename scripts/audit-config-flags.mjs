@@ -7,6 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
+import { PRODUCT } from "./product.mjs";
 
 const args = process.argv.slice(2);
 const asJson = args.includes("--json");
@@ -125,9 +126,9 @@ try {
 } catch (error) {
   effectiveConfigError = error instanceof Error ? error.message : String(error);
 }
-if (effectiveConfig === undefined && existsSync("starlingai.json")) {
+if (effectiveConfig === undefined && existsSync(PRODUCT.configFileName)) {
   try {
-    effectiveConfig = JSON.parse(readFileSync("starlingai.json", "utf8"));
+    effectiveConfig = JSON.parse(readFileSync(PRODUCT.configFileName, "utf8"));
     effectiveConfigError = "Runtime loader unavailable; using merged starlingai.json without schema-default expansion.";
   } catch (error) {
     effectiveConfigError = error instanceof Error ? error.message : String(error);

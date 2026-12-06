@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { assertSafeDockerRunArgs } from "../tools/docker-safety.js";
+import { assertSafeDockerRunArgs } from "../tools/docker-safety.js";
+import { PRODUCT } from "../product/index.js";
 
 const ok = (args: string[]) => expect(() => assertSafeDockerRunArgs(args, "test")).not.toThrow();
 const bad = (args: string[], re: RegExp) => expect(() => assertSafeDockerRunArgs(args, "test")).toThrow(re);
@@ -33,7 +34,7 @@ describe("assertSafeDockerRunArgs — escape shapes are refused", () => {
   it("docker socket bind", () => bad(["run","-v","/var/run/docker.sock:/var/run/docker.sock","alpine"], /sensitive host path/));
   it("host root bind", () => bad(["run","-v","/:/host","alpine"], /sensitive host path/));
   it("/etc and /root binds", () => { bad(["run","-v","/etc:/etc","alpine"], /sensitive/); bad(["run","-v","/root/.ssh:/k","alpine"], /sensitive/); });
-  it("direct .env / credentials bind", () => { bad(["run","-v","/app/.env:/app/.env","alpine"], /sensitive/); bad(["run","-v","/x/.starlingai:/s","alpine"], /sensitive/); bad(["run","-v","/d/credentials.enc:/c","alpine"], /sensitive/); });
+  it("direct .env / credentials bind", () => { bad(["run","-v","/app/.env:/app/.env","alpine"], /sensitive/); bad(["run","-v",`/x/${PRODUCT.stateDirName}:/s`,"alpine"], /sensitive/); bad(["run","-v","/d/credentials.enc:/c","alpine"], /sensitive/); });
   it("--privileged", () => bad(["run","--privileged","alpine"], /privileged/));
   it("host networking and host namespaces", () => { bad(["run","--network=host","alpine"], /host network/); bad(["run","--pid","host","alpine"], /host/); bad(["run","--userns=host","alpine"], /host/); });
   it("unconfined security profile", () => bad(["run","--security-opt","seccomp=unconfined","alpine"], /security-opt/));

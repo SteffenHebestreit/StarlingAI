@@ -5,21 +5,20 @@ import { join } from "node:path";
 import { testAccount } from "./support/test-account.js";
 
 /**
- * THE STANDALONE SCENE WORKER KNOWS THE ROLES THE CORE EXTENSIONS DECLARE, AND NOTHING ELSE OF THEM.
+ * THE STANDALONE SCENE WORKER LOADS THE CORE EXTENSIONS AS THE GATEWAY DOES, ROLES AND ALL.
  *
  * Under multi-user auth a role that neither core nor a loaded extension declares signs nobody in
  * (gateway/auth.ts declaredRole), and the scene worker runs a queued job with its owner's role as
- * the auth layer holds it (agent/scene-worker.ts). The standalone worker (scene-worker-main.ts)
- * loads no extension, so there every extension's role was one that nobody declares: each job and
- * scheduled run of a builtin account holding one failed as one of an account that no longer signs
- * in, and its schedules were removed after their refused runs (before roles failed closed, those
- * jobs ran as operator). The worker now declares the extensions' roles when it starts, exactly when
- * the gateway's loader would declare them.
+ * the auth layer holds it (agent/scene-worker.ts). A worker that loaded no extension knew none of
+ * their roles: each job and scheduled run of a builtin account holding one failed as one of an
+ * account that no longer signs in, and its schedules were removed after their refused runs. With
+ * the extensions loaded there (scene-worker-main.ts), their roles are declared exactly when the
+ * gateway's loader declares them, because it is the same loader.
  *
- * It registers their credential backend too (authProvider): with one, the gateway looks every
- * account up in that store and nowhere else (gateway/auth.ts resolveCaller), and a worker without it
- * looked the owners up in the builtin roster instead, where an extension store's accounts are not.
- * Nothing else of them: no tool, hook, policy, route or boot.
+ * Their credential backend too (authProvider): with one, the gateway looks every account up in that
+ * store and nowhere else (gateway/auth.ts resolveCaller), and so does the worker. And the rest of
+ * them, which a job's turn needs as much as a chat turn: tools, guardrails, the tool-call and
+ * agent-run hooks, policies, and boot (with `ctx.host` "scene-worker").
  */
 
 // The extension loader's error lines, recorded.
@@ -45,7 +44,7 @@ vi.mock("../logger.js", async (importOriginal) => {
   };
 });
 
-const ROLES_NOT_DECLARED = "core extension failed to load — its roles are not declared in this process";
+const LOAD_FAILED = "core extension failed to load — skipped";
 const PRAXIS_ROLES = [
   { name: "doctor", description: "a physician", rank: 80 },
   { name: "patient", description: "a patient", rank: 10 },
@@ -82,7 +81,7 @@ const pat = testAccount("pat", "patient");
 // A role nobody declares: a typo of "doctor".
 const tom = testAccount("tom", "docter");
 
-const ENV_KEYS = ["SAI_CONFIG_PATH", "SAI_EXTENSIONS_DIR", "SAI_JOB_WAKE_DISABLED", "SAI_SESSION_STORE", "SAI_AUDIT_LOG"] as const;
+const ENV_KEYS = ["SAI_CONFIG_PATH", "SAI_EXTENSIONS_DIR", "SAI_JOB_WAKE_DISABLED", "SAI_SESSION_STORE", "SAI_AUDIT_LOG", "SAI_PRODUCT_FILE"] as const;
 const savedEnv = new Map<string, string | undefined>();
 const dirs: string[] = [];
 /** The role each turn's session held, by the session's user. */
@@ -172,6 +171,13 @@ const signalListeners = { SIGINT: [] as Array<(...args: unknown[]) => void>, SIG
 beforeEach(() => {
   for (const key of ENV_KEYS) savedEnv.set(key, process.env[key]);
   delete process.env["SAI_JOB_WAKE_DISABLED"];
+  // A product that requires no extension, whatever product.json this checkout has: a fork's
+  // requiredExtensions name an extension these deployments do not hold, and the worker would refuse to
+  // start (extension-hosts.test.ts covers that refusal).
+  const product = mkdtempSync(join(tmpdir(), "sai-worker-ext-roles-product-"));
+  dirs.push(product);
+  writeFileSync(join(product, "product.json"), JSON.stringify({ name: "Upstream" }), "utf8");
+  process.env["SAI_PRODUCT_FILE"] = join(product, "product.json");
   signalListeners.SIGINT = process.listeners("SIGINT") as Array<(...args: unknown[]) => void>;
   signalListeners.SIGTERM = process.listeners("SIGTERM") as Array<(...args: unknown[]) => void>;
   vi.resetModules();
@@ -227,10 +233,15 @@ describe("the standalone scene worker", () => {
     expect(patJob, patJob.error).toMatchObject({ status: "completed" });
     expect(tomJob).toMatchObject({ status: "failed", error: scene.OWNER_SIGNED_OUT_JOB_REFUSAL });
     expect(turnRoles).toEqual({ dora: "doctor", pat: "patient" });
-    // Only the roles: the extension itself is not loaded here.
-    expect(extension.listLoadedExtensions()).toEqual([]);
+    // The extension itself, as in the gateway: its record, tool, guardrails, hooks and boot, here with the worker's host.
+    const registry = await import("../tools/registry.js");
+    expect(extension.listLoadedExtensions().map((record) => record.name)).toEqual(["praxis"]);
+    expect(registry.getTool("praxis_lookup")).toBeDefined();
+    expect(extension.getExtensionGuardrailHooks().map((hooks) => hooks.extension)).toEqual(["praxis"]);
+    expect(extension.getExtensionAgentRunAuthorizers().map((hook) => hook.extension)).toEqual(["praxis"]);
     expect(extension.getExtensionAuthProvider()).toBeNull();
-    expect(praxisBoot).not.toHaveBeenCalled();
+    expect(praxisBoot).toHaveBeenCalledTimes(1);
+    expect(praxisBoot.mock.calls[0]?.[0]).toMatchObject({ name: "praxis", host: "scene-worker" });
     expect(loaderErrors).toEqual([]);
   });
 
@@ -245,7 +256,7 @@ describe("the standalone scene worker", () => {
 
     expect(await settled(jobs, job.id)).toMatchObject({ status: "failed", error: scene.OWNER_SIGNED_OUT_JOB_REFUSAL });
     expect(turnRoles).toEqual({});
-    expect(loaderErrors).toEqual([expect.objectContaining({ message: ROLES_NOT_DECLARED, fields: expect.objectContaining({ extension: "praxis" }) })]);
+    expect(loaderErrors).toEqual([expect.objectContaining({ message: LOAD_FAILED, fields: expect.objectContaining({ extension: "praxis" }) })]);
   });
 
   /** praxis with a credential backend that holds `users` (by id), and throws for the id "u-boom". */
@@ -283,9 +294,8 @@ describe("the standalone scene worker", () => {
     expect(goneJob).toMatchObject({ status: "failed", error: scene.OWNER_SIGNED_OUT_JOB_REFUSAL });
     expect(turnRoles).toEqual({ "u-nora": "doctor" });
     expect(extension.getExtensionAuthProvider()).not.toBeNull();
-    // The backend only: the extension itself is not loaded, and its boot does not run.
-    expect(extension.listLoadedExtensions()).toEqual([]);
-    expect(praxisBoot).not.toHaveBeenCalled();
+    expect(extension.listLoadedExtensions().map((record) => record.name)).toEqual(["praxis"]);
+    expect(praxisBoot).toHaveBeenCalledTimes(1);
     expect(loaderErrors).toEqual([]);
   });
 
@@ -307,68 +317,5 @@ describe("the standalone scene worker", () => {
     });
     expect(noraJob, noraJob.error).toMatchObject({ status: "completed" });
     expect(turnRoles).toEqual({ "u-nora": "doctor" });
-  });
-});
-
-describe("registerCoreExtensionRoles", () => {
-  it("declares the extensions' roles and registers their credential backend, and nothing else of them", async () => {
-    deployment([]);
-    const loader = await import("../extension/loader.js");
-    useExtensions(loader, manifestImporter());
-
-    expect(await loader.registerCoreExtensionRoles()).toMatchObject({ registered: 1, failed: 0, authProvider: "praxis" });
-
-    const [extension, auth, registry, tiers, routePolicies, rpcPolicy] = await Promise.all([
-      import("../extension/index.js"),
-      import("../gateway/auth.js"),
-      import("../tools/registry.js"),
-      import("../guardrails/tool-tiers.js"),
-      import("../gateway/route-policies.js"),
-      import("../gateway/rpc-policy.js"),
-    ]);
-    expect(auth.declaredRole("doctor")).toBe("doctor");
-    expect(auth.roleRank("doctor")).toBe(80);
-    expect(auth.roleRank("patient")).toBe(10);
-    // The store every account of the process is looked up in, as the gateway's loader registers it.
-    expect(extension.getExtensionAuthProvider()).not.toBeNull();
-    // Not loaded: no record, tool, tier, hook, policy or boot.
-    expect(extension.listLoadedExtensions()).toEqual([]);
-    expect(registry.getTool("praxis_lookup")).toBeUndefined();
-    expect(tiers.isCompileTimeMappedTool("praxis_lookup")).toBe(false);
-    expect(extension.getExtensionGuardrailHooks()).toEqual([]);
-    expect(extension.getExtensionAgentRunAuthorizers()).toEqual([]);
-    expect(routePolicies.findRoutePolicy("GET", "/api/praxis/records")).toBeNull();
-    expect(rpcPolicy.authorizeRpc("chat.send", "patient", true).allowed).toBe(false);
-    expect(praxisBoot).not.toHaveBeenCalled();
-  });
-
-  const variants: Array<[string, () => Promise<{ default?: unknown }>, boolean]> = [
-    ["a valid manifest", manifestImporter(), true],
-    ["an invalid tool name", manifestImporter({ tools: [{ ...LOOKUP_TOOL, name: "Praxis Lookup" }] }), false],
-    ["a role name the loader refuses", manifestImporter({ roles: [...PRAXIS_ROLES, { name: "Nurse", description: "a nurse", rank: 40 }] }), false],
-    ["a tool that shadows a built-in", manifestImporter({ tools: [LOOKUP_TOOL, { ...LOOKUP_TOOL, name: "read_file" }] }), false],
-    // The loader leaves a malformed tool out before it would see the name, and loads the rest.
-    ["a malformed tool named like a built-in", manifestImporter({ tools: [LOOKUP_TOOL, { ...LOOKUP_TOOL, name: "read_file", refuse: "no" }] }), true],
-    ["a module that throws when it is imported", async () => { throw new Error("praxis: its database driver is missing"); }, false],
-  ];
-
-  it.each(variants)("declares the roles exactly when the gateway's loader does: %s", async (_label, importer, declared) => {
-    deployment([]);
-    let loader = await import("../extension/loader.js");
-    useExtensions(loader, importer);
-    await loader.loadCoreExtensions();
-    const inGateway = (await import("../extension/index.js")).getExtensionRole("doctor") !== undefined;
-
-    // A process of its own, as the standalone worker is.
-    vi.resetModules();
-    loaderErrors.length = 0;
-    loader = await import("../extension/loader.js");
-    loader.setExtensionImporterForTests(importer);
-    const result = await loader.registerCoreExtensionRoles();
-    const inWorker = (await import("../extension/index.js")).getExtensionRole("doctor") !== undefined;
-
-    expect({ inGateway, inWorker }).toEqual({ inGateway: declared, inWorker: declared });
-    expect(result).toMatchObject(declared ? { registered: 1, failed: 0 } : { registered: 0, failed: 1 });
-    expect(loaderErrors).toEqual(declared ? [] : [expect.objectContaining({ message: ROLES_NOT_DECLARED, fields: expect.objectContaining({ extension: "praxis" }) })]);
   });
 });

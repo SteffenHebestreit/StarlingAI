@@ -15,6 +15,7 @@ import { getConfig } from "../config/loader.js";
 import { logAudit } from "../audit/logger.js";
 import { consentGate } from "../guardrails/consent-check.js";
 import { enforceAfterToolCall, enforceBeforeToolCall } from "./enforcement-hooks.js";
+import { transformInboundToolArguments } from "../providers/llm-boundary.js";
 import { policyAdmitsRole } from "../gateway/route-policies.js";
 import {
   isRequesterApprovalCallback,
@@ -1149,6 +1150,11 @@ export async function executeTool(
     const hint = similar.length > 0 ? ` Similar available tools: ${similar.join(", ")}.` : "";
     return { success: false, output: "", error: `Tool '${name}' is not registered.${hint}` };
   }
+
+  // A model that saw the extensions' LLM-boundary view (a fork's pseudonyms) writes its arguments in that view: back to
+  // what the person meant before anything here reads them, so the authorizers, the approval card and the tool all see
+  // the same arguments (providers/llm-boundary.ts inboundToolArguments). The arguments as given without such a hook.
+  args = transformInboundToolArguments(name, args);
 
   // The role this call answers to: its own context's, else the one its work carries (a context
   // built without one, inside a turn or a run that has one).

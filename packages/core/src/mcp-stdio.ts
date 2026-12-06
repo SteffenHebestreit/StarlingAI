@@ -27,6 +27,7 @@ import { warmToolEmbeddings } from "./tools/registry.js";
 import { createStarlingMcpServer } from "./mcp/server.js";
 import { childLogger } from "./logger.js";
 import { PRODUCT } from "./product/index.js";
+import { runExtensionShutdown, startCoreExtensions } from "./extension/loader.js";
 
 const log = childLogger("mcp-stdio");
 
@@ -73,6 +74,10 @@ async function main(): Promise<void> {
     } catch { /* best-effort warning only */ }
   }
 
+  // The core extensions, as in the gateway: the tools this server exposes run with the extensions' tools,
+  // guardrails, LLM boundary and policies, and a product's required extensions must load (else: no start).
+  await startCoreExtensions("mcp-stdio");
+
   // Pre-warm so the first ListTools request is fast.
   await warmToolEmbeddings().catch(() => undefined);
 
@@ -88,6 +93,7 @@ async function main(): Promise<void> {
     try { await server.close(); } catch { /* ignore */ }
     try { await transport.close(); } catch { /* ignore */ }
     try { await shutdownMcpServers(); } catch { /* ignore */ }
+    try { await runExtensionShutdown(); } catch { /* ignore */ }
     try { shutdownDynamicTools(); } catch { /* ignore */ }
     try { await shutdownTracing(); } catch { /* ignore */ }
     // Session-store writes are coalesced (agent/session.ts): land the last window before exiting.

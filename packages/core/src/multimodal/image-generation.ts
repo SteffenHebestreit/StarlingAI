@@ -6,6 +6,7 @@ import Jimp from "jimp";
 import { compositeEditOntoOriginal, type EditComposite } from "./image-edit-composite.js";
 import { upscaleWithComfyModel } from "./comfyui-upscale.js";
 import { createConcurrencyGateFamily } from "../runtime/concurrency-gate.js";
+import { assertModelEndpointAllowed, ModelEndpointRefusedError, modelEndpointRefusal } from "../providers/endpoint-policy.js";
 
 export type ImageGenerationApi = "automatic1111-compatible" | "comfyui" | "openai-compatible";
 
@@ -343,6 +344,10 @@ export async function checkImageGenerationHealth(config: ImageGenerationBackendC
     return { ok: false, disabled: true, error: "Disabled: no image generation endpoint configured." };
   }
 
+  // A refused endpoint is not probed (asked as an inquiry: the probe attempts no generation).
+  const refusal = modelEndpointRefusal({ purpose: "image", baseUrl: config.baseUrl, inquiry: true });
+  if (refusal) return { ok: false, error: new ModelEndpointRefusedError(refusal).message };
+
   const path = config.api === "comfyui"
     ? "/system_stats"
     // An OpenAI-compatible endpoint has no /sdapi; `/models` is its own liveness check and
@@ -376,6 +381,9 @@ export async function requestImageGeneration(
   if (!imageGenerationServiceConfigured(config.baseUrl)) {
     throw new Error("Image generation is disabled: configure multimodal.imageGeneration.baseUrl to enable it.");
   }
+  // The prompt, a base image (possibly a photo someone uploaded) and its mask go to this endpoint: only where the
+  // model-endpoint policies allow it (providers/endpoint-policy.ts). Refused: nothing is sent.
+  assertModelEndpointAllowed({ purpose: "image", baseUrl: config.baseUrl, ...(config.model ? { model: config.model } : {}) });
   const outOfBounds = imageRequestBoundsError(input);
   if (outOfBounds) throw new Error(`${outOfBounds}. Nothing was rendered.`);
 
@@ -2181,7 +2189,12 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
     controller.abort();
   }, timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal, dispatcher: imageDispatcher } as RequestInit);
+    // No redirect is followed: the body (prompt, images) goes only to the judged endpoint.
+    const response = await fetch(url, { ...init, redirect: "manual", signal: controller.signal, dispatcher: imageDispatcher } as RequestInit);
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(`The image endpoint answered with a redirect (HTTP ${response.status}); the configured address must name the server itself`);
+    }
+    return response;
   } catch (error) {
     if (timedOut) throw new UpstreamTimeoutError(url, timeoutMs);
     // "fetch failed" alone says nothing; the cause says whether the endpoint was unreachable or the

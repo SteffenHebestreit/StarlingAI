@@ -349,7 +349,7 @@ export function qaFlawsForAudit(flaws: readonly string[] | undefined): { qaFlaws
 /** What logAudit's sanitizer makes of a string; unchanged when the scanner cannot run (as there). */
 function redactLikeAudit(text: string): string {
   try {
-    return scanOutput(text).redacted ?? text;
+    return scanOutput(text, { surface: "audit" }).redacted ?? text;
   } catch {
     return text;
   }

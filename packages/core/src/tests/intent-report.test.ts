@@ -22,6 +22,8 @@ import {
 } from "../decisions/intent-readout.js";
 import { parseIntentReportArgs } from "../scripts/intent-report.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /** A reading: each facet on `choice` at `top`, its runner-up at 1 − top (margin 2·top − 1). */
 function readout(language: LanguageBucket, facets: Partial<Record<IntentFacetName, [string, number]>>): IntentReadoutResult {
   const out: Partial<Record<IntentFacetName, IntentFacetRead>> = {};
@@ -327,8 +329,8 @@ describe("intent:report arguments", () => {
 
   it("takes a relative --audit from the repo root and an absolute one as it is, more than once", () => {
     const absolute = resolve("/data/export/audit.jsonl");
-    const args = parseIntentReportArgs(["--audit", ".starlingai/audit.jsonl", "--audit", absolute, "--json"], root);
-    expect(args.audits).toEqual([join(root, ".starlingai", "audit.jsonl"), absolute]);
+    const args = parseIntentReportArgs(["--audit", `${PRODUCT.stateDirName}/audit.jsonl`, "--audit", absolute, "--json"], root);
+    expect(args.audits).toEqual([join(root, PRODUCT.stateDirName, "audit.jsonl"), absolute]);
     expect(args.audits.every((path) => isAbsolute(path))).toBe(true);
     expect(args.json).toBe(true);
   });
@@ -342,8 +344,8 @@ describe("intent:report arguments", () => {
 
   it("defaults to the live log and the live-check folder, and refuses what it does not know", () => {
     const args = parseIntentReportArgs([], root);
-    expect(args.audits).toEqual([join(root, ".starlingai", "audit.jsonl")]);
-    expect(args.out).toBe(join(root, ".starlingai", "live-check", "intent-report"));
+    expect(args.audits).toEqual([join(root, PRODUCT.stateDirName, "audit.jsonl")]);
+    expect(args.out).toBe(join(root, PRODUCT.stateDirName, "live-check", "intent-report"));
     expect(() => parseIntentReportArgs(["--audit"], root)).toThrow(/needs a path/);
     expect(() => parseIntentReportArgs(["--since", "1d"], root)).toThrow(/unknown argument/);
   });

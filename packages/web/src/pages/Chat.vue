@@ -1436,7 +1436,8 @@ import { turnLanguage } from "@/composables/turnText";
 import { detectLanguage } from "@/speech/speechText";
 import UserInputCard from "@/components/input/UserInputCard.vue";
 import ImageSettingsModal from "@/components/input/ImageSettingsModal.vue";
-import { chatStarters, startersVisible } from "@/composables/chatStarters";
+import { resolveChatStarters, startersVisible } from "@/composables/chatStarters";
+import { extensionChatStarters } from "@/extensions/registry";
 import { readImageSettingsPayload } from "@/composables/imageSettings";
 import { formatCountdown, remainingMs } from "@/composables/userInputs";
 import { stepsFor } from "@/composables/turnSteps";
@@ -1539,7 +1540,8 @@ const pendingImageContexts = ref<Array<{ filename: string; file: File; previewUr
 const pendingDocumentContexts = ref<Array<{ filename: string; file: File }>>([]);
 const composerHasContent = computed(() =>
   Boolean(inputText.value.trim()) || pendingImageContexts.value.length > 0 || pendingDocumentContexts.value.length > 0);
-const starters = chatStarters(navigator.language);
+// A product built on this one may bring its own, or none (extensions/registry.ts chatStarters).
+const starters = resolveChatStarters(navigator.language, extensionChatStarters());
 // The composer belongs to no message: its labels follow the browser, like the starters above it.
 const uiLanguage = browserLanguage();
 // "/ for commands" only where there are commands: scenes or jobs to run by name.
@@ -1579,7 +1581,7 @@ function startButtonTitle(description: string | undefined, reason: string): stri
   if (!reason) return description;
   return description ? `${reason}\n${description}` : reason;
 }
-const showStarters = computed(() => !readOnly.value && startersVisible({
+const showStarters = computed(() => starters.items.length > 0 && !readOnly.value && startersVisible({
   connected: gateway.connected,
   transcriptLoading: gateway.currentSessionTranscriptLoading,
   turnRunning: gateway.isLoading,

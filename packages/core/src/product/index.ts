@@ -16,7 +16,8 @@
  *     "configFileName": "mfa-ai.json",
  *     "envPrefix": "MFA_AI",
  *     "legacyStateDirNames": [".starlingai"],
- *     "legacyEnvPrefixes": ["STARLINGAI"]
+ *     "legacyEnvPrefixes": ["STARLINGAI"],
+ *     "requiredExtensions": ["mfa"]
  *   }
  *
  * Resolution order for the file: `SAI_PRODUCT_FILE` env var → `<cwd>/product.json`
@@ -59,6 +60,13 @@ export interface ProductIdentity {
   legacyStateDirNames: string[];
   /** Previous env prefixes honored as fallbacks after a fork rename. */
   legacyEnvPrefixes: string[];
+  /**
+   * Core extensions this product must not run without (a medical fork's "mfa": its tools, guardrails,
+   * pseudonymization and model-endpoint policy). Every process that runs agents (the gateway, the standalone scene
+   * worker, the stdio MCP server) refuses to start while one of them is missing, failed to load or failed to boot
+   * (extension/loader.ts assertRequiredExtensions). Empty upstream.
+   */
+  requiredExtensions: string[];
   /** Web shell theme hints (served via GET /api/product). */
   theme: ProductTheme;
 }
@@ -73,6 +81,7 @@ const STARLINGAI_DEFAULTS: ProductIdentity = Object.freeze({
   envPrefix: "STARLINGAI",
   legacyStateDirNames: [],
   legacyEnvPrefixes: [],
+  requiredExtensions: [],
   theme: Object.freeze({ accent: "cyan" }),
 });
 
@@ -82,6 +91,20 @@ const ENV_PREFIX_RE = /^[A-Z][A-Z0-9_]{1,30}$/;
 
 function str(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/**
+ * Stands in for a requiredExtensions entry that is not a list of names. No extension has this name, so the
+ * startup check refuses and names the problem: a malformed requirement must not turn into no requirement.
+ */
+export const INVALID_REQUIRED_EXTENSIONS = "(product.json requiredExtensions is not a list of names)";
+
+function requiredExtensionNames(value: unknown, file: string): string[] {
+  if (value === undefined) return [];
+  const names = strArray(value);
+  if (names) return names.map((name) => name.trim());
+  console.warn(`[product] ${file}: requiredExtensions must be a list of extension names — every agent process will refuse to start`);
+  return [INVALID_REQUIRED_EXTENSIONS];
 }
 
 function strArray(value: unknown): string[] | undefined {
@@ -97,7 +120,7 @@ export function resolveProductFile(): string | null {
     const p = isAbsolute(fromEnv) ? fromEnv : resolve(process.cwd(), fromEnv);
     if (existsSync(p)) return p;
     // An explicitly configured file that doesn't exist is a setup error worth surfacing.
-    console.warn(`[product] SAI_PRODUCT_FILE points at missing file: ${p} — using defaults`);
+    console.warn(`[product] SAI_PRODUCT_FILE points at missing file: ${p} — using defaults, and every agent process will refuse to start`);
     return null;
   }
   const cwdFile = resolve(process.cwd(), "product.json");
@@ -108,16 +131,27 @@ export function resolveProductFile(): string | null {
   return null;
 }
 
+/**
+ * Stands in for the required extensions of a product whose identity could not be read: SAI_PRODUCT_FILE names a file
+ * that does not exist, or the product file does not parse. Such a setup is broken, and it must not lose the product's
+ * requirements on the way (no extension has this name, so every agent process refuses to start and names it). With no
+ * product file at all and no SAI_PRODUCT_FILE, the defaults apply as before (upstream).
+ */
+export const UNREADABLE_PRODUCT_FILE = "(the product file could not be read)";
+
 function loadProduct(): ProductIdentity {
   const file = resolveProductFile();
-  if (!file) return { ...STARLINGAI_DEFAULTS, theme: { ...STARLINGAI_DEFAULTS.theme } };
+  if (!file) {
+    const explicit = Boolean(process.env["SAI_PRODUCT_FILE"]?.trim());
+    return { ...STARLINGAI_DEFAULTS, theme: { ...STARLINGAI_DEFAULTS.theme }, requiredExtensions: explicit ? [UNREADABLE_PRODUCT_FILE] : [] };
+  }
 
   let raw: Record<string, unknown>;
   try {
     raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
   } catch (err) {
-    console.warn(`[product] Failed to parse ${file}: ${String(err)} — using defaults`);
-    return { ...STARLINGAI_DEFAULTS, theme: { ...STARLINGAI_DEFAULTS.theme } };
+    console.warn(`[product] Failed to parse ${file}: ${String(err)} — using defaults, and every agent process will refuse to start`);
+    return { ...STARLINGAI_DEFAULTS, theme: { ...STARLINGAI_DEFAULTS.theme }, requiredExtensions: [UNREADABLE_PRODUCT_FILE] };
   }
 
   const slug = str(raw["slug"]);
@@ -146,6 +180,7 @@ function loadProduct(): ProductIdentity {
       STARLINGAI_DEFAULTS.envPrefix,
     legacyStateDirNames: strArray(raw["legacyStateDirNames"]) ?? STARLINGAI_DEFAULTS.legacyStateDirNames,
     legacyEnvPrefixes: strArray(raw["legacyEnvPrefixes"]) ?? STARLINGAI_DEFAULTS.legacyEnvPrefixes,
+    requiredExtensions: requiredExtensionNames(raw["requiredExtensions"], file),
     theme: { accent: str(theme["accent"]) ?? STARLINGAI_DEFAULTS.theme.accent, logo: str(theme["logo"]) },
   };
 }
@@ -187,6 +222,28 @@ export function cwdStateDir(...segments: string[]): string {
 /** `<base>/.starlingai[/segments…]` — for workspace- or repo-rooted state. */
 export function stateDirUnder(base: string, ...segments: string[]): string {
   return resolve(base, PRODUCT.stateDirName, ...segments);
+}
+
+/**
+ * Every name the state directory can have on disk: the current one, then the legacy names a
+ * renamed fork still reads from (`existingStateFile`). Read at call time, so it follows
+ * `reloadProduct()`.
+ */
+export function stateDirNames(): string[] {
+  return [...new Set([PRODUCT.stateDirName, ...PRODUCT.legacyStateDirNames])];
+}
+
+/**
+ * Whether one segment of a path is the state directory, under its current name or a legacy
+ * one, with either separator and in any case (a case-insensitive bind opens `.STARLINGAI/` as
+ * `.starlingai/`). What a guard that keeps tools out of the gateway's state asks: a guard that
+ * names only upstream's directory leaves a renamed fork's sessions, audit log and durable memory
+ * readable, and one that names only the current directory leaves what was written before the
+ * rename.
+ */
+export function pathHasStateDirSegment(path: string): boolean {
+  const names = stateDirNames().map((name) => name.toLowerCase());
+  return path.replace(/\\/g, "/").toLowerCase().split("/").some((segment) => names.includes(segment));
 }
 
 /**

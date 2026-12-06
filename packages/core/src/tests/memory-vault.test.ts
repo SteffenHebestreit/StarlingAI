@@ -16,6 +16,8 @@ import {
 } from "../memory/service.js";
 import { getSkill } from "../skills/store.js";
 
+import { PRODUCT } from "../product/index.js";
+
 describe("memory vault", () => {
   const dirs: string[] = [];
   let workspacePath: string;
@@ -150,7 +152,7 @@ describe("memory vault", () => {
     for (const text of [note, procedure]) {
       expect(text).toContain("the skill library, `skills/");
       expect(text).toMatch(/SKILL\.md` in the\s+workspace's state directory/);
-      expect(text).not.toContain(".starlingai/skills");
+      expect(text).not.toContain(`${PRODUCT.stateDirName}/skills`);
     }
   });
 });

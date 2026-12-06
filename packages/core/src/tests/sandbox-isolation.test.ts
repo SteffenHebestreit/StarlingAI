@@ -22,10 +22,12 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolContext } from "../tools/registry.js";
+
+import { PRODUCT } from "../product/index.js";
 
 const execFileAsyncMock = vi.fn();
 
@@ -35,24 +37,31 @@ vi.mock("node:child_process", () => {
   return { execFile };
 });
 
-/** Owners and zones of compose-layout paths, set per test. */
-const fakeOwners = new Map<string, number>();
-const fakeExisting = new Set<string>();
-const norm = (p: unknown) => String(p).replace(/\\/g, "/").replace(/\/+$/, "");
-/** "/workspace" as the code under test resolves it: itself on Linux, the root of the current drive on
- *  Windows (F:\workspace), a real directory there that every checkout on the drive shares. */
-const RESOLVED_COMPOSE_ROOT = norm(resolve("/workspace"));
-/** A path of the compose layout (/workspace/...), which the gateway would see but this machine does
- *  not, as "/workspace/..." whether it came resolved or not; null for any other path. */
-function composePath(p: unknown): string | null {
-  const path = norm(p);
-  for (const root of ["/workspace", RESOLVED_COMPOSE_ROOT]) {
-    if (path === root || path.startsWith(`${root}/`)) return `/workspace${path.slice(root.length)}`;
+// Hoisted with the mock below: the node:fs mock closes over these, and it is already called
+// while the imports above load — the product module reads product.json (existsSync) on its
+// first import, before a const declared in this module's body exists.
+const { fakeOwners, fakeExisting, norm, composePath, isComposePath, missing } = await vi.hoisted(async () => {
+  const { resolve } = await import("node:path");
+  /** Owners and zones of compose-layout paths, set per test. */
+  const fakeOwners = new Map<string, number>();
+  const fakeExisting = new Set<string>();
+  const norm = (p: unknown) => String(p).replace(/\\/g, "/").replace(/\/+$/, "");
+  /** "/workspace" as the code under test resolves it: itself on Linux, the root of the current drive on
+   *  Windows (F:\workspace), a real directory there that every checkout on the drive shares. */
+  const RESOLVED_COMPOSE_ROOT = norm(resolve("/workspace"));
+  /** A path of the compose layout (/workspace/...), which the gateway would see but this machine does
+   *  not, as "/workspace/..." whether it came resolved or not; null for any other path. */
+  function composePath(p: unknown): string | null {
+    const path = norm(p);
+    for (const root of ["/workspace", RESOLVED_COMPOSE_ROOT]) {
+      if (path === root || path.startsWith(`${root}/`)) return `/workspace${path.slice(root.length)}`;
+    }
+    return null;
   }
-  return null;
-}
-const isComposePath = (p: unknown) => composePath(p) !== null;
-const missing = (path: unknown) => Object.assign(new Error(`ENOENT: ${String(path)}`), { code: "ENOENT" });
+  const isComposePath = (p: unknown) => composePath(p) !== null;
+  const missing = (path: unknown) => Object.assign(new Error(`ENOENT: ${String(path)}`), { code: "ENOENT" });
+  return { fakeOwners, fakeExisting, norm, composePath, isComposePath, missing };
+});
 
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
@@ -86,6 +95,8 @@ const SHARED = "/workspace/workspace";
 const CALLER_WS = "/workspace/workspace/users/acct-1";
 const ACCOUNT = "alice-0123456789abcdef";
 const MASK = (at: string) => `--tmpfs=${at}:ro,size=4k`;
+/** The state directory's name: the product's, not upstream's (a fork masks its own). */
+const STATE = PRODUCT.stateDirName;
 
 let tempRoot = "";
 let shared = "";
@@ -163,16 +174,16 @@ describe("sandboxIsolationArgs in the compose layout", () => {
     const { sandboxBindSpec, sandboxIsolationArgs } = await import("../tools/workspace-mount.js");
     const input = { workspacePath: CALLER_WS, workspaceScope: "generated", bind: "caller" } as const;
     const args = sandboxIsolationArgs(input, { sharedRoot: SHARED });
-    expect(masks(args)).toEqual([MASK("/workspace/.starlingai")]);
+    expect(masks(args)).toEqual([MASK(`/workspace/${STATE}`)]);
     expect(args.filter((arg) => arg === "-v")).toEqual([]);
     expect(sandboxBindSpec("src:/workspace", input, { sharedRoot: SHARED })).toBe("src:/workspace");
   });
 
   it("masks it even before it exists, so a sandbox cannot create it and plant memory there", async () => {
     const { sandboxIsolationArgs } = await import("../tools/workspace-mount.js");
-    expect(fs.existsSync(`${CALLER_WS}/.starlingai`)).toBe(false);
+    expect(fs.existsSync(`${CALLER_WS}/${STATE}`)).toBe(false);
     const args = sandboxIsolationArgs({ workspacePath: CALLER_WS, bind: "caller" }, { sharedRoot: SHARED });
-    expect(masks(args)).toEqual([MASK("/workspace/.starlingai")]);
+    expect(masks(args)).toEqual([MASK(`/workspace/${STATE}`)]);
   });
 
   it("makes the shared root read-only to a non-full sandbox, binds generated/ writable from its HOST path and masks users/", async () => {
@@ -181,7 +192,7 @@ describe("sandboxIsolationArgs in the compose layout", () => {
       const input = { workspacePath: SHARED, workspaceScope, bind: "caller" } as const;
       expect(sandboxBindSpec("src:/workspace", input, { sharedRoot: SHARED })).toBe("src:/workspace:ro");
       const args = sandboxIsolationArgs(input, { sharedRoot: SHARED });
-      expect(masks(args)).toEqual([MASK("/workspace/.starlingai"), MASK("/workspace/users")]);
+      expect(masks(args)).toEqual([MASK(`/workspace/${STATE}`), MASK("/workspace/users")]);
       expect(flagValue(args, "-v")).toBe(`${HOST_SOURCE}/workspace/generated:/workspace/generated`);
       expect(readOnlyBinds(args)).toEqual([]);
     }
@@ -227,7 +238,7 @@ describe("sandboxIsolationArgs in the compose layout", () => {
     const input = { workspacePath: SHARED, workspaceScope: "full", bind: "repo" } as const;
     expect(sandboxBindSpec("src:/workspace", input, { sharedRoot: SHARED })).toBe("src:/workspace:ro");
     const args = sandboxIsolationArgs(input, { sharedRoot: SHARED });
-    expect(masks(args)).toEqual([MASK("/workspace/.starlingai"), MASK("/workspace/workspace/.starlingai")]);
+    expect(masks(args)).toEqual([MASK(`/workspace/${STATE}`), MASK(`/workspace/workspace/${STATE}`)]);
     expect(writableBinds(args)).toEqual(["agents", "jobs", "scenes", "generated"]
       .map((zone) => `${HOST_SOURCE}/workspace/${zone}:/workspace/workspace/${zone}`));
     // As for the full-scope shell: a tool bundle comes through the tool pipeline, not a checkout.
@@ -258,9 +269,9 @@ describe("sandboxIsolationArgs in the compose layout", () => {
     const args = sandboxIsolationArgs(input, { sharedRoot: SHARED });
     // The whole volume is bound at /workspace, so each directory sits at its gateway path.
     expect(masks(args)).toEqual([
-      MASK("/workspace/.starlingai"),
-      MASK("/workspace/workspace/users/acct-1/.starlingai"),
-      MASK("/workspace/workspace/.starlingai"),
+      MASK(`/workspace/${STATE}`),
+      MASK(`/workspace/workspace/users/acct-1/${STATE}`),
+      MASK(`/workspace/workspace/${STATE}`),
     ]);
     expect(args.filter((arg) => arg === "-v")).toEqual([]);
   });
@@ -274,36 +285,36 @@ describe("an account's root, which holds no gateway state (workspaceStateDir)", 
     const { sandboxIsolationArgs } = await import("../tools/workspace-mount.js");
     const args = sandboxIsolationArgs({ workspacePath: ACCOUNT_WS, workspaceScope: "generated", bind: "caller" }, { sharedRoot: SHARED });
     expect(masks(args)).toEqual([]);
-    expect(vi.mocked(fs.mkdirSync).mock.calls.map(([path]) => norm(path))).not.toContain(`${ACCOUNT_WS}/.starlingai`);
+    expect(vi.mocked(fs.mkdirSync).mock.calls.map(([path]) => norm(path))).not.toContain(`${ACCOUNT_WS}/${STATE}`);
   });
 
   it("masks an old one that is still there", async () => {
     const { sandboxIsolationArgs } = await import("../tools/workspace-mount.js");
-    fakeExisting.add(`${ACCOUNT_WS}/.starlingai`);
+    fakeExisting.add(`${ACCOUNT_WS}/${STATE}`);
     const args = sandboxIsolationArgs({ workspacePath: ACCOUNT_WS, workspaceScope: "generated", bind: "caller" }, { sharedRoot: SHARED });
-    expect(masks(args)).toEqual([MASK("/workspace/.starlingai")]);
+    expect(masks(args)).toEqual([MASK(`/workspace/${STATE}`)]);
   });
 
   it("still masks the shared root's state where the whole volume is bound", async () => {
     delete process.env["SAI_WORKSPACE_MOUNT_SOURCE"];
     const { sandboxIsolationArgs } = await import("../tools/workspace-mount.js");
     const args = sandboxIsolationArgs({ workspacePath: ACCOUNT_WS, workspaceScope: "generated", bind: "caller" }, { sharedRoot: SHARED });
-    expect(masks(args)).toEqual([MASK("/workspace/.starlingai"), MASK("/workspace/workspace/.starlingai")]);
+    expect(masks(args)).toEqual([MASK(`/workspace/${STATE}`), MASK(`/workspace/workspace/${STATE}`)]);
   });
 
   it("masks an old one only until the boot's move is complete; after that it is the account's own file", async () => {
     const { sandboxIsolationArgs } = await import("../tools/workspace-mount.js");
     const root = join(shared, "users", ACCOUNT);
-    mkdirSync(join(root, ".starlingai"), { recursive: true });
-    const marker = join(shared, ".starlingai", "users", ".relocated-v1");
+    mkdirSync(join(root, PRODUCT.stateDirName), { recursive: true });
+    const marker = join(shared, PRODUCT.stateDirName, "users", ".relocated-v1");
     try {
       const input = { workspacePath: root, workspaceScope: "generated", bind: "caller" } as const;
-      expect(masks(sandboxIsolationArgs(input, { sharedRoot: shared }))).toEqual([MASK("/workspace/.starlingai")]);
-      mkdirSync(join(shared, ".starlingai", "users"), { recursive: true });
+      expect(masks(sandboxIsolationArgs(input, { sharedRoot: shared }))).toEqual([MASK(`/workspace/${STATE}`)]);
+      mkdirSync(join(shared, PRODUCT.stateDirName, "users"), { recursive: true });
       writeFileSync(marker, "");
       expect(masks(sandboxIsolationArgs(input, { sharedRoot: shared }))).toEqual([]);
     } finally {
-      rmSync(join(root, ".starlingai"), { recursive: true, force: true });
+      rmSync(join(root, PRODUCT.stateDirName), { recursive: true, force: true });
       rmSync(marker, { force: true });
     }
   });
@@ -313,7 +324,7 @@ describe("an account's root, which holds no gateway state (workspaceStateDir)", 
     const root = join(shared, "users", ACCOUNT);
     const args = sandboxIsolationArgs({ workspacePath: root, workspaceScope: "generated", bind: "caller" }, { sharedRoot: shared });
     expect(fs.existsSync(root)).toBe(true);
-    expect(fs.existsSync(join(root, ".starlingai"))).toBe(false);
+    expect(fs.existsSync(join(root, PRODUCT.stateDirName))).toBe(false);
     expect(masks(args)).toEqual([]);
   });
 });
@@ -326,7 +337,7 @@ describe("a new account's first sandbox run", () => {
     const { uid, gid } = fs.statSync(root);
     expect(flagValue(args, "--user")).toBe(`${uid}:${gid}`);
     // The masked state directory too, so docker does not create it as root.
-    expect(fs.existsSync(join(root, ".starlingai"))).toBe(true);
+    expect(fs.existsSync(join(root, PRODUCT.stateDirName))).toBe(true);
   });
 
   it("calls mkdir before stat for the caller's bind, and creates nothing for the repo bind", async () => {
@@ -356,7 +367,7 @@ describe("a Windows-native gateway", () => {
 
     const args = sandboxIsolationArgs({ workspacePath: root, bind: "caller" }, { platform: "win32", sharedRoot: shared });
     expect(args).not.toContain("--user");
-    expect(masks(args)).toEqual([MASK("/workspace/.starlingai")]);
+    expect(masks(args)).toEqual([MASK(`/workspace/${STATE}`)]);
   });
 
   it("reads the platform the gateway runs on", async () => {
@@ -443,7 +454,7 @@ describe("the sandbox tools on an auth-off session's root, which is the shared r
     await getTool(tool)!.execute({ ...args }, ctx("generated"));
     expect(readOnlyBinds(dockerArgs())).toEqual([`${root()}:/workspace:ro`]);
     expect(dockerArgs()).toContain(`${root()}/generated:/workspace/generated`);
-    expect(masks(dockerArgs())).toEqual([MASK("/workspace/.starlingai"), MASK("/workspace/users")]);
+    expect(masks(dockerArgs())).toEqual([MASK(`/workspace/${STATE}`), MASK("/workspace/users")]);
   });
 
   it("a full-scope shell, script or test sandbox has only the zones that are there and generated/, and no bind of the root", async () => {
@@ -451,7 +462,7 @@ describe("the sandbox tools on an auth-off session's root, which is the shared r
     // agents/, scenes/ and generated/ are there (beforeAll); jobs/ and tools/ are not. The state
     // directory and users/ are there too, and must not be in the sandbox under any spelling: the
     // root is not bound, so nothing reaches them.
-    mkdirSync(join(shared, ".starlingai"), { recursive: true });
+    mkdirSync(join(shared, PRODUCT.stateDirName), { recursive: true });
     const zones = ["agents", "scenes", "generated"].map((zone) => `${root()}/${zone}:/workspace/${zone}`);
     for (const [tool, args] of [["shell_exec", { command: "ls" }], ["run_script", { path: "count.js" }], ["run_test_suite", { suite: "vitest" }]] as const) {
       const result = await getTool(tool)!.execute({ ...args }, ctx("full"));
@@ -460,7 +471,8 @@ describe("the sandbox tools on an auth-off session's root, which is the shared r
       expect(readOnlyBinds(dockerArgs()), tool).toEqual([]);
       expect(masks(dockerArgs()), tool).toEqual([]);
       const sources = dockerArgs().flatMap((arg, i, all) => (all[i - 1] === "-v" ? [arg.slice(0, arg.lastIndexOf(":/workspace"))] : []));
-      expect(sources.some((source) => source === root() || /[/\\](\.starlingai|users)$/i.test(source)), tool).toBe(false);
+      const endsInStateOrUsers = (source: string) => [STATE, "users"].some((name) => new RegExp(`[/\\\\]${name.replace(/[.]/g, "[.]")}$`, "i").test(source));
+      expect(sources.some((source) => source === root() || endsInStateOrUsers(source)), tool).toBe(false);
     }
   });
 
@@ -470,7 +482,7 @@ describe("the sandbox tools on an auth-off session's root, which is the shared r
     await getTool("git_status")!.execute({}, ctx("full"));
     expect(readOnlyBinds(dockerArgs())).toEqual([`${root()}:/workspace:ro`]);
     expect(writableBinds(dockerArgs())).toEqual(zones);
-    expect(masks(dockerArgs())).toEqual([MASK("/workspace/.starlingai")]);
+    expect(masks(dockerArgs())).toEqual([MASK(`/workspace/${STATE}`)]);
   });
 
   it.each([

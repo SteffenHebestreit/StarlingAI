@@ -21,9 +21,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { requiresInProcessExecution } from "../agent/sub-agent.js";
+import { PRODUCT } from "../product/index.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
-const CATALOG_PATH = join(REPO_ROOT, "starlingai.json");
+const CATALOG_PATH = join(REPO_ROOT, PRODUCT.configFileName);
 
 /** Tools that reach a configured external service through gateway-filled config. */
 const GATEWAY_BOUND = ["generate_image", "analyze_image", "synthesize_speech", "transcribe_audio", "list_tts_voices"];

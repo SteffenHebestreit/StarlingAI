@@ -31,11 +31,34 @@ import {
   type AnthropicModelChoice,
 } from "../providers/anthropic.js";
 import { resolveProviderEndpointForModel } from "../providers/index.js";
+import { ANTHROPIC_DEFAULT_BASE_URL } from "../providers/anthropic.js";
+import { modelEndpointRefusal, ModelEndpointRefusedError } from "../providers/endpoint-policy.js";
 import { getValidAccessToken } from "../providers/anthropic-oauth.js";
 import { logAudit } from "../audit/logger.js";
 import { childLogger } from "../logger.js";
 
 const log = childLogger("gateway:model-preset");
+
+/**
+ * Why Anthropic must not be contacted here, when the model-endpoint policies refuse it (providers/endpoint-policy.ts;
+ * asked as an inquiry): then no OAuth exchange and no model listing goes to it, and the dashboard can say why.
+ */
+function anthropicRefusalMessage(): string | null {
+  const config = getConfig();
+  const refusal = modelEndpointRefusal({
+    purpose: "chat",
+    providerId: "anthropic",
+    model: `anthropic/${config.providers.anthropic?.defaultModel ?? "claude-sonnet-4-6"}`,
+    baseUrl: config.providers.anthropic?.baseUrl ?? ANTHROPIC_DEFAULT_BASE_URL,
+    inquiry: true,
+  });
+  return refusal ? new ModelEndpointRefusedError(refusal).message : null;
+}
+
+function anthropicRefusedResponse(c: Context): Response | null {
+  const message = anthropicRefusalMessage();
+  return message ? c.json({ error: message, refused: true }, 403) : null;
+}
 
 /**
  * Last successful LIVE listing, if any. Process-local and deliberately not
@@ -194,6 +217,8 @@ export function registerModelPresetRoutes(app: Hono): void {
     return c.json({
       connected: stored !== null,
       expiresAt: stored ? new Date(stored.expiresAt).toISOString() : null,
+      // Why Claude cannot be used here, when a model-endpoint policy refuses it (null otherwise).
+      refused: anthropicRefusalMessage(),
     });
   });
 
@@ -201,7 +226,7 @@ export function registerModelPresetRoutes(app: Hono): void {
     const token = extractBearerToken(c.req.header("Authorization"));
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
     // Refused here too, not only at `complete`: before the user signs in at Anthropic for nothing.
-    const refused = await modelChangeRefusal(c);
+    const refused = await modelChangeRefusal(c) ?? anthropicRefusedResponse(c);
     if (refused) return refused;
     const { verifier, challenge } = generatePkce();
     const state = generateOAuthState();
@@ -215,7 +240,7 @@ export function registerModelPresetRoutes(app: Hono): void {
   app.post("/api/models/anthropic/oauth/complete", async (c) => {
     const token = extractBearerToken(c.req.header("Authorization"));
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
-    const refused = await modelChangeRefusal(c);
+    const refused = await modelChangeRefusal(c) ?? anthropicRefusedResponse(c);
     if (refused) return refused;
 
     let body: { code?: unknown; verifier?: unknown; state?: unknown };
@@ -255,7 +280,8 @@ export function registerModelPresetRoutes(app: Hono): void {
     // by default rather than only after someone finds the Refresh button.
     // Failures are quiet here: the built-in list is a complete answer, and the
     // user did not ask for a refresh, they opened a dialog.
-    if (!listingAttempted) {
+    // No listing at Anthropic while a model-endpoint policy refuses it: the built-in list answers.
+    if (!listingAttempted && anthropicRefusalMessage() === null) {
       listingAttempted = true;
       try {
         const resolved = await resolveAnthropicListingCredential();
@@ -280,7 +306,7 @@ export function registerModelPresetRoutes(app: Hono): void {
   app.post("/api/models/anthropic/model/refresh", async (c) => {
     const token = extractBearerToken(c.req.header("Authorization"));
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
-    const refused = await modelChangeRefusal(c);
+    const refused = await modelChangeRefusal(c) ?? anthropicRefusedResponse(c);
     if (refused) return refused;
 
     const resolved = await resolveAnthropicListingCredential();

@@ -82,7 +82,7 @@ export const postProcessToolResult = async (
 
   // Redact any secrets that leaked into the tool output before the LLM ever sees it
   // (DB error messages, SSH banners, etc. can echo credentials back).
-  const secretScan = scanOutput(resultText);
+  const secretScan = scanOutput(resultText, { surface: "tool_output" });
   if (!secretScan.safe && secretScan.redacted) {
     resultText = secretScan.redacted;
     guardrailEvents.push({ type: "tool_output_secret_redacted", details: `${tc.name}:${(secretScan.detectedTypes ?? []).join(",")}` });

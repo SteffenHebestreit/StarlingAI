@@ -10,7 +10,6 @@
  * (the cloned German voice the chat speaks with) failed until someone switched back by hand.
  */
 import {
-  fetchWithTimeout,
   parseUpstreamJsonResponse,
   upstreamHeaders,
   upstreamUrl,
@@ -18,6 +17,7 @@ import {
 import {
   HubVoiceError,
   hubFailure as failed,
+  hubFetch,
   modelToRestore,
   qwenModels,
   savedVoiceModels,
@@ -59,7 +59,7 @@ export async function cloneHubVoice(connection: HubConnection, input: CloneVoice
   form.append("lang", hubLanguage(input.language));
   form.append("mode", input.mode ?? "xvector");
   if (input.referenceText?.trim()) form.append("ref_text", input.referenceText.trim());
-  const response = await fetchWithTimeout(
+  const response = await hubFetch(connection, 
     upstreamUrl(connection.baseUrl, "/api/providers/qwen3/saved-voices"),
     { method: "POST", headers: upstreamHeaders(connection.apiKey), body: form },
     Math.max(connection.timeoutMs, 300_000),
@@ -83,7 +83,7 @@ export async function deleteHubVoice(connection: HubConnection, reference: strin
       ? `/api/providers/piper/custom-voices/${encodeURIComponent(voice.voice)}`
       : undefined;
   if (!path) throw new HubVoiceError("Only your own voices can be deleted — saved ones, or ones trained for piper.", 400);
-  const response = await fetchWithTimeout(upstreamUrl(connection.baseUrl, path), { method: "DELETE", headers: upstreamHeaders(connection.apiKey) }, connection.timeoutMs);
+  const response = await hubFetch(connection, upstreamUrl(connection.baseUrl, path), { method: "DELETE", headers: upstreamHeaders(connection.apiKey) }, connection.timeoutMs);
   if (!response.ok) await failed(response, "Failed to delete the voice");
 }
 
@@ -104,7 +104,7 @@ async function designNow(connection: HubConnection, input: { description: string
   const restore = modelToRestore(current === designer ? undefined : current, models, await savedVoiceModels(connection));
   if (current !== designer) await selectQwenModel(connection, designer);
   try {
-    const response = await fetchWithTimeout(
+    const response = await hubFetch(connection, 
       upstreamUrl(connection.baseUrl, "/api/providers/qwen3/voice-design"),
       {
         method: "POST",
@@ -151,7 +151,7 @@ function readJob(raw: Record<string, unknown>): TrainingJob | undefined {
 
 /** The training jobs, or `enabled: false` where the service has training switched off (it answers 404). */
 export async function listTrainingJobs(connection: HubConnection): Promise<{ enabled: boolean; jobs: TrainingJob[] }> {
-  const response = await fetchWithTimeout(upstreamUrl(connection.baseUrl, "/api/training/jobs"), { headers: upstreamHeaders(connection.apiKey) }, connection.timeoutMs);
+  const response = await hubFetch(connection, upstreamUrl(connection.baseUrl, "/api/training/jobs"), { headers: upstreamHeaders(connection.apiKey) }, connection.timeoutMs);
   if (response.status === 404) return { enabled: false, jobs: [] };
   if (!response.ok) await failed(response, "Failed to list the training jobs");
   const body = await response.json() as unknown;
@@ -177,7 +177,7 @@ export async function startTraining(
   form.append("sample_rate", "22050");
   if (input.epochs) form.append("epochs", String(input.epochs));
   for (const file of input.files) form.append("audio_files", file.audio, file.filename);
-  const response = await fetchWithTimeout(
+  const response = await hubFetch(connection, 
     upstreamUrl(connection.baseUrl, "/api/training/train"),
     { method: "POST", headers: upstreamHeaders(connection.apiKey), body: form },
     Math.max(connection.timeoutMs, 300_000),
@@ -191,7 +191,7 @@ export async function startTraining(
 }
 
 export async function cancelTraining(connection: HubConnection, jobId: string): Promise<void> {
-  const response = await fetchWithTimeout(
+  const response = await hubFetch(connection, 
     upstreamUrl(connection.baseUrl, `/api/training/job/${encodeURIComponent(jobId)}`),
     { method: "DELETE", headers: upstreamHeaders(connection.apiKey) },
     connection.timeoutMs,

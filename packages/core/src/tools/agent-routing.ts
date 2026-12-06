@@ -18,6 +18,7 @@ import { readRecentOutcomes, computeAgentCostProfile, computeOutcomeRoutingMulti
 import { rerankCandidates } from "../retrieval/reranker.js";
 import { logAudit } from "../audit/logger.js";
 import { resolveRoutingTaxonomy, type TaxonomyBearing } from "../agent/routing-taxonomy.js";
+import { agentCfgIsAuthoritativeSource } from "../agent/authoritative-source.js";
 import { WORKSPACE_MUTATION_TASK_RE } from "./delegation-artifact-classification.js";
 import { isCompileTimeMappedTool } from "../guardrails/tool-tiers.js";
 import { getTool } from "./registry.js";
@@ -974,7 +975,7 @@ export function pickResearchFallbackAgent(attempted: string[], canDispatch?: (na
   );
 }
 
-type CapabilityBearing = (TaxonomyBearing & { tools?: string[] }) | undefined;
+type CapabilityBearing = (TaxonomyBearing & { tools?: string[]; authoritativeSource?: boolean }) | undefined;
 
 /** Surfaces of the routing taxonomy that stay inside the deployment. Every other surface — the
  *  open network, a browser, a desktop host, remote infrastructure, the user's own channels — reaches
@@ -1039,6 +1040,16 @@ export function agentCfgGathers(cfg: CapabilityBearing): boolean {
 }
 
 /**
+ * Whether dispatching an agent engages the turn's evidence source (ctx.turnEvidence.outsideEngaged):
+ * it reaches outside the workspace (agentCfgReachesOutsideWorkspace), or it answers from an
+ * authoritative source of its own (agent/authoritative-source.ts). Once one has run, the research
+ * gate's turn trigger stays off for the turn: what the later steps render came from that source.
+ */
+export function agentCfgEngagesTurnSource(cfg: CapabilityBearing): boolean {
+  return agentCfgReachesOutsideWorkspace(cfg) || agentCfgIsAuthoritativeSource(cfg);
+}
+
+/**
  * Whether an agent works only from the text it is handed: confined to the workspace, and its
  * taxonomy's input is text alone. A builder, writer or generator (web_coder, content_writer,
  * image_creator). An agent that reads a codebase, an uploaded file or a data table has a source of
@@ -1048,6 +1059,9 @@ export function agentCfgGathers(cfg: CapabilityBearing): boolean {
  */
 export function agentCfgWorksOnlyFromHandedText(cfg: CapabilityBearing): boolean {
   if (agentCfgReachesOutsideWorkspace(cfg)) return false;
+  // An agent that answers from an authoritative source of its own (agent/authoritative-source.ts)
+  // has a source of its own, whatever its input modality says.
+  if (agentCfgIsAuthoritativeSource(cfg)) return false;
   if (agentCfgOnlyReadsOpenBrowserTab(cfg)) return true;
   const inputs = resolveRoutingTaxonomy(cfg)?.inputModality ?? [];
   return inputs.length > 0 && inputs.every((input) => input === "text" || input === "none");

@@ -76,6 +76,8 @@ import { labelFastLane, labelSourceSensitive } from "./decisions-bootstrap.js";
 import { buildTrainingItems } from "./decisions-export.js";
 import { buildDecisionReport } from "./decisions-report.js";
 
+import { PRODUCT } from "../product/index.js";
+
 class UsageError extends Error {}
 
 const VALUE_FLAGS = new Set([
@@ -185,7 +187,7 @@ async function main(): Promise<number> {
   if (orderSwap && !useLaya) throw new UsageError("--order-swap asks Laya twice: it needs the Laya arm");
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const outDir = fromRoot(values.get("out") ?? join(".starlingai", "live-check", "decisions-bench", stamp));
+  const outDir = fromRoot(values.get("out") ?? join(PRODUCT.stateDirName, "live-check", "decisions-bench", stamp));
   await mkdir(outDir, { recursive: true });
   // This run's provider calls are audited here, never in the gateway's log; nothing writes a decision ledger, and
   // should anything try, it lands here too, never where the gateway rebuilds its gate from.
@@ -198,6 +200,9 @@ async function main(): Promise<number> {
   const config = loadConfig({ skipCompiledWrite: true });
   config.workspacePath = outDir;
   config.decisions.baseUrl = useLaya ? layaUrl : "";
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   // --protocol systemone: the Laya arm asks the decision model --model at --laya-url's /v1/systemone
   // (decisions.systemOne, laya-client.ts) instead of the sidecar.
   const protocol = values.get("protocol");

@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { ACCOUNT_ID_RE } from "../runtime/accounts.js";
 import { testAccountId } from "./support/test-account.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * Creating and deleting accounts was operator-only, and operator is every account's default role.
  * Sessions, the per-user workspace and memory are keyed by username, so any account could delete
@@ -239,7 +241,7 @@ describe("account ids", () => {
   const ALICE_ID = "alice-0123456789abcdef";
   const ROOT_ID = "root-fedcba9876543210";
   const ledgerLines = (): Array<Record<string, unknown>> => {
-    const path = join(tempDir!, ".starlingai", "account-migrations.ndjson");
+    const path = join(tempDir!, PRODUCT.stateDirName, "account-migrations.ndjson");
     if (!existsSync(path)) return [];
     return readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
   };
@@ -266,7 +268,7 @@ describe("account ids", () => {
   it("creates no account when the id cannot be recorded", async () => {
     const { tokenFor, create, usernames } = await boot({ enabled: true, users: [account("root", "admin", ROOT_ID)] });
     // The state directory is a file: the ledger cannot be written.
-    writeFileSync(join(tempDir!, ".starlingai"), "not a directory");
+    writeFileSync(join(tempDir!, PRODUCT.stateDirName), "not a directory");
     const refused = await create(await tokenFor("root", "admin"), "carol");
     expect(refused.status).toBe(500);
     expect(usernames()).toEqual(["root"]);

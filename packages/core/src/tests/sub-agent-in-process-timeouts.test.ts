@@ -32,9 +32,10 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveTurnBudgetMs } from "../agent/sub-agent-turn-budget.js";
+import { PRODUCT } from "../product/index.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
-const CATALOG_PATH = join(REPO_ROOT, "starlingai.json");
+const CATALOG_PATH = join(REPO_ROOT, PRODUCT.configFileName);
 
 /** The clear long-running cases fd422c13 declared, now dropped: on the delegation path each inherits
  *  the caller ceiling instead, which is longer than the cap it used to carry. */

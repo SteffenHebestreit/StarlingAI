@@ -194,7 +194,7 @@ async function main(): Promise<void> {
         const result = await executeTool(tc.name, tc.arguments, toolContext);
         let resultContent = result.success ? result.output : `Error: ${result.error ?? "unknown"}`;
         // Redact any secrets the tool surfaced before they reach the LLM history.
-        const secretScan = scanOutput(resultContent);
+        const secretScan = scanOutput(resultContent, { surface: "tool_output" });
         if (!secretScan.safe && secretScan.redacted) {
           resultContent = secretScan.redacted;
           process.stderr.write(`SECRET_REDACTED:${tc.name}:${(secretScan.detectedTypes ?? []).join(",")}\n`);

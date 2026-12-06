@@ -48,6 +48,7 @@ import {
   pickResearchFallbackAgent,
   agentCfgIsResearchCapable,
   agentCfgReachesOutsideWorkspace,
+  agentCfgEngagesTurnSource,
   agentCfgWorksOnlyFromHandedText,
   agentCfgReadsOnlyUploads,
   agentCfgOnlyReadsOpenBrowserTab,
@@ -125,6 +126,7 @@ import { logAudit } from "../audit/logger.js";
 import { childLogger } from "../logger.js";
 import { appendOutcome, extractTaskKeywords, type AgentCostProfile } from "../agent/outcomes.js";
 import { readPromotedAgents } from "../agent/promoted-agents.js";
+import { agentIsAuthoritativeSource } from "../agent/authoritative-source.js";
 import { agentsRefusedToCaller } from "../agent/full-scope-agent-floor.js";
 import { emitSwarmEvent } from "../swarm/bus.js";
 import { announceAgentCapability } from "../swarm/capabilities.js";
@@ -1544,7 +1546,10 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       (name) => renderCfgConfig.subAgents[name] ?? renderCfgPromoted[name],
     );
   if (!isArtifactRenderDelegation && !explicitCoversExecution && requiresExternalResearch && candidateQueue.length > 0) {
-    const capable = candidateQueue.filter((name) => agentIsResearchCapable(name));
+    // An agent the operator marked as answering from an authoritative source of its own
+    // (agent/authoritative-source.ts) is the source for what it is asked: a researcher cannot read a
+    // deployment's own documents, and would answer from what the web says about such rules instead.
+    const capable = candidateQueue.filter((name) => agentIsResearchCapable(name) || agentIsAuthoritativeSource(name));
     if (capable.length === 0) {
       // The turn trigger never dead-ends: an explicit request does not fall back to routing, so a
       // redirect to an agent the attempt loop would skip — outside this turn's allowedAgents, or at
@@ -1593,7 +1598,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
   // Claimed here, synchronously after the decision, so a sibling resuming from its own fact read
   // sees it (the re-read above): the turn's outside source is now engaged.
   if (ctx.turnEvidence && !ctx.turnEvidence.outsideEngaged && candidateQueue[0]
-    && agentCfgReachesOutsideWorkspace(renderCfgConfig.subAgents[candidateQueue[0]] ?? renderCfgPromoted[candidateQueue[0]])) {
+    && agentCfgEngagesTurnSource(renderCfgConfig.subAgents[candidateQueue[0]] ?? renderCfgPromoted[candidateQueue[0]])) {
     ctx.turnEvidence.outsideEngaged = candidateQueue[0];
   }
 
@@ -2493,7 +2498,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
     ctx._turnAgentCounts.set(candidate, prevCalls + 1);
     attemptedAgents.push(candidate);
     // A routed or bid pick that reaches outside the workspace engages the turn's outside source too.
-    if (ctx.turnEvidence && !ctx.turnEvidence.outsideEngaged && agentCfgReachesOutsideWorkspace(agentCfg)) {
+    if (ctx.turnEvidence && !ctx.turnEvidence.outsideEngaged && agentCfgEngagesTurnSource(agentCfg)) {
       ctx.turnEvidence.outsideEngaged = candidate;
     }
 

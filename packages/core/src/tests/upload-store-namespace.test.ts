@@ -13,7 +13,7 @@ import { testAccount } from "./support/test-account.js";
  * asks the store, because under S3 an attachment is nowhere else. The store took the path the
  * caller computed against ITS OWN root and joined it to the SHARED root (S3: one flat namespace),
  * so account A's extract_file_content("users/<B>/generated/x.pdf") missed on A's disk and was then
- * answered with B's file; ".starlingai/users/<B>/memory/..." read B's memory. The same key went
+ * answered with B's file; `${PRODUCT.stateDirName}/users/<B>/memory/...` read B's memory. The same key went
  * into the document registry, from which removing a document deleted the file at that path under
  * the shared root, and the download route served whichever account's entry came first.
  */

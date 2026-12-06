@@ -17,6 +17,7 @@ import {
 import { buildVersionedEvaluationReportPath } from "./evaluation-provenance.js";
 import { createGatewayEvalRunner } from "./gateway-eval-runner.js";
 import { agentReportEnvironment } from "./eval-report.js";
+import { PRODUCT } from "../product/index.js";
 
 /** Resolve a user-supplied path: absolute wins, then cwd, then the repo root. */
 function resolveInputPath(p: string, repoRoot: string): string {
@@ -98,7 +99,7 @@ async function main(): Promise<void> {
       console.error("Aborting: the loaded config declares ZERO subAgents, so every case would fail with");
       console.error("\"Sub-agent '<name>' is not defined in config.subAgents\" — a config problem misreported");
       console.error("as an agent regression.");
-      console.error(`Set SAI_CONFIG_PATH to the real config (repo root: ${resolve(repoRoot, "starlingai.json")}),`);
+      console.error(`Set SAI_CONFIG_PATH to the real config (repo root: ${resolve(repoRoot, PRODUCT.configFileName)}),`);
       console.error("or run `pnpm config:build` if it has not been generated yet.");
       process.exit(1);
     }
@@ -109,6 +110,9 @@ async function main(): Promise<void> {
   // crashing with a cryptic "Sub-agent error:" and a misleading clean-baseline verdict.
   // --via-gateway routes through the gateway, which the connection check below covers.
   if (!viaGateway) {
+    // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+    // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+    await (await import("../extension/loader.js")).startCoreExtensions("cli");
     try {
       const { getChatProvider } = await import("../providers/index.js");
       const health = await getChatProvider().checkHealth();

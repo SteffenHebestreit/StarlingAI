@@ -43,11 +43,13 @@ import {
 } from "../runtime/scheduled-task-runner.js";
 import { _setScheduledTasksPathForTests, disableScheduledTask, getScheduledTask, listScheduledTaskRecords } from "../runtime/scheduled-tasks.js";
 
+import { PRODUCT } from "../product/index.js";
+
 let dir = "";
 beforeEach(() => {
   h.cronJobs.clear(); h.removed.length = 0; h.createJobMock.mockClear(); h.multiUser = false;
   dir = mkdtempSync(join(tmpdir(), "sched-runner-"));
-  _setScheduledTasksPathForTests(join(dir, ".starlingai", "scheduled-tasks.json"));
+  _setScheduledTasksPathForTests(join(dir, PRODUCT.stateDirName, "scheduled-tasks.json"));
 });
 afterEach(() => {
   vi.useRealTimers();

@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { runWithRequestContext } from "../runtime/request-context.js";
 
+import { PRODUCT } from "../product/index.js";
+
 describe("filesystem tools", () => {
   const tempDir = mkdtempSync(join(tmpdir(), "starlingai-filesystem-tools-"));
 
@@ -31,7 +33,7 @@ describe("filesystem tools", () => {
 
   it("isSensitiveWorkspacePath flags secrets/VCS internals case-insensitively", async () => {
     const { isSensitiveWorkspacePath } = await import("../tools/filesystem.js");
-    for (const p of [".env", ".ENV", ".env.production", ".git/config", ".GIT/config", ".starlingai/credentials.enc", "sub/.STARLINGAI/x", "credentials.enc", ".jwt_secret"]) {
+    for (const p of [".env", ".ENV", ".env.production", ".git/config", ".GIT/config", `${PRODUCT.stateDirName}/credentials.enc`, `sub/${PRODUCT.stateDirName.toUpperCase()}/x`, "credentials.enc", ".jwt_secret"]) {
       expect(isSensitiveWorkspacePath(p)).toBe(true);
     }
     for (const p of [".env.example", "src/index.ts", "uploads/a.png", "notes.md"]) {
@@ -435,8 +437,8 @@ describe("filesystem tools — sensitive-path denylist (#9)", () => {
 
   beforeAll(async () => {
     writeFileSync(join(tempDir, ".env"), "SAI_JWT_SECRET=supersecret\nPOSTGRES_PASSWORD=hunter2\n");
-    mkdirSync(join(tempDir, ".starlingai"), { recursive: true });
-    writeFileSync(join(tempDir, ".starlingai", "credentials.enc"), "encrypted-blob");
+    mkdirSync(join(tempDir, PRODUCT.stateDirName), { recursive: true });
+    writeFileSync(join(tempDir, PRODUCT.stateDirName, "credentials.enc"), "encrypted-blob");
     writeFileSync(join(tempDir, "notes.md"), "public notes\n");
     await import("../tools/filesystem.js");
   });
@@ -446,7 +448,7 @@ describe("filesystem tools — sensitive-path denylist (#9)", () => {
     const read = getTool("read_file")!;
     const ctx = { sessionId: "s-denylist", workspacePath: tempDir };
     expect((await read.execute({ path: ".env" }, ctx)).success).toBe(false);
-    expect((await read.execute({ path: ".starlingai/credentials.enc" }, ctx)).success).toBe(false);
+    expect((await read.execute({ path: `${PRODUCT.stateDirName}/credentials.enc` }, ctx)).success).toBe(false);
     // Normal workspace files are unaffected.
     expect((await read.execute({ path: "notes.md" }, ctx)).success).toBe(true);
   });
@@ -455,8 +457,8 @@ describe("filesystem tools — sensitive-path denylist (#9)", () => {
     const { isSensitiveWorkspacePath } = await import("../tools/filesystem.js");
     expect(isSensitiveWorkspacePath(".env")).toBe(true);
     expect(isSensitiveWorkspacePath(".env.local")).toBe(true);
-    expect(isSensitiveWorkspacePath(".starlingai/credentials.enc")).toBe(true);
-    expect(isSensitiveWorkspacePath(".starlingai/memory/user/x.json")).toBe(true);
+    expect(isSensitiveWorkspacePath(`${PRODUCT.stateDirName}/credentials.enc`)).toBe(true);
+    expect(isSensitiveWorkspacePath(`${PRODUCT.stateDirName}/memory/user/x.json`)).toBe(true);
     expect(isSensitiveWorkspacePath(".git/config")).toBe(true);
     expect(isSensitiveWorkspacePath(".env.example")).toBe(false); // public template
     expect(isSensitiveWorkspacePath("src/index.ts")).toBe(false);
@@ -486,7 +488,7 @@ describe("filesystem tools — sensitive-path denylist (#9)", () => {
     const shell = getTool("shell_exec")!;
     const script = getTool("run_script")!;
 
-    for (const command of ["cat ./.env", "cat .env|base64", "tar czf x.tgz .git", "cp -r .starlingai /tmp/x"]) {
+    for (const command of ["cat ./.env", "cat .env|base64", "tar czf x.tgz .git", `cp -r ${PRODUCT.stateDirName} /tmp/x`]) {
       const result = await shell.execute({ command }, ctx);
       expect(result.success, `expected "${command}" to be blocked`).toBe(false);
       expect(result.error).toMatch(/protected workspace data/i);
