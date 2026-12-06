@@ -16,6 +16,10 @@
  * Writes follow the model-preset rule (mayChangeModelSetup): the model setup is one setting for
  * every user, and a probe loads models on the shared server. Nothing here returns a server address
  * or a key: the server info and the probe keep URLs out of what they say.
+ *
+ * Every request to a model server is judged by the model-endpoint policies
+ * (providers/endpoint-policy.ts): the server info asks as an inquiry and does not contact a refused
+ * server, a probe of one is refused before it starts, and the probe judges each request it sends.
  */
 import type { Context, Hono } from "hono";
 import { logAudit } from "../audit/logger.js";
@@ -33,6 +37,7 @@ import {
   saveRuntimeModelProfile,
   validateModelProfileInput,
 } from "../providers/model-profile-catalog.js";
+import { modelEndpointRefusal } from "../providers/endpoint-policy.js";
 import { mayChangeModelSetup } from "../providers/model-preset-change.js";
 import { resolveModelProfile } from "../providers/model-profiles.js";
 import { readModelServerInfo } from "../providers/model-server-info.js";
@@ -110,7 +115,8 @@ export function registerModelProfileRoutes(app: Hono, options: ModelProfileRoute
     if (!configuredModels(config).some((model) => model.id === id)) return c.json({ error: "Not a model the config names" }, 404);
     const endpoint = endpointForConfiguredModel(id, config);
     if (endpoint.providerId === "anthropic") return c.json({ error: "The Anthropic provider has no model server to read" }, 400);
-    const server = await readModelServerInfo({ baseUrl: endpoint.baseUrl, apiKey: endpoint.apiKey, model: endpoint.serverId });
+    // Judged first: a server a model-endpoint policy refuses is not contacted, and the info says so.
+    const server = await readModelServerInfo({ baseUrl: endpoint.baseUrl, apiKey: endpoint.apiKey, model: endpoint.serverId, endpoint: endpoint.target });
     return c.json({ id, server, fields: profileFieldRows(resolveModelProfile(profileModelId(id, config))) });
   });
 
@@ -170,7 +176,13 @@ export function registerModelProfileRoutes(app: Hono, options: ModelProfileRoute
     const model = configuredModels(config).find((entry) => entry.id === id);
     if (!model) return c.json({ error: "Not a model the config names" }, 404);
     if (!model.uses.includes("chat") && !model.uses.includes("vision")) return c.json({ error: "Only a chat or vision model can be probed" }, 400);
-    if (endpointForConfiguredModel(id, config).providerId === "anthropic") return c.json({ error: "The Anthropic provider has no model server to probe" }, 400);
+    const endpoint = endpointForConfiguredModel(id, config);
+    if (endpoint.providerId === "anthropic") return c.json({ error: "The Anthropic provider has no model server to probe" }, 400);
+    // Asked before a job starts, so a refused server is said at once; the probe judges every request besides.
+    const refusal = modelEndpointRefusal({ ...endpoint.target, inquiry: true });
+    if (refusal) {
+      return c.json({ error: `Not probed: refused by the "${refusal.source}" model-endpoint policy: ${refusal.reason}`.replace(/https?:\/\/\S+/g, "<url>").slice(0, 1000) }, 403);
+    }
 
     const parts = body["parts"] === undefined ? [...ALL_PROBE_PARTS] : body["parts"];
     if (!Array.isArray(parts) || parts.length === 0 || parts.some((part) => !ALL_PROBE_PARTS.includes(part as ProbePart))) {

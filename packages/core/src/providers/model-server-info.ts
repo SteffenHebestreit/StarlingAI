@@ -9,10 +9,16 @@
  * instance llama-swap itself lists as loaded, and a selector (one id over several stations) is
  * read through its loaded targets. A server that is not llama.cpp gets its model list read and
  * nothing else.
+ *
+ * JUDGED FIRST. The model-endpoint policies (providers/endpoint-policy.ts) are asked before any
+ * request, as an inquiry, the way the status probes ask: a refused server gets no request and no
+ * key, and the info says it was refused. No redirect is followed, so the key reaches only the
+ * judged host.
  */
 import { createHash } from "node:crypto";
+import { modelEndpointRefusal, type ModelEndpointTarget } from "./endpoint-policy.js";
 
-export type ModelServerKind = "llama-swap" | "llama-server" | "openai-compatible" | "unreachable";
+export type ModelServerKind = "llama-swap" | "llama-server" | "openai-compatible" | "unreachable" | "refused";
 
 /** What a chat template reveals, read structurally. A hint for the operator and the probe, never
  *  applied on its own: the probe measures what the template only declares. */
@@ -84,8 +90,16 @@ export interface ReadModelServerInfoInput {
   apiKey?: string;
   /** The id as the server receives it (no provider prefix). */
   model: string;
+  /** What the server is for, as the model-endpoint policies judge it: its purpose, provider and configured model id. */
+  endpoint: Omit<ModelEndpointTarget, "baseUrl" | "inquiry">;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+}
+
+/** Why a policy refuses the server, without its address; undefined when it may be read. */
+function refusalNote(input: ReadModelServerInfoInput): string | undefined {
+  const refusal = modelEndpointRefusal({ ...input.endpoint, baseUrl: input.baseUrl, inquiry: true });
+  return refusal ? withoutUrls(`refused by the "${refusal.source}" model-endpoint policy: ${refusal.reason}`).slice(0, 500) : undefined;
 }
 
 interface ListedModel {
@@ -103,9 +117,19 @@ export async function readModelServerInfo(input: ReadModelServerInfoInput): Prom
   const root = base.replace(/\/v1$/, "");
   const headers: Record<string, string> = input.apiKey ? { authorization: `Bearer ${input.apiKey}` } : {};
   const info: ModelServerInfo = { model: input.model, kind: "unreachable", listed: false, instances: [], notLoaded: [], errors: [] };
+  const refused = refusalNote(input);
+  if (refused) {
+    info.kind = "refused";
+    info.errors.push(refused);
+    return info;
+  }
 
   const getJson = async (url: string): Promise<{ status: number; body: unknown }> => {
-    const response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    const response = await fetchImpl(url, { headers, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    if (response.status >= 300 && response.status < 400) {
+      try { await response.body?.cancel(); } catch { /* the redirect's body is not read */ }
+      return { status: response.status, body: undefined };
+    }
     const text = await response.text();
     try {
       return { status: response.status, body: JSON.parse(text) as unknown };
@@ -117,8 +141,10 @@ export async function readModelServerInfo(input: ReadModelServerInfoInput): Prom
   let listedModels: ListedModel[];
   try {
     const { status, body } = await getJson(`${base}/models`);
-    if (status >= 400) {
-      info.errors.push(`model list answered HTTP ${status}`);
+    if (status >= 300) {
+      info.errors.push(status < 400
+        ? `model list answered with a redirect (HTTP ${status}), which is not followed: the configured address must name the server itself`
+        : `model list answered HTTP ${status}`);
       return info;
     }
     listedModels = Array.isArray((body as { data?: unknown })?.data) ? (body as { data: ListedModel[] }).data : [];
@@ -171,7 +197,7 @@ async function readProps(
 ): Promise<ModelInstanceInfo> {
   try {
     const { status, body } = await getJson(url);
-    if (status >= 400 || !body || typeof body !== "object") return { id, error: `props answered HTTP ${status}` };
+    if (status >= 300 || !body || typeof body !== "object") return { id, error: `props answered HTTP ${status}` };
     return instanceFromProps(id, body as Record<string, unknown>);
   } catch (err) {
     return { id, error: `props unreachable: ${shortError(err)}` };
@@ -240,8 +266,11 @@ function shortHash(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 16);
 }
 
+function withoutUrls(text: string): string {
+  return text.replace(/https?:\/\/\S+/g, "<url>");
+}
+
 function shortError(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
   // An error message can carry the URL; keep the host out of anything that is shown or logged.
-  return message.replace(/https?:\/\/\S+/g, "<url>").slice(0, 160);
+  return withoutUrls(err instanceof Error ? err.message : String(err)).slice(0, 160);
 }

@@ -14,6 +14,7 @@ import {
   diffSuggestion,
   httpProbeTransport,
   probeModel,
+  probeStopMessage,
   suggestProfileFromProbe,
   type ModelProbeReport,
   type ProbePart,
@@ -79,10 +80,13 @@ export const defaultModelProbeRunner: ModelProbeRunner = async ({ modelId, parts
   if (endpoint.providerId === "anthropic") throw new Error("The Anthropic provider has no model server to probe");
   const fetchWithSignal: typeof fetch = (input, init) =>
     fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal });
-  const server = await readModelServerInfo({ baseUrl: endpoint.baseUrl, apiKey: endpoint.apiKey, model: endpoint.serverId, fetchImpl: fetchWithSignal });
+  // Both are judged by the model-endpoint policies: the read asks first and sends nothing to a refused
+  // server, the probe's every request is judged (model-server-info.ts, httpProbeTransport).
+  const server = await readModelServerInfo({ baseUrl: endpoint.baseUrl, apiKey: endpoint.apiKey, model: endpoint.serverId, endpoint: endpoint.target, fetchImpl: fetchWithSignal });
+  if (server.kind === "refused") throw new Error(server.errors[0] ?? "refused by a model-endpoint policy");
   const report = await probeModel({
     model: endpoint.serverId,
-    transport: httpProbeTransport(endpoint.baseUrl, endpoint.apiKey, 300_000, fetchWithSignal),
+    transport: httpProbeTransport(endpoint.target, endpoint.apiKey, 300_000, fetchWithSignal),
     parts,
     repeats,
     serverInfo: server,
@@ -134,7 +138,7 @@ export function startModelProbeJob(
     })
     .catch((err: unknown) => {
       if (job.state !== "running") return;
-      job.error = withoutUrls(err instanceof Error ? err.message : String(err)).slice(0, 500);
+      job.error = withoutUrls(probeStopMessage(err)).slice(0, 500);
       job.state = "failed";
       log.info({ model: job.modelId, error: job.error }, "Model probe failed");
     })

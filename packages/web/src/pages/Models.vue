@@ -146,7 +146,7 @@
               <h3 class="server-info__title">The server</h3>
               <p class="server-info__line">
                 {{ serverKindLabel(serverInfo[model.id]!.kind) }}
-                <template v-if="!serverInfo[model.id]!.listed"> · <strong class="server-info__warn">its model list does not name this id</strong></template>
+                <template v-if="!serverInfo[model.id]!.listed && serverWasRead(serverInfo[model.id]!)"> · <strong class="server-info__warn">its model list does not name this id</strong></template>
                 <template v-if="serverInfo[model.id]!.status"> · {{ serverInfo[model.id]!.status }}</template>
                 <template v-if="serverInfo[model.id]!.listedContextLength"> · listed context {{ serverInfo[model.id]!.listedContextLength }}</template>
               </p>
@@ -471,6 +471,7 @@ import {
   parseProfileText,
   probeRequestCount,
   probeable,
+  serverWasRead,
   sourceBadge,
   suggestedProfileName,
   type BuiltinProfile,
@@ -557,7 +558,7 @@ function slug(id: string): string {
 }
 
 function serverKindLabel(kind: ServerInfo["kind"]): string {
-  return { "llama-swap": "llama-swap", "llama-server": "llama.cpp server", "openai-compatible": "OpenAI-compatible server", unreachable: "Unreachable" }[kind];
+  return { "llama-swap": "llama-swap", "llama-server": "llama.cpp server", "openai-compatible": "OpenAI-compatible server", unreachable: "Unreachable", refused: "Refused by a model-endpoint policy, not contacted" }[kind];
 }
 
 function effortLabel(template: ChatTemplateFacts): string {

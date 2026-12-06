@@ -8,6 +8,7 @@ import {
   parseProfileText,
   probeable,
   probeRequestCount,
+  serverWasRead,
   sourceBadge,
   suggestedProfileName,
   type CatalogModel,
@@ -134,5 +135,14 @@ describe("probe", () => {
     expect(probeRequestCount(["thinking", "tools", "json", "vision"], 1)).toBe(14);
     expect(probeRequestCount(["thinking"], 3)).toBe(27);
     expect(probeRequestCount(["json"], 5)).toBe(1);
+  });
+});
+
+describe("serverWasRead", () => {
+  it("is false for a server that was not reached or that a policy refused, so 'not listed' is not claimed", () => {
+    expect(serverWasRead({ kind: "llama-swap" })).toBe(true);
+    expect(serverWasRead({ kind: "openai-compatible" })).toBe(true);
+    expect(serverWasRead({ kind: "unreachable" })).toBe(false);
+    expect(serverWasRead({ kind: "refused" })).toBe(false);
   });
 });

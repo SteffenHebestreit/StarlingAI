@@ -1,10 +1,12 @@
 import { inflateSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { _resetModelEndpointPoliciesForTests, registerModelEndpointPolicy, type ModelEndpointTarget } from "../providers/endpoint-policy.js";
 import {
   diffSuggestion,
   httpProbeTransport,
   levelsSeparate,
   probeModel,
+  probeStopMessage,
   solidPng,
   suggestProfileFromProbe,
   type ProbeCallResult,
@@ -344,21 +346,68 @@ describe("solidPng", () => {
 });
 
 describe("httpProbeTransport", () => {
+  const target = (baseUrl: string): ModelEndpointTarget => ({ purpose: "chat", baseUrl, providerId: "lmstudio", model: "lmstudio/m" });
+  afterEach(() => _resetModelEndpointPoliciesForTests());
+
   it("posts to chat/completions with the key, and keeps the address out of a failure", async () => {
     const seen: Array<{ url: string; init?: RequestInit }> = [];
     const ok = (async (url: string | URL | Request, init?: RequestInit) => {
       seen.push({ url: String(url), init });
       return new Response("not json at all", { status: 502 });
     }) as typeof fetch;
-    const reply = await httpProbeTransport("http://model-host.invalid:9000/v1/", "sk-invented", 1000, ok)({ model: "m" });
+    const reply = await httpProbeTransport(target("http://model-host.invalid:9000/v1/"), "sk-invented", 1000, ok)({ model: "m" });
     expect(seen[0]!.url).toBe("http://model-host.invalid:9000/v1/chat/completions");
     expect((seen[0]!.init?.headers as Record<string, string>)["authorization"]).toBe("Bearer sk-invented");
     expect(reply.status).toBe(502);
     expect(reply.json).toEqual({ error: { message: "not json at all" } });
 
     const failing = (async () => { throw new Error("fetch failed for http://model-host.invalid:9000/v1/chat/completions"); }) as typeof fetch;
-    const failed = await httpProbeTransport("http://model-host.invalid:9000/v1", undefined, 1000, failing)({ model: "m" });
+    const failed = await httpProbeTransport(target("http://model-host.invalid:9000/v1"), undefined, 1000, failing)({ model: "m" });
     expect(failed.status).toBe(0);
     expect(JSON.stringify(failed.json)).not.toContain("model-host.invalid");
+  });
+
+  it("judges every request as a chat call (not an inquiry) and sends nothing when a policy refuses", async () => {
+    const seen: ModelEndpointTarget[] = [];
+    let allow = true;
+    registerModelEndpointPolicy("house-rule", {
+      check: (judged) => {
+        seen.push(judged);
+        return allow ? { allowed: true } : { allowed: false, reason: "only the house server" };
+      },
+    });
+    let sent = 0;
+    const counting = (async () => { sent += 1; return new Response("{}", { status: 200 }); }) as typeof fetch;
+    const transport = httpProbeTransport(target("http://model-host.invalid:9000/v1"), "sk-invented", 1000, counting);
+    expect((await transport({ model: "m" })).status).toBe(200);
+    expect(seen).toEqual([{ purpose: "chat", baseUrl: "http://model-host.invalid:9000/v1", providerId: "lmstudio", model: "lmstudio/m" }]);
+
+    allow = false;
+    const refused = await transport({ model: "m" }).then(() => undefined, (err: unknown) => err);
+    expect(sent).toBe(1);
+    expect((refused as { code?: string }).code).toBe("model_endpoint_refused");
+    expect(probeStopMessage(refused)).toBe('refused by the "house-rule" model-endpoint policy: only the house server');
+  });
+
+  it("follows no redirect: a 3xx ends the probe, its message without the host", async () => {
+    const inits: RequestInit[] = [];
+    const redirecting = (async (_url: string | URL | Request, init?: RequestInit) => {
+      inits.push(init ?? {});
+      return new Response(null, { status: 308, headers: { location: "http://elsewhere.invalid/v1/chat/completions" } });
+    }) as typeof fetch;
+    const stopped = await httpProbeTransport(target("http://model-host.invalid:9000/v1"), "sk-invented", 1000, redirecting)({ model: "m" })
+      .then(() => undefined, (err: unknown) => err);
+    expect(inits).toHaveLength(1);
+    expect(inits[0]!.redirect).toBe("manual");
+    expect((stopped as { code?: string }).code).toBe("model_endpoint_redirect");
+    expect(probeStopMessage(stopped)).toContain("redirect (HTTP 308)");
+    expect(probeStopMessage(stopped)).not.toContain("model-host.invalid");
+  });
+
+  it("a refusal fails the whole probe instead of reading as failed conditions", async () => {
+    registerModelEndpointPolicy("house-rule", { check: () => ({ allowed: false, reason: "only the house server" }) });
+    const never = (async () => { throw new Error("must not be sent"); }) as typeof fetch;
+    const probe = probeModel({ model: "m", transport: httpProbeTransport(target("http://model-host.invalid:9000/v1"), undefined, 1000, never), parts: ["json"] });
+    await expect(probe).rejects.toMatchObject({ code: "model_endpoint_refused" });
   });
 });

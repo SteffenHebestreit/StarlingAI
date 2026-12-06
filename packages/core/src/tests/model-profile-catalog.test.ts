@@ -85,6 +85,30 @@ describe("endpointForConfiguredModel", () => {
     } as unknown as Config;
     expect(endpointForConfiguredModel("lmstudio/house-7b", config).baseUrl).toBe("http://chat.invalid:1234/v1");
   });
+
+  it("names what the model-endpoint policies judge: the purpose the runtime calls it for, the provider, the id, its chain place", () => {
+    const config = {
+      ...fakeConfig(),
+      agents: {
+        defaults: {
+          model: { primary: "lmstudio/house-7b", fallback: "lmstudio/qwen-small", cloudFallback: "lmstudio/far-away", embeddingModel: "lmstudio/embed-house" },
+        },
+      },
+      subAgents: { writer: { model: { primary: "lmstudio/far-away" } }, coder: { model: { primary: "lmstudio/coder-9b" } } },
+      providers: { lmstudio: { baseUrl: "http://chat.invalid:1234/v1", apiKey: "chat-key" }, openaiCompatible: {} },
+      multimodal: { files: { visionModel: "lmstudio/vl-only", visionBaseUrl: "http://vision.invalid:5678/v1" } },
+    } as unknown as Config;
+    const target = (id: string) => endpointForConfiguredModel(id, config).target;
+    expect(target("lmstudio/house-7b")).toEqual({ purpose: "chat", baseUrl: "http://chat.invalid:1234/v1", providerId: "lmstudio", model: "lmstudio/house-7b", priority: "primary" });
+    expect(target("lmstudio/qwen-small")).toMatchObject({ purpose: "chat", priority: "fallback" });
+    // Also a sub-agent's model: judged as the most guarded place it holds.
+    expect(target("lmstudio/far-away")).toMatchObject({ purpose: "chat", priority: "cloudFallback" });
+    expect(target("lmstudio/coder-9b")).toEqual({ purpose: "chat", baseUrl: "http://chat.invalid:1234/v1", providerId: "lmstudio", model: "lmstudio/coder-9b" });
+    expect(target("lmstudio/vl-only")).toEqual({ purpose: "vision", baseUrl: "http://vision.invalid:5678/v1", providerId: "lmstudio", model: "lmstudio/vl-only" });
+    expect(target("lmstudio/embed-house")).toMatchObject({ purpose: "embedding", model: "lmstudio/embed-house" });
+    expect(target("lmstudio/embed-house")).not.toHaveProperty("priority");
+    expect(JSON.stringify(endpointForConfiguredModel("lmstudio/house-7b", config).target)).not.toContain("chat-key");
+  });
 });
 
 describe("profileFieldRows", () => {
