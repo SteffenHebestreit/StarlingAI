@@ -28,6 +28,8 @@ import {
 } from "../agent/latency-attribution.js";
 import { parseLatencyReportArgs } from "../scripts/latency-report.js";
 
+import { PRODUCT } from "../product/index.js";
+
 const FIXTURE_TEXT = readFileSync(new URL("./fixtures/latency-audit-sample.jsonl", import.meta.url), "utf8");
 const SESSION = "6ece6f2a-5122-43d3-9a29-87c0daf121a6";
 
@@ -695,8 +697,8 @@ describe("latency:report arguments", () => {
 
   it("defaults to the repo's live audit log and the live-check folder", () => {
     const args = parseLatencyReportArgs([], root);
-    expect(args.audits).toEqual([join(root, ".starlingai", "audit.jsonl")]);
-    expect(args.out).toBe(join(root, ".starlingai", "live-check", "latency-report"));
+    expect(args.audits).toEqual([join(root, PRODUCT.stateDirName, "audit.jsonl")]);
+    expect(args.out).toBe(join(root, PRODUCT.stateDirName, "live-check", "latency-report"));
     expect(args.json).toBe(false);
   });
 

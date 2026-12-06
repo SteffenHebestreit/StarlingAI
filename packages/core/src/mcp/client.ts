@@ -13,6 +13,7 @@ import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServerConfig } from "../config/schema.js";
 import { childLogger } from "../logger.js";
 import { assertSafeDockerRunArgs } from "../tools/docker-safety.js";
+import { pathHasStateDirSegment } from "../product/index.js";
 
 const log = childLogger("mcp:client");
 const execFileAsync = promisify(execFile);
@@ -39,7 +40,7 @@ export function assertSafeMcpDockerConfig(config: { mounts?: string[]; network?:
       /^\/(etc|root|home|var|proc|sys|boot|dev)(\/|$)/.test(lower) || // sensitive host dirs
       lower.startsWith("/var/run") ||                                // sockets (docker/podman/etc.)
       /(^|\/)\.env(\.|$)/.test(lower) ||                             // .env files
-      /(^|\/)\.starlingai(\/|$)/.test(lower) ||                      // credentials.enc / state
+      pathHasStateDirSegment(lower) ||                               // credentials.enc / state, under the product's name for it
       /credential/.test(lower);                                     // any credential store
     if (forbidden) {
       throw new Error(`MCP server "${serverName}" is refused: mount "${mount}" targets a sensitive host path (docker socket, host root, /etc, /var/run, .env, or credentials). Remove it or mount a dedicated data directory instead.`);

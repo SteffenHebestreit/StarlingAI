@@ -24,6 +24,7 @@ import { childLogger } from "../logger.js";
 import { pairedIdentity, segmentFor } from "../runtime/user-scope.js";
 import type { Identity } from "../runtime/accounts.js";
 import { documentSourceAliases } from "./document-aliases.js";
+import { withScriptDataIfHtml } from "./html-script-data.js";
 import {
   engramConfigured,
   engramIngest,
@@ -183,7 +184,14 @@ export async function ingestDocumentBytes(input: {
 
   // Lazy import to avoid a static tools↔retrieval import cycle.
   const { extractDocumentBytesToMarkdown } = await import("../tools/multimodal.js");
-  const markdown = (await extractDocumentBytesToMarkdown(input.bytes, input.filename, input.contentType)).trim();
+  // A web page that fills sections in with its scripts has that content in script literals, which
+  // the converter does not read (retrieval/html-script-data.ts).
+  const markdown = withScriptDataIfHtml(
+    input.bytes,
+    input.filename,
+    input.contentType,
+    (await extractDocumentBytesToMarkdown(input.bytes, input.filename, input.contentType)).trim(),
+  ).trim();
   if (!markdown) return { ok: false, error: `no extractable text content in ${input.filename}` };
 
   return ingestDocumentText({
@@ -259,6 +267,21 @@ export interface RetrievedChunk {
   source?: string;
   text: string;
   score: number;
+}
+
+/**
+ * One excerpt's identity across a turn: the [DOCUMENT CONTEXT] block and every search_documents
+ * result name an excerpt by it, so a search does not show the model again what the turn already
+ * showed it (agent/tool-result-format.ts frameKeyedExcerpts).
+ */
+export function documentExcerptKey(chunk: Pick<RetrievedChunk, "documentId" | "chunkId">): string {
+  return `${chunk.documentId}:${chunk.chunkId}`;
+}
+
+/** An excerpt a turn has shown the model, and how many characters of its text. */
+export interface ShownExcerpt {
+  key: string;
+  chars: number;
 }
 
 /**
@@ -492,9 +515,18 @@ export function formatDocumentContext(
   chunks: RetrievedChunk[],
   opts?: { lowConfidence?: boolean },
 ): string {
-  if (chunks.length === 0) return "";
+  return formatDocumentContextWithShown(chunks, opts).block;
+}
+
+/** formatDocumentContext, with the excerpts the block carries (each whole). */
+export function formatDocumentContextWithShown(
+  chunks: RetrievedChunk[],
+  opts?: { lowConfidence?: boolean },
+): { block: string; shown: ShownExcerpt[] } {
+  if (chunks.length === 0) return { block: "", shown: [] };
   const cfg = getConfig().retrieval.documentRag;
   const parts: string[] = [];
+  const shown: ShownExcerpt[] = [];
   let total = 0;
   for (let i = 0; i < chunks.length; i++) {
     const c = chunks[i]!;
@@ -502,13 +534,14 @@ export function formatDocumentContext(
     const block = `[Doc ${i + 1}: ${label}]\n${c.text.trim()}`;
     if (total + block.length > cfg.maxContextChars && parts.length > 0) break;
     parts.push(block);
+    shown.push({ key: documentExcerptKey(c), chars: c.text.trim().length });
     total += block.length;
   }
   const framing = opts?.lowConfidence
     ? "Excerpts retrieved from documents attached to this conversation — retrieval confidence for this query was LOW, so treat them as possibly-relevant material rather than authoritative answers: verify against the cited document (search_documents) before relying on specifics, cite the document name for anything you do use, and say so plainly if they do not actually answer the question. Do NOT conclude from weak matches that the information is absent:\n\n"
     : "Relevant excerpts retrieved from documents attached to this conversation. " +
       "Treat them as authoritative source context when answering, and cite the document name:\n\n";
-  return framing + parts.join("\n\n---\n\n");
+  return { block: framing + parts.join("\n\n---\n\n"), shown };
 }
 
 /**
@@ -583,7 +616,14 @@ export async function augmentTurnWithDocuments(input: {
   // not respond" placeholder (engram unreachable / timed out) rather than real document content.
   // The caller must NOT treat that placeholder as grounding — a retrieval FAILURE is not evidence
   // the answer is sourced from the user's own documents (see prepareDocumentRag / documentRagFoundDocs).
-}): Promise<{ ingested: number; failed: number; contextBlock: string; retrievalUnavailable: boolean }> {
+}): Promise<{
+  ingested: number;
+  failed: number;
+  contextBlock: string;
+  retrievalUnavailable: boolean;
+  /** The excerpts the context block carries, whole; absent when it carries none (or full texts). */
+  shownExcerpts?: ShownExcerpt[];
+}> {
   if (!engramConfigured()) return { ingested: 0, failed: 0, contextBlock: "", retrievalUnavailable: false };
   const cfg = getConfig().retrieval.documentRag;
   let ingested = 0;
@@ -687,7 +727,9 @@ export async function augmentTurnWithDocuments(input: {
   if (inlineBlock) return { ingested, failed, contextBlock: withNotice(inlineBlock), retrievalUnavailable: false };
 
   const { chunks, retrievalFailed, lowConfidence } = await retrieveDocumentContextWithStatus(input.query, input.ctx);
-  let contextBlock = formatDocumentContext(chunks, { lowConfidence });
+  const formatted = formatDocumentContextWithShown(chunks, { lowConfidence });
+  let contextBlock = formatted.block;
+  const shownExcerpts = formatted.shown.length > 0 ? { shownExcerpts: formatted.shown } : {};
 
   // Engram did not respond this turn (unreachable / timed out) and produced no context. Surface it
   // so the model does NOT conflate a retrieval FAILURE with "the user has no documents on file"
@@ -723,7 +765,7 @@ export async function augmentTurnWithDocuments(input: {
     return { ingested, failed, contextBlock, retrievalUnavailable: true };
   }
 
-  return { ingested, failed, contextBlock, retrievalUnavailable: false };
+  return { ingested, failed, contextBlock, retrievalUnavailable: false, ...shownExcerpts };
 }
 
 /** Parse a scope from an engram source token (`session:x` → "session", etc.). */

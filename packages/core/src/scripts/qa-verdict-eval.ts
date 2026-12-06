@@ -28,6 +28,8 @@ import { isAbsolute, join, resolve } from "node:path";
 
 import { loadConfig } from "../config/loader.js";
 
+import { PRODUCT } from "../product/index.js";
+
 type Variant = "today" | "sources";
 const VARIANTS: readonly Variant[] = ["today", "sources"];
 
@@ -51,13 +53,16 @@ async function main(): Promise<void> {
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const outArg = args.get("out");
-  const outDir = outArg ? (isAbsolute(outArg) ? outArg : resolve(REPO_ROOT, outArg)) : resolve(REPO_ROOT, ".starlingai", "live-check", "qa-verdict", stamp);
+  const outDir = outArg ? (isAbsolute(outArg) ? outArg : resolve(REPO_ROOT, outArg)) : resolve(REPO_ROOT, PRODUCT.stateDirName, "live-check", "qa-verdict", stamp);
   await mkdir(outDir, { recursive: true });
   // Whatever an imported module audits (the provider's model-call rows) lands beside the report.
   process.env["SAI_AUDIT_LOG"] = join(outDir, "audit.jsonl");
 
   const config = loadConfig({ skipCompiledWrite: true });
   const { buildQaVerdictInstruction, parseQaVerdict, QA_VERDICT_SYSTEM_PROMPT } = await import("../agent/qa-delivery-loop.js");
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   const { formatQaSourceBlock } = await import("../agent/qa-source-block.js");
   const { QA_VERDICT_EVAL_SCENARIOS, EXPECTED_PASS } = await import("../agent/qa-verdict-eval-scenarios.js");
   const { getChatProvider, getChatProviderWithOverride } = await import("../providers/index.js");

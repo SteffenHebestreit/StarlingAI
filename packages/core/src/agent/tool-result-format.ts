@@ -72,12 +72,12 @@ export interface ToolResultFrameContext {
    */
   readonly runtimeNote?: string;
   /**
-   * The turn's tally of the retrieval evidence its frames have shown the model, in characters
-   * (agent/runtime.ts keeps one per turn). A retrieval result is held to what the tally leaves of
-   * the turn's budget (retrievalEvidenceAllowance) and adds what it shows. Without a tally the
-   * result is allowed the whole budget.
+   * The turn's tally of the retrieval evidence its frames have shown the model (agent/runtime.ts
+   * keeps one per turn). A retrieval result is held to what the tally leaves of the turn's budget
+   * (retrievalEvidenceAllowance) and adds what it shows. Without a tally the result is allowed the
+   * whole budget.
    */
-  readonly retrievalShown?: { chars: number };
+  readonly retrievalShown?: RetrievalEvidenceTally;
   /**
    * The turn's tally of the workflow-run frames it has shown the model, in characters (agent/runtime.ts
    * keeps one per turn). A run's frame is held to what the tally leaves of the turn's budget
@@ -86,8 +86,27 @@ export interface ToolResultFrameContext {
   readonly workflowShown?: { chars: number };
 }
 
+/** What one turn's retrieval frames have shown the model. */
+export interface RetrievalEvidenceTally {
+  /** The characters the turn's retrieval frames have shown. */
+  chars: number;
+  /**
+   * The turn's budget, when it is not retrieval.documentRag.maxContextChars: a turn the user
+   * attached a document to gets retrievalEvidenceTurnBudget's.
+   */
+  budget?: number;
+  /**
+   * How much of each excerpt the turn has shown the model, from the excerpt's start, by the key its
+   * tool gave it (search_documents' metadata.excerpts). The [DOCUMENT CONTEXT] excerpts the turn
+   * started with are in it too. A search that returns an excerpt again shows only what is new of it.
+   */
+  excerpts?: Map<string, number>;
+}
+
 /** retrieval.documentRag.maxContextChars's schema default, for a config that does not carry it. */
 const DEFAULT_RETRIEVAL_EVIDENCE_MAX_CHARS = 6000;
+/** retrieval.documentRag.attachedTurnMaxContextChars's schema default, likewise. */
+const DEFAULT_ATTACHED_TURN_RETRIEVAL_MAX_CHARS = 24_000;
 
 /**
  * The retrieval results (isRetrievalEvidenceResult) one turn shows the model, in characters: a
@@ -103,6 +122,32 @@ export function retrievalEvidenceMaxChars(): number {
     : DEFAULT_RETRIEVAL_EVIDENCE_MAX_CHARS;
 }
 
+/**
+ * The retrieval budget of a turn the user attached a document to, or undefined for any other turn
+ * (which keeps retrievalEvidenceMaxChars). Such a turn is about the document, and its searches are
+ * how the model reads it: at 6,000 characters a turn, a 7,000-character section of a plan came back
+ * as its first 1,400 characters on every later search (session 7afef123, 2026-12-05), the model
+ * searched again for the rest eleven times and the loop brake ended the turn.
+ * retrieval.documentRag.attachedTurnMaxContextChars, never below the ordinary budget.
+ */
+export function retrievalEvidenceTurnBudget(documentsAttachedThisTurn: boolean): number | undefined {
+  if (!documentsAttachedThisTurn) return undefined;
+  const configured = getConfig().retrieval?.documentRag?.attachedTurnMaxContextChars;
+  const attached = typeof configured === "number" && Number.isFinite(configured) && configured > 0
+    ? configured
+    : DEFAULT_ATTACHED_TURN_RETRIEVAL_MAX_CHARS;
+  return Math.max(attached, retrievalEvidenceMaxChars());
+}
+
+/**
+ * The most one retrieval result can show on any turn: the larger of the two budgets. The collapsed
+ * history of the turn that made the call holds a result to it; the frame has already held the result
+ * to its own turn's allowance.
+ */
+export function retrievalEvidenceCeilingChars(): number {
+  return retrievalEvidenceTurnBudget(true) ?? retrievalEvidenceMaxChars();
+}
+
 /** A result the turn's earlier ones have left less than this share of the budget gets this share. */
 const RETRIEVAL_EVIDENCE_FLOOR_DIVISOR = 4;
 
@@ -113,10 +158,146 @@ const RETRIEVAL_EVIDENCE_FLOOR_DIVISOR = 4;
  * prompt is already over the window's budget, so a budget granted to each result let a turn of
  * several searches carry several budgets into every prompt after them. The floor keeps a later
  * search readable, the head of its best-ranked passages, once earlier ones have used the budget up.
+ * `budget` is the turn's (RetrievalEvidenceTally.budget), retrievalEvidenceMaxChars when unset.
  */
-export function retrievalEvidenceAllowance(charsShown: number): number {
-  const budget = retrievalEvidenceMaxChars();
+export function retrievalEvidenceAllowance(charsShown: number, budget: number = retrievalEvidenceMaxChars()): number {
   return Math.max(Math.floor(budget / RETRIEVAL_EVIDENCE_FLOOR_DIVISOR), budget - Math.max(0, charsShown));
+}
+
+/** The separator search_documents puts between its excerpts. */
+const EXCERPT_SEPARATOR = "\n\n---\n\n";
+/** Below this many characters of an excerpt's text, a part of it is not worth its header. */
+const MIN_PARTIAL_EXCERPT_CHARS = 200;
+
+interface ParsedExcerpt {
+  key: string;
+  header: string;
+  body: string;
+}
+
+/**
+ * The excerpts of a result laid out as search_documents writes it ("Top N excerpt(s):", then
+ * "[i] (title, score s)\n<text>" joined by EXCERPT_SEPARATOR), each paired with the key its metadata
+ * names in the same order; null when the text is not laid out that way, or the keys do not match it.
+ */
+function parseExcerptResult(text: string, keys: readonly string[]): { head: string; excerpts: ParsedExcerpt[] } | null {
+  if (keys.length === 0) return null;
+  let at = text.indexOf("\n\n[1] (");
+  if (at < 0) return null;
+  const head = text.slice(0, at);
+  at += 2;
+  const excerpts: ParsedExcerpt[] = [];
+  for (let i = 1; i <= keys.length; i++) {
+    if (!text.startsWith(`[${i}] (`, at)) return null;
+    const headerEnd = text.indexOf("\n", at);
+    if (headerEnd < 0) return null;
+    const header = text.slice(at, headerEnd);
+    let end = text.length;
+    if (i < keys.length) {
+      end = text.indexOf(`${EXCERPT_SEPARATOR}[${i + 1}] (`, headerEnd);
+      if (end < 0) return null;
+    }
+    excerpts.push({ key: keys[i - 1]!, header, body: text.slice(headerEnd + 1, end) });
+    at = end + EXCERPT_SEPARATOR.length;
+  }
+  return { head, excerpts };
+}
+
+/** The excerpt keys a retrieval tool listed in its metadata, in its order; [] when it listed none. */
+function excerptKeysOf(metadata: Record<string, unknown> | undefined): string[] {
+  const listed = metadata?.["excerpts"];
+  if (!Array.isArray(listed)) return [];
+  const keys = listed.map((entry) => (entry && typeof entry === "object" ? (entry as Record<string, unknown>)["key"] : undefined));
+  return keys.every((key): key is string => typeof key === "string" && key.length > 0) ? keys : [];
+}
+
+/**
+ * A search result whose excerpts carry keys (search_documents), held to `allowance` without showing
+ * the model again what this turn has already shown it: an excerpt shown whole is named in one line,
+ * one shown in part continues where the earlier view stopped, and the room goes to what is new. A
+ * search repeated for the rest of a section then pages through it instead of returning the same head
+ * each time. The tally records what this frame shows of each excerpt. Null when the result is not
+ * laid out as search_documents writes it; the caller then cuts it like any other retrieval result.
+ * Within the allowance and with nothing seen before, the text comes back unchanged.
+ */
+function frameKeyedExcerpts(
+  resultText: string,
+  metadata: Record<string, unknown> | undefined,
+  allowance: number,
+  shown: RetrievalEvidenceTally | undefined,
+  runtimeNote = "",
+): string | null {
+  const keys = excerptKeysOf(metadata);
+  if (keys.length === 0) return null;
+  const text = resultText.trim();
+  const note = runtimeNote.trimEnd();
+  const notice = note && text.endsWith(note) ? note : "";
+  const parsed = parseExcerptResult(text.slice(0, text.length - notice.length).trimEnd(), keys);
+  if (!parsed) return null;
+
+  const total = parsed.excerpts.length;
+  // The line naming the excerpts left out entirely, as it will read; room is kept for it whenever
+  // an excerpt after the current one could be left out.
+  const omittedLine = (from: number): string => (from + 1 < total
+    ? `\n\n[Cut to fit the context budget: excerpts ${from + 1} to ${total} of this result are not shown.]`
+    : `\n\n[Cut to fit the context budget: excerpt ${total} of this result is not shown.]`);
+  const reserveAfter = (i: number): number => (i + 1 < total ? omittedLine(i + 1).length : 0);
+  const cutLine = (left: number): string =>
+    `\n\n[Cut to fit the context budget: the remaining ${left} characters of this excerpt are not shown; searching for the same passage again shows them.]`;
+
+  const seenBefore = shown?.excerpts;
+  const views = new Map<string, number>();
+  const pieces: string[] = [];
+  let room = allowance - notice.length - parsed.head.length;
+  let omittedFrom = -1;
+  for (let i = 0; i < total; i++) {
+    const { key, header, body } = parsed.excerpts[i]!;
+    const joint = pieces.length === 0 ? 2 : EXCERPT_SEPARATOR.length;
+    const seen = Math.min(seenBefore?.get(key) ?? 0, body.length);
+    if (body.length > 0 && seen >= body.length) {
+      const line = `${header} — shown in full earlier in this turn; not repeated here.`;
+      if (joint + line.length + reserveAfter(i) > room) { omittedFrom = i; break; }
+      pieces.push(line);
+      room -= joint + line.length;
+      continue;
+    }
+    const lead = seen > 0
+      ? `${header}\n[Continued: the first ${seen} characters of this excerpt were shown earlier in this turn.]\n`
+      : `${header}\n`;
+    const rest = body.slice(seen);
+    // The last excerpt needs no room for the line after it; any other does, in case what follows
+    // does not fit.
+    if (joint + lead.length + rest.length + reserveAfter(i) <= room) {
+      pieces.push(lead + rest);
+      room -= joint + lead.length + rest.length;
+      views.set(key, body.length);
+      continue;
+    }
+    const fit = room - joint - lead.length - cutLine(rest.length).length - reserveAfter(i);
+    if (fit >= MIN_PARTIAL_EXCERPT_CHARS) {
+      const part = rest.slice(0, fit).trimEnd();
+      pieces.push(lead + part + cutLine(rest.length - part.length));
+      views.set(key, seen + part.length);
+      omittedFrom = i + 1;
+    } else {
+      omittedFrom = i;
+    }
+    break;
+  }
+  if (pieces.length === 0) {
+    // Nothing fits the room the turn has left. The generic cut would show the head of the first
+    // excerpt again, which the turn has already seen, and invite the same search once more: say
+    // that nothing new is shown instead.
+    if (!parsed.excerpts.some((excerpt) => (seenBefore?.get(excerpt.key) ?? 0) > 0)) return null;
+    const notShown = total === 1 ? "this result's excerpt is not shown" : `none of this result's ${total} excerpts is shown`;
+    return `${parsed.head}\n\n[Cut to fit the context budget: the turn's retrieval budget is used up, so ${notShown}; what the turn has shown of them is in its earlier results.]${notice}`;
+  }
+  const tail = omittedFrom >= 0 && omittedFrom < total ? omittedLine(omittedFrom) : "";
+  if (shown) {
+    shown.excerpts ??= new Map();
+    for (const [key, chars] of views) shown.excerpts.set(key, Math.max(shown.excerpts.get(key) ?? 0, chars));
+  }
+  return `${parsed.head}\n\n${pieces.join(EXCERPT_SEPARATOR)}${tail}${notice}`;
 }
 
 /**
@@ -790,7 +971,9 @@ function frameToolResult(
   // 600-character fallback below.
   if (isRetrievalEvidenceResult(toolName)) {
     const shown = frameContext?.retrievalShown;
-    const framed = holdToBudget(resultText, retrievalEvidenceAllowance(shown?.chars ?? 0), frameContext?.runtimeNote);
+    const allowance = retrievalEvidenceAllowance(shown?.chars ?? 0, shown?.budget);
+    const framed = frameKeyedExcerpts(resultText, metadata, allowance, shown, frameContext?.runtimeNote)
+      ?? holdToBudget(resultText, allowance, frameContext?.runtimeNote);
     if (shown) shown.chars += framed.length;
     return framed;
   }

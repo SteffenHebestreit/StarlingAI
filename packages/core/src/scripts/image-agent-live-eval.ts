@@ -81,6 +81,8 @@ import { getChatProvider, getChatProviderWithOverride } from "../providers/index
 import { runWithRequestContext } from "../runtime/request-context.js";
 import { getTool, type ToolHandler, type ToolResult } from "../tools/registry.js";
 
+import { PRODUCT } from "../product/index.js";
+
 // sub-agent.js and register-builtins.js load the config as they are imported, and a first load
 // writes its compiled copy: from the repo root that is ./starlingai.json, which docker-compose
 // mounts as the live gateway's /config/starlingai.json, and every eval run rewrote it with this
@@ -1053,7 +1055,7 @@ async function main(): Promise<void> {
   // would read that directory's stub starlingai.json), so there the cwd IS the repo root. A direct
   // `tsx` run may start anywhere: a relative --base is tried against the cwd, then the repo root.
   const inputPath = (p: string) => isAbsolute(p) ? p : existsSync(resolve(process.cwd(), p)) ? resolve(process.cwd(), p) : resolve(REPO_ROOT, p);
-  const outDir = outArg ? (isAbsolute(outArg) ? outArg : resolve(REPO_ROOT, outArg)) : resolve(REPO_ROOT, ".starlingai", "live-check", "image-agent-eval");
+  const outDir = outArg ? (isAbsolute(outArg) ? outArg : resolve(REPO_ROOT, outArg)) : resolve(REPO_ROOT, PRODUCT.stateDirName, "live-check", "image-agent-eval");
   const baseArg = flag(args, "base");
   await mkdir(outDir, { recursive: true });
   // Runs write under --out, never where the gateway reads (ri-eval-verify #3): its audit log is the
@@ -1070,6 +1072,9 @@ async function main(): Promise<void> {
   // Loaded without its compiled copy, before the two imports that would load it with one (above).
   const config = loadConfig({ skipCompiledWrite: true });
   ({ runSubAgentWithStats } = await import("../agent/sub-agent.js"));
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   // The whole built-in tool surface, as the in-process agent eval registers it: the agent under test
   // must call its real tools, not whatever a partial import happened to register.
   await import("../tools/register-builtins.js");

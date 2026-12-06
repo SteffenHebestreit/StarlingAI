@@ -16,6 +16,8 @@ import { REPO_ROOT } from "../agent/eval-env-bootstrap.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
+import { PRODUCT } from "../product/index.js";
+
 interface CorrectionCase {
   id: string;
   language: string;
@@ -46,13 +48,16 @@ async function main(): Promise<number> {
     .split(/\r?\n/).filter((line) => line.trim() && !line.trim().startsWith("//"))
     .map((line) => JSON.parse(line) as CorrectionCase);
 
-  const outDir = resolve(REPO_ROOT, ".starlingai", "live-check", "corrections-bench", new Date().toISOString().replace(/[:.]/g, "-"));
+  const outDir = resolve(REPO_ROOT, PRODUCT.stateDirName, "live-check", "corrections-bench", new Date().toISOString().replace(/[:.]/g, "-"));
   mkdirSync(outDir, { recursive: true });
   // This run's provider calls are audited here, never in the gateway's log.
   process.env["SAI_AUDIT_LOG"] = join(outDir, "audit.jsonl");
   const { loadConfig } = await import("../config/loader.js");
   loadConfig({ skipCompiledWrite: true });
   const { initProviders } = await import("../providers/index.js");
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   await initProviders();
   const { resolveRoutingTierProvider, routingTierModelId } = await import("../agent/routing-tier-provider.js");
   const { CORRECTION_JUDGE_SYSTEM, correctionJudgeUser, parseCorrectionVerdict } = await import("../agent/user-correction.js");

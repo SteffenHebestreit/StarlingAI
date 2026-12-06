@@ -10,6 +10,10 @@
  *   provider-bound copy is transformed.
  * - `afterResponse` sees the model's text content (and reasoning) on the
  *   non-streaming paths before any caller stores or displays it.
+ * - `inboundToolArguments` (optional) sees the arguments of every tool call
+ *   before the tool runs (tools/registry.ts executeTool): a model that only
+ *   ever saw a transformed view writes its tool calls in that view, and the
+ *   tool needs them as the person meant them (a pseudonym back to the name).
  * - `createStreamTransform` (optional) transforms streaming text/reasoning
  *   deltas with cross-chunk buffering, so a replacement marker split across
  *   deltas ("[PAT" + "IENT_A]") is handled. Without it, streaming deltas pass
@@ -35,6 +39,11 @@ export interface LlmBoundaryContext {
   stateKey: string;
 }
 
+export interface LlmBoundaryToolContext extends LlmBoundaryContext {
+  /** The tool about to run. */
+  tool: string;
+}
+
 export interface LlmBoundaryTransformer {
   /**
    * Transform the outbound message view. Return the (possibly new) array.
@@ -44,6 +53,14 @@ export interface LlmBoundaryTransformer {
   beforeRequest?(messages: LLMMessage[], ctx: LlmBoundaryContext): LLMMessage[];
   /** Transform inbound model text (content + reasoning) on non-streaming paths. Fails open. */
   afterResponse?(text: string, ctx: LlmBoundaryContext): string;
+  /**
+   * Transform the arguments of a tool call before the tool runs: the inbound counterpart of beforeRequest for what a
+   * model hands a tool, on every path (a chat turn's, a sub-agent's, a plan's or pipeline's step, streamed or not).
+   * Return the (possibly new) arguments; do not mutate the given object. Fails open: a transformer that throws leaves
+   * the arguments as they were, with a log. The core's own record of the requested call (audit tool_call_requested)
+   * keeps what the model wrote.
+   */
+  inboundToolArguments?(args: Record<string, unknown>, ctx: LlmBoundaryToolContext): Record<string, unknown>;
   /**
    * Factory for a per-stream, stateful inbound transform on the streaming path.
    * When present, streamed text and reasoning deltas are piped through it (each
@@ -60,7 +77,16 @@ export interface LlmStreamTransform {
   flush(): string;
 }
 
-const _transformers: Array<{ source: string; transformer: LlmBoundaryTransformer }> = [];
+/**
+ * The registered transformers, on globalThis: a fact about the process, as the model-endpoint policies are
+ * (endpoint-policy.ts). A second instance of this module (re-evaluated modules, src and dist side by side) applies the
+ * same transformers instead of none.
+ */
+const TRANSFORMERS_KEY = Symbol.for("starlingai.llmBoundaryTransformers");
+const _transformers: Array<{ source: string; transformer: LlmBoundaryTransformer }> = (() => {
+  const holder = globalThis as unknown as Record<symbol, Array<{ source: string; transformer: LlmBoundaryTransformer }> | undefined>;
+  return (holder[TRANSFORMERS_KEY] ??= []);
+})();
 
 /** @internal extension-loader-only. */
 export function registerLlmBoundaryTransformer(source: string, transformer: LlmBoundaryTransformer): void {
@@ -70,6 +96,63 @@ export function registerLlmBoundaryTransformer(source: string, transformer: LlmB
 /** Test hook. */
 export function _resetLlmBoundaryForTests(): void {
   _transformers.length = 0;
+}
+
+/**
+ * Whether any transformer is registered. A process that cannot apply them (the agent-worker container loads no
+ * extensions) must not be handed model traffic while this is true.
+ */
+export function hasLlmBoundaryTransformers(): boolean {
+  return _transformers.some(({ transformer }) => typeof transformer.beforeRequest === "function");
+}
+
+/**
+ * Pass provider-bound text that is not a chat message (a decision service's state, a classifier's input) through the
+ * outbound transformers, as the one user message of a message view. Fails CLOSED like beforeRequest: a transformer that
+ * throws aborts the caller's request.
+ */
+export function transformOutboundText(text: string): string {
+  if (_transformers.length === 0 || !text) return text;
+  const [message] = applyBeforeRequest([{ role: "user", content: text }]);
+  return typeof message?.content === "string" ? message.content : text;
+}
+
+/**
+ * transformOutboundText applied to every string in a JSON-like value (objects, arrays), keys untouched. For a
+ * structured request body such as a decision service's `state`.
+ */
+export function transformOutboundValue<T>(value: T): T {
+  if (_transformers.length === 0) return value;
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return transformOutboundText(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, inner]) => [k, walk(inner)]));
+    return v;
+  };
+  return walk(value) as T;
+}
+
+/**
+ * A tool call's arguments through the transformers' inboundToolArguments, in registration order, before the tool runs
+ * (tools/registry.ts executeTool). The arguments as given when no transformer has the hook. Fails open per
+ * transformer: one that throws, or returns something that is not an object, leaves them as they were.
+ */
+export function transformInboundToolArguments(tool: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (_transformers.length === 0) return args;
+  let out = args;
+  let ctx: LlmBoundaryToolContext | null = null;
+  for (const { source, transformer } of _transformers) {
+    if (typeof transformer.inboundToolArguments !== "function") continue;
+    ctx ??= { ...boundaryContext(), tool };
+    try {
+      const next = transformer.inboundToolArguments(out, ctx);
+      if (next && typeof next === "object" && !Array.isArray(next)) out = next;
+      else log.warn({ source, tool }, "inboundToolArguments returned no object — the arguments stay as they were");
+    } catch (err) {
+      log.warn({ source, tool, err }, "inboundToolArguments transformer failed — the arguments stay as they were");
+    }
+  }
+  return out;
 }
 
 function boundaryContext(): LlmBoundaryContext {

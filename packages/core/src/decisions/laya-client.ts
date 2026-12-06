@@ -15,9 +15,17 @@
  * Never throws: every failure is `null`, and the caller's incumbent decides. A sidecar that is down
  * would otherwise cost every decision its full timeout, so after a run of failures it is not asked
  * for a cooldown; the first answer after that closes the breaker again.
+ *
+ * The requests carry what the decisions are about (a staff message, a draft answer, evidence), so they pass the
+ * same two guards as a chat request: the model-endpoint policies judge the decider's endpoint (purpose
+ * "decision"; a refusal is `null` without counting as a failure of the sidecar, and nothing is sent), and the
+ * registered LLM-boundary transformers (a fork's pseudonymization) rewrite every string of the state before it
+ * leaves. A redirect is not followed (providers/endpoint-policy.ts judgedModelFetch).
  */
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
+import { judgedModelFetch, modelEndpointRefusal, type ModelEndpointTarget } from "../providers/endpoint-policy.js";
+import { transformOutboundValue } from "../providers/llm-boundary.js";
 import type { DecisionPointDefinition } from "./points.js";
 
 const log = childLogger("decisions:laya");
@@ -97,6 +105,26 @@ function endpoint(path: string): string {
   return `${getConfig().decisions.baseUrl.trim().replace(/\/+$/, "")}${path}`;
 }
 
+/** The decider's endpoint as the model-endpoint policies judge it (no credential). */
+function decisionTarget(systemOne: { url: string; model: string } | null, inquiry = false): ModelEndpointTarget {
+  return systemOne
+    ? { purpose: "decision", model: systemOne.model, baseUrl: systemOne.url.replace(/\/v1\/systemone$/, ""), ...(inquiry ? { inquiry } : {}) }
+    : { purpose: "decision", baseUrl: getConfig().decisions.baseUrl.trim(), ...(inquiry ? { inquiry } : {}) };
+}
+
+/**
+ * The request body with every string passed through the outbound LLM-boundary transformers, or null when a transformer
+ * fails (then nothing is sent: an outbound transform that throws may mean unredacted data).
+ */
+function boundaryBody<T>(body: T): T | null {
+  try {
+    return transformOutboundValue(body);
+  } catch (err) {
+    log.warn({ err }, "LLM-boundary transform failed for a decision request — not sent, the incumbent decides");
+    return null;
+  }
+}
+
 function recordSuccess(): void {
   consecutiveFailures = 0;
   circuitOpenUntil = 0;
@@ -153,12 +181,17 @@ export async function askLaya(
   const decisions = getConfig().decisions;
   const timeoutMs = decisions.points[point.id]?.timeoutMs ?? decisions.timeoutMs;
   const systemOne = systemOneTarget();
+  const target = decisionTarget(systemOne);
+  // A refused decider is not a failing one: no breaker count, the incumbent decides, nothing is sent.
+  if (modelEndpointRefusal(target)) return null;
+  const outboundState = boundaryBody(state);
+  if (outboundState === null) return null;
   const started = Date.now();
   try {
     const body = systemOne
       ? {
         model: systemOne.model,
-        state,
+        state: outboundState,
         questions: { [point.id]: { type: "choice", instructions: point.question, criteria: point.options } },
       }
       : {
@@ -166,12 +199,12 @@ export async function askLaya(
           id: point.id,
           question: point.question,
           options: point.options,
-          state,
+          state: outboundState,
           // The point's own window (points.ts maxLen); without it the sidecar reads the checkpoint's default.
           ...(point.maxLen !== undefined ? { max_len: point.maxLen } : {}),
         }],
       };
-    const response = await fetch(systemOne ? systemOne.url : endpoint("/v1/decide"), {
+    const response = await judgedModelFetch(target, systemOne ? systemOne.url : endpoint("/v1/decide"), {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(systemOne?.apiKey ? { Authorization: `Bearer ${systemOne.apiKey}` } : {}) },
       body: JSON.stringify(body),
@@ -279,12 +312,16 @@ export async function askLayaBrowser(
   const now = Date.now();
   if (circuitOpenUntil > now) return null;
   const timeoutMs = getConfig().decisions.browser?.timeoutMs ?? 5_000;
+  const target = decisionTarget(null);
+  if (modelEndpointRefusal(target)) return null;
+  const outbound = boundaryBody(body);
+  if (outbound === null) return null;
   const started = Date.now();
   try {
-    const response = await fetch(endpoint("/v1/browser/step"), {
+    const response = await judgedModelFetch(target, endpoint("/v1/browser/step"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(outbound),
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
@@ -307,8 +344,10 @@ export async function askLayaBrowser(
 /** The sidecar's own health report, bypassing the breaker; null when it cannot be reached. */
 export async function layaHealth(timeoutMs = 3_000): Promise<Record<string, unknown> | null> {
   if (!layaConfigured()) return null;
+  // A refused sidecar is not probed either (asked as an inquiry: nothing is attempted).
+  if (!getConfig().decisions?.baseUrl?.trim() || modelEndpointRefusal(decisionTarget(null, true))) return null;
   try {
-    const response = await fetch(endpoint("/health"), { signal: AbortSignal.timeout(timeoutMs) });
+    const response = await fetch(endpoint("/health"), { signal: AbortSignal.timeout(timeoutMs), redirect: "manual" });
     if (!response.ok) return null;
     return await response.json() as Record<string, unknown>;
   } catch {

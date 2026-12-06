@@ -143,7 +143,7 @@ describe("an embedding model the server serves under an unlisted alias", () => {
 describe("one probe pass reads a server's model list once", () => {
   it("for every target on that server, each still judged on its own model", async () => {
     const subAgents = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`agent_${i}`, {
-      description: "d", systemPrompt: "s", model: { primary: i % 2 ? "lmstudio/qwen" : "lmstudio/qwen-27b" },
+      description: "d", systemPrompt: "s", model: { primary: i % 2 ? "lmstudio/qwen" : "lmstudio/qwen4-35b-a3b" },
     }]));
     const { endpoints, requests } = await checkEndpoints({ baseUrl: "http://reranker:80", enabled: false }, modelServer(true), { subAgents });
     const listReads = () => requests.filter((request) => request.url === "http://models.test/v1/models").length;

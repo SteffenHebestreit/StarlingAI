@@ -1,0 +1,160 @@
+import { describe, expect, it } from "vitest";
+import type { TurnPlan, TurnPlanStepOutcome } from "../agent/turn-plan.js";
+import { turnDocumentEvidence } from "../agent/turn-document-evidence.js";
+
+const { planContinuationAfterLoopBrake, planStepsNotRunThisTurn } = await import("../tools/plan-executor.js");
+
+/**
+ * WHAT A PLAN STILL OWES WHEN THE TURN STOPS (session 7afef123, 2026-12-05).
+ *
+ * The plan: s1, the orchestrator's own reading of the attachment; s2 and s3, a consistency check
+ * and a web check by specialists, both waiting on s1; s4, the answer. The orchestrator searched the
+ * document round after round without reporting s1 done, the loop brake forced the answer, and
+ * neither check ran, while the answer said "verified".
+ */
+
+type Steps = TurnPlan["steps"];
+const CAMPER_LIKE: Steps = [
+  { id: "s1", description: "read the attached plan and pull out its figures", kind: "direct" },
+  { id: "s2", description: "check the figures for consistency", kind: "delegate", agent: "quality_supervisor", dependsOn: ["s1"] },
+  { id: "s3", description: "check the product prices on the web", kind: "delegate", agent: "researcher", dependsOn: ["s1"] },
+  { id: "s4", description: "write the analysis", kind: "direct", dependsOn: ["s2", "s3"] },
+];
+const outcomes = (entries: Record<string, TurnPlanStepOutcome["status"]>): TurnPlanStepOutcome[] =>
+  Object.entries(entries).map(([id, status]) => ({ id, status }));
+
+describe("planContinuationAfterLoopBrake", () => {
+  it("marks the orchestrator's own step done and sends out the checks that waited on it", () => {
+    expect(planContinuationAfterLoopBrake({ steps: CAMPER_LIKE, outcomes: outcomes({ s1: "manual", s2: "pending", s3: "pending", s4: "done" }) }))
+      .toEqual({ completed: ["s1"], dispatched: ["s2", "s3"] });
+  });
+
+  it("reads a plan the executor never ran the same way", () => {
+    expect(planContinuationAfterLoopBrake({ steps: CAMPER_LIKE })).toEqual({ completed: ["s1"], dispatched: ["s2", "s3"] });
+  });
+
+  it("is null when nothing is left to send out", () => {
+    expect(planContinuationAfterLoopBrake({ steps: CAMPER_LIKE, outcomes: outcomes({ s1: "manual", s2: "done", s3: "done", s4: "done" }) })).toBeNull();
+  });
+
+  it("never retries a failed step, nor runs what waits on one", () => {
+    const steps: Steps = [
+      ...CAMPER_LIKE.slice(0, 3),
+      { id: "s5", description: "compare the checked prices with the budget", kind: "delegate", agent: "analyst", dependsOn: ["s2"] },
+    ];
+    expect(planContinuationAfterLoopBrake({ steps, outcomes: outcomes({ s1: "manual", s2: "failed", s3: "pending", s5: "pending" }) }))
+      .toEqual({ completed: ["s1"], dispatched: ["s3"] });
+  });
+
+  it("marks done only the orchestrator's steps something about to run waits on", () => {
+    const steps: Steps = [
+      ...CAMPER_LIKE.slice(0, 3),
+      { id: "s6", description: "decide the tone of the reply", kind: "direct" },
+    ];
+    expect(planContinuationAfterLoopBrake({ steps, outcomes: outcomes({ s1: "manual", s6: "manual" }) }))
+      .toEqual({ completed: ["s1"], dispatched: ["s2", "s3"] });
+  });
+
+  it("does not take a reuse step that names no workflow for the orchestrator's own", () => {
+    const steps: Steps = [
+      { id: "s1", description: "run the usual pricing workflow", kind: "reuse" },
+      { id: "s2", description: "check the result", kind: "delegate", agent: "quality_supervisor", dependsOn: ["s1"] },
+    ];
+    expect(planContinuationAfterLoopBrake({ steps, outcomes: outcomes({ s1: "manual", s2: "pending" }) })).toBeNull();
+  });
+});
+
+// A turn's history as the session keeps it.
+const user = (content: string) => ({ role: "user", content });
+const call = (id: string, name: string, args: Record<string, unknown>) => ({
+  role: "assistant", content: "", tool_calls: [{ id, function: { name, arguments: JSON.stringify(args) } }],
+});
+const result = (id: string, content: string, metadata?: Record<string, unknown>) => ({ role: "tool", tool_call_id: id, content, ...(metadata ? { metadata } : {}) });
+
+describe("planStepsNotRunThisTurn", () => {
+  const plan = { steps: CAMPER_LIKE, outcomes: outcomes({ s1: "manual", s2: "pending", s3: "pending", s4: "done" }) };
+
+  it("names the dispatchable steps that did not run", () => {
+    expect(planStepsNotRunThisTurn(plan, [user("analyse the plan")]).map((s) => s.id)).toEqual(["s2", "s3"]);
+  });
+
+  it("says nothing when the executor never ran the plan", () => {
+    expect(planStepsNotRunThisTurn({ steps: CAMPER_LIKE }, [user("analyse the plan")])).toEqual([]);
+  });
+
+  it("counts a step the orchestrator delegated by hand this turn, by the agent that ran", () => {
+    const history = [
+      user("analyse the plan"),
+      call("c1", "delegate_to_agent", { agentName: "mission_coordinator", task: "check the figures" }),
+      // Rerouted: the agent that ran is the one its metadata names.
+      result("c1", "[quality_supervisor]: the figures add up.", { agentName: "quality_supervisor" }),
+    ];
+    expect(planStepsNotRunThisTurn(plan, history).map((s) => s.id)).toEqual(["s3"]);
+  });
+
+  it("does not count a hand delegation that failed, or one from an earlier turn", () => {
+    const history = [
+      user("earlier question"),
+      call("c0", "delegate_to_agent", { agentName: "researcher", task: "prices" }),
+      result("c0", "[researcher]: prices found."),
+      user("analyse the plan"),
+      call("c1", "delegate_to_agent", { agentName: "quality_supervisor", task: "check the figures" }),
+      result("c1", "Error: the agent timed out"),
+    ];
+    expect(planStepsNotRunThisTurn(plan, history).map((s) => s.id)).toEqual(["s2", "s3"]);
+  });
+
+  it("counts a failed step, and leaves out the done ones and the orchestrator's own", () => {
+    const failed = { steps: CAMPER_LIKE, outcomes: outcomes({ s1: "manual", s2: "done", s3: "failed", s4: "pending" }) };
+    expect(planStepsNotRunThisTurn(failed, [user("analyse the plan")]).map((s) => s.id)).toEqual(["s3"]);
+  });
+
+  it("counts a direct tool step whose tool the turn called itself", () => {
+    const steps: Steps = [{ id: "s1", description: "fetch the price page", kind: "direct", tool: "web_fetch", toolArgs: { url: "https://shop.example/x" } }];
+    const toolPlan = { steps, outcomes: outcomes({ s1: "pending" }) };
+    expect(planStepsNotRunThisTurn(toolPlan, [user("q")]).map((s) => s.id)).toEqual(["s1"]);
+    expect(planStepsNotRunThisTurn(toolPlan, [user("q"), call("c1", "web_fetch", { url: "https://shop.example/x" }), result("c1", "page text")])).toEqual([]);
+  });
+});
+
+describe("turnDocumentEvidence", () => {
+  const DOC_CONTEXT = "[DOCUMENT CONTEXT]\nRelevant excerpts retrieved from documents attached to this conversation.\n\n[Doc 1: boat-log.md]\nThe hull was refastened in March.";
+
+  it("collects the turn's document context and its retrieval results, each labelled by its query", () => {
+    const history = [
+      user("earlier"),
+      call("c0", "search_documents", { query: "old question" }),
+      result("c0", "Top 1 excerpt(s):\n\n[1] (boat-log.md, score 0.800)\nEARLIER-TURN"),
+      user("what was done to the boat?"),
+      { role: "system", content: DOC_CONTEXT },
+      call("c1", "search_documents", { query: "rigging   work" }),
+      result("c1", "Top 1 excerpt(s):\n\n[1] (boat-log.md, score 0.900)\nThe mast was unstepped in April.", { hits: 1 }),
+      call("c2", "search_documents", { query: "engine" }),
+      result("c2", "No matching excerpts.", { hits: 0 }),
+      call("c3", "search_documents", { query: "deck" }),
+      result("c3", "Error: engram is not reachable"),
+      call("c4", "web_fetch", { url: "https://example.org" }),
+      result("c4", "WEB-PAGE"),
+    ];
+    const evidence = turnDocumentEvidence(history)!;
+    expect(evidence.startsWith("[WHAT THE TURN HAS READ FROM THE USER'S DOCUMENTS")).toBe(true);
+    expect(evidence).toContain("The hull was refastened in March.");
+    expect(evidence).toContain("[search_documents: rigging work]\nTop 1 excerpt(s):");
+    expect(evidence).toContain("The mast was unstepped in April.");
+    for (const absent of ["EARLIER-TURN", "No matching excerpts", "engram is not reachable", "WEB-PAGE"]) {
+      expect(evidence).not.toContain(absent);
+    }
+  });
+
+  it("is undefined when the turn read nothing from documents", () => {
+    expect(turnDocumentEvidence([user("hello")])).toBeUndefined();
+  });
+
+  it("keeps the head and marks the cut", () => {
+    const history = [user("q"), { role: "system", content: `${DOC_CONTEXT}\n${"More of the log. ".repeat(200)}` }];
+    const evidence = turnDocumentEvidence(history, 1000)!;
+    expect(evidence).toContain("The hull was refastened in March.");
+    expect(evidence).toMatch(/\n\[… \d+ more characters of retrieved excerpts not included\]$/);
+    expect(evidence.length).toBeLessThan(1100);
+  });
+});

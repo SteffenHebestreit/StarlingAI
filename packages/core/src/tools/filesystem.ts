@@ -4,7 +4,7 @@ import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import { logAudit } from "../audit/logger.js";
 import { getConfig } from "../config/loader.js";
-import { PRODUCT } from "../product/index.js";
+import { PRODUCT, pathHasStateDirSegment } from "../product/index.js";
 import { containedWorkspaceRealPath, generatedZoneDir, resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "./workspace-path.js";
 import {
   isWorkspaceContainmentError,
@@ -138,8 +138,12 @@ const MIME_TYPES: Record<string, string> = {
 // exfiltrating them. The gateway process already holds the .env values it needs via
 // env_file, and git operations use git COMMANDS, not raw object reads, so nothing
 // legitimate is lost. `.env.example` is the shipped public template — allowed.
+//
+// The state directory (credential store, jwt secret, audit log, sessions, durable memory) is
+// not on this list: its name is the product's (pathHasStateDirSegment), not a constant. The
+// pattern that stood here named `.starlingai`, so under a fork's product.json the fork's own
+// state directory was an ordinary readable folder for read_file and workspace_search.
 const SENSITIVE_READ_PATTERNS: RegExp[] = [
-  /(^|\/)\.starlingai(\/|$)/,   // credential store, jwt secret, audit log, durable memory
   /(^|\/)\.git(\/|$)/,          // VCS internals (objects, refs, hooks, config)
   /(^|\/)credentials\.enc$/,
   /(^|\/)\.jwt_secret$/,
@@ -169,6 +173,7 @@ export function isSensitiveWorkspacePath(relativePath: string): boolean {
   const rel = relativePath.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
   // NTFS alternate data streams: `.env::$DATA` opens `.env` itself on a Windows host.
   if (process.platform === "win32" && rel.includes(":")) return true;
+  if (pathHasStateDirSegment(rel)) return true;
   if (SENSITIVE_READ_PATTERNS.some((re) => re.test(rel))) return true;
   if (DOTENV_TEMPLATE.test(rel)) return false; // public template
   return DOTENV_PATTERNS.some((re) => re.test(rel));
@@ -257,8 +262,8 @@ function writeRefusalError(refusal: WriteRefusal | undefined): string {
  *  name: the gateway's state directory or anything in it, or a `.git` segment anywhere (a
  *  repository's internals, or a `.git` file that points git at another directory). */
 function isWriteProtectedName(relativePath: string): boolean {
-  const segments = relativePath.replace(/\\/g, "/").toLowerCase().split("/");
-  return segments.includes(PRODUCT.stateDirName.toLowerCase()) || segments.includes(".git");
+  if (pathHasStateDirSegment(relativePath)) return true;
+  return relativePath.replace(/\\/g, "/").toLowerCase().split("/").includes(".git");
 }
 
 /**

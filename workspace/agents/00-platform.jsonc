@@ -6,7 +6,18 @@
     },
     "defaults": {
       "model": {
-        // Qwen3.6-35B-A3B (MoE, 3B active, Q4 GGUF) on the dual Strix Halo box, fronted by
+        // QWEN4 SINCE 2026-12-04. The `qwen` selector serves Qwen4-35B-A3B (MoE, 3B active, Q4_K_M)
+        // on both stations, Qwen3.6 is retired there, and the old 3.6 ids are aliases to Qwen4 until
+        // they are removed. The dense 27b (Qwen3.6) is retired too, and with it the DEPTH TIER: the
+        // nine agents that were pinned to `qwen-27b` now take this model like every other agent,
+        // and the fallback is Qwen4 as well (see THE FALLBACK below). Measured on
+        // the selector that day: tool calls 2 of 2 with and without the qwen-xml opener, a picture
+        // read correctly, thinking on/off as below; ~39-48 tok/s single stream (3.6: 58-60).
+        // Its template takes reasoning_effort xhigh|high|low|off and answers "medium" with HTTP 400,
+        // so a graded rung must never reach it unmapped; the enable_thinking family below sends no
+        // graded rung at all, only on (enable_thinking:true) and off (false + "none": 0 reasoning).
+        //
+        // Before that: Qwen3.6-35B-A3B on the dual Strix Halo box, fronted by
         // llama-swap at 192.168.12.11:8080 (SAI_PRIMARY_MODEL_URL). The model id carries NO
         // vendor segment: llama-swap routes on the bare id and answers "no router for
         // requested model" for `deepseek/...` or `qwen/...`. `corsair/<id>` is the OTHER
@@ -24,25 +35,29 @@
         //   qwen3.6-27b (dense)  26.7 s     0.99 s   22 tok/s          361 s
         //   deepseek (removed)   41.0 s     0.44 s   13.4 tok/s        598 s
         // Every failure this wave was MECHANICAL — reasoning burns, cold prefill, a routing
-        // threshold — so the default is the fast MoE and the dense 27b is spent only where
-        // depth is the bottleneck (see the DEPTH TIER pins in the agent shards).
+        // threshold — so the default was the fast MoE and the dense 27b was spent only where
+        // depth was the bottleneck (the DEPTH TIER pins, removed with the move to Qwen4).
         //
-        // THE FALLBACK IS A DIFFERENT MODEL ON PURPOSE. It pointed at the primary, which is
+        // THE FALLBACK WAS A DIFFERENT MODEL ON PURPOSE. It pointed at the primary, which is
         // no fallback at all: when the station dropped deepseek, both halves died together.
+        // Since 2026-12-04 there is no second local model to fall back to (the 27b is retired), so
+        // the fallback is Qwen4 under its versioned id `qwen4-35b-a3b`: the same model on the same
+        // two stations, which still answers if the generic `qwen` selector is repointed or dropped,
+        // but not if Qwen4 itself fails. A second model, local or cloud, is what would cover that.
         //
         // Both ids land in detectThinkingFamily's `enable_thinking` branch — QWEN_EFFORT_VERSION_RE
         // is /qwen-?3\.(?:[89]|\d{2,})/ and matches 3.8+ only — so the two tiers take the same
         // controls. That also means the fifteen agents declaring `enableThinking: false` now
         // actually stop thinking: on deepseek that flag was deliberately never sent, because
         // `thinking: false` corrupted its output.
-        // THE ID IS A SELECTOR, NOT A STATION. `qwen` and `qwen-27b` are llama-swap
-        // selectors that fill evox2 to 4 concurrent requests and then spill the rest to
+        // THE ID IS A SELECTOR, NOT A STATION. `qwen` and `qwen4-35b-a3b` (before them `qwen-27b`)
+        // are llama-swap selectors that fill evox2 and then spill the rest to
         // corsair over USB4; `qwen3.6-35b-a3b` and `corsair/qwen3.6-35b-a3b` address ONE
         // machine each. Pinning a station forfeits the second GPU: 106.6 tok/s against
         // 188.8 aggregate at the measured 8-concurrent sweet spot. Two stations give
         // 1.77x rather than 2x — the peer proxy hop costs the difference.
         "primary": "lmstudio/qwen",
-        "fallback": "lmstudio/qwen-27b",
+        "fallback": "lmstudio/qwen4-35b-a3b",
         // Qwen 3.8 replaced the on/off enable_thinking toggle with graded
         // reasoning_effort (none|low|medium|xhigh), and enable_thinking is IGNORED by
         // its template — measured on this server 2026-08-15, enable_thinking:false
@@ -64,9 +79,12 @@
         // llama.cpp splits `-c` across `-np` slots, so the per-slot window is what a
         // request actually gets. Read off /props on 2026-09-08:
         //   qwen3.6-35b-a3b   -np 4  -> 131,072 per slot  (the primary and the routing tier)
-        //   qwen3.6-27b       -np 2  ->  65,536 per slot  (the depth tier / fallback)
-        // 65536 is DELIBERATELY below the primary's slot: it is the 27b's exact ceiling, so one
-        // number is safe for both, and under-declaring only costs headroom. Over-declaring is
+        //   qwen3.6-27b       -np 2  ->  65,536 per slot  (the depth tier / fallback, retired)
+        // 65536 was DELIBERATELY below the primary's slot: it was the 27b's exact ceiling, so one
+        // number was safe for both, and under-declaring only costs headroom. Qwen4 (2026-12-04) has
+        // 262,144 per slot on both stations (corsair's was 131,072 until the 27b left it that day),
+        // so a larger window is safe now; 65536 stays until one has been measured for prefill time
+        // and answer quality on long prompts. Over-declaring is
         // what is not harmless — the
         // trimmers size the prompt against it, and llama.cpp drops the FRONT of an
         // oversized prompt, which is the system message.
@@ -124,8 +142,10 @@
         // Replayed on the Halo 2026-10-09 with the turn's own requests, 12 per arm: the Mermaid
         // build called diagram_designer 12 of 12 with it and 0 of 12 without (8 ran prose to the
         // ceiling); the --agent call kept its route and halved its generation time. Both model ids
-        // above are Qwen3.6 served by llama.cpp with --jinja, the same build on both stations, and
-        // both took the opener (qwen-27b 3 of 3).
+        // above were Qwen3.6 served by llama.cpp with --jinja, the same build on both stations, and
+        // both took the opener (qwen-27b 3 of 3). Qwen4 behind `qwen` writes the same syntax (its
+        // template has <tool_call>, <function= and <parameter=) and took the opener 4 of 4, bare
+        // and named, on 2026-12-04.
         // Named per id, not as one string, because the ids can be replaced while this key stays:
         // SAI_PRIMARY_MODEL (the setup wizard writes it for every backend, e.g. lmstudio/qwen2.5:7b
         // on Ollama), the dashboard's model save, a later shard. An id not named here gets no
@@ -134,7 +154,7 @@
         // opener would not be switched off there.
         "toolCallPrefill": {
           "lmstudio/qwen": "qwen-xml",
-          "lmstudio/qwen-27b": "qwen-xml"
+          "lmstudio/qwen4-35b-a3b": "qwen-xml"
         },
         "embeddingModel": "lmstudio/text-embedding-qwen3-embedding-0.6b",
         // Routing tier — the fast lane that answers trivial turns ("hi") without the

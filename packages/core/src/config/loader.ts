@@ -206,6 +206,15 @@ export function getConfig(): Config {
   return _config;
 }
 
+/**
+ * The config already in force, or null when none has been loaded. Never loads one: for code on
+ * every model call (providers/model-profiles.ts) that reads an optional section and must not pull
+ * the workspace's config into a process, or a unit test, that never asked for it.
+ */
+export function peekConfig(): Config | null {
+  return _config;
+}
+
 export function watchConfig(onChange: (config: Config, changedSections: string[]) => void): void {
   clearConfigWatchers();
 
@@ -294,6 +303,20 @@ export function previewConfigUpdate(mutator: (raw: Record<string, unknown>) => v
   return parseRawConfig(CONFIG_SOURCE.mutablePath === CONFIG_SOURCE.basePath
     ? applyConfigRemovals(written)
     : applyMutableOverlay(baseRaw, written));
+}
+
+/**
+ * One config value as each layer holds it: `files`, the config files merged (removals applied), and
+ * `runtime`, what the runtime overlay that updateConfig writes says at the path (undefined when it
+ * says nothing). `separateRuntimeLayer` is false when the config is one file that updateConfig
+ * writes whole: then everything is in the files. For a page that says where a value comes from.
+ */
+export function readConfigLayers(path: readonly string[]): { files: unknown; runtime: unknown; separateRuntimeLayer: boolean } {
+  const at = (raw: Record<string, unknown>): unknown =>
+    path.reduce<unknown>((node, key) => (isPlainObject(node) ? node[key] : undefined), raw);
+  const files = at(getBaseRawConfig());
+  if (CONFIG_SOURCE.mutablePath === CONFIG_SOURCE.basePath) return { files, runtime: undefined, separateRuntimeLayer: false };
+  return { files, runtime: at(readRawConfigFile(CONFIG_SOURCE.mutablePath, "mutable")), separateRuntimeLayer: true };
 }
 
 /** What updateConfig writes for the mutated effective config: the whole file, or the overlay on the base. */

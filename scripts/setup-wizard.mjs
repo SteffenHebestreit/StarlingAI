@@ -41,9 +41,9 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, "..");
 const CWD = process.cwd();
 const ENV_FILE = join(CWD, ".env");
-const CONFIG_FILE = join(CWD, "starlingai.json");
-const EXAMPLE_CONFIG = join(REPO_ROOT, "starlingai.example.json");
-const TOKEN_DIR = join(CWD, ".starlingai");
+const CONFIG_FILE = join(CWD, PRODUCT.configFileName);
+const EXAMPLE_CONFIG = join(REPO_ROOT, PRODUCT.exampleConfigFileName);
+const TOKEN_DIR = join(CWD, PRODUCT.stateDirName);
 const TOKEN_FILE = join(TOKEN_DIR, "dashboard-token.txt");
 
 const NON_INTERACTIVE = process.argv.includes("--defaults") || !input.isTTY;
@@ -343,12 +343,12 @@ async function main() {
 
     // ── 4. bootstrap starlingai.json (gateway parses JSON5) ──────────────────
     if (existsSync(CONFIG_FILE)) {
-      info("starlingai.json already present — leaving it untouched.");
+      info(`${PRODUCT.configFileName} already present — leaving it untouched.`);
     } else if (existsSync(EXAMPLE_CONFIG)) {
       copyFileSync(EXAMPLE_CONFIG, CONFIG_FILE);
-      ok("Bootstrapped starlingai.json from the shipped example.");
+      ok(`Bootstrapped ${PRODUCT.configFileName} from the shipped example.`);
     } else {
-      warn("starlingai.example.json not found — run `node scripts/config-layout.mjs build` to generate starlingai.json.");
+      warn(PRODUCT.exampleConfigFileName + " not found — run `node scripts/config-layout.mjs build` to generate " + PRODUCT.configFileName + ".");
     }
 
     // ── 5. dashboard login token (auto sign-in) ──────────────────────────────

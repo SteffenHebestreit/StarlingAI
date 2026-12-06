@@ -126,13 +126,14 @@ export function getApiWebhookKeys(job: JobSummary): string[] {
     .filter((key): key is string => typeof key === "string" && key.length >= 16);
 }
 
-export function getCronTriggers(job: JobSummary): Array<{ key: string; expression: string; params?: Record<string, string> }> {
+export function getCronTriggers(job: JobSummary): Array<{ key: string; expression: string; timeZone?: string; params?: Record<string, string> }> {
   return (job.triggers ?? [])
     .map((trigger, index) => ({ trigger, index }))
     .filter(isEnabledCronTrigger)
     .map(({ trigger, index }) => ({
       key: `${job.name}:${index}`,
       expression: trigger.expression,
+      ...(trigger.timeZone ? { timeZone: trigger.timeZone } : {}),
       params: trigger.params,
     }));
 }

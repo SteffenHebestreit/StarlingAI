@@ -77,6 +77,9 @@ import { captureEvaluationSourceState } from "../agent/evaluation-provenance.js"
 import { loadConfig } from "../config/loader.js";
 import type { TrainingItem } from "./decisions-export.js";
 
+import { PRODUCT } from "../product/index.js";
+import { judgedModelFetch, modelEndpointRefusal, ModelEndpointRefusedError, type ModelEndpointTarget } from "../providers/endpoint-policy.js";
+
 const DEFAULT_CASES = ["eval/routing/live-cases.jsonl", "eval/routing/live-cases.example.jsonl"];
 const LAYA_TIMEOUT_MS = 10_000;
 /** The first question may wait for the checkpoint to load; it is asked once, untimed, before the rest. */
@@ -105,9 +108,24 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
+/**
+ * The decision endpoints get the cases' messages (a live-cases file holds real staff messages), so every request to
+ * them is judged by the model-endpoint policies and follows no redirect (providers/endpoint-policy.ts), and the
+ * health checks do not probe a refused one.
+ */
+function decisionTarget(baseUrl: string, model?: string, inquiry = false): ModelEndpointTarget {
+  return { purpose: "decision", baseUrl, ...(model ? { model } : {}), ...(inquiry ? { inquiry } : {}) };
+}
+
+function refusedHealth(target: ModelEndpointTarget): void {
+  const refusal = modelEndpointRefusal(target);
+  if (refusal) throw new EnvironmentError(new ModelEndpointRefusedError(refusal).message);
+}
+
 async function layaHealth(baseUrl: string): Promise<Record<string, unknown>> {
+  refusedHealth(decisionTarget(baseUrl, undefined, true));
   try {
-    const response = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
+    const response = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS), redirect: "manual" });
     if (!response.ok) throw new EnvironmentError(`Laya /health answered HTTP ${response.status} at ${baseUrl}`);
     const body = await readJson(response);
     return body && typeof body === "object" ? body as Record<string, unknown> : {};
@@ -129,7 +147,7 @@ async function askSystemOne(
 ): Promise<NonNullable<PreRouteObservation["laya"]> | { error: string }> {
   const started = performance.now();
   try {
-    const response = await fetch(`${baseUrl}/v1/systemone`, {
+    const response = await judgedModelFetch(decisionTarget(baseUrl, model), `${baseUrl}/v1/systemone`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -152,8 +170,9 @@ async function askSystemOne(
 }
 
 async function systemOneHealth(baseUrl: string, model: string): Promise<Record<string, unknown>> {
+  refusedHealth(decisionTarget(baseUrl, model, true));
   try {
-    const response = await fetch(`${baseUrl}/v1/models`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
+    const response = await fetch(`${baseUrl}/v1/models`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS), redirect: "manual" });
     if (!response.ok) throw new EnvironmentError(`/v1/models answered HTTP ${response.status} at ${baseUrl}`);
     const body = await readJson(response) as { data?: Array<{ id?: unknown }> } | null;
     const ids = (body?.data ?? []).map((entry) => String(entry.id ?? ""));
@@ -173,7 +192,7 @@ async function askLaya(
 ): Promise<NonNullable<PreRouteObservation["laya"]> | { error: string }> {
   const started = performance.now();
   try {
-    const response = await fetch(`${baseUrl}/v1/decide`, {
+    const response = await judgedModelFetch(decisionTarget(baseUrl), `${baseUrl}/v1/decide`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ questions: [built.request] }),
@@ -207,7 +226,7 @@ async function writeJsonl(path: string, rows: readonly unknown[]): Promise<void>
 
 async function run(args: PreRouterBenchArgs): Promise<number> {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const benchRoot = resolve(REPO_ROOT, ".starlingai", "live-check", "pre-router-bench");
+  const benchRoot = resolve(REPO_ROOT, PRODUCT.stateDirName, "live-check", "pre-router-bench");
   const outDir = args.out ? outputPath(args.out) : join(benchRoot, stamp);
   await mkdir(outDir, { recursive: true });
   // This run's audit rows (every resolveAgentRouting logs one) and agent vectors stay out of the
@@ -262,6 +281,9 @@ async function run(args: PreRouterBenchArgs): Promise<number> {
   // Loaded without its compiled copy: from the repo root that copy is ./starlingai.json, which the
   // live gateway reads through its mount. Everything that reads config at import comes after.
   const config = loadConfig({ skipCompiledWrite: true });
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   // No promoted agents and no tripped circuit breakers from the live workspace: the bench routes
   // over the catalog the labels were written against.
   config.workspacePath = outDir;

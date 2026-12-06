@@ -110,6 +110,26 @@ prompt.
     fails open, and rejects a catastrophic shrink. Gate: `pass^k` on a
     needs-new-work acceptance-criteria case — does re-planning actually pass
     flaws a rewrite can't, and is the extra full sub-agent run worth it.
+  - **S3c — planned work that did not run** *(landed, always on with the loop).*
+    When steps of the turn's plan that dispatch to a specialist, a workflow or a
+    tool did not run (pending, still running or failed in the executor's
+    outcomes, and not done by hand in the turn either —
+    `planStepsNotRunThisTurn` in
+    [plan-executor.ts](../packages/core/src/tools/plan-executor.ts)), a failing
+    verdict gets no cheap rewrite: a rewrite can only re-word the claims those
+    steps were meant to check. With S3b on it escalates straight away, the
+    missing steps named in the coordinator's task; otherwise the answer ships
+    as given, with a bilingual note at its head naming the steps that did not
+    run and saying that what it calls checked is not backed by them (audit
+    `repairSkipped: "plan_steps_not_run"`, `planStepsNotRun`). The verdict
+    itself, when it sees the turn's sources, fails an answer that calls
+    something verified, checked or confirmed that no source shows was checked
+    (`QA_UNBACKED_CHECK_VERDICT_RULE`). Session 7afef123 (2026-12-05): the
+    consistency check and the web check never ran, the rewrite took 125 s and
+    was discarded for invented figures, and the answer shipped saying
+    "verifiziert" with no word about it. A loop brake on such a turn now runs
+    the plan on instead (`planContinuationAfterLoopBrake`, once per turn), so
+    this note is the fallback, not the usual path.
 - **S4 — parallel discovery prefetch on escalation.** *(landed, default-off —
   `pass^k` pending.)* On a receptionist escalate (the fast-lane declined the
   turn), run agent discovery (`resolveAgentRouting`) and workflow discovery

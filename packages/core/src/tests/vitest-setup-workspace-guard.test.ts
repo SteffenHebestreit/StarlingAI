@@ -17,6 +17,7 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { appendOutcome } from "../agent/outcomes.js";
 import { ConfigSchema } from "../config/schema.js";
+import { PRODUCT } from "../product/index.js";
 
 interface WorkspaceGuard { root: string; active: boolean; touches: string[] }
 const guard = (globalThis as Record<symbol, unknown>)[Symbol.for("starlingai.test.workspaceGuard")] as WorkspaceGuard;
@@ -162,7 +163,7 @@ describe.runIf(guard?.active)("the default workspace guard", () => {
       ts: new Date().toISOString(), agent: "probe", task: "probe", outcome: "success", iterations: 1, totalTokens: 1,
     })).not.toThrow();
 
-    expect(takeCalls()).toEqual([`fs.mkdirSync ${join(root, ".starlingai")}`]);
+    expect(takeCalls()).toEqual([`fs.mkdirSync ${join(root, PRODUCT.stateDirName)}`]);
   });
 
   // Expected to fail: the guard's afterEach fails the test, though nothing in it threw. If the guard

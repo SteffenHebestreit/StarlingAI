@@ -34,6 +34,7 @@ import { collectShardPaths, deepMerge } from "./config-shards.mjs";
 import { NON_CONFIG_WORKSPACE_ZONES } from "./config-zones.mjs";
 import { configOfContainer } from "./gateway-config-digest.mjs";
 import { serviceContainer } from "./service-container.mjs";
+import { PRODUCT } from "./product.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const rel = (path) => relative(repoRoot, path).split("\\").join("/");
@@ -51,7 +52,7 @@ const MAIL_OVERLAY_SOURCE = join(repoRoot, "eval", "e2e", "env", "mail-accounts.
 const MAIL_OVERLAY_DIR = join(repoRoot, "config", "mail", "accounts.d");
 const MAIL_OVERLAY_FILE = join(MAIL_OVERLAY_DIR, "e2e.json5");
 const GATEWAY_SHARD = join(repoRoot, "config", "gateway", "90-e2e.local.jsonc");
-const COMPILED_CONFIG = join(repoRoot, "starlingai.json");
+const COMPILED_CONFIG = join(repoRoot, PRODUCT.configFileName);
 
 // Markers in the baked images: present once the running image carries the code this
 // environment relies on (the user rebuilds images; this script never does).

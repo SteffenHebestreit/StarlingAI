@@ -134,6 +134,9 @@ export async function runRoutingCanaryCli(argv: readonly string[]): Promise<numb
   const { SEMANTIC_AGENT_ROUTING_MIN_SCORE, resolveAgentRouting } = await import("../tools/agent-routing.js");
   const { isEmbeddingAvailable, getEmbeddingSearchStatus } = await import("../providers/embeddings.js");
   const config = getConfig();
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   // Say which catalog is being guarded. The whole point of this canary is the score
   // distribution of a SPECIFIC catalog, so reading the wrong one is a silent no-op.
   process.stdout.write(

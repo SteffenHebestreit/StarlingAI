@@ -64,6 +64,10 @@ export type CoreAuditEventType =
   | "anthropic_oauth_connected"
   | "anthropic_oauth_disconnected"
   | "anthropic_models_refreshed"
+  // The dashboard's Models page: a profile saved to or taken off the runtime overlay, a probe started
+  | "model_profile_saved"
+  | "model_profile_reverted"
+  | "model_probe_started"
   | "agent_message_sent"
   | "channel_delivery_failed"
   // A channel message refused because its sender may not be served under multi-user auth (an
@@ -166,6 +170,8 @@ export type CoreAuditEventType =
   // on (agent/sub-agent-relay.ts)
   | "sub_agent_delegation_relayed"
   | "sub_agent_relay_refused"
+  // A run's final answer the output cap cut was continued (agent/answer-continuation.ts)
+  | "sub_agent_answer_continued"
   // Max-effort turn oversight — orchestrator-level re-plan / never-empty floor
   | "turn_oversight_redirected"
   | "turn_oversight_floor"

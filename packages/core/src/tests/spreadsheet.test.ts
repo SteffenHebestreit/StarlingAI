@@ -6,6 +6,8 @@ import { getTool, type ToolContext, type ToolHandler } from "../tools/registry.j
 import "../tools/spreadsheet.js"; // registers spreadsheet_read / spreadsheet_write
 import { MAX_TOOL_RESULT_CHARS, truncateToolResult } from "../tools/result-shaping.js";
 
+import { PRODUCT } from "../product/index.js";
+
 let ws: string;
 let ctx: ToolContext;
 beforeAll(async () => {
@@ -122,9 +124,9 @@ describe("spreadsheet_read says which rows it returned", () => {
 
   it("refuses a protected path, as read_file does", async () => {
     const { mkdir, writeFile } = await import("node:fs/promises");
-    await mkdir(join(ws, ".starlingai"), { recursive: true });
-    await writeFile(join(ws, ".starlingai", "secrets.csv"), "key,value\nJWT,supersecret\n");
-    const r = await read().execute({ path: ".starlingai/secrets.csv" }, ctx);
+    await mkdir(join(ws, PRODUCT.stateDirName), { recursive: true });
+    await writeFile(join(ws, PRODUCT.stateDirName, "secrets.csv"), "key,value\nJWT,supersecret\n");
+    const r = await read().execute({ path: `${PRODUCT.stateDirName}/secrets.csv` }, ctx);
     expect(r.success).toBe(false);
     expect(r.output).not.toContain("supersecret");
   });

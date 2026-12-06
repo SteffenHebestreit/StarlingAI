@@ -169,6 +169,9 @@ async function main(): Promise<void> {
   // Without writing its compiled copy: from the repo root that is ./starlingai.json, the live gateway's config.
   loadConfig({ skipCompiledWrite: true });
   const perKind = Number(arg("per-kind") ?? 25);
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   const corpus = arg("corpus");
   const outArg = arg("out");
   const out = outArg ? resolve(REPO_ROOT, outArg) : bootstrapLedgerPath();
