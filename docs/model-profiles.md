@@ -50,7 +50,7 @@ Matching:
 - A leading `provider/` is optional on either side, so `lmstudio/qwen4-35b-a3b` and `qwen4-35b-a3b` match each other.
 - A pattern written `/…/flags` is a regular expression, tested against the id the server receives. The schema rejects one that does not compile.
 
-The resolved profile records which profile set each field (`sources`, e.g. `"sampling.thinking.topK": "config:qwen4"`), for the profile page planned next.
+The resolved profile records which profile set each field (`sources`, e.g. `"sampling.thinking.topK": "config:qwen4"`). The dashboard's Models page shows it beside every field.
 
 ## Fields
 
@@ -164,7 +164,7 @@ The suggestion is conservative:
 - A model that reasons under no control gets no thinking controls at all.
 - Sampling is never measured: take it from the model card.
 
-A suggestion is never named after a built-in. A configured profile with a built-in's name edits that built-in, so the name gets a `-probed` suffix. Adopting a suggestion means copying it into `models.profiles` and running `sai config build`. A change to the swarm's thinking is still eval-gated.
+A suggestion is never named after a built-in. A configured profile with a built-in's name edits that built-in, so the name gets a `-probed` suffix. Adopting a suggestion means copying it into `models.profiles` and running `sai config build`, or saving it on the Models page. A change to the swarm's thinking is still eval-gated.
 
 ## Noticing a different model behind the same id
 
@@ -172,7 +172,22 @@ An id on llama-swap is a name the operator moves. Every ten minutes the gateway 
 
 Fingerprints are kept per instance in `<workspace>/.starlingai/model-fingerprints.json`. A server is keyed by a hash of its URL, so the file holds no address. An instance seen for the first time is recorded but not reported. An instance that unloads is not a change. `models.watchFingerprints: false` turns the watch off; then nothing is read or written.
 
+## The Models page
+
+The dashboard's **Manage → Models** page (`/models`) shows the same things without a terminal:
+
+- **Models in use.** Every model the config names: agents' chat models (defaults, fallbacks, tiers, presets, sub-agents), the image-analysis model and the embedding model, with who uses each. Opened, a model lists every field of its resolved profile and the profile that set it. The colours: a built-in, the config files, saved on this page, the config files edited on this page, or the default.
+- **The server.** What `sai models info` reads. It never loads a model.
+- **The probe.** What `sai models probe` runs, as a background job the page follows. Only one runs at a time, because on llama-swap it loads the model it measures. A finished probe shows its findings, the suggested profile and what adopting it would change. "Edit as a new profile" opens the suggestion in the editor.
+- **A different model behind an id.** The fingerprint watch's changes, each with a probe of the ids it names and a button that takes the notice off once the profile fits. Taking it off keeps the instance's current fingerprint, so only a later change is reported.
+- **Profiles.** The configured ones, with where each is written, and the built-ins.
+  - The editor takes a profile as JSON. "Show what changes" lists, per model in use, the fields that would change, before anything is saved. A field the schema does not know is refused by name, not dropped.
+  - A save goes to the runtime overlay. When the config files hold a profile of the same name, the overlay keeps only the difference. It applies on the next model call.
+  - A runtime copy can be taken off again, which puts the config files' version back in force.
+  - "Export … as config" gives the runtime profiles as config text, each whole as it is in force, to move into a config file.
+
+Reading takes a signed-in user. Saving, taking off, probing and taking a notice off follow the model-preset rule: under multi-user auth they take the `admin` role. The routes are listed in [api.md](api.md#model-profiles).
+
 ## What comes next
 
-- A "Models" page in the dashboard that shows each field's source, runs the probe, shows the fingerprint changes, and saves to the runtime overlay, with an export to config.
 - A Qwen4 profile (graded effort, the card's sampling), adopted only after an eval.

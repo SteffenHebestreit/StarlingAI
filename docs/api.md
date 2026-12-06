@@ -138,6 +138,41 @@ the required Claude Code system identity as the first system block on each call.
 > (`providers.anthropic.apiKey`) is the officially-sanctioned alternative.
 > Requires `SAI_MASTER_KEY` (the credential store's encryption key) to be set.
 
+### Model Profiles
+
+The dashboard's **Models** page (`/models`). A model profile says how to talk to
+a model: its thinking switch, its levels, its sampling (see
+[model-profiles.md](model-profiles.md)). These routes list the models the config
+names with the profile each resolves to and the source of every field (a
+built-in, the config files, or the runtime overlay), read what a model's server
+says about it, preview and save profile edits, and run the probe.
+
+Writes follow the Model Presets rule: under multi-user auth they answer `403` to
+anyone below `admin`, and the `GET` says which applies as `canChange`. A save goes
+to the runtime overlay (as the difference from a config-file profile of the same
+name), applies on the next model call, and is audit-logged as
+`model_profile_saved`. Taking the runtime copy off (`model_profile_reverted`)
+puts the config files' version back in force. No response carries a server
+address or a key.
+
+A probe sends real requests to the model and takes minutes, so it runs in the
+background and the page polls it. One runs at a time: on llama-swap it loads the
+model it measures, which can unload another. Finished probes are kept in memory
+for a while, never on disk.
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET` | `/api/models/profiles` | `{ models, builtins, configured, separateRuntimeLayer, watchFingerprints, fingerprintChanges, runningProbe, canChange }`; each model has `fields: [{ path, value, source }]` |
+| `GET` | `/api/models/server-info?id=<configured id>` | the model server's facts (context per slot, slots, file, template conventions); never loads a model; only configured ids |
+| `POST` | `/api/models/profiles/preview` | body `{ name, profile }` (`profile: null` previews a removal) → `{ models: [{ id, appliedBefore, appliedAfter, changes }] }`; `400 { errors }` for an invalid profile, an unknown field included |
+| `PUT` | `/api/models/profiles/:name` | admin; body `{ profile }` → saved to the runtime overlay; returns the `GET` payload |
+| `DELETE` | `/api/models/profiles/:name` | admin; takes the runtime copy off; `404` when there is none |
+| `GET` | `/api/models/profiles/export` | `{ names, text }`: the runtime overlay's profiles as config text, each as it is in force |
+| `POST` | `/api/models/probe` | admin; body `{ id, parts?, repeats? }` (parts of `thinking`, `tools`, `json`, `vision`; repeats 1-5) → `202 { job }`; `409` while another probe runs |
+| `GET` | `/api/models/probe/:jobId` | `{ job }`: state, progress lines, and when done `result: { server, report, suggestion, changes }` |
+| `POST` | `/api/models/probe/:jobId/cancel` | admin; aborts the probe's requests |
+| `POST` | `/api/models/fingerprints/acknowledge` | admin; body `{ key }` → takes a "different model behind this id" notice off the list |
+
 ### Agents
 
 | Method | Path | Notes |
