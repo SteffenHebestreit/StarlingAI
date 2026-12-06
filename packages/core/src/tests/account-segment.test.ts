@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { testAccount, testAccountId } from "./support/test-account.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * Per-account storage derives from the account id (S2 of the account-id design).
  *
@@ -70,8 +72,8 @@ beforeEach(() => {
 function configure(auth: Record<string, unknown>, registry?: Record<string, unknown>): void {
   workspace = mkdtempSync(join(FILE_DIR, "ws-"));
   if (registry) {
-    mkdirSync(join(workspace, ".starlingai"), { recursive: true });
-    writeFileSync(join(workspace, ".starlingai", "accounts.json"), JSON.stringify(registry), "utf8");
+    mkdirSync(join(workspace, PRODUCT.stateDirName), { recursive: true });
+    writeFileSync(join(workspace, PRODUCT.stateDirName, "accounts.json"), JSON.stringify(registry), "utf8");
   }
   writeFileSync(CONFIG_PATH, JSON.stringify({ gateway: { jwtSecret: "a".repeat(40) }, workspacePath: workspace, auth }), "utf8");
   mods.loader.resetConfigForTests();

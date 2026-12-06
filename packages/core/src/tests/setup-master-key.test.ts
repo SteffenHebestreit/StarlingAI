@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspectSecrets } from "../observability/secret-hygiene.js";
+import { PRODUCT } from "../product/index.js";
 // @ts-expect-error — plain .mjs, no types
 import * as masterKeyModule from "../../../../scripts/master-key.mjs";
 
@@ -285,7 +286,7 @@ describe("the setup wizard", () => {
     // A gateway still running on the old key would seal what it stores now with that key.
     expect(output).toContain("If the stack is running, restart it now (`pnpm sai start`) before storing any credential");
     // The old value is kept, so a wrong "nothing is sealed" decision can be undone.
-    const kept = join(dir, ".starlingai", "replaced-master-keys.txt");
+    const kept = join(dir, PRODUCT.stateDirName, "replaced-master-keys.txt");
     expect(output).toContain(kept);
     expect(readFileSync(kept, "utf8")).toContain(`SAI_MASTER_KEY=${SHIPPED_MASTER_KEY_PLACEHOLDER}\n`);
     // Nothing else is touched.

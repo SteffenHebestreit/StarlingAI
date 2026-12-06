@@ -70,6 +70,8 @@ import type { MultimodalImageGenerationConfig } from "../config/schemas/multimod
 import { deriveSharedSessionId } from "./memory.js";
 import { withScriptDataIfHtml } from "../retrieval/html-script-data.js";
 import { resolveProviderEndpointForModel } from "../providers/index.js";
+import { assertModelEndpointAllowed } from "../providers/endpoint-policy.js";
+import { assertSpeechEndpointAllowed } from "../multimodal/speech-endpoint.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "./workspace-path.js";
 
@@ -1869,6 +1871,8 @@ export async function analyzeImageBytes(bytes: Uint8Array, contentType: string, 
     },
     config,
   );
+  // A refused vision endpoint (providers/endpoint-policy.ts): the tool fails and nothing is sent.
+  assertModelEndpointAllowed({ purpose: "vision", providerId: endpoint.providerId, model: configuredModel, baseUrl: endpoint.baseUrl });
   const baseUrl = endpoint.baseUrl.replace(/\/$/, "");
   const apiKey = endpoint.apiKey;
   const modelId = configuredModel.replace(/^[^/]+\//, "");
@@ -2107,7 +2111,8 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    // No redirect is followed: the body goes only to the judged host (providers/endpoint-policy.ts). A 3xx comes back as a failed response.
+    return await fetch(url, { redirect: "manual", ...init, signal: controller.signal });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`Request to ${url} failed: ${detail}`);
@@ -2185,6 +2190,8 @@ async function sendSttRequest(input: {
   language?: string;
   prompt?: string;
 }): Promise<Response> {
+  // An audio file is what was said: only to a speech service the model-endpoint policies allow.
+  assertSpeechEndpointAllowed(input.baseUrl, { model: input.model });
   const normalizedLanguage = normalizeSttLanguage(input.language);
 
   if (input.api === "transcribe-only") {
@@ -2301,6 +2308,7 @@ async function sendDirectTranscribeRequest(input: {
   language?: string;
   prompt?: string;
 }): Promise<Response> {
+  assertSpeechEndpointAllowed(input.baseUrl);
   const fallbackForm = new FormData();
   fallbackForm.append("audio", input.audioBlob, input.filename);
   if (input.language) fallbackForm.append("language", input.language);
@@ -2398,6 +2406,7 @@ async function sendSingleTtsRequest(input: {
   saveVoiceAs?: string;
   allowVoiceCloneFallback?: boolean;
 }): Promise<Response> {
+  assertSpeechEndpointAllowed(input.baseUrl, input.model ? { model: input.model } : {});
   const language = normalizeTtsLanguage(input.language, input.api);
   const model = input.model?.trim();
 

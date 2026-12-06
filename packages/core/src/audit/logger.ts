@@ -66,7 +66,7 @@ export function sanitizeAuditData(value: unknown, key = "", siblingPath?: string
     // gateway failure. Isolated plugin workers deliberately lack the complete
     // application configuration that the shared scanner lazily initializes.
     try {
-      const scan = scanOutput(value);
+      const scan = scanOutput(value, { surface: "audit" });
       return scan.redacted ?? value;
     } catch {
       // Key-based redaction above still protects structured credentials. Do
@@ -103,7 +103,7 @@ function isPlainObject(value: object): boolean {
 function sanitizeAuditString(value: string | undefined): string | undefined {
   if (!value) return value;
   try {
-    return scanOutput(value).redacted ?? value;
+    return scanOutput(value, { surface: "audit" }).redacted ?? value;
   } catch {
     return value;
   }

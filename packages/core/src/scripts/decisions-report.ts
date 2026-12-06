@@ -15,6 +15,8 @@ import { CONFIRM_SAMPLES, DRIFT_WINDOW, GATE_LEVELS, GATE_MAX_SAMPLES_PER_KEY, l
 import { DECISION_POINTS, type DecisionPointId } from "../decisions/points.js";
 import { readLedgerRows, type LedgerRow } from "../decisions/ledger.js";
 
+import { PRODUCT } from "../product/index.js";
+
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
 function arg(name: string): string | undefined {
@@ -193,7 +195,7 @@ export function renderDecisionReport(report: PointReport[], target: number, min:
 }
 
 async function main(): Promise<void> {
-  const ledger = arg("ledger") ?? join(repoRoot, ".starlingai", "decisions", "ledger.jsonl");
+  const ledger = arg("ledger") ?? join(repoRoot, PRODUCT.stateDirName, "decisions", "ledger.jsonl");
   const browserLedger = join(dirname(ledger), "browser-ledger.jsonl");
   const target = Number(arg("target") ?? 0.9);
   const min = Number(arg("min") ?? 30);

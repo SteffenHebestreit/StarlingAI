@@ -63,6 +63,8 @@ import type { ChatProvider } from "../providers/lmstudio.js";
 import { runWithCallAttribution } from "../runtime/request-context.js";
 import { labelFastLane, labelSourceSensitive } from "./decisions-bootstrap.js";
 
+import { PRODUCT } from "../product/index.js";
+
 class UsageError extends Error {}
 
 const VALUE_FLAGS = new Set(["points", "cases", "bootstrap", "per-language", "top-logprobs", "min-mass", "target", "out"]);
@@ -144,7 +146,7 @@ async function main(): Promise<number> {
   const swap = !switches.has("no-swap");
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const outDir = fromRoot(values.get("out") ?? join(".starlingai", "live-check", "decisions-readout", stamp));
+  const outDir = fromRoot(values.get("out") ?? join(PRODUCT.stateDirName, "live-check", "decisions-readout", stamp));
   await mkdir(outDir, { recursive: true });
   // This run's provider calls are audited here, never in the gateway's log; nothing writes a ledger, and should
   // anything try, it lands here too.
@@ -156,6 +158,9 @@ async function main(): Promise<number> {
   // Loaded without writing its compiled copy: from the repo root that is ./starlingai.json, the live gateway's config.
   const config = loadConfig({ skipCompiledWrite: true });
   config.workspacePath = outDir;
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   // The parsed arm must be the parsed call alone: no Laya, no readout wrapped around it.
   config.decisions.baseUrl = "";
   config.decisions.readout = { ...config.decisions.readout, defaultMode: "off", points: {} };
@@ -170,7 +175,7 @@ async function main(): Promise<number> {
   }
   const problems = lintDecisionCases(fixtures);
   if (problems.length) throw new UsageError(`the cases cannot be measured:\n  - ${problems.join("\n  - ")}`);
-  const bootstrapPath = values.get("bootstrap") ? fromRoot(values.get("bootstrap")!) : join(REPO_ROOT, ".starlingai", "decisions", "bootstrap-ledger.jsonl");
+  const bootstrapPath = values.get("bootstrap") ? fromRoot(values.get("bootstrap")!) : join(REPO_ROOT, PRODUCT.stateDirName, "decisions", "bootstrap-ledger.jsonl");
   const bootstrap = switches.has("no-bootstrap") ? [] : casesFromBootstrap(await readLedgerRows(bootstrapPath));
   // The front desk hands only short conversational messages to its model; any other message never reaches the fast
   // lane's question on a turn. Left out before the quota, so each point and language still gets its cases asked.

@@ -87,6 +87,31 @@ export default defineWebExtension({
   itself. Import a component that must not go missing (an alert watcher)
   statically, as above, and give a lazy one an `onError` that retries.
 
+## Starters of an empty chat: `chatStarters`
+
+An empty chat offers a few beginnings of a sentence to start with (research,
+a text, a chart, a presentation, a script: `composables/chatStarters.ts`),
+the things every installation can do. A product whose work is something else
+can bring its own, or none:
+
+```ts
+export default defineWebExtension({
+  name: "helpdesk",
+  chatStarters: (browserLanguage) => ({
+    lead: "Womit soll ich anfangen?",
+    items: [{ label: "Ticket zusammenfassen", prompt: "Fasse dieses Ticket zusammen: " }],
+    typeHint: "oder einfach lostippen",
+  }),
+});
+```
+
+- It gets the browser's language (`"de-DE"`, or nothing) and returns the
+  starters: `lead` above them, `items` (a click puts `prompt` into the input,
+  nothing is sent, so end it with a space), `typeHint` below them.
+- **`items: []` offers none**: the empty chat then shows no starters, no lead
+  and no hint.
+- If several extensions bring starters, the first in directory order decides.
+
 **Upstream ships nothing here except this README, top-level `.ts` files, and the
 dormant `_example/`** — directories starting with `_` or `.` are skipped at
 discovery. Copy `_example/` to start your own. See

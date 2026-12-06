@@ -125,6 +125,9 @@ async function main(): Promise<void> {
   // Load config + ephemeral store + providers so scenes have what they need.
   loadConfig();
   await initEphemeralStore();
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   await initProviders();
   syncWebhookTools();
 

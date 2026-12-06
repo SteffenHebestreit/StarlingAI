@@ -24,6 +24,8 @@ import { fileURLToPath } from "node:url";
 import { isTimeZone, nextRunAt, parseTimeOfDay, processAlive, releaseNightLock, takeNightLock, type TimeOfDay } from "../harness-lab/timer.js";
 import { parseDuration } from "../harness-lab/yield.js";
 
+import { PRODUCT } from "../product/index.js";
+
 class UsageError extends Error {}
 
 const VALUE_FLAGS = new Set(["at", "tz", "budget", "quiet", "workspace", "log"]);
@@ -84,7 +86,7 @@ function readSettings(argv: string[]): Settings {
     harvest: !flags.has("no-harvest"),
     tasks: join(workspace, "eval", "harness-lab", "tasks"),
     inbox: join(workspace, "eval", "harness-lab", "inbox"),
-    root: join(workspace, ".starlingai", "harness-lab", "nightly"),
+    root: join(workspace, PRODUCT.stateDirName, "harness-lab", "nightly"),
     ...(typeof logFile === "string" ? { logFile } : {}),
   };
 }

@@ -26,6 +26,8 @@ import { join } from "node:path";
 import { deploymentWorkspaceRoot } from "../tools/workspace-path.js";
 import { formatOutcomesForPrompt } from "../agent/outcomes.js";
 
+import { PRODUCT } from "../product/index.js";
+
 let root: string | undefined;
 
 /** A deployment root with a ledger, and the per-user root a signed-in session would use. */
@@ -33,7 +35,7 @@ function deployment(): { shared: string; perUser: string } {
   root = mkdtempSync(join(tmpdir(), "starlingai-outcome-root-"));
   const shared = root;
   const perUser = join(shared, "users", "steffen-67913ee9be1346dc");
-  mkdirSync(join(shared, ".starlingai"), { recursive: true });
+  mkdirSync(join(shared, PRODUCT.stateDirName), { recursive: true });
   mkdirSync(perUser, { recursive: true });
 
   // The reader parses `ts` with Date.parse and counts `outcome`, and it needs at least
@@ -48,7 +50,7 @@ function deployment(): { shared: string; perUser: string } {
     lesson: "the container exited before the model produced anything",
     durationMs: 15600,
   }));
-  writeFileSync(join(shared, ".starlingai", "agent_outcomes.ndjson"), rows.join("\n") + "\n", "utf8");
+  writeFileSync(join(shared, PRODUCT.stateDirName, "agent_outcomes.ndjson"), rows.join("\n") + "\n", "utf8");
   return { shared, perUser };
 }
 

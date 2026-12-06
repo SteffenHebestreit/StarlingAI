@@ -88,6 +88,9 @@ async function buildLiveResolver(
   const { getEmbeddingProvider } = await import("../providers/index.js");
 
   const config = getConfig();
+  // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
+  // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
+  await (await import("../extension/loader.js")).startCoreExtensions("cli");
   const agentCount = Object.keys(config.subAgents).length;
   process.stdout.write(`Catalog: ${configPath} (${agentCount} agents)\n`);
   if (agentCount === 0) {

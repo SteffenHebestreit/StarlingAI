@@ -14,8 +14,9 @@ import {
   resolveRoutingTaxonomy,
   taxonomySourceHash,
 } from "../agent/routing-taxonomy.js";
-import { RoutingTaxonomyGeneratedSchema } from "../config/schema.js";
+import { RoutingTaxonomyGeneratedSchema, RoutingTaxonomySchema } from "../config/schema.js";
 import type { JobConfig, RoutingTaxonomy, SceneConfig, SubAgentConfig } from "../config/schema.js";
+import { PRODUCT } from "../product/index.js";
 
 const baseTaxonomy: RoutingTaxonomy = {
   mode: "GATHER",
@@ -164,7 +165,7 @@ describe("the shipped catalog", () => {
   // to packages/core/starlingai.json, which declares ZERO agents — the first version of this
   // suite "passed" over an empty set. A gate that cannot fail is worse than no gate, so the
   // catalog is loaded explicitly and its size is asserted before anything else.
-  const catalogUrl = new URL("../../../../starlingai.json", import.meta.url);
+  const catalogUrl = new URL(`../../../../${PRODUCT.configFileName}`, import.meta.url);
   let raw: string;
   try {
     raw = readFileSync(catalogUrl, "utf8");
@@ -173,7 +174,7 @@ describe("the shipped catalog", () => {
     // steps; locally it is produced by `pnpm config:build`. Say so, rather than failing
     // with an opaque ENOENT that reads like a broken test.
     throw new Error(
-      "The generated catalog (starlingai.json at the repo root) is missing. Run `pnpm config:build` first — "
+      "The generated catalog (" + PRODUCT.configFileName + " at the repo root) is missing. Run `pnpm config:build` first — "
       + "this gate validates the SHIPPED labels and has nothing to check without it.",
     );
   }
@@ -205,11 +206,21 @@ describe("the shipped catalog", () => {
 
   it("parses every label against the schema, so an invalid enum cannot ship", () => {
     const invalid: string[] = [];
+    const report = (name: string, parsed: { success: boolean; error?: { issues: Array<{ path: PropertyKey[]; message: string }> } }) => {
+      if (!parsed.success) invalid.push(`${name}: ${parsed.error?.issues.map((i) => i.path.join(".") + " " + i.message).join("; ")}`);
+    };
+    let labels = 0;
     for (const [name, entry] of Object.entries(catalog.subAgents)) {
-      const parsed = RoutingTaxonomyGeneratedSchema.safeParse(entry.routingGenerated);
-      if (!parsed.success) invalid.push(`${name}: ${parsed.error.issues.map((i) => i.path.join(".") + " " + i.message).join("; ")}`);
+      // The label an entry carries, in the form it carries it. An AUTHORED block is the one the
+      // router reads when both are there, and it is how an entry outside the generated shard is
+      // labelled at all (a fork's own agents): checking `routingGenerated` alone reported every
+      // such agent as "expected object, received undefined", and never read its authored enums.
+      if (entry.routing) { report(`${name} (authored)`, RoutingTaxonomySchema.safeParse(entry.routing)); labels += 1; }
+      if (entry.routingGenerated) { report(`${name} (generated)`, RoutingTaxonomyGeneratedSchema.safeParse(entry.routingGenerated)); labels += 1; }
     }
     expect(invalid).toEqual([]);
+    // Not vacuous: "labels every agent" above is what guarantees one per agent.
+    expect(labels).toBeGreaterThanOrEqual(Object.keys(catalog.subAgents).length);
   });
 
   it("keeps the coordinators coordinating and the researcher gathering", () => {

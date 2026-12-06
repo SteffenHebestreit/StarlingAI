@@ -10,6 +10,8 @@ import { promisify } from "node:util";
 import { jwtVerify } from "jose";
 import { bootstrapClaims, DUMMY_PASSWORD_HASH, testAccount } from "./support/test-account.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * The account migration's boot side (S5): the maintenance boot serves the migration and nothing
  * else, and starts none of the writers of the stores the migration rewrites; a normal boot warns
@@ -153,7 +155,7 @@ function configure(extra: Record<string, unknown> = {}, users: unknown[] = [root
   mods.tombstones.resetAccountTombstonesForTests();
   mods.authModule.resetAuthStateForTests();
   mods.migration.resetAccountMigrationForTests();
-  mods.scheduled._setScheduledTasksPathForTests(join(workspace, ".starlingai", "scheduled-tasks.json"));
+  mods.scheduled._setScheduledTasksPathForTests(join(workspace, PRODUCT.stateDirName, "scheduled-tasks.json"));
   return workspace;
 }
 
@@ -211,22 +213,22 @@ describe("the boot warning", () => {
   it("counts what waits for the migration and warns once; a deployment with nothing waiting gets no warning", async () => {
     const workspace = configure({}, [root.record, { username: "alice", passwordHash: DUMMY_PASSWORD_HASH, role: "operator" }]);
     const S = mods.accounts.principalSegment;
-    mkdirSync(join(workspace, ".starlingai"), { recursive: true });
-    writeFileSync(join(workspace, ".starlingai", "accounts.json"), JSON.stringify({
+    mkdirSync(join(workspace, PRODUCT.stateDirName), { recursive: true });
+    writeFileSync(join(workspace, PRODUCT.stateDirName, "accounts.json"), JSON.stringify({
       version: 1,
       accounts: [{ id: "oidc-0123456789abcdef", issuer: "https://idp", subject: "s", username: "dave", status: "pending", firstSeenAt: "2026-10-01T00:00:00Z", lastSeenAt: "2026-10-01T00:00:00Z" }],
       bootstrapSubs: ["admin"],
     }), "utf8");
     // A deleted account's storage stays under its id until a purge.
     const hank = "hank-0123456789abcdef";
-    writeFileSync(join(workspace, ".starlingai", "accounts-retired.json"), JSON.stringify({
+    writeFileSync(join(workspace, PRODUCT.stateDirName, "accounts-retired.json"), JSON.stringify({
       version: 1,
       tombstones: [{ id: hank, username: "hank", kind: "builtin", retiredAt: "2026-10-01T00:00:00Z", by: "root" }],
     }), "utf8");
     // Counted: alice's old bucket. Not counted: the bootstrap token's, an account's own, a deleted
     // account's own, one an apply decided, a dot-directory.
     for (const name of [S("alice"), S("admin"), root.id, hank, S("held"), ".retired"]) mkdirSync(join(workspace, "users", name), { recursive: true });
-    writeFileSync(join(workspace, ".starlingai", "account-migrations.ndjson"), `${JSON.stringify({ event: "applied", at: "x", planHash: "0", mode: "migrate", decisions: [{ segment: S("held") }], results: [] })}\n`, "utf8");
+    writeFileSync(join(workspace, PRODUCT.stateDirName, "account-migrations.ndjson"), `${JSON.stringify({ event: "applied", at: "x", planHash: "0", mode: "migrate", decisions: [{ segment: S("held") }], results: [] })}\n`, "utf8");
     // A session from before account ids, hydrated as a boot hydrates one.
     mirror.records = [JSON.stringify({ id: "s-legacy", channel: "webchat", userId: "alice", createdAt: "2026-09-01T00:00:00.000Z", updatedAt: "2026-09-01T00:00:00.000Z", systemPrompt: "s", workspacePath: workspace, turnCount: 0, history: [] })];
     await mods.sessions.initSessionRedis();

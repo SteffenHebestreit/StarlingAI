@@ -22,6 +22,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LLMMessage } from "../providers/lmstudio.js";
 
+import { PRODUCT } from "../product/index.js";
+
 const streamMock = vi.hoisted(() => vi.fn());
 const auditMock = vi.hoisted(() => vi.fn());
 const completeMock = vi.hoisted(() => vi.fn(async (_messages: LLMMessage[]) => ({
@@ -97,7 +99,7 @@ async function load(options: {
   const dir = mkdtempSync(join(tmpdir(), "sai-loop-brake-reroute-"));
   tempDirs.push(dir);
   const workspacePath = join(dir, "workspace");
-  mkdirSync(join(workspacePath, ".starlingai"), { recursive: true });
+  mkdirSync(join(workspacePath, PRODUCT.stateDirName), { recursive: true });
   writeFileSync(join(dir, "starlingai.json"), JSON.stringify({
     workspacePath,
     agents: { mainAssistant: { toolMode: options.toolMode ?? "orchestration_only" }, performance: { leanContextInjection: true } },

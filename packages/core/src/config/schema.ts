@@ -1071,6 +1071,15 @@ export const SubAgentConfigSchema = z.object({
    * the swarm itself.
    */
   workspaceAccess: z.enum(["full", "generated"]).optional(),
+  /**
+   * The agent answers from an authoritative source of its own, one the web does not hold: a
+   * deployment's own documents (a practice's procedures, a company handbook) read by a tool only
+   * this agent has. On a source-sensitive turn a delegation that names it keeps its agent and its
+   * task, instead of being rewritten into the web-research frame and redirected to a researcher
+   * that cannot read that source (agent/authoritative-source.ts). The operator's vouch: honoured
+   * from configuration only, never from a promoted agent.
+   */
+  authoritativeSource: z.boolean().optional(),
 });
 
 export const SubAgentsSchema = z.record(z.string(), SubAgentConfigSchema);
@@ -1501,9 +1510,25 @@ export const ApiJobTriggerSchema = z.object({
   params: z.record(z.string(), z.string()).optional(),
 });
 
+/** Whether the runtime knows an IANA zone name. A cron trigger with one it does not know would
+ *  throw when the schedule is created, at boot; refusing it here names the trigger instead. */
+function isKnownTimeZone(zone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const CronJobTriggerSchema = z.object({
   type: z.literal("cron"),
   expression: z.string().min(1),
+  /** The IANA zone the expression's clock is in, e.g. "Europe/Berlin". Without it the
+   *  expression runs on UTC, as before this field existed: "0 7 * * 1-5" then fires at 08:00
+   *  or 09:00 in Berlin, by the season. A scheduled task has carried the same field since it
+   *  was introduced (runtime/scheduled-tasks.ts). */
+  timeZone: z.string().min(1).refine(isKnownTimeZone, { message: "unknown IANA time zone" }).optional(),
   enabled: z.boolean().default(true),
   params: z.record(z.string(), z.string()).optional(),
 });

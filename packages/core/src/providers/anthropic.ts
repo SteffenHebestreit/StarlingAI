@@ -26,6 +26,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { childLogger } from "../logger.js";
+import { noRedirectFetch } from "./endpoint-policy.js";
 import type { ModelConfig } from "../config/schema.js";
 import {
   computeOpenAICompatibleRequestTimeoutMs,
@@ -166,6 +167,7 @@ export async function fetchAnthropicModelChoices(opts: {
     authToken: oauthMode ? opts.credential : null,
     timeout: opts.timeoutMs ?? 15_000,
     maxRetries: 1,
+    fetch: noRedirectFetch({ purpose: "chat", baseUrl: opts.baseUrl || ANTHROPIC_DEFAULT_BASE_URL }),
     ...(oauthMode ? { defaultHeaders: { "anthropic-beta": OAUTH_BETA_HEADER } } : {}),
   });
 
@@ -652,6 +654,8 @@ export class AnthropicProvider implements ChatProvider {
       authToken: this.oauthMode ? credential : null,
       timeout: this.requestTimeoutMs,
       maxRetries: 0, // retries handled manually, mirroring LMStudioProvider
+      // No redirect is followed: the body goes only to the judged host (providers/endpoint-policy.ts).
+      fetch: noRedirectFetch({ purpose: "chat", baseUrl: this.baseUrl }),
       ...(this.oauthMode ? { defaultHeaders: { "anthropic-beta": OAUTH_BETA_HEADER } } : {}),
     });
   }

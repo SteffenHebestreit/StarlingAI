@@ -16,6 +16,7 @@ import {
   upstreamUrl,
 } from "../gateway/upstream-http.js";
 import { loadSavedVoiceModel, qwenModelSwitches } from "./qwen-voice-model.js";
+import { assertSpeechEndpointAllowed } from "./speech-endpoint.js";
 
 export type HubVoice = { kind: "saved"; id: string } | { kind: "engine"; engine: string; voice?: string };
 
@@ -81,6 +82,8 @@ export async function requestHubSpeech(input: HubConnection & {
   voice?: HubVoice;
   speed?: number;
 }): Promise<Response> {
+  // A reply read aloud: only to a speech service the model-endpoint policies allow.
+  assertSpeechEndpointAllowed(input.baseUrl);
   const lang = hubLanguage(input.language);
   if (input.voice?.kind === "saved") {
     const voiceId = input.voice.id;
@@ -134,6 +137,7 @@ export interface HubCatalogVoice {
 
 /** Every voice the service offers: each speech engine's own voices and the saved (cloned) ones. */
 export async function fetchHubVoiceCatalog(connection: HubConnection): Promise<{ voices: HubCatalogVoice[]; engines: string[] }> {
+  assertSpeechEndpointAllowed(connection.baseUrl, { inquiry: true });
   const get = (path: string) => fetchWithTimeout(upstreamUrl(connection.baseUrl, path), { headers: upstreamHeaders(connection.apiKey) }, connection.timeoutMs);
   const providersResponse = await get("/providers");
   if (!providersResponse.ok) throw new Error(await extractUpstreamError(providersResponse, "Failed to load the speech engines"));

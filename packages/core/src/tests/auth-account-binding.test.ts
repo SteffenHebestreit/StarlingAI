@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { testAccount, testAccountId } from "./support/test-account.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * A session token names its account by id (the `aid` claim), not by username alone.
  *
@@ -155,7 +157,7 @@ describe("a session token is bound to the account id it was minted for", () => {
     expect(principal).not.toHaveProperty("account");
     // Its subject is recorded for the account migration, once.
     await resolve(await bootstrapToken("admin", "admin"));
-    const registry = JSON.parse(readFileSync(join(workspace, ".starlingai", "accounts.json"), "utf8")) as { bootstrapSubs: string[] };
+    const registry = JSON.parse(readFileSync(join(workspace, PRODUCT.stateDirName, "accounts.json"), "utf8")) as { bootstrapSubs: string[] };
     expect(registry.bootstrapSubs).toEqual(["admin"]);
     // A token carrying both claims was not minted here.
     expect(await resolve(await authModule.createToken("admin", { role: "admin", bst: true, aid: admin.id }))).toBeNull();
@@ -173,8 +175,8 @@ describe("a session token is bound to the account id it was minted for", () => {
 
     // No builtin account, but an identity-provider account: shut too.
     writeConfig({ enabled: true, users: [] });
-    mkdirSync(join(workspace, ".starlingai"), { recursive: true });
-    writeFileSync(join(workspace, ".starlingai", "accounts.json"), JSON.stringify({
+    mkdirSync(join(workspace, PRODUCT.stateDirName), { recursive: true });
+    writeFileSync(join(workspace, PRODUCT.stateDirName, "accounts.json"), JSON.stringify({
       version: 1,
       bootstrapSubs: [],
       accounts: [{ id: "oidc-0123456789abcdef", issuer: "https://idp.example.test", subject: "s-1", username: "carol", status: "active", firstSeenAt: "2026-10-09T00:00:00Z", lastSeenAt: "2026-10-09T00:00:00Z" }],
@@ -185,8 +187,8 @@ describe("a session token is bound to the account id it was minted for", () => {
 
     // A registry that cannot be read keeps it shut as well.
     writeConfig({ enabled: true, users: [] });
-    mkdirSync(join(workspace, ".starlingai"), { recursive: true });
-    writeFileSync(join(workspace, ".starlingai", "accounts.json"), "{ not json");
+    mkdirSync(join(workspace, PRODUCT.stateDirName), { recursive: true });
+    writeFileSync(join(workspace, PRODUCT.stateDirName, "accounts.json"), "{ not json");
     vi.resetModules();
     const unreadable = await import("../gateway/auth.js");
     expect(await unreadable.authenticatedUser(`Bearer ${await unreadable.createToken("admin", { role: "admin" })}`)).toBeNull();
@@ -279,7 +281,7 @@ describe("the bootstrap tokens the scripts mint", () => {
       env: { ...process.env, SAI_SETUP_BACKEND: "byo-openai", SAI_SETUP_IAM: "builtin" },
       stdio: ["pipe", "pipe", "pipe"],
     });
-    const token = readFileSync(join(workspace, ".starlingai", "dashboard-token.txt"), "utf8").trim();
+    const token = readFileSync(join(workspace, PRODUCT.stateDirName, "dashboard-token.txt"), "utf8").trim();
     expect(payloadOf(token)["bst"]).toBe(true);
     expect(await resolve(token)).toMatchObject({ username: "admin", role: "admin", principal: "bootstrap" });
   });

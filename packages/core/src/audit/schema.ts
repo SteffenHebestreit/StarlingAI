@@ -170,6 +170,8 @@ export type CoreAuditEventType =
   // on (agent/sub-agent-relay.ts)
   | "sub_agent_delegation_relayed"
   | "sub_agent_relay_refused"
+  // A run's final answer the output cap cut was continued (agent/answer-continuation.ts)
+  | "sub_agent_answer_continued"
   // Max-effort turn oversight — orchestrator-level re-plan / never-empty floor
   | "turn_oversight_redirected"
   | "turn_oversight_floor"

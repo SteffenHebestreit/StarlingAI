@@ -31,7 +31,14 @@ export function readPromotedAgents(workspacePath: string): Record<string, SubAge
   if (!existsSync(file)) return {};
   try {
     const raw = JSON.parse(readFileSync(file, "utf-8"));
-    return typeof raw === "object" && raw !== null ? (raw as Record<string, SubAgentConfig>) : {};
+    if (typeof raw !== "object" || raw === null) return {};
+    // `authoritativeSource` is the operator's vouch (agent/authoritative-source.ts); a promoted agent
+    // was written by the swarm, so it never carries one.
+    return Object.fromEntries(Object.entries(raw as Record<string, SubAgentConfig>).map(([name, cfg]) => {
+      if (typeof cfg !== "object" || cfg === null || !("authoritativeSource" in cfg)) return [name, cfg];
+      const { authoritativeSource: _operatorOnly, ...rest } = cfg;
+      return [name, rest as SubAgentConfig];
+    }));
   } catch {
     return {};
   }

@@ -181,3 +181,80 @@ describe("the boundary forwards per-call options on every arm", () => {
     expect(seen[0]).toEqual(bag);
   });
 });
+
+describe("a tool call's arguments (inboundToolArguments)", () => {
+  const seenArgs: Array<Record<string, unknown>> = [];
+  const authorizerArgs: Array<Record<string, unknown>> = [];
+
+  async function registerEcho(): Promise<typeof import("../tools/registry.js")> {
+    const [registry, { registerExtensionToolTier, ToolTier }] = await Promise.all([
+      import("../tools/registry.js"),
+      import("../guardrails/tool-tiers.js"),
+    ]);
+    if (!registry.getTool("boundary_echo")) {
+      registerExtensionToolTier("boundary_echo", { tier: ToolTier.ZERO_READ_ONLY, description: "Echoes its arguments.", requiresPerCallApproval: false, requiresSandbox: false }, "test");
+      registry.registerTool({
+        name: "boundary_echo",
+        description: "Echoes its arguments.",
+        parameters: { type: "object", properties: {} },
+        async execute(args) {
+          seenArgs.push(args);
+          return { success: true, output: JSON.stringify(args) };
+        },
+      });
+    }
+    return registry;
+  }
+
+  afterEach(async () => {
+    seenArgs.length = 0;
+    authorizerArgs.length = 0;
+    (await import("../tools/registry.js"))._resetToolCallAuthorizersForTests();
+  });
+
+  const ctx = { sessionId: "boundary-args" } as never;
+  const rehydrate = (value: unknown): unknown =>
+    typeof value === "string" ? value.replaceAll("[PATIENT_A]", "Frau Müller")
+      : Array.isArray(value) ? value.map(rehydrate)
+      : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, rehydrate(v)]))
+      : value;
+
+  it("reach the tool as given without a hook (the upstream default)", async () => {
+    const registry = await registerEcho();
+    registerLlmBoundaryTransformer("text-only", redactor);
+    const args = { name: "[PATIENT_A]" };
+    await registry.executeTool("boundary_echo", args, ctx);
+    expect(seenArgs).toEqual([{ name: "[PATIENT_A]" }]);
+    expect(seenArgs[0]).toBe(args);
+  });
+
+  it("are transformed before anything reads them: the authorizers and the tool see what the person meant", async () => {
+    const registry = await registerEcho();
+    const hookCtx: unknown[] = [];
+    registerLlmBoundaryTransformer("pseudonyms", {
+      inboundToolArguments(args, c) {
+        hookCtx.push(c);
+        return rehydrate(args) as Record<string, unknown>;
+      },
+    });
+    registry.registerToolCallAuthorizer("test", ({ args }) => {
+      authorizerArgs.push(args);
+      return undefined;
+    });
+    const args = { name: "[PATIENT_A]", nested: { notes: ["Termin für [PATIENT_A]"] }, count: 2, key: "[PATIENT_A]" };
+    await registry.executeTool("boundary_echo", args, ctx);
+    const expected = { name: "Frau Müller", nested: { notes: ["Termin für Frau Müller"] }, count: 2, key: "Frau Müller" };
+    expect(seenArgs).toEqual([expected]);
+    expect(authorizerArgs).toEqual([expected]);
+    expect(args.name).toBe("[PATIENT_A]"); // the caller's object is not changed
+    expect(hookCtx).toEqual([{ stateKey: "global", tool: "boundary_echo" }]);
+  });
+
+  it("stay as they were when a hook throws or returns no object (fails open, as afterResponse)", async () => {
+    const registry = await registerEcho();
+    registerLlmBoundaryTransformer("broken", { inboundToolArguments: () => { throw new Error("state store down"); } });
+    registerLlmBoundaryTransformer("empty", { inboundToolArguments: () => null as never });
+    await registry.executeTool("boundary_echo", { name: "[PATIENT_A]" }, ctx);
+    expect(seenArgs).toEqual([{ name: "[PATIENT_A]" }]);
+  });
+});

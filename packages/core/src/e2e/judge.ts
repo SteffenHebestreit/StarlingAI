@@ -11,6 +11,7 @@
  * attempt: an unverifiable rubric is never a pass.
  */
 import { describeError, isRecord } from "./gateway-client.js";
+import { judgedModelFetch } from "../providers/endpoint-policy.js";
 
 export interface JudgeConfig {
   url: string;
@@ -85,7 +86,9 @@ export async function judgeReply(config: JudgeConfig, input: JudgeInput, signal?
   const timeout = AbortSignal.timeout(config.timeoutMs ?? 120_000);
   let response: Response;
   try {
-    response = await fetch(judgeEndpoint(config.url), {
+    // The transcript goes to the judge model: judged like any model endpoint, no redirect followed
+    // (providers/endpoint-policy.ts). A refusal is a failed judgement.
+    response = await judgedModelFetch({ purpose: "chat", baseUrl: config.url, model: config.model }, judgeEndpoint(config.url), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

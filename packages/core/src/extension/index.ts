@@ -34,8 +34,10 @@ import type { RoutePolicy as RoutePolicyDef } from "../gateway/route-policies.js
 import type { RpcPolicyDef } from "../gateway/rpc-policy.js";
 import type { LlmBoundaryTransformer } from "../providers/llm-boundary.js";
 import type { ToolApprovalPolicy } from "../guardrails/tool-tiers.js";
+import type { ModelEndpointPolicy, ModelEndpointTarget, ModelEndpointVerdict } from "../providers/endpoint-policy.js";
 
 export type { LlmBoundaryTransformer };
+export type { ModelEndpointPolicy, ModelEndpointTarget, ModelEndpointVerdict };
 
 export type { RoutePolicyDef, RpcPolicyDef };
 
@@ -121,8 +123,21 @@ export interface ExtensionRoleDef {
 export interface ExtensionGuardrailHooks {
   /** Layer 1 — user input before it reaches the LLM. */
   checkInput?: (input: string) => GuardrailResult;
-  /** Layer 3 — model output before it reaches the user. May rewrite via `redacted`. */
-  checkOutput?: (output: string) => GuardrailResult & { redacted?: string };
+  /**
+   * Layer 3 — a text on its way out (guardrails/output.ts scanOutput). May rewrite via `redacted`. `context.surface`
+   * says where it goes: the model's answer to the person (`response`), a tool's result on its way into a model's
+   * context (`tool_output`), or a value of an audit row (`audit`). Redaction belongs on every surface; a rule about
+   * what the person reads (a label an answer must carry, a warning in front of it) belongs on `response` only: put in
+   * front of a tool's result it reads as the tool's failure, and in an audit row it changes the record.
+   */
+  checkOutput?: (output: string, context: OutputCheckContext) => GuardrailResult & { redacted?: string };
+}
+
+/** Where a text the output guardrail scans is going (ExtensionGuardrailHooks.checkOutput). */
+export type OutputSurface = "response" | "tool_output" | "audit";
+
+export interface OutputCheckContext {
+  surface: OutputSurface;
 }
 
 /**
@@ -167,10 +182,20 @@ export interface ExtensionAgentRun {
 /** The reason an agent run is refused, or nothing to let it through. */
 export type ExtensionAgentRunAuthorizer = (run: ExtensionAgentRun) => string | undefined | Promise<string | undefined>;
 
+/**
+ * The process an extension runs in. Every process that runs agents loads the extensions, so their tools,
+ * guardrails, LLM-boundary transformers and policies hold there too; process-wide duties (timers, imports,
+ * migrations, watchers) belong to the gateway, and a boot hook checks `ctx.host` to leave them to it.
+ * "cli" is a developer script that calls models in its own process (evaluations, benches, the harness lab).
+ */
+export type ExtensionHost = "gateway" | "scene-worker" | "mcp-stdio" | "cli";
+
 /** Per-extension context handed to routes/boot/shutdown. */
 export interface CoreExtensionContext {
   /** Extension name (= directory name). */
   readonly name: string;
+  /** The process the extension was loaded in (see ExtensionHost). Routes are mounted only in the gateway. */
+  readonly host: ExtensionHost;
   /** Child logger namespaced `ext:<name>`. */
   readonly log: Logger;
   /**
@@ -243,10 +268,20 @@ export interface CoreExtension {
   toolKeywords?: Array<{ pattern: RegExp; keywords: string[] }>;
   /**
    * LLM-boundary transformer: rewrite the provider-bound message view
-   * (beforeRequest, fails closed) and non-streaming model text
-   * (afterResponse, fails open). See providers/llm-boundary.ts.
+   * (beforeRequest, fails closed), non-streaming model text (afterResponse,
+   * fails open) and the arguments of every tool call before the tool runs
+   * (inboundToolArguments, fails open). See providers/llm-boundary.ts.
    */
   llmBoundary?: LlmBoundaryTransformer;
+  /**
+   * Which model endpoints this process may send to: every chat-chain endpoint (default model, fallbacks, presets,
+   * tiers, per-agent models, containerized sub-agents), the embedding, vision, reranker, moderation, speech, image and
+   * decision endpoints, the RAG service and the model endpoints it reports (retrieval/engram.ts) and the file
+   * converter are judged by it before anything is sent; a refusal fails closed, and a preset it refuses is not offered. A
+   * policy that throws refuses the endpoint, and one without a check function refuses every endpoint (logged at boot,
+   * the extension still loads). See providers/endpoint-policy.ts.
+   */
+  modelEndpointPolicy?: ModelEndpointPolicy;
   /** Guardrail pipeline hooks, appended after built-ins. */
   guardrails?: ExtensionGuardrailHooks;
   /**
@@ -338,15 +373,6 @@ export function _recordExtensionAuthProvider(extension: string, provider: Extens
     );
   }
   _authProvider = { extension, provider };
-}
-
-/**
- * @internal loader-only: declares an extension's roles without loading it, for a process that runs
- * work for accounts but loads no extension (loader.ts registerCoreExtensionRoles). The extension is
- * not listed as loaded; its credential backend is registered beside, and nothing else of it.
- */
-export function _recordExtensionRoles(roles: readonly ExtensionRoleDef[]): void {
-  for (const role of roles) _roles.set(role.name, role);
 }
 
 /** The registered credential backend, if any extension declared one. */

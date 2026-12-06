@@ -20,6 +20,8 @@ import * as configLoader from "../config/loader.js";
 import { runWithRequestContext } from "../runtime/request-context.js";
 import { getTool, type ToolContext, type ToolResult } from "../tools/registry.js";
 
+import { PRODUCT } from "../product/index.js";
+
 const ORIGINAL = "{ \"original\": true }\n";
 const SECRET = "gateway-secret-canary";
 
@@ -61,8 +63,8 @@ beforeEach(() => {
   outside = mkdtempSync(join(tmpdir(), "sai-link-outside-"));
   mkdirSync(join(ws, "agents"), { recursive: true });
   writeFileSync(join(ws, "agents", "evil.jsonc"), ORIGINAL);
-  mkdirSync(join(ws, ".starlingai"), { recursive: true });
-  writeFileSync(join(ws, ".starlingai", "accounts.json"), ORIGINAL);
+  mkdirSync(join(ws, PRODUCT.stateDirName), { recursive: true });
+  writeFileSync(join(ws, PRODUCT.stateDirName, "accounts.json"), ORIGINAL);
   mkdirSync(join(ws, "generated"), { recursive: true });
   writeFileSync(join(outside, "secret.txt"), SECRET);
 });
@@ -75,7 +77,7 @@ afterEach(() => {
 
 const unchanged = () => {
   expect(readFileSync(join(ws, "agents", "evil.jsonc"), "utf8")).toBe(ORIGINAL);
-  expect(readFileSync(join(ws, ".starlingai", "accounts.json"), "utf8")).toBe(ORIGINAL);
+  expect(readFileSync(join(ws, PRODUCT.stateDirName, "accounts.json"), "utf8")).toBe(ORIGINAL);
 };
 
 function run(tool: string, args: Record<string, unknown>, scope: "generated" | "full" = "generated"): Promise<ToolResult> {

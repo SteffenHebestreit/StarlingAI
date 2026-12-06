@@ -3,6 +3,8 @@
  * for the user to finish, nothing is sent: a turn can run for minutes, and no click should start
  * one the user has not read. Only what every installation can do is offered. Mail or a calendar
  * would read as a promise on an installation that has neither connected, and this page cannot tell.
+ * A product built on this one knows its own work better: its web extension can replace them, or
+ * offer none (extensions/registry.ts `chatStarters`).
  *
  * Free of Vue and of the store, so it can be exercised on its own.
  */
@@ -49,6 +51,21 @@ const STARTERS: Record<"de" | "en", ChatStarters> = {
 /** The starters for a browser language ("de-AT"): English for anything without its own. */
 export function chatStarters(browserLanguage: string | null | undefined): ChatStarters {
   return languageCode(browserLanguage) === "de" ? STARTERS.de : STARTERS.en;
+}
+
+/**
+ * A web extension's starters in place of the ones above (extensions/registry.ts `chatStarters`),
+ * for the browser's language. `items: []` offers none: the empty chat then shows no starters at all.
+ */
+export type ChatStartersSource = (browserLanguage: string | null | undefined) => ChatStarters;
+
+/** The starters of an empty chat: the first extension's, if one brings its own, else the ones above. */
+export function resolveChatStarters(
+  browserLanguage: string | null | undefined,
+  sources: readonly ChatStartersSource[] = [],
+): ChatStarters {
+  const own = sources[0];
+  return own ? own(browserLanguage) : chatStarters(browserLanguage);
 }
 
 /** What decides whether the chat is empty in the sense of "nothing has happened here yet". */

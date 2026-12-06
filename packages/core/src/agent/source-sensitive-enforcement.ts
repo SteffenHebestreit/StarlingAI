@@ -9,8 +9,8 @@
  *
  * INVARIANT: this module imports ONLY from leaf/sibling modules (runtime-utils,
  * audit, types, intent-classifier, the source-sensitive-delegation /
- * citation-honesty / research-fallback-routing / delegation-response-collapse
- * clusters). It must NEVER import from runtime.js — keep it cycle-free.
+ * citation-honesty / research-fallback-routing / delegation-response-collapse /
+ * authoritative-source clusters). It must NEVER import from runtime.js — keep it cycle-free.
  */
 import type { LLMResponse } from "../providers/lmstudio.js";
 import { logAudit } from "../audit/logger.js";
@@ -25,6 +25,7 @@ import {
 import { buildSourceSensitiveOriginalRequestTask, deriveSourceSensitiveDelegationFocus, buildSourceSensitiveCoordinatorTask } from "./source-sensitive-delegation.js";
 import { chooseConfiguredAgent } from "./research-fallback-routing.js";
 import { stripUntrustedDelegationContext } from "./delegation-response-collapse.js";
+import { agentIsAuthoritativeSource } from "./authoritative-source.js";
 
 function defaultResearchFallbackAgentsFor(agentName: string | undefined, guidance: DynamicTurnGuidance | null | undefined): string[] {
   // A fresh fact goes to the researcher first, as in research-fallback-routing.ts.
@@ -159,7 +160,8 @@ export function ephemeralAgentSpecLacksWebTools(args: Record<string, unknown>): 
  * as the single-delegate coordinator exemption below.
  */
 function sourceSensitiveSliceKeepsOwnTask(agentName: string): boolean {
-  return BUILDER_AGENT_ROLE_RE.test(agentName) || /(?:coordinator|planner)/i.test(agentName);
+  return BUILDER_AGENT_ROLE_RE.test(agentName) || /(?:coordinator|planner)/i.test(agentName)
+    || agentIsAuthoritativeSource(agentName);
 }
 
 export function enforceSourceSensitiveOriginalRequestOnToolCall(
@@ -200,6 +202,18 @@ export function enforceSourceSensitiveOriginalRequestOnToolCall(
     // keyed only on the agent the LLM picked — no message keyword-matching, no forced
     // routing; the multi-step decision stays the model's.
     const chosenAgent = typeof originalArgs["agentName"] === "string" ? String(originalArgs["agentName"]) : "";
+    // The orchestrator chose an agent that answers from an authoritative source of its own
+    // (agent/authoritative-source.ts): a practice's rules, a company's policy. That source is the
+    // evidence the turn needs, and the research frame below would send the question to the web,
+    // which does not hold it. The delegation keeps its agent and its task.
+    if ((toolCall.name === "delegate_to_agent" || toolCall.name === "swarm_delegate") && agentIsAuthoritativeSource(chosenAgent)) {
+      logAudit("guardrail_flagged", {
+        type: "source_sensitive_authoritative_source_kept",
+        tool: toolCall.name,
+        agent: chosenAgent.trim(),
+      }, { sessionId, severity: "info" });
+      return;
+    }
     if (
       (toolCall.name === "delegate_to_agent" || toolCall.name === "swarm_delegate")
       && /(?:coordinator|planner)/i.test(chosenAgent)
@@ -231,7 +245,8 @@ export function enforceSourceSensitiveOriginalRequestOnToolCall(
         tasks: rawTasks.map((taskSpec, index) => {
           const sliceAgent = typeof taskSpec["agentName"] === "string" ? String(taskSpec["agentName"]) : "";
           // Builder/coordinator slice: keep its own BUILD/decompose instruction — the
-          // research is the sibling research slice's job (audit 0602f246).
+          // research is the sibling research slice's job (audit 0602f246). A slice for an
+          // agent with an authoritative source of its own keeps its question for that source.
           if (sourceSensitiveSliceKeepsOwnTask(sliceAgent)) {
             return stripUntrustedDelegationContext({ ...taskSpec });
           }
@@ -259,7 +274,8 @@ export function enforceSourceSensitiveOriginalRequestOnToolCall(
         objective: userMessage,
         nodes: rawNodes.map((node, index) => {
           const nodeAgent = typeof node["agentName"] === "string" ? String(node["agentName"]) : "";
-          // Builder/coordinator node: keep its own BUILD/decompose instruction (audit 0602f246).
+          // Builder/coordinator node: keep its own BUILD/decompose instruction (audit 0602f246);
+          // an authoritative-source agent's node keeps its question for that source.
           if (sourceSensitiveSliceKeepsOwnTask(nodeAgent)) {
             return stripUntrustedDelegationContext({ ...node });
           }
