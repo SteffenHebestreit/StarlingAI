@@ -2,7 +2,7 @@
 //
 // Why this exists: audit writes resolve their destination lazily, per write
 // (audit/logger.ts enqueueWrite -> resolveAuditLogPath). With SAI_AUDIT_LOG
-// unset that falls back to `resolve(process.cwd(), ".starlingai", "audit.jsonl")`
+// unset that falls back to `resolve(process.cwd(), PRODUCT.stateDirName, "audit.jsonl")`
 // — and because vitest runs from packages/core, every unisolated test appended
 // to the real packages/core/.starlingai/audit.jsonl in the source tree. Only 19
 // of ~291 test files set SAI_AUDIT_LOG or mocked the logger themselves, so the
@@ -27,6 +27,9 @@ import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeEach } from "vitest";
+import { _standInForRequiredExtensionsForTests } from "../providers/endpoint-policy.js";
+
+import { PRODUCT } from "../product/index.js";
 
 const FALLBACK_AUDIT_LOG = join(mkdtempSync(join(tmpdir(), "sai-test-audit-")), "audit.jsonl");
 
@@ -65,6 +68,16 @@ afterEach(ensureUserMemoryRedirected);
 if (!process.env["SAI_CRED_STORE"]?.trim()) {
   process.env["SAI_CRED_STORE"] = join(mkdtempSync(join(tmpdir(), "sai-test-credentials-")), "credentials.enc");
 }
+
+// ── Required extensions ───────────────────────────────────────────────────────
+//
+// A product's required extensions (product.json requiredExtensions) gate every model endpoint in a process that has
+// not registered them (providers/endpoint-policy.ts). The test process stands in for one that has: before each test
+// the required ones count as registered, so the suite runs under a fork's identity (SAI_PRODUCT_FILE, or a fork's
+// own product.json) as it runs upstream. The set is process-wide, so re-evaluated modules see it too. Tests of the
+// gate itself clear it with _resetModelEndpointPoliciesForTests().
+_standInForRequiredExtensionsForTests();
+beforeEach(_standInForRequiredExtensionsForTests);
 
 // ── Network isolation ─────────────────────────────────────────────────────────
 //

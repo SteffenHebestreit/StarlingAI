@@ -24,6 +24,7 @@ import {
   retrieveDocumentContextWithStatus,
   listScopedDocuments,
   forgetDocument,
+  documentExcerptKey,
   type DocumentScope,
   type RagScopeContext,
 } from "../retrieval/document-rag.js";
@@ -175,7 +176,9 @@ registerTool({
     return {
       success: true,
       output: `Top ${chunks.length} excerpt(s):\n\n${blocks.join("\n\n---\n\n")}`,
-      metadata: { hits: chunks.length },
+      // Which excerpt each block is, in order: the frame shows the model only what the turn has not
+      // shown it yet (agent/tool-result-format.ts frameKeyedExcerpts).
+      metadata: { hits: chunks.length, excerpts: chunks.map((c) => ({ key: documentExcerptKey(c) })) },
     };
   },
 });

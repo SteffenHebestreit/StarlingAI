@@ -9,6 +9,8 @@ import { createToken } from "../gateway/auth.js";
 import { runWithRequestContext } from "../runtime/request-context.js";
 import { safeUserSegment } from "../runtime/user-scope.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * DELETE /api/workspace/generated empties generated/ in the caller's own workspace root and touches
  * nothing else: not another account's generated/, not the caller's other zones, not what a link in
@@ -74,12 +76,12 @@ describe("DELETE /api/workspace/generated", () => {
   /** What a turn leaves in generated/: files, a nested tree. */
   const turnOutput = ["brief.md", "charts/Hofladen_Besucherzahlen.html", "site/a/b/index.html"];
   /** The rest of an account's root, which is not a turn's output. */
-  const otherZones = ["uploads/notes.txt", ".starlingai/memory/memory.db", ".gitignore", ".git/HEAD"];
+  const otherZones = ["uploads/notes.txt", `${PRODUCT.stateDirName}/memory/memory.db`, ".gitignore", ".git/HEAD"];
 
   beforeEach(() => {
     config.auth.enabled = true;
     config.auth.users = [];
-    for (const dir of ["users", "generated", "agents", ".starlingai"]) {
+    for (const dir of ["users", "generated", "agents", PRODUCT.stateDirName]) {
       rmSync(join(ws, dir), { recursive: true, force: true });
     }
     for (const user of ["alice", "bob"]) {
@@ -107,36 +109,36 @@ describe("DELETE /api/workspace/generated", () => {
     const res = await empty("alice");
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ removed: 0 });
-    expect(existsSync(join(root("alice"), ".starlingai", "memory", "memory.db"))).toBe(true);
+    expect(existsSync(join(root("alice"), PRODUCT.stateDirName, "memory", "memory.db"))).toBe(true);
   });
 
   it("removes a link in generated/ that leads out of it, and leaves what it leads to", async () => {
     // One into another account's generated/, one into the caller's own state directory, nested.
     linkDir(zone("bob"), join(zone("alice"), "bob-link"));
-    linkDir(join(root("alice"), ".starlingai"), join(zone("alice"), "site", "state-link"));
+    linkDir(join(root("alice"), PRODUCT.stateDirName), join(zone("alice"), "site", "state-link"));
     const res = await empty("alice");
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ removed: 9 });
     expect(readdirSync(zone("alice"))).toEqual([]);
     for (const file of turnOutput) expect(existsSync(join(zone("bob"), file)), file).toBe(true);
-    expect(existsSync(join(root("alice"), ".starlingai", "memory", "memory.db"))).toBe(true);
+    expect(existsSync(join(root("alice"), PRODUCT.stateDirName, "memory", "memory.db"))).toBe(true);
   });
 
   it.skipIf(!fileLinks)(`removes a link to a file outside generated/, and leaves the file (${FILE_LINK_REASON})`, async () => {
-    symlinkSync(join(root("alice"), ".starlingai", "memory", "memory.db"), join(zone("alice"), "memory.db"));
+    symlinkSync(join(root("alice"), PRODUCT.stateDirName, "memory", "memory.db"), join(zone("alice"), "memory.db"));
     const res = await empty("alice");
     expect(res.status).toBe(200);
     expect(readdirSync(zone("alice"))).toEqual([]);
-    expect(existsSync(join(root("alice"), ".starlingai", "memory", "memory.db"))).toBe(true);
+    expect(existsSync(join(root("alice"), PRODUCT.stateDirName, "memory", "memory.db"))).toBe(true);
   });
 
   it("refuses a generated/ that is itself a link, and removes nothing it leads to", async () => {
     rmSync(zone("alice"), { recursive: true, force: true });
-    linkDir(join(root("alice"), ".starlingai"), zone("alice"));
+    linkDir(join(root("alice"), PRODUCT.stateDirName), zone("alice"));
     const res = await empty("alice");
     expect(res.status).toBe(400);
     expect(lstatSync(zone("alice")).isSymbolicLink()).toBe(true);
-    expect(existsSync(join(root("alice"), ".starlingai", "memory", "memory.db"))).toBe(true);
+    expect(existsSync(join(root("alice"), PRODUCT.stateDirName, "memory", "memory.db"))).toBe(true);
   });
 
   it("refuses an account root that is itself a link into another account's", async () => {

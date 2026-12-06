@@ -5,10 +5,12 @@ import { logAudit } from "../audit/logger.js";
 import { currentCallAttribution } from "../runtime/request-context.js";
 import { recordTurnModelCall } from "../agent/turn-metrics.js";
 import { Agent as UndiciAgent } from "undici";
+import { ModelEndpointRedirectError } from "./endpoint-policy.js";
 import type { ChatCompletion, ChatCompletionChunk, ChatCompletionMessageParam, ChatCompletionTool } from "openai/resources/chat/completions";
 import type { Stream } from "openai/streaming";
 import { childLogger } from "../logger.js";
-import type { ModelConfig, ToolCallPrefillSyntax } from "../config/schema.js";
+import type { ModelConfig, ModelSamplingMode, ToolCallPrefillSyntax } from "../config/schema.js";
+import { resolveModelProfile } from "./model-profiles.js";
 import { resolveStreamTotalCapMs } from "./stream-budget.js";
 import { wireHeadSignature, type PromptHeadSignature } from "./prompt-head.js";
 import { beginProviderCall, recordProviderToken, endProviderCall } from "../observability/provider-activity-monitor.js";
@@ -753,6 +755,22 @@ export function splitReasoning(
   return { content: cleaned.length > 0 ? cleaned : null, reasoning };
 }
 
+/** The inline reasoning tags a streamed content field can carry, as splitReasoning knows them. */
+const INLINE_REASONING_TAGS = [
+  { open: "<think>", close: "</think>" },
+  { open: "<thought>", close: "</thought>" },
+] as const;
+
+/** The earliest inline reasoning open tag in a streamed text chunk, or undefined. */
+function firstInlineReasoningOpen(text: string): { index: number; open: string; close: string } | undefined {
+  let first: { index: number; open: string; close: string } | undefined;
+  for (const tag of INLINE_REASONING_TAGS) {
+    const index = text.indexOf(tag.open);
+    if (index !== -1 && (!first || index < first.index)) first = { index, open: tag.open, close: tag.close };
+  }
+  return first;
+}
+
 /**
  * Parse tool-call `arguments` tolerantly. The OpenAI-compatible field is
  * supposed to be a bare JSON object string, but thinking models that reason in
@@ -827,38 +845,53 @@ const GEMMA_INSTRUCTION_PREAMBLE = "Follow these instructions for the entire con
  */
 export const EARLIER_CONVERSATION_SUMMARY_MARKER = "[EARLIER CONVERSATION —";
 
-function isGemmaModelId(modelId: string): boolean {
-  return modelId.toLowerCase().includes("gemma");
+/** The sampling a model profile recommends for one mode, as the request fields it fills. */
+export interface RecommendedSampling {
+  temperature: number;
+  topP?: number;
+  topK?: number;
+  minP?: number;
+  presencePenalty?: number;
 }
 
-function isQwenModelId(modelId: string): boolean {
-  return modelId.toLowerCase().includes("qwen");
+/** The fields of one mode's recommendation that are set; null when the mode has none at all. */
+function samplingFromMode(mode: ModelSamplingMode | undefined, fallbackTemperature: number | undefined): RecommendedSampling | null {
+  if (!mode) return null;
+  const temperature = mode.temperature ?? fallbackTemperature;
+  if (temperature === undefined || temperature === null) return null;
+  return {
+    temperature,
+    ...(typeof mode.topP === "number" ? { topP: mode.topP } : {}),
+    ...(typeof mode.topK === "number" ? { topK: mode.topK } : {}),
+    ...(typeof mode.minP === "number" ? { minP: mode.minP } : {}),
+    ...(typeof mode.presencePenalty === "number" ? { presencePenalty: mode.presencePenalty } : {}),
+  };
 }
 
 /**
- * Qwen's own recommended sampling, which differs per generation and per mode.
- * Returns null when the caller already set top_p explicitly (never override an
- * operator's deliberate choice) or when the model is not a Qwen.
+ * The model's own recommended sampling for the mode a config asks for: the model profile's
+ * `sampling` block (providers/model-profiles.ts). Null when the profile recommends nothing, or,
+ * on a toggle-mechanism model, when the config does not say whether thinking is on.
  *
- * Qwen 3.8 raised the thinking-mode temperature to 1.0 (3.5/3.6 recommended 0.6);
- * both generations use 0.7 / 0.80 for non-thinking.
+ * Built in: Qwen up to 3.7 and Qwen4 0.6 / 0.95 thinking, 0.7 / 0.80 non-thinking (the "qwen"
+ * profile); Qwen 3.8 raised the thinking-mode temperature to 1.0 ("qwen-effort").
  */
 export function recommendedQwenSampling(
   modelId: string,
   cfg: { enableThinking?: boolean; reasoningEffort?: ReasoningEffort },
-): { temperature: number; topP: number } | null {
-  if (!isQwenModelId(modelId)) return null;
-  const family = detectThinkingFamily(modelId);
-
-  if (family === "qwen-effort") {
-    // Thinking is on for this family unless the effort is explicitly "none".
-    const effort = cfg.reasoningEffort ?? (cfg.enableThinking === false ? "none" : undefined);
-    if (effort === "none") return { temperature: 0.7, topP: 0.8 };
-    return { temperature: 1.0, topP: 0.95 };
+): RecommendedSampling | null {
+  const profile = resolveModelProfile(modelId);
+  if (!profile.sampling) return null;
+  let thinkingOn: boolean;
+  if (profile.thinking.mechanism === "effort") {
+    // Thinking is on for a graded-effort model unless the level asked for is "none".
+    const level = cfg.reasoningEffort ?? (cfg.enableThinking === false ? profile.thinking.toggleOff ?? "none" : undefined);
+    thinkingOn = level !== "none";
+  } else {
+    if (cfg.enableThinking === undefined) return null;
+    thinkingOn = cfg.enableThinking;
   }
-
-  if (cfg.enableThinking === undefined) return null;
-  return cfg.enableThinking ? { temperature: 0.6, topP: 0.95 } : { temperature: 0.7, topP: 0.8 };
+  return samplingFromMode(thinkingOn ? profile.sampling.thinking : profile.sampling.nonThinking, undefined);
 }
 
 /** What `temperature` was before ModelConfigSchema made it optional. Kept HERE, not in the
@@ -897,27 +930,28 @@ export function resolveSamplingForCall(
   modelId: string,
   wire: WireThinkingView,
   pinned: { temperature?: number; topP?: number },
-): { temperature: number; topP?: number; ignoredTemperaturePin?: number } {
+): RecommendedSampling & { ignoredTemperaturePin?: number } {
   const pinnedTemp = pinned.temperature;
   if (pinned.topP !== undefined) {
     return { temperature: pinnedTemp ?? DEFAULT_TEMPERATURE, topP: pinned.topP };
   }
-  if (!isQwenModelId(modelId)) return { temperature: pinnedTemp ?? DEFAULT_TEMPERATURE };
+  const profile = resolveModelProfile(modelId);
+  if (!profile.sampling) return { temperature: pinnedTemp ?? DEFAULT_TEMPERATURE };
 
   // Off only when an off-switch actually goes out; anything else (a graded level, a stepped-up
-  // rung, a vetoed pair, no field at all) leaves this hybrid family thinking by default.
+  // rung, a vetoed pair, no field at all) leaves a hybrid model thinking by default.
   const thinkingOn = wire.reasoningEffort !== "none" && wire.enableThinking !== false;
-  const rec = recommendedQwenSampling(modelId, { enableThinking: thinkingOn });
-  if (!rec) return { temperature: pinnedTemp ?? DEFAULT_TEMPERATURE };
-
+  const mode = thinkingOn ? profile.sampling.thinking : profile.sampling.nonThinking;
   if (thinkingOn) {
-    return {
-      temperature: rec.temperature,
-      topP: rec.topP,
-      ...(pinnedTemp !== undefined ? { ignoredTemperaturePin: pinnedTemp } : {}),
-    };
+    const rec = samplingFromMode(mode, pinnedTemp ?? DEFAULT_TEMPERATURE);
+    if (!rec) return { temperature: pinnedTemp ?? DEFAULT_TEMPERATURE };
+    // The pin is refused only where the profile names a thinking-mode temperature of its own.
+    const refused = pinnedTemp !== undefined && typeof mode?.temperature === "number";
+    return { ...rec, ...(refused ? { ignoredTemperaturePin: pinnedTemp } : {}) };
   }
-  return { temperature: pinnedTemp ?? rec.temperature, topP: rec.topP };
+  const rec = samplingFromMode(mode, DEFAULT_TEMPERATURE);
+  if (!rec) return { temperature: pinnedTemp ?? DEFAULT_TEMPERATURE };
+  return { ...rec, temperature: pinnedTemp ?? rec.temperature };
 }
 
 /** Reasoning/thinking control mechanism by model family (researched June 2026).
@@ -959,8 +993,11 @@ export type ThinkingFamily = "qwen-effort" | "enable_thinking" | "deepseek" | "g
  *  a BACKEND, never about the family. The family split still holds — it decides
  *  which control is DOCUMENTED for the model — and resolveThinkingControls now
  *  reconciles the two backends per case rather than always sending both.
- *  See resolveThinkingControls. */
-const QWEN_EFFORT_VERSION_RE = /qwen-?3\.(?:[89]|\d{2,})/;
+ *  See resolveThinkingControls.
+ *
+ *  Since 2026-12-04 the split is data: the built-in "qwen-effort" profile matches
+ *  `/qwen-?3\.(?:[89]|\d{2,})/i` (providers/model-profiles.ts), and a config profile can
+ *  put any other id on either mechanism. */
 
 /** The reasoning share of completion tokens, where the backend reports it (LM Studio and OpenAI do). */
 function reasoningTokensOf(usage: unknown): number | undefined {
@@ -1014,33 +1051,30 @@ export function readServerTimings(raw: unknown): ServerCallTimings | undefined {
   return Object.keys(timings).length > 0 ? timings : undefined;
 }
 
-export function detectThinkingFamily(modelId: string): ThinkingFamily {
-  const m = modelId.toLowerCase();
-  if (m.includes("gpt-oss") || m.includes("gpt_oss")) return "gpt-oss";
-  if (m.includes("deepseek")) return "deepseek";
-  if (m.includes("qwen") && QWEN_EFFORT_VERSION_RE.test(m)) return "qwen-effort";
-  if (m.includes("qwen") || m.includes("glm") || m.includes("gemma-4")) return "enable_thinking";
-  return "none";
-}
-
 /**
- * Levels that ask for real deliberation, as opposed to asking for less of it. Only these veto an
- * `enableThinking: false` on the enable_thinking family — "low" and "minimal" sit alongside the
- * off-switch rather than against it, so a config that pairs them with it means the floor.
+ * The family a model's resolved profile amounts to, by the mechanism it uses — a label for logs,
+ * tests and the profile page; the provider itself reads the profile (resolveThinkingControls).
+ * A graded effort with a system line is gpt-oss; a graded effort without one is Qwen 3.8+; a
+ * toggle on `enable_thinking` is Qwen up to 3.7 / Qwen4 / GLM / Gemma 4; a toggle on any other
+ * key is DeepSeek's.
  */
-const DELIBERATE_THINKING_EFFORTS: ReadonlySet<string> = new Set(["medium", "high", "xhigh"]);
+export function detectThinkingFamily(modelId: string): ThinkingFamily {
+  const thinking = resolveModelProfile(modelId).thinking;
+  switch (thinking.mechanism) {
+    case "effort":
+      return thinking.systemLine ? "gpt-oss" : "qwen-effort";
+    case "toggle":
+      return (thinking.toggleKey ?? "enable_thinking") === "enable_thinking" ? "enable_thinking" : "deepseek";
+    default:
+      return "none";
+  }
+}
 
 /** "none" and "xhigh" are Qwen 3.8+ levels; gpt-oss/o-series use low|medium|high. */
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh";
 
-/** Qwen 3.8 accepts none|low|medium|xhigh — it has no "high". A config written for
- *  a gpt-oss-style model must not silently send an unknown level, so fold it up. */
-function normalizeQwenEffort(effort: ReasoningEffort): ReasoningEffort {
-  return effort === "high" ? "xhigh" : effort;
-}
-
 /**
- * The value actually put on the wire for `reasoning_effort`.
+ * Why the built-in Qwen 3.8 profile's levels map "none" to "none" (and why that is safe).
  *
  * An older LM Studio warned that only xhigh|medium|low were valid for the per-model
  * REASONING LEVEL CONFIG FIELD:
@@ -1060,46 +1094,41 @@ function normalizeQwenEffort(effort: ReasoningEffort): ReasoningEffort {
  * "Skipping this field" is the dangerous part. A rejected value does not mean "no
  * thinking" — it means NO SETTING, so the model falls back to its own default, and
  * that default is xhigh: the rung measured at 9,034 reasoning characters and 183s,
- * which hits the completion cap. Sending "none" therefore did the exact opposite of
- * what it asked for, and silently: the agents configured as thinking-off (the
- * receptionist fast lane, content_writer) were the ones most likely to be running
- * the slowest setting available.
+ * which hits the completion cap. So a value the endpoint refuses is remembered and
+ * the next call steps down a rung (effortForEndpoint) rather than leaving the field out.
  *
- * So "none" goes on the wire as "low" — the lowest VALID rung, ~1.3k reasoning
- * characters. A valid field is always present, so nothing silently inherits xhigh.
- *
- * There is no true OFF for this model on this backend, and the code should not
- * pretend otherwise. chat_template_kwargs.enable_thinking:false was measured to have
- * NO effect on qwen3.8 here (2,892 / 6,040 reasoning characters across two runs
- * against a 4,395 / 6,789 baseline), and reasoning_effort has no "none". "low" is
- * the floor. Config may still say "none" — it reads as the intent, "as little
- * reasoning as possible" — but it resolves to the cheapest rung the server accepts,
- * not to silence.
+ * Qwen 3.8 has no "high", so the profile sends "high" as "xhigh": a config written for a
+ * gpt-oss-style model must not put a level on the wire the template does not know.
  */
-function wireQwenEffort(effort: ReasoningEffort): WireEffort {
-  if (effort === "xhigh" || effort === "high") return "xhigh";
-  if (effort === "medium") return "medium";
-  if (effort === "low") return "low";
-  return "none";
-}
 
-/** What goes on the wire for `reasoning_effort`. */
-export type WireEffort = "none" | "low" | "medium" | "xhigh";
+/** What goes on the wire for `reasoning_effort`: a model profile's level value, as the server spells it. */
+export type WireEffort = "none" | "low" | "medium" | "high" | "xhigh" | (string & {});
 
 /**
- * Endpoints that rejected a `reasoning_effort` value, by base URL.
+ * `reasoning_effort` values an endpoint rejected, keyed `${baseUrl}|${modelId}` — or by base URL
+ * alone for a rejection noted without a model, which then holds for every model there.
  *
  * An older LM Studio accepted only xhigh|medium|low and answered 400 for anything else; the
  * build measured here (2026-09-03) answers `Invalid 'reasoning_effort' value: 'off'. Supported
  * values: none, minimal, low, medium, high, xhigh.` So the correct value is sent first, and a
- * backend that refuses it says so once — after which every later call to that endpoint steps
- * down the ladder instead of failing.
+ * backend that refuses it says so once — after which every later call steps down the ladder
+ * instead of failing.
+ *
+ * PER MODEL, because the refusal is the chat template's. Keyed by base URL alone it was a
+ * server-wide verdict: behind llama-swap one URL serves every model, so one model's 400 on a
+ * value (Qwen4 refuses "medium") stepped that value down for every other model on the cluster,
+ * for the life of the process.
  */
 const _rejectedEfforts = new Map<string, Set<string>>();
 
-export function noteRejectedReasoningEffort(endpoint: string, value: string): void {
-  let set = _rejectedEfforts.get(endpoint);
-  if (!set) { set = new Set(); _rejectedEfforts.set(endpoint, set); }
+function rejectedEffortKey(endpoint: string, model: string | undefined): string {
+  return model ? `${endpoint}|${model}` : endpoint;
+}
+
+export function noteRejectedReasoningEffort(endpoint: string, value: string, model?: string): void {
+  const key = rejectedEffortKey(endpoint, model);
+  let set = _rejectedEfforts.get(key);
+  if (!set) { set = new Set(); _rejectedEfforts.set(key, set); }
   set.add(value);
 }
 
@@ -1131,11 +1160,12 @@ export function _resetTemperaturePinWarningsForTests(): void {
  * refused it. "none" steps down to "low" (thinking on, but the request succeeds) and then to
  * nothing at all — a degradation, never a hard failure.
  */
-export function effortForEndpoint(endpoint: string, effort: WireEffort): WireEffort | undefined {
-  const rejected = _rejectedEfforts.get(endpoint);
-  if (!rejected) return effort;
+export function effortForEndpoint(endpoint: string, effort: WireEffort, model?: string): WireEffort | undefined {
+  const forModel = model ? _rejectedEfforts.get(rejectedEffortKey(endpoint, model)) : undefined;
+  const forEndpoint = _rejectedEfforts.get(endpoint);
+  if (!forModel && !forEndpoint) return effort;
   const ladder: WireEffort[] = effort === "none" ? ["none", "low"] : [effort];
-  for (const rung of ladder) if (!rejected.has(rung)) return rung;
+  for (const rung of ladder) if (!forModel?.has(rung) && !forEndpoint?.has(rung)) return rung;
   return undefined;
 }
 
@@ -1192,8 +1222,12 @@ const QWEN_XML_TOOL_CALL_OPENER = "<tool_call>\n<function=";
  */
 export function toolCallPrefillSyntaxFor(modelConfig: Pick<ModelConfig, "primary" | "toolCallPrefill">): ToolCallPrefillSyntax | undefined {
   const named = modelConfig.toolCallPrefill;
-  if (named === undefined || typeof named === "string") return named;
-  return Object.prototype.hasOwnProperty.call(named, modelConfig.primary) ? named[modelConfig.primary] : undefined;
+  if (typeof named === "string") return named;
+  if (named !== undefined && Object.prototype.hasOwnProperty.call(named, modelConfig.primary)) return named[modelConfig.primary];
+  // Not named by the model config: the model's profile may name one (models.profiles.<name>.toolCalls.prefill).
+  // No built-in profile does, for the reason above — a name match is not proof of the server's grammar.
+  const primary = modelConfig.primary;
+  return resolveModelProfile(primary.includes("/") ? primary.split("/").slice(1).join("/") : primary).toolCallPrefill;
 }
 
 /**
@@ -1323,35 +1357,29 @@ interface StreamPrefillAttempt {
   sent?: ToolCallPrefillDecision;
 }
 
-/** Effort for gpt-oss-style models: explicit reasoningEffort wins; otherwise map
- *  the boolean toggle (off→low, on→high); undefined → leave the model/GUI default. */
-function resolveReasoningEffort(
-  cfg: { reasoningEffort?: ReasoningEffort; enableThinking?: boolean },
-): ReasoningEffort | undefined {
-  // gpt-oss knows low|medium|high only — fold the Qwen-only levels onto it rather
-  // than sending a level the model will not recognise.
-  if (cfg.reasoningEffort === "xhigh") return "high";
-  if (cfg.reasoningEffort === "none") return "low";
-  if (cfg.reasoningEffort) return cfg.reasoningEffort;
-  if (cfg.enableThinking === false) return "low";
-  if (cfg.enableThinking === true) return "high";
-  return undefined;
-}
-
-/** Family-aware thinking controls for a model. Pure + exported for testing. */
+/**
+ * The thinking controls for one call: what the config asks for (enableThinking, reasoningEffort),
+ * put into the terms of the model's profile (providers/model-profiles.ts). Pure + exported for
+ * testing. The two mechanisms, and why each built-in profile is set as it is, are below.
+ */
 export function resolveThinkingControls(
   modelId: string,
   cfg: { enableThinking?: boolean; reasoningEffort?: ReasoningEffort },
-): { chatTemplateKwargs?: Record<string, boolean>; reasoningEffort?: ReasoningEffort; systemReasoningLine?: string } {
-  switch (detectThinkingFamily(modelId)) {
-    case "qwen-effort": {
-      // Explicit effort wins; otherwise map the boolean toggle onto the ladder.
-      const effort = cfg.reasoningEffort
-        ? normalizeQwenEffort(cfg.reasoningEffort)
-        : cfg.enableThinking === false ? "none"
-          : cfg.enableThinking === true ? "medium"
-            : undefined;
-      if (!effort) return {};
+): { chatTemplateKwargs?: Record<string, boolean>; reasoningEffort?: WireEffort; systemReasoningLine?: string } {
+  const thinking = resolveModelProfile(modelId).thinking;
+  switch (thinking.mechanism) {
+    case "effort": {
+      // Explicit effort wins; otherwise map the boolean toggle onto the ladder (toggleOn /
+      // toggleOff). A level the profile maps to nothing sends nothing: the model's default.
+      const level = cfg.reasoningEffort
+        ?? (cfg.enableThinking === false ? thinking.toggleOff
+          : cfg.enableThinking === true ? thinking.toggleOn
+            : undefined)
+        ?? undefined;
+      if (!level) return {};
+      const wire = thinking.levels?.[level] ?? undefined;
+      if (!wire) return {};
+      // The built-in "qwen-effort" profile (Qwen 3.8+):
       // Turning thinking OFF sends BOTH mechanisms, because the spec and this
       // backend disagree and each covers the other's gap:
       //  - Qwen's model card documents only xhigh|medium|low and says to disable
@@ -1366,9 +1394,20 @@ export function resolveThinkingControls(
       // One control, and the value the server names as valid. enable_thinking is NOT sent for
       // this family: measured inert on qwen3.8 here, so it would be a field that looks like an
       // off-switch while doing nothing — worse than no field at all.
-      return { reasoningEffort: wireQwenEffort(effort) };
+      //
+      // The built-in "gpt-oss" profile: gpt-oss knows low|medium|high only, so its levels fold
+      // the Qwen-only ones onto those (xhigh -> high, none -> low), and the level also goes out as
+      // a `Reasoning: <level>` system line, the only control LM Studio honours over the API (it
+      // ignores reasoning_effort, lmstudio-bug-tracker#988).
+      return {
+        reasoningEffort: wire,
+        ...(thinking.systemLine ? { systemReasoningLine: thinking.systemLine.split("{effort}").join(wire) } : {}),
+      };
     }
-    case "enable_thinking": {
+    case "toggle": {
+      // The built-in enable_thinking profiles ("qwen", "glm", "gemma-4"; toggleKey
+      // enable_thinking, offEffort "none", vetoLevels medium|high|xhigh):
+      //
       // THIS FAMILY HAS EXACTLY TWO REACHABLE STATES, and a graded level is not one of them.
       // Measured against qwen/qwen3.6-35b-a3b on LM Studio (temperature 0, max_tokens 3000, so no
       // cap saturates the comparison; identical prompt each time):
@@ -1433,18 +1472,8 @@ export function resolveThinkingControls(
       // 3,919, and no rung's range sits clear of the baseline's. A single run per rung would have
       // "shown" an ordering that is really just drift — which is why the earlier single-run read
       // was left unresolved rather than believed. prompt_tokens stays 54 throughout.
-      const pinned = cfg.reasoningEffort ? normalizeQwenEffort(cfg.reasoningEffort) : undefined;
-      const pinVetoesTheOffSwitch = pinned !== undefined && DELIBERATE_THINKING_EFFORTS.has(pinned);
-      const thinkingOff = pinned === "none" || (cfg.enableThinking === false && !pinVetoesTheOffSwitch);
-      const flagWouldContradictTheVeto = cfg.enableThinking === false && pinVetoesTheOffSwitch;
-      return {
-        ...(cfg.enableThinking !== undefined && !flagWouldContradictTheVeto
-          ? { chatTemplateKwargs: { enable_thinking: cfg.enableThinking } }
-          : {}),
-        ...(thinkingOff ? { reasoningEffort: "none" as const } : {}),
-      };
-    }
-    case "deepseek":
+      //
+      // The built-in "deepseek" profile (toggleKey "thinking", sendOff false):
       // `thinking: false` CORRUPTS THE RESPONSE on this backend, so it is never sent.
       //
       // Measured against deepseek-v4-flash on llama.cpp (llama-swap, 2026-09-08), same prompt,
@@ -1467,10 +1496,18 @@ export function resolveThinkingControls(
       // this family exposes no graded effort here (reasoningEffort is dropped below), so there is no
       // cheaper rung to fall back to, and a corrupted deliverable costs more than a slower one.
       // Revisit if a llama.cpp build fixes the template; the measurement above is the check.
-      return cfg.enableThinking === true ? { chatTemplateKwargs: { thinking: true } } : {};
-    case "gpt-oss": {
-      const effort = resolveReasoningEffort(cfg);
-      return effort ? { reasoningEffort: effort, systemReasoningLine: `Reasoning: ${effort}` } : {};
+      const key = thinking.toggleKey ?? "enable_thinking";
+      const pinned = cfg.reasoningEffort;
+      const pinVetoesTheOffSwitch = pinned !== undefined && (thinking.vetoLevels ?? []).includes(pinned);
+      const thinkingOff = pinned === "none" || (cfg.enableThinking === false && !pinVetoesTheOffSwitch);
+      const flagWouldContradictTheVeto = cfg.enableThinking === false && pinVetoesTheOffSwitch;
+      const sendFlag = cfg.enableThinking !== undefined
+        && !flagWouldContradictTheVeto
+        && (cfg.enableThinking || thinking.sendOff !== false);
+      return {
+        ...(sendFlag ? { chatTemplateKwargs: { [key]: cfg.enableThinking === true } } : {}),
+        ...(thinkingOff && thinking.offEffort ? { reasoningEffort: thinking.offEffort } : {}),
+      };
     }
     default:
       return {};
@@ -1536,8 +1573,8 @@ export function normalizeMessagesForModel(
 ): ChatCompletionMessageParam[] {
   const folded = foldSystemMessages(messages);
   const cloned = folded.map((message) => ({ ...message })) as ChatCompletionMessageParam[];
-  if (!isGemmaModelId(providerModel)) return cloned;
-  // Gemma has no system role at all, so it needs the stronger transform below; it reads
+  if (resolveModelProfile(providerModel).systemMessages !== "in-first-user") return cloned;
+  // Gemma has no system role at all (its profile says "in-first-user"), so it needs the stronger transform below; it reads
   // the ORIGINAL list because folding has already collapsed the leading run it counts.
   messages = folded;
 
@@ -1638,11 +1675,18 @@ export class LMStudioProvider {
       // (verified: a 29K-token streaming call from inside the gateway container).
       // Native fetch, but routed through providerDispatcher so undici's default
       // 300s bodyTimeout cannot pre-empt this file's own per-chunk stall guard.
-      fetch: ((input: unknown, init?: Record<string, unknown>) =>
-        (globalThis.fetch as unknown as (i: unknown, o?: Record<string, unknown>) => Promise<unknown>)(
+      // No redirect is followed: the body goes only to the judged host (providers/endpoint-policy.ts).
+      fetch: (async (input: unknown, init?: Record<string, unknown>) => {
+        const response = await (globalThis.fetch as unknown as (i: unknown, o?: Record<string, unknown>) => Promise<{ status: number; body?: { cancel?: () => Promise<void> } | null }>)(
           input,
-          { ...(init ?? {}), dispatcher: providerDispatcher },
-        )) as unknown as NonNullable<ConstructorParameters<typeof OpenAI>[0]>["fetch"],
+          { ...(init ?? {}), dispatcher: providerDispatcher, redirect: "manual" },
+        );
+        if (response.status >= 300 && response.status < 400) {
+          try { await response.body?.cancel?.(); } catch { /* not read */ }
+          throw new ModelEndpointRedirectError({ purpose: "chat", baseUrl }, response.status);
+        }
+        return response;
+      }) as unknown as NonNullable<ConstructorParameters<typeof OpenAI>[0]>["fetch"],
     });
   }
 
@@ -1847,11 +1891,11 @@ export class LMStudioProvider {
   private noteReasoningEffortRejection(modelId: string, err: unknown, controlsOverride?: CompletionCallOptions["controls"]): boolean {
     if (!isRejectedReasoningEffortError(err)) return false;
     const requested = resolveThinkingControls(modelId, this.effectiveControls(controlsOverride)).reasoningEffort;
-    const sent = requested ? effortForEndpoint(this.baseUrl, requested as WireEffort) : undefined;
+    const sent = requested ? effortForEndpoint(this.baseUrl, requested, modelId) : undefined;
     if (!sent) return false;
-    noteRejectedReasoningEffort(this.baseUrl, sent);
+    noteRejectedReasoningEffort(this.baseUrl, sent, modelId);
     log.warn({ endpoint: this.baseUrl, model: modelId, value: sent },
-      "Endpoint rejected this reasoning_effort — stepping down for the retry and every later call");
+      "Endpoint rejected this reasoning_effort for this model — stepping down for the retry and every later call to it");
     return true;
   }
 
@@ -1944,11 +1988,12 @@ export class LMStudioProvider {
     modelId: string,
     controlsOverride?: CompletionCallOptions["controls"],
     temperatureOverride?: number,
-  ): { extensions: Record<string, unknown> | undefined; sampling: { temperature: number; topP?: number } } {
+  ): { extensions: Record<string, unknown> | undefined; sampling: RecommendedSampling } {
     const extensions = this.buildProviderExtensions(modelId, controlsOverride);
     const kwargs = extensions?.["chat_template_kwargs"] as Record<string, unknown> | undefined;
     const effort = extensions?.["reasoning_effort"];
-    const enableThinking = kwargs?.["enable_thinking"];
+    // The toggle under the key this model's profile uses (DeepSeek's is `thinking`).
+    const enableThinking = kwargs?.[resolveModelProfile(modelId).thinking.toggleKey ?? "enable_thinking"];
     const wire: WireThinkingView = {
       ...(typeof effort === "string" ? { reasoningEffort: effort as WireEffort } : {}),
       ...(typeof enableThinking === "boolean" ? { enableThinking } : {}),
@@ -1967,11 +2012,12 @@ export class LMStudioProvider {
         _warnedTemperaturePins.add(key);
         log.warn(
           { model: modelId, pinnedTemperature: sampling.ignoredTemperaturePin, temperature: sampling.temperature, topP: sampling.topP },
-          "temperature pin ignored in thinking mode — Qwen documents repetition loops at low temperature with thinking on",
+          "temperature pin ignored in thinking mode — the model profile names its own thinking-mode temperature (Qwen documents repetition loops at low temperature with thinking on)",
         );
       }
     }
-    return { extensions, sampling: { temperature: sampling.temperature, topP: sampling.topP } };
+    const { ignoredTemperaturePin: _ignored, ...wireSampling } = sampling;
+    return { extensions, sampling: wireSampling };
   }
 
   private buildProviderExtensions(
@@ -1980,13 +2026,15 @@ export class LMStudioProvider {
   ): Record<string, unknown> | undefined {
     const fields: Record<string, unknown> = {};
     const controls = resolveThinkingControls(modelId, this.effectiveControls(controlsOverride));
-    if (controls.chatTemplateKwargs) {
-      fields["chat_template_kwargs"] = controls.chatTemplateKwargs;
+    // The profile's own template kwargs, with the thinking toggle laid over them.
+    const profileKwargs = resolveModelProfile(modelId).chatTemplateKwargs;
+    if (profileKwargs || controls.chatTemplateKwargs) {
+      fields["chat_template_kwargs"] = { ...(profileKwargs ?? {}), ...(controls.chatTemplateKwargs ?? {}) };
     }
     if (controls.reasoningEffort) {
-      // Stepped down if THIS endpoint has already refused the value (see effortForEndpoint);
-      // an older LM Studio takes only xhigh|medium|low, and a 400 must not end a turn.
-      const wire = effortForEndpoint(this.baseUrl, controls.reasoningEffort as WireEffort);
+      // Stepped down if THIS endpoint has already refused the value for this model (see
+      // effortForEndpoint); an older LM Studio takes only xhigh|medium|low, and a 400 must not end a turn.
+      const wire = effortForEndpoint(this.baseUrl, controls.reasoningEffort, modelId);
       if (wire) fields["reasoning_effort"] = wire;
     }
     if (this.modelConfig.promptCache) {
@@ -2166,6 +2214,8 @@ export class LMStudioProvider {
       const { extensions, sampling } = this.resolveCallShape(modelId, options?.controls, options?.temperature);
       const effectiveTemp = sampling.temperature;
       const effectiveTopP = sampling.topP;
+      const effectiveTopK = this.modelConfig.topK ?? sampling.topK;
+      const effectiveMinP = this.modelConfig.minP ?? sampling.minP;
       // Appended to the wire messages, after the system fold and the gpt-oss line, so neither
       // can touch it. Unasked, `messages` is the very array it always was.
       const prefill = this.toolCallPrefillFor(modelId, openAIMessages, tools, options, callPrefillRefusal(prefillRetried, suspectedPrefillRefusal));
@@ -2220,8 +2270,9 @@ export class LMStudioProvider {
             temperature: effectiveTemp,
             max_tokens: this.resolveMaxTokens(messages, tools, options?.maxTokens),
             ...(effectiveTopP !== undefined && { top_p: effectiveTopP }),
-            ...(this.modelConfig.topK !== undefined && { top_k: this.modelConfig.topK }),
-            ...(this.modelConfig.minP !== undefined && { min_p: this.modelConfig.minP }),
+            ...(effectiveTopK !== undefined && { top_k: effectiveTopK }),
+            ...(effectiveMinP !== undefined && { min_p: effectiveMinP }),
+            ...(sampling.presencePenalty !== undefined && { presence_penalty: sampling.presencePenalty }),
             ...((options?.repeatPenalty ?? this.modelConfig.repeatPenalty) !== undefined && { repeat_penalty: options?.repeatPenalty ?? this.modelConfig.repeatPenalty }),
             ...(this.modelConfig.seed !== undefined && { seed: this.modelConfig.seed }),
             // Provider extensions (thinking controls + prompt-cache reuse) go at the
@@ -2651,6 +2702,8 @@ export class LMStudioProvider {
     const { extensions, sampling } = this.resolveCallShape(modelId, options?.controls, options?.temperature);
     const streamEffectiveTemp = sampling.temperature;
     const streamEffectiveTopP = sampling.topP;
+    const streamEffectiveTopK = this.modelConfig.topK ?? sampling.topK;
+    const streamEffectiveMinP = this.modelConfig.minP ?? sampling.minP;
 
     // The hardTimeout here only guards the initial `create()` call (opening
     // the HTTP stream). Per-chunk inactivity is enforced below so a hung
@@ -2704,8 +2757,9 @@ export class LMStudioProvider {
         temperature: streamEffectiveTemp,
         max_tokens: this.resolveMaxTokens(messages, tools, options?.maxTokens),
         ...(streamEffectiveTopP !== undefined && { top_p: streamEffectiveTopP }),
-        ...(this.modelConfig.topK !== undefined && { top_k: this.modelConfig.topK }),
-        ...(this.modelConfig.minP !== undefined && { min_p: this.modelConfig.minP }),
+        ...(streamEffectiveTopK !== undefined && { top_k: streamEffectiveTopK }),
+        ...(streamEffectiveMinP !== undefined && { min_p: streamEffectiveMinP }),
+        ...(sampling.presencePenalty !== undefined && { presence_penalty: sampling.presencePenalty }),
         ...((options?.repeatPenalty ?? this.modelConfig.repeatPenalty) !== undefined && { repeat_penalty: options?.repeatPenalty ?? this.modelConfig.repeatPenalty }),
         ...(this.modelConfig.seed !== undefined && { seed: this.modelConfig.seed }),
         // Top-level, not extra_body — see buildProviderExtensions.
@@ -2725,9 +2779,10 @@ export class LMStudioProvider {
     // In-flight visibility: track token progress so the monitor can tell
     // producing (tokens flowing) from prefill (no first token yet) from stalled.
     const callId = beginProviderCall({ model: modelId, mode: "stream" });
-    // Inline <think> stripping for providers that stream reasoning inside the
-    // normal content field rather than a dedicated reasoning_content delta.
-    let insideThink = false;
+    // Inline <think> / <thought> stripping for providers that stream reasoning inside the
+    // normal content field rather than a dedicated reasoning_content delta. Holds the close tag
+    // of the open block, or null outside one.
+    let openReasoningClose: string | null = null;
 
     // MID-STREAM VISIBILITY. Allocated ONCE and mutated in place — the observer sees
     // this same object on every chunk, which is what keeps the hot path free of
@@ -2882,32 +2937,34 @@ export class LMStudioProvider {
         }
 
         if (delta.content) {
-          // Some providers stream reasoning inline as <think>…</think> within
-          // the content field. Route those spans to reasoning_delta and only
-          // emit the de-thought remainder as answer text.
+          // Some providers stream reasoning inline within the content field: <think>…</think>
+          // (Qwen and most families) or <thought>…</thought> (Gemma 4) — the two splitReasoning
+          // takes on the non-streamed path. Route those spans to reasoning_delta and only emit the
+          // de-thought remainder as answer text. Before, only <think> was known here, so a
+          // streamed Gemma answer carried its whole deliberation as text.
           let text = delta.content;
           while (text.length > 0) {
-            if (insideThink) {
-              const close = text.indexOf("</think>");
+            if (openReasoningClose) {
+              const close = text.indexOf(openReasoningClose);
               if (close === -1) {
                 if (text) { progress.reasoningChars += text.length; sampleReasoningForLoop(text); yield { type: "reasoning_delta", content: text }; }
                 text = "";
               } else {
                 const inner = text.slice(0, close);
                 if (inner) { progress.reasoningChars += inner.length; sampleReasoningForLoop(inner); yield { type: "reasoning_delta", content: inner }; }
-                text = text.slice(close + "</think>".length);
-                insideThink = false;
+                text = text.slice(close + openReasoningClose.length);
+                openReasoningClose = null;
               }
             } else {
-              const open = text.indexOf("<think>");
-              if (open === -1) {
+              const opened = firstInlineReasoningOpen(text);
+              if (!opened) {
                 if (text) { progress.contentChars += text.length; yield { type: "text_delta", content: text }; }
                 text = "";
               } else {
-                const before = text.slice(0, open);
+                const before = text.slice(0, opened.index);
                 if (before) { progress.contentChars += before.length; yield { type: "text_delta", content: before }; }
-                text = text.slice(open + "<think>".length);
-                insideThink = true;
+                text = text.slice(opened.index + opened.open.length);
+                openReasoningClose = opened.close;
               }
             }
           }

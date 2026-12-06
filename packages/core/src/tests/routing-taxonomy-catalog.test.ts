@@ -18,9 +18,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { lintTaxonomy, resolveRoutingTaxonomy } from "../agent/routing-taxonomy.js";
+import { PRODUCT } from "../product/index.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
-const CATALOG_PATH = join(REPO_ROOT, "starlingai.json");
+const CATALOG_PATH = join(REPO_ROOT, PRODUCT.configFileName);
 
 type Catalog = {
   subAgents?: Record<string, never>;

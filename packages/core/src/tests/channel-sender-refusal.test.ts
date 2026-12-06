@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { testAccount } from "./support/test-account.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * A channel sender that may not be served under multi-user auth is refused per message.
  *
@@ -140,8 +142,8 @@ const NOW = "2026-10-09T00:00:00.000Z";
  *  holding a mail address. */
 function configure(authEnabled: boolean): void {
   const workspace = mkdtempSync(join(FILE_DIR, "ws-"));
-  mkdirSync(join(workspace, ".starlingai"), { recursive: true });
-  writeFileSync(join(workspace, ".starlingai", "accounts.json"), JSON.stringify({
+  mkdirSync(join(workspace, PRODUCT.stateDirName), { recursive: true });
+  writeFileSync(join(workspace, PRODUCT.stateDirName, "accounts.json"), JSON.stringify({
     version: 1,
     bootstrapSubs: [],
     accounts: [{ id: `oidc-${"4".repeat(16)}`, issuer: "https://idp", subject: "s-1", username: "alice@example.com", status: "active", firstSeenAt: NOW, lastSeenAt: NOW }],

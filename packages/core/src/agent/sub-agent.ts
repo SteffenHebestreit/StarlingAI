@@ -25,6 +25,7 @@ import type { LLMMessage, LLMResponse, LLMToolDef, ChatProvider, CompletionCallO
 import { DeadlineAbort, estimatePromptTokensForRequest } from "../providers/lmstudio.js";
 import { wireHeadSignature } from "../providers/prompt-head.js";
 import { composeSubAgentMessages, trimSubAgentHistory } from "./sub-agent-history.js";
+import { CONTINUE_CUT_ANSWER_INSTRUCTION, continueCutAnswer, cutByOutputCap } from "./answer-continuation.js";
 import { createSubAgentHeadRewarm, type SubAgentHeadRewarm } from "./sub-agent-head-rewarm.js";
 import { orderSubAgentTools } from "./sub-agent-tool-order.js";
 import { bindRequestUserInput, HUMAN_WAIT_RECHECK_MS, trackHumanWaits } from "./user-input-broker.js";
@@ -95,7 +96,9 @@ import { appendOutcome, computeAdaptiveSubAgentTimeoutMs, extractTaskKeywords } 
 import { recordAccount } from "../runtime/user-scope.js";
 import { formatFlowMemoryGuidance } from "./flow-memory.js";
 import { acquireSlot, releaseSlot, DEFAULT_CONCURRENCY } from "../swarm/concurrency.js";
-import { applyActiveModelPreset, createChatProvider, getChatProviderForTier, resolveProviderEndpoint, tierModelDefaults } from "../providers/index.js";
+import { applyActiveModelPreset, createChatProvider, getChatProviderForTier, providerChainRefusal, resolveProviderEndpoint, tierModelDefaults } from "../providers/index.js";
+import { ModelEndpointRefusedError } from "../providers/endpoint-policy.js";
+import { hasLlmBoundaryTransformers } from "../providers/llm-boundary.js";
 import { loadTurnPlan } from "./turn-plan.js";
 import { computerSessionManager } from "./computer-session.js";
 import { browserSessionManager } from "./browser-session.js";
@@ -204,6 +207,8 @@ import {
   stripHallucinatedToolTags,
   type SubAgentOutcome,
 } from "./sub-agent-interruption.js";
+import { PRODUCT, stateDirNames } from "../product/index.js";
+
 // Re-export pure helpers that were extracted from this module so existing
 // importers (and tests) of "../agent/sub-agent.js" keep working unchanged.
 export {
@@ -1059,6 +1064,9 @@ export const DISTILL_CALL_DEADLINE_MS = 60_000;
  * orchestration.qaVerdictReasoning can switch back to deliberating); nothing here touches them.
  */
 export const SYNTHESIS_CALL_CONTROLS = { enableThinking: false, reasoningEffort: "none" } as const;
+
+/** Continuation calls for a final answer the output cap cut (agent/answer-continuation.ts); as many as the turn runtime makes. */
+export const SUB_AGENT_ANSWER_CONTINUATIONS = 2;
 
 /**
  * The tools whose calls in one response may run side by side: reads over the network that change
@@ -2020,7 +2028,7 @@ export function findUnfilledStubFiles(
 }
 
 function scanForStubMarkers(scanRoot: string, relPrefix: string, scope?: ArtifactScanScope): { files: string[]; count: number; markers: StubMarkerSite[] } {
-  const SKIP = new Set(["node_modules", ".git", ".starlingai", "dist", "build", ".cache"]);
+  const SKIP = new Set(["node_modules", ".git", ...stateDirNames(), "dist", "build", ".cache"]);
   const MAX_FILES = 400;
   const MAX_BYTES = 2_000_000;
   const MAX_DEPTH = 6;
@@ -2700,7 +2708,7 @@ function firstToolErrorLine(result: ToolResult): string {
   const text = result.error?.trim() || result.output.trim();
   // Redact BEFORE cutting: a secret that straddles the cut would keep a prefix too short for any
   // pattern to recognise, and this line travels to the browser and into stored metadata.
-  const scan = scanOutput(text);
+  const scan = scanOutput(text, { surface: "tool_output" });
   const redacted = !scan.safe && scan.redacted ? scan.redacted : text;
   const line = (redacted.split(/\r?\n/).find((entry) => entry.trim()) ?? "").trim().slice(0, 240);
   return neutralizeToolResultFraming(line);
@@ -3569,8 +3577,25 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       const missingWorkerTools = (agentCfg.tools?.length ?? 0) > 0
         ? missingContainerTools(agentCfg.tools, WORKER_REGISTERED_TOOL_NAMES)
         : [];
+      // The worker process loads no extensions, so it cannot judge the model endpoints it is handed: the parent judges
+      // the chain here (providers/endpoint-policy.ts), and a refused chain is a failed delegation, like the one above.
+      const chainRefusal = providerChainRefusal(modelConfig, providerEndpoint);
+      // Nor can the worker apply the LLM-boundary transformers this process applies to every model call (a fork's
+      // pseudonymization), or load the extensions a product requires. While either is in play, a containerized run
+      // would send the task and its context to the model untransformed: refused, as a failed delegation.
+      const workerGap = hasLlmBoundaryTransformers()
+        ? "this process passes every model call through registered LLM-boundary transformers, which the agent-worker (it loads no extensions) cannot apply"
+        : PRODUCT.requiredExtensions.length > 0
+          ? `the product requires the core extensions ${PRODUCT.requiredExtensions.join(", ")} (product.json requiredExtensions), and the agent-worker loads none`
+          : null;
       let containerRun;
-      if (missingWorkerTools.length > 0) {
+      if (chainRefusal) {
+        containerRun = {
+          output: `Sub-agent '${opts.agentName}' container error: ${new ModelEndpointRefusedError(chainRefusal).message}`,
+          metrics: { containerRuntimeMs: 0, heartbeatSupported: false },
+        };
+        log.error({ agentName: opts.agentName, source: chainRefusal.source }, "Refusing containerized dispatch — a model-endpoint policy refused the chain");
+      } else if (missingWorkerTools.length > 0) {
         containerRun = {
           output: `Sub-agent '${opts.agentName}' container error: ${formatMissingContainerToolsFailure(opts.agentName, missingWorkerTools, agentCfg.tools!.length)}`,
           metrics: { containerRuntimeMs: 0, heartbeatSupported: false },
@@ -3579,6 +3604,12 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           { agentName: opts.agentName, missing: missingWorkerTools.slice(0, 20), declared: agentCfg.tools!.length },
           "Refusing containerized dispatch — the agent-worker registers none of this agent's tools",
         );
+      } else if (workerGap) {
+        containerRun = {
+          output: `Sub-agent '${opts.agentName}' container error: containerized dispatch refused: ${workerGap}. Run this agent in process (container.disabled).`,
+          metrics: { containerRuntimeMs: 0, heartbeatSupported: false },
+        };
+        log.error({ agentName: opts.agentName }, "Refusing containerized dispatch — the agent-worker cannot apply this process's LLM boundary or required extensions");
       } else {
         const maxConcurrent = agentCfg.maxConcurrent ?? DEFAULT_CONCURRENCY;
         await acquireSlot(opts.agentName, maxConcurrent, opts.parentSessionId);
@@ -7101,6 +7132,50 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
 
       // No tool calls — final answer
       if (response.tool_calls.length === 0) {
+        // AN ANSWER THE OUTPUT CAP CUT IS NOT FINISHED (agent/answer-continuation.ts).
+        //
+        // On a thinking model the reasoning and the answer share max_tokens, so a long answer
+        // can stop mid-word with finishReason "length". The turn runtime continues the main
+        // assistant's answer; this run's answer went to the coordinator cut, and a relayed one
+        // to the person (a downstream fork, 2026-12-04: a patient history ended "auf W"). Continued
+        // here before any check below reads it, at most SUB_AGENT_ANSWER_CONTINUATIONS times,
+        // thinking off (the plan is made; only the rest of the text is missing), with the
+        // run's own signal so the deadline still holds. A deadline, transport or reasoning-burn
+        // cut is marked by the provider and never continued (cutByOutputCap).
+        if (cutByOutputCap(response) && !lrgOperatorStop && !supervisorStop && !opts.signal?.aborted) {
+          const continued = await continueCutAnswer({
+            response,
+            messagesFor: (partial) => composeSubAgentMessages(
+              systemPrompt,
+              [...history, { role: "assistant", content: partial }],
+              [CONTINUE_CUT_ANSWER_INSTRUCTION],
+            ),
+            call: (messages) => completeWithoutTools(synthProvider, messages, llmSignal),
+            maxAttempts: SUB_AGENT_ANSWER_CONTINUATIONS,
+            stopped: () =>
+              turnTimeoutReached
+              || lrgOperatorStop
+              || supervisorStop
+              || Boolean(opts.signal?.aborted)
+              || Boolean(llmSignal?.aborted)
+              || longRunningGenerationManager.isStopRequested(subSessionId),
+          });
+          if (continued.calls > 0) {
+            usage.promptTokens += continued.usage.promptTokens;
+            usage.completionTokens += continued.usage.completionTokens;
+            usage.totalTokens += continued.usage.totalTokens;
+            response = continued.response;
+          }
+          logAudit("sub_agent_answer_continued", {
+            agentName: opts.agentName,
+            runSessionId: subSessionId,
+            calls: continued.calls,
+            end: continued.end,
+            answerChars: response.content?.length ?? 0,
+            iterations,
+          }, { sessionId: opts.parentSessionId, severity: continued.end === "complete" ? "info" : "warn" });
+        }
+
         // AN ANNOUNCEMENT IS NOT A DELIVERABLE WHILE THE ARTIFACT IS STILL UNFINISHED.
         //
         // Run db88fa5b ended here, and it is the clearest failure measured so far. web_coder
@@ -8370,7 +8445,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         }
 
         // Redact any secrets leaked into the tool output before the sub-agent sees it.
-        const toolOutputScan = scanOutput(resultContent);
+        const toolOutputScan = scanOutput(resultContent, { surface: "tool_output" });
         if (!toolOutputScan.safe && toolOutputScan.redacted) {
           resultContent = toolOutputScan.redacted;
           logAudit(

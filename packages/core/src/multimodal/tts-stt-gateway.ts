@@ -15,6 +15,8 @@ import {
   upstreamHeaders,
   upstreamUrl,
 } from "../gateway/upstream-http.js";
+import { loadSavedVoiceModel, qwenModelSwitches } from "./qwen-voice-model.js";
+import { assertSpeechEndpointAllowed } from "./speech-endpoint.js";
 
 export type HubVoice = { kind: "saved"; id: string } | { kind: "engine"; engine: string; voice?: string };
 
@@ -80,16 +82,30 @@ export async function requestHubSpeech(input: HubConnection & {
   voice?: HubVoice;
   speed?: number;
 }): Promise<Response> {
+  // A reply read aloud: only to a speech service the model-endpoint policies allow.
+  assertSpeechEndpointAllowed(input.baseUrl);
   const lang = hubLanguage(input.language);
   if (input.voice?.kind === "saved") {
-    const form = new FormData();
-    form.append("text", input.text);
-    form.append("lang", lang);
-    return fetchWithTimeout(
-      upstreamUrl(input.baseUrl, `/api/providers/qwen3/saved-voices/${encodeURIComponent(input.voice.id)}/tts`),
-      { method: "POST", headers: upstreamHeaders(input.apiKey), body: form },
-      input.timeoutMs,
-    );
+    const voiceId = input.voice.id;
+    const speak = () => {
+      const form = new FormData();
+      form.append("text", input.text);
+      form.append("lang", lang);
+      return fetchWithTimeout(
+        upstreamUrl(input.baseUrl, `/api/providers/qwen3/saved-voices/${encodeURIComponent(voiceId)}/tts`),
+        { method: "POST", headers: upstreamHeaders(input.apiKey), body: form },
+        input.timeoutMs,
+      );
+    };
+    const switchesSeen = qwenModelSwitches();
+    const response = await speak();
+    if (response.ok || response.status >= 500) return response;
+    // Refused: the engine may hold a model that speaks no saved voice (a CustomVoice one, loaded for a
+    // built-in speaker). Load one that does and ask once more; otherwise the refusal stands as it came.
+    const retry = await loadSavedVoiceModel(input, voiceId, switchesSeen).catch(() => false);
+    if (!retry) return response;
+    await response.body?.cancel();
+    return speak();
   }
   const engine = input.voice?.engine ?? HUB_DEFAULT_ENGINE;
   return fetchWithTimeout(
@@ -121,6 +137,7 @@ export interface HubCatalogVoice {
 
 /** Every voice the service offers: each speech engine's own voices and the saved (cloned) ones. */
 export async function fetchHubVoiceCatalog(connection: HubConnection): Promise<{ voices: HubCatalogVoice[]; engines: string[] }> {
+  assertSpeechEndpointAllowed(connection.baseUrl, { inquiry: true });
   const get = (path: string) => fetchWithTimeout(upstreamUrl(connection.baseUrl, path), { headers: upstreamHeaders(connection.apiKey) }, connection.timeoutMs);
   const providersResponse = await get("/providers");
   if (!providersResponse.ok) throw new Error(await extractUpstreamError(providersResponse, "Failed to load the speech engines"));

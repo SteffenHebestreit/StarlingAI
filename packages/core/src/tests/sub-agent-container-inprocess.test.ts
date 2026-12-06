@@ -19,9 +19,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { requiresInProcessExecution, resolvesToContainerizedDispatch } from "../agent/sub-agent.js";
+import { PRODUCT } from "../product/index.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
-const CATALOG_PATH = join(REPO_ROOT, "starlingai.json");
+const CATALOG_PATH = join(REPO_ROOT, PRODUCT.configFileName);
 
 const PRODUCTION_DEFAULT_CONTAINERIZED = true;
 

@@ -22,6 +22,8 @@ import { runWithRequestContext } from "../runtime/request-context.js";
 import { getTool, type ToolContext, type ToolResult } from "../tools/registry.js";
 import { containedWorkspaceRealPath, resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "../tools/workspace-path.js";
 
+import { PRODUCT } from "../product/index.js";
+
 const ORIGINAL = "{ \"original\": true }\n";
 const SECRET = "gateway-secret-canary";
 
@@ -66,8 +68,8 @@ beforeEach(() => {
   outside = mkdtempSync(join(tmpdir(), "sai-link-outside-"));
   mkdirSync(join(ws, "agents"), { recursive: true });
   writeFileSync(join(ws, "agents", "evil.jsonc"), ORIGINAL);
-  mkdirSync(join(ws, ".starlingai"), { recursive: true });
-  writeFileSync(join(ws, ".starlingai", "accounts.json"), ORIGINAL);
+  mkdirSync(join(ws, PRODUCT.stateDirName), { recursive: true });
+  writeFileSync(join(ws, PRODUCT.stateDirName, "accounts.json"), ORIGINAL);
   mkdirSync(join(ws, "generated"), { recursive: true });
   writeFileSync(join(outside, "secret.txt"), SECRET);
 });
@@ -80,7 +82,7 @@ afterEach(() => {
 
 const unchanged = () => {
   expect(readFileSync(join(ws, "agents", "evil.jsonc"), "utf8")).toBe(ORIGINAL);
-  expect(readFileSync(join(ws, ".starlingai", "accounts.json"), "utf8")).toBe(ORIGINAL);
+  expect(readFileSync(join(ws, PRODUCT.stateDirName, "accounts.json"), "utf8")).toBe(ORIGINAL);
 };
 
 function run(tool: string, args: Record<string, unknown>, scope: "generated" | "full" = "generated"): Promise<ToolResult> {
@@ -97,7 +99,7 @@ describe("containedWorkspaceRealPath", () => {
   it("refuses a link out of the workspace, into another zone, or into the state directory", () => {
     linkDir(outside, join(ws, "generated", "out"));
     linkDir(join(ws, "agents"), join(ws, "generated", "cfg"));
-    linkDir(join(ws, ".starlingai"), join(ws, "generated", "state"));
+    linkDir(join(ws, PRODUCT.stateDirName), join(ws, "generated", "state"));
     linkDir(ws, join(ws, "generated", "up"));
     for (const path of ["out/secret.txt", "out", "cfg/evil.jsonc", "cfg/new.jsonc", "state/accounts.json", "up/agents/evil.jsonc"]) {
       expect(containedWorkspaceRealPath(join(ws, "generated", path), ws), path).toBeNull();
@@ -158,7 +160,7 @@ describe("the write tools through a link in a directory on the way", () => {
   beforeEach(() => {
     linkDir(join(ws, "agents"), join(ws, "generated", "cfg"));
     linkDir(ws, join(ws, "generated", "up"));
-    linkDir(join(ws, ".starlingai"), join(ws, "generated", "state"));
+    linkDir(join(ws, PRODUCT.stateDirName), join(ws, "generated", "state"));
   });
 
   it("write_file refuses, and the target is unchanged", async () => {
@@ -245,7 +247,7 @@ describe("the write tools on a link that is the target itself", () => {
   });
 
   it("a full-scope agent cannot write the state directory by name either, under any spelling", async () => {
-    for (const path of [".starlingai/accounts.json", ".STARLINGAI/accounts.json"]) {
+    for (const path of [`${PRODUCT.stateDirName}/accounts.json`, ".STARLINGAI/accounts.json"]) {
       const result = await run("write_file", { path, content: "{}", mode: "overwrite" }, "full");
       expect(result.success, path).toBe(false);
       expect(result.error, path).toMatch(/protected path/);
@@ -264,7 +266,7 @@ describe("the write tools on a link that is the target itself", () => {
     expect((await run("delete_file", { path: "app/.env" })).success).toBe(true);
 
     // The state directory is refused by name in any zone, and the refusal says why.
-    const state = await run("write_file", { path: "app/.starlingai/memory/x.json", content: "{}", mode: "overwrite" });
+    const state = await run("write_file", { path: `app/${PRODUCT.stateDirName}/memory/x.json`, content: "{}", mode: "overwrite" });
     expect(state.success).toBe(false);
     expect(state.error).toMatch(/protected path/);
     expect(state.error).not.toMatch(/escapes workspace boundary/);

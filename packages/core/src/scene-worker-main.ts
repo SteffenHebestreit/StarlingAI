@@ -16,9 +16,9 @@ import { startEventLoopMonitor, stopEventLoopMonitor } from "./observability/eve
 import { startProviderActivityMonitor, stopProviderActivityMonitor } from "./observability/provider-activity-monitor.js";
 import { startRecoveryMetrics, stopRecoveryMetrics } from "./observability/recovery-metrics.js";
 import { loadConfig } from "./config/loader.js";
-import { registerCoreExtensionRoles } from "./extension/loader.js";
 import { stopAllCronJobs } from "./runtime/scheduler.js";
 import { relocateAccountWorkspaceState } from "./runtime/workspace-state-relocation.js";
+import { assertRequiredExtensions, loadCoreExtensions, runExtensionBoot, runExtensionShutdown } from "./extension/loader.js";
 
 import "./tools/filesystem.js";
 import "./tools/shell.js";
@@ -68,22 +68,24 @@ export async function main() {
   // of each account's workspace state out of its root, before any of them (src/index.ts).
   await relocateAccountWorkspaceState(config.workspacePath);
 
-  // The core extensions' roles and credential backend, and nothing else of them, before anything here
-  // runs work for an account. This process loads no extension, but it runs each queued job with its
-  // owner's role as the auth layer holds it (agent/scene-worker.ts): under multi-user auth a role
-  // nobody declares signs nobody in (gateway/auth.ts declaredRole), and an extension's credential
-  // backend is the only store its accounts are in. Without either, every job of such an account
-  // failed here as one of an account that no longer signs in.
-  const extensionRoles = await registerCoreExtensionRoles();
-  if (extensionRoles.registered > 0 || extensionRoles.failed > 0) {
-    log.info(extensionRoles, "Core extension roles registered");
-  }
+  // The core extensions, as in the gateway: this process claims jobs from the same queue and runs them as agent
+  // turns, so the extensions' tools, guardrails, LLM-boundary transformers and policies must be in place here too,
+  // and their roles and credential backend: a job runs with its owner's role as the auth layer holds it
+  // (agent/scene-worker.ts), a role nobody declares signs nobody in (gateway/auth.ts declaredRole), and an
+  // extension's credential backend is the only store its accounts are in. Registered first (imports only), before
+  // anything here runs work for an account; booted once providers are up, as the gateway does; checked before any
+  // job, channel or MCP bridge runs. `ctx.host` tells a boot hook to leave process-wide duties to the gateway.
+  // The audit sink first, so the extensions' load and boot failures (and a refused start) reach it too.
+  await initPostgresAudit();
+  const extensions = await loadCoreExtensions({ host: "scene-worker" });
+  if (extensions.loaded > 0 || extensions.failed > 0) log.info(extensions, "Core extension loader complete");
 
   startEventLoopMonitor();
   startProviderActivityMonitor();
   startRecoveryMetrics();
-  await initPostgresAudit();
   await initProviders();
+  await runExtensionBoot();
+  await assertRequiredExtensions();
   syncWebhookTools();
   await initMcpServers();
   await syncAllChannels();
@@ -103,6 +105,7 @@ export async function main() {
     await stopManagedChannels();
     await shutdownMcpServers();
     await shutdownSceneJobStore();
+    await runExtensionShutdown();
     stopAllCronJobs();
     await flushAuditLog();
     // Session-store writes are coalesced (agent/session.ts): land the last window before exiting.

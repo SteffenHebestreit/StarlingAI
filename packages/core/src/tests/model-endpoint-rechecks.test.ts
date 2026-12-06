@@ -40,4 +40,17 @@ describe("model endpoints are probed again on their own", () => {
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(probe).toHaveBeenCalledTimes(2);
   });
+
+  it("hands each completed probe to afterProbe, and a throwing afterProbe stops nothing", async () => {
+    const probe = vi.fn(async () => health(true));
+    const afterProbe = vi.fn(() => { throw new Error("watch failed"); });
+    const stop = startModelEndpointRechecks({ initiallyHealthy: true, probe, afterProbe });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(afterProbe).toHaveBeenCalledTimes(1);
+    expect(afterProbe).toHaveBeenCalledWith(health(true));
+    await vi.advanceTimersByTimeAsync(10 * 60_000);   // still healthy: ten minutes, not one
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(afterProbe).toHaveBeenCalledTimes(2);
+    stop();
+  });
 });

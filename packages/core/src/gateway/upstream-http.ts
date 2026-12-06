@@ -31,11 +31,16 @@ function pathOf(url: string): string {
   }
 }
 
+/**
+ * A timed request to a configured service (speech, vision, file conversion, the endpoint probes). It follows no
+ * redirect unless the caller asks: the body goes only to the host the model-endpoint policies judged
+ * (providers/endpoint-policy.ts), and a 3xx comes back as a response the caller reads as a failure.
+ */
 export async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetch(url, { redirect: "manual", ...init, signal: controller.signal });
   } catch (error) {
     // The timer's abort read "This operation was aborted", with the internal URL in front of it.
     if (controller.signal.aborted) {

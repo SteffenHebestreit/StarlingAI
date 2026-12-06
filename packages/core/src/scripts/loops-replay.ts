@@ -26,6 +26,8 @@ import { fileURLToPath } from "node:url";
 import { dedupeRows, parseAuditJsonl, rootSessionId, type AuditRow } from "../agent/latency-attribution.js";
 import { renderLoopReplayMarkdown, replayLoopBrake } from "../agent/loop-replay.js";
 
+import { PRODUCT } from "../product/index.js";
+
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
 export interface LoopsReplayArgs {
@@ -41,7 +43,7 @@ export function parseLoopsReplayArgs(argv: readonly string[], root: string = rep
   const audits: string[] = [];
   let session: string | null = null;
   let json = false;
-  let out = join(root, ".starlingai", "live-check", "loops-replay");
+  let out = join(root, PRODUCT.stateDirName, "live-check", "loops-replay");
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i]!;
     if (flag === "--json") {
@@ -59,7 +61,7 @@ export function parseLoopsReplayArgs(argv: readonly string[], root: string = rep
     }
     throw new Error(`unknown argument: ${flag}`);
   }
-  if (audits.length === 0) audits.push(join(root, ".starlingai", "audit.jsonl"));
+  if (audits.length === 0) audits.push(join(root, PRODUCT.stateDirName, "audit.jsonl"));
   return { audits, session, json, out };
 }
 

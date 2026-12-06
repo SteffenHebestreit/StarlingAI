@@ -5,7 +5,8 @@
       "baseUrl": "http://fastapi-mcp-template:8000",
       "toolName": "file_to_markdown",
       "timeoutMs": 60000,
-      // Vision LLM — same model as the primary, Qwen 3.6 is multimodal (vision + tool calling).
+      // Vision LLM — same model as the primary. Qwen4-35B-A3B (since 2026-12-04, Qwen 3.6 before it)
+      // is multimodal (vision + tool calling); it read a 3D-viewer screenshot correctly that day.
       // Address the llama-swap SELECTOR, not one station's local id: `qwen3.6-35b-a3b` names a
       // single instance, so pinning it forfeits the second station (the same defect a7e210e fixed
       // for the swarm). Measured: both stations decode an image and answer from it, so the

@@ -38,7 +38,7 @@ import { attachmentEntryKey, extractArtifactsFromMetadata } from "./artifact-met
 import { currentChatRequestId } from "../runtime/request-context.js";
 import { followUpMarkOf, type FollowUpMark } from "../runtime/follow-up-mark.js";
 import { isKnowledgeBaseWorkerReport, isPlanReportResult, isRetrievalEvidenceResult, isWorkflowRunResult } from "./turn-tool-contribution.js";
-import { knowledgeBaseWorkerReportMaxChars, retrievalEvidenceMaxChars, workflowRunResultMaxChars } from "./tool-result-format.js";
+import { knowledgeBaseWorkerReportMaxChars, retrievalEvidenceCeilingChars, workflowRunResultMaxChars } from "./tool-result-format.js";
 
 const log = childLogger("agent:session");
 const TRANSIENT_TURN_SYSTEM_PREFIXES = [
@@ -484,7 +484,7 @@ export class AgentSession {
           // iteration reads, so this is the number that decides what the answer can be based on.
           // A retrieval result is the passages the answer is to come from, and the frame has already
           // held it to its share of the turn's retrieval budget (tool-result-format.ts), never more
-          // than the whole budget allowed here. At the generic 500 the turn that made the search read
+          // than the larger budget a turn can have (one the user attached a document to) allowed here. At the generic 500 the turn that made the search read
           // only its first few hundred characters (E2E core-ix-kb-documentation-rag). Once the turn
           // is over it is history like any other result.
           // A knowledge-base worker's report is what the turn is told to relay as-is, and the frame
@@ -495,7 +495,7 @@ export class AgentSession {
           const snippetLimit = isPlanReportResult(call.function.name, resultMetadata.get(call.id))
             ? (i > currentTurnStart ? 12000 : 2000)
             : isRetrievalEvidenceResult(call.function.name) && i > currentTurnStart
-              ? retrievalEvidenceMaxChars()
+              ? retrievalEvidenceCeilingChars()
               : kbWorkerReport && i > currentTurnStart
                 ? knowledgeBaseWorkerReportMaxChars()
                 : isWorkflowRunResult(call.function.name, resultMetadata.get(call.id)) && i > currentTurnStart

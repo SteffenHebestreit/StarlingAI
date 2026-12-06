@@ -110,8 +110,16 @@ export const DocumentRagSchema = z.object({
    *  but non-garbage chunks — see docs/engram-reevaluation-2026-07.md "CRAG tuning", where
    *  this interacts with confidenceMinTopRerank. Default 0. */
   minRerankScore: z.number().default(0),
-  /** Cap on the total characters of injected document context per turn. */
+  /** Cap on the total characters of injected document context per turn. It is also the budget
+   *  the retrieval results of one turn share (search_documents and the other retrieval tools,
+   *  agent/tool-result-format.ts retrievalEvidenceAllowance). */
   maxContextChars: z.number().int().min(500).max(50000).default(6000),
+  /** The retrieval results' budget on a turn the user attached a document to, in place of
+   *  maxContextChars (never below it). Such a turn reads the document through its searches: at
+   *  6,000 characters a search after the first showed 1,400 characters, the head of the same
+   *  section each time, and the model searched again until the loop brake ended the turn
+   *  (session 7afef123). A search never shows an excerpt the turn has already shown whole. */
+  attachedTurnMaxContextChars: z.number().int().min(500).max(100000).default(24000),
   /** Reuse-the-whole-doc fix (audit ef9bd480): when a file attached THIS turn is small
    *  enough to fit a prompt, inline its FULL extracted text instead of a handful of
    *  semantic top-k excerpts. The default RAG path reduced an ~11KB / 3-page offer PDF to

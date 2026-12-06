@@ -2,6 +2,7 @@ import { z } from "zod";
 import { productEnv } from "../product/index.js";
 import { ACCOUNT_ID_RE, reservedAccountIdProblem } from "../runtime/accounts.js";
 import { partialWithoutDefaults } from "./partial-schema.js";
+import { ModelsSchema, ToolCallPrefillSyntaxSchema } from "./schemas/models.js";
 
 // Domain sub-schemas extracted into config/schemas/* (pure relocation). They are
 // re-exported here so the long-standing `from "../config/schema.js"` import path
@@ -56,6 +57,23 @@ export {
 } from "./schemas/effort.js";
 export type { EffortProfile, EffortTier, EffortConfig } from "./schemas/effort.js";
 export { BrowserSchema } from "./schemas/browser.js";
+export {
+  MODEL_PROFILE_NAME_RE,
+  ModelProfileSchema,
+  ModelsSchema,
+  ModelSamplingModeSchema,
+  ModelThinkingProfileSchema,
+  REASONING_LEVELS,
+  ReasoningLevelSchema,
+  ToolCallPrefillSyntaxSchema,
+} from "./schemas/models.js";
+export type {
+  ModelProfile,
+  ModelsConfig,
+  ModelSamplingMode,
+  ModelThinkingProfile,
+  ToolCallPrefillSyntax,
+} from "./schemas/models.js";
 export type { BrowserConfig } from "./schemas/browser.js";
 
 // Value imports used to assemble ConfigSchema below.
@@ -112,9 +130,6 @@ export const ProvidersSchema = z.object({
   anthropic: AnthropicProviderSchema.optional(),
 });
 
-/** The tool-call syntaxes a forced call can be started in (ModelConfig.toolCallPrefill). */
-export const ToolCallPrefillSyntaxSchema = z.enum(["qwen-xml"]);
-export type ToolCallPrefillSyntax = z.infer<typeof ToolCallPrefillSyntaxSchema>;
 
 export const ModelConfigSchema = z.object({
   primary: z.string().max(200).default("lmstudio/qwen/qwen3.6-35b-a3b"),
@@ -192,6 +207,8 @@ export const ModelConfigSchema = z.object({
    *  the first tool call. Opt agents back in by setting `enableThinking: true`
    *  when the work genuinely needs multi-step reasoning (mission coordinators,
    *  source verifiers, evidence reconciliation).
+   *  What goes on the wire is the model's profile (`models.profiles`,
+   *  providers/model-profiles.ts, docs/model-profiles.md). With the built-in Qwen profile:
    *  true  → sends chat_template_kwargs: { enable_thinking: true } + Qwen
    *          recommended sampling (temp 0.6, top_p 0.95) unless explicitly overridden.
    *  false → sends chat_template_kwargs: { enable_thinking: false } + Qwen
@@ -202,8 +219,9 @@ export const ModelConfigSchema = z.object({
    *  build a ModelConfig object inline (not via `.parse()`) MUST include
    *  `enableThinking` explicitly — the default only applies on schema parse. */
   enableThinking: z.boolean().default(false),
-  /** Reasoning EFFORT for models with graded thinking. Family-aware
-   *  (resolveThinkingControls in providers/lmstudio.ts):
+  /** Reasoning EFFORT for models with graded thinking, as an abstract level. The model's profile
+   *  says what each level puts on the wire (`models.profiles.<name>.thinking.levels`,
+   *  docs/model-profiles.md; resolveThinkingControls in providers/lmstudio.ts). The built-ins:
    *  - Qwen 3.8+ ("qwen-effort"): sent as a top-level `reasoning_effort`, which
    *    this family honors — levels none | low | medium | xhigh. This is the ONLY
    *    working control there: `enable_thinking` is silently ignored by the 3.8
@@ -1053,6 +1071,15 @@ export const SubAgentConfigSchema = z.object({
    * the swarm itself.
    */
   workspaceAccess: z.enum(["full", "generated"]).optional(),
+  /**
+   * The agent answers from an authoritative source of its own, one the web does not hold: a
+   * deployment's own documents (a practice's procedures, a company handbook) read by a tool only
+   * this agent has. On a source-sensitive turn a delegation that names it keeps its agent and its
+   * task, instead of being rewritten into the web-research frame and redirected to a researcher
+   * that cannot read that source (agent/authoritative-source.ts). The operator's vouch: honoured
+   * from configuration only, never from a promoted agent.
+   */
+  authoritativeSource: z.boolean().optional(),
 });
 
 export const SubAgentsSchema = z.record(z.string(), SubAgentConfigSchema);
@@ -1483,9 +1510,25 @@ export const ApiJobTriggerSchema = z.object({
   params: z.record(z.string(), z.string()).optional(),
 });
 
+/** Whether the runtime knows an IANA zone name. A cron trigger with one it does not know would
+ *  throw when the schedule is created, at boot; refusing it here names the trigger instead. */
+function isKnownTimeZone(zone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const CronJobTriggerSchema = z.object({
   type: z.literal("cron"),
   expression: z.string().min(1),
+  /** The IANA zone the expression's clock is in, e.g. "Europe/Berlin". Without it the
+   *  expression runs on UTC, as before this field existed: "0 7 * * 1-5" then fires at 08:00
+   *  or 09:00 in Berlin, by the season. A scheduled task has carried the same field since it
+   *  was introduced (runtime/scheduled-tasks.ts). */
+  timeZone: z.string().min(1).refine(isKnownTimeZone, { message: "unknown IANA time zone" }).optional(),
   enabled: z.boolean().default(true),
   params: z.record(z.string(), z.string()).optional(),
 });
@@ -1929,6 +1972,8 @@ export const ConfigSchema = z.object({
    */
   configRemovals: z.array(z.string()).default([]),
   providers: ProvidersSchema.prefault({}),
+  /** How to talk to each model: thinking controls, sampling, template quirks (schemas/models.ts). */
+  models: ModelsSchema.prefault({}),
   deployment: DeploymentSchema.prefault({}),
   mission: MissionSchema.prefault({}),
   agents: z.object({

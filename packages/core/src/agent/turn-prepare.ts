@@ -305,7 +305,13 @@ export async function prepareDocumentRag(args: {
   userMessage: string;
   opts: RunTurnOptions;
   session: AgentSession;
-}): Promise<{ documentRagFoundDocs: boolean }> {
+}): Promise<{
+  documentRagFoundDocs: boolean;
+  /** A file the user attached this turn was indexed: the turn's searches get a larger budget. */
+  documentsAttachedThisTurn: boolean;
+  /** The excerpts the [DOCUMENT CONTEXT] message showed whole, which no search shows again. */
+  shownExcerpts: Array<{ key: string; chars: number }>;
+}> {
   const { detectedDynamicGuidance, userMessage, opts, session } = args;
   // On a userOwnFacts turn with the profile prefetch active, the per-turn RAG is the
   // SINGLE document source: it uses the profile-biased query (reliable CV recall) and the
@@ -322,6 +328,8 @@ export async function prepareDocumentRag(args: {
     && getConfig().orchestration?.userProfilePrefetch === true;
   const ragQuery = userOwnFactsTurn ? buildProfileBiasedQuery(userMessage) : userMessage;
   let documentRagFoundDocs = false;
+  let documentsAttachedThisTurn = false;
+  let shownExcerpts: Array<{ key: string; chars: number }> = [];
   try {
     const { augmentTurnWithDocuments } = await import("../retrieval/document-rag.js");
     const aug = await timedPhase("documentRag", () => augmentTurnWithDocuments({
@@ -333,8 +341,10 @@ export async function prepareDocumentRag(args: {
     if (aug.ingested > 0 || aug.failed > 0) {
       logAudit("document_rag_ingest", { ingested: aug.ingested, failed: aug.failed }, { sessionId: session.id });
     }
+    documentsAttachedThisTurn = aug.ingested > 0;
     if (aug.contextBlock) {
       session.addMessage({ role: "system", content: `[DOCUMENT CONTEXT]\n${aug.contextBlock}` });
+      shownExcerpts = aug.shownExcerpts ?? [];
       // Real document content grounds the answer — but the "[DOCUMENT RETRIEVAL UNAVAILABLE]"
       // failure placeholder (engram down / timed out) does NOT: it means retrieval FAILED, not that
       // the answer is sourced from the user's own documents. Counting it as grounding silently
@@ -347,5 +357,5 @@ export async function prepareDocumentRag(args: {
   } catch (err) {
     log.warn({ err }, "document RAG augmentation failed — continuing without it");
   }
-  return { documentRagFoundDocs };
+  return { documentRagFoundDocs, documentsAttachedThisTurn, shownExcerpts };
 }

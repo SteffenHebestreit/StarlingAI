@@ -15,6 +15,7 @@
  */
 import type { Component } from "vue";
 import type { RouteRecordRaw } from "vue-router";
+import type { ChatStartersSource } from "../composables/chatStarters";
 import { collectShellComponents, type WebExtensionShellComponent } from "./shell";
 
 export interface WebExtensionNavEntry {
@@ -51,6 +52,13 @@ export interface WebExtension {
    * statically, and give a lazy component an `onError` that retries (see the extensions README).
    */
   shellComponents?: Component[];
+  /**
+   * What an empty chat offers to start with, in place of the general ones (composables/chatStarters.ts:
+   * research, a text, a chart, a presentation, a script), for a product whose work is something else.
+   * Called with the browser's language; `items: []` offers none. If several extensions set it, the
+   * first in directory order decides.
+   */
+  chatStarters?: ChatStartersSource;
 }
 
 export type { WebExtensionShellComponent } from "./shell";
@@ -80,6 +88,11 @@ export function extensionNavEntries(): WebExtensionNavEntry[] {
   return loaded
     .flatMap((ext) => ext.nav ?? [])
     .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+}
+
+/** The extensions' own starters for an empty chat, in directory order (Chat.vue takes the first). */
+export function extensionChatStarters(): ChatStartersSource[] {
+  return loaded.flatMap((ext) => (ext.chatStarters ? [ext.chatStarters] : []));
 }
 
 /** All extension shell components, in discovery (directory name) order, for the app shell to mount. */

@@ -8,6 +8,8 @@ import { registerWorkspaceRoutes } from "../gateway/workspace-routes.js";
 import { createToken } from "../gateway/auth.js";
 import { safeUserSegment } from "../runtime/user-scope.js";
 
+import { PRODUCT } from "../product/index.js";
+
 /**
  * DELETE /api/workspace/file removes one file under generated/ in the caller's own root and
  * nothing else.
@@ -42,15 +44,15 @@ describe("DELETE /api/workspace/file", () => {
 
   beforeEach(() => {
     config.auth.enabled = true;
-    for (const dir of ["users", "generated", "agents", ".starlingai"]) {
+    for (const dir of ["users", "generated", "agents", PRODUCT.stateDirName]) {
       rmSync(join(ws, dir), { recursive: true, force: true });
     }
     for (const user of ["alice", "bob"]) {
       mkdirSync(join(zone(user), "e2e"), { recursive: true });
       writeFileSync(join(zone(user), "e2e", "page.html"), `<h1>${user}</h1>`, "utf8");
       // The state dir sits in the same root as generated/, next to it.
-      mkdirSync(join(root(user), ".starlingai", "memory"), { recursive: true });
-      writeFileSync(join(root(user), ".starlingai", "memory", "memory.db"), "memory", "utf8");
+      mkdirSync(join(root(user), PRODUCT.stateDirName, "memory"), { recursive: true });
+      writeFileSync(join(root(user), PRODUCT.stateDirName, "memory", "memory.db"), "memory", "utf8");
     }
   });
 
@@ -113,9 +115,9 @@ describe("DELETE /api/workspace/file", () => {
   });
 
   it("refuses the memory store in the caller's own root: only generated/ is a turn's output", async () => {
-    const res = await remove("alice", ".starlingai/memory/memory.db");
+    const res = await remove("alice", `${PRODUCT.stateDirName}/memory/memory.db`);
     expect(res.status).toBe(400);
-    expect(existsSync(join(root("alice"), ".starlingai", "memory", "memory.db"))).toBe(true);
+    expect(existsSync(join(root("alice"), PRODUCT.stateDirName, "memory", "memory.db"))).toBe(true);
   });
 
   it("refuses a path outside generated/ as such, not as a file that is not there", async () => {
@@ -125,10 +127,10 @@ describe("DELETE /api/workspace/file", () => {
 
   it("refuses a path through a directory link in generated/ that points out of it", async () => {
     // The path string is under alice's generated/; the directory it names is her state dir.
-    symlinkSync(join(root("alice"), ".starlingai"), join(zone("alice"), "state-link"), "junction");
+    symlinkSync(join(root("alice"), PRODUCT.stateDirName), join(zone("alice"), "state-link"), "junction");
     const res = await remove("alice", "generated/state-link/memory/memory.db");
     expect(res.status).toBe(400);
-    expect(existsSync(join(root("alice"), ".starlingai", "memory", "memory.db"))).toBe(true);
+    expect(existsSync(join(root("alice"), PRODUCT.stateDirName, "memory", "memory.db"))).toBe(true);
   });
 
   it("refuses a viewer", async () => {
@@ -158,13 +160,13 @@ describe("DELETE /api/workspace/file", () => {
     config.auth.enabled = false;
     mkdirSync(join(ws, "agents"), { recursive: true });
     writeFileSync(join(ws, "agents", "20-primary-agents.jsonc"), "[]", "utf8");
-    mkdirSync(join(ws, ".starlingai"), { recursive: true });
-    writeFileSync(join(ws, ".starlingai", "agent_outcomes.ndjson"), "{}\n", "utf8");
-    for (const path of ["agents/20-primary-agents.jsonc", ".starlingai/agent_outcomes.ndjson"]) {
+    mkdirSync(join(ws, PRODUCT.stateDirName), { recursive: true });
+    writeFileSync(join(ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), "{}\n", "utf8");
+    for (const path of ["agents/20-primary-agents.jsonc", `${PRODUCT.stateDirName}/agent_outcomes.ndjson`]) {
       const res = await remove("admin", path, "admin");
       expect(res.status, path).toBe(400);
     }
     expect(existsSync(join(ws, "agents", "20-primary-agents.jsonc"))).toBe(true);
-    expect(existsSync(join(ws, ".starlingai", "agent_outcomes.ndjson"))).toBe(true);
+    expect(existsSync(join(ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"))).toBe(true);
   });
 });

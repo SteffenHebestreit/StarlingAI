@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { PRODUCT } from "../product/index.js";
+
 describe("source-file extractors", () => {
   const cleanup: string[] = [];
   let workspace: string;
@@ -346,10 +348,10 @@ describe("source-file extractors", () => {
 
   it("refuses protected paths, as read_file does", async () => {
     const { mkdirSync } = await import("node:fs");
-    mkdirSync(join(workspace, ".starlingai"), { recursive: true });
-    writeFileSync(join(workspace, ".starlingai", "cal.ics"), "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:secret\r\nEND:VEVENT\r\nEND:VCALENDAR", "utf8");
-    writeFileSync(join(workspace, ".starlingai", "mail.eml"), "Subject: secret\n\nsupersecret", "utf8");
-    for (const [name, path] of [["extract_calendar", ".starlingai/cal.ics"], ["extract_email", ".starlingai/mail.eml"]] as const) {
+    mkdirSync(join(workspace, PRODUCT.stateDirName), { recursive: true });
+    writeFileSync(join(workspace, PRODUCT.stateDirName, "cal.ics"), "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:secret\r\nEND:VEVENT\r\nEND:VCALENDAR", "utf8");
+    writeFileSync(join(workspace, PRODUCT.stateDirName, "mail.eml"), "Subject: secret\n\nsupersecret", "utf8");
+    for (const [name, path] of [["extract_calendar", `${PRODUCT.stateDirName}/cal.ics`], ["extract_email", `${PRODUCT.stateDirName}/mail.eml`]] as const) {
       const result = await (await getTool(name)).execute({ path }, ctx());
       expect(result.success, path).toBe(false);
       expect(result.output).not.toContain("secret");

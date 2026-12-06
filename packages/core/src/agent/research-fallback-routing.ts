@@ -5,7 +5,7 @@
  * on an offending tool call. Extracted verbatim from runtime.ts.
  *
  * INVARIANT: this module imports ONLY from leaf/sibling modules (config, audit,
- * runtime-utils, intent-classifier, provider types). It must NEVER import from
+ * runtime-utils, intent-classifier, provider types, authoritative-source). It must NEVER import from
  * runtime.js — keep it cycle-free.
  */
 import type { LLMResponse } from "../providers/lmstudio.js";
@@ -13,6 +13,7 @@ import { logAudit } from "../audit/logger.js";
 import { getConfig } from "../config/loader.js";
 import { looksMultiDomainResearch, type DynamicTurnGuidance } from "./intent-classifier.js";
 import { stableSerialize } from "./runtime-utils.js";
+import { agentIsAuthoritativeSource } from "./authoritative-source.js";
 
 export function extractAgentRoutingSuggestionFromMetadata(
   metadata: Record<string, unknown> | undefined,
@@ -152,6 +153,20 @@ export function enforceRequiredResearchFallbackRouteOnToolCall(
   const shouldRewriteDiscoveryRetry = discoveryRetryTools.has(toolCall.name);
   const shouldEnforceCanonicalRouteArgs = toolCall.name === route.toolName;
   if (!shouldRewriteDiscoveryRetry && !shouldEnforceCanonicalRouteArgs) return;
+  // A delegation to an agent that answers from an authoritative source of its own
+  // (agent/authoritative-source.ts) is the research this turn needs: the route's researcher cannot
+  // read that source. It keeps its agent and its task.
+  if ((toolCall.name === "delegate_to_agent" || toolCall.name === "swarm_delegate")
+    && typeof toolCall.arguments?.["agentName"] === "string"
+    && agentIsAuthoritativeSource(String(toolCall.arguments["agentName"]))) {
+    logAudit("guardrail_flagged", {
+      type: "source_sensitive_authoritative_source_kept",
+      tool: toolCall.name,
+      agent: String(toolCall.arguments["agentName"]).trim(),
+      route: route.label,
+    }, { sessionId, severity: "info" });
+    return;
+  }
 
   const originalTool = toolCall.name;
   const originalArgs = toolCall.arguments ?? {};
