@@ -78,7 +78,7 @@ import {
   isRetrievalEvidenceResult,
   STATE_DEPENDENT_TOOL_NAMES,
 } from "./turn-tool-contribution.js";
-import { buildDirectiveDelegationContext, delegationRanAgent, isDelegationToAgent, nestedCallRanAgent } from "./directive-agent.js";
+import { buildDirectiveDelegationContext, delegationRanAgent, isDelegationToAgent, nameDirectedAgentOnDelegation, nestedCallRanAgent } from "./directive-agent.js";
 import { remainingWorkflowStepAgents, renderWorkflowStepContinuationDirective, renderWorkflowStepStartDirective, WORKFLOW_STEP_DISCOVERY_TOOL_NAMES } from "./workflow-step-pipeline.js";
 import { longRunningGenerationManager } from "./long-running-generation.js";
 import { turnDocumentEvidence } from "./turn-document-evidence.js";
@@ -3719,6 +3719,18 @@ async function _runTurn(
     }
 
     for (const tc of llmResponse.tool_calls) normalizeToolCall(tc);
+    if (directiveAgent !== undefined && directiveAgentPending) {
+      for (const tc of llmResponse.tool_calls) {
+        if (!nameDirectedAgentOnDelegation(tc, directiveAgent)) continue;
+        logAudit("tool_call_recovered", {
+          originalTool: "delegate_to_agent",
+          rewrittenTo: "delegate_to_agent",
+          reason: "directive_agent_named",
+          agentName: directiveAgent,
+        }, { sessionId: session.id, severity: "info" });
+        guardrailEvents.push({ type: "tool_recovered", details: `directive_agent_named:${directiveAgent}` });
+      }
+    }
     llmResponse.tool_calls = collapseDuplicateToolCallsInResponse(llmResponse.tool_calls, session.id, guardrailEvents);
     llmResponse.tool_calls = collapseExcessDirectDelegationsInResponse(llmResponse.tool_calls, session.id, guardrailEvents, stashDiscardedBuilderTask);
     llmResponse.tool_calls = collapseMixedOrchestrationLaunchersInResponse(llmResponse.tool_calls, session.id, guardrailEvents);
