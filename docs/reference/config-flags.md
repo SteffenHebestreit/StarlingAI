@@ -21,7 +21,7 @@ Every public schema field, where it is declared, and how many production files r
 | `after` | packages/core/src/config/schema.ts:1689 | 361 |
 | `agents` | packages/core/src/config/schema.ts:1677 | 220 |
 | `alertmanager` | packages/core/src/config/schema.ts:1277 | 1 |
-| `all` | packages/core/src/config/schema.ts:1448 | 370 |
+| `all` | packages/core/src/config/schema.ts:1448 | 371 |
 | `allowedAgents` | packages/core/src/config/schema.ts:1468 | 31 |
 | `allowedPrivateHosts` | packages/core/src/config/schema.ts:1411 | 5 |
 | `allowedUserIds` | packages/core/src/config/schemas/channels.ts:11 | 5 |
@@ -225,7 +225,7 @@ Every public schema field, where it is declared, and how many production files r
 | `host` | packages/core/src/config/schema.ts:394 | 156 |
 | `http` | packages/core/src/config/schema.ts:885 | 82 |
 | `humanInLoopSteps` | packages/core/src/config/schema.ts:1469 | 23 |
-| `id` | packages/core/src/config/schema.ts:466 | 405 |
+| `id` | packages/core/src/config/schema.ts:466 | 406 |
 | `idleMinutes` | packages/core/src/config/schemas/browser.ts:28 | 1 |
 | `ignoreCase` | packages/core/src/config/schema.ts:1543 | 2 |
 | `image` | packages/core/src/config/schema.ts:813 | 128 |
