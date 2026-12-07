@@ -1026,9 +1026,23 @@ formatting (`tools/markdown-inline.ts`): `**bold**`, `*italic*`, `` `code` `` an
 as a link. Text that only looks like it stays text: `2 * 3`, `snake_case`, an unclosed `**`.
 
 In the same lab rounds the orchestrator planned the document for coder "with python-docx" in 4 of
-8 runs, on both builds. Discovery ranked the writers first every time, and the coder was not
-among its candidates; the orchestrator's prompt was byte-identical between the builds. That is the
-model's own choice, and the earlier rounds of the day had 0 of 10. Still open.
+8 runs, on both builds. Discovery ranked the writers first every time, but in each of those runs
+the ranking never reached the prompt. The discovery capsule waits 2.5 s
+(`DISCOVERY_PREFETCH_BUDGET_MS`), and a German request is first translated for routing
+(`agent/routing-english.ts`). For this request of 420 characters the translation took 1.75 to 1.9 s
+and the capsule arrived at 2.35 to 2.5 s; when the translation took 2.6 to 3.0 s, the capsule was
+dropped and the orchestrator routed from the routing map in its instructions alone. In the day's
+lab runs 23 of 76 German requests of 300 to 500 characters lost their capsule that way, and none
+shorter and none in English did. With the capsule the orchestrator chose a writer in 20 of 20 runs.
+
+The routing map had no line for a Word file; the nearest was "Write or run JS/TS, a calculation,
+or a data transform → coder". It has one now, which also says what the sandbox lacks, and coder's
+and shell_agent's prompts state the same fact. Lab A/B with the prefetch off, so that every turn
+is one whose capsule came late (8 rounds per arm, arms alternating): without the line the
+orchestrator gave the document to coder in 6 of 8 runs and to a self-improvement detour in a
+seventh, and 1 of 8 passed (median 196 s); with it, content_writer in 8 of 8, all passed (median
+58 s). With the prefetch on, both arms passed 10 of 10. The capsule budget is unchanged; whether a
+slow translation should get more of it is a latency question of its own.
 
 **Nothing pinned which branch production takes.** Every test passed `blendMode` explicitly, so
 changing the schema default back to `"admission"` would have left the suite green while
