@@ -117,6 +117,35 @@ describe("generate_docx", () => {
     expect(rows[1]).not.toContain("<w:tblHeader");
   }, 30_000);
 
+  it("gives every plain paragraph the Normal style it defines, so no paragraph is left without one", async () => {
+    const bytes = await (async () => {
+      await generate({
+        blocks: [
+          { type: "heading", level: 1, text: "Titel" },
+          { type: "paragraph", text: "Fließtext" },
+          { type: "numbered", items: ["eins"] },
+          { type: "table", rows: [["Kopf"], ["Zelle"]] },
+          { type: "page_break" },
+        ],
+      });
+      return readFileSync(join(workspace, "out.docx"));
+    })();
+    const document = zipPart(bytes, "word/document.xml");
+    const styles = zipPart(bytes, "word/styles.xml");
+
+    expect(styles).toMatch(/<w:style w:type="paragraph" w:styleId="Normal"[^>]*>\s*<w:name w:val="Normal"\/>/);
+    // Every paragraph names a style: Normal for text, table cells and the page break.
+    const styleOf = (p: string) => p.match(/<w:pStyle w:val="([^"]+)"/)?.[1];
+    expect(paragraphs(document).map((p) => [textOf(p), styleOf(p)])).toEqual([
+      ["Titel", "Heading1"],
+      ["Fließtext", "Normal"],
+      ["eins", "ListParagraph"],
+      ["Kopf", "Normal"],
+      ["Zelle", "Normal"],
+      ["", "Normal"],
+    ]);
+  }, 30_000);
+
   it("writes a Markdown pipe table in content as a table, not as a paragraph of pipes", async () => {
     // The lab run's content, verbatim in shape: content_writer wrote the table in Markdown.
     const { result, document } = await generate({

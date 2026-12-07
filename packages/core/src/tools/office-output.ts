@@ -117,6 +117,15 @@ const DOCX_NUMBERING = {
   }],
 };
 
+/**
+ * The body text style. The docx package's styles base every heading on "Normal" but define no
+ * "Normal", so a plain paragraph had no style at all: python-docx reads its style as None, and a
+ * check script's `paragraph.style.name` threw. Defined here and named on every plain paragraph
+ * (the package cannot mark a style as the default).
+ */
+const NORMAL_STYLE_ID = "Normal";
+const DOCX_STYLES = { paragraphStyles: [{ id: NORMAL_STYLE_ID, name: "Normal", quickFormat: true }] };
+
 registerTool({
   name: "generate_docx",
   description:
@@ -208,6 +217,7 @@ registerTool({
         creator: author || PRODUCT.name,
         title: title || undefined,
         numbering: DOCX_NUMBERING,
+        styles: DOCX_STYLES,
         sections: [{ properties: {}, children: paragraphs }],
       });
       buffer = await Packer.toBuffer(doc);
@@ -388,6 +398,7 @@ function buildBlock(block: DocxBlock, listInstance = 0): Paragraph | Table | Par
     }
     case "paragraph":
       return new Paragraph({
+        style: NORMAL_STYLE_ID,
         children: [new TextRun({ text: block.text ?? "" })],
         alignment: alignmentFor(block.alignment),
       });
@@ -418,6 +429,7 @@ function buildBlock(block: DocxBlock, listInstance = 0): Paragraph | Table | Par
             new TableCell({
               width: { size: cellWidthPercent, type: WidthType.PERCENTAGE },
               children: [new Paragraph({
+                style: NORMAL_STYLE_ID,
                 children: [new TextRun({ text: cell, bold: rowIdx === 0 })],
               })],
             }),
@@ -430,7 +442,7 @@ function buildBlock(block: DocxBlock, listInstance = 0): Paragraph | Table | Par
       });
     }
     case "page_break":
-      return new Paragraph({ children: [new TextRun({ text: "", break: 1 })], pageBreakBefore: true });
+      return new Paragraph({ style: NORMAL_STYLE_ID, children: [new TextRun({ text: "", break: 1 })], pageBreakBefore: true });
     case "image": {
       const base64 = block.imagePathBase64 ?? "";
       if (!base64) return null;
@@ -439,6 +451,7 @@ function buildBlock(block: DocxBlock, listInstance = 0): Paragraph | Table | Par
       const height = Math.max(8, Math.trunc(block.imageHeightPt ?? 200));
       const imageType = imageTypeFromMime(block.imageMime);
       return new Paragraph({
+        style: NORMAL_STYLE_ID,
         children: [
           new ImageRun({
             data,
