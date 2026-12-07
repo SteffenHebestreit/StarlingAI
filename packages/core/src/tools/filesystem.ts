@@ -1211,15 +1211,15 @@ function listDir(dir: string, depth: number, recursive: boolean, relDir: string,
   return entries;
 }
 
-function artifactFilename(relativePath: string, workspacePath: string): string {
+export function artifactFilename(relativePath: string, workspacePath: string): string {
   return relativePath === "." ? basename(workspacePath) : basename(relativePath);
 }
 
-function inferArtifactContentType(relativePath: string): string {
+export function inferArtifactContentType(relativePath: string): string {
   return MIME_TYPES[extname(relativePath).toLowerCase()] ?? "application/octet-stream";
 }
 
-function inferArtifactPreviewMode(contentType: string): "image" | "html" | "pdf" | "text" | "json" | "audio" | "model" | "download" {
+export function inferArtifactPreviewMode(contentType: string): "image" | "html" | "pdf" | "text" | "json" | "audio" | "model" | "download" {
   if (contentType.startsWith("image/svg")) return "html"; // SVGs render in an iframe
   if (contentType.startsWith("image/")) return "image";
   if (contentType.startsWith("audio/")) return "audio";
@@ -1229,6 +1229,9 @@ function inferArtifactPreviewMode(contentType: string): "image" | "html" | "pdf"
   if (contentType.startsWith("text/html")) return "html";
   if (contentType.startsWith("application/pdf")) return "pdf";
   if (contentType.startsWith("application/json")) return "json";
+  // Office documents: their types name "...openxmlformats...", which the xml test below took for
+  // text, so a .docx opened as a text preview of its zip bytes.
+  if (contentType.startsWith("application/vnd.")) return "download";
   if (contentType.startsWith("text/") || contentType.includes("yaml") || contentType.includes("xml") || contentType.includes("mermaid")) return "text";
   // Office docs, archives and other binary formats → trigger browser download
   return "download";

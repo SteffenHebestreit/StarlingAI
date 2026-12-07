@@ -183,6 +183,30 @@ describe("filesystem tools", () => {
     });
   });
 
+  it("exports an Office document for download, never as a text preview of its zip bytes", async () => {
+    // Their types name "...openxmlformats...", which the xml rule took for text.
+    const { getTool } = await import("../tools/registry.js");
+    const tool = getTool("export_workspace_artifact");
+    const modes: Record<string, unknown> = {};
+    // Its own folder: the folder-archive test counts what uploads/ holds.
+    mkdirSync(join(tempDir, "office-exports"), { recursive: true });
+    for (const name of ["brief.docx", "sheet.xlsx", "deck.pptx", "brief.odt", "feed.xml", "config.yaml"]) {
+      writeFileSync(join(tempDir, "office-exports", name), "x");
+      const result = await tool!.execute({ path: `office-exports/${name}` }, { sessionId: "session-export-office", workspacePath: tempDir });
+      modes[name] = result.metadata?.["previewMode"];
+    }
+
+    expect(modes).toEqual({
+      "brief.docx": "download",
+      "sheet.xlsx": "download",
+      "deck.pptx": "download",
+      "brief.odt": "download",
+      // Text formats keep their preview (discriminance control).
+      "feed.xml": "text",
+      "config.yaml": "text",
+    });
+  });
+
   it("roots write_file outputs under the generated/ subfolder, away from config", async () => {
     const { getTool } = await import("../tools/registry.js");
     const tool = getTool("write_file");
