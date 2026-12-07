@@ -41,7 +41,11 @@ export const ModelThinkingProfileSchema = z.object({
   sendOff: z.boolean().nullable().optional(),
   /** toggle: the `reasoning_effort` sent alongside the off-switch, e.g. "none". */
   offEffort: WireLevelSchema.optional(),
-  /** toggle: abstract levels that veto an `enableThinking: false` (the agent asked for deliberation). */
+  /**
+   * toggle and effort: abstract levels that veto an `enableThinking: false` (the agent asked for
+   * deliberation). On effort, a pinned level outside them gives way to the off-switch (toggleOff);
+   * left unset there, a pinned level always wins.
+   */
   vetoLevels: z.array(ReasoningLevelSchema).max(5).nullable().optional(),
   /** effort: what each abstract level puts on the wire. A level left out (or null) sends nothing. */
   levels: z.object({

@@ -60,7 +60,7 @@ describe("thinking-off reaches the wire for the enable_thinking family", () => {
     // to reasoning_effort "none", with prompt_tokens moving 54 -> 56 because the chat template
     // changes. So the veto has to withhold the flag as well, or it vetoes nothing.
     for (const effort of ["medium", "high", "xhigh"] as const) {
-      for (const id of ["qwen/qwen3.6-35b-a3b", "lmstudio/qwen", "lmstudio/qwen4-35b-a3b"]) {
+      for (const id of ["qwen/qwen3.6-35b-a3b", "lmstudio/qwen"]) {
         expect(
           resolveThinkingControls(id, { enableThinking: false, reasoningEffort: effort }),
           `${id} @ ${effort} must put NOTHING on the wire — anything sent here turns thinking off`,
@@ -73,7 +73,7 @@ describe("thinking-off reaches the wire for the enable_thinking family", () => {
     // Only the flag that CONTRADICTS the veto is withheld. An agent asking for thinking ON with a
     // graded pin is not in conflict, so the flag still goes out; withholding it here would be the
     // over-broad version of the fix.
-    for (const id of ["lmstudio/qwen", "lmstudio/qwen4-35b-a3b"]) {
+    for (const id of ["qwen/qwen3.6-35b-a3b", "lmstudio/qwen"]) {
       expect(resolveThinkingControls(id, { enableThinking: true, reasoningEffort: "medium" }))
         .toEqual({ chatTemplateKwargs: { enable_thinking: true } });
     }
@@ -82,7 +82,7 @@ describe("thinking-off reaches the wire for the enable_thinking family", () => {
   it("an UNVETOED off-switch still turns thinking off, by both mechanisms", () => {
     // The other thirteen enableThinking:false agents carry no graded pin. Nothing about them
     // changes: they asked for thinking off and they get it.
-    for (const id of ["lmstudio/qwen", "lmstudio/qwen4-35b-a3b"]) {
+    for (const id of ["qwen/qwen3.6-35b-a3b", "lmstudio/qwen"]) {
       expect(resolveThinkingControls(id, { enableThinking: false }))
         .toEqual({ chatTemplateKwargs: { enable_thinking: false }, reasoningEffort: "none" });
     }
@@ -100,20 +100,25 @@ describe("thinking-off reaches the wire for the enable_thinking family", () => {
     }
   });
 
-  it("a Qwen4 id gets on/off only: its template answers a graded rung it does not know with HTTP 400", () => {
+  it("a Qwen4 id gets reasoning_effort only, at high: its template refuses medium and the toggle with a level", () => {
     // Qwen4-35B-A3B (the cluster's `qwen` since 2026-12-04) takes reasoning_effort xhigh|high|low|off
-    // and answered "medium" with 400 ("not supported by the chat template"); enable_thinking:false
-    // with low/high/xhigh is a 500 (the template raises). Off as sent here, false + "none", gave 0
-    // reasoning characters, and enable_thinking:true alone is accepted. So a Qwen4 id must stay in
-    // the on/off family, where no graded rung is ever sent; in qwen-effort, "medium" would go out.
+    // (default high) and answered "medium" with 400 ("not supported by the chat template");
+    // enable_thinking:false with low/high/xhigh is a 500 (the template raises). Until Phase 4
+    // (2026-12-07) a Qwen4 id sat in the on/off family here, so no graded rung went out at all.
+    // Since then the built-in "qwen4" profile sends reasoning_effort alone: high for every thinking
+    // call (low reasoning has issues on this version, so "low" and "medium" go out as high), xhigh
+    // as itself, "none" for off, and never the toggle, so the 400 and the 500 cannot happen.
     for (const id of ["lmstudio/qwen4-35b-a3b", "lmstudio/qwen4", "qwen4-35b-a3b-evox2"]) {
-      expect(detectThinkingFamily(id), id).toBe("enable_thinking");
-      for (const effort of ["low", "medium", "high", "xhigh"] as const) {
-        const on = resolveThinkingControls(id, { enableThinking: true, reasoningEffort: effort });
-        expect(on, `${id} on @ ${effort}`).toEqual({ chatTemplateKwargs: { enable_thinking: true } });
+      expect(detectThinkingFamily(id), id).toBe("qwen-effort");
+      for (const effort of ["low", "medium", "high"] as const) {
+        expect(resolveThinkingControls(id, { enableThinking: true, reasoningEffort: effort }), `${id} on @ ${effort}`)
+          .toEqual({ reasoningEffort: "high" });
       }
-      expect(resolveThinkingControls(id, { enableThinking: false }))
-        .toEqual({ chatTemplateKwargs: { enable_thinking: false }, reasoningEffort: "none" });
+      expect(resolveThinkingControls(id, { enableThinking: true, reasoningEffort: "xhigh" })).toEqual({ reasoningEffort: "xhigh" });
+      expect(resolveThinkingControls(id, { enableThinking: false })).toEqual({ reasoningEffort: "none" });
+      // The vetoed pair keeps deliberation, as on the toggle family; the low tier keeps its off-switch.
+      expect(resolveThinkingControls(id, { enableThinking: false, reasoningEffort: "medium" })).toEqual({ reasoningEffort: "high" });
+      expect(resolveThinkingControls(id, { enableThinking: false, reasoningEffort: "low" })).toEqual({ reasoningEffort: "none" });
     }
   });
 

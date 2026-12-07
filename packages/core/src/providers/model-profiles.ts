@@ -34,7 +34,7 @@ export interface BuiltinModelProfile extends ModelProfile {
   match: string[];
 }
 
-/** The toggle Qwen (up to 3.7, and Qwen4), GLM and Gemma 4 share. Why each field is what it is:
+/** The toggle Qwen (up to 3.7), GLM and Gemma 4 share. Why each field is what it is:
  *  lmstudio.ts resolveThinkingControls, the "toggle" branch. */
 const ENABLE_THINKING_TOGGLE: ModelThinkingProfile = {
   mechanism: "toggle",
@@ -47,12 +47,13 @@ const ENABLE_THINKING_TOGGLE: ModelThinkingProfile = {
 /**
  * What the provider used to decide from the id, as profiles. ORDER MATTERS: a later profile wins
  * field by field, which reproduces the old precedence (gpt-oss over deepseek over graded-effort
- * Qwen over the enable_thinking toggle). Every pattern here is the old test, unchanged.
+ * Qwen over the enable_thinking toggle). Every pattern here is the old test, unchanged, except
+ * "qwen4", which no id test ever decided: before it, a Qwen4 id fell under "qwen" (on/off only).
  */
 export const BUILTIN_MODEL_PROFILES: readonly BuiltinModelProfile[] = Object.freeze([
   {
     name: "qwen",
-    description: "Qwen hybrid-thinking models (Qwen3 up to 3.7, Qwen4): an on/off toggle and the card's sampling per mode.",
+    description: "Qwen hybrid-thinking models (Qwen3 up to 3.7): an on/off toggle and the card's sampling per mode.",
     match: ["*qwen*"],
     thinking: ENABLE_THINKING_TOGGLE,
     sampling: {
@@ -93,6 +94,30 @@ export const BUILTIN_MODEL_PROFILES: readonly BuiltinModelProfile[] = Object.fre
     sampling: {
       thinking: { temperature: 1.0, topP: 0.95 },
       nonThinking: { temperature: 0.7, topP: 0.8 },
+    },
+  },
+  {
+    // Qwen4-35B-A3B, served on llama.cpp from 2026-12-04. Its chat template takes reasoning_effort
+    // xhigh|high|low|off with high as its default, answers "medium" with HTTP 400 and the toggle
+    // together with a level with 500, so only reasoning_effort goes out. "low" is never sent: on
+    // this version low reasoning has issues, and high is the level it is meant to run at, so every
+    // thinking call goes out at "high" (xhigh stays xhigh). Off is sent as "none": the server
+    // renders it exactly as the template's own "off" (same prompt_tokens, 0 reasoning, measured
+    // 2026-12-07), and the provider recognises an off call by "none". vetoLevels keeps an unvetoed
+    // off-switch off: the low effort tier's { enableThinking: false, reasoningEffort: "low" } sends "none".
+    // Sampling: none of its own, so the "qwen" values hold (thinking 0.6 / 0.95, non-thinking
+    // 0.7 / 0.8). The card's (thinking 1.0 / top_k 20, non-thinking top_k 20 / presence_penalty 1.5)
+    // was measured in the Phase 4 lab A/B against them: no check passed more often, and it cost
+    // about 10% more turn time, more tokens and more research detours (docs/model-profiles.md).
+    name: "qwen4",
+    description: "Qwen4: reasoning_effort high by default and never low (xhigh|high|off); the qwen sampling.",
+    match: ["/qwen-?4(?!\\d)/i"],
+    thinking: {
+      mechanism: "effort",
+      levels: { none: "none", low: "high", medium: "high", high: "high", xhigh: "xhigh" },
+      toggleOn: "high",
+      toggleOff: "none",
+      vetoLevels: ["medium", "high", "xhigh"],
     },
   },
   {
