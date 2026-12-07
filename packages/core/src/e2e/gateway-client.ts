@@ -122,6 +122,8 @@ export interface HttpResult {
   text: string;
   /** The parsed body, or undefined when it is not JSON. */
   json: unknown;
+  /** The raw body, when the request asked for `binary`. */
+  bytes?: Uint8Array;
 }
 
 export interface UploadedAttachment {
@@ -524,6 +526,8 @@ export interface HttpRequestOptions {
   form?: FormData;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** Keep the body as bytes (a file download); `text` then holds it only for an error status. */
+  binary?: boolean;
 }
 
 /** Logins, one WebSocket per identity, and authenticated HTTP against one gateway. */
@@ -641,6 +645,11 @@ export class GatewayClient {
         body = JSON.stringify(opts.body);
       }
       const response = await fetchWithTimeout(`${this.baseUrl}${path}`, { method, headers, ...(body !== undefined ? { body } : {}) }, opts.timeoutMs ?? this.httpTimeoutMs, opts.signal);
+      if (opts.binary) {
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const text = response.ok ? "" : Buffer.from(bytes).toString("utf8");
+        return { status: response.status, ok: response.ok, text, json: safeJsonParse(text), bytes };
+      }
       const text = await response.text();
       return { status: response.status, ok: response.ok, text, json: safeJsonParse(text) };
     };
@@ -701,6 +710,16 @@ export class GatewayClient {
       contentType: typeof body["contentType"] === "string" ? body["contentType"] : file.contentType,
       size: typeof body["size"] === "number" ? body["size"] : bytes.length,
     };
+  }
+
+  /** A file from the identity's workspace, as the dashboard downloads an artifact. */
+  async downloadWorkspaceFile(identity: string, relativePath: string, signal?: AbortSignal): Promise<Uint8Array> {
+    const result = await this.http(identity, "GET", `/api/workspace/file?path=${encodeURIComponent(relativePath)}`, { binary: true, ...(signal ? { signal } : {}) });
+    if (!result.ok || !result.bytes) {
+      const body = isRecord(result.json) ? result.json : {};
+      throw new Error(`download of ${relativePath} failed: HTTP ${result.status}${typeof body["error"] === "string" ? ` (${body["error"]})` : ""}`);
+    }
+    return result.bytes;
   }
 
   /** The vision analysis the web client inlines into a message for an attached image. */

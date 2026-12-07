@@ -83,6 +83,16 @@ export const TurnExpectationSchema = z.object({
     minCount: z.number().int().nonnegative().optional(),
     /** Each regex must match at least one artifact path. */
     pathMatches: z.array(z.string()).optional(),
+    /**
+     * What a delivered file must say. Each entry passes when one artifact whose path matches `path`,
+     * read as text, matches every regex in `matches` (case-insensitive; ^ and $ at line ends). A
+     * .docx reads as Word lays it out: `#` headings, `1.` numbered items, `-` bullets, `| a | b |`
+     * table rows with `| --- |` under a header row (e2e/artifact-text.ts).
+     */
+    content: z.array(z.object({
+      path: z.string(),
+      matches: z.array(z.string()).min(1),
+    }).strict()).optional(),
   }).strict().optional(),
   /** Wall time of the turn, send to final status. */
   durationMs: z.object({ max: z.number().int().positive() }).strict().optional(),

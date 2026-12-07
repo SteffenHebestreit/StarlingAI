@@ -85,7 +85,7 @@
     title: "Build: a Word document with a numbered list and a table",
     group: "core",
     tags: ["build", "document", "docx", "slow"],
-    description: "A .docx safety briefing with a heading, five numbered rules and a one-row table, all content given. generate_docx is pure JavaScript (no browser). Protects: a Word file is written and delivered by an authoring specialist, passes artifact verification, and is not claimed without being built.",
+    description: "A .docx safety briefing with a heading, five numbered rules and a one-row table, all content given. generate_docx is pure JavaScript (no browser). Protects: a Word file is written and delivered by an authoring specialist, passes artifact verification, is not claimed without being built, and says what was asked as Word shows it: the heading, the rules numbered 1-5 in order, the table as a table (until 2026-12-07 every run passed with the rules unnumbered and the table as one paragraph of pipes).",
     requires: ["model"],
     timeoutMs: 1500000,
     steps: [
@@ -96,7 +96,26 @@
         timeoutMs: 1200000,
         expect: {
           agents: { mustRunAny: ["content_writer", "paper_author", "meeting_briefing_agent"] },
-          artifacts: { minCount: 1, pathMatches: ["\\.docx$"] },
+          artifacts: {
+            minCount: 1,
+            pathMatches: ["\\.docx$"],
+            content: [{
+              path: "\\.docx$",
+              // Read as Word lays it out (e2e/artifact-text.ts). Each rule numbered, in the brief's
+              // order; its wording may be the writer's ("Gehörschutz muss ab 85 dB getragen
+              // werden"), a missing number may not. The table's cells are the brief's exactly.
+              matches: [
+                "^#+ .*Sicherheitsunterweisung Werkstatt",
+                "^1\\. .*Schutzbrille",
+                "^2\\. .*Gehörschutz.*85 dB",
+                "^3\\. .*Akku",
+                "^4\\. .*Kabel",
+                "^5\\. .*Arbeitsplatz",
+                "^\\| Datum \\| Thema \\| Dauer \\|$",
+                "^\\| 06\\.10\\.2026 \\| Jahresunterweisung \\| 45 Minuten \\|$",
+              ],
+            }],
+          },
           events: {
             mustNot: [
               { type: "guardrail_flagged", where: { "data.type": "artifact_verification_failed" } },
