@@ -814,6 +814,15 @@ export function salvageToolCallArguments(raw: string | undefined | null): Record
   const cleaned = tryParse(s);
   if (cleaned) return cleaned;
 
+  // An object that lost only its opening brace (`"task":"…","agentName":"…"}`, which a server
+  // streamed after a named tool-call prefill). Before the balanced extraction below, which on
+  // this shape would find the first `{` INSIDE a string value — code or JSON quoted in the
+  // task — and could hand back that inner object as the arguments.
+  if (s.startsWith('"')) {
+    const reopened = tryParse(`{${s}`);
+    if (reopened) return reopened;
+  }
+
   // Extract the first balanced {…} object, honoring strings/escapes so braces
   // inside string values don't throw off the depth count.
   const start = s.indexOf("{");
@@ -2795,7 +2804,9 @@ export class LMStudioProvider {
     )) as Stream<ChatCompletionChunk>;
     const headersAt = Date.now();
 
-    const toolCallBuffers = new Map<number, { id: string; name: string; args: string }>();
+    // `openBraceOwed`: the arguments object of a NAMED-prefilled call is opened by the prefill, and
+    // the server does not stream that `{` (see the tool_calls branch below).
+    const toolCallBuffers = new Map<number, { id: string; name: string; args: string; openBraceOwed: boolean }>();
     let collectedFinishReason: string | undefined;
     let collectedUsage: StreamChunk["usage"] | undefined;
     let collectedTimings: ServerCallTimings | undefined;
@@ -3000,14 +3011,29 @@ export class LMStudioProvider {
             if (!toolCallBuffers.has(idx)) {
               const id = tc.id ?? `tc_${idx}`;
               const name = tc.function?.name ?? "";
-              toolCallBuffers.set(idx, { id, name, args: "" });
+              // THE NAMED PREFILL'S MISSING BRACE. Measured 2026-12-07 on llama-server (qwen-xml,
+              // Qwen4): after `<tool_call>\n<function=NAME>\n` as the trailing assistant message,
+              // the stream's first tool-call chunk carries the name but not the `{` that opens
+              // the arguments — every later chunk is there, down to the closing `}`. Without the
+              // prefill, with the bare opener, and on a non-streamed call the `{` arrives. So
+              // every forced --agent delegation came back as `"task":"…","agentName":"…"}`,
+              // failed to parse, and the main answered in the agent's place (60 of 60 forced
+              // delegations in the Phase 4 lab). Owed only by the call the prefill opened, the
+              // first; restored only while the arguments do not open with one themselves, so a
+              // server that streams it is left as it is.
+              toolCallBuffers.set(idx, { id, name, args: "", openBraceOwed: prefill?.kind === "named" && toolCallBuffers.size === 0 });
               progress.toolCallStarted = true;
               yield { type: "tool_call_start", toolCallId: id, toolName: name };
             }
             const buf = toolCallBuffers.get(idx)!;
-            if (tc.function?.arguments) {
-              buf.args += tc.function.arguments;
-              yield { type: "tool_call_delta", toolCallId: buf.id, argumentsDelta: tc.function.arguments };
+            let argumentsDelta = tc.function?.arguments;
+            if (argumentsDelta && buf.openBraceOwed && argumentsDelta.trim()) {
+              if (!argumentsDelta.trimStart().startsWith("{")) argumentsDelta = `{${argumentsDelta}`;
+              buf.openBraceOwed = false;
+            }
+            if (argumentsDelta) {
+              buf.args += argumentsDelta;
+              yield { type: "tool_call_delta", toolCallId: buf.id, argumentsDelta };
             }
           }
         }
