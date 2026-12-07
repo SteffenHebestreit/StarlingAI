@@ -104,7 +104,7 @@ Every public schema field, where it is declared, and how many production files r
 | `confidenceDemotion` | packages/core/src/config/schemas/retrieval.ts:141 | 1 |
 | `confidenceMinScoreGap` | packages/core/src/config/schemas/retrieval.ts:147 | 1 |
 | `confidenceMinTopRerank` | packages/core/src/config/schemas/retrieval.ts:155 | 1 |
-| `config` | packages/core/src/config/schema.ts:1357 | 365 |
+| `config` | packages/core/src/config/schema.ts:1357 | 366 |
 | `configRemovals` | packages/core/src/config/schema.ts:1973 | 3 |
 | `configureTimeoutMs` | packages/core/src/config/schemas/multimodal.ts:266 | 1 |
 | `consentCheck` | packages/core/src/config/schema.ts:1386 | 1 |
@@ -187,7 +187,7 @@ Every public schema field, where it is declared, and how many production files r
 | `engramBaseUrl` | packages/core/src/config/schemas/retrieval.ts:92 | 2 |
 | `env` | packages/core/src/config/schema.ts:807 | 136 |
 | `errorMatches` | packages/core/src/config/schema.ts:1688 | 3 |
-| `evidence` | packages/core/src/config/schema.ts:1940 | 134 |
+| `evidence` | packages/core/src/config/schema.ts:1940 | 135 |
 | `evidenceAnchoringLengthScaled` | packages/core/src/config/schemas/orchestration.ts:312 | 1 |
 | `evidenceAnchoringOnGatheredEvidence` | packages/core/src/config/schemas/orchestration.ts:292 | 1 |
 | `excludeDelegationWaitFromTurnBudget` | packages/core/src/config/schemas/orchestration.ts:587 | 3 |
@@ -264,7 +264,7 @@ Every public schema field, where it is declared, and how many production files r
 | `leanToolCatalog` | packages/core/src/config/schema.ts:2072 | 3 |
 | `ledger` | packages/core/src/config/schemas/decisions.ts:120 | 63 |
 | `legacyAgentRoute` | packages/core/src/config/schema.ts:787 | 1 |
-| `levels` | packages/core/src/config/schemas/models.ts:51 | 24 |
+| `levels` | packages/core/src/config/schemas/models.ts:51 | 25 |
 | `liftMinSamplesPerArm` | packages/core/src/config/schema.ts:1755 | 1 |
 | `loginUrl` | packages/core/src/config/schema.ts:918 | 7 |
 | `loopAwareDelegation` | packages/core/src/config/schemas/orchestration.ts:567 | 8 |
@@ -385,7 +385,7 @@ Every public schema field, where it is declared, and how many production files r
 | `planFirst` | packages/core/src/config/schemas/orchestration.ts:21 | 1 |
 | `planRoundFold` | packages/core/src/config/schemas/orchestration.ts:65 | 10 |
 | `plugins` | packages/core/src/config/schema.ts:2262 | 17 |
-| `points` | packages/core/src/config/schemas/decisions.ts:75 | 75 |
+| `points` | packages/core/src/config/schemas/decisions.ts:75 | 76 |
 | `pollIntervalMs` | packages/core/src/config/schemas/channels.ts:66 | 4 |
 | `port` | packages/core/src/config/schema.ts:384 | 43 |
 | `presencePenalty` | packages/core/src/config/schemas/models.ts:72 | 1 |
