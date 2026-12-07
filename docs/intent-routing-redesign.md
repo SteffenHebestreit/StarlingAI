@@ -994,6 +994,19 @@ was written, e.g. `Contents: heading 1 "…"; numbered list, 5 items; table, 2 r
 row is the header).`, and names any block that wrote nothing. That summary is what showed the table
 problem in the lab: a run reported "1 paragraph" where the table should be.
 
+Two gaps let this pass unseen, and both are closed. An e2e scenario could only check that a file
+was delivered, not what it says. `artifacts.content` now reads a delivered .docx, .pptx or text
+file as Markdown-like text (headings, numbered items, `|` table rows) and matches patterns against
+it. The .docx scenario fails on every earlier build and passes on the fixed one. Second, a
+specialist that builds its file with a script in `run_script` or `shell_exec` wrote a file that
+nothing reported. In the lab a coder assembled a .docx's zip and XML by hand, as the sandbox has no
+python-docx. The two tools now compare the files their sandbox can write
+before and after a successful run. The new or changed documents, tables, images, audio, video and
+archives become the result's artifacts, at most eight, and the model is told which they are. A
+delegation that built its file this way no longer counts as one that only narrated. An Office file
+exported as an artifact is also downloaded now: its content type contains "xml", so its preview
+was the text of its zip bytes.
+
 **Nothing pinned which branch production takes.** Every test passed `blendMode` explicitly, so
 changing the schema default back to `"admission"` would have left the suite green while
 restoring the defect. Pinned.

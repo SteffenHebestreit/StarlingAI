@@ -60,6 +60,13 @@ describe("generators that write into the workspace", () => {
     expect(looksLikeArtifactDeliverableMiss(DELIVERABLE_TASK, stats, agent(["generate_image", "write_file"]), ASKED_FOR_FILE)).toBe(false);
   });
 
+  it("does not call a document a script built a deliverable MISS", () => {
+    // run_script reports the files its run wrote as artifacts (sandbox-produced-files.ts).
+    const stats = { toolCount: 1, toolNames: ["run_script"], terminalState: "completed", outcome: "success" };
+    const task = "Erstelle eine Word-Datei mit der Sicherheitsunterweisung.";
+    expect(looksLikeArtifactDeliverableMiss(task, stats, agent(["run_script", "write_file"]), ASKED_FOR_FILE)).toBe(false);
+  });
+
   it("still catches an agent that narrated and called NOTHING — the control that matters", () => {
     // This is the behaviour the set exists for, and widening it must not blunt it.
     const stats = { toolCount: 0, toolNames: [], terminalState: "completed", outcome: "success" };

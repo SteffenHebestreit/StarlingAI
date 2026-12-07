@@ -37,6 +37,13 @@ vi.mock("node:child_process", () => {
   return { execFile };
 });
 
+// The workspaces here are a gateway's paths, not this host's. What a run wrote is a walk of the
+// real directory, checked in sandbox-produced-files.test.ts, not here.
+vi.mock("../tools/sandbox-produced-files.js", () => ({
+  snapshotSandboxWritableFiles: vi.fn(async () => ({ files: new Map(), complete: true })),
+  producedSince: vi.fn(async () => null),
+}));
+
 // Hoisted with the mock below: the node:fs mock closes over these, and it is already called
 // while the imports above load — the product module reads product.json (existsSync) on its
 // first import, before a const declared in this module's body exists.
