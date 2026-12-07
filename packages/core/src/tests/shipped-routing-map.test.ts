@@ -16,7 +16,8 @@ import { loadWorkspaceAgents, WORKSPACE_AGENTS_DIR } from "./support/workspace-s
  * core-build-artifact-html-chart). This file reads the shipped shard as the loader does and pins:
  *  - one bullet routes a chart of numbers in hand to chart_designer and names generate_chart_html;
  *  - every generate_* tool a bullet names is held by an agent that bullet routes to;
- *  - the content_writer bullet for sites and decks is still there.
+ *  - the content_writer bullet for sites and decks is still there;
+ *  - one bullet routes Word, PowerPoint and PDF files to content_writer, not to the sandbox.
  * And chart_designer, the agent the chart bullet names, lists in its description and its prompt exactly
  * the chart types generate_chart_html draws: they promised area, scatter and combo charts, which the
  * tool's chart_type enum does not have.
@@ -68,9 +69,36 @@ describe("the shipped orchestrator routing map", () => {
   });
 
   it("still routes sites and decks to content_writer with its assemblers", () => {
-    const toWriter = routingBullets().filter((bullet) => routedAgents(bullet)[0] === "content_writer");
+    const toWriter = routingBullets().filter((bullet) => routedAgents(bullet)[0] === "content_writer" && namedGenerators(bullet).includes("generate_website"));
     expect(toWriter).toHaveLength(1);
     expect(namedGenerators(toWriter[0]!)).toEqual(expect.arrayContaining(["generate_website", "generate_presentation"]));
+  });
+
+  // Without the discovery capsule (it misses its budget when a long German request is slow to
+  // translate) the orchestrator routes from this map alone. With no bullet for a Word file it
+  // planned "a python-docx script" for coder in 3 of 4 lab runs; with this one, 0 of 4
+  // (2026-12-07). The sandbox those two agents run in has neither the library nor a network.
+  it("routes Word, PowerPoint and PDF files to content_writer and keeps them out of the sandbox", () => {
+    const toOffice = routingBullets().filter((bullet) => bullet.includes(".docx"));
+    expect(toOffice).toHaveLength(1);
+    const bullet = toOffice[0]!;
+    expect(routedAgents(bullet)).toEqual(["content_writer"]);
+    for (const tool of ["generate_docx", "generate_pptx", "render_pdf"]) {
+      expect(bullet).toContain(tool);
+      expect(agents["content_writer"]?.tools).toContain(tool);
+    }
+    expect(bullet).toMatch(/Not coder or shell_agent: their sandbox has no Office or PDF library \(no python-docx\) and no network/);
+  });
+});
+
+describe("the sandbox's own agents know it has no Office library", () => {
+  // The same fact where those agents read it: a coder handed a Word file anyway spent its
+  // iterations on `pip install python-docx` against a sandbox without network.
+  it.each(["coder", "shell_agent"])("%s says so in its prompt and names content_writer's tools", (name) => {
+    const prompt = agents[name]?.systemPrompt ?? "";
+    expect(prompt).toMatch(/no network and no Office or PDF library \(no python-docx/);
+    expect(prompt).toMatch(/content_writer's/);
+    expect(prompt).toContain("generate_docx");
   });
 });
 
