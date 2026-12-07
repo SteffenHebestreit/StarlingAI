@@ -9,7 +9,7 @@ import { ModelEndpointRedirectError } from "./endpoint-policy.js";
 import type { ChatCompletion, ChatCompletionChunk, ChatCompletionMessageParam, ChatCompletionTool } from "openai/resources/chat/completions";
 import type { Stream } from "openai/streaming";
 import { childLogger } from "../logger.js";
-import type { ModelConfig, ModelSamplingMode, ToolCallPrefillSyntax } from "../config/schema.js";
+import type { ModelConfig, ModelSamplingMode, ModelThinkingProfile, ToolCallPrefillSyntax } from "../config/schema.js";
 import { resolveModelProfile } from "./model-profiles.js";
 import { resolveStreamTotalCapMs } from "./stream-budget.js";
 import { wireHeadSignature, type PromptHeadSignature } from "./prompt-head.js";
@@ -873,8 +873,9 @@ function samplingFromMode(mode: ModelSamplingMode | undefined, fallbackTemperatu
  * `sampling` block (providers/model-profiles.ts). Null when the profile recommends nothing, or,
  * on a toggle-mechanism model, when the config does not say whether thinking is on.
  *
- * Built in: Qwen up to 3.7 and Qwen4 0.6 / 0.95 thinking, 0.7 / 0.80 non-thinking (the "qwen"
- * profile); Qwen 3.8 raised the thinking-mode temperature to 1.0 ("qwen-effort").
+ * Built in: Qwen up to 3.7 0.6 / 0.95 thinking, 0.7 / 0.80 non-thinking (the "qwen" profile);
+ * Qwen 3.8 raised the thinking-mode temperature to 1.0 ("qwen-effort"); Qwen4 keeps the "qwen"
+ * values ("qwen4" sets none: its card's were measured and not adopted, docs/model-profiles.md).
  */
 export function recommendedQwenSampling(
   modelId: string,
@@ -885,7 +886,7 @@ export function recommendedQwenSampling(
   let thinkingOn: boolean;
   if (profile.thinking.mechanism === "effort") {
     // Thinking is on for a graded-effort model unless the level asked for is "none".
-    const level = cfg.reasoningEffort ?? (cfg.enableThinking === false ? profile.thinking.toggleOff ?? "none" : undefined);
+    const level = effortLevelFor(profile.thinking, cfg) ?? (cfg.enableThinking === false ? "none" : undefined);
     thinkingOn = level !== "none";
   } else {
     if (cfg.enableThinking === undefined) return null;
@@ -1054,8 +1055,8 @@ export function readServerTimings(raw: unknown): ServerCallTimings | undefined {
 /**
  * The family a model's resolved profile amounts to, by the mechanism it uses — a label for logs,
  * tests and the profile page; the provider itself reads the profile (resolveThinkingControls).
- * A graded effort with a system line is gpt-oss; a graded effort without one is Qwen 3.8+; a
- * toggle on `enable_thinking` is Qwen up to 3.7 / Qwen4 / GLM / Gemma 4; a toggle on any other
+ * A graded effort with a system line is gpt-oss; a graded effort without one is Qwen 3.8+ or
+ * Qwen4; a toggle on `enable_thinking` is Qwen up to 3.7 / GLM / Gemma 4; a toggle on any other
  * key is DeepSeek's.
  */
 export function detectThinkingFamily(modelId: string): ThinkingFamily {
@@ -1358,6 +1359,33 @@ interface StreamPrefillAttempt {
 }
 
 /**
+ * The abstract level a call stands for on an "effort" profile: the pinned level, else what the
+ * boolean toggle stands for (toggleOn / toggleOff).
+ *
+ * `vetoLevels` works as on the toggle mechanism: with `enableThinking: false`, a pinned level
+ * outside them gives way to the off-switch (toggleOff), and one inside them keeps thinking on.
+ * The low effort tier pins { enableThinking: false, reasoningEffort: "low" } for "the least work
+ * that answers it"; on a profile that sends "low" as something heavier (the built-in "qwen4"
+ * sends it as "high"), the pin alone would make the cheapest tier think hardest. Without
+ * vetoLevels the pin always wins, as before (the "qwen-effort" and "gpt-oss" built-ins).
+ */
+function effortLevelFor(
+  thinking: Pick<ModelThinkingProfile, "vetoLevels" | "toggleOn" | "toggleOff">,
+  cfg: { enableThinking?: boolean; reasoningEffort?: ReasoningEffort },
+): ReasoningEffort | undefined {
+  const pinned = cfg.reasoningEffort;
+  const vetoes = thinking.vetoLevels;
+  if (cfg.enableThinking === false && pinned !== undefined && vetoes && !vetoes.includes(pinned)) {
+    return thinking.toggleOff ?? undefined;
+  }
+  return pinned
+    ?? (cfg.enableThinking === false ? thinking.toggleOff
+      : cfg.enableThinking === true ? thinking.toggleOn
+        : undefined)
+    ?? undefined;
+}
+
+/**
  * The thinking controls for one call: what the config asks for (enableThinking, reasoningEffort),
  * put into the terms of the model's profile (providers/model-profiles.ts). Pure + exported for
  * testing. The two mechanisms, and why each built-in profile is set as it is, are below.
@@ -1369,13 +1397,9 @@ export function resolveThinkingControls(
   const thinking = resolveModelProfile(modelId).thinking;
   switch (thinking.mechanism) {
     case "effort": {
-      // Explicit effort wins; otherwise map the boolean toggle onto the ladder (toggleOn /
-      // toggleOff). A level the profile maps to nothing sends nothing: the model's default.
-      const level = cfg.reasoningEffort
-        ?? (cfg.enableThinking === false ? thinking.toggleOff
-          : cfg.enableThinking === true ? thinking.toggleOn
-            : undefined)
-        ?? undefined;
+      // A pinned level, or what the boolean toggle stands for (effortLevelFor). A level the
+      // profile maps to nothing sends nothing: the model's default.
+      const level = effortLevelFor(thinking, cfg);
       if (!level) return {};
       const wire = thinking.levels?.[level] ?? undefined;
       if (!wire) return {};

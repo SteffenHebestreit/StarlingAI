@@ -12,5 +12,20 @@
       "timeoutMs": 30000,
       "maxRetries": 3
     }
+  },
+  "models": {
+    "profiles": {
+      // The cluster's `qwen` selector (the primary, the routing tier and image analysis) serves
+      // Qwen4-35B-A3B since 2026-12-04. The id hides the version, so it is named here: it takes
+      // the built-in "qwen4" profile (reasoning_effort high by default and never low, the qwen
+      // sampling; packages/core/src/providers/model-profiles.ts). Versioned ids such as
+      // `qwen4-35b-a3b` match the built-in on their own. When the selector moves to another model,
+      // change or drop this entry; `sai models probe qwen` measures what the new one takes.
+      "qwen-selector": {
+        "description": "The cluster's `qwen` selector serves Qwen4-35B-A3B.",
+        "match": ["qwen"],
+        "extends": "qwen4"
+      }
+    }
   }
 }

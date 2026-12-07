@@ -17,15 +17,16 @@ A llama-swap selector such as `qwen` hides the model behind it. When the cluster
 
 ## Built-in profiles
 
-The built-ins reproduce what the id tests used to decide. `src/tests/model-profiles.test.ts` holds them to a verbatim copy of the old functions, over 40 ids and every combination of `enableThinking` and `reasoningEffort`.
+The built-ins reproduce what the id tests used to decide. `src/tests/model-profiles.test.ts` holds them to a verbatim copy of the old functions, over 40 ids and every combination of `enableThinking` and `reasoningEffort`. The one deliberate exception is `qwen4`, which no id test ever decided; the test names the ids it takes out of the comparison.
 
 | Name | Matches | What it sets |
 |------|---------|--------------|
-| `qwen` | `*qwen*` | Thinking: on/off toggle on `enable_thinking`. Off also sends `reasoning_effort: "none"`. `medium`, `high` and `xhigh` veto an off-switch. Sampling: thinking 0.6 / 0.95, non-thinking 0.7 / 0.8. Vision: thinking off. |
+| `qwen` | `*qwen*` | Qwen3 up to 3.7. Thinking: on/off toggle on `enable_thinking`. Off also sends `reasoning_effort: "none"`. `medium`, `high` and `xhigh` veto an off-switch. Sampling: thinking 0.6 / 0.95, non-thinking 0.7 / 0.8. Vision: thinking off. |
 | `glm` | `*glm*` | The same `enable_thinking` toggle. |
 | `gemma` | `*gemma*` | No system role: the instructions go into the first user message. |
 | `gemma-4` | `*gemma-4*` | The `enable_thinking` toggle. Vision: thinking off. |
 | `qwen-effort` | `/qwen-?3\.(?:[89]\|\d{2,})/i` | Graded `reasoning_effort`. `high` is sent as `xhigh`, because Qwen 3.8 has no `high`. On means `medium`, off means `none`. Sampling: thinking 1.0 / 0.95, non-thinking 0.7 / 0.8. |
+| `qwen4` | `/qwen-?4(?!\d)/i` | Qwen4. `reasoning_effort` only, never the toggle: the template answers the toggle next to a level with HTTP 500, and `medium` with 400. Every thinking call goes out at `high`, the template's default: on, `low`, `medium` and `high` all send `high`, because low reasoning has issues on this version. `xhigh` stays `xhigh`, off is `none`, which the server renders exactly as the template's `off`. `vetoLevels` medium / high / xhigh, so the low effort tier keeps its off-switch. No sampling of its own: the `qwen` values hold (the card's were measured and not adopted, see below). Vision: thinking off (from `qwen`). |
 | `deepseek` | `*deepseek*` | Toggle on `chat_template_kwargs.thinking`. It is never sent as `false`, because that corrupts the answer. |
 | `gpt-oss` | `*gpt-oss*`, `*gpt_oss*` | `reasoning_effort` low / medium / high (`xhigh` → `high`, `none` → `low`). It also goes out as a `Reasoning: <level>` system line. |
 | `gemma-4-e4b-it` | `*gemma-4-e4b-it*` | The compact-execution block in sub-agent prompts. |
@@ -33,7 +34,7 @@ The built-ins reproduce what the id tests used to decide. `src/tests/model-profi
 
 No built-in names a tool-call prefill. A name match is no proof that the server's tool-call grammar takes the opener. The per-id `ModelConfig.toolCallPrefill` map stays the place for that, and a profile's `toolCalls.prefill` only applies where the map names nothing.
 
-The Qwen4 selector (`qwen`, `qwen4-35b-a3b`) currently falls under `qwen`: on/off only. Its template takes `reasoning_effort` `low` / `high` / `xhigh` / `none` and answers `medium` with HTTP 400. Graded effort for it is a config profile; the example below shows one. Whether it pays off is measured before it ships.
+A versioned Qwen4 id such as `qwen4-35b-a3b` gets `qwen4` by itself. The cluster's `qwen` selector does not, because the id hides the version, so this deployment's config names it (`config/providers/10-providers.jsonc`, below). `qwen4` was adopted after a lab A/B against the `qwen` toggle; see [How the qwen4 profile was measured](#how-the-qwen4-profile-was-measured).
 
 ## How profiles combine
 
@@ -68,6 +69,7 @@ The resolved profile records which profile set each field (`sources`, e.g. `"sam
           "toggleKey": "enable_thinking",      // the chat_template_kwargs key
           "sendOff": true,                     // send the flag as false when thinking is off
           "offEffort": "none",                 // reasoning_effort sent with the off-switch
+          // toggle and effort
           "vetoLevels": ["medium", "high", "xhigh"], // levels that keep an off-switch from going out
           // effort
           "levels": { "none": "none", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh" },
@@ -95,6 +97,7 @@ The resolved profile records which profile set each field (`sources`, e.g. `"sam
 
 - `toggle` sends an on/off flag in `chat_template_kwargs` and never sends a graded level.
 - `effort` sends `reasoning_effort` with the value `levels` gives for the level asked for. A level left out of `levels` (or `null`) sends nothing, so the model keeps its default.
+- `vetoLevels` works on both. With `enableThinking: false`, a pinned level inside the list keeps thinking on, and a pinned level outside it gives way to the off-switch (`toggleOff` on `effort`). The low effort tier pins `{ enableThinking: false, reasoningEffort: "low" }`, so on `qwen4` it goes out as `none`, not as `high`. An `effort` profile without `vetoLevels` lets the pin win, as `qwen-effort` and `gpt-oss` do.
 - A level the endpoint refuses with HTTP 400 is remembered for that endpoint **and model**, and the next call steps down. Before 2026-12-04 that memory was kept per server, so on llama-swap one model's refusal stepped down every model.
 
 **Sampling.**
@@ -108,36 +111,25 @@ The resolved profile records which profile set each field (`sources`, e.g. `"sam
 
 **Vision.** `vision.disableThinking` sends `enable_thinking: false` on image-analysis calls. A thinking model can otherwise spend the whole budget reasoning and return no description.
 
-## Example: Qwen4 with graded effort and its card's sampling
+## Example: naming a selector
+
+A llama-swap selector carries no version, so no built-in can tell what it serves. This deployment names its `qwen` selector in `config/providers/10-providers.jsonc`:
 
 ```jsonc
 {
   "models": {
     "profiles": {
-      "qwen4": {
-        "description": "Qwen4-35B-A3B on llama-swap: graded effort, the model card's sampling.",
-        "match": ["qwen", "qwen4", "qwen4-*"],
-        "thinking": {
-          "mechanism": "effort",
-          "levels": { "none": "none", "low": "low", "high": "high", "xhigh": "xhigh" },
-          "toggleOff": "none"
-        },
-        "sampling": {
-          "thinking":    { "temperature": 1.0, "topP": 0.95, "topK": 20 },
-          "nonThinking": { "temperature": 0.7, "topP": 0.8, "topK": 20, "presencePenalty": 1.5 }
-        }
+      "qwen-selector": {
+        "description": "The cluster's `qwen` selector serves Qwen4-35B-A3B.",
+        "match": ["qwen"],
+        "extends": "qwen4"
       }
     }
   }
 }
 ```
 
-With this profile:
-
-- `reasoningEffort: "high"` sends `reasoning_effort: "high"`.
-- `medium` sends nothing, so the model keeps its default, which is `high`.
-- `enableThinking: false` sends `reasoning_effort: "none"`.
-- `enable_thinking` is never combined with a graded level, which Qwen4 answers with HTTP 500.
+`extends` takes every field of `qwen4` but not its match, so the entry applies to `qwen` (and `lmstudio/qwen`) only. `sai models list` shows it as `builtin:qwen + builtin:qwen4 + config:qwen-selector`. When the selector moves to another model, change or drop the entry, and run `sai models probe qwen` to see what the new model takes. The fingerprint watch below says when that happens.
 
 ## Finding the right profile: `sai models`
 
@@ -196,6 +188,21 @@ The dashboard's **Manage → Models** page (`/models`) shows the same things wit
 
 Reading takes a signed-in user. Saving, taking off, probing and taking a notice off follow the model-preset rule: under multi-user auth they take the `admin` role. The routes are listed in [api.md](api.md#model-profiles).
 
+## How the qwen4 profile was measured
+
+2026-12-07, Qwen4-35B-A3B behind the `qwen` selector. The harness lab ran whole turns (`harness-lab probe`, in the lab container, with its own stores) on the 14 corpus tasks that need no e2e site: the guard and language tasks, the code tasks, live-web research, and four builds (document, chart, deck, diagram). Each arm had its own scratch copy of the compiled config. The arms ran interleaved, the order alternating by round. The live gateway was not touched.
+
+| Arm | What it sent | Runs | Checks passed | Turn s / run | Completion tokens / run | Reasoning chars / run |
+|-----|--------------|------|---------------|--------------|-------------------------|------------------------|
+| A | the `qwen` toggle: `enable_thinking`, thinking 0.6 / 0.95 | 42 | 73.8 % | 39.6 | 1,098 | 769 |
+| B | `high` + the card's sampling (thinking 1.0 / top_k 20, non-thinking top_k 20 / presence_penalty 1.5) | 70 | 72.9 % | 47.8 | 1,501 | 1,358 |
+| C | `high` + the `qwen` sampling (what was adopted) | 28 | 78.6 % | 44.6 | 1,467 | 1,323 |
+
+- **Checks.** The tasks that failed failed in every arm, for reasons no profile touches: the orchestrator answered a static-analysis task itself instead of delegating, and the document build went to the wrong agent. Paired by round, A–B came out 2 : 1 with 39 ties, and B–C 1 : 2 with 25 ties.
+- **The card's sampling.** It did not pass more checks. Its outputs were longer, it reasoned more, and the ungrounded-claim judge flagged more answers: 5 of 70 B runs took a research detour, against 1 of 42 in A and 1 of 28 in C. Against C it took about 10 % more turn time (geometric mean of the paired ratios 0.90 for C/B, not significant at this size). Generation speed was the same in every arm, 46–57 tokens per second. So the card's sampling was not adopted.
+- **Explicit `high`.** Measured on the server with `sai models probe qwen --parts thinking --repeats 3` on the same prompt: no control about 520 reasoning chars, `enable_thinking: true` about 545, `reasoning_effort: "high"` about 690, `xhigh` about 690, `low` about 240. So the template's default is not what the toggle gets, and `high` has to be sent. `medium` is answered with 400, and the toggle next to a level with 500. `none` and the template's `off` render the same prompt (same prompt_tokens, 0 reasoning).
+- **`low`.** Not sent: low reasoning has issues on this version. The low effort tier keeps `none` through `vetoLevels`; the lab tasks run at the default tier, so the tier itself was not part of the A/B.
+
 ## What comes next
 
-- A Qwen4 profile (graded effort, the card's sampling), adopted only after an eval.
+- Image generation and the reranker as model profiles.
