@@ -14,6 +14,7 @@ import {
   Document as DocxDocument,
   HeadingLevel,
   ImageRun,
+  LevelFormat,
   Packer,
   Paragraph,
   Table,
@@ -97,6 +98,25 @@ interface DocxBlock {
   alignment?: "left" | "center" | "right";
 }
 
+/**
+ * The numbering every "numbered" block points at. A paragraph's numbering reference resolves only
+ * against a definition the document declares: without one, docx wrote the placeholder
+ * `{starlingai-numbered-0}` where Word expects a number, and the list came out without numbers.
+ */
+const NUMBERED_LIST_REFERENCE = "starlingai-numbered";
+const DOCX_NUMBERING = {
+  config: [{
+    reference: NUMBERED_LIST_REFERENCE,
+    levels: [{
+      level: 0,
+      format: LevelFormat.DECIMAL,
+      text: "%1.",
+      alignment: AlignmentType.START,
+      style: { paragraph: { indent: { left: 720, hanging: 360 } } },
+    }],
+  }],
+};
+
 registerTool({
   name: "generate_docx",
   description:
@@ -112,11 +132,11 @@ registerTool({
       },
       content: {
         type: "string",
-        description: "Markdown-like body. Used when 'blocks' is not provided. Headings (#..######), paragraphs (blank-line-separated), bullets (-/*), and numbered lists (1.) are recognized. For richer layout (tables, images, page breaks) pass 'blocks' instead.",
+        description: "Markdown-like body. Used when 'blocks' is not provided. Headings (#..######), paragraphs (blank-line-separated), bullets (-/*), numbered lists (1.) and pipe tables (a header row, then a | --- | row) are recognized. For images or page breaks pass 'blocks' instead.",
       },
       blocks: {
         type: "array",
-        description: "Structured block list. Each: {type, ...}. Supported types: heading (level, text, alignment), paragraph (text, alignment), bullets (items[]), numbered (items[]), table (rows[][]), image (imagePathBase64, imageMime, imageWidthPt, imageHeightPt), page_break.",
+        description: "Structured block list. Each: {type, ...}. Supported types: heading (level, text, alignment), paragraph (text, alignment), bullets (items[]), numbered (items[]), table (rows[][], the first row is the header row), image (imagePathBase64, imageMime, imageWidthPt, imageHeightPt), page_break.",
         items: { type: "object" },
       },
       author: {
@@ -156,14 +176,27 @@ registerTool({
       : markdownToBlocks(content);
 
     const paragraphs: (Paragraph | Table)[] = [];
+    // What was written, block by block, for the result: the writer's evidence of what the file
+    // holds, which read_file cannot show it for a .docx.
+    const written: DocxBlock[] = [];
+    const skipped: string[] = [];
     if (title && (renderableBlocks.length === 0 || renderableBlocks[0]?.type !== "heading" || renderableBlocks[0]?.level !== 1)) {
       paragraphs.push(buildHeadingParagraph(title, 1, "left"));
+      written.push({ type: "heading", level: 1, text: title });
     }
+    let numberedLists = 0;
     for (const block of renderableBlocks) {
       try {
-        const built = buildBlock(block);
-        if (Array.isArray(built)) paragraphs.push(...built);
-        else if (built) paragraphs.push(built);
+        // Each numbered list is its own instance, so the next one starts at 1 again.
+        const built = buildBlock(block, block?.type === "numbered" ? numberedLists : 0);
+        const parts = Array.isArray(built) ? built : built ? [built] : [];
+        if (parts.length === 0) {
+          skipped.push(String(block?.type ?? "untyped"));
+          continue;
+        }
+        paragraphs.push(...parts);
+        written.push(block);
+        if (block.type === "numbered") numberedLists++;
       } catch (err) {
         return fail(`block render failed: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -174,6 +207,7 @@ registerTool({
       const doc = new DocxDocument({
         creator: author || PRODUCT.name,
         title: title || undefined,
+        numbering: DOCX_NUMBERING,
         sections: [{ properties: {}, children: paragraphs }],
       });
       buffer = await Packer.toBuffer(doc);
@@ -191,7 +225,7 @@ registerTool({
 
     return {
       success: true,
-      output: `DOCX saved to ${resolvedRes.relativePath} (${buffer.byteLength} bytes).`,
+      output: `DOCX saved to ${resolvedRes.relativePath} (${buffer.byteLength} bytes). ${describeDocxContents(written, skipped)}`,
       metadata: {
         artifactKind: "document",
         outputPath: resolvedRes.relativePath,
@@ -242,6 +276,19 @@ function markdownToBlocks(md: string): DocxBlock[] {
       blocks.push({ type: "bullets", items });
       continue;
     }
+    const header = tableHeaderAt(lines, i);
+    if (header) {
+      flushPara();
+      const rows: string[][] = [header];
+      i += 2;
+      while (i < lines.length && (lines[i] ?? "").includes("|") && !/^\s*$/.test(lines[i] ?? "")) {
+        const cells = splitTableRow(lines[i] ?? "");
+        rows.push(header.map((_, column) => cells[column] ?? ""));
+        i++;
+      }
+      blocks.push({ type: "table", rows });
+      continue;
+    }
     if (/^\s*\d+\.\s+/.test(line)) {
       flushPara();
       const items: string[] = [];
@@ -259,8 +306,82 @@ function markdownToBlocks(md: string): DocxBlock[] {
   return blocks;
 }
 
-function buildBlock(block: DocxBlock): Paragraph | Table | Paragraph[] | null {
-  switch (block.type) {
+const TABLE_SEPARATOR_CELL_RE = /^\s*:?-{3,}:?\s*$/;
+
+/** A Markdown table row's cells, without the outer pipes; `\|` stays a literal pipe in a cell. */
+function splitTableRow(line: string): string[] {
+  let row = line.trim();
+  if (row.startsWith("|")) row = row.slice(1);
+  if (row.endsWith("|") && !row.endsWith("\\|")) row = row.slice(0, -1);
+  return row.split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|"));
+}
+
+/**
+ * The header cells when a Markdown pipe table starts at `lines[at]`: a row with a pipe, then a
+ * separator row (`| --- | :---: |`) with a pipe and as many cells. Models write tables this way
+ * in `content`; without this they came out as one paragraph of pipes.
+ */
+function tableHeaderAt(lines: readonly string[], at: number): string[] | null {
+  const line = lines[at] ?? "";
+  const separator = lines[at + 1] ?? "";
+  if (!line.includes("|") || !separator.includes("|")) return null;
+  const separatorCells = splitTableRow(separator);
+  if (!separatorCells.every((cell) => TABLE_SEPARATOR_CELL_RE.test(cell))) return null;
+  const header = splitTableRow(line);
+  return header.length === separatorCells.length ? header : null;
+}
+
+const CONTENTS_TEXT_CHARS = 60;
+const CONTENTS_MAX_PARTS = 20;
+
+function clip(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > CONTENTS_TEXT_CHARS ? `${flat.slice(0, CONTENTS_TEXT_CHARS - 1)}…` : flat;
+}
+
+/**
+ * The written document's structure in one line, e.g. `Contents: heading 1 "Title"; numbered list,
+ * 5 items; table, 2 rows × 3 columns (first row is the header).` Runs of paragraphs count as one
+ * part. Blocks that rendered nothing are named, so a dropped table shows up as dropped.
+ */
+function describeDocxContents(written: readonly DocxBlock[], skipped: readonly string[] = []): string {
+  const parts: string[] = [];
+  let paragraphRun = 0;
+  const flushParagraphs = () => {
+    if (paragraphRun > 0) parts.push(paragraphRun === 1 ? "1 paragraph" : `${paragraphRun} paragraphs`);
+    paragraphRun = 0;
+  };
+  for (const block of written) {
+    if (block.type === "paragraph") {
+      paragraphRun++;
+      continue;
+    }
+    flushParagraphs();
+    switch (block.type) {
+      case "heading": parts.push(`heading ${block.level ?? 1} "${clip(block.text ?? "")}"`); break;
+      case "bullets": parts.push(`bulleted list, ${block.items?.length ?? 0} items`); break;
+      case "numbered": parts.push(`numbered list, ${block.items?.length ?? 0} items`); break;
+      case "table": {
+        const rows = block.rows ?? [];
+        parts.push(`table, ${rows.length} rows × ${rows[0]?.length ?? 0} columns (first row is the header)`);
+        break;
+      }
+      case "image": parts.push("image"); break;
+      case "page_break": parts.push("page break"); break;
+    }
+  }
+  flushParagraphs();
+  const shown = parts.length > CONTENTS_MAX_PARTS
+    ? [...parts.slice(0, CONTENTS_MAX_PARTS), `… ${parts.length - CONTENTS_MAX_PARTS} more`]
+    : parts;
+  const contents = `Contents: ${shown.join("; ") || "nothing"}.`;
+  return skipped.length > 0
+    ? `${contents} Not written, empty or of an unknown type: ${skipped.join(", ")}.`
+    : contents;
+}
+
+function buildBlock(block: DocxBlock, listInstance = 0): Paragraph | Table | Paragraph[] | null {
+  switch (block?.type) {
     case "heading": {
       const level = (block.level ?? 1) as 1 | 2 | 3 | 4 | 5 | 6;
       return buildHeadingParagraph(block.text ?? "", level, block.alignment ?? "left");
@@ -281,7 +402,7 @@ function buildBlock(block: DocxBlock): Paragraph | Table | Paragraph[] | null {
       return (block.items ?? []).map((item) =>
         new Paragraph({
           children: [new TextRun({ text: item })],
-          numbering: { reference: "starlingai-numbered", level: 0 },
+          numbering: { reference: NUMBERED_LIST_REFERENCE, level: 0, instance: listInstance },
         }),
       );
     case "table": {
@@ -290,6 +411,9 @@ function buildBlock(block: DocxBlock): Paragraph | Table | Paragraph[] | null {
       const cellWidthPercent = Math.floor(100 / Math.max(1, rows[0]?.length ?? 1));
       const tableRows = rows.map((row, rowIdx) =>
         new TableRow({
+          // The header row is marked as one, so it repeats across pages and a reader of the
+          // file (a .docx-to-text conversion, a screen reader) sees it as the header.
+          ...(rowIdx === 0 ? { tableHeader: true } : {}),
           children: row.map((cell) =>
             new TableCell({
               width: { size: cellWidthPercent, type: WidthType.PERCENTAGE },

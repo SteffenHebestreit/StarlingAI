@@ -976,6 +976,24 @@ it ahead of the router's pick, in the router's order. They judge this by the ful
 the shortened query (`delegation_routing_format_producer_first`). Nobody is dropped. A format the
 user handed over in the session is the input and turns this off, as on `search_agents`.
 
+**Once the right agent had it, the .docx itself was wrong (2026-12-07).** On the rebuilt images a
+run took 563 s: meeting_briefing_agent wrote the file in 14 s. It then sent the file to other agents
+for checking three times (document_intake twice, qa_guard once), and each check rightly failed it:
+- `generate_docx` pointed every numbered paragraph at the placeholder `{starlingai-numbered-0}`.
+  The document declared no numbering, so the five rules came out unnumbered.
+- A table's first row was bold but not marked as a header row. A .docx-to-text conversion
+  (markitdown) put a blank header above it, so a reader counted one row too many.
+- Every run wrote the table as Markdown in `content`, and `content` knew no tables. The table
+  became one paragraph of pipes in every lab run, including the five that "passed": the scenario
+  only checks that a .docx was delivered.
+- `read_file` refuses a .docx, so the writer could not see any of this itself.
+
+Now the document declares a decimal numbering, and each numbered list starts again at 1. The first
+table row is the header row, and `content` turns pipe tables into tables. The result also says what
+was written, e.g. `Contents: heading 1 "…"; numbered list, 5 items; table, 2 rows × 3 columns (first
+row is the header).`, and names any block that wrote nothing. That summary is what showed the table
+problem in the lab: a run reported "1 paragraph" where the table should be.
+
 **Nothing pinned which branch production takes.** Every test passed `blendMode` explicitly, so
 changing the schema default back to `"admission"` would have left the suite green while
 restoring the defect. Pinned.
