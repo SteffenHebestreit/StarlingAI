@@ -400,6 +400,17 @@ describe("scoring", () => {
     expect(score.embeddingTop1).toEqual({ hit: 1, of: 4 });
   });
 
+  it("counts a capsule over budget against the cap its turn has: longer when it waited on a translation", () => {
+    const gold = { kind: "agents" as const, acceptable: ["a"] };
+    const score = scorePreRoute([
+      obs({ gold, capsuleMs: 1_200 }),
+      obs({ gold, capsuleMs: 3_000 }),
+      obs({ gold, capsuleMs: 3_000, capsuleTranslated: true }),
+      obs({ gold, capsuleMs: 4_800, capsuleTranslated: true }),
+    ]);
+    expect(score.capsuleMs).toMatchObject({ overBudget: 2, of: 4 });
+  });
+
   it("counts a none pick right only on a gold none", () => {
     expect(isHit(NONE_KEY, { kind: "none" })).toBe(true);
     expect(isHit(NONE_KEY, { kind: "agents", acceptable: ["a"] })).toBe(false);

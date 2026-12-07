@@ -1041,8 +1041,22 @@ and shell_agent's prompts state the same fact. Lab A/B with the prefetch off, so
 is one whose capsule came late (8 rounds per arm, arms alternating): without the line the
 orchestrator gave the document to coder in 6 of 8 runs and to a self-improvement detour in a
 seventh, and 1 of 8 passed (median 196 s); with it, content_writer in 8 of 8, all passed (median
-58 s). With the prefetch on, both arms passed 10 of 10. The capsule budget is unchanged; whether a
-slow translation should get more of it is a latency question of its own.
+58 s). With the prefetch on, both arms passed 10 of 10.
+
+**A request the capsule's search translates first now gets 4.5 s** (turn-setup.ts
+`DISCOVERY_PREFETCH_TRANSLATED_BUDGET_MS`); one in English keeps 2.5 s, and so does a turn whose
+embedding backend stalls with no translation in front of it. The cap is decided when the short one
+runs out, by asking routing-english whether the request's rendering was asked of the model
+(`routingEnglishAsksModel`): by then the language is known. 4.5 s is past every late capsule the
+lab had measured (2.52 to 3.97 s). Lab A/B, three German build requests of 421 to 444 characters
+(docx, reveal.js deck, website), 5 rounds per arm, arms alternating: with the old cap the capsule
+reached the prompt in 4 of 15 runs (the translation took over 1.95 s in 10 of them, the website's
+2.7 to 3.1 s every time) and 13 of 15 passed, the two failures a .docx planned for coder; with the
+new cap the capsule came in 15 of 15 and 15 of 15 passed. The first orchestrator call started at
+2.65 s instead of 2.53 s at the median, at 3.0 s instead of 2.53 s on the slow translations, and
+the runs took 76 s instead of 79 s at the median. One thing the capsule changed that the routing
+map did not: it ranks web_coder a hair above content_writer for the website (0.786 to 0.780), and
+two of the five website runs went to web_coder, both passing.
 
 **Nothing pinned which branch production takes.** Every test passed `blendMode` explicitly, so
 changing the schema default back to `"admission"` would have left the suite green while

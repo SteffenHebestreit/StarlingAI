@@ -36,8 +36,10 @@ const log = childLogger("agent:routing-english");
 /**
  * How long a search waits for its request in English before it runs on the request as written.
  * A user's message takes the translation tier 0.4 to 1 s (p50 0.65 s, p90 0.85 s on 88 German
- * requests); a delegation's task of 500 characters took 2.4 s. The discovery capsule has a budget
- * of its own that ends sooner (DISCOVERY_PREFETCH_BUDGET_MS), and the turn primes its request.
+ * requests); a delegation's task of 500 characters took 2.4 s, and a user's request of 420
+ * characters 1.75 to 3.0 s (2026-12-07). The discovery capsule has a budget of its own that ends
+ * sooner (DISCOVERY_PREFETCH_TRANSLATED_BUDGET_MS for a request translated here, 4.5 s), and the
+ * turn primes its request.
  */
 export const ROUTING_ENGLISH_BUDGET_MS = 5_000;
 /** A catalog entry is rendered once, when it is indexed, and nobody is waiting on that. */
@@ -63,6 +65,8 @@ interface Rendering { english: string | null; language?: string }
 
 const requestCache = new Map<string, Promise<Rendering>>();
 const settled = new Map<string, Rendering>();
+/** The requests whose rendering was asked of the model: not in English to begin with. */
+const askedModel = new Set<string>();
 const catalogCache = new Map<string, Promise<string>>();
 
 /** Whether searches run in English at all (orchestration.routingEnglish). */
@@ -136,6 +140,7 @@ function remember(key: string, pending: Promise<Rendering>): void {
     if (oldest === undefined) break;
     requestCache.delete(oldest);
     settled.delete(oldest);
+    askedModel.delete(oldest);
   }
 }
 
@@ -153,6 +158,7 @@ function renderRequest(raw: string): Promise<Rendering> {
     // name, a command) is rendered: for an English one the model repeats it.
     if (language === "en") return { english: null, language };
     const source = raw.slice(0, MAX_REQUEST_CHARS);
+    askedModel.add(key);
     try {
       const answer = await askModel(REQUEST_SYSTEM, source, Math.min(400, Math.ceil(source.length / 2) + 48), undefined, "routing_english");
       const english = acceptRendering(source, answer);
@@ -168,6 +174,7 @@ function renderRequest(raw: string): Promise<Rendering> {
     } catch (err) {
       // Not kept: the model may be back for the next search.
       requestCache.delete(key);
+      askedModel.delete(key);
       log.debug({ err }, "Routing request was not translated");
       logAudit("routing_query_translated", {
         chars: raw.length, englishChars: 0, ms: Date.now() - startedAt, outcome: "failed", ...(language ? { language } : {}),
@@ -216,6 +223,16 @@ export function primeRoutingEnglish(text: string): void {
   const raw = text.trim();
   if (!raw || !routingEnglishEnabled()) return;
   void renderRequest(raw).catch(() => undefined);
+}
+
+/**
+ * Whether a search for `text` waits on the model: the request is not in English and its rendering
+ * was asked for, whether it is still being made or done. False for a request in English, for one
+ * nobody has asked about yet, and with searches in English off. The discovery capsule gives such a
+ * request more time (turn-setup.ts DISCOVERY_PREFETCH_TRANSLATED_BUDGET_MS).
+ */
+export function routingEnglishAsksModel(text: string): boolean {
+  return askedModel.has(text.trim());
 }
 
 /**

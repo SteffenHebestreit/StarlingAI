@@ -564,7 +564,7 @@ Every public schema field, where it is declared, and how many production files r
 | `topLogprobs` | packages/core/src/config/schemas/decisions.ts:164 | 7 |
 | `topP` | packages/core/src/config/schema.ts:192 | 5 |
 | `translateGoal` | packages/core/src/config/schemas/decisions.ts:118 | 1 |
-| `translation` | packages/core/src/config/schema.ts:308 | 8 |
+| `translation` | packages/core/src/config/schema.ts:308 | 10 |
 | `transport` | packages/core/src/config/schema.ts:804 | 39 |
 | `triggers` | packages/core/src/config/schema.ts:1568 | 31 |
 | `trust` | packages/core/src/config/schema.ts:2273 | 21 |
