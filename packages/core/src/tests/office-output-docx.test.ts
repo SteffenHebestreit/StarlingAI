@@ -196,6 +196,30 @@ describe("generate_docx", () => {
     );
   }, 30_000);
 
+  it("writes inline Markdown as formatting, not as asterisks", async () => {
+    // Lab, 2026-12-07: a header row written `| **Datum** | **Thema** |` showed the asterisks in Word.
+    const { document, result } = await generate({
+      content: "# Die **Regeln**\n\nBitte **immer** die *Schutzbrille* tragen, siehe [Leitfaden](https://example.org/leitfaden) und `pruefen.sh`.\n\n"
+        + "| **Datum** | **Thema** |\n| --- | --- |\n| 06.10.2026 | Jahresunterweisung |",
+    });
+    const runWith = (text: string) => [...document.matchAll(/<w:r>[\s\S]*?<\/w:r>/g)].map(([run]) => run).find((run) => run.includes(`>${text}</w:t>`)) ?? "";
+
+    expect(document).not.toMatch(/<w:t[^>]*>[^<]*[*`[][^<]*<\/w:t>/);
+    expect(runWith("immer")).toContain("<w:b/>");
+    expect(runWith("Bitte ")).not.toContain("<w:b/>");
+    expect(runWith("Schutzbrille")).toContain("<w:i/>");
+    expect(runWith("pruefen.sh")).toContain('w:ascii="Consolas"');
+    expect(document).toMatch(/<w:hyperlink\b[^>]*\br:id="[^"]+"[^>]*>[\s\S]*?>Leitfaden<\/w:t>/);
+    expect(runWith("Datum")).toContain("<w:b/>");
+    // The summary names the heading as a reader sees it.
+    expect(result.output).toContain('Contents: heading 1 "Die Regeln"; 1 paragraph; table');
+
+    const { officeDocumentText } = await import("../tools/office-document-text.js");
+    expect(officeDocumentText(readFileSync(join(workspace, "out.docx")), ".docx")).toBe(
+      "# Die Regeln\nBitte immer die Schutzbrille tragen, siehe Leitfaden und pruefen.sh.\n| Datum | Thema |\n| --- | --- |\n| 06.10.2026 | Jahresunterweisung |",
+    );
+  }, 30_000);
+
   it("names the title heading it adds, and the blocks that wrote nothing", async () => {
     const { result } = await generate({
       title: "Bericht",

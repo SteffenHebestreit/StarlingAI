@@ -22,7 +22,10 @@ import {
   TableRow,
   TextRun,
   WidthType,
+  ExternalHyperlink,
+  type ParagraphChild,
 } from "docx";
+import { inlineMarkdownPlain, inlineMarkdownRuns } from "./markdown-inline.js";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 // pptxgenjs ships UMD-style typings (`export as namespace`) which trip
@@ -141,11 +144,11 @@ registerTool({
       },
       content: {
         type: "string",
-        description: "Markdown-like body. Used when 'blocks' is not provided. Headings (#..######), paragraphs (blank-line-separated), bullets (-/*), numbered lists (1.) and pipe tables (a header row, then a | --- | row) are recognized. For images or page breaks pass 'blocks' instead.",
+        description: "Markdown-like body. Used when 'blocks' is not provided. Headings (#..######), paragraphs (blank-line-separated), bullets (-/*), numbered lists (1.) and pipe tables (a header row, then a | --- | row) are recognized, and in their text **bold**, *italic*, `code` and [links](https://…). For images or page breaks pass 'blocks' instead.",
       },
       blocks: {
         type: "array",
-        description: "Structured block list. Each: {type, ...}. Supported types: heading (level, text, alignment), paragraph (text, alignment), bullets (items[]), numbered (items[]), table (rows[][], the first row is the header row), image (imagePathBase64, imageMime, imageWidthPt, imageHeightPt), page_break.",
+        description: "Structured block list. Each: {type, ...}. Supported types: heading (level, text, alignment), paragraph (text, alignment), bullets (items[]), numbered (items[]), table (rows[][], the first row is the header row), image (imagePathBase64, imageMime, imageWidthPt, imageHeightPt), page_break. Text may use **bold**, *italic*, `code` and [links](https://…).",
         items: { type: "object" },
       },
       author: {
@@ -186,7 +189,7 @@ registerTool({
 
     const paragraphs: (Paragraph | Table)[] = [];
     // What was written, block by block, for the result: the writer's evidence of what the file
-    // holds, which read_file cannot show it for a .docx.
+    // holds, without a second call (read_file shows the document itself).
     const written: DocxBlock[] = [];
     const skipped: string[] = [];
     if (title && (renderableBlocks.length === 0 || renderableBlocks[0]?.type !== "heading" || renderableBlocks[0]?.level !== 1)) {
@@ -368,7 +371,7 @@ function describeDocxContents(written: readonly DocxBlock[], skipped: readonly s
     }
     flushParagraphs();
     switch (block.type) {
-      case "heading": parts.push(`heading ${block.level ?? 1} "${clip(block.text ?? "")}"`); break;
+      case "heading": parts.push(`heading ${block.level ?? 1} "${clip(inlineMarkdownPlain(block.text ?? ""))}"`); break;
       case "bullets": parts.push(`bulleted list, ${block.items?.length ?? 0} items`); break;
       case "numbered": parts.push(`numbered list, ${block.items?.length ?? 0} items`); break;
       case "table": {
@@ -390,6 +393,23 @@ function describeDocxContents(written: readonly DocxBlock[], skipped: readonly s
     : contents;
 }
 
+/**
+ * A line's inline Markdown as Word runs (markdown-inline.ts): `**Datum**` is bold, not asterisks.
+ * `bold` makes every run bold, as in a header cell or a heading.
+ */
+function inlineRuns(text: string, base: { bold?: boolean } = {}): ParagraphChild[] {
+  return inlineMarkdownRuns(text).map((run) => {
+    const textRun = new TextRun({
+      text: run.text,
+      ...(base.bold || run.bold ? { bold: true } : {}),
+      ...(run.italics ? { italics: true } : {}),
+      ...(run.code ? { font: "Consolas" } : {}),
+      ...(run.link ? { style: "Hyperlink" } : {}),
+    });
+    return run.link ? new ExternalHyperlink({ link: run.link, children: [textRun] }) : textRun;
+  });
+}
+
 function buildBlock(block: DocxBlock, listInstance = 0): Paragraph | Table | Paragraph[] | null {
   switch (block?.type) {
     case "heading": {
@@ -399,20 +419,20 @@ function buildBlock(block: DocxBlock, listInstance = 0): Paragraph | Table | Par
     case "paragraph":
       return new Paragraph({
         style: NORMAL_STYLE_ID,
-        children: [new TextRun({ text: block.text ?? "" })],
+        children: inlineRuns(block.text ?? ""),
         alignment: alignmentFor(block.alignment),
       });
     case "bullets":
       return (block.items ?? []).map((item) =>
         new Paragraph({
-          children: [new TextRun({ text: item })],
+          children: inlineRuns(item),
           bullet: { level: 0 },
         }),
       );
     case "numbered":
       return (block.items ?? []).map((item) =>
         new Paragraph({
-          children: [new TextRun({ text: item })],
+          children: inlineRuns(item),
           numbering: { reference: NUMBERED_LIST_REFERENCE, level: 0, instance: listInstance },
         }),
       );
@@ -430,7 +450,7 @@ function buildBlock(block: DocxBlock, listInstance = 0): Paragraph | Table | Par
               width: { size: cellWidthPercent, type: WidthType.PERCENTAGE },
               children: [new Paragraph({
                 style: NORMAL_STYLE_ID,
-                children: [new TextRun({ text: cell, bold: rowIdx === 0 })],
+                children: inlineRuns(cell, { bold: rowIdx === 0 }),
               })],
             }),
           ),
@@ -488,7 +508,7 @@ function buildHeadingParagraph(text: string, level: 1 | 2 | 3 | 4 | 5 | 6, align
   };
   return new Paragraph({
     heading: headingMap[level],
-    children: [new TextRun({ text, bold: true })],
+    children: inlineRuns(text, { bold: true }),
     alignment: alignmentFor(alignment),
   });
 }
