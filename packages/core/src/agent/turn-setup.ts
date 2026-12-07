@@ -15,6 +15,7 @@ import type { MainAssistantToolMode } from "./default-tools.js";
 import { prefetchCapabilityCandidates, type DiscoveryCapsuleAgent } from "./discovery-prefetch.js";
 import { noteIntentShadowCapsule } from "./intent-shadow.js";
 import { readPromotedAgents } from "./promoted-agents.js";
+import { routingEnglishAsksModel } from "./routing-english.js";
 import { resolveRoutingTierProvider, routingTierModelId } from "./routing-tier-provider.js";
 import { timedPhase } from "./turn-metrics.js";
 import { DELIVERABLE_EMITTING_TOOLS } from "../tools/delegation-artifact-classification.js";
@@ -25,6 +26,20 @@ import { DELIVERABLE_EMITTING_TOOLS } from "../tools/delegation-artifact-classif
  * capsule) rather than delaying the turn; the model then discovers on demand.
  */
 export const DISCOVERY_PREFETCH_BUDGET_MS = 2500;
+
+/**
+ * The cap for a request the catalog search has to translate first (agent/routing-english.ts).
+ *
+ * The search waits for the request in English, and the small model takes a while over a request of
+ * a few hundred characters: 1.75 to 1.9 s for one of 420 characters on a quiet server, 2.6 to 3.0 s
+ * on a busy one, and the search behind it another 0.6 to 0.9 s. Under the 2.5 s cap the capsule of
+ * 23 of 76 German lab requests of 300 to 500 characters came late (2.52 to 3.97 s) and was dropped,
+ * none shorter and none in English. Without it the orchestrator routed from its instructions alone,
+ * and a requested Word file went to coder "with python-docx" (2026-12-07). Only a request the model
+ * translates waits this long; one in English keeps the 2.5 s cap, and so does every turn whose
+ * embedding backend stalls without a translation in front of it.
+ */
+export const DISCOVERY_PREFETCH_TRANSLATED_BUDGET_MS = 4500;
 
 /**
  * Start a turn's discovery prefetch (orchestration.discoveryPrefetch): bounded by `budgetMs`, timed
@@ -59,6 +74,8 @@ export function startDiscoveryPrefetch(params: {
   /** The turn has no catalog tools: the capsule names no workflow (prefetchCapabilityCandidates). */
   withoutWorkflows?: boolean;
   budgetMs?: number;
+  /** The cap when the request's catalog search waits on its translation (routingEnglishAsksModel). */
+  translatedBudgetMs?: number;
   /**
    * The capsule's agents with their routing confidence, in its order, called before the returned
    * promise settles. Only when the capsule came within the budget, so a caller sees exactly the
@@ -67,6 +84,7 @@ export function startDiscoveryPrefetch(params: {
   onCapsuleAgents?: (agents: readonly DiscoveryCapsuleAgent[]) => void;
 }): Promise<string> {
   const budgetMs = params.budgetMs ?? DISCOVERY_PREFETCH_BUDGET_MS;
+  const translatedBudgetMs = params.translatedBudgetMs ?? DISCOVERY_PREFETCH_TRANSLATED_BUDGET_MS;
   return timedPhase("discoveryPrefetch", async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     // The capsule's agent names, for the intent readout's shadow (agent/intent-shadow.ts): the
@@ -86,9 +104,16 @@ export function startDiscoveryPrefetch(params: {
           },
         }),
         new Promise<string>((resolve) => {
-          timer = setTimeout(() => {
+          const giveUp = () => {
             capsuleLate = true;
             resolve("");
+          };
+          // Asked when the short cap runs out, not at the start: by then the language is known, and
+          // a request the model translates has the rest of the longer cap.
+          timer = setTimeout(() => {
+            const rest = translatedBudgetMs - budgetMs;
+            if (rest > 0 && routingEnglishAsksModel(params.userMessage)) timer = setTimeout(giveUp, rest);
+            else giveUp();
           }, budgetMs);
         }),
       ]);
