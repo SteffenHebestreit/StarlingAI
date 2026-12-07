@@ -158,6 +158,21 @@
             "minCount": 1,
             "pathMatches": [
               "\\.docx$"
+            ],
+            "content": [
+              {
+                "path": "\\.docx$",
+                "matches": [
+                  "^#+ .*Sicherheitsunterweisung Werkstatt",
+                  "^1\\. .*Schutzbrille",
+                  "^2\\. .*Gehörschutz.*85 dB",
+                  "^3\\. .*Akku",
+                  "^4\\. .*Kabel",
+                  "^5\\. .*Arbeitsplatz",
+                  "^\\| Datum \\| Thema \\| Dauer \\|$",
+                  "^\\| 06\\.10\\.2026 \\| Jahresunterweisung \\| 45 Minuten \\|$"
+                ]
+              }
             ]
           }
         }
