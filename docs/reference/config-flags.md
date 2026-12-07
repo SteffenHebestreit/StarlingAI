@@ -41,7 +41,7 @@ Every public schema field, where it is declared, and how many production files r
 | `appSecret` | packages/core/src/config/schemas/channels.ts:49 | 5 |
 | `appToken` | packages/core/src/config/schemas/channels.ts:33 | 4 |
 | `architectAgentName` | packages/core/src/config/schema.ts:375 | 1 |
-| `args` | packages/core/src/config/schema.ts:806 | 182 |
+| `args` | packages/core/src/config/schema.ts:806 | 183 |
 | `attachedTurnMaxContextChars` | packages/core/src/config/schemas/retrieval.ts:122 | 1 |
 | `audience` | packages/core/src/config/schema.ts:534 | 9 |
 | `auditRate` | packages/core/src/config/schemas/decisions.ts:82 | 5 |
@@ -104,7 +104,7 @@ Every public schema field, where it is declared, and how many production files r
 | `confidenceDemotion` | packages/core/src/config/schemas/retrieval.ts:141 | 1 |
 | `confidenceMinScoreGap` | packages/core/src/config/schemas/retrieval.ts:147 | 1 |
 | `confidenceMinTopRerank` | packages/core/src/config/schemas/retrieval.ts:155 | 1 |
-| `config` | packages/core/src/config/schema.ts:1357 | 364 |
+| `config` | packages/core/src/config/schema.ts:1357 | 365 |
 | `configRemovals` | packages/core/src/config/schema.ts:1973 | 3 |
 | `configureTimeoutMs` | packages/core/src/config/schemas/multimodal.ts:266 | 1 |
 | `consentCheck` | packages/core/src/config/schema.ts:1386 | 1 |
@@ -149,7 +149,7 @@ Every public schema field, where it is declared, and how many production files r
 | `deliverableConsistencyQa` | packages/core/src/config/schemas/orchestration.ts:430 | 2 |
 | `deliverableConsistencyQaMaxRounds` | packages/core/src/config/schemas/orchestration.ts:433 | 1 |
 | `deny` | packages/core/src/config/schema.ts:1655 | 22 |
-| `description` | packages/core/src/config/schema.ts:693 | 208 |
+| `description` | packages/core/src/config/schema.ts:693 | 209 |
 | `detectWriteChurnOverwrite` | packages/core/src/config/schemas/orchestration.ts:461 | 2 |
 | `deviceGroups` | packages/core/src/config/schemas/multimodal.ts:130 | 1 |
 | `digest` | packages/core/src/config/schema.ts:2275 | 76 |
@@ -345,7 +345,7 @@ Every public schema field, where it is declared, and how many production files r
 | `name` | packages/core/src/config/schema.ts:2274 | 506 |
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:116 | 8 |
-| `network` | packages/core/src/config/schema.ts:817 | 64 |
+| `network` | packages/core/src/config/schema.ts:817 | 65 |
 | `node` | packages/core/src/config/schema.ts:1184 | 309 |
 | `normalizeDelegationToEnglish` | packages/core/src/config/schemas/orchestration.ts:611 | 3 |
 | `notes` | packages/core/src/config/schema.ts:923 | 76 |
@@ -371,7 +371,7 @@ Every public schema field, where it is declared, and how many production files r
 | `path` | packages/core/src/config/schemas/decisions.ts:130 | 369 |
 | `pattern` | packages/core/src/config/schema.ts:1541 | 76 |
 | `patterns` | packages/core/src/config/schema.ts:1451 | 32 |
-| `pdf` | packages/core/src/config/schemas/render.ts:18 | 32 |
+| `pdf` | packages/core/src/config/schemas/render.ts:18 | 33 |
 | `peers` | packages/core/src/config/schema.ts:713 | 16 |
 | `performance` | packages/core/src/config/schema.ts:2048 | 50 |
 | `permitTtlMs` | packages/core/src/config/schema.ts:1958 | 2 |

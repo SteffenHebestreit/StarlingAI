@@ -957,6 +957,25 @@ handed mail_agent's answer three milliseconds later, as researcher's. A delegati
 its agent is now served only that agent's own earlier result; one that names nobody still
 takes whatever ran the task.
 
+**A request to make a file of a named format reached agents that cannot write it (2026-12-07).**
+Since session fa8bb08b, `search_agents` has put the agents that can write a requested `.docx`,
+`.pptx`, `.xlsx` or `.pdf` first. The discovery capsule and an un-named delegation still went by
+the router's ranking alone. In the Phase 4 lab, routing ranked the right agents for
+"Erstelle ein Word-Dokument (.docx) …" in all ten runs. Five runs still built no document:
+- The capsule lists each agent by the first 120 characters of its description, and none of them
+  named the format. content_writer's `generate_docx` is 450 characters into its own.
+- So the coordinator planned a python-docx script and gave it to coder or shell_agent. Their
+  sandbox has neither the library nor a network to install it.
+- In another run an un-named delegation's full ranking led with paper_author at 0.743, under the
+  0.75 threshold. Step 1b's shortened query had lost the extension and gave the step to
+  policy_compliance_reviewer, which handed back a script.
+
+Now the capsule lists the writers first and marks each one that holds a tool for the format
+("writes the .docx itself (generate_docx)"). The routed gates put the candidates that can write
+it ahead of the router's pick, in the router's order. They judge this by the full task, never by
+the shortened query (`delegation_routing_format_producer_first`). Nobody is dropped. A format the
+user handed over in the session is the input and turns this off, as on `search_agents`.
+
 **Nothing pinned which branch production takes.** Every test passed `blendMode` explicitly, so
 changing the schema default back to `"admission"` would have left the suite green while
 restoring the defect. Pinned.

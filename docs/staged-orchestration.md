@@ -139,7 +139,11 @@ prompt.
   tool rounds. Pure capsule formatter in
   [discovery-prefetch.ts](../packages/core/src/agent/discovery-prefetch.ts)
   (unit-tested); the capsule is a **soft head start, not a hard gate** — the model
-  may still search for something more specific. Flag `orchestration.discoveryPrefetch`
+  may still search for something more specific. A request to make a file of a named
+  format (`.docx`, `.pptx`, `.xlsx`, `.pdf`) lists the agents that can write it first, as
+  `search_agents` ranks them, and marks each one that holds a tool for it ("writes the .docx
+  itself (generate_docx)"): the descriptions are cut at 120 characters, and the format is
+  rarely in them that early. Flag `orchestration.discoveryPrefetch`
   (default off). Costs one up-front embedding round-trip + a few hundred prompt
   tokens per escalated turn (droppable under prompt budget). Gate: `pass^k` —
   a net win only if it actually removes a slower discovery round.
