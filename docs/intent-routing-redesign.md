@@ -1007,6 +1007,29 @@ delegation that built its file this way no longer counts as one that only narrat
 exported as an artifact is also downloaded now: its content type contains "xml", so its preview
 was the text of its zip bytes.
 
+**The writer could not read what it wrote (2026-12-07, live).** On the rebuilt images one of two
+runs took 156 s instead of 80 s. content_writer's first generate_docx was correct, and its result
+said so. Then it called `read_file` on the .docx to check, and `read_file` refused the type. It
+generated the document again with `overwrite: false`, was refused because the file existed, wrote
+a `_v2` copy, zipped both and added a README. Now `read_file` reads a .docx or .pptx as its text,
+the same reading the content checks use (`tools/office-document-text.ts`). The files are the
+user's and are read in the gateway, so the reading is bounded: each entry inflates to at most
+32 MB and a document to 96 MB in all, and elements are found by a forward scan. The lazy matches
+it replaces cost a pass per unclosed tag: 2 s at 20 000 tags, growing with the square. The refusal
+of an overwrite now says what to do: keep the file if it is right, or pass `overwrite: true`, as a
+copy under another name leaves the user two versions.
+
+The content check then caught a defect of its own kind in the lab. A writer wrote the header row as
+`| **Datum** | **Thema** | **Dauer** |`, and generate_docx put the asterisks into Word: it wrote
+all text verbatim, in paragraphs, list items, headings and cells alike. Now inline Markdown is
+formatting (`tools/markdown-inline.ts`): `**bold**`, `*italic*`, `` `code` `` and `[text](url)`
+as a link. Text that only looks like it stays text: `2 * 3`, `snake_case`, an unclosed `**`.
+
+In the same lab rounds the orchestrator planned the document for coder "with python-docx" in 4 of
+8 runs, on both builds. Discovery ranked the writers first every time, and the coder was not
+among its candidates; the orchestrator's prompt was byte-identical between the builds. That is the
+model's own choice, and the earlier rounds of the day had 0 of 10. Still open.
+
 **Nothing pinned which branch production takes.** Every test passed `blendMode` explicitly, so
 changing the schema default back to `"admission"` would have left the suite green while
 restoring the defect. Pinned.

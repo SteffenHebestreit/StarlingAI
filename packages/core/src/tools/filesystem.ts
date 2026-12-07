@@ -16,6 +16,7 @@ import {
 } from "./workspace-containment.js";
 import { UNFINISHED_STUB_MARKER } from "../agent/sub-agent-prompt-guidance.js";
 import { buildArtifactTextPreview } from "./artifact-preview.js";
+import { OFFICE_TEXT_EXTENSIONS, officeDocumentText } from "./office-document-text.js";
 
 const log = childLogger("tool:filesystem");
 /**
@@ -394,8 +395,8 @@ function firstCreateOfMissingFile(ctx: ToolContext, resolved: string): boolean {
 
 registerTool({
   name: "read_file",
-  description: "Read the contents of a file within the workspace directory. A file over ~16 KB comes back as head+tail — pass offset/limit to read any other window of it.",
-  embeddingDescription: "Open, view, inspect, or load a file. Read source code, markdown, JSON, YAML, CSV, text. Datei lesen, öffnen, einsehen, anzeigen, laden. Inhalt einer Datei abrufen.",
+  description: "Read the contents of a file within the workspace directory. A .docx or .pptx reads as its text the way Word or PowerPoint lays it out (# headings, 1. numbered items, | table rows |, ## Slide N). A file over ~16 KB comes back as head+tail — pass offset/limit to read any other window of it.",
+  embeddingDescription: "Open, view, inspect, or load a file. Read source code, markdown, JSON, YAML, CSV, text, a Word .docx or PowerPoint .pptx. Datei lesen, öffnen, einsehen, anzeigen, laden. Inhalt einer Datei abrufen.",
   costHint: "low",
   latencyHint: "low",
   parameters: {
@@ -434,19 +435,32 @@ registerTool({
     }
 
     const ext = extname(resolved).toLowerCase();
-    if (!ALLOWED_EXTENSIONS.has(ext) && ext !== "") {
+    // A .docx or .pptx reads as its text, the way Word and PowerPoint lay it out: refused, the
+    // writer of one could not check it and wrote it again (office-document-text.ts).
+    const officeDocument = OFFICE_TEXT_EXTENSIONS.has(ext);
+    if (!officeDocument && !ALLOWED_EXTENSIONS.has(ext) && ext !== "") {
       return { success: false, output: "", error: `File type ${ext} is not allowed for reading` };
     }
 
     try {
       // Through the open descriptor, held to its zone as it is opened: guardPath judged the path when
       // it was resolved, and a sandbox can swap a directory on the way for a link in between.
-      const content = withContainedWorkspaceFile(
+      const bytes = withContainedWorkspaceFile(
         resolved,
         ctx.workspacePath,
         { mode: "read", refuse: isSensitiveWorkspacePath },
-        (file) => file.read().toString("utf-8"),
+        (file) => file.read(),
       );
+      let content: string;
+      if (officeDocument) {
+        try {
+          content = officeDocumentText(bytes, ext);
+        } catch (err) {
+          return { success: false, output: "", error: `Could not read ${path} as a ${ext} document: ${err instanceof Error ? err.message : String(err)}` };
+        }
+      } else {
+        content = bytes.toString("utf-8");
+      }
       // Windowed read. Without it the only way to see part of a large file was to
       // pull the whole thing into context and let the model find its way — the
       // single biggest source of wasted prompt on a big source tree.

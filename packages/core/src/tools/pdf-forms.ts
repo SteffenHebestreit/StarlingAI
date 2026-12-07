@@ -27,7 +27,7 @@ import {
 } from "pdf-lib";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
-import { resolvePathWithinWorkspace } from "./workspace-path.js";
+import { overwriteRefusal, resolvePathWithinWorkspace } from "./workspace-path.js";
 
 const log = childLogger("tool:pdf-forms");
 
@@ -144,7 +144,7 @@ registerTool({
     }
 
     if (!overwrite && existsSync(resolvedOutput)) {
-      return fail(`Refusing to overwrite existing file: ${relativeOutput}`);
+      return fail(overwriteRefusal(relativeOutput));
     }
 
     // Load PDF
