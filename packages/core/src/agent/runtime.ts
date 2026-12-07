@@ -260,6 +260,7 @@ import {
   buildUnobservedRunsNote,
   looksLikeUnsourcedSpecificClaims,
   prependTurnIncompleteCaveat,
+  suppliedSpecificsText,
 } from "./citation-honesty.js";
 // Semantic tier of the ungrounded-answer guard (catches prose/named-entity fabrication the
 // structural counter above is blind to). Pure builder + parser; the provider call lives inline.
@@ -4765,7 +4766,16 @@ async function _runTurn(
         && ungroundedDraftIsUnretrieved
         // The figures of a calculation look like a recited data sheet to a counter.
         && _turnCalculatorDelegations === 0
-        && looksLikeUnsourcedSpecificClaims(rawResponse);
+        // Specifics the user supplied in this conversation, and today's date, do not count: a note
+        // written from the user's own notes and dated today is not recited from memory (a SOAP note
+        // from "Fieber bis 38,5, RR 135/85" was rejected and drafted again: 23 s more for the same note).
+        && looksLikeUnsourcedSpecificClaims(rawResponse, suppliedSpecificsText([
+          ...session.getHistory()
+            .filter((message) => message.role === "user" && typeof message.content === "string")
+            .slice(-50)
+            .map((message) => message.content as string),
+          userMessage,
+        ]));
       let requiresUngroundedFactualResearch = structuralTierFired;
       // SEMANTIC tier (orchestration.semanticUngroundedFactualGuard, default off): the structural
       // counter is blind to prose/named-entity fabrication (a wrong operator or "how a particular real

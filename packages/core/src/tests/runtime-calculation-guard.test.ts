@@ -875,7 +875,8 @@ describe("the count of numbers no longer decides alone", () => {
     const { session, runTurn } = await loadRuntime(orchestration);
     verdicts.ungrounded = verdict;
     script(HEAT_DRAFT);
-    await runTurn({ session, userMessage: HEAT_REQUEST });
+    // Without the figures of HEAT_REQUEST: those the user typed do not count (suppliedSpecificsText).
+    await runTurn({ session, userMessage: "Wie lange braucht der Heizstab, um das Wasser im Speicher warm zu machen?" });
 
     expect(flagged().includes("tool_free_research_answer_rejected")).toBe(rejected);
     expect(flagged().includes("ungrounded_counter_overruled")).toBe(overruled);

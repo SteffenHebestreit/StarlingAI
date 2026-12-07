@@ -332,7 +332,7 @@ Every public schema field, where it is declared, and how many production files r
 | `mechanism` | packages/core/src/config/schemas/models.ts:37 | 21 |
 | `memoryMb` | packages/core/src/config/schema.ts:1054 | 5 |
 | `message` | packages/core/src/config/schema.ts:1813 | 455 |
-| `messages` | packages/core/src/config/schemas/models.ts:98 | 136 |
+| `messages` | packages/core/src/config/schemas/models.ts:98 | 137 |
 | `method` | packages/core/src/config/schema.ts:1281 | 113 |
 | `midTurnSteering` | packages/core/src/config/schemas/orchestration.ts:956 | 4 |
 | `minConsolidatedFactChars` | packages/core/src/config/schema.ts:1907 | 1 |

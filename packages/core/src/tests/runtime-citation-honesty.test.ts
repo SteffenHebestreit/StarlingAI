@@ -9,6 +9,7 @@ import {
   userMessageCarriesActionableUrl,
   prependUrlNotFetchedCaveat,
   looksLikeUnsourcedSpecificClaims,
+  suppliedSpecificsText,
   answerAssertsSpecifics,
   prependTurnIncompleteCaveat,
   prependUnverifiedQaCaveat,
@@ -269,6 +270,52 @@ describe("looksLikeUnsourcedSpecificClaims — dense specifics without a keyword
 // answerAssertsSpecifics (#5): the SHORT-answer branch of the URL-not-fetched guard. A ~300-char
 // fabricated page summary that asserts specifics must be catchable below the 400-char floor, but an
 // honest short "couldn't fetch it" must not.
+// A draft written from the user's own notes repeats their values and dates itself from the prompt's
+// date line; those specifics are supplied, not recited from memory. Only what the user did not
+// supply counts toward the structural trigger.
+describe("looksLikeUnsourcedSpecificClaims — specifics the user supplied do not count", () => {
+  const today = new Date(2026, 11, 7);
+  const notes = "Schreibe aus diesen Stichpunkten eine SOAP-Notiz:\n"
+    + "Hr. Mustermann, 68 J., seit 3 Tagen Husten, Fieber bis 38,5, Halsschmerzen. Lunge frei, Rachen gerötet, RR 135/85. "
+    + "Vd. a. viralen Infekt der oberen Atemwege. Symptomatisch, Wiedervorstellung bei Verschlechterung, AU für 3 Tage.";
+  const note = "**SOAP-Notiz — ENTWURF** · Datum: 07.12.2026\n\n"
+    + "**S (Subjektiv)**\nHerr Mustermann, 68 J. Seit 3 Tagen Husten, Fieber bis 38,5 °C, Halsschmerzen.\n\n"
+    + "**O (Objektiv)**\nLunge frei. Rachen gerötet. RR 135/85 mmHg.\n\n"
+    + "**A (Assessment)**\nVerdacht auf viralen Infekt der oberen Atemwege.\n\n"
+    + "**P (Plan)**\nSymptomatische Therapie. AU für 3 Tage, vom 07.12.2026 bis [zu ergänzen]. "
+    + "Wiedervorstellung bei Verschlechterung.\n\nENTWURF – ärztliche Freigabe erforderlich (Stand 7.12.2026).";
+
+  it("a note from the user's notes, dated today, does not fire once the notes are supplied", () => {
+    expect(note.trim().length).toBeGreaterThanOrEqual(400);
+    expect(looksLikeUnsourcedSpecificClaims(note)).toBe(true); // without them it does
+    expect(looksLikeUnsourcedSpecificClaims(note, suppliedSpecificsText([notes], today))).toBe(false);
+  });
+
+  it("still fires on values the notes never gave", () => {
+    const invented = note + "\n\nLabor: CRP 12 mg, Leukozyten 9,8 /nl, Ramipril 5 mg seit 2019, ICD J06.9.";
+    expect(looksLikeUnsourcedSpecificClaims(invented, suppliedSpecificsText([notes], today))).toBe(true);
+  });
+
+  it("a one-digit number in the notes does not supply a value with a unit", () => {
+    const supplied = suppliedSpecificsText(["Seit 3 Tagen Husten, 5 Tabletten am Tag."], today);
+    const draft = "Verordnung: 3 mg und 5 mg, Anteil 3 % bis 5 %. " + "x".repeat(400); // unit + percent
+    expect(looksLikeUnsourcedSpecificClaims(draft, supplied)).toBe(true);
+  });
+
+  it("today's date matches only as a whole: its digits supply no values", () => {
+    const supplied = suppliedSpecificsText([], today);
+    const draft = "Kontrolle: CRP 12 mg, 7 % Abfall, Dosis 26 mg, Rest 20 %. " + "x".repeat(400); // 12, 7, 26, 20
+    expect(looksLikeUnsourcedSpecificClaims(draft, supplied)).toBe(true);
+  });
+
+  it("today's date in its numeric forms", () => {
+    const supplied = suppliedSpecificsText([], today);
+    for (const form of ["07.12.2026", "7.12.2026", "07.12.26", "2026-12-07", "12/07/2026", "07/12/2026"]) {
+      expect(supplied).toContain(form);
+    }
+  });
+});
+
 describe("answerAssertsSpecifics — short answer asserts page content", () => {
   it("fires on a short fabricated page summary (≥2 fact-shape tokens)", () => {
     expect(answerAssertsSpecifics(

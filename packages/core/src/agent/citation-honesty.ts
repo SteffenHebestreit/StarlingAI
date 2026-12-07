@@ -440,15 +440,50 @@ const SPECIFICITY_CATEGORIES: Record<string, RegExp | RegExp[]> = {
   code: /\b(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*\d)[a-z0-9]+(?:-[a-z0-9]+)*\b/gi,       // contiguous alnum w/ letter+digit: IM73A135V01
 };
 
+/** The numbers in a token or a text ("38,5" in "38,5 °C", "07.12.2026"), the decimal comma read as a point. */
+const NUMBER_CORE = /\d+(?:[.,]\d+)*/g;
+const normalizeNumber = (n: string): string => n.replace(/,/g, ".");
+const isWordChar = (c: string | undefined): boolean => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+
+/** `needle` occurs in `haystack` with no letter or digit right before or after it. Both lower case. */
+function containsStandalone(haystack: string, needle: string): boolean {
+  for (let i = haystack.indexOf(needle); i !== -1; i = haystack.indexOf(needle, i + 1)) {
+    if (!isWordChar(haystack[i - 1]) && !isWordChar(haystack[i + needle.length])) return true;
+  }
+  return false;
+}
+
+interface SuppliedSpecifics { lower: string; numbers: Set<string> }
+
+/** A date's digits ("2026-12-07" → 2026, 12, 07) supply no values: a date matches only as a whole. */
+const DATE_LIKE = /\b\d{1,4}[./-]\d{1,2}[./-]\d{1,4}\b/g;
+
+function suppliedSpecifics(text: string): SuppliedSpecifics {
+  const values = text.replace(DATE_LIKE, " ");
+  return { lower: text.toLowerCase(), numbers: new Set([...values.matchAll(NUMBER_CORE)].map((m) => normalizeNumber(m[0]))) };
+}
+
+/** The token is already in the supplied text: as written, or (all but codes) by its numbers, each of two
+ * or more characters. "38,5 °C" is supplied by "Fieber bis 38,5"; "3 mg" is not supplied by "3 Tage". */
+function isSuppliedToken(token: string, category: string, supplied: SuppliedSpecifics): boolean {
+  if (containsStandalone(supplied.lower, token)) return true;
+  if (category === "code") return false;
+  const numbers = [...token.matchAll(NUMBER_CORE)].map((m) => normalizeNumber(m[0]));
+  return numbers.length > 0 && numbers.every((n) => n.length >= 2 && supplied.numbers.has(n));
+}
+
 /** How many distinct fact-SHAPE tokens the text carries, and across how many distinct categories.
+ * Tokens the supplied text already holds are not counted.
  * String.matchAll works on a clone, so reusing the module-level global regexes across calls is safe. */
-function specificityProfile(text: string): { tokens: number; categories: number } {
+function specificityProfile(text: string, supplied?: SuppliedSpecifics): { tokens: number; categories: number } {
   const tokens = new Set<string>();
   const categoriesHit = new Set<string>();
   for (const [category, matcher] of Object.entries(SPECIFICITY_CATEGORIES)) {
     for (const re of Array.isArray(matcher) ? matcher : [matcher]) {
       for (const m of text.matchAll(re)) {
-        tokens.add(m[0].toLowerCase());
+        const token = m[0].toLowerCase();
+        if (supplied && isSuppliedToken(token, category, supplied)) continue;
+        tokens.add(token);
         categoriesHit.add(category);
       }
     }
@@ -456,10 +491,33 @@ function specificityProfile(text: string): { tokens: number; categories: number 
   return { tokens: tokens.size, categories: categoriesHit.size };
 }
 
-export function looksLikeUnsourcedSpecificClaims(text: string): boolean {
+/**
+ * The text the user supplied in this conversation, for `looksLikeUnsourcedSpecificClaims`: their
+ * messages, and today's date in its numeric forms (the prompt states today's date, so a draft that
+ * dates itself recites nothing). A document written from the user's notes repeats their values
+ * ("Fieber bis 38,5" → "38,5 °C") and is dated today; neither comes from training memory. Pure.
+ */
+export function suppliedSpecificsText(userTexts: readonly string[], now: Date = new Date()): string {
+  const p = (n: number): string => String(n).padStart(2, "0");
+  const d = now.getDate();
+  const m = now.getMonth() + 1;
+  const y = now.getFullYear();
+  const dates = [
+    `${p(d)}.${p(m)}.${y}`, `${d}.${m}.${y}`, `${p(d)}.${p(m)}.${String(y).slice(2)}`,
+    `${y}-${p(m)}-${p(d)}`, `${p(m)}/${p(d)}/${y}`, `${p(d)}/${p(m)}/${y}`,
+  ];
+  return [...userTexts, dates.join(" ")].join("\n");
+}
+
+/**
+ * A substantial draft dense with fact-shape tokens (≥ 4 over ≥ 2 categories). With `supplied`
+ * (see suppliedSpecificsText), only the tokens the user did not supply count: a SOAP note written
+ * from the user's notes ("Fieber bis 38,5, RR 135/85") and dated today states nothing from memory.
+ */
+export function looksLikeUnsourcedSpecificClaims(text: string, supplied?: string): boolean {
   const t = text ?? "";
   if (t.trim().length < 400) return false;
-  const p = specificityProfile(t);
+  const p = specificityProfile(t, supplied ? suppliedSpecifics(supplied) : undefined);
   return p.tokens >= 4 && p.categories >= 2;
 }
 
