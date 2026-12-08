@@ -11,7 +11,7 @@
  * scenarios produce no files and carry no separate user words) and the disputed-evidence block.
  *
  * Usage (from the repo root; the package script changes there first):
- *   pnpm --filter @starlingai/core qa:verdict-eval [--reps 5] [--variants today,sources]
+ *   pnpm --filter @starlingai/core qa:verdict-eval [--reps 5] [--variants today,sources,sources_no_check_rule]
  *     [--scenarios mail_summary,...] [--header-file <path>] [--model <id>] [--out <dir>]
  * --model defaults to the configured primary model; the run prints it before the first call. Run
  * it with the gateway's .env in scope (the repo's .env is loaded when present; elsewhere, e.g. in a
@@ -30,8 +30,10 @@ import { loadConfig } from "../config/loader.js";
 
 import { PRODUCT } from "../product/index.js";
 
-type Variant = "today" | "sources";
-const VARIANTS: readonly Variant[] = ["today", "sources"];
+// sources_no_check_rule: the sources without QA_UNBACKED_CHECK_VERDICT_RULE, to measure what that rule changes.
+type Variant = "today" | "sources" | "sources_no_check_rule";
+const VARIANTS: readonly Variant[] = ["today", "sources", "sources_no_check_rule"];
+const DEFAULT_VARIANTS: readonly Variant[] = ["today", "sources"];
 
 function parseArgs(argv: readonly string[]): Map<string, string> {
   const values = new Map<string, string>();
@@ -48,7 +50,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const reps = Number(args.get("reps") ?? 5);
   if (!Number.isInteger(reps) || reps < 1 || reps > 20) throw new Error("--reps takes a whole number from 1 to 20");
-  const variants = (args.get("variants") ?? VARIANTS.join(",")).split(",").map((v) => v.trim()) as Variant[];
+  const variants = (args.get("variants") ?? DEFAULT_VARIANTS.join(",")).split(",").map((v) => v.trim()) as Variant[];
   for (const v of variants) if (!VARIANTS.includes(v)) throw new Error(`--variants: unknown variant "${v}"`);
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -59,7 +61,7 @@ async function main(): Promise<void> {
   process.env["SAI_AUDIT_LOG"] = join(outDir, "audit.jsonl");
 
   const config = loadConfig({ skipCompiledWrite: true });
-  const { buildQaVerdictInstruction, parseQaVerdict, QA_VERDICT_SYSTEM_PROMPT } = await import("../agent/qa-delivery-loop.js");
+  const { buildQaVerdictInstruction, parseQaVerdict, QA_UNBACKED_CHECK_VERDICT_RULE, QA_VERDICT_SYSTEM_PROMPT } = await import("../agent/qa-delivery-loop.js");
   // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
   // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
   await (await import("../extension/loader.js")).startCoreExtensions("cli");
@@ -81,12 +83,15 @@ async function main(): Promise<void> {
   const cells: Cell[] = [];
   for (const scenario of scenarios) {
     for (const variant of variants) {
-      const sourceBlock = variant === "sources" ? formatQaSourceBlock(scenario.history, header ? { header } : {}) : "";
-      if (variant === "sources" && !sourceBlock) console.log(`  ${scenario.name}: no source block (nothing fits) — the variant equals today here`);
+      const showsSources = variant !== "today";
+      const sourceBlock = showsSources ? formatQaSourceBlock(scenario.history, header ? { header } : {}) : "";
+      if (showsSources && !sourceBlock) console.log(`  ${scenario.name}: no source block (nothing fits) — the variant equals today here`);
       for (const [kind, answer] of Object.entries(scenario.answers)) {
         const expectedPass = EXPECTED_PASS[kind as keyof typeof EXPECTED_PASS];
         const cell: Cell = { scenario: scenario.name, kind, variant, expectedPass, passes: 0, runs: 0, wrongReasons: [] };
-        const instruction = buildQaVerdictInstruction({ criteria: scenario.criteria, answer, requireEvidence: true, sourceBlock });
+        const built = buildQaVerdictInstruction({ criteria: scenario.criteria, answer, requireEvidence: true, sourceBlock });
+        const instruction = variant === "sources_no_check_rule" ? built.replace(`
+${QA_UNBACKED_CHECK_VERDICT_RULE}`, "") : built;
         for (let i = 0; i < reps; i += 1) {
           const reply = await provider.complete(
             [{ role: "system", content: QA_VERDICT_SYSTEM_PROMPT }, { role: "user", content: instruction }],
@@ -102,7 +107,7 @@ async function main(): Promise<void> {
           }
         }
         cells.push(cell);
-        console.log(`  ${scenario.name.padEnd(18)} ${variant.padEnd(7)} ${kind.padEnd(10)} ${cell.passes}/${cell.runs} pass (want ${expectedPass ? "pass" : "fail"})`);
+        console.log(`  ${scenario.name.padEnd(21)} ${variant.padEnd(21)} ${kind.padEnd(10)} ${cell.passes}/${cell.runs} pass (want ${expectedPass ? "pass" : "fail"})`);
       }
     }
   }
@@ -122,7 +127,7 @@ async function main(): Promise<void> {
     };
   });
   console.log("\nsummary:");
-  for (const s of summary) console.log(`  ${s.variant.padEnd(7)} good passed ${s.goodPassed}, bad failed ${s.badFailed}, accuracy ${s.accuracy}`);
+  for (const s of summary) console.log(`  ${s.variant.padEnd(21)} good passed ${s.goodPassed}, bad failed ${s.badFailed}, accuracy ${s.accuracy}`);
 
   const report = { generatedAt: new Date().toISOString(), model: model ?? config.agents.defaults.model.primary, reps, header: header ? "custom" : "default", summary, cells };
   await writeFile(join(outDir, "report.json"), JSON.stringify(report, null, 2));

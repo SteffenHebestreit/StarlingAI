@@ -179,6 +179,7 @@ import {
   STAGED_BUILD_REQUIRED_TOOLS,
   UNFINISHED_STUB_MARKER,
 } from "./sub-agent-prompt-guidance.js";
+import { answerStaleAfterFileChange, toolOfCacheKey, UNREPORTED_FILE_CHANGE_TOOLS } from "./unreported-file-changes.js";
 import { containedWorkspaceRealPath, generatedZoneRel, resolveWorkspaceWritePath } from "../tools/workspace-path.js";
 import { buildArtifactTextPreview } from "../tools/artifact-preview.js";
 import { checkBuiltPage } from "../tools/page-check.js";
@@ -8891,6 +8892,20 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           // The loop brake counts "since the last write" for the same reason: a repeat after a
           // change is a check of the change, not a loop.
           replaysSinceWrite.clear();
+        } else if (UNREPORTED_FILE_CHANGE_TOOLS.has(tc.name)) {
+          // A command, checkout or delegation may have changed files without naming them, whether
+          // it succeeded or not, so the other tools' answers go (agent/unreported-file-changes.ts).
+          // This tool keeps its own entries: an identical repeat of the same command is still
+          // answered and braked as before.
+          for (const key of [...idempotentCallCache.keys()]) {
+            if (answerStaleAfterFileChange(toolOfCacheKey(key), tc.name)) idempotentCallCache.delete(key);
+          }
+          for (const tool of [...lastToolCallSig.keys()]) {
+            if (answerStaleAfterFileChange(tool, tc.name)) lastToolCallSig.delete(tool);
+          }
+          for (const key of [...replaysSinceWrite.keys()]) {
+            if (answerStaleAfterFileChange(toolOfCacheKey(key), tc.name)) replaysSinceWrite.delete(key);
+          }
         }
 
         opts.onProgress?.({

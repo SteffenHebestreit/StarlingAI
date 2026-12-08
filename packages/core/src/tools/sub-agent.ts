@@ -1790,6 +1790,27 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
         routingCandidates = routingCandidates.filter((c) => kept.includes(c.name));
       }
     }
+    // A request to MAKE a file of a named format (.docx, .pptx, .xlsx, .pdf): the candidates that can
+    // write it go first, in the router's order, as search_agents ranks them; nobody is dropped. Read
+    // from the full task, not Step 1b's shortened query, which keeps a few rare words and lost the
+    // extension. In the Phase 4 lab (2026-12-07) a coordinator delegated "Erstelle ein Word-Dokument
+    // (.docx) …" naming no agent: the full ranking led with paper_author at 0.743, under the
+    // deployment's 0.75, and Step 1b's query `named "Sicherheitsunterweisung Werkstatt" fictional
+    // workshop` gave the step to policy_compliance_reviewer, which holds no .docx writer and handed
+    // back a Python script instead of the document.
+    if (routingCandidates.length > 1) {
+      const formatGate = preferFormatProducingCandidates(routingCandidates, request.task, sessionFilesInPlay(ctx.sessionId));
+      if (formatGate.results[0] !== routingCandidates[0]) {
+        logAudit("delegation_routing_format_producer_first", {
+          taskTitle: title,
+          outputFormats: formatGate.formats,
+          passedOver: routingCandidates[0]!.name,
+          selected: formatGate.results[0]!.name,
+          ...auditExtra,
+        }, { sessionId: ctx.sessionId });
+      }
+      routingCandidates = formatGate.results;
+    }
     return routingCandidates;
   };
 
@@ -4463,7 +4484,7 @@ registerTool({
  * resolves to its root's. A session this process does not hold reads as no files, which leaves
  * the format ranking on: the guard is not lifted on what cannot be checked.
  */
-function sessionFilesInPlay(sessionId: string): FileInPlay[] {
+export function sessionFilesInPlay(sessionId: string): FileInPlay[] {
   const session = getSession(deriveSharedSessionId(sessionId));
   if (!session) return [];
   const files: FileInPlay[] = [];

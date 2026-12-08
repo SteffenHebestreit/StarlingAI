@@ -38,6 +38,27 @@ export function isDelegationToAgent(
 }
 
 /**
+ * Name the directed agent on a delegate_to_agent call that names none, made while that agent has
+ * not run; returns whether it did. delegate_to_agent reads a missing agentName as "let the swarm
+ * bid", and its own description recommends leaving it out when the specialist is not obvious, so
+ * the forced call came back without it: in the lab, every run of a --agent code_analyst task
+ * (assessment-no-edit, 2026-12-07) went to a freshly minted ephemeral agent first and reached
+ * code_analyst only on the next round. The user already chose. A call naming another agent, and
+ * one whose arguments did not parse, are left as they are.
+ */
+export function nameDirectedAgentOnDelegation(
+  call: { name: string; arguments?: Record<string, unknown> | null },
+  agentName: string,
+): boolean {
+  const args = call.arguments;
+  if (call.name !== "delegate_to_agent" || !args || args["_parse_error"] !== undefined) return false;
+  const requested = args["agentName"];
+  if (typeof requested === "string" && requested.trim()) return false;
+  args["agentName"] = agentName;
+  return true;
+}
+
+/**
  * Whether a delegation's result shows that the named agent ran: the agent its result is from, or
  * one of the agents it attempted, since a run that failed still ran. Read from the RESULT because
  * the request proves nothing: a call with unparseable arguments, one naming an agent outside the

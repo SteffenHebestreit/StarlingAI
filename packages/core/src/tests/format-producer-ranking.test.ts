@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   agentCfgProducesFormats,
+  formatProducerToolsOf,
   reorderByFormatProducer,
   requestedOutputFormats,
   type AgentRoutingCandidate,
@@ -131,6 +132,31 @@ describe("who can make a format", () => {
   });
 });
 
+describe("which tool an agent makes a format with (the discovery capsule's note)", () => {
+  it("names the producer tool per requested format", () => {
+    expect(formatProducerToolsOf({ tools: TOOLS.paper_author }, ["docx"])).toEqual(["generate_docx"]);
+    expect(formatProducerToolsOf({ tools: TOOLS.content_writer }, ["docx", "pptx"])).toEqual(["generate_docx", "generate_pptx"]);
+    expect(formatProducerToolsOf({ tools: TOOLS.content_writer }, ["pdf"])).toEqual(["render_pdf"]);
+    expect(formatProducerToolsOf({ tools: TOOLS.paper_author }, ["docx", "pdf"])).toEqual(["generate_docx", "generate_pdf"]);
+  });
+
+  it("names none unless every format has one", () => {
+    expect(formatProducerToolsOf({ tools: TOOLS.report_writer_agent }, ["docx", "pdf"])).toEqual([]);
+    expect(formatProducerToolsOf({ tools: TOOLS.document_intake }, ["docx"])).toEqual([]);
+  });
+
+  it("does not count a code runner or an inherited tool set, which the reorder does credit", () => {
+    // The sandbox has no python-docx and no network to install it: a coder handed a .docx
+    // assembles the zip and XML by hand.
+    expect(agentCfgProducesFormats({ tools: TOOLS.coder }, ["docx"])).toBe(true);
+    expect(formatProducerToolsOf({ tools: TOOLS.coder }, ["docx"])).toEqual([]);
+    expect(agentCfgProducesFormats({}, ["docx"])).toBe(true);
+    expect(formatProducerToolsOf({}, ["docx"])).toEqual([]);
+    expect(formatProducerToolsOf(undefined, ["docx"])).toEqual([]);
+    expect(formatProducerToolsOf({ tools: TOOLS.paper_author }, [])).toEqual([]);
+  });
+});
+
 describe("the reorder", () => {
   const canMakeDocx = (name: string): boolean =>
     agentCfgProducesFormats({ tools: TOOLS[name as keyof typeof TOOLS] }, ["docx"]);
@@ -189,13 +215,23 @@ interface SearchRun {
   auditRow: Record<string, unknown> | undefined;
 }
 
-async function searchAgents(
-  query: string,
-  opts: {
-    placement?: Record<string, number>;
-    sessionMessages?: Array<{ role: "user" | "assistant"; content: string; metadata?: Record<string, unknown> }>;
-  } = {},
-): Promise<SearchRun> {
+interface CatalogOptions {
+  placement?: Record<string, number>;
+  sessionMessages?: Array<{ role: "user" | "assistant"; content: string; metadata?: Record<string, unknown> }>;
+}
+
+async function searchAgents(query: string, opts: CatalogOptions = {}): Promise<SearchRun> {
+  const { sessionId, logAudit } = await prepareCatalog(opts);
+  const { getTool } = await import("../tools/registry.js");
+  const tool = getTool("search_agents");
+  if (!tool) throw new Error("search_agents tool is not registered");
+  const result = await tool.execute({ query }, { sessionId, workspacePath: tempDir! });
+  const auditRow = logAudit.mock.calls.find((call) => call[0] === "agent_routing_evaluated")?.[1] as Record<string, unknown> | undefined;
+  return { output: result.output, metadata: (result.metadata ?? {}) as Record<string, unknown>, auditRow };
+}
+
+/** The deployed catalog's five agents at the session's scores, and a session holding `sessionMessages`. */
+async function prepareCatalog(opts: CatalogOptions): Promise<{ sessionId: string; logAudit: ReturnType<typeof vi.fn> }> {
   const placement = opts.placement ?? SESSION_RANKING;
   vi.resetModules();
   tempDir = mkdtempSync(join(tmpdir(), "starlingai-format-producer-"));
@@ -234,19 +270,14 @@ async function searchAgents(
   resetEmbeddingSearchStateForTests();
   await buildAgentIndex(AGENTS as never, provider as never, "lmstudio/embed");
 
-  const [{ getTool }, { createSession }] = await Promise.all([
+  const [, { createSession }] = await Promise.all([
     import("../tools/registry.js"),
     import("../agent/session.js"),
     import("../tools/sub-agent.js"),
   ]);
   const session = createSession({ sessionId: `format-producer-${Date.now()}-${Math.random()}`, channel: "webchat" });
   for (const message of opts.sessionMessages ?? []) session.addMessage(message);
-
-  const tool = getTool("search_agents");
-  if (!tool) throw new Error("search_agents tool is not registered");
-  const result = await tool.execute({ query }, { sessionId: session.id, workspacePath: tempDir });
-  const auditRow = logAudit.mock.calls.find((call) => call[0] === "agent_routing_evaluated")?.[1] as Record<string, unknown> | undefined;
-  return { output: result.output, metadata: (result.metadata ?? {}) as Record<string, unknown>, auditRow };
+  return { sessionId: session.id, logAudit };
 }
 
 const listedOrder = (output: string): string[] => [...output.matchAll(/^\*\*([a-z_]+)\*\*/gm)].map((m) => m[1]!);
@@ -335,5 +366,74 @@ describe("search_agents and a request to make a .docx", () => {
     expect(listedOrder(run.output)).toEqual(["document_intake", "paper_author", "tool_developer", "image_creator", "content_writer"]);
     expect(run.metadata).not.toHaveProperty("outputFormats");
     expect(run.auditRow).not.toHaveProperty("outputFormats");
+  });
+});
+
+// ── The discovery capsule, end to end ─────────────────────────────────────────
+// Phase 4 lab, 2026-12-07: routing ranked the right agents for "Erstelle ein Word-Dokument (.docx)"
+// in all ten runs, but the capsule the coordinator plans from showed them by their first 120
+// characters, none of which named the format; content_writer's generate_docx comes 450 characters
+// into its description. In five runs the coordinator planned a python-docx script for coder or
+// shell_agent instead.
+
+async function prefetchCapsule(query: string, opts: CatalogOptions = {}): Promise<{ capsule: string; listed: string[] }> {
+  const { sessionId } = await prepareCatalog(opts);
+  const { prefetchCapabilityCandidates } = await import("../agent/discovery-prefetch.js");
+  const capsule = await prefetchCapabilityCandidates(query, { sessionId, withoutWorkflows: true });
+  const listed = capsule.split("\n").filter((line) => line.startsWith("- ")).map((line) => line.slice(2).split(" ")[0]!);
+  return { capsule, listed };
+}
+
+const capsuleLine = (capsule: string, agent: string): string | undefined =>
+  capsule.split("\n").find((line) => line.startsWith(`- ${agent} `));
+
+describe("the discovery capsule and a request to make a .docx", () => {
+  beforeEach(() => {
+    delete process.env["SAI_CONFIG_PATH"];
+    delete process.env["SAI_EMBEDDING_CACHE"];
+    delete process.env["SAI_SESSION_STORE"];
+  });
+  afterEach(async () => {
+    vi.doUnmock("../providers/index.js");
+    vi.doUnmock("../audit/logger.js");
+    delete process.env["SAI_CONFIG_PATH"];
+    delete process.env["SAI_EMBEDDING_CACHE"];
+    delete process.env["SAI_SESSION_STORE"];
+    if (tempDir) { rmSync(tempDir, { recursive: true, force: true }); tempDir = undefined; }
+    vi.resetModules();
+    const configLoader = await import("../config/loader.js");
+    configLoader.resetConfigForTests();
+  });
+
+  it("lists the .docx writers first, each with the tool it writes the file with", async () => {
+    const { capsule, listed } = await prefetchCapsule(DOCX_QUERY);
+
+    // Cut to four as the capsule is: by score alone content_writer (#5) would not be listed.
+    expect(listed).toEqual(["paper_author", "content_writer", "document_intake", "tool_developer"]);
+    expect(capsuleLine(capsule, "paper_author")).toBe(
+      "- paper_author [high] — writes the .docx itself (generate_docx) — The paper author specialist.",
+    );
+    expect(capsuleLine(capsule, "content_writer")).toContain("— writes the .docx itself (generate_docx) —");
+    expect(capsuleLine(capsule, "document_intake")).toBe("- document_intake [high] — The document intake specialist.");
+  });
+
+  it("does the same for the request as the user wrote it", async () => {
+    const { listed, capsule } = await prefetchCapsule("Erstelle ein Word-Dokument (.docx) „Sicherheitsunterweisung Werkstatt“ mit einer Tabelle");
+    expect(listed.slice(0, 2)).toEqual(["paper_author", "content_writer"]);
+    expect(capsuleLine(capsule, "paper_author")).toContain("writes the .docx itself (generate_docx)");
+  });
+
+  it("changes nothing for a query that names no format (discriminance control)", async () => {
+    const { capsule, listed } = await prefetchCapsule("generate Word document file create document artifact");
+    expect(listed).toEqual(["document_intake", "paper_author", "tool_developer", "image_creator"]);
+    expect(capsule).not.toContain("writes the");
+  });
+
+  it("leaves the order and the notes off when the user handed over a .docx in this session", async () => {
+    const { capsule, listed } = await prefetchCapsule(DOCX_QUERY, {
+      sessionMessages: [{ role: "user", content: "Mach daraus ein neues Dokument", metadata: { attachments: [{ filename: "Unterweisung.docx" }] } }],
+    });
+    expect(listed[0]).toBe("document_intake");
+    expect(capsule).not.toContain("writes the");
   });
 });

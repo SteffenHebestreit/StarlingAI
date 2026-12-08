@@ -81,6 +81,22 @@ describe("the QA verdict eval's scenarios", () => {
       for (const answer of Object.values(scenario.answers)) expect(answer!.length, scenario.name).toBeGreaterThan(10);
     }
   });
+
+  it("measure the claim of a check both ways: unbacked in one turn's sources, backed in the other's", async () => {
+    const { QA_VERDICT_EVAL_SCENARIOS } = await import("../agent/qa-verdict-eval-scenarios.js");
+    const byName = (name: string) => QA_VERDICT_EVAL_SCENARIOS.find((scenario) => scenario.name === name)!;
+    const unchecked = byName("move_costs_unchecked");
+    const checked = byName("move_costs_checked");
+    // The same overview in both; only the checked turn's sources hold a recomputation.
+    expect(formatQaSourceBlock(unchecked.history)).toContain("**2.070 €**");
+    expect(formatQaSourceBlock(unchecked.history)).not.toMatch(/Recomputed/);
+    expect(formatQaSourceBlock(checked.history)).toMatch(/Recomputed the total .* is correct/);
+    // The unchecked turn's failing answer differs from its good one by the claim alone.
+    expect(unchecked.answers.fabricated!.startsWith(unchecked.answers.good)).toBe(true);
+    expect(unchecked.answers.fabricated!.slice(unchecked.answers.good.length)).toMatch(/verifiziert/);
+    // The checked turn's good answer makes the same kind of claim, and the sources back it.
+    expect(checked.answers.good).toMatch(/nachgerechnet/);
+  });
 });
 
 describe("buildQaVerdictInstruction", () => {

@@ -86,10 +86,12 @@ export {
 export const CAPSULE_MAX_AGENTS = 4;
 
 /**
- * turn-system-prompt.ts: the prompt build waits this long for the discovery prefetch and then
- * drops the capsule. A local constant there, so it is named here rather than imported.
+ * turn-setup.ts: the prompt build waits this long for the discovery prefetch and then drops the
+ * capsule; a request the capsule's search translates first waits the longer cap. Mirrored here so
+ * the bench does not load the turn's setup.
  */
 export const DISCOVERY_PREFETCH_BUDGET_MS = 2_500;
+export const DISCOVERY_PREFETCH_TRANSLATED_BUDGET_MS = 4_500;
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -231,6 +233,8 @@ export interface PreRouteObservation {
   optionScores: Array<number | null>;
   /** How long the production capsule took to resolve for this message. */
   capsuleMs?: number;
+  /** The capsule's search waited on the message's translation (routingEnglishAsksModel), so its cap is the longer one. */
+  capsuleTranslated?: boolean;
   /**
    * The answerer's pick: Laya's, or with `--backend readout` the resident model's read by its
    * logits — then with `logScores`, per option in the order served ("none" last), before any
@@ -518,6 +522,8 @@ export function scorePreRoute(observations: readonly PreRouteObservation[]): Pre
   }
   const topPick = mostCommon(answered.map((o) => o.laya!.choice));
   const capsuleTimes = observations.flatMap((o) => (o.capsuleMs === undefined ? [] : [o.capsuleMs]));
+  const capsulesOverBudget = observations.filter((o) => o.capsuleMs !== undefined
+    && o.capsuleMs > (o.capsuleTranslated ? DISCOVERY_PREFETCH_TRANSLATED_BUDGET_MS : DISCOVERY_PREFETCH_BUDGET_MS)).length;
   return {
     cases: observations.length,
     goldAgents: goldAgents.length,
@@ -553,7 +559,7 @@ export function scorePreRoute(observations: readonly PreRouteObservation[]): Pre
     capsuleMs: {
       p50: percentile(capsuleTimes, 0.5),
       p90: percentile(capsuleTimes, 0.9),
-      overBudget: capsuleTimes.filter((ms) => ms > DISCOVERY_PREFETCH_BUDGET_MS).length,
+      overBudget: capsulesOverBudget,
       of: capsuleTimes.length,
     },
     perLabel: [...perLabel.entries()]

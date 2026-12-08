@@ -240,6 +240,9 @@ export type CoreAuditEventType =
   | "delegation_routing_filtered_research_incapable"
   | "delegation_bidding_filtered_research_incapable"
   | "delegation_routing_filtered_capability_incapable"
+  // A request to make a file of a named format: a candidate that can write it was put ahead of the
+  // router's pick, which cannot.
+  | "delegation_routing_format_producer_first"
   | "delegation_routing_filtered_no_user_file"
   | "delegation_bidding_filtered_capability_incapable"
   | "delegation_bidding_filtered_meta_factory"

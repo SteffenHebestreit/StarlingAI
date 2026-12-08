@@ -693,7 +693,7 @@ The `computer.*` methods follow the rules of the `/api/computer-sessions` routes
 
 A `/run` of a scene that names an `approvalChannel` sends the scene's `humanInLoopSteps` to that channel, as a REST run of the scene does, and the socket gets a `status` event with `status: "guardrail"` and `message: "Approval requested via <channel>"` instead of an `agent.approval_needed` card. The turn's other approvals still come to the socket. `--auto` answers those other approvals, never a `humanInLoopSteps` step.
 
-`--agent NAME` hands the turn to that agent: the turn delegates to it before it answers. A name that is neither a configured nor a promoted agent starts no turn; the reply is `accepted: false`, with a `blocked` status whose `response` names the agent. A deployment with no agents at all checks no name, as `delegate_to_agent` does.
+`--agent NAME` hands the turn to that agent: the turn delegates to it before it answers. Until it has run, a `delegate_to_agent` call that names no agent is made to it, not left to the swarm's bidding. A name that is neither a configured nor a promoted agent starts no turn; the reply is `accepted: false`, with a `blocked` status whose `response` names the agent. A deployment with no agents at all checks no name, as `delegate_to_agent` does.
 
 `timeZone` is the IANA zone of the sender's clock (`Intl.DateTimeFormat().resolvedOptions().timeZone`, e.g. `Europe/Berlin`). The gateway runs in UTC and knows no other: a time of day the user names ("remind me tomorrow at nine") is taken as wall-clock time in this zone, and a repeating schedule made in the turn runs on its clock. Without it such a time is taken as UTC and the answer says so. A name the runtime does not know is ignored.
 

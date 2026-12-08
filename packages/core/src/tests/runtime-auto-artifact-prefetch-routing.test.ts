@@ -871,7 +871,7 @@ describe("DELIVERABLE_EMITTING_TOOLS", () => {
     for (const tool of ["generate_mermaid_diagram", "generate_chart_html", "generate_website", "generate_presentation", "generate_docx", "generate_pptx"]) {
       expect(DELIVERABLE_EMITTING_TOOLS.has(tool), tool).toBe(true);
     }
-    for (const tool of ["write_file", "edit_file", "create_dir", "shell_exec"]) {
+    for (const tool of ["write_file", "edit_file", "create_dir", "shell_exec", "run_script"]) {
       expect(DELIVERABLE_EMITTING_TOOLS.has(tool), tool).toBe(false);
     }
     for (const tool of DELIVERABLE_EMITTING_TOOLS) expect(ARTIFACT_PRODUCING_TOOLS.has(tool), tool).toBe(true);

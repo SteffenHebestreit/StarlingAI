@@ -11,6 +11,7 @@ import { callerSandboxMounts, sandboxMappedRoot, toSandboxCommand, toSandboxPath
 import { assertSafeDockerRunArgs } from "./docker-safety.js";
 import { isSensitiveWorkspacePath } from "./filesystem.js";
 import { resolveLiteralWorkspacePath, resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "./workspace-path.js";
+import { producedSince, snapshotSandboxWritableFiles } from "./sandbox-produced-files.js";
 
 const log = childLogger("tool:shell");
 const execFileAsync = promisify(execFile);
@@ -110,16 +111,19 @@ registerTool({
 
     try {
       assertSafeDockerRunArgs(dockerArgs, "shell");
+      // What a successful run wrote becomes its artifacts (sandbox-produced-files.ts).
+      const before = await snapshotSandboxWritableFiles(ctx.workspacePath, ctx.workspaceScope);
       const { stdout, stderr } = await execFileAsync("docker", dockerArgs, {
         timeout: EXEC_TIMEOUT_MS,
         maxBuffer: MAX_OUTPUT_BYTES,
       });
 
       const output = [stdout, stderr].filter(Boolean).join("\n");
+      const produced = await producedSince(before, ctx.workspacePath, ctx.workspaceScope, "shell_exec");
       return {
         success: true,
-        output: output || "(no output)",
-        metadata: { command, exitCode: 0, sandboxed: true, programOutputChars: printedChars(output) },
+        output: (output || "(no output)") + (produced ? `\n${produced.note}` : ""),
+        metadata: { command, exitCode: 0, sandboxed: true, programOutputChars: printedChars(output), ...(produced ? { artifacts: produced.artifacts } : {}) },
       };
     } catch (err: unknown) {
       const e = err as { killed?: boolean; code?: number; stdout?: string; stderr?: string; message?: string };
@@ -347,16 +351,19 @@ registerTool({
 
     try {
       assertSafeDockerRunArgs(dockerArgs, "shell");
+      // What a successful run wrote becomes its artifacts (sandbox-produced-files.ts).
+      const before = await snapshotSandboxWritableFiles(ctx.workspacePath, ctx.workspaceScope);
       const { stdout, stderr } = await execFileAsync("docker", dockerArgs, {
         timeout: EXEC_TIMEOUT_MS,
         maxBuffer: MAX_OUTPUT_BYTES,
       });
 
       const output = [stdout, stderr].filter(Boolean).join("\n");
+      const produced = await producedSince(before, ctx.workspacePath, ctx.workspaceScope, "run_script");
       return {
         success: true,
-        output: output || "(no output)",
-        metadata: { script: scriptPath, exitCode: 0, sandboxed: true, programOutputChars: printedChars(output) },
+        output: (output || "(no output)") + (produced ? `\n${produced.note}` : ""),
+        metadata: { script: scriptPath, exitCode: 0, sandboxed: true, programOutputChars: printedChars(output), ...(produced ? { artifacts: produced.artifacts } : {}) },
       };
     } catch (err: unknown) {
       const e = err as { killed?: boolean; code?: number; stdout?: string; stderr?: string; message?: string };

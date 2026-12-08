@@ -38,6 +38,7 @@ import {
   observeEvents,
   summarizeAgents,
   summarizeTools,
+  withArtifactTexts,
   type ArtifactRef,
   type Observation,
   type ToolSummary,
@@ -1303,6 +1304,7 @@ async function runTurnStep(step: E2ETurnStep, ctx: AttemptContext): Promise<Step
   if (final) {
     try {
       artifacts = await collectArtifacts(connection, sessionId, requestId);
+      artifacts = await withArtifactTexts(step.expect, artifacts, (artifact) => client.downloadWorkspaceFile(identity, artifact.path, ctx.signal));
     } catch (err) {
       notes.push(`artifacts unavailable: ${describeError(err)}`);
     }

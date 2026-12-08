@@ -79,7 +79,7 @@ prompt.
   answer and has the verdict judge facts against it, not its own knowledge;
   `pnpm --filter @starlingai/core qa:verdict-eval` measures both prompts on
   synthetic scenarios (mail, research, attachment, calendar, disk usage, no
-  results). Two runs on 2026-10-18 (local orchestrator model, thinking off, 5
+  results, a cost table with and without a recomputation in the sources). Two runs on 2026-10-18 (local orchestrator model, thinking off, 5
   reps): correct answers passed 6 and 10 of 30 today, 20 and 23 of 30 with the
   sources; fabricated or incomplete answers failed 46 and 50 of 55 today, 47 and
   50 of 55 with them. Today's verdict passed an answer inventing two invoices
@@ -124,7 +124,15 @@ prompt.
     `repairSkipped: "plan_steps_not_run"`, `planStepsNotRun`). The verdict
     itself, when it sees the turn's sources, fails an answer that calls
     something verified, checked or confirmed that no source shows was checked
-    (`QA_UNBACKED_CHECK_VERDICT_RULE`). Session 7afef123 (2026-12-05): the
+    (`QA_UNBACKED_CHECK_VERDICT_RULE`). Measured 2026-12-08 with
+    `qa:verdict-eval --variants sources,sources_no_check_rule` (local
+    orchestrator model, thinking off, 5 reps): the rule failed a correct cost
+    table that adds "verifiziert und gegengeprüft" with no check in the sources 5
+    of 5 times, without it that answer passed 5 of 5; with a recomputation in the
+    sources the same kind of claim passed 5 of 5 under both prompts. Every other
+    scenario scored the same under both, so the rule costs no correct answer
+    there. Correct disk-usage answers fail 5 of 5 under both (the verdict reads
+    "frei" against the `Avail` column as a mismatch). Session 7afef123 (2026-12-05): the
     consistency check and the web check never ran, the rewrite took 125 s and
     was discarded for invented figures, and the answer shipped saying
     "verifiziert" with no word about it. A loop brake on such a turn now runs
@@ -139,7 +147,11 @@ prompt.
   tool rounds. Pure capsule formatter in
   [discovery-prefetch.ts](../packages/core/src/agent/discovery-prefetch.ts)
   (unit-tested); the capsule is a **soft head start, not a hard gate** — the model
-  may still search for something more specific. Flag `orchestration.discoveryPrefetch`
+  may still search for something more specific. A request to make a file of a named
+  format (`.docx`, `.pptx`, `.xlsx`, `.pdf`) lists the agents that can write it first, as
+  `search_agents` ranks them, and marks each one that holds a tool for it ("writes the .docx
+  itself (generate_docx)"): the descriptions are cut at 120 characters, and the format is
+  rarely in them that early. Flag `orchestration.discoveryPrefetch`
   (default off). Costs one up-front embedding round-trip + a few hundred prompt
   tokens per escalated turn (droppable under prompt budget). Gate: `pass^k` —
   a net win only if it actually removes a slower discovery round.

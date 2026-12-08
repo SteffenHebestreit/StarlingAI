@@ -17,6 +17,7 @@
  *     variant with a `stage` field (discovery_fallback_strip) is a note on the parent, not a run
  */
 import type { E2EEventMatcher, E2EObservation, E2ETurnExpectation } from "./scenario.js";
+import { artifactTextOf, type ArtifactText } from "./artifact-text.js";
 import type { AuditEventLike } from "./gateway-client.js";
 
 export type FieldMatcher = NonNullable<E2EEventMatcher["where"]>[string];
@@ -29,6 +30,9 @@ export interface ArtifactRef {
   filename: string;
   contentType?: string;
   sourceTool?: string;
+  /** The file read as text (e2e/artifact-text.ts), loaded only for the artifacts a content check
+   *  selects; `error` says why it could not be read. */
+  text?: ArtifactText;
 }
 
 /** What one turn produced, as the runner observed it. */
@@ -422,7 +426,65 @@ export function checkArtifacts(expect: ArtifactsExpectation, artifacts: readonly
     if (regex instanceof Error) failures.push(`artifacts.pathMatches /${source}/i: invalid regex (${regex.message})`);
     else if (!artifacts.some((artifact) => regex.test(artifact.path))) failures.push(`artifacts.pathMatches /${source}/i: no artifact path matched (${listed})`);
   }
+  for (const check of expect.content ?? []) failures.push(...checkArtifactContent(check, artifacts, listed));
   return failures;
+}
+
+/**
+ * The artifacts with the text of each one a content check selects, read through `read` (the e2e
+ * runner downloads from the gateway, the lab reads its own workspace). Only those are read: a turn
+ * without content checks reads nothing. A read that fails leaves its error in `text`.
+ */
+export async function withArtifactTexts(
+  expect: E2ETurnExpectation | undefined,
+  artifacts: readonly ArtifactRef[],
+  read: (artifact: ArtifactRef) => Promise<Uint8Array>,
+): Promise<ArtifactRef[]> {
+  const selectors = (expect?.artifacts?.content ?? [])
+    .map((check) => compileRegex(check.path, "i"))
+    .filter((regex): regex is RegExp => !(regex instanceof Error));
+  return Promise.all(artifacts.map(async (artifact) => {
+    if (!selectors.some((regex) => regex.test(artifact.path))) return artifact;
+    if (/^https?:\/\//i.test(artifact.path)) return { ...artifact, text: { error: "an external URL, not a workspace file" } };
+    try {
+      return { ...artifact, text: artifactTextOf(await read(artifact), artifact.filename || artifact.path) };
+    } catch (err) {
+      return { ...artifact, text: { error: `read failed: ${err instanceof Error ? err.message : String(err)}` } };
+    }
+  }));
+}
+
+type ArtifactContentCheck = NonNullable<ArtifactsExpectation["content"]>[number];
+
+/** How many lines of a failing file's text the failure quotes, to show what it said instead. */
+const CONTENT_EXCERPT_LINES = 12;
+
+function checkArtifactContent(check: ArtifactContentCheck, artifacts: readonly ArtifactRef[], listed: string): string[] {
+  const label = `artifacts.content /${check.path}/i`;
+  const pathRegex = compileRegex(check.path, "i");
+  if (pathRegex instanceof Error) return [`${label}: invalid regex (${pathRegex.message})`];
+  const patterns = check.matches.map((source) => ({ source, regex: compileRegex(source, "im") }));
+  const invalid = patterns.filter((pattern) => pattern.regex instanceof Error);
+  if (invalid.length > 0) return invalid.map((pattern) => `${label} matches /${pattern.source}/im: invalid regex (${(pattern.regex as Error).message})`);
+
+  const candidates = artifacts.filter((artifact) => pathRegex.test(artifact.path));
+  if (candidates.length === 0) return [`${label}: no artifact path matched (${listed})`];
+  let closest: { artifact: ArtifactRef; text: string; missing: string[] } | undefined;
+  const unread: string[] = [];
+  for (const artifact of candidates) {
+    if (!artifact.text || "error" in artifact.text) {
+      unread.push(`${artifact.path}: ${artifact.text && "error" in artifact.text ? artifact.text.error : "not read"}`);
+      continue;
+    }
+    const text = artifact.text.text;
+    const missing = patterns.filter((pattern) => !(pattern.regex as RegExp).test(text)).map((pattern) => pattern.source);
+    if (missing.length === 0) return [];
+    if (!closest || missing.length < closest.missing.length) closest = { artifact, text, missing };
+  }
+  if (!closest) return [`${label}: no matching artifact could be read (${unread.join("; ")})`];
+  const lines = closest.text.split("\n");
+  const excerpt = lines.slice(0, CONTENT_EXCERPT_LINES).join(" ⏎ ") + (lines.length > CONTENT_EXCERPT_LINES ? ` ⏎ … (${lines.length} lines)` : "");
+  return [`${label}: ${closest.artifact.path} does not match ${closest.missing.map((source) => `/${source}/`).join(", ")}; it reads: ${excerpt}`];
 }
 
 /**
