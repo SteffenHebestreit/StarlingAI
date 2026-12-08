@@ -70,7 +70,7 @@ Every public schema field, where it is declared, and how many production files r
 | `botToken` | packages/core/src/config/schemas/channels.ts:10 | 10 |
 | `browser` | packages/core/src/config/schemas/decisions.ts:104 | 131 |
 | `bucket` | packages/core/src/config/schema.ts:586 | 35 |
-| `budget` | packages/core/src/config/schema.ts:1913 | 111 |
+| `budget` | packages/core/src/config/schema.ts:1913 | 110 |
 | `budgets` | packages/core/src/config/schema.ts:647 | 16 |
 | `candidateTopK` | packages/core/src/config/schemas/retrieval.ts:105 | 2 |
 | `capabilities` | packages/core/src/config/schema.ts:1041 | 51 |

@@ -64,7 +64,7 @@ async function capsuleFor(message: string, caps: { budgetMs: number; translatedB
   const { turnSetup, routingEnglish } = await load();
   routingEnglish.primeRoutingEnglish(message);
   const startedAt = Date.now();
-  const capsule = await turnSetup.startDiscoveryPrefetch({ userMessage: message, sessionId: "s-budget", ...caps });
+  const capsule = await turnSetup.startDiscoveryPrefetch({ userMessage: message, sessionId: "s-budget", ...caps }).capsule();
   return { capsule, ms: Date.now() - startedAt };
 }
 
@@ -99,6 +99,28 @@ describe("the discovery capsule's cap", () => {
     const { capsule, ms } = await capsuleFor(ENGLISH, { budgetMs: 50, translatedBudgetMs: 1_500 });
     expect(capsule).toBe("");
     expect(ms).toBeLessThan(250);
+  });
+
+  it("uses a capsule that came after the cap while the turn was still busy before its first prompt", async () => {
+    // Session 71e3a090: an attachment's retrieval held the turn for 74 s, and a capsule dropped at
+    // the cap was one the first prompt would have waited for anyway.
+    search.delayMs = 300;
+    const { turnSetup } = await load();
+    const prefetch = turnSetup.startDiscoveryPrefetch({ userMessage: ENGLISH, sessionId: "s-busy", budgetMs: 50, translatedBudgetMs: 1_500 });
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const askedAt = Date.now();
+    expect(await prefetch.capsule()).toContain("content_writer");
+    expect(Date.now() - askedAt).toBeLessThan(100);
+  });
+
+  it("gives up at once when the first prompt asks after the cap and the capsule is still out", async () => {
+    search.delayMs = 2_000;
+    const { turnSetup } = await load();
+    const prefetch = turnSetup.startDiscoveryPrefetch({ userMessage: ENGLISH, sessionId: "s-stalled", budgetMs: 50, translatedBudgetMs: 1_500 });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const askedAt = Date.now();
+    expect(await prefetch.capsule()).toBe("");
+    expect(Date.now() - askedAt).toBeLessThan(100);
   });
 
   it("is 2.5 s, and 4.5 s for a translated request: past every late capsule the lab measured (2.52 to 3.97 s)", async () => {
