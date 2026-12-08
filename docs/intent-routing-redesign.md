@@ -957,6 +957,107 @@ handed mail_agent's answer three milliseconds later, as researcher's. A delegati
 its agent is now served only that agent's own earlier result; one that names nobody still
 takes whatever ran the task.
 
+**A request to make a file of a named format reached agents that cannot write it (2026-12-07).**
+Since session fa8bb08b, `search_agents` has put the agents that can write a requested `.docx`,
+`.pptx`, `.xlsx` or `.pdf` first. The discovery capsule and an un-named delegation still went by
+the router's ranking alone. In the Phase 4 lab, routing ranked the right agents for
+"Erstelle ein Word-Dokument (.docx) …" in all ten runs. Five runs still built no document:
+- The capsule lists each agent by the first 120 characters of its description, and none of them
+  named the format. content_writer's `generate_docx` is 450 characters into its own.
+- So the coordinator planned a python-docx script and gave it to coder or shell_agent. Their
+  sandbox has neither the library nor a network to install it.
+- In another run an un-named delegation's full ranking led with paper_author at 0.743, under the
+  0.75 threshold. Step 1b's shortened query had lost the extension and gave the step to
+  policy_compliance_reviewer, which handed back a script.
+
+Now the capsule lists the writers first and marks each one that holds a tool for the format
+("writes the .docx itself (generate_docx)"). The routed gates put the candidates that can write
+it ahead of the router's pick, in the router's order. They judge this by the full task, never by
+the shortened query (`delegation_routing_format_producer_first`). Nobody is dropped. A format the
+user handed over in the session is the input and turns this off, as on `search_agents`.
+
+**Once the right agent had it, the .docx itself was wrong (2026-12-07).** On the rebuilt images a
+run took 563 s: meeting_briefing_agent wrote the file in 14 s. It then sent the file to other agents
+for checking three times (document_intake twice, qa_guard once), and each check rightly failed it:
+- `generate_docx` pointed every numbered paragraph at the placeholder `{starlingai-numbered-0}`.
+  The document declared no numbering, so the five rules came out unnumbered.
+- A table's first row was bold but not marked as a header row. A .docx-to-text conversion
+  (markitdown) put a blank header above it, so a reader counted one row too many.
+- Every run wrote the table as Markdown in `content`, and `content` knew no tables. The table
+  became one paragraph of pipes in every lab run, including the five that "passed": the scenario
+  only checks that a .docx was delivered.
+- `read_file` refuses a .docx, so the writer could not see any of this itself.
+
+Now the document declares a decimal numbering, and each numbered list starts again at 1. The first
+table row is the header row, and `content` turns pipe tables into tables. The result also says what
+was written, e.g. `Contents: heading 1 "…"; numbered list, 5 items; table, 2 rows × 3 columns (first
+row is the header).`, and names any block that wrote nothing. That summary is what showed the table
+problem in the lab: a run reported "1 paragraph" where the table should be.
+
+Two gaps let this pass unseen, and both are closed. An e2e scenario could only check that a file
+was delivered, not what it says. `artifacts.content` now reads a delivered .docx, .pptx or text
+file as Markdown-like text (headings, numbered items, `|` table rows) and matches patterns against
+it. The .docx scenario fails on every earlier build and passes on the fixed one. Second, a
+specialist that builds its file with a script in `run_script` or `shell_exec` wrote a file that
+nothing reported. In the lab a coder assembled a .docx's zip and XML by hand, as the sandbox has no
+python-docx. The two tools now compare the files their sandbox can write
+before and after a successful run. The new or changed documents, tables, images, audio, video and
+archives become the result's artifacts, at most eight, and the model is told which they are. A
+delegation that built its file this way no longer counts as one that only narrated. An Office file
+exported as an artifact is also downloaded now: its content type contains "xml", so its preview
+was the text of its zip bytes.
+
+**The writer could not read what it wrote (2026-12-07, live).** On the rebuilt images one of two
+runs took 156 s instead of 80 s. content_writer's first generate_docx was correct, and its result
+said so. Then it called `read_file` on the .docx to check, and `read_file` refused the type. It
+generated the document again with `overwrite: false`, was refused because the file existed, wrote
+a `_v2` copy, zipped both and added a README. Now `read_file` reads a .docx or .pptx as its text,
+the same reading the content checks use (`tools/office-document-text.ts`). The files are the
+user's and are read in the gateway, so the reading is bounded: each entry inflates to at most
+32 MB and a document to 96 MB in all, and elements are found by a forward scan. The lazy matches
+it replaces cost a pass per unclosed tag: 2 s at 20 000 tags, growing with the square. The refusal
+of an overwrite now says what to do: keep the file if it is right, or pass `overwrite: true`, as a
+copy under another name leaves the user two versions.
+
+The content check then caught a defect of its own kind in the lab. A writer wrote the header row as
+`| **Datum** | **Thema** | **Dauer** |`, and generate_docx put the asterisks into Word: it wrote
+all text verbatim, in paragraphs, list items, headings and cells alike. Now inline Markdown is
+formatting (`tools/markdown-inline.ts`): `**bold**`, `*italic*`, `` `code` `` and `[text](url)`
+as a link. Text that only looks like it stays text: `2 * 3`, `snake_case`, an unclosed `**`.
+
+In the same lab rounds the orchestrator planned the document for coder "with python-docx" in 4 of
+8 runs, on both builds. Discovery ranked the writers first every time, but in each of those runs
+the ranking never reached the prompt. The discovery capsule waits 2.5 s
+(`DISCOVERY_PREFETCH_BUDGET_MS`), and a German request is first translated for routing
+(`agent/routing-english.ts`). For this request of 420 characters the translation took 1.75 to 1.9 s
+and the capsule arrived at 2.35 to 2.5 s; when the translation took 2.6 to 3.0 s, the capsule was
+dropped and the orchestrator routed from the routing map in its instructions alone. In the day's
+lab runs 23 of 76 German requests of 300 to 500 characters lost their capsule that way, and none
+shorter and none in English did. With the capsule the orchestrator chose a writer in 20 of 20 runs.
+
+The routing map had no line for a Word file; the nearest was "Write or run JS/TS, a calculation,
+or a data transform → coder". It has one now, which also says what the sandbox lacks, and coder's
+and shell_agent's prompts state the same fact. Lab A/B with the prefetch off, so that every turn
+is one whose capsule came late (8 rounds per arm, arms alternating): without the line the
+orchestrator gave the document to coder in 6 of 8 runs and to a self-improvement detour in a
+seventh, and 1 of 8 passed (median 196 s); with it, content_writer in 8 of 8, all passed (median
+58 s). With the prefetch on, both arms passed 10 of 10.
+
+**A request the capsule's search translates first now gets 4.5 s** (turn-setup.ts
+`DISCOVERY_PREFETCH_TRANSLATED_BUDGET_MS`); one in English keeps 2.5 s, and so does a turn whose
+embedding backend stalls with no translation in front of it. The cap is decided when the short one
+runs out, by asking routing-english whether the request's rendering was asked of the model
+(`routingEnglishAsksModel`): by then the language is known. 4.5 s is past every late capsule the
+lab had measured (2.52 to 3.97 s). Lab A/B, three German build requests of 421 to 444 characters
+(docx, reveal.js deck, website), 5 rounds per arm, arms alternating: with the old cap the capsule
+reached the prompt in 4 of 15 runs (the translation took over 1.95 s in 10 of them, the website's
+2.7 to 3.1 s every time) and 13 of 15 passed, the two failures a .docx planned for coder; with the
+new cap the capsule came in 15 of 15 and 15 of 15 passed. The first orchestrator call started at
+2.65 s instead of 2.53 s at the median, at 3.0 s instead of 2.53 s on the slow translations, and
+the runs took 76 s instead of 79 s at the median. One thing the capsule changed that the routing
+map did not: it ranks web_coder a hair above content_writer for the website (0.786 to 0.780), and
+two of the five website runs went to web_coder, both passing.
+
 **Nothing pinned which branch production takes.** Every test passed `blendMode` explicitly, so
 changing the schema default back to `"admission"` would have left the suite green while
 restoring the defect. Pinned.

@@ -5,16 +5,18 @@
  * results, its audit events (the root session and every run under it), the artifacts it delivered,
  * its scorecard, the task's checks, and the calls the tool policy stubbed.
  */
+import { readFile } from "node:fs/promises";
 import type { TurnQualityScorecard } from "../agent/turn-scorecard.js";
 import { collectTurnArtifactAttachments, runTurn } from "../agent/runtime.js";
 import { createSession } from "../agent/session.js";
 import { extractInfraFailureSignature } from "../agent/infra-failure.js";
 import { subscribeToAudit } from "../audit/logger.js";
-import { evaluateTurnExpectations, type ArtifactRef } from "../e2e/assertions.js";
+import { evaluateTurnExpectations, withArtifactTexts, type ArtifactRef } from "../e2e/assertions.js";
 import type { AuditEventLike } from "../e2e/gateway-client.js";
 import { parseOverrideFlags } from "../gateway/override-flags.js";
 import { principalIdentity } from "../runtime/user-scope.js";
 import { SELF_SANDBOXING_TOOLS } from "../tools/registry.js";
+import { resolvePathWithinWorkspace } from "../tools/workspace-path.js";
 import { withArm, type LabArm } from "./arm.js";
 import type { HarnessTask } from "./task-schema.js";
 import { setStubSink, type StubbedCall } from "./tool-policy.js";
@@ -168,8 +170,11 @@ export async function runLabAttempt(task: HarnessTask, arm: LabArm, opts: RunAtt
         const durationMs = Date.now() - turnStarted;
         await wait(opts.graceMs ?? DEFAULT_GRACE_MS);
         unsubscribe();
-        const artifacts = collectTurnArtifactAttachments(session).map(toArtifactRef);
-        const checkFailures = evaluateTurnExpectations(turn.expect, { status, reply, ...(error ? { error } : {}), durationMs, events, artifacts });
+        // A content check reads the files it selects from this session's own workspace.
+        const read = await withArtifactTexts(turn.expect, collectTurnArtifactAttachments(session).map(toArtifactRef), async (artifact) =>
+          new Uint8Array(await readFile(resolvePathWithinWorkspace(artifact.path, session.getWorkspacePath()).resolved)));
+        const checkFailures = evaluateTurnExpectations(turn.expect, { status, reply, ...(error ? { error } : {}), durationMs, events, artifacts: read });
+        const artifacts = read.map(({ text: _text, ...artifact }) => artifact);
         record.turns.push({
           message: turn.message,
           status,

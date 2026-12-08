@@ -148,6 +148,37 @@ describe("a request in the catalog's language", () => {
     expect(model.calls).toHaveLength(1);
   });
 
+  // What the discovery capsule reads when its short cap runs out (turn-setup.ts): a request whose
+  // search waits on the model gets the longer cap, one in English does not.
+  it("says which requests wait on the model, while the rendering is made and after", async () => {
+    let release: (value: string) => void = () => undefined;
+    model.answer = () => new Promise<string>((resolve) => { release = resolve; });
+    const { primeRoutingEnglish, routingEnglish, routingEnglishAsksModel } = await useConfig(true);
+
+    expect(routingEnglishAsksModel(GERMAN)).toBe(false);
+    primeRoutingEnglish(GERMAN);
+    primeRoutingEnglish(ENGLISH);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(routingEnglishAsksModel(` ${GERMAN} `)).toBe(true);
+    expect(routingEnglishAsksModel(ENGLISH)).toBe(false);
+    release(ENGLISH);
+    expect(await routingEnglish(GERMAN)).toMatchObject({ translated: true });
+    expect(routingEnglishAsksModel(GERMAN)).toBe(true);
+  });
+
+  it("does not count a request whose rendering failed, nor any where it is off", async () => {
+    model.answer = async () => { throw new Error("model unloaded"); };
+    const on = await useConfig(true);
+    await on.routingEnglish(GERMAN);
+    expect(on.routingEnglishAsksModel(GERMAN)).toBe(false);
+
+    model.answer = async () => ENGLISH;
+    const off = await useConfig(false);
+    off.primeRoutingEnglish(GERMAN);
+    await off.routingEnglish(GERMAN);
+    expect(off.routingEnglishAsksModel(GERMAN)).toBe(false);
+  });
+
   it("starts the rendering before anything searches, so the first search finds it done", async () => {
     const { primeRoutingEnglish, routingEnglish } = await useConfig(true);
 

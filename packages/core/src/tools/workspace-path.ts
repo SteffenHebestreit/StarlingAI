@@ -52,7 +52,18 @@ export async function overwriteGuard(
   overwrite: boolean,
 ): Promise<string | null> {
   if (overwrite) return null;
-  return (await pathExists(resolvedPath)) ? `Refusing to overwrite existing file: ${relativePath}` : null;
+  return (await pathExists(resolvedPath)) ? overwriteRefusal(relativePath) : null;
+}
+
+/**
+ * The refusal of a write with `overwrite: false` to a file that exists, and what to do instead.
+ * Told only "refusing to overwrite", content_writer wrote its .docx again as a `_v2` copy and
+ * zipped both (2026-12-07).
+ */
+export function overwriteRefusal(relativePath: string): string {
+  return `Refusing to overwrite existing file: ${relativePath} (overwrite: false). `
+    + "If that file is already what you need, keep it and do not write it again; to replace it, "
+    + "call again with overwrite: true. A copy under another name leaves the user two versions.";
 }
 
 /**

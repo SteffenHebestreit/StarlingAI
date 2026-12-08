@@ -134,6 +134,14 @@ const IDS = [
   "mistral-small-3", "meta/llama-3.3-70b", "claude-sonnet-4-6", "",
   "text-embedding-qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B", "qwen3-embedding", "nomic-embed-text",
 ];
+/**
+ * THE ONE DELIBERATE DIVERGENCE (Phase 4, 2026-12-07): a Qwen4 id gets the built-in "qwen4"
+ * profile, where the id tests put it under the enable_thinking toggle. Its thinking controls and
+ * sampling are pinned in "the built-in qwen4 profile" below; everything else about it (the vision
+ * thinking-off, no fold, no embedding instruction, no compact guidance) is still held to the oracle.
+ */
+const DIVERGES_SINCE_PHASE_4 = (id: string) => resolveModelProfile(id).applied.includes("builtin:qwen4");
+const ORACLE_IDS = IDS.filter((id) => !DIVERGES_SINCE_PHASE_4(id));
 const EFFORTS: Array<Effort | undefined> = [undefined, "none", "low", "medium", "high", "xhigh"];
 const TOGGLES: Array<boolean | undefined> = [undefined, true, false];
 const CFGS: Cfg[] = TOGGLES.flatMap((enableThinking) => EFFORTS.map((reasoningEffort) => ({
@@ -142,9 +150,13 @@ const CFGS: Cfg[] = TOGGLES.flatMap((enableThinking) => EFFORTS.map((reasoningEf
 })));
 
 describe("the built-in profiles reproduce the id tests they replaced", () => {
+  it("only the Qwen4 ids are taken out of the oracle, and they are the ones named", () => {
+    expect(IDS.filter(DIVERGES_SINCE_PHASE_4)).toEqual(["qwen4", "qwen4-35b-a3b", "QWEN4-35B-A3B"]);
+  });
+
   it("thinking family, controls and recommended sampling: every id x every config", () => {
     let compared = 0;
-    for (const id of IDS) {
+    for (const id of ORACLE_IDS) {
       expect(detectThinkingFamily(id), id).toBe(OLD.family(id));
       for (const cfg of CFGS) {
         expect(resolveThinkingControls(id, cfg), `${id} ${JSON.stringify(cfg)}`).toEqual(OLD.controls(id, cfg));
@@ -152,13 +164,13 @@ describe("the built-in profiles reproduce the id tests they replaced", () => {
         compared += 1;
       }
     }
-    expect(compared).toBe(IDS.length * 18);
+    expect(compared).toBe(ORACLE_IDS.length * 18);
   });
 
   it("sampling per call: every id x every wire state x every pin", () => {
     const wires = [{}, { reasoningEffort: "none" }, { reasoningEffort: "low" }, { enableThinking: false }, { enableThinking: true }, { reasoningEffort: "medium", enableThinking: true }];
     const pins = [{}, { temperature: 0.2 }, { topP: 0.9 }, { temperature: 0.2, topP: 0.9 }];
-    for (const id of IDS) {
+    for (const id of ORACLE_IDS) {
       for (const wire of wires) {
         for (const pin of pins) {
           expect(resolveSamplingForCall(id, wire, pin), `${id} ${JSON.stringify(wire)} ${JSON.stringify(pin)}`)
@@ -440,6 +452,121 @@ describe("a configured profile reaches the request body", () => {
     _setModelProfilesForTests({ q: { match: ["qwen"], toolCalls: { prefill: null } } });
     expect(toolCallPrefillSyntaxFor({ primary: "lmstudio/qwen", toolCallPrefill: { "lmstudio/qwen": "qwen-xml" } })).toBe("qwen-xml");
     expect(toolCallPrefillSyntaxFor({ primary: "lmstudio/qwen" })).toBeUndefined();
+  });
+});
+
+// ─── The built-in qwen4 profile (Phase 4, 2026-12-07) ───────────────────────────────────────
+//
+// Qwen4-35B-A3B's template takes reasoning_effort xhigh|high|low|off (default high), answers
+// "medium" with 400 and the toggle together with a level with 500. Low reasoning has issues on this
+// version, so high is the level it runs at: "low" and "medium" go out as "high", and the toggle is
+// never sent. The low effort tier keeps its off-switch through vetoLevels.
+
+const QWEN4_IDS = ["qwen4", "lmstudio/qwen4-35b-a3b", "qwen4-35b-a3b-node1", "node2/qwen4-35b-a3b", "Qwen4-35B-A3B"];
+
+describe("the built-in qwen4 profile", () => {
+  it("applies to Qwen4 ids only, after the qwen toggle it replaces", () => {
+    for (const id of QWEN4_IDS) {
+      expect(resolveModelProfile(id).applied, id).toEqual(["builtin:qwen", "builtin:qwen4"]);
+      expect(detectThinkingFamily(id), id).toBe("qwen-effort");
+    }
+    for (const id of ["qwen", "lmstudio/qwen", "qwen3.6-35b-a3b", "qwen3-4b", "qwen2.5:14b", "qwen3.8-27b", "qwen40-x", "text-embedding-qwen3-embedding-0.6b"]) {
+      expect(resolveModelProfile(id).applied, id).not.toContain("builtin:qwen4");
+    }
+  });
+
+  it("every thinking call the swarm makes goes out at high, xhigh stays xhigh, off is none", () => {
+    const cases: Array<[string, Cfg, Record<string, unknown>]> = [
+      ["orchestrator: thinking on", { enableThinking: true }, { reasoningEffort: "high" }],
+      ["coder: on + low", { enableThinking: true, reasoningEffort: "low" }, { reasoningEffort: "high" }],
+      ["code_analyst: on + medium", { enableThinking: true, reasoningEffort: "medium" }, { reasoningEffort: "high" }],
+      ["researcher: off + medium (vetoed)", { enableThinking: false, reasoningEffort: "medium" }, { reasoningEffort: "high" }],
+      ["high and max tiers: on + high", { enableThinking: true, reasoningEffort: "high" }, { reasoningEffort: "high" }],
+      ["an xhigh pin", { enableThinking: false, reasoningEffort: "xhigh" }, { reasoningEffort: "xhigh" }],
+      ["a thinking-off specialist", { enableThinking: false }, { reasoningEffort: "none" }],
+      ["low effort tier: off + low", { enableThinking: false, reasoningEffort: "low" }, { reasoningEffort: "none" }],
+      ["routing: off + none", { enableThinking: false, reasoningEffort: "none" }, { reasoningEffort: "none" }],
+      ["a bare low pin", { reasoningEffort: "low" }, { reasoningEffort: "high" }],
+      ["nothing asked", {}, {}],
+    ];
+    for (const id of QWEN4_IDS) {
+      for (const [label, cfg, wire] of cases) expect(resolveThinkingControls(id, cfg), `${id}: ${label}`).toEqual(wire);
+    }
+  });
+
+  it("never sends low or medium, and never the toggle, whatever the config asks", () => {
+    for (const id of QWEN4_IDS) {
+      for (const cfg of CFGS) {
+        const controls = resolveThinkingControls(id, cfg);
+        expect(["low", "medium"], `${id} ${JSON.stringify(cfg)}`).not.toContain(controls.reasoningEffort);
+        expect(controls.chatTemplateKwargs, `${id} ${JSON.stringify(cfg)}`).toBeUndefined();
+      }
+    }
+  });
+
+  it("the qwen sampling per mode, not the card's (measured in Phase 4), the off-switch's mode included", () => {
+    // The card's thinking 1.0 / top_k 20 and non-thinking top_k 20 / presence_penalty 1.5 were
+    // measured against these in the lab A/B and not adopted: no check passed more often, and they
+    // cost turn time and tokens. qwen4 sets no sampling, so "qwen" holds.
+    expect(BUILTIN_MODEL_PROFILES.find((p) => p.name === "qwen4")?.sampling).toBeUndefined();
+    const thinking = { temperature: 0.6, topP: 0.95 };
+    const nonThinking = { temperature: 0.7, topP: 0.8 };
+    expect(recommendedQwenSampling("qwen4-35b-a3b", { enableThinking: true })).toEqual(thinking);
+    expect(recommendedQwenSampling("qwen4-35b-a3b", { enableThinking: true, reasoningEffort: "low" })).toEqual(thinking);
+    expect(recommendedQwenSampling("qwen4-35b-a3b", { enableThinking: false, reasoningEffort: "medium" })).toEqual(thinking);
+    expect(recommendedQwenSampling("qwen4-35b-a3b", { enableThinking: false })).toEqual(nonThinking);
+    // The low tier is off on the wire, so it gets the non-thinking sampling too.
+    expect(recommendedQwenSampling("qwen4-35b-a3b", { enableThinking: false, reasoningEffort: "low" })).toEqual(nonThinking);
+    expect(resolveSamplingForCall("qwen4-35b-a3b", { reasoningEffort: "high" }, { temperature: 0.2 }))
+      .toEqual({ ...thinking, ignoredTemperaturePin: 0.2 });
+    expect(resolveSamplingForCall("qwen4-35b-a3b", { reasoningEffort: "none" }, { temperature: 0 }))
+      .toEqual({ ...nonThinking, temperature: 0 });
+    expect(resolveModelProfile("qwen4-35b-a3b").visionDisableThinking).toBe(true);
+  });
+
+  it("vetoLevels is what keeps the low tier off: without it the pin wins, as on qwen-effort", () => {
+    // Qwen 3.8 ("qwen-effort", no vetoLevels) is unchanged: the low tier's pin goes out as low.
+    expect(resolveThinkingControls("qwen3.8-27b", { enableThinking: false, reasoningEffort: "low" })).toEqual({ reasoningEffort: "low" });
+    _setModelProfilesForTests({ qwen4: { thinking: { vetoLevels: null } } });
+    expect(resolveThinkingControls("qwen4-35b-a3b", { enableThinking: false, reasoningEffort: "low" })).toEqual({ reasoningEffort: "high" });
+    expect(recommendedQwenSampling("qwen4-35b-a3b", { enableThinking: false, reasoningEffort: "low" })?.temperature).toBe(0.6);
+    // An empty list: no level vetoes, so every off-switch goes out.
+    _setModelProfilesForTests({ qwen4: { thinking: { vetoLevels: [] } } });
+    expect(resolveThinkingControls("qwen4-35b-a3b", { enableThinking: false, reasoningEffort: "medium" })).toEqual({ reasoningEffort: "none" });
+  });
+
+  it("the bare `qwen` selector stays on the toggle until a config names it Qwen4", () => {
+    expect(resolveThinkingControls("lmstudio/qwen", { enableThinking: true, reasoningEffort: "low" }))
+      .toEqual({ chatTemplateKwargs: { enable_thinking: true } });
+    _setModelProfilesForTests({ "qwen-selector": { match: ["qwen"], extends: "qwen4" } });
+    expect(resolveModelProfile("lmstudio/qwen").applied).toEqual(["builtin:qwen", "builtin:qwen4", "config:qwen-selector"]);
+    for (const cfg of CFGS) {
+      expect(resolveThinkingControls("lmstudio/qwen", cfg), JSON.stringify(cfg)).toEqual(resolveThinkingControls("qwen4-35b-a3b", cfg));
+      expect(recommendedQwenSampling("lmstudio/qwen", cfg), JSON.stringify(cfg)).toEqual(recommendedQwenSampling("qwen4-35b-a3b", cfg));
+    }
+  });
+
+  it("reaches the request body: high, no toggle, the qwen thinking sampling", async () => {
+    const { provider, bodies } = mockProvider({ primary: "lmstudio/qwen4-35b-a3b", enableThinking: true, reasoningEffort: "low", temperature: 0.2 });
+    await provider.complete(messages, tools);
+    await provider.completeViaStream(messages, tools);
+    for (const body of bodies) {
+      expect(body["reasoning_effort"]).toBe("high");
+      expect(body).not.toHaveProperty("chat_template_kwargs");
+      expect(body["temperature"]).toBe(0.6);
+      expect(body["top_p"]).toBe(0.95);
+      expect(body).not.toHaveProperty("top_k");
+      expect(body).not.toHaveProperty("presence_penalty");
+    }
+  });
+
+  it("the low effort tier reaches the body as off, with the non-thinking sampling", async () => {
+    const { provider, bodies } = mockProvider({ primary: "lmstudio/qwen4-35b-a3b", enableThinking: false, reasoningEffort: "low" });
+    await provider.complete(messages, tools);
+    expect(bodies[0]!["reasoning_effort"]).toBe("none");
+    expect(bodies[0]).not.toHaveProperty("chat_template_kwargs");
+    expect(bodies[0]!["temperature"]).toBe(0.7);
+    expect(bodies[0]!["top_p"]).toBe(0.8);
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildDirectiveDelegationContext, delegationRanAgent, isDelegationToAgent, nestedCallRanAgent } from "../agent/directive-agent.js";
+import { buildDirectiveDelegationContext, delegationRanAgent, isDelegationToAgent, nameDirectedAgentOnDelegation, nestedCallRanAgent } from "../agent/directive-agent.js";
 import { MID_TURN_USER_MESSAGE_METADATA } from "../agent/turn-boundary.js";
 
 /**
@@ -56,6 +56,34 @@ describe("isDelegationToAgent", () => {
   it("is no other tool, whatever its arguments name", () => {
     expect(isDelegationToAgent({ name: "parallel_delegate", arguments: { agentName: "code_analyst" } }, "code_analyst")).toBe(false);
     expect(isDelegationToAgent({ name: "create_ephemeral_agent", arguments: { agentName: "code_analyst" } }, "code_analyst")).toBe(false);
+  });
+});
+
+describe("nameDirectedAgentOnDelegation", () => {
+  it("names the directed agent on a delegation that names none", () => {
+    const call = { name: "delegate_to_agent", arguments: { task: "Explain the bug.", context: "Code is in the prompt." } as Record<string, unknown> };
+    expect(nameDirectedAgentOnDelegation(call, "code_analyst")).toBe(true);
+    expect(call.arguments).toEqual({ task: "Explain the bug.", context: "Code is in the prompt.", agentName: "code_analyst" });
+    // A blank name is no name.
+    const blank = { name: "delegate_to_agent", arguments: { agentName: "  ", task: "x" } as Record<string, unknown> };
+    expect(nameDirectedAgentOnDelegation(blank, "code_analyst")).toBe(true);
+    expect(blank.arguments["agentName"]).toBe("code_analyst");
+  });
+
+  it("leaves a delegation that names an agent, another tool, and unparsed arguments as they are", () => {
+    const other = { name: "delegate_to_agent", arguments: { agentName: "researcher", task: "x" } as Record<string, unknown> };
+    expect(nameDirectedAgentOnDelegation(other, "code_analyst")).toBe(false);
+    expect(other.arguments["agentName"]).toBe("researcher");
+
+    const plan = { name: "record_plan", arguments: { objective: "x" } as Record<string, unknown> };
+    expect(nameDirectedAgentOnDelegation(plan, "code_analyst")).toBe(false);
+    expect(plan.arguments).not.toHaveProperty("agentName");
+
+    const unparsed = { name: "delegate_to_agent", arguments: { _parse_error: true, _raw: "\"task\":\"x\"}" } as Record<string, unknown> };
+    expect(nameDirectedAgentOnDelegation(unparsed, "code_analyst")).toBe(false);
+    expect(unparsed.arguments).not.toHaveProperty("agentName");
+
+    expect(nameDirectedAgentOnDelegation({ name: "delegate_to_agent", arguments: null }, "code_analyst")).toBe(false);
   });
 });
 

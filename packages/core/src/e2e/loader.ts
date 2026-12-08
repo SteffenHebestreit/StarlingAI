@@ -101,6 +101,10 @@ export function semanticIssues(scenario: E2EScenario, fixturesDir: string): stri
         if (!expect) break;
         issues.push(...regexIssues(`${label} expect.reply.matches`, expect.reply?.matches));
         issues.push(...regexIssues(`${label} expect.artifacts.pathMatches`, expect.artifacts?.pathMatches));
+        (expect.artifacts?.content ?? []).forEach((check, checkIndex) => {
+          issues.push(...regexIssues(`${label} expect.artifacts.content[${checkIndex}].path`, [check.path]));
+          issues.push(...regexIssues(`${label} expect.artifacts.content[${checkIndex}].matches`, check.matches));
+        });
         if (expect.reply?.minChars !== undefined && expect.reply.maxChars !== undefined && expect.reply.minChars > expect.reply.maxChars) {
           issues.push(`${label}: expect.reply.minChars ${expect.reply.minChars} > maxChars ${expect.reply.maxChars}`);
         }

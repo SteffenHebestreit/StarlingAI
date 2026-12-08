@@ -12,7 +12,7 @@ import { dirname, extname } from "node:path";
 import * as XLSX from "xlsx";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
-import { resolvePathWithinWorkspace } from "./workspace-path.js";
+import { overwriteRefusal, resolvePathWithinWorkspace } from "./workspace-path.js";
 import { guardPath } from "./filesystem.js";
 import { MAX_TOOL_RESULT_CHARS } from "./result-shaping.js";
 
@@ -349,7 +349,7 @@ registerTool({
     }
 
     if (!overwrite && existsSync(resolved)) {
-      return fail(`Refusing to overwrite existing file: ${relativePath}`);
+      return fail(overwriteRefusal(relativePath));
     }
 
     // Build workbook

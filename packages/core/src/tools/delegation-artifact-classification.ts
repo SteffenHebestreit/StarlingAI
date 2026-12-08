@@ -226,7 +226,9 @@ export const ARTIFACT_PRODUCING_TOOLS = new Set([
   // image-sourcing delegation gets short-circuited by findReusableSessionEvidence and
   // never actually runs (audit cdd731d6: image_sourcer "reusedFromSessionMemory", 0 images).
   "fetch_image",
-  "shell_exec",
+  // A script's run reports the documents, tables and images it wrote as artifacts
+  // (sandbox-produced-files.ts), so a specialist whose script built the file produced one.
+  "shell_exec", "run_script",
   // EVERY generator that writes a file into the workspace has to be here, not just the
   // document-shaped ones.
   //
@@ -253,7 +255,7 @@ export const ARTIFACT_PRODUCING_TOOLS = new Set([
 ]);
 
 /** The ARTIFACT_PRODUCING_TOOLS that change the workspace without being a deliverable of their own. */
-const WORKSPACE_MUTATION_ONLY_TOOLS: ReadonlySet<string> = new Set(["write_file", "edit_file", "create_dir", "shell_exec"]);
+const WORKSPACE_MUTATION_ONLY_TOOLS: ReadonlySet<string> = new Set(["write_file", "edit_file", "create_dir", "shell_exec", "run_script"]);
 
 /**
  * The ARTIFACT_PRODUCING_TOOLS whose call is itself the deliverable: a diagram, a chart, a site,

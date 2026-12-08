@@ -378,6 +378,51 @@ describe("a turn the user directed to one agent", () => {
     expect(promptOf(1)).not.toContain(DIRECTIVE_LINE);
   });
 
+  it("names the directed agent on a forced delegation that names none, instead of letting the swarm bid", async () => {
+    // Lab, 2026-12-07: the forced call came back as {task, context}. delegate_to_agent reads a
+    // missing agentName as "let the swarm bid", which minted an ephemeral agent; code_analyst ran
+    // only on the next round.
+    const { AgentSession, runTurn } = await loadRuntime();
+    let call = 0;
+    streamMock.mockImplementation(() => {
+      call += 1;
+      return call === 1
+        ? toolStream("delegate_to_agent", { task: "Find the bug in invoices.py.", context: "The code is in the request." })
+        : answerStream("Both files truncate with int(); round instead.");
+    });
+
+    const session = new AgentSession({ channel: "test", workspacePath: mkdtempSync(join(tmpdir(), "sai-directive-ws-")), systemPrompt: "You are a test agent." });
+    await runTurn({ session, userMessage: MESSAGE, allowedAgents: ["code_analyst"], directiveAgent: "code_analyst" });
+
+    expect(delegated).toHaveLength(1);
+    expect(delegated[0]).toMatchObject({ agentName: "code_analyst", task: "Find the bug in invoices.py.", context: "The code is in the request." });
+    // Released by that run: the next call is free again.
+    expect(toolChoiceOf(1)).toBeUndefined();
+    const recovered = auditMock.mock.calls.filter(([type]) => type === "tool_call_recovered").map(([, data]) => data);
+    expect(recovered).toEqual([expect.objectContaining({ reason: "directive_agent_named", agentName: "code_analyst" })]);
+  });
+
+  it("names no agent on a delegation once the directed one has run", async () => {
+    const { AgentSession, runTurn } = await loadRuntime({ subAgents: { code_analyst: { description: "Reads code." }, researcher: { description: "Finds sources." } } });
+    let call = 0;
+    streamMock.mockImplementation(() => {
+      call += 1;
+      if (call === 1) return delegateStream();
+      if (call === 2) return toolStream("delegate_to_agent", { task: "Check the release notes too." });
+      return answerStream("Both files truncate with int(); round instead.");
+    });
+
+    const session = new AgentSession({ channel: "test", workspacePath: mkdtempSync(join(tmpdir(), "sai-directive-ws-")), systemPrompt: "You are a test agent." });
+    await runTurn({ session, userMessage: MESSAGE, directiveAgent: "code_analyst" });
+
+    expect(delegated[0]).toMatchObject({ agentName: "code_analyst" });
+    // The second delegation is the model's own, made after the directive was met: no name is put
+    // on it, whatever the turn then does with it.
+    expect(streamMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+    const named = auditMock.mock.calls.filter(([type, data]) => type === "tool_call_recovered" && (data as { reason?: string }).reason === "directive_agent_named");
+    expect(named).toEqual([]);
+  });
+
   it("dispatches the delegation itself when the model answers in prose anyway", async () => {
     // Live, the local model wrote 13,000 characters of prose under `tool_choice: required`, and the
     // turn shipped them (E2E, 2026-10-07).
@@ -815,14 +860,17 @@ describe("a turn the user directed to one agent", () => {
     // code_analyst carries the same request, and signature reuse served it the ephemeral agent's
     // answer: code_analyst never ran, the turn stayed directed, the next dispatch hit the reuse
     // limit, and the turn ended in a delegation failure (integration review, 2026-10-08).
+    // A nameless delegate_to_agent is now named for the directed agent before it runs
+    // (nameDirectedAgentOnDelegation), so the undirected first call is a swarm_delegate here.
     const VEGAN = "Plan a vegan dinner menu for six guests";
     realTools.add("delegate_to_agent");
+    realTools.add("swarm_delegate");
     specialistRuns.stubbed = true;
     const { AgentSession, runTurn } = await loadRuntime({ subAgents: { code_analyst: CODE_ANALYST } });
     let call = 0;
     streamMock.mockImplementation(() => {
       call += 1;
-      return call === 1 ? toolStream("delegate_to_agent", { task: VEGAN }) : answerStream(ANSWER);
+      return call === 1 ? toolStream("swarm_delegate", { task: VEGAN }) : answerStream(ANSWER);
     });
 
     const session = new AgentSession({ channel: "test", workspacePath: mkdtempSync(join(tmpdir(), "sai-directive-ws-")), systemPrompt: "You are a test agent." });

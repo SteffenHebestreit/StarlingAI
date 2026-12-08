@@ -127,6 +127,8 @@ class FakeGateway {
   authOffAtWorkspaceReset = false;
   /** The query of each DELETE /api/workspace/generated, in order. */
   readonly workspaceResetQueries: string[] = [];
+  /** What GET /api/workspace/file serves, by `<user>:<relative path>`: each account sees its own files. */
+  readonly workspaceFiles = new Map<string, string>();
   /** What GET /api/models/preset answers: the dashboard's Local ⇄ Claude switch. */
   modelPreset: { active: string | null; activePrimary: string | null } = { active: null, activePrimary: null };
   private readonly server = http.createServer((req, res) => void this.handleHttp(req, res));
@@ -378,6 +380,13 @@ class FakeGateway {
     }
     if (req.method === "GET" && url.pathname.startsWith("/api/echo/")) {
       return json(200, { hello: "world", user, session: decodeURIComponent(url.pathname.slice("/api/echo/".length)), token: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJldmFsIn0.c2lnbmF0dXJlLXNpZ25hdHVyZQ" });
+    }
+    if (req.method === "GET" && url.pathname === "/api/workspace/file") {
+      const file = this.workspaceFiles.get(`${user}:${url.searchParams.get("path") ?? ""}`);
+      if (file === undefined) return json(404, { error: "File not found" });
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(Buffer.from(file, "utf8"));
+      return;
     }
     if (req.method === "GET" && url.pathname === "/api/memory/entries") {
       const failure = this.memoryListingStatus ?? this.memoryListingFailures.get(user) ?? null;
@@ -705,6 +714,40 @@ describe("e2e harness against a fake gateway", () => {
     // The judge runs only when every deterministic check passed.
     expect(result.attempts[0]!.steps[0]!.turn!.judge).toEqual({ minScore: 5, skipped: "deterministic checks failed" });
     expect(gateway.judgeRequests).toHaveLength(0);
+  });
+
+  it("checks what a delivered file says: downloaded as the turn's own account, read only when a content check selects it", async () => {
+    // Served to "eval" only: a download as any other account would find nothing.
+    gateway.workspaceFiles.set("eval:generated/answer.md", "# Answer\n1. first point\nclosing line");
+    gateway.workspaceFiles.set("eval:generated/chart.png", "not read: no content check selects it");
+    try {
+      const contentScenario = (matches: string[], path = "answer\\.md$"): E2EScenario => ({
+        id: "fake-content",
+        title: "Fake content check",
+        group: "core",
+        steps: [{ ...helloTurn, expect: { artifacts: { content: [{ path, matches }] } } }],
+      });
+      const downloads = () => gateway.httpPaths.filter((path) => path === "GET /api/workspace/file").length;
+
+      const before = downloads();
+      const passed = await runScenario(loaded(contentScenario(["^# Answer$", "^1\\. first point$"])), deps(), FAST);
+      expect(passed.attempts[0]!.failures).toEqual([]);
+      expect(passed.status).toBe("passed");
+      expect(downloads() - before).toBe(1);
+
+      const failed = await runScenario(loaded(contentScenario(["^# Answer$", "^2\\. second point$", "^closing"])), deps(), FAST);
+      expect(failed.attempts[0]!.failures).toEqual([
+        'step 1 turn "greet": artifacts.content /answer\\.md$/i: generated/answer.md does not match /^2\\. second point$/; it reads: # Answer ⏎ 1. first point ⏎ closing line',
+      ]);
+
+      // Selected but not served: the check says why it could not read it, never that it passed.
+      const unread = await runScenario(loaded(contentScenario(["anything"], "chart\\.png$")), deps(), FAST);
+      expect(unread.attempts[0]!.failures).toEqual([
+        'step 1 turn "greet": artifacts.content /chart\\.png$/i: no matching artifact could be read (generated/chart.png: no text reading for .png)',
+      ]);
+    } finally {
+      gateway.workspaceFiles.clear();
+    }
   });
 
   it("attributes events logged after the final status to the turn until the next step starts", async () => {

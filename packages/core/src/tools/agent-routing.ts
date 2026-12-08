@@ -1273,6 +1273,28 @@ export function agentCfgProducesFormats(cfg: { tools?: string[] } | undefined, f
 }
 
 /**
+ * The tools an agent's config names that write each of `formats` from content it supplies
+ * (OUTPUT_FORMAT_PRODUCER_TOOLS), one per format; empty when it names none for any one of them.
+ *
+ * Narrower than agentCfgProducesFormats on purpose: this says which agent makes the file WITH A
+ * TOOL BUILT FOR IT, which the discovery capsule shows the coordinator. A code runner does not
+ * count: in the sandbox, python-docx is not installed and there is no network to install it, so a
+ * coder handed the job assembles the zip and XML by hand (Phase 4 lab, 2026-12-07). An agent
+ * that inherits every tool names none, so it is not vouched for.
+ */
+export function formatProducerToolsOf(cfg: { tools?: string[] } | undefined, formats: readonly OutputFileFormat[]): string[] {
+  const tools = cfg?.tools;
+  if (!tools || formats.length === 0) return [];
+  const held: string[] = [];
+  for (const format of formats) {
+    const tool = OUTPUT_FORMAT_PRODUCER_TOOLS[format].find((candidate) => tools.includes(candidate));
+    if (!tool) return [];
+    if (!held.includes(tool)) held.push(tool);
+  }
+  return held;
+}
+
+/**
  * Pure reorder: candidates that can make the requested formats first, each group in its original
  * order. Never drops a candidate. An empty set, or one where all or none can, is returned as is.
  */

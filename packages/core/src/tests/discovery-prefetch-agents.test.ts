@@ -17,10 +17,15 @@ vi.mock("../tools/sub-agent.js", () => ({
       { name: "illustrator", description: "Images", confidence: "medium" },
     ],
   })),
+  sessionFilesInPlay: () => [],
 }));
 vi.mock("../tools/agent-routing.js", () => ({
   agentIsMetaFactory: (name: string) => name === "agent_factory",
   logRoutingEvaluated: () => {},
+  // No request below names a file format: the ranking stands, and no agent writes one.
+  preferFormatProducingCandidates: (results: unknown[]) => ({ results, formats: [], topCanProduce: true }),
+  formatProducerToolsOf: () => [],
+  lookupAgentCapabilities: () => undefined,
 }));
 vi.mock("../tools/workflow-catalog.js", () => ({ searchWorkflowCandidates: vi.fn(async () => []) }));
 

@@ -288,6 +288,7 @@ async function run(args: PreRouterBenchArgs): Promise<number> {
   // over the catalog the labels were written against.
   config.workspacePath = outDir;
   const { resolveAgentRouting, agentIsMetaFactory } = await import("../tools/agent-routing.js");
+  const { routingEnglishAsksModel } = await import("../agent/routing-english.js");
   const { buildAgentIndex, isEmbeddingAvailable, getEmbeddingSearchStatus, searchByEmbedding } = await import("../providers/embeddings.js");
   const { getEmbeddingProvider } = await import("../providers/index.js");
   const { getRerankerRunStatus } = await import("../retrieval/reranker.js");
@@ -425,6 +426,7 @@ async function run(args: PreRouterBenchArgs): Promise<number> {
       options: built.keys.filter((key) => key !== NONE_KEY),
       optionScores: built.keys.filter((key) => key !== NONE_KEY).map((key) => scores.get(key) ?? null),
       capsuleMs,
+      capsuleTranslated: routingEnglishAsksModel(query),
     };
     if (!args.noLaya) {
       if (warmUp === null) {

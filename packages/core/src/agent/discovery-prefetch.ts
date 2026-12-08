@@ -16,8 +16,14 @@
  * pays off if it actually saves a slower discovery tool round.
  */
 
-import { resolveAgentRouting } from "../tools/sub-agent.js";
-import { agentIsMetaFactory, logRoutingEvaluated } from "../tools/agent-routing.js";
+import { resolveAgentRouting, sessionFilesInPlay } from "../tools/sub-agent.js";
+import {
+  agentIsMetaFactory,
+  formatProducerToolsOf,
+  logRoutingEvaluated,
+  lookupAgentCapabilities,
+  preferFormatProducingCandidates,
+} from "../tools/agent-routing.js";
 import { searchWorkflowCandidates } from "../tools/workflow-catalog.js";
 
 function oneLine(text: string | undefined, max: number): string {
@@ -31,7 +37,7 @@ function oneLine(text: string | undefined, max: number): string {
  * unit-tested without a provider. Returns "" when there is nothing worth injecting.
  */
 export function formatDiscoveryCapsule(
-  agents: ReadonlyArray<{ name: string; description?: string; confidence?: string }>,
+  agents: ReadonlyArray<{ name: string; description?: string; confidence?: string; writes?: DiscoveryCapsuleWrites }>,
   workflows: ReadonlyArray<{ name: string; workflowType: string; description?: string }>,
 ): string {
   const lines: string[] = [];
@@ -39,7 +45,12 @@ export function formatDiscoveryCapsule(
     lines.push("Specialist agents matched to this request (no need to call search_agents to re-discover these — delegate to one directly when it fits):");
     for (const a of agents) {
       const desc = oneLine(a.description, 120);
-      lines.push(`- ${a.name}${a.confidence ? ` [${a.confidence}]` : ""}${desc ? ` — ${desc}` : ""}`);
+      // Ahead of the description, which is cut at 120 characters: content_writer's .docx tool is
+      // named 450 characters into its own.
+      const writes = a.writes && a.writes.tools.length > 0
+        ? ` — writes the ${a.writes.formats.map((format) => `.${format}`).join(" and ")} itself (${a.writes.tools.join(", ")})`
+        : "";
+      lines.push(`- ${a.name}${a.confidence ? ` [${a.confidence}]` : ""}${writes}${desc ? ` — ${desc}` : ""}`);
     }
   }
   if (workflows.length > 0) {
@@ -56,6 +67,15 @@ export function formatDiscoveryCapsule(
     ...lines,
     "This is a head start, not a constraint: if none fit, plan normally — you may still search for something more specific.",
   ].join("\n");
+}
+
+/**
+ * The file formats the request asks to have made (agent-routing.ts requestedOutputFormats) and
+ * the tools this agent's config names that write them (formatProducerToolsOf).
+ */
+export interface DiscoveryCapsuleWrites {
+  formats: readonly string[];
+  tools: readonly string[];
 }
 
 /** An agent the capsule lists, with the confidence routing admitted it at. */
@@ -131,17 +151,32 @@ export async function prefetchCapabilityCandidates(
     });
   }
 
-  const agents = (agentRes?.results ?? [])
+  // A request to MAKE a file of a named format (.docx, .pptx, .xlsx, .pdf): the agents that can
+  // write it first, as search_agents ranks them (preferFormatProducingCandidates), and each one
+  // that holds a tool for it says so. Routing ranked the right agents for "Erstelle ein
+  // Word-Dokument (.docx) …" in all ten Phase 4 lab runs (2026-12-07), but the capsule showed
+  // them as a briefing writer, a file reader, a marketing writer and a paper author. In five runs
+  // the coordinator planned a python-docx script and handed it to coder or shell_agent, whose
+  // sandbox has neither the library nor a network to install it.
+  const formatGate = agentRes
+    ? preferFormatProducingCandidates(agentRes.results, q, opts?.sessionId ? sessionFilesInPlay(opts.sessionId) : [])
+    : undefined;
+  const formats = formatGate?.formats ?? [];
+  const agents = (formatGate?.results ?? [])
     // Drop meta/factory agents (agent_factory): UNDIRECTED routing/bidding never picks them, so
     // suggesting one in the capsule steers the coordinator toward a delegation it cannot make
     // (it would waste a cycle minting a bespoke agent). Mirrors the routing/bidding exclusion.
     .filter((candidate) => !agentIsMetaFactory(candidate.name))
     .slice(0, maxAgents)
-    .map((candidate) => ({
-      name: candidate.name,
-      description: candidate.description,
-      confidence: candidate.confidence,
-    }));
+    .map((candidate) => {
+      const tools = formats.length > 0 ? formatProducerToolsOf(lookupAgentCapabilities(candidate.name), formats) : [];
+      return {
+        name: candidate.name,
+        description: candidate.description,
+        confidence: candidate.confidence,
+        ...(tools.length > 0 ? { writes: { formats, tools } } : {}),
+      };
+    });
   const workflows = (workflowRes ?? []).slice(0, maxWorkflows).map((workflow) => ({
     name: workflow.name,
     workflowType: workflow.workflowType,

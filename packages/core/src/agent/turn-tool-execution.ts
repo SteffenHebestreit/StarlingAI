@@ -22,6 +22,7 @@ import { moderateToolResultText } from "../guardrails/moderation.js";
 import { classifyToolIntervention, type InterventionNotice } from "./interventions.js";
 import { buildModelVisibleToolResult, type RetrievalEvidenceTally } from "./tool-result-format.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
+import { answerStaleAfterFileChange, UNREPORTED_FILE_CHANGE_TOOLS, writtenVisibly } from "./unreported-file-changes.js";
 import type { LLMMessage } from "../providers/lmstudio.js";
 import type { ToolResult } from "../tools/registry.js";
 import type { AgentSession } from "./session.js";
@@ -148,6 +149,14 @@ export const postProcessToolResult = async (
     // always recorded this; the turn loop did not.
     success: result.success,
   });
+  // A call that changed files, by its own write or through a command or a delegation, makes the other
+  // tools' remembered answers stale: a read_file repeated after a writer revised the file must read
+  // the new bytes (agent/unreported-file-changes.ts).
+  if (writtenVisibly(tc.name, result.success, result.metadata) || UNREPORTED_FILE_CHANGE_TOOLS.has(tc.name)) {
+    for (const tool of [...ctx.lastToolCallSig.keys()]) {
+      if (answerStaleAfterFileChange(tool, tc.name)) ctx.lastToolCallSig.delete(tool);
+    }
+  }
 
   if (ctx.onToolResult) ctx.onToolResult(tc.id, tc.name, resultText, result.metadata);
 
