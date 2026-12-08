@@ -67,6 +67,15 @@ describe("the fixed wording", () => {
     );
     expect(fixedProgressText(BRIDGE, "French")).toBe("Let me see which tools and specialists I need for this.");
   });
+
+  it("names the files being read in, and that a larger one takes a moment", () => {
+    const reading: TurnProgressFacts = { kind: "reading", files: ["angebot-2027.pdf", "preise.xlsx"] };
+    expect(fixedProgressText(reading, "German")).toBe("Ich lese angebot-2027.pdf, preise.xlsx ein; bei einer größeren Datei dauert das einen Moment.");
+    expect(fixedProgressText(reading, "English")).toBe("I'm reading in angebot-2027.pdf, preise.xlsx; a larger file takes a moment.");
+    // A number in the model's wording is taken only from the facts: the name's year, not a page count.
+    expect(acceptPhrasing(reading, "Ich lese gerade angebot-2027.pdf ein, das dauert einen Moment.")).not.toBeNull();
+    expect(acceptPhrasing(reading, "Ich lese die 40 Seiten von angebot-2027.pdf ein.")).toBeNull();
+  });
 });
 
 describe("what the model writes is taken only when it can be", () => {

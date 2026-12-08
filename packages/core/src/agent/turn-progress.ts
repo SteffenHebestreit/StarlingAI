@@ -11,6 +11,8 @@
  *   so a quick lookup that is answered right away posts nothing, and dropped when a plan comes first.
  * - plan: the plan record_plan stored, its steps as a numbered list; again when it is revised.
  * - step: when a plan step finishes or fails: which one, what it produced, what runs now, what is next.
+ * - reading: when the files the person attached take a while to read in, before any of this. In
+ *   session 71e3a090 a 10.9 MB page took 74 s, and the turn said nothing for its first 97 s.
  *
  * Each message has a fixed wording in German or English, filled with the plan's own step
  * descriptions. With orchestration.progressMessagePhrasing the narration-tier model
@@ -30,7 +32,7 @@ import { runWithCallAttribution } from "../runtime/request-context.js";
 
 const log = childLogger("turn-progress");
 
-export type TurnProgressKind = "bridge" | "plan" | "step" | "milestone" | "working";
+export type TurnProgressKind = "bridge" | "plan" | "step" | "milestone" | "working" | "reading";
 
 export interface ProgressStep {
   id: string;
@@ -97,6 +99,11 @@ export type TurnProgressFacts =
     kind: "working";
     working: Array<{ agent: string; doing?: string }>;
     elapsedSeconds: number;
+  }
+  | {
+    /** The files the person attached, still being read in to be searched (retrieval/document-rag.ts). */
+    kind: "reading";
+    files: string[];
   };
 
 export interface TurnProgressReporter {
@@ -231,6 +238,11 @@ export function planList(steps: readonly ProgressStep[]): string {
 
 export function fixedProgressText(facts: TurnProgressFacts, language: string): string {
   const de = isGerman(language);
+  if (facts.kind === "reading") {
+    return de
+      ? `Ich lese ${facts.files.join(", ")} ein; bei einer größeren Datei dauert das einen Moment.`
+      : `I'm reading in ${facts.files.join(", ")}; a larger file takes a moment.`;
+  }
   if (facts.kind === "bridge") {
     return de
       ? "Ich schaue kurz, welche Werkzeuge und Spezialisten ich dafür brauche."
@@ -282,10 +294,13 @@ export function fixedProgressText(facts: TurnProgressFacts, language: string): s
 
 // ── Model wording ────────────────────────────────────────────────────────────────────────────
 
-const MAX_WORDED_CHARS: Record<TurnProgressKind, number> = { bridge: 160, plan: 200, step: 420, milestone: 420, working: 240 };
+const MAX_WORDED_CHARS: Record<TurnProgressKind, number> = { bridge: 160, plan: 200, step: 420, milestone: 420, working: 240, reading: 200 };
 const RESULT_CHARS_FOR_MODEL = 600;
 
 function factsText(facts: TurnProgressFacts): string {
+  if (facts.kind === "reading") {
+    return `The person attached ${facts.files.join(", ")}. You are reading it in so you can search it, and a larger file takes a while before you can start on the request.`;
+  }
   if (facts.kind === "bridge") {
     return `The person asked: ${facts.request.slice(0, 400)}\nYou are about to use: ${facts.reachingFor.join(", ") || "your tools"}`;
   }
@@ -335,6 +350,8 @@ const ASK: Record<TurnProgressKind, string> = {
     + "one, and who is still working (only those named as still working; if none, say no one else is). Do not say what comes after that.",
   working: "Write ONE short sentence that you are still on it and what is being done right now (say what the latest action does, "
     + "e.g. reading a web page, in plain words). Do not mention the seconds and do not claim any result.",
+  reading: "Write ONE short sentence (at most 20 words) that you are reading in the attached file (by its name) and that this takes a "
+    + "moment. Say nothing about what it contains.",
 };
 
 /** The messages the routing-tier model is asked with. Exported for tests. */
