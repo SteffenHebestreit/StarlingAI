@@ -85,7 +85,7 @@ async function capsuleAgents(turnSetup: Awaited<ReturnType<typeof load>>["turnSe
     sessionId: "s-semantic",
     budgetMs: 10_000,
     onCapsuleAgents: (agents) => { seen = [...agents]; },
-  });
+  }).capsule();
   return seen;
 }
 
