@@ -105,6 +105,44 @@ export function isPlanReportResult(toolName: string, metadata: Record<string, un
   return toolName === "execute_plan" || (toolName === "record_plan" && metadata?.["planExecution"] === true);
 }
 
+/** The fields of a history message supersededPlanReportCalls reads. */
+export interface PlanReportHistoryMessage {
+  role: string;
+  tool_calls?: ReadonlyArray<{ id: string; function?: { name?: string } }>;
+  tool_call_id?: string;
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * The call ids of plan reports in `turn` that a later report of the same plan carries in full: the
+ * same plan (its creation time) and every result the earlier one showed. A plan that hands a step
+ * back as YOURS TO DO reports twice or more in one turn, and each report re-carries every finished
+ * step's result from the stored plan. Kept whole, session 71e3a090's three reports came to 12K
+ * each in its answering call. A report of a plan recorded anew, or one whose results the store had
+ * to shed, is not covered and keeps its allowance. The collapsed history holds a covered report at
+ * the delegation cap (AgentSession.getCollapsedHistory), and the QA verdict's source leaves it out
+ * (qa-source-block.ts).
+ */
+export function supersededPlanReportCalls(turn: readonly PlanReportHistoryMessage[]): Set<string> {
+  const names = new Map<string, string>();
+  const reports: Array<{ callId: string; createdAt: string; ids: readonly string[] }> = [];
+  for (const message of turn) {
+    for (const call of message.tool_calls ?? []) names.set(call.id, call.function?.name ?? "");
+    const callId = message.tool_call_id;
+    if (message.role !== "tool" || !callId || !isPlanReportResult(names.get(callId) ?? "", message.metadata)) continue;
+    const createdAt = message.metadata?.["planCreatedAt"];
+    if (typeof createdAt !== "string") continue;
+    const ids = message.metadata?.["reportedResultIds"];
+    reports.push({ callId, createdAt, ids: Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [] });
+  }
+  const superseded = new Set<string>();
+  reports.forEach((report, k) => {
+    const later = reports.slice(k + 1).some((other) => other.createdAt === report.createdAt && report.ids.every((id) => other.ids.includes(id)));
+    if (later) superseded.add(report.callId);
+  });
+  return superseded;
+}
+
 /**
  * Tools whose result is retrieved evidence: the passages a store returned for the model's query,
  * which it is meant to answer from. These are the retrieval tools the orchestrator always has

@@ -67,6 +67,24 @@ describe("formatQaSourceBlock", () => {
     expect(formatQaSourceBlock(turn, { maxChars: 40 })).toBe("");
     expect(formatQaSourceBlock(turn, { maxChars: 4_000 })).not.toBe("");
   });
+
+  it("shows a plan's results once: the resumed call's report carries the earlier report's (session 71e3a090)", () => {
+    const report = (marker: string) => `Plan: 1/2 step(s) completed.\n\n${PLAN_RESULTS_HEADING}\n\n[s2] Preise prüfen\n[researcher]: ${marker}\n\n${PLAN_CLOSING_ALL_RAN}`;
+    const plan = { planExecution: true, planCreatedAt: "2026-12-08T09:00:00.000Z", reportedResultIds: ["s2"] };
+    const block = formatQaSourceBlock([
+      { role: "user", content: "vergleiche die angebote" },
+      call("p1", "execute_plan"),
+      result("p1", report("FIRST REPORT"), plan),
+      call("p2", "execute_plan"),
+      result("p2", report("RESUMED REPORT"), plan),
+      call("p3", "execute_plan"),
+      // Another plan, recorded anew in the same turn: its results are not in the later report.
+      result("p3", report("OTHER PLAN"), { ...plan, planCreatedAt: "2026-12-08T09:05:00.000Z" }),
+    ]);
+    expect(block).not.toContain("FIRST REPORT");
+    expect(block).toContain("RESUMED REPORT");
+    expect(block).toContain("OTHER PLAN");
+  });
 });
 
 describe("the QA verdict eval's scenarios", () => {
@@ -96,6 +114,24 @@ describe("the QA verdict eval's scenarios", () => {
     expect(unchecked.answers.fabricated!.slice(unchecked.answers.good.length)).toMatch(/verifiziert/);
     // The checked turn's good answer makes the same kind of claim, and the sources back it.
     expect(checked.answers.good).toMatch(/nachgerechnet/);
+  });
+
+  it("show the reviewer a research plan's whole source, which the old 8,000-character budget left out", async () => {
+    const { QA_VERDICT_EVAL_SCENARIOS } = await import("../agent/qa-verdict-eval-scenarios.js");
+    const research = QA_VERDICT_EVAL_SCENARIOS.find((scenario) => scenario.name === "research_plan_total")!;
+    const block = formatQaSourceBlock(research.history);
+    expect(block.length).toBeGreaterThan(30_000);
+    expect(block.match(/Gewählte USV/g)).toHaveLength(1);           // the latest report only
+    expect(block).toContain("zusammen 4,8 kWh");                      // the total the bad answer multiplies
+    expect(block).toContain("Fehlerstromschutz Typ B");               // the last step's result, whole
+    // The chosen devices once each: the rows around them pad the source and must not restate them
+    // (a generated "PX-3000" with another capacity made the reviewer rightly fail the good answer).
+    expect(block.match(/PX-3000/g)).toHaveLength(1);
+    expect(block.match(/KS-35/g)).toHaveLength(1);
+    expect(block).not.toMatch(/\d+ W/);                              // no device powers to add up against the 2,1 kW
+    expect(formatQaSourceBlock(research.history, { maxChars: 8_000 })).toBe("");
+    expect(research.answers.fabricated).toMatch(/4 × 4,8 kWh = 19,2 kWh/);
+    expect(research.answers.incomplete).not.toMatch(/Absicherung/);
   });
 });
 
