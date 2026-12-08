@@ -44,6 +44,7 @@ import {
   type ProgressSample,
 } from "./progress-verifier.js";
 import { truncateToolAuditText } from "./sub-agent-interruption.js";
+import { answerStaleAfterFileChange, UNREPORTED_FILE_CHANGE_TOOLS } from "./unreported-file-changes.js";
 
 /** Tools the brake never answers from a cache, as in agent/sub-agent.ts (isLiveStateTool, NEVER_REPLAYED_TOOLS). */
 function neverReplayed(tool: string): boolean {
@@ -254,6 +255,16 @@ function replayRefusals(run: RunRows, startMs: number): ReplayedRun["refusal"] {
       if (!entry || !cacheAnswers) {
         counts.set(key, { calls: 1, answeredAt: t, answerChars: typeof row.data["outputChars"] === "number" ? row.data["outputChars"] : 0 });
         lastExecutedArgs.set(tool, argsJson);
+        // A command, checkout or delegation that ran may have changed files it does not name: the
+        // other tools' answers are forgotten, its own kept (agent/unreported-file-changes.ts).
+        if (UNREPORTED_FILE_CHANGE_TOOLS.has(tool)) {
+          for (const counted of [...counts.keys()]) {
+            if (answerStaleAfterFileChange(counted.slice(0, counted.indexOf("\u0000")), tool)) counts.delete(counted);
+          }
+          for (const executed of [...lastExecutedArgs.keys()]) {
+            if (answerStaleAfterFileChange(executed, tool)) lastExecutedArgs.delete(executed);
+          }
+        }
         continue;
       }
       const takenAway = run.trims.some((trim) => trim > entry.answeredAt && trim <= t)
