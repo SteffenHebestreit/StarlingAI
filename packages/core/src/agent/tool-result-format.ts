@@ -423,10 +423,13 @@ export function delegationCarriesOwnEvidence(metadata?: Record<string, unknown>)
 }
 
 /**
- * Ceiling on execute_plan's model-visible report. Deliberately far above the other tools' evidence
- * caps: this one text stands in for every step of a plan, where the others each describe one call.
+ * Ceiling on execute_plan's model-visible report, and what the collapsed history keeps of the latest
+ * one on its own turn (AgentSession.getCollapsedHistory). Deliberately far above the other tools'
+ * evidence caps: this one text stands in for every step of a plan, where the others each describe
+ * one call. The steps' results take up to REPORTED_RESULTS_TOTAL_CHARS (tools/plan-executor.ts);
+ * the rest is room for the report's own sections.
  */
-const PLAN_REPORT_MAX_CHARS = 24_000;
+export const PLAN_REPORT_MAX_CHARS = 40_000;
 
 /**
  * An EXPLICIT success verdict: the sub-agent closed with `<final_answer status="success">`, which

@@ -556,7 +556,7 @@ describe("execute_plan dispatches each step to the tool that runs that kind", ()
   });
 
   it("keeps the clipped marker on a stored result, so a resume does not read it as complete", async () => {
-    respond = () => ({ success: true, output: "R".repeat(9_000) });
+    respond = () => ({ success: true, output: "R".repeat(40_000) });
     await persistTurnPlan(SESSION, basePlan([
       { id: "s1", description: "research", kind: "delegate" },
       { id: "s2", description: "decide the framing", kind: "direct" },

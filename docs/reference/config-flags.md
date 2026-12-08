@@ -269,7 +269,7 @@ Every public schema field, where it is declared, and how many production files r
 | `loginUrl` | packages/core/src/config/schema.ts:918 | 7 |
 | `loopAwareDelegation` | packages/core/src/config/schemas/orchestration.ts:567 | 8 |
 | `loopBrake` | packages/core/src/config/schema.ts:2194 | 6 |
-| `match` | packages/core/src/config/schemas/models.ts:85 | 214 |
+| `match` | packages/core/src/config/schemas/models.ts:85 | 215 |
 | `matches` | packages/core/src/config/schema.ts:637 | 130 |
 | `maxActiveTimeMs` | packages/core/src/config/schema.ts:1920 | 2 |
 | `maxBaseCandidates` | packages/core/src/config/schemas/multimodal.ts:268 | 1 |
@@ -548,7 +548,7 @@ Every public schema field, where it is declared, and how many production files r
 | `timeoutMs` | packages/core/src/config/schema.ts:92 | 121 |
 | `timeZone` | packages/core/src/config/schema.ts:1531 | 16 |
 | `toggleKey` | packages/core/src/config/schemas/models.ts:39 | 3 |
-| `token` | packages/core/src/config/schema.ts:1288 | 219 |
+| `token` | packages/core/src/config/schema.ts:1288 | 220 |
 | `tokenId` | packages/core/src/config/schema.ts:1187 | 1 |
 | `tokenSecret` | packages/core/src/config/schema.ts:1188 | 1 |
 | `toolCallPrefill` | packages/core/src/config/schema.ts:284 | 7 |
@@ -559,7 +559,7 @@ Every public schema field, where it is declared, and how many production files r
 | `toolName` | packages/core/src/config/schemas/multimodal.ts:17 | 76 |
 | `toolPolicy` | packages/core/src/config/schema.ts:1653 | 1 |
 | `toolRerankMinTools` | packages/core/src/config/schemas/orchestration.ts:695 | 2 |
-| `tools` | packages/core/src/config/schema.ts:1054 | 308 |
+| `tools` | packages/core/src/config/schema.ts:1054 | 309 |
 | `topK` | packages/core/src/config/schema.ts:193 | 7 |
 | `topLogprobs` | packages/core/src/config/schemas/decisions.ts:164 | 7 |
 | `topP` | packages/core/src/config/schema.ts:192 | 5 |
