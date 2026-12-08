@@ -2147,6 +2147,7 @@ async function _runTurn(
     userMessage,
     opts,
     session,
+    ...(progress ? { reportProgress: (facts: TurnProgressFacts) => progress.report(facts) } : {}),
   });
 
   const priorDelegateEvidenceForFollowUp = findRecentDelegateEvidence(session.getHistory());
