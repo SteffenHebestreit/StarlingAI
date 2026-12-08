@@ -1061,7 +1061,7 @@ two of the five website runs went to web_coder, both passing.
 **The cap bounds the wait, not the search** (2026-12-08). The capsule is given up once the cap has
 run out and the first prompt asks for it, whichever comes later; before, the cap alone decided,
 counted from the turn's start. In session 71e3a090 the turn ingested an attached file for 74 s
-before its first prompt. The capsule's search, running beside the ingest, finished 5.8 s after the
+before its first prompt. The capsule's search, running beside the ingest, finished 5.75 s after the
 message, past the 4.5 s cap, and was dropped as a timeout although the prompt was built more than a
 minute later. A capsule that arrives before the prompt asks for it is now used. One still out when
 the prompt asks after the cap is given up at once, so the first prompt never waits longer than it
