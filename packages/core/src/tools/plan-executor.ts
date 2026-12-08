@@ -291,7 +291,7 @@ export function planContinuationAfterLoopBrake(plan: Pick<TurnPlan, "steps" | "o
   const ownWork = new Set(plan.steps
     .filter((step) => step.kind === "direct" && dispatchTargetOf(step) === null)
     .filter((step) => status(step.id) === "manual" || status(step.id) === "pending" || status(step.id) === "running")
-    .filter((step) => !isReasoningOnlyLeaf(plan as TurnPlan, step))
+    .filter((step) => !isPartOfTheReply(plan as TurnPlan, step))
     .map((step) => step.id));
   const settled = new Set([...plan.steps.filter((step) => status(step.id) === "done").map((step) => step.id), ...ownWork]);
   const waiting = plan.steps.filter((step) => dispatchTargetOf(step) !== null && (status(step.id) === "pending" || status(step.id) === "running"));
@@ -397,18 +397,35 @@ export function planStepsNotRunThisTurn(
 }
 
 /**
- * A tool-less `direct` step that consumes other steps' results and that nothing depends on: the
- * plan's description of the reply the orchestrator writes next ("summarize the findings"). Reported as YOURS TO
- * DO it demanded another execute_plan({completed}) round trip — and showed the dashboard a plan
- * "2/3 complete" with nothing left to run — for work that IS the reply.
+ * A tool-less `direct` step that consumes other steps' results and whose own result feeds nothing,
+ * or only more steps like it: the plan's description of the reply the orchestrator writes next
+ * ("check the sums", then "summarize the findings"). Reported as YOURS TO DO it demanded another
+ * execute_plan({completed}) round trip — and showed the dashboard a plan "2/3 complete" with nothing
+ * left to run — for work that IS the reply.
+ *
+ * The chain, not only the last step (session 71e3a090, 2026-12-08): "own consistency checks", which
+ * only the final report waited on, was handed over as YOURS TO DO. The orchestrator spent 64 s
+ * working the sums out to mark it done, and then worked them out again in the reply.
  */
-function isReasoningOnlyLeaf(plan: TurnPlan, step: TurnPlanStep): boolean {
-  if (step.kind !== "direct" || step.tool) return false;
-  // It consumes other steps' results and nothing consumes its own: the synthesis. A standalone
-  // tool-less step ("decide the framing") consumes nothing — it is the orchestrator's own work,
-  // still handed over as YOURS TO DO.
-  if ((step.dependsOn ?? []).length === 0) return false;
-  return !plan.steps.some((other) => other.id !== step.id && (other.dependsOn ?? []).includes(step.id));
+function isPartOfTheReply(plan: TurnPlan, step: TurnPlanStep): boolean {
+  const onPath = new Set<string>();
+  const check = (current: TurnPlanStep): boolean => {
+    if (current.kind !== "direct" || current.tool) return false;
+    // It consumes other steps' results: the synthesis of something. A standalone tool-less step
+    // ("decide the framing") consumes nothing — it is the orchestrator's own work, still handed over
+    // as YOURS TO DO.
+    if ((current.dependsOn ?? []).length === 0) return false;
+    // A cycle is a malformed plan, not a reply.
+    if (onPath.has(current.id)) return false;
+    onPath.add(current.id);
+    // A step something dispatched waits on is input to that step, not part of the reply.
+    const fine = plan.steps
+      .filter((other) => other.id !== current.id && (other.dependsOn ?? []).includes(current.id))
+      .every(check);
+    onPath.delete(current.id);
+    return fine;
+  };
+  return check(step);
 }
 
 /**
@@ -746,7 +763,7 @@ registerTool({
     /** Dispatched successfully IN THIS CALL — what the turn may add to its own counters. */
     const dispatchedOk: string[] = [];
     /** Tool-less final steps reported as done because they ARE the reply — named, so the model does them. */
-    const reasoningLeaves: string[] = [];
+    const replySteps: string[] = [];
     /** Every call this run made, reported so the TURN applies its own accounting to each. */
     const nestedCalls: NestedToolCall[] = [];
     // Steps the delegate budget has deferred. Held out of the frontier rather than breaking the
@@ -811,10 +828,10 @@ registerTool({
       for (const { step, run } of outcomes) {
         if (run.call) nestedCalls.push(run.call);
         if (run.status === "done") dispatchedOk.push(step.id);
-        if (run.status === "manual" && isReasoningOnlyLeaf(plan, step)) {
+        if (run.status === "manual" && isPartOfTheReply(plan, step)) {
           statuses.set(step.id, "done");
           details.set(step.id, "reasoning step — nothing to dispatch; it is the answer you write next");
-          reasoningLeaves.push(step.id);
+          replySteps.push(step.id);
           continue;
         }
         statuses.set(step.id, run.status);
@@ -905,12 +922,12 @@ registerTool({
       resultSections.push(`${PLAN_RESULTS_HEADING}\n\n${reported.join("\n\n")}`
         + (omitted > 0 ? `\n\n${planResultsOmittedNote(omitted)}` : ""));
     }
-    if (reasoningLeaves.length > 0) {
+    if (replySteps.length > 0) {
       // Counted as done because nothing dispatches it — but said plainly, so a step that names
       // real work the model forgot to give a tool ("write the file", "send the mail") is not
       // quietly reported as finished.
       resultSections.push(`${PLAN_FINAL_STEP_HEADING}\n`
-        + reasoningLeaves.map((id) => `  - ${id} — ${byId.get(id)?.description ?? ""}`).join("\n")
+        + replySteps.map((id) => `  - ${id} — ${byId.get(id)?.description ?? ""}`).join("\n")
         + `\nIt did not run. If it needs a tool after all (writing a file, sending mail), call that tool now, before answering.`);
     }
     if (failed.length > 0) sections.push(`FAILED — retry with execute_plan({retry:["<id>"]}), reroute, or tell the user:\n${describe(failed)}`);
