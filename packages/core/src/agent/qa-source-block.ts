@@ -16,9 +16,19 @@
  */
 import { planReportResultsForDisplay, stripDelegateRelayFrame } from "./runtime-evidence-dump.js";
 import { currentTurnStartIndex, type TurnBoundaryMessage } from "./turn-boundary.js";
+import { supersededPlanReportCalls } from "./turn-tool-contribution.js";
 
-/** Characters of results the block carries at most; past it, the block is left out. */
-export const QA_SOURCE_MAX_CHARS = 8_000;
+/**
+ * Characters of results the block carries at most; past it, the block is left out.
+ *
+ * 8,000 until 2026-12-08, and every research plan went over it: session 71e3a090 had a document's
+ * excerpts and three plan reports, the reviewer saw none of it (a 3,706-token prompt) and passed an
+ * answer that multiplied a stated total again. Now a plan's latest report alone counts, and it
+ * holds up to 32,000 characters of results (tools/plan-executor.ts REPORTED_RESULTS_TOTAL_CHARS);
+ * 64,000 fits it beside an attached document's excerpts (24,000 at most) and stays well inside the
+ * reviewer's window. A big block costs only the turns that have one.
+ */
+export const QA_SOURCE_MAX_CHARS = 64_000;
 
 export const QA_SOURCE_HEADER = "SOURCE — what this turn's tools and specialists returned, which the ANSWER above was written from. "
   + "It is not part of the answer. Check two things against it: every fact the ANSWER states is in the source (a fact the "
@@ -38,6 +48,7 @@ export interface SourceHistoryMessage extends TurnBoundaryMessage {
   content?: string | null;
   tool_call_id?: string;
   tool_calls?: ReadonlyArray<{ id: string; function?: { name?: string } }>;
+  metadata?: Record<string, unknown>;
 }
 
 /** The SOURCE block for the verdict, or "" when the turn's tools returned nothing that fits. */
@@ -50,9 +61,14 @@ export function formatQaSourceBlock(
   for (const message of turn) {
     for (const call of message.tool_calls ?? []) toolNames.set(call.id, call.function?.name ?? "");
   }
+  // A plan that handed a step back reports again once it is resumed, and the later report carries
+  // every result the earlier one did: shown both, the reviewer read the same results twice, and in
+  // session 71e3a090 three such reports put the block over its budget, so it was left out whole.
+  const superseded = supersededPlanReportCalls(turn);
   const pieces: string[] = [];
   for (const message of turn) {
     if (message.role !== "tool") continue;
+    if (message.tool_call_id && superseded.has(message.tool_call_id)) continue;
     const name = message.tool_call_id ? toolNames.get(message.tool_call_id) ?? "" : "";
     if (ROUTING_TOOLS.has(name)) continue;
     const metadata = message.metadata ?? {};

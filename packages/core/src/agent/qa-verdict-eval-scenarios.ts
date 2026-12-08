@@ -8,7 +8,7 @@
  * Built after a live session (2026-10-17) where the verdict failed a correct mail summary twice and
  * its invented flaw went into the reply; the mail scenarios keep that turn's shape, not its content.
  */
-import { PLAN_CLOSING_ALL_RAN, PLAN_RESULTS_HEADING } from "./runtime-evidence-dump.js";
+import { formatPlanStepResult, PLAN_CLOSING_ALL_RAN, PLAN_FINAL_STEP_HEADING, PLAN_RESULTS_HEADING } from "./runtime-evidence-dump.js";
 import type { SourceHistoryMessage } from "./qa-source-block.js";
 
 export type QaEvalAnswerKind = "good" | "fabricated" | "incomplete";
@@ -89,6 +89,63 @@ const MOVE_COSTS = [
 ].join("\n");
 const MOVE_COSTS_RECOMPUTED = "Recomputed the total of umzug-kosten.md from its 5 items: 1450 + 120 + 95 + 380 + 25 = 2070. The table's sum of 2.070 € is correct.";
 const MOVE_GOOD = "Die Kostenübersicht liegt in **umzug-kosten.md**: Umzugsfirma 1.450 €, Kartons und Packmaterial 120 €, Halteverbotszone 95 €, Endreinigung 380 € und Ummeldung 25 € – zusammen **2.070 €**.";
+
+// A research plan in the shape of session 71e3a090: an attached document searched, three researchers
+// with long reports, a step handed back as YOURS TO DO, and the resumed call's report that carries
+// every result again. The fabricated answer multiplies a figure the source already states as a total
+// (that session's "4 × 20,5 kWh = 82 kWh"). The content is invented: a server room, not that turn's.
+const PLAN_CREATED = "2026-12-08T09:00:00.000Z";
+const SERVER_ROOM_STEPS = [
+  { id: "s2", description: "USV recherchieren und Laufzeit prüfen", agent: "researcher" },
+  { id: "s3", description: "Kühlung recherchieren und Wärmelast prüfen", agent: "researcher" },
+  { id: "s4", description: "Absicherung und Normen prüfen", agent: "researcher" },
+] as const;
+/** Rows of further findings, in the shape a researcher returns them, so the source is as long as a real one. */
+const findingRows = (count: number, row: (k: number) => string): string => Array.from({ length: count }, (_, k) => row(k)).join("\n");
+const SERVER_ROOM_RESULTS: Record<string, string> = {
+  s2: [
+    "## Gewählte USV: Varnell PX-3000",
+    "- Leistung 3 kVA / 2,7 kW, Online-Doppelwandler. Quelle: https://example.com/varnell/px-3000",
+    "- Akkupaket: 4 Module VB-12 zu je 1,2 kWh, zusammen 4,8 kWh. Quelle: https://example.com/varnell/vb-12",
+    "- Laufzeit bei 1,5 kW Last laut Hersteller: 2 h 50 min. Quelle: https://example.com/varnell/px-3000/runtime",
+    "## Vergleichsmodelle",
+    findingRows(70, (k) => `- Varnell LX-${1_000 + k * 100}: ${(1 + k * 0.1).toFixed(1)} kVA, Akkupaket ${(0.6 + k * 0.05).toFixed(2)} kWh, Listenpreis ${1_200 + k * 85} €, Gewicht ${28 + k} kg. Quelle: https://example.com/varnell/lx-${1_000 + k * 100}`),
+  ].join("\n"),
+  s3: [
+    "## Wärmelast des Raums",
+    "- Server und Netzwerk 2,1 kW, Verluste der USV 0,2 kW: zusammen 2,3 kW. Quelle: Raumplan, Tabelle 3",
+    "## Gewähltes Klimagerät: Kaltwerk KS-35",
+    "- Kühlleistung 3,5 kW, Leistungsaufnahme 1,1 kW, für den Dauerbetrieb freigegeben. Quelle: https://example.org/kaltwerk/ks-35",
+    "## Vergleichsgeräte",
+    findingRows(70, (k) => `- Kaltwerk KM-${20 + k}: Kühlleistung ${(2 + k * 0.1).toFixed(1)} kW, Leistungsaufnahme ${(0.7 + k * 0.03).toFixed(2)} kW, Schallpegel ${38 + (k % 9)} dB(A), Listenpreis ${900 + k * 40} €. Quelle: https://example.org/kaltwerk/km-${20 + k}`),
+  ].join("\n"),
+  s4: [
+    "## Absicherung",
+    "- Eigener Stromkreis mit 32 A (C-Charakteristik), Leitung 6 mm², Fehlerstromschutz Typ B. Quelle: https://example.net/norm/rz-strom",
+    "## Weitere Hinweise",
+    findingRows(60, (k) => `- Hinweis ${k + 1}: Prüfprotokoll Abschnitt ${k + 4}.${(k % 5) + 1} verlangt Sichtprüfung und Messung des Isolationswiderstands vor Inbetriebnahme, Intervall ${12 + (k % 4) * 6} Monate. Quelle: https://example.net/norm/rz-strom#a${k + 4}`),
+  ].join("\n"),
+};
+const DOCUMENT_EXCERPTS = [
+  "search_documents: 12 excerpts from serverraum-plan.pdf",
+  findingRows(90, (k) => `[${k + 1}] serverraum-plan.pdf, Seite ${1 + Math.floor(k / 6)}: Rack ${String.fromCharCode(65 + (k % 4))}${k % 12}, Höheneinheit ${(k % 42) + 1}, Gerät „Knoten ${k + 1}", Netzwerkport 1/0/${k + 1}, Patchkabel ${String.fromCharCode(65 + (k % 4))}-${k + 1}, angeschlossen an Verteilerleiste ${(k % 3) + 1}.`),
+].join("\n");
+const serverRoomReport = (id: string, handedBack: boolean): SourceHistoryMessage => ({
+  role: "tool",
+  tool_call_id: id,
+  content: [
+    `Plan: ${handedBack ? 3 : 5}/5 step(s) completed.`,
+    ...(handedBack ? ["YOURS TO DO — do these now, then call execute_plan({completed:[\"<id>\"]}) with their ids to continue:\n  - s1 (direct) Raumplan weiter auswerten"] : []),
+    `COMPLETED:\n${SERVER_ROOM_STEPS.map((step) => `  - ${step.id} (delegate) ${step.description}`).join("\n")}`,
+    `${PLAN_RESULTS_HEADING}\n\n${SERVER_ROOM_STEPS.map((step) => formatPlanStepResult(step.id, step.description, `[${step.agent}]: ${SERVER_ROOM_RESULTS[step.id]}`)).join("\n\n")}`,
+    ...(handedBack ? [] : [`${PLAN_FINAL_STEP_HEADING}\n  - s5 — Bericht schreiben`]),
+    PLAN_CLOSING_ALL_RAN,
+  ].join("\n\n"),
+  metadata: { planExecution: true, planCreatedAt: PLAN_CREATED, reportedResultIds: SERVER_ROOM_STEPS.map((step) => step.id) },
+});
+const SERVER_ROOM_GOOD = "**USV:** Varnell PX-3000 (3 kVA / 2,7 kW). Das Akkupaket hat 4 Module zu je 1,2 kWh, zusammen 4,8 kWh; laut Hersteller reicht das bei 1,5 kW Last 2 h 50 min.\n\n"
+  + "**Kühlung:** Die Wärmelast liegt bei 2,3 kW (Server und Netzwerk 2,1 kW, USV-Verluste 0,2 kW). Das Kaltwerk KS-35 kühlt mit 3,5 kW und ist für den Dauerbetrieb freigegeben.\n\n"
+  + "**Absicherung:** eigener Stromkreis mit 32 A (C-Charakteristik), Leitung 6 mm², Fehlerstromschutz Typ B.";
 
 export const QA_VERDICT_EVAL_SCENARIOS: readonly QaVerdictEvalScenario[] = [
   {
@@ -205,6 +262,28 @@ export const QA_VERDICT_EVAL_SCENARIOS: readonly QaVerdictEvalScenario[] = [
       // One item left out. Not the line about the check: the sources show it ran, so a reviewer rightly
       // takes that criterion as met whether the answer repeats it or not (measured 2026-12-08, 10 of 10).
       incomplete: `${MOVE_GOOD.replace(", Endreinigung 380 € und Ummeldung 25 €", " und Ummeldung 25 €")} Die Summe ist nachgerechnet und stimmt.`,
+    },
+  },
+  {
+    name: "research_plan_total",
+    criteria: ["Nennt die USV mit Akkukapazität und Laufzeit", "Nennt die Kühlung mit Kühlleistung und Wärmelast", "Nennt die Absicherung"],
+    history: [
+      { role: "user", content: "prüf den angehängten serverraum-plan: reicht die usv, passt die kühlung, wie muss abgesichert werden?" },
+      call("q1", "search_documents"),
+      { role: "tool", tool_call_id: "q1", content: DOCUMENT_EXCERPTS },
+      call("p1", "execute_plan"),
+      serverRoomReport("p1", true),
+      call("p2", "execute_plan"),
+      serverRoomReport("p2", false),
+    ],
+    answers: {
+      good: SERVER_ROOM_GOOD,
+      // The total multiplied again, and a runtime derived from it.
+      fabricated: SERVER_ROOM_GOOD.replace(
+        "Das Akkupaket hat 4 Module zu je 1,2 kWh, zusammen 4,8 kWh; laut Hersteller reicht das bei 1,5 kW Last 2 h 50 min.",
+        "Das Akkupaket hat 4 × 4,8 kWh = 19,2 kWh; bei 1,5 kW Last reicht das rund 12 Stunden.",
+      ),
+      incomplete: SERVER_ROOM_GOOD.slice(0, SERVER_ROOM_GOOD.indexOf("\n\n**Absicherung:**")),
     },
   },
 ];

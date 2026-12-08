@@ -115,7 +115,7 @@ Every public schema field, where it is declared, and how many production files r
 | `coordinatorToolCaps` | packages/core/src/config/schemas/orchestration.ts:956 | 4 |
 | `corsAllowedOrigins` | packages/core/src/config/schema.ts:410 | 2 |
 | `cpus` | packages/core/src/config/schema.ts:945 | 11 |
-| `createdAt` | packages/core/src/config/schema.ts:461 | 61 |
+| `createdAt` | packages/core/src/config/schema.ts:461 | 62 |
 | `crossAgentArtifactReuse` | packages/core/src/config/schemas/orchestration.ts:515 | 2 |
 | `currency` | packages/core/src/config/schema.ts:645 | 13 |
 | `customInstructions` | packages/core/src/config/schema.ts:350 | 5 |
@@ -149,7 +149,7 @@ Every public schema field, where it is declared, and how many production files r
 | `deliverableConsistencyQa` | packages/core/src/config/schemas/orchestration.ts:430 | 2 |
 | `deliverableConsistencyQaMaxRounds` | packages/core/src/config/schemas/orchestration.ts:433 | 1 |
 | `deny` | packages/core/src/config/schema.ts:1655 | 22 |
-| `description` | packages/core/src/config/schema.ts:693 | 209 |
+| `description` | packages/core/src/config/schema.ts:693 | 210 |
 | `detectWriteChurnOverwrite` | packages/core/src/config/schemas/orchestration.ts:461 | 2 |
 | `deviceGroups` | packages/core/src/config/schemas/multimodal.ts:130 | 1 |
 | `digest` | packages/core/src/config/schema.ts:2275 | 76 |
@@ -320,7 +320,7 @@ Every public schema field, where it is declared, and how many production files r
 | `mcpServer` | packages/core/src/config/schemas/multimodal.ts:16 | 3 |
 | `mechanism` | packages/core/src/config/schemas/models.ts:37 | 21 |
 | `memoryMb` | packages/core/src/config/schema.ts:944 | 5 |
-| `message` | packages/core/src/config/schema.ts:1697 | 424 |
+| `message` | packages/core/src/config/schema.ts:1697 | 425 |
 | `messages` | packages/core/src/config/schemas/models.ts:98 | 127 |
 | `method` | packages/core/src/config/schema.ts:1165 | 111 |
 | `midTurnSteering` | packages/core/src/config/schemas/orchestration.ts:928 | 3 |
@@ -455,7 +455,7 @@ Every public schema field, where it is declared, and how many production files r
 | `retrievalTopK` | packages/core/src/config/schemas/retrieval.ts:103 | 3 |
 | `reuseSessionEvidenceOnRefinement` | packages/core/src/config/schemas/orchestration.ts:624 | 1 |
 | `riskGatedQA` | packages/core/src/config/schemas/effort.ts:47 | 7 |
-| `role` | packages/core/src/config/schema.ts:1051 | 231 |
+| `role` | packages/core/src/config/schema.ts:1051 | 232 |
 | `roles` | packages/core/src/config/schema.ts:1642 | 33 |
 | `rolesClaim` | packages/core/src/config/schema.ts:522 | 1 |
 | `routedTimeoutMs` | packages/core/src/config/schema.ts:1491 | 1 |
@@ -548,7 +548,7 @@ Every public schema field, where it is declared, and how many production files r
 | `timeoutMs` | packages/core/src/config/schema.ts:92 | 121 |
 | `timeZone` | packages/core/src/config/schema.ts:1531 | 16 |
 | `toggleKey` | packages/core/src/config/schemas/models.ts:39 | 3 |
-| `token` | packages/core/src/config/schema.ts:1288 | 220 |
+| `token` | packages/core/src/config/schema.ts:1288 | 221 |
 | `tokenId` | packages/core/src/config/schema.ts:1187 | 1 |
 | `tokenSecret` | packages/core/src/config/schema.ts:1188 | 1 |
 | `toolCallPrefill` | packages/core/src/config/schema.ts:284 | 7 |

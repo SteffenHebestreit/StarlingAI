@@ -37,7 +37,7 @@ import { midTurnUserMessages, startsTurn } from "./turn-boundary.js";
 import { attachmentEntryKey, extractArtifactsFromMetadata } from "./artifact-metadata.js";
 import { currentChatRequestId } from "../runtime/request-context.js";
 import { followUpMarkOf, type FollowUpMark } from "../runtime/follow-up-mark.js";
-import { isKnowledgeBaseWorkerReport, isPlanReportResult, isRetrievalEvidenceResult, isWorkflowRunResult } from "./turn-tool-contribution.js";
+import { isKnowledgeBaseWorkerReport, isPlanReportResult, isRetrievalEvidenceResult, isWorkflowRunResult, supersededPlanReportCalls } from "./turn-tool-contribution.js";
 import { knowledgeBaseWorkerReportMaxChars, PLAN_REPORT_MAX_CHARS, retrievalEvidenceCeilingChars, workflowRunResultMaxChars } from "./tool-result-format.js";
 
 const log = childLogger("agent:session");
@@ -1099,36 +1099,6 @@ export class AgentSession {
 // the user's request (providers/lmstudio.ts). The text is unchanged, so persisted summaries match.
 const SUMMARY_HEADER = `${EARLIER_CONVERSATION_SUMMARY_MARKER} condensed because older turns no longer fit the context window. Treat as background; the original request is preserved verbatim in the conversation below.]`;
 const MAX_EARLIER_SUMMARY_CHARS = 3_000;
-
-/**
- * The call ids of plan reports in `turn` that a later report of the same plan carries in full: the
- * same plan (its creation time) and every result the earlier one showed. A plan that hands a step
- * back as YOURS TO DO reports twice or more in one turn, and each report re-carries every finished
- * step's result from the stored plan. Kept whole, session 71e3a090's three reports came to 12K
- * each in its answering call. A report of a plan recorded anew, or one whose results the store had
- * to shed, is not covered and keeps its allowance.
- */
-function supersededPlanReportCalls(turn: readonly SessionHistoryMessage[]): Set<string> {
-  const names = new Map<string, string>();
-  const reports: Array<{ callId: string; createdAt: string; ids: readonly string[] }> = [];
-  for (const message of turn) {
-    for (const call of (message as { tool_calls?: Array<{ id: string; function?: { name?: string } }> }).tool_calls ?? []) {
-      names.set(call.id, call.function?.name ?? "");
-    }
-    const callId = (message as { tool_call_id?: string }).tool_call_id;
-    if (message.role !== "tool" || !callId || !isPlanReportResult(names.get(callId) ?? "", message.metadata)) continue;
-    const createdAt = message.metadata?.["planCreatedAt"];
-    if (typeof createdAt !== "string") continue;
-    const ids = message.metadata?.["reportedResultIds"];
-    reports.push({ callId, createdAt, ids: Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [] });
-  }
-  const superseded = new Set<string>();
-  reports.forEach((report, k) => {
-    const later = reports.slice(k + 1).some((other) => other.createdAt === report.createdAt && report.ids.every((id) => other.ids.includes(id)));
-    if (later) superseded.add(report.callId);
-  });
-  return superseded;
-}
 
 /** Build a compact, deterministic one-liner (or none) for a trimmed message.
  *  Raw tool-result messages are skipped — their essence is captured by the

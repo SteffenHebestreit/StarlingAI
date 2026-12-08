@@ -79,7 +79,8 @@ prompt.
   answer and has the verdict judge facts against it, not its own knowledge;
   `pnpm --filter @starlingai/core qa:verdict-eval` measures both prompts on
   synthetic scenarios (mail, research, attachment, calendar, disk usage, no
-  results, a cost table with and without a recomputation in the sources). Two runs on 2026-10-18 (local orchestrator model, thinking off, 5
+  results, a cost table with and without a recomputation in the sources, a
+  research plan of 45,000 characters). Two runs on 2026-10-18 (local orchestrator model, thinking off, 5
   reps): correct answers passed 6 and 10 of 30 today, 20 and 23 of 30 with the
   sources; fabricated or incomplete answers failed 46 and 50 of 55 today, 47 and
   50 of 55 with them. Today's verdict passed an answer inventing two invoices
@@ -87,7 +88,18 @@ prompt.
   with the sources: research (the model still calls a Node.js line it does not
   know invented, 0–2 of 5), disk usage (it re-reads the figures, 1 of 5), and one
   invented detail beside correct ones still passes 2–4 of 5 (a PASS cites one
-  fact, it does not check all of them). Pure bounded loop in
+  fact, it does not check all of them). The block is left out whole when it does
+  not fit its budget, and until 2026-12-08 that budget was 8,000 characters:
+  every research plan went over it, so the verdict on exactly the longest turns
+  saw no source at all. In session 71e3a090 (an attached document, three
+  researchers, three reports of one plan) it passed an answer that multiplied a
+  total the source states again. The budget is now 64,000 characters, and of a
+  plan that reported more than once only its latest report counts, since it
+  carries every result the earlier ones did. Measured on the research-plan
+  scenario (2026-12-08, 5 reps): without the source the multiplied total
+  passed 5 of 5; with it, the good answer passed 5 of 5 and the multiplied
+  total and the incomplete answer failed 5 of 5 each. The cold verdict call
+  took 18 s at about 17,000 prompt tokens, against 8.5 s in that session. Pure bounded loop in
   [qa-delivery-loop.ts](../packages/core/src/agent/qa-delivery-loop.ts)
   (fail-open, unit-tested); the runtime supplies a synthesis-tier verdict `check`
   and a `forceSynthesis` `improve`, wired into `_runTurn` **after** the existing
