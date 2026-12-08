@@ -7,14 +7,19 @@ const makeSession = () => new AgentSession({
   systemPrompt: "You are a test agent.",
 });
 
-function addPlanRound(session: AgentSession, id: string, result: string): void {
+function addPlanRound(session: AgentSession, id: string, result: string, metadata?: Record<string, unknown>): void {
   session.addMessage({
     role: "assistant",
     content: "",
     tool_calls: [{ id, type: "function", function: { name: "execute_plan", arguments: "{}" } }],
   } as never);
-  session.addMessage({ role: "tool", content: result, tool_call_id: id } as never);
+  session.addMessage({ role: "tool", content: result, tool_call_id: id, ...(metadata ? { metadata } : {}) } as never);
 }
+
+/** A plan report of 20,000 characters whose every character says which report it is. */
+const planReport = (mark: string) => `Plan report ${mark}\n${mark.repeat(20_000)}`;
+const collapsed = (session: AgentSession) => session.getCollapsedHistory().map((m) => String(m.content)).join("\n");
+const PLAN_A = "2026-12-08T16:40:00.000Z";
 
 describe("session history is scoped to the turn", () => {
   it("keeps the 12K plan report only for the turn that is answering from it", () => {
@@ -31,6 +36,29 @@ describe("session history is scoped to the turn", () => {
     const later = session.getCollapsedHistory().map((m) => String(m.content)).join("\n");
     expect(later).not.toContain("x".repeat(5_000)); // the delegation cap, once the turn is over
     expect(later).toContain("snippet summarized for prior-turn history");
+  });
+
+  it("keeps only the latest report of a plan in full: an earlier one carries nothing it does not (session 71e3a090)", () => {
+    const session = makeSession();
+    session.addMessage({ role: "user", content: "compare the three offers" });
+    addPlanRound(session, "call-1", planReport("A"), { planExecution: true, planCreatedAt: PLAN_A, reportedResultIds: ["s2", "s3"] });
+    addPlanRound(session, "call-2", planReport("B"), { planExecution: true, planCreatedAt: PLAN_A, reportedResultIds: ["s2", "s3", "s4"] });
+
+    const history = collapsed(session);
+    expect(history).toContain("B".repeat(20_000));    // the latest, whole
+    expect(history).not.toContain("A".repeat(2_500)); // the earlier, at the delegation cap
+    expect(history).toContain("A".repeat(1_900));
+  });
+
+  it("keeps an earlier report in full when the later one is of another plan, or carries less", () => {
+    const session = makeSession();
+    session.addMessage({ role: "user", content: "compare the three offers" });
+    addPlanRound(session, "call-1", planReport("A"), { planExecution: true, planCreatedAt: PLAN_A, reportedResultIds: ["s2", "s3"] });
+    addPlanRound(session, "call-2", planReport("B"), { planExecution: true, planCreatedAt: PLAN_A, reportedResultIds: ["s2"] });
+    addPlanRound(session, "call-3", planReport("C"), { planExecution: true, planCreatedAt: "2026-12-08T16:45:00.000Z", reportedResultIds: ["s1", "s2", "s3"] });
+
+    const history = collapsed(session);
+    for (const mark of ["A", "B", "C"]) expect(history).toContain(mark.repeat(20_000));
   });
 
   it("knows whether a transient note is already on the current turn", () => {

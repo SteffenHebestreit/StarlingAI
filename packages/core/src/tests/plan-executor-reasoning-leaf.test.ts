@@ -67,14 +67,14 @@ describe("execute_plan — a trailing reasoning step is the answer, not a blocke
   });
 
   it("counts a tool-less step that only the final report waits on as part of the reply too", async () => {
-    // Session 71e3a090's plan: the orchestrator's own document queries, three research steps, its own
-    // consistency checks on the document, and the report. Once s1 was marked done, s5 came back as
+    // Session 71e3a090's shape: the orchestrator's own document queries, three research steps, its
+    // own consistency checks on the document, and the report. Once s1 was marked done, s5 came back as
     // YOURS TO DO: 64 s to work the sums out and mark it done, then again in the reply.
     await persistTurnPlan(SESSION, plan([
-      { id: "s1", description: "query the document further", kind: "direct" },
-      { id: "s2", description: "verify the electrics", kind: "delegate", agent: "researcher", parallelGroup: 1 },
-      { id: "s3", description: "verify the appliances", kind: "delegate", agent: "researcher", parallelGroup: 1 },
-      { id: "s4", description: "verify the vehicle", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+      { id: "s1", description: "read the offers again", kind: "direct" },
+      { id: "s2", description: "check the pricing", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+      { id: "s3", description: "check the licensing", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+      { id: "s4", description: "check the support", kind: "delegate", agent: "researcher", parallelGroup: 1 },
       { id: "s5", description: "own consistency checks", kind: "direct", dependsOn: ["s1"] },
       { id: "s6", description: "final report", kind: "direct", dependsOn: ["s1", "s2", "s3", "s4", "s5"] },
     ]));

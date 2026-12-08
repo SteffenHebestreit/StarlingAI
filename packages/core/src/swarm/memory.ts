@@ -273,10 +273,11 @@ export function isAtomicFactValue(value: string): boolean {
 // current turn (JSON). Kept OUT of the facts hash so the raw JSON never leaks
 // into human-facing shared-facts context dumps; sub-agents and QA read it
 // explicitly via readTurnPlan. Scoped to the root session id by the caller.
-// chars — a plan is short; cap prevents bloat. Exported because the cap is a HARD SLICE and the
+// chars — a plan is short, but it carries the results its last report showed (up to 32K,
+// REPORTED_RESULTS_TOTAL_CHARS in tools/plan-executor.ts) for a resumed call. Exported because the cap is a HARD SLICE and the
 // reader JSON.parses: anything written over this length comes back as invalid JSON and the plan
 // reads as absent, so the writer's caller has to fit the plan itself rather than discover the loss.
-export const PLAN_VALUE_MAX = 32000;
+export const PLAN_VALUE_MAX = 64000;
 const planKey = (sid: string) => `starlingai:mem:${sid}:turnplan`;
 const _turnPlans = new Map<string, string>();
 

@@ -73,14 +73,78 @@ const MAX_ROUNDS = 16;
 /** How much of a completed step's result is carried to the steps that depend on it. */
 const CARRIED_RESULT_CHARS = 1_200;
 /**
- * How much of each step's result is handed BACK to the orchestrator, and the ceiling across all of
- * them. Handing the results back is the point of the tool — the orchestrator is told to write the
- * final answer from them, and a `direct` or `reuse` step's output reaches it through no other
- * channel — but a wide plan must not flood the turn either, so each is clipped and the total
- * bounded.
+ * How much of the steps' results is handed BACK to the orchestrator, shared among them
+ * (shareResultBudget). Handing the results back is the point of the tool — the orchestrator is told
+ * to write the final answer from them, and a `direct` or `reuse` step's output reaches it through
+ * no other channel — but a wide plan must not flood the turn either, so the total is bounded.
+ *
+ * SHARED, NOT PER STEP (session 71e3a090, 2026-12-08). Each result used to be cut at 4,000
+ * characters whatever the others used: three research steps returned 14,373, 13,674 and 6,709
+ * characters, the orchestrator saw 12,000 of the 34,756, and the answer left out everything in the
+ * cut parts. 32,000 is what the orchestrator's 64K-token window affords: that turn's answering call
+ * held 38K tokens with three 12K reports, and with only the latest report of a plan kept in full
+ * (AgentSession.getCollapsedHistory) it holds about the same with this budget.
  */
-const REPORTED_RESULT_CHARS = 4_000;
-const REPORTED_RESULT_TOTAL_CHARS = 16_000;
+export const REPORTED_RESULTS_TOTAL_CHARS = 32_000;
+/** The least one reported result is given. A plan with more results than this allows names the rest without showing them. */
+const REPORTED_RESULT_MIN_CHARS = 800;
+/** What is stored of a result the report did not show (a failed step's partial output), for a resumed call. */
+const STORED_UNREPORTED_RESULT_CHARS = 4_000;
+/** Headings of a clipped result's cut part named in its marker, at most. */
+const CUT_HEADINGS_MAX = 12;
+
+/**
+ * Each result's share of `total`, in the order given: a result shorter than an even share keeps all
+ * of it, and what it leaves goes to the longer ones. Exported for tests.
+ */
+export function shareResultBudget(lengths: readonly number[], total: number): number[] {
+  const shares = lengths.map(() => 0);
+  const shortestFirst = lengths.map((length, index) => ({ length, index })).sort((a, b) => a.length - b.length);
+  let left = total;
+  shortestFirst.forEach(({ length, index }, k) => {
+    const share = Math.min(length, Math.floor(left / (shortestFirst.length - k)));
+    shares[index] = share;
+    left -= share;
+  });
+  return shares;
+}
+
+/** The headings in the part of `text` after `shown`: markdown headings and lines that are bold alone. */
+function cutHeadings(text: string, shown: number): string[] {
+  const nextLine = text.indexOf("\n", shown);
+  if (nextLine < 0) return [];
+  const headings: string[] = [];
+  for (const line of text.slice(nextLine + 1).split("\n")) {
+    const match = /^\s{0,3}(?:#{1,6}\s+(.+?)\s*#*|\*\*([^*]+)\*\*:?)\s*$/.exec(line);
+    const heading = (match?.[1] ?? match?.[2])?.trim();
+    if (heading) headings.push(heading.length > 80 ? `${heading.slice(0, 79)}…` : heading);
+    if (headings.length >= CUT_HEADINGS_MAX) break;
+  }
+  return headings;
+}
+
+/**
+ * A step's result cut to `share`, marked. The marker says how much was cut and what the cut part
+ * covered, so the answer can say what it is not based on instead of passing over it.
+ *
+ * The marker goes into the STORED text too. A resumed call reads that back as the step's whole
+ * result and compares it against itself, so a silently-clipped one would be presented as complete —
+ * the same unmarked-truncation problem as the carried upstream results.
+ */
+function clipResult(text: string, share: number): string {
+  // A stored result a resumed call reads back already carries the marker: it is measured without
+  // it, cut again only if its share shrank, and the new marker keeps what the old one said.
+  const earlier = CLIP_MARKER.exec(text);
+  const body = earlier ? text.slice(0, earlier.index) : text;
+  if (body.length <= share) return text;
+  const total = earlier ? Number(earlier[2]) : body.length;
+  const headings = [...cutHeadings(body, share), ...(earlier?.[3] ? earlier[3].split("; ") : [])].slice(0, CUT_HEADINGS_MAX);
+  return `${body.slice(0, share)}\n…(clipped: ${share} of ${total} characters shown`
+    + `${headings.length > 0 ? `; the rest covers: ${headings.join("; ")}` : ""})`;
+}
+
+/** clipResult's marker, at the end of a result it cut: shown, of total, and the cut part's headings. */
+const CLIP_MARKER = /\n…\(clipped: (\d+) of (\d+) characters shown(?:; the rest covers: ([^\n]*))?\)$/;
 
 function fail(error: string): ToolResult {
   return { success: false, output: "", error };
@@ -845,6 +909,14 @@ registerTool({
       }
     }
 
+    // THE REPORTED RESULTS, each with its share of the budget, in plan order. Past as many results
+    // as the budget gives REPORTED_RESULT_MIN_CHARS each, the rest are counted, not shown.
+    const withResult = plan.steps.filter((step) => statuses.get(step.id) === "done" && results.get(step.id));
+    const shownCount = Math.min(withResult.length, Math.floor(REPORTED_RESULTS_TOTAL_CHARS / REPORTED_RESULT_MIN_CHARS));
+    const shares = shareResultBudget(withResult.slice(0, shownCount).map((step) => results.get(step.id)!.length), REPORTED_RESULTS_TOTAL_CHARS);
+    const shown = new Map<string, string>(withResult.slice(0, shownCount).map((step, k) => [step.id, clipResult(results.get(step.id)!, shares[k]!)]));
+    const omitted = withResult.length - shownCount;
+
     const finalOutcomes: TurnPlanStepOutcome[] = plan.steps.map((step) => {
       const status = statuses.get(step.id) ?? "pending";
       const detail = details.get(step.id);
@@ -853,12 +925,8 @@ registerTool({
         id: step.id,
         status,
         ...(detail ? { detail } : {}),
-        // The marker goes into the STORED text. A resumed call reads this back as the step's whole
-        // result and compares it against itself, so a silently-clipped one would be presented as
-        // complete — the same unmarked-truncation problem as the carried upstream results.
-        ...(result
-          ? { result: result.length > REPORTED_RESULT_CHARS ? `${result.slice(0, REPORTED_RESULT_CHARS)}\n…(clipped)` : result }
-          : {}),
+        // What the report showed, so a resumed call reports the same text (clipResult).
+        ...(result ? { result: shown.get(step.id) ?? clipResult(result, STORED_UNREPORTED_RESULT_CHARS) } : {}),
       };
     });
     await persistTurnPlan(ctx.sessionId, { ...plan, outcomes: finalOutcomes });
@@ -895,27 +963,17 @@ registerTool({
     // told to write up work it could not see.
     const reported: string[] = [];
     const reportedIds: string[] = [];
-    let budget = REPORTED_RESULT_TOTAL_CHARS;
-    let omitted = 0;
-    for (const outcome of done) {
-      const text = results.get(outcome.id);
-      if (!text) continue;
-      if (budget <= 0) { omitted += 1; continue; }
-      const slice = text.slice(0, Math.min(REPORTED_RESULT_CHARS, budget));
-      budget -= slice.length;
-      reported.push(formatPlanStepResult(
-        outcome.id,
-        byId.get(outcome.id)?.description ?? "",
-        `${defangFramingMarkers(slice)}${slice.length < text.length ? "\n…(clipped)" : ""}`,
-      ));
-      reportedIds.push(outcome.id);
+    for (const [id, text] of shown) {
+      reported.push(formatPlanStepResult(id, byId.get(id)?.description ?? "", defangFramingMarkers(text)));
+      reportedIds.push(id);
     }
 
     const sections = [`Plan: ${done.length}/${plan.steps.length} step(s) completed.`];
-    // WHAT IS STILL OWED COMES FIRST (2026-10-05). The results run to 16K and the collapsed history
-    // keeps the head of a plan report (12K on its own turn, 2K after it), so a FAILED or YOURS TO DO
-    // list printed after them was the part cut off — the model read "every step's result" and not
-    // which ones had failed. The outstanding sections below are pushed here; the results after them.
+    // WHAT IS STILL OWED COMES FIRST (2026-10-05). The results run to 32K and the collapsed history
+    // keeps the head of a plan report (all of the latest on its own turn, 2K after it), so a FAILED
+    // or YOURS TO DO list printed after them was the part cut off — the model read "every step's
+    // result" and not which ones had failed. The outstanding sections below are pushed here; the
+    // results after them.
     const resultSections: string[] = [];
     if (done.length > 0) resultSections.push(`COMPLETED:\n${describe(done)}`);
     if (reported.length > 0) {
@@ -996,8 +1054,11 @@ registerTool({
         pending: pending.length,
         executed: ran,
         // The steps whose results the report carries, in its order: read where the results are shown
-        // to the user without the report around them (planReportResultsForDisplay).
+        // to the user without the report around them (planReportResultsForDisplay), and, with the
+        // plan's creation time, where a later report of the same plan carries everything this one
+        // does (AgentSession.getCollapsedHistory).
         ...(reportedIds.length > 0 ? { reportedResultIds: reportedIds } : {}),
+        planCreatedAt: plan.createdAt,
         // EVERY CALL THIS RUN MADE, for the turn to account for as its own — the delegation tally,
         // the workflow-completed flag, the per-turn budget, and whatever else that tail grows.
         // Reported rather than re-derived here: the turn owns those rules, and re-deriving them was
