@@ -363,6 +363,13 @@ export const OrchestrationSchema = z.object({
    *  60–100% of the time, so the rewrites mostly answered flaws that did not exist and sometimes
    *  wrote the reviewer's mistake into the reply. A rewrite a verdict passed still ships. */
   qaShipUnconfirmedRepairs: z.boolean().default(false),
+  /** When true, a failing QA verdict is disputed before anything is rewritten: one short call on the
+   *  answer's provider looks for passages of the answer or the source that show the flagged statement
+   *  is supported, quoted word for word; quotes found there go back to the reviewer, whose second
+   *  verdict decides (a PASS ships the answer as it is, a FAIL goes on to the repair). A quote found in
+   *  neither leaves the first verdict standing. Needs qaVerdictSeesSources (nothing to quote without a
+   *  source). Default OFF: it adds a prompt; `qa:verdict-eval --variants sources_contest` measures it. */
+  qaContest: z.boolean().default(false),
   /** When true, the QA delivery verdict is shown what this turn's tools returned and the shared findings the
    *  answer's writer was given (agent/qa-source-block.ts), after the answer, and told to judge facts against it rather than its own knowledge. Without it the
    *  verdict is asked for tool-result evidence it never sees. Default OFF: it changes the reviewer prompt;
