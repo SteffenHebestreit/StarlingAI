@@ -923,8 +923,10 @@ export const OrchestrationSchema = z.object({
   /** When true, a message the user sends WHILE a turn is running is folded into
    *  that turn as steering at the next tool-loop iteration (instead of only being
    *  able to Stop). The runtime drains a per-turn queue before each model call and
-   *  appends it as an authoritative user message. Default on; opt-out disables the
-   *  drain, so such messages come back unconsumed when the turn ends. */
+   *  appends it as an authoritative user message. A message sent after the answer is
+   *  written, while the turn still checks and reworks it, ends that work and is read in
+   *  one more loop step. Default on; opt-out disables the drain, so such messages come
+   *  back unconsumed when the turn ends. */
   midTurnSteering: z.boolean().default(true),
   /** When true, a high-stakes or wide plan pauses for human approval in the
    *  operator dock before the orchestrator executes it. Off by default until the

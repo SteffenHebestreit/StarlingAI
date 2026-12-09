@@ -89,6 +89,8 @@ interface TurnSteeringState {
   log: SteeringEntry[];
   /** Ids the turn's orchestrator has drained. */
   takenIds: Set<string>;
+  /** Called once per message queued into this turn (whenQueued). */
+  listeners: Set<() => void>;
 }
 
 /** One chat turn's key in a root's records: request ids are the client's, and two sessions may use
@@ -288,7 +290,7 @@ class TurnSteeringManager {
     // A request id used again for a new turn names that turn now, not the one it replaced: a client
     // reusing ids had a steer into a turn that simply ended refused as replaced (final review, LOW 2).
     if (requestId) this._replacedBy.delete(turnKey(root, requestId));
-    this._turns.set(root, { token, ...(requestId ? { requestId } : {}), queue: [], seenIds: new Set(), log: [], takenIds: new Set() });
+    this._turns.set(root, { token, ...(requestId ? { requestId } : {}), queue: [], seenIds: new Set(), log: [], takenIds: new Set(), listeners: new Set() });
     return retired;
   }
 
@@ -344,7 +346,37 @@ class TurnSteeringManager {
       queued: state.queue.length,
     }, { sessionId: root, severity: "info" });
     log.info({ root, queued: state.queue.length }, "Mid-turn steering message queued");
+    for (const listener of [...state.listeners]) {
+      try {
+        listener();
+      } catch (err) {
+        log.warn({ err, root }, "Steering listener failed");
+      }
+    }
     return { queued: true, active: true, id };
+  }
+
+  /**
+   * Call `listener` when a message is queued into the turn that `token` names, or at once when one
+   * is already waiting to be drained. Returns the call that stops listening. Nothing is called for
+   * a turn that does not own the root (ended, or taken over), and the listener goes with its turn.
+   *
+   * For the work a turn does after its answer is written (the QA polish, agent/runtime.ts): no
+   * drain runs there, and a message typed into it waited, unread, until that work was done. In
+   * session 04d6ccd2 the person's correction came in during a 91 s rewrite of an answer it made
+   * beside the point, and was read only as a turn of its own after that answer had shipped.
+   */
+  whenQueued(sessionId: string, token: string | undefined, listener: () => void): () => void {
+    const state = this._turns.get(rootOf(sessionId));
+    if (!state || (token !== undefined && state.token !== token)) return () => {};
+    if (state.queue.length > 0) {
+      listener();
+      return () => {};
+    }
+    state.listeners.add(listener);
+    return () => {
+      state.listeners.delete(listener);
+    };
   }
 
   /** Boolean form of enqueue: true when queued, false when no turn is active. */

@@ -83,6 +83,7 @@ import { remainingWorkflowStepAgents, renderWorkflowStepContinuationDirective, r
 import { longRunningGenerationManager } from "./long-running-generation.js";
 import { turnDocumentEvidence } from "./turn-document-evidence.js";
 import { recordUnconsumedSteering, turnSteeringManager, type SteeringMessage } from "./turn-steering.js";
+import { followSteeringInterrupt, runWithSteeringInterrupt } from "./steering-interrupt.js";
 import { registerSessionAbortController, deregisterSessionAbortController } from "./warden.js";
 import { consumePendingSessionCancel } from "../swarm/control.js";
 import { artifactFileLooksTruncated, runSubAgent } from "./sub-agent.js";
@@ -1561,10 +1562,11 @@ async function runTurnImpl(opts: RunTurnOptions, progress?: TurnProgressReporter
         humanWaitCreditedMs: () => humanWaitCreditedMs,
         currentDeadlineMs: () => turnDeadlineMs,
       }, progress));
-    // Steering that arrived after the last drain is handed back rather than folded in here: the
-    // answer is written, and discarding it to make room would cost the user the whole synthesis.
-    // Closing in the same step as reading keeps a message from slipping in between; the client
-    // sends what comes back as the next turn.
+    // Steering that arrived after the last drain is handed back rather than folded in here. A
+    // message typed while the answer was polished is read in the turn itself (the steering cut at
+    // the terminal guards); what is left is one that came past the loop's ceiling, or in the moment
+    // between the guards and this close. Closing in the same step as reading keeps a message from
+    // slipping in between; the client sends what comes back as the next turn.
     unconsumedSteering = turnSteeringManager.closeTurn(sessionId, steeringToken).map(({ id, text }) => ({ id, text }));
     // The repair persistAssistantTurnState already applied to the saved answer, reused rather than
     // re-derived: saving can trim history, and a second pass over fewer known paths could repair
@@ -4672,7 +4674,53 @@ async function _runTurn(
         logWarn: (obj, msg) => log.warn(obj, msg),
         scorecardSignals: turnQualitySignals,
       };
-      const finalResponse = await applyTerminalResponseGuards(terminalGuardCtx);
+      // A message the person steers in while the answer is being polished makes the polish moot:
+      // it reworks an answer they have just redirected. Nothing drains steering in this phase, so
+      // the message used to wait until the polish was done and then went out as a turn of its own
+      // (session 04d6ccd2: a correction typed 9 min into the turn sat through a 91 s rewrite of the
+      // off-target answer). Now it ends the polish — the model call in flight too — and the loop
+      // reads it: the draft stays in the transcript as the part before the cut, and the turn goes
+      // on from there. Only while the loop can still take a step; past its ceiling the message is
+      // handed back as before.
+      const steeringCut = new AbortController();
+      const watchSteering = (getConfig().orchestration?.midTurnSteering ?? true) && iterationCount + 1 < iterationCeiling;
+      const stopWatching = watchSteering
+        ? turnSteeringManager.whenQueued(session.id, opts.steeringToken, () => steeringCut.abort())
+        : () => {};
+      const guardEventsBefore = guardrailEvents.length;
+      const qualityBefore = { ...turnQualitySignals };
+      const guardsStartedAt = Date.now();
+      let finalResponse: string;
+      try {
+        // A message already waiting (typed while the answer streamed) skips the polish outright.
+        finalResponse = steeringCut.signal.aborted ? "" : await runWithSteeringInterrupt(steeringCut.signal, () => applyTerminalResponseGuards({
+          ...terminalGuardCtx,
+          signal: watchSteering ? AbortSignal.any([signal, steeringCut.signal]) : signal,
+        }));
+      } catch (err) {
+        if (!steeringCut.signal.aborted || signal.aborted) throw err;
+        finalResponse = "";
+      } finally {
+        stopWatching();
+      }
+      if (steeringCut.signal.aborted && !signal.aborted) {
+        // What the cut polish did is not this turn's record: its events and its QA state described
+        // an answer that is now a draft. The turn's last answer runs the guards again.
+        guardrailEvents.length = guardEventsBefore;
+        for (const key of Object.keys(turnQualitySignals)) {
+          if (!(key in qualityBefore)) delete (turnQualitySignals as unknown as Record<string, unknown>)[key];
+        }
+        Object.assign(turnQualitySignals, qualityBefore);
+        const draft = sanitizeUserFacingAssistantResponse(autoResearchAnswer ?? rawResponse, iterationCount);
+        if (draft.trim()) session.addMessage({ role: "assistant", content: draft });
+        logAudit("turn_steering_polish_cut", {
+          iteration: iterationCount,
+          polishMs: Date.now() - guardsStartedAt,
+          draftChars: draft.trim().length,
+        }, { sessionId: session.id, channel: session.channel, severity: "info" });
+        iterationCount++;
+        continue;
+      }
 
       // Clean-success terminal tail extracted to turn-success-finalize.ts (god-file
       // seam): persist state, emit turn_performance/message_sent/turn_scorecard, fire
@@ -6546,6 +6594,8 @@ export async function forceSynthesis(
         reasoningEffort: "none",
       });
 
+    // A message steered into the polish after the answer ends a rewrite there (steering-interrupt.ts).
+    const stopFollowing = followSteeringInterrupt(synthAbort);
     try {
       // Labelled so its provider row reads callSite "synthesis", not the orchestrator's
       // main_turn: RequestCallSite had the label and nothing set it, so every rewrite, the QA
@@ -6555,6 +6605,7 @@ export async function forceSynthesis(
       const text = response.content?.trim();
       return text || null;
     } finally {
+      stopFollowing();
       synthAbort.abort(); // release resources if call is still open
     }
   } catch {
@@ -6772,11 +6823,13 @@ async function runQaDeliveryGate(
       { role: "user", content: instruction },
     ];
     const abort = new AbortController();
+    const stopFollowing = followSteeringInterrupt(abort);
     try {
       const resp = await timedQaModelCall(() => runWithCallAttribution({ callSite: "qa", agentName: "qa_verdict" }, () =>
         verdictProvider.complete(messages, [], abort.signal, qaVerdictCallOptions())));
       return parseQaVerdict(resp.content ?? "");
     } finally {
+      stopFollowing();
       abort.abort();
     }
   };
@@ -6878,12 +6931,14 @@ async function runDeliverableConsistencyGate(
     if (signal.aborted) return { pass: true, noVerdict: true }; // fail open on abort — nobody judged it
     const messages = buildDeliverableConsistencyCheckMessages(current, userStatements);
     const abort = new AbortController();
+    const stopFollowing = followSteeringInterrupt(abort);
     try {
       // The same one-line PASS / FAIL: … verdict as the delivery gate's, so the same controls.
       const resp = await timedQaModelCall(() => runWithCallAttribution({ callSite: "qa", agentName: "consistency_verdict" }, () =>
         verdictProvider.complete(messages, [], abort.signal, qaVerdictCallOptions())));
       return parseQaVerdict(resp.content ?? "");
     } finally {
+      stopFollowing();
       abort.abort();
     }
   };
