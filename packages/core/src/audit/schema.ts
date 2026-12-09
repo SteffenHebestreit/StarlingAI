@@ -182,6 +182,8 @@ export type CoreAuditEventType =
   // Mid-turn user steering — fold user guidance into a running turn
   | "turn_steering_enqueued"
   | "turn_steering_injected"
+  // A message steered in after the answer was written ended its polish (QA, rewrite) and was read in the same turn
+  | "turn_steering_polish_cut"
   | "sub_agent_steering_injected"
   // Structured user input — a tool's question and how it ended (agent/user-input-broker.ts)
   | "user_input_requested"

@@ -5267,16 +5267,46 @@ describe("mid-turn steering the loop takes, and steering it never reaches", () =
     expect(session.getHistory().filter((message) => message.requestId !== "req-a")).toEqual([]);
   });
 
-  it("hands back a message sent while the final answer was being written, instead of dropping it", async () => {
-    // The turn is past its last drain. The message used to be deleted with the queue at turn end:
-    // shown as sent, never answered, gone on reload.
+  it("reads a message sent while the final answer was being written, below that answer, in the same turn", async () => {
+    // The answer was written and the message waited for nothing a drain could reach: it went out as
+    // a turn of its own after the answer shipped (session 04d6ccd2). The answer stays as the part
+    // before the cut, and the loop takes one more step with the message.
+    const session = makeSession();
+    let llmCallCount = 0;
+    streamMock.mockImplementation(() => {
+      llmCallCount += 1;
+      if (llmCallCount === 1) {
+        turnSteeringManager.enqueue(session.id, "use the qwen model", "late-steer-01");
+        return createTextStream("Hello there.");
+      }
+      return createTextStream("Hello there, from the qwen model.");
+    });
+
+    const result = await runTurn({ session, userMessage: "Say hello." });
+
+    expect(streamMock).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(streamMock.mock.calls[1]?.[0])).toContain("use the qwen model");
+    expect(result.response).toBe("Hello there, from the qwen model.");
+    expect(result.unconsumedSteering).toBeUndefined();
+    expect(session.toTranscript().map((entry) => [entry.role, entry.content, entry.midTurn])).toEqual([
+      ["user", "Say hello.", undefined],
+      ["assistant", "Hello there.", undefined],
+      ["user", "use the qwen model", true],
+      ["assistant", "Hello there, from the qwen model.", undefined],
+    ]);
+    expect(turnSteeringManager.isTurnActive(session.id)).toBe(false);
+  });
+
+  it("hands back a message sent while the final answer was being written when the loop has no step left", async () => {
+    // Past the loop's ceiling the message cannot be read in the turn. It used to be deleted with
+    // the queue at turn end: shown as sent, never answered, gone on reload.
     const session = makeSession();
     streamMock.mockImplementation(() => {
       turnSteeringManager.enqueue(session.id, "use the qwen model", "late-steer-01");
       return createTextStream("Hello there.");
     });
 
-    const result = await runTurn({ session, userMessage: "Say hello." });
+    const result = await runTurn({ session, userMessage: "Say hello.", maxIterationsOverride: 1 });
 
     expect(streamMock).toHaveBeenCalledTimes(1);
     expect(result.response).toBe("Hello there.");
