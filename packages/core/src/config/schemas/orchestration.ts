@@ -368,7 +368,8 @@ export const OrchestrationSchema = z.object({
    *  is supported, quoted word for word; quotes found there go back to the reviewer, whose second
    *  verdict decides (a PASS ships the answer as it is, a FAIL goes on to the repair). A quote found in
    *  neither leaves the first verdict standing. Needs qaVerdictSeesSources (nothing to quote without a
-   *  source). Default OFF: it adds a prompt; `qa:verdict-eval --variants sources_contest` measures it. */
+   *  source). Default OFF: measured 2026-12-09 it changed no verdict on the eval's scenarios (the wrong
+   *  fails disputed wordings, not facts) and cost about 1 s per judged answer (docs/staged-orchestration.md). */
   qaContest: z.boolean().default(false),
   /** When true, the QA delivery verdict is shown what this turn's tools returned and the shared findings the
    *  answer's writer was given (agent/qa-source-block.ts), after the answer, and told to judge facts against it rather than its own knowledge. Without it the

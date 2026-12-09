@@ -112,7 +112,15 @@ prompt.
   repair. In session 04d6ccd2 a figure the source held was called invented, and
   the rewrite ran 91 s and was thrown away. The audit row records each contest
   as `qaContest` (withdrawn, upheld, conceded, unquotable, no_source, no_reply);
-  `qa:verdict-eval --variants sources,sources_contest` measures it. Pure bounded loop in
+  `qa:verdict-eval --variants sources,sources_contest` measures it. Measured
+  2026-12-09 (10 scenarios, 3 reps, local orchestrator model, thinking off):
+  with the sources the verdict passed 27 of 30 correct answers and failed all
+  54 bad ones, and the contest changed neither number. The three wrong fails
+  (disk usage) disputed a wording, not a fact, and every contest conceded; no
+  bad answer was argued into a pass. It cost about 1 s per judged answer, so it
+  stays off. The shared findings did the work: without them the new scenario's
+  correct answer failed 3 of 3 ("220 kg … invented"), with them it passed 3 of
+  3. Pure bounded loop in
   [qa-delivery-loop.ts](../packages/core/src/agent/qa-delivery-loop.ts)
   (fail-open, unit-tested); the runtime supplies a synthesis-tier verdict `check`
   and a `forceSynthesis` `improve`, wired into `_runTurn` **after** the existing
