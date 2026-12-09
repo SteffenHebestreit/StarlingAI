@@ -68,8 +68,13 @@ export interface TurnPlanStep {
   deliverable?: DelegationDeliverable;
 }
 
-/** What became of one step. `pending` steps have not been attempted this turn. */
-export type TurnPlanStepStatus = "pending" | "running" | "done" | "failed" | "manual";
+/**
+ * What became of one step. `pending` steps have not been attempted this turn. `dropped` steps were
+ * cancelled at the user's request, mid-run or before it, and any result they had was discarded
+ * (execute_plan `drop`); the steps depending on one are dropped with it. `running` outlives a call
+ * only while the call paused for a steering message (agent/steering-checkpoint.ts).
+ */
+export type TurnPlanStepStatus = "pending" | "running" | "done" | "failed" | "manual" | "dropped";
 
 export interface TurnPlanStepOutcome {
   id: string;

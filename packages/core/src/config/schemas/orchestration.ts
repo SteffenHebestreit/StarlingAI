@@ -936,6 +936,13 @@ export const OrchestrationSchema = z.object({
    *  one more loop step. Default on; opt-out disables the drain, so such messages come
    *  back unconsumed when the turn ends. */
   midTurnSteering: z.boolean().default(true),
+  /** With midTurnSteering: a message that arrives while execute_plan, parallel_delegate or
+   *  run_task_graph waits on its specialists pauses that wait. The tool returns at once with what
+   *  has finished and what is still running, the running work goes on, and the caller reads the
+   *  message and decides: carry on, wrap a run up, drop a run and its result, or re-record the
+   *  plan (unchanged steps keep their results). Without it the caller reads the message only once
+   *  every specialist has returned. Default on. */
+  steeringCheckpoints: z.boolean().default(true),
   /** When true, a high-stakes or wide plan pauses for human approval in the
    *  operator dock before the orchestrator executes it. Off by default until the
    *  dock plan card is confirmed end-to-end. */

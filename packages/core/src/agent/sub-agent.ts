@@ -32,6 +32,7 @@ import { bindRequestUserInput, HUMAN_WAIT_RECHECK_MS, trackHumanWaits } from "./
 import { isDeclinedByUser } from "./user-input.js";
 import { getConfig } from "../config/loader.js";
 import { turnSteeringManager } from "./turn-steering.js";
+import { abandonPausedFanOuts } from "./steering-checkpoint.js";
 import { rootSessionOf } from "./session-ids.js";
 import { STEERING_PREFIX } from "./turn-boundary.js";
 import { failedWriteTarget } from "./unwritten-file-claims.js";
@@ -2792,6 +2793,9 @@ export interface SubAgentRunOptions {
   kbAccessSessionId?: string;
   allowedAgents?: string[];
   signal?: AbortSignal;
+  /** Aborted to have the run wrap up after its current step and hand back what it has, as at its
+   *  deadline (ToolContext.windDownSignal): a paused fan-out's caller stopped it. */
+  windDownSignal?: AbortSignal;
   approvalCallback?: ToolContext["approvalCallback"];
   onProgress?: (event: SubAgentProgressEvent) => void;
   /** The turn's progress reporter (agent/turn-progress.ts), for the run's own delegations: a coordinator's specialists tell their finishes. */
@@ -3417,6 +3421,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
   // The warden's emergency-stop registration for this run (registered beside the supervisor
   // timer, removed in the same `finally`).
   let unregisterWardenStop: (() => void) | undefined;
+  // The listener on opts.windDownSignal (registered beside the warden's stop, removed with it).
+  let unlistenWindDown: (() => void) | undefined;
   // The re-warm of this run's head (agents.performance.subAgentHeadRewarm): created once the head
   // is built, told of the run's end in the `finally` — every return and every throw passes there.
   let headRewarm: SubAgentHeadRewarm | null = null;
@@ -4138,6 +4144,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // deadline, not the one it was handed (review #14).
       _liveTurnDeadlineMs: () => opts._turnDeadlineMs === undefined ? undefined : opts._turnDeadlineMs + humanWaitCreditMs,
       signal,
+      // Handed down, so a coordinator asked to wrap up has its own runs wrap up too.
+      ...(opts.windDownSignal ? { windDownSignal: opts.windDownSignal } : {}),
+      // The steering this run has folded in: its fan-outs pause only for a message it has not read
+      // (agent/steering-checkpoint.ts). Read when a tool runs, once the loop has set it up.
+      steeringSeenIds: () => steeringSeen,
     };
 
     // ── A2A: drain any pending messages addressed to this agent ────────────────
@@ -4255,6 +4266,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // Set when the warden's emergency stop named this run (registerWardenRunStop). It winds the
     // run down through the supervisor's latches; this says who asked, for the run's own account.
     let wardenStop: SubAgentWardenStop | undefined;
+    // Set when the caller asked this run to wrap up (opts.windDownSignal): the person's message
+    // made the rest of its work unwanted. Same latches as the supervisor's; this says who asked.
+    let callerStop = false;
     // The effort-tier long-running policy (low→stop / high→continue) is auto-applied
     // ONCE per run; this latches so it doesn't re-audit every subsequent iteration.
     let lrgAutoHandled = false;
@@ -4622,7 +4636,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     const toolNames: string[] = [];
     const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     // Track last tool call signature per tool name for consecutive-duplicate detection
-    const lastToolCallSig = new Map<string, { args: string; result: string; success: boolean }>();
+    // `paused`: the result was a fan-out paused for the user's message (agent/steering-checkpoint.ts),
+    // and repeating the call is how its work is collected, so it is never answered from here.
+    const lastToolCallSig = new Map<string, { args: string; result: string; success: boolean; paused?: true }>();
     // Broader (name, args) cache for IDEMPOTENT_TOOLS — catches A→B→A loops the
     // consecutive map misses (the second A overwrites the first A's slot, so
     // the third A sees no `prev` match). Bounded only by per-tool caps and the
@@ -5969,6 +5985,26 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       wardenStop ??= { alert: stop.alert };
       windDownForSupervisor();
     });
+    // The caller's request to wrap up (opts.windDownSignal), the same way: the next iteration
+    // synthesises what the run has. Its runs below hear it through the run's tool context.
+    if (opts.windDownSignal) {
+      const windDownSignal = opts.windDownSignal;
+      const onWindDown = (): void => {
+        if (lrgOperatorStop) return;
+        callerStop = true;
+        windDownForSupervisor();
+        logAudit("sub_agent_wound_down_by_caller", {
+          agentName: opts.agentName,
+          runSessionId: subSessionId,
+          iteration: iterations,
+        }, { sessionId: opts.parentSessionId, severity: "info" });
+      };
+      if (windDownSignal.aborted) onWindDown();
+      else {
+        windDownSignal.addEventListener("abort", onWindDown, { once: true });
+        unlistenWindDown = () => windDownSignal.removeEventListener("abort", onWindDown);
+      }
+    }
 
     // Mid-turn steering for the run doing the work. The orchestrator folds a message in at its own
     // next iteration, which waits for this delegation to return: in session ffe08297 the user's
@@ -6294,6 +6330,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // judged stalled, it was stopped for a burst of tool calls (or another kill-switch alert).
         const windDownReason = wardenStop
           ? `was stopped by the warden (${wardenStop.alert})`
+          : callerStop
+            ? "was asked to wrap up early after the user's message"
           : supervisorStop
             ? "was wound down by the progress supervisor (no forward progress)"
             : `timed out after ${turnTimeoutMs}ms after finishing the current operation`;
@@ -6313,6 +6351,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           timeoutMs: turnTimeoutMs,
           error: wardenStop
             ? `warden stopped the run (${wardenStop.alert})`
+            : callerStop
+              ? "the caller asked the run to wrap up after the user's message"
             : supervisorStop
               ? "progress supervisor wound the run down after no forward progress"
               : `timeout (${turnTimeoutMs}ms) reached after current operation finished`,
@@ -8227,7 +8267,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // immediately prior call, return the cached result with a warning
         // instead of wasting an iteration on a redundant network round-trip.
         const prev = lastToolCallSig.get(tc.name);
-        if (prev && prev.args === argsSig && !readsLiveState(tc.name, tc.arguments) && !NEVER_REPLAYED_TOOLS.has(tc.name)) {
+        if (prev && !prev.paused && prev.args === argsSig && !readsLiveState(tc.name, tc.arguments) && !NEVER_REPLAYED_TOOLS.has(tc.name)) {
           if (loopBrakeRefuses(prev.result)) continue;
           log.warn(
             { agentName: opts.agentName, tool: tc.name },
@@ -8558,7 +8598,12 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           decisiveDirectRemoteToolResult = result;
           decisiveDirectRemoteToolName = tc.name;
         }
-        lastToolCallSig.set(tc.name, { args: argsSig, result: resultContent, success: result.success });
+        lastToolCallSig.set(tc.name, {
+          args: argsSig,
+          result: resultContent,
+          success: result.success,
+          ...(result.metadata?.["steeringCheckpoint"] === true ? { paused: true as const } : {}),
+        });
         if (IDEMPOTENT_TOOLS.has(tc.name)) {
           idempotentCallCache.set(`${tc.name}::${argsSig}`, {
             result: resultContent,
@@ -8634,6 +8679,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           // killed two research delegations this way on the claude preset.
           const isUsefulEvidence =
             Boolean(usefulTrimmed)
+            // A fan-out paused for the user's message (agent/steering-checkpoint.ts) reports what is
+            // running, not anything found: shared, its "how to carry on" reached the siblings as a finding.
+            && result.metadata?.["steeringCheckpoint"] !== true
             && !looksLikeInterruptedEvidenceBoilerplate(usefulTrimmed)
             && !looksLikeProviderErrorEcho(usefulTrimmed);
           // Discovery/meta tool output is ROUTING metadata, not evidence. Auto-sharing
@@ -9852,6 +9900,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     humanWaits.dispose();
     if (supervisorTimer) clearInterval(supervisorTimer);
     unregisterWardenStop?.();
+    unlistenWindDown?.();
+    // Work this run's own fan-outs paused for a steering message and it never collected has nobody
+    // left to report to (agent/steering-checkpoint.ts).
+    abandonPausedFanOuts(subSessionId);
     browserDecider?.finish();
     // The run's result is already computed; it is handed to the parent only once every
     // finding it gathered is in shared facts (or its distill hit the 60 s deadline).

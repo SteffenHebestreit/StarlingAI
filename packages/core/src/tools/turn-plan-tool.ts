@@ -14,7 +14,7 @@ import { getConfig } from "../config/loader.js";
 import { currentEffortTier } from "../runtime/effort-context.js";
 import { normalizeTurnPlan, loadTurnPlan, persistTurnPlan, countParallelWidth, renderTurnPlan, type TurnPlan } from "../agent/turn-plan.js";
 import { progressStepOf } from "../agent/turn-progress.js";
-import { planHasDispatchableStep, stepToolReachable } from "./plan-executor.js";
+import { planHasDispatchableStep, revisePlanInTurn, stepToolReachable, type PlanRevision } from "./plan-executor.js";
 import { orchestratorTurnChangeState } from "../agent/turn-change-request.js";
 import { getPerTurnToolCallLimit } from "../agent/delegation-response-collapse.js";
 import { turnSteeringManager } from "../agent/turn-steering.js";
@@ -122,9 +122,14 @@ registerTool({
           + "Make the step that reads or changes the file a \"delegate\" step for the specialist that can (leave `agent` unset to have it routed), and re-record the plan.",
       };
     }
-    // The plan, posted to the person (agent/turn-progress.ts); "changed" when this turn had one.
-    const earlier = ctx.reportProgress ? await loadTurnPlan(ctx.sessionId) : null;
-    await persistTurnPlan(ctx.sessionId, plan);
+    // A plan this turn already ran keeps the outcomes of the steps the new one leaves as they were
+    // (revisePlanInTurn): revised after the user's message, it no longer redoes its finished work,
+    // and the steps a paused execute_plan left running go on. Posted to the person
+    // (agent/turn-progress.ts); "changed" when this turn had one.
+    const earlier = await loadTurnPlan(ctx.sessionId);
+    const { plan: stored, revision } = revisePlanInTurn(earlier, plan, ctx);
+    await persistTurnPlan(ctx.sessionId, stored);
+    const revisionNote = revision ? planRevisionNote(revision) : "";
     if (ctx.reportProgress) {
       const recordedAt = earlier ? Date.parse(earlier.createdAt) : Number.NaN;
       const revised = ctx.turnStartedAt !== undefined && Number.isFinite(recordedAt) && recordedAt >= ctx.turnStartedAt;
@@ -181,7 +186,7 @@ registerTool({
     // THE PLAN ROUND FOLD (orchestration.planRoundFold). Past the approval pause above, so a plan
     // that needed approval only runs once it has it. Not under the budget note: that note asks the
     // orchestrator to decide whether to run the plan at all, and folding would decide for it.
-    const folded = budgetWarning ? null : await foldPlanExecution(plan, ctx);
+    const folded = budgetWarning ? null : await foldPlanExecution(stored, ctx);
     // A refused or malformed run (a dependsOn cycle, a scene that gates execute_plan behind an
     // approval the operator denied) dispatched nothing: the plan stands as recorded, and the model
     // is told why it did not run rather than simply to run it.
@@ -189,10 +194,14 @@ registerTool({
       ? ` NOTE: running this plan in the same call did not start — ${(folded.error ?? "execute_plan failed").slice(0, 300)}`
       : "";
     if (folded?.success) {
+      // The run paused for the user's message: its report says what runs and how to carry on, and
+      // the receipt's "every step has run" would be false.
+      const paused = folded.metadata?.["steeringCheckpoint"] === true;
       return {
         success: true,
-        output: `Plan recorded (${plan.steps.length} step${plan.steps.length === 1 ? "" : "s"}, risk: ${plan.riskTier}) and EXECUTED in this same call — `
-          + foldReceipt(folded.metadata)
+        output: `Plan recorded (${plan.steps.length} step${plan.steps.length === 1 ? "" : "s"}, risk: ${plan.riskTier}) and `
+          + (paused ? "STARTED in this same call. " : `EXECUTED in this same call — ${foldReceipt(folded.metadata)}`)
+          + revisionNote
           + unnamedReuseNote
           + `\n\n${folded.output}`,
         metadata: {
@@ -217,13 +226,24 @@ registerTool({
           ? `Recording a plan is NOT execution. CALL execute_plan to run this plan in its own dependency order — it dispatches each step by kind (delegate to the specialist, reuse to the named workflow), runs a parallelGroup concurrently, feeds each step's result to the steps that depend on it, and hands \`direct\` steps back to you. `
             + `Or drive it yourself and ${execParts.join(", and ")}. Either way: do NOT write the final answer until those steps have actually run; a tool-free answer after only record_plan does not satisfy this plan.`
           : `Now execute it and make sure the final answer meets the acceptance criteria.`)
-        + unnamedReuseNote + budgetWarning + foldFailedNote,
+        + revisionNote + unnamedReuseNote + budgetWarning + foldFailedNote,
       metadata: { stepCount: plan.steps.length, riskTier: plan.riskTier, wide: plan.wide, ...(budgetWarning ? { budgetWarning: true } : {}) },
     };
   },
 });
 
 const OWED_LABEL: Record<string, string> = { failed: "failed", manual: "yours to do", pending: "not run yet" };
+
+/** What a revised plan kept of the one it replaced, and what it cancelled or discarded (revisePlanInTurn). */
+function planRevisionNote(revision: PlanRevision): string {
+  const parts = [
+    revision.kept.length > 0 ? `kept with their results: ${revision.kept.join(", ")}` : "",
+    revision.stillRunning.length > 0 ? `still running, collected by execute_plan: ${revision.stillRunning.join(", ")}` : "",
+    revision.cancelled.length > 0 ? `cancelled while running, as you changed or removed them: ${revision.cancelled.join(", ")}` : "",
+    revision.discarded.length > 0 ? `results discarded, as you changed them or what they build on: ${revision.discarded.join(", ")}` : "",
+  ].filter(Boolean);
+  return parts.length > 0 ? ` From the plan this replaces — ${parts.join("; ")}.` : "";
+}
 
 /**
  * The folded receipt's verdict, naming every step still owed by id. It leads the tool result, and
