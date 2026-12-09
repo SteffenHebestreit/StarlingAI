@@ -485,6 +485,7 @@ export type { RunTurnOptions, TurnOutput } from "./turn-types.js";
 import { appendNonDuplicatedContinuation } from "./answer-continuation.js";
 import {
   formatSharedFactsForFinalSynthesis,
+  sharedFindingLines,
   getSharedFactsEvidenceForFinalSynthesis,
   formatRecoveryEvidenceForFinalUser,
   buildRecoveryEvidenceUserMessage,
@@ -6807,8 +6808,9 @@ async function runQaDeliveryGate(
     }
     // orchestration.qaVerdictSeesSources: what this turn's tools returned, after the answer, so the
     // evidence the PASS line asks for is in front of the reviewer ("" when off, or nothing fits).
+    // With them the findings the answer's writer was given: they are its source as much as the results.
     const sourceBlock = effectiveOrchestration().qaVerdictSeesSources === true
-      ? formatQaSourceBlock(session.getHistory())
+      ? formatQaSourceBlock(session.getHistory(), { sharedFindings: await sharedFindingLines(session.id) })
       : "";
     const instruction = buildQaVerdictInstruction({
       criteria: crit,

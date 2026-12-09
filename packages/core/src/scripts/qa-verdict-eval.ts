@@ -84,7 +84,7 @@ async function main(): Promise<void> {
   for (const scenario of scenarios) {
     for (const variant of variants) {
       const showsSources = variant !== "today";
-      const sourceBlock = showsSources ? formatQaSourceBlock(scenario.history, header ? { header } : {}) : "";
+      const sourceBlock = showsSources ? formatQaSourceBlock(scenario.history, { ...(header ? { header } : {}), ...(scenario.sharedFindings ? { sharedFindings: scenario.sharedFindings } : {}) }) : "";
       if (showsSources && !sourceBlock) console.log(`  ${scenario.name}: no source block (nothing fits) — the variant equals today here`);
       for (const [kind, answer] of Object.entries(scenario.answers)) {
         const expectedPass = EXPECTED_PASS[kind as keyof typeof EXPECTED_PASS];
