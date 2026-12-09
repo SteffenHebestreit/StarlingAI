@@ -145,6 +145,25 @@ export interface CheckpointMember<T> {
   drop(): void;
 }
 
+/**
+ * What a run started from `ctx` takes from a fan-out that pauses for the user's message, for every
+ * way a piece runs (a delegated specialist, an ephemeral agent and its architect):
+ * - windDownSignal: the caller's request to wrap up (`stop`).
+ * - callerDecidesOnSteering: the caller reads the message too and decides what work is added,
+ *   dropped or reassigned, so the run applies a message only to how it does its own task
+ *   (agent/sub-agent.ts). Acting on the rest as well, a running piece took on the work the message
+ *   asked for while its caller delegated the same work again: in the lab both wrote the
+ *   replacement text, and the dropped piece wrote it first.
+ */
+export function fanOutRunOptions(
+  ctx: Pick<ToolContext, "_steeringCheckpointOwned" | "windDownSignal">,
+): { windDownSignal?: AbortSignal; callerDecidesOnSteering?: true } {
+  return {
+    ...(ctx.windDownSignal ? { windDownSignal: ctx.windDownSignal } : {}),
+    ...(ctx._steeringCheckpointOwned === true && steeringCheckpointsEnabled() ? { callerDecidesOnSteering: true as const } : {}),
+  };
+}
+
 /** The last run of each fan-out piece, by caller, tool and piece id: a finished one can still be discarded. */
 const lastRuns = new Map<string, Map<string, string>>();
 

@@ -267,8 +267,9 @@ const PLAN_PAUSE_OPTIONS = "Read the message, then:\n"
   + "  - It changes nothing about these steps → call execute_plan: it waits for the running steps and runs the rest.\n"
   + "  - A running step should end now and keep what it has → execute_plan({stop:[\"<id>\"]}). Steps no longer wanted → "
   + "execute_plan({drop:[\"<id>\"]}): a running one is cancelled, a finished one's result discarded, and the steps depending on them go with them.\n"
-  + "  - Steps must be added or changed → record_plan with the revised plan: a step you keep unchanged under the same id keeps its result, or keeps running. "
-  + "Then execute_plan.\n"
+  + "  - Steps must be added, changed or replaced → record_plan with the revised plan, leaving out what is no longer wanted: a step you keep "
+  + "unchanged under the same id keeps its result, or keeps running, a step you left out is cancelled, and a new one runs beside the running ones. "
+  + "Then execute_plan. Do not delegate a new piece of work yourself while steps still run.\n"
   + "Do NOT write the final answer while a step you keep is still running.";
 
 /** What a plan re-recorded in the same turn keeps of the one it replaces (carryPlanOutcomes). */
@@ -851,7 +852,8 @@ registerTool({
     + "the steps that were waiting. Use this instead of re-issuing the plan's steps "
     + "as separate tool calls; the plan's order and parallelism are then actually honoured rather than reconstructed. "
     + "When the user sends a message while steps run, it returns at once, PAUSED, with the steps still running: "
-    + "call it again to carry on, with stop or drop to end steps the message makes unwanted.",
+    + "call it again to carry on, with stop or drop to end steps the message makes unwanted, or call record_plan with the revised "
+    + "plan to add or replace steps beside the ones still running.",
   parameters: {
     type: "object",
     properties: {

@@ -217,6 +217,41 @@ describe("create_ephemeral_agent policy", () => {
     expect(result.success).toBe(true);
   }, 15000);
 
+  it("hands an ephemeral run inside a pausing fan-out its caller's wind-down and decision on the user's message", async () => {
+    // agent/steering-checkpoint.ts fanOutRunOptions: a piece of such a fan-out wraps up on `stop`
+    // and applies a message to its own task only, as a delegated specialist there does.
+    const [{ getTool }] = await Promise.all([
+      import("../tools/registry.js"),
+      import("../tools/sub-agent.js"),
+    ]);
+    const spec = {
+      agentName: "external_sourcing_researcher",
+      description: "External sourcing specialist for current product options and integration constraints.",
+      systemPrompt: "You are a senior sourcing researcher. Component Sourcing: Specific product options from current vendor pages with pricing and availability.",
+      tools: ["web_search", "web_fetch", "read_file"],
+      task: "Erstelle einen aktuellen Sourcing-Leitfaden mit konkreten Produktnamen.",
+    };
+    const lastRun = () => runSubAgentMock.mock.calls.at(-1)?.[0] as SubAgentRunOptions | undefined;
+    const windDown = new AbortController();
+
+    expect((await getTool("create_ephemeral_agent")!.execute(spec, { sessionId: "test-session", workspacePath: "/workspace", _steeringCheckpointOwned: true, windDownSignal: windDown.signal })).success).toBe(true);
+    expect(lastRun()?.callerDecidesOnSteering).toBe(true);
+    expect(lastRun()?.windDownSignal).toBe(windDown.signal);
+    expect((await getTool("create_ephemeral_agent")!.execute(spec, { sessionId: "test-session-2", workspacePath: "/workspace" })).success).toBe(true);
+    expect(lastRun()?.callerDecidesOnSteering).toBeUndefined();
+    expect(lastRun()?.windDownSignal).toBeUndefined();
+
+    // A knowledge base's worker (use_knowledge_base) started by such a piece, the same way.
+    const { runEphemeralWorker } = await import("../tools/ephemeral-agent-factory.js");
+    const worker = { agentName: "kb_worker", task: spec.task, systemPrompt: spec.systemPrompt, requestedTools: ["read_file"] };
+    expect((await runEphemeralWorker({ ...worker, ctx: { sessionId: "test-session-3", workspacePath: "/workspace", _steeringCheckpointOwned: true, windDownSignal: windDown.signal } })).success).toBe(true);
+    expect(lastRun()?.callerDecidesOnSteering).toBe(true);
+    expect(lastRun()?.windDownSignal).toBe(windDown.signal);
+    expect((await runEphemeralWorker({ ...worker, ctx: { sessionId: "test-session-4", workspacePath: "/workspace" } })).success).toBe(true);
+    expect(lastRun()?.callerDecidesOnSteering).toBeUndefined();
+    expect(lastRun()?.windDownSignal).toBeUndefined();
+  }, 15000);
+
   it.skip("rejects invented ephemeral tools after semantic tool discovery", async () => { // needs live embedding/model backend
     const [{ getTool }] = await Promise.all([
       import("../tools/registry.js"),
@@ -470,6 +505,12 @@ describe("create_ephemeral_agent policy", () => {
       expect(runSubAgentMock.mock.calls[1]?.[0]?.task).toBe("Draft an investor memo focused on unit economics.");
       expect(runSubAgentMock.mock.calls[1]?.[0]?.inlineConfig?.model?.primary).toBe("lmstudio/qwen/qwen3.6-35b-a3b");
       expect(runSubAgentMock.mock.calls.some((call) => call[0]?.agentName === "researcher")).toBe(false);
+      // A piece of a fan-out that pauses for the user's message, designed and run on the spot: both
+      // runs wrap up on the caller's `stop` and leave the rest of the message to the caller.
+      for (const call of runSubAgentMock.mock.calls) {
+        expect(call[0]?.callerDecidesOnSteering).toBe(true);
+        expect(call[0]?.windDownSignal).toBeInstanceOf(AbortSignal);
+      }
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

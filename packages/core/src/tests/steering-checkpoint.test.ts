@@ -136,6 +136,8 @@ describe("execute_plan pauses for the user's message", () => {
     expect(paused.metadata?.["runningSteps"]).toEqual(["s1"]);
     expect(paused.output).toContain("PAUSED FOR THE USER'S MESSAGE");
     expect(paused.output).toMatch(/RUNNING:\n {2}- s1 /);
+    // Replacing work goes through the plan, so the new step runs beside the running ones.
+    expect(paused.output).toContain("a step you left out is cancelled, and a new one runs beside the running ones");
     expect(dispatched[0]!.ctx.signal?.aborted).toBe(false);
     expect((await loadTurnPlan(SESSION))?.outcomes?.find((o) => o.id === "s1")?.status).toBe("running");
 

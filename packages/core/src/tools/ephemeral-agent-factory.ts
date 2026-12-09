@@ -18,6 +18,7 @@
 
 import { registerTool, getAllTools, searchToolsByEmbedding, type ToolContext, type ToolResult } from "./registry.js";
 import { runSubAgent, runSubAgentWithStats } from "../agent/sub-agent.js";
+import { fanOutRunOptions } from "../agent/steering-checkpoint.js";
 import { canWriteWorkspaceFiles } from "../agent/sub-agent-model-config.js";
 import { getConfig } from "../config/loader.js";
 import { logAudit } from "../audit/logger.js";
@@ -329,8 +330,8 @@ async function requestArchitectSpec(task: string, ctx: ToolContext, previousCont
       userId: ctx.userId,
       identity: ctx.identity,
       signal: ctx.signal,
-      // A paused fan-out's caller may ask this run to wrap up (ToolContext.windDownSignal).
-      ...(ctx.windDownSignal ? { windDownSignal: ctx.windDownSignal } : {}),
+      // A paused fan-out's caller may ask this run to wrap up, and decides on the user's message.
+      ...fanOutRunOptions(ctx),
       approvalCallback: ctx.approvalCallback,
       humanInLoopSteps: ctx.humanInLoopSteps,
       maxIterationsOverride: ctx.maxIterationsOverride,
@@ -505,6 +506,7 @@ export async function runEphemeralWorker(input: {
       ...(input.ctx.userId ? { userId: input.ctx.userId, identity: input.ctx.identity } : {}),
       ...(input.kbAccessSessionId ? { kbAccessSessionId: input.kbAccessSessionId } : {}),
       ...(input.ctx.signal ? { signal: input.ctx.signal } : {}),
+      ...fanOutRunOptions(input.ctx),
       ...(input.ctx.approvalCallback ? { approvalCallback: input.ctx.approvalCallback } : {}),
       ...(input.ctx.humanInLoopSteps ? { humanInLoopSteps: input.ctx.humanInLoopSteps } : {}),
       inlineConfig,
@@ -627,6 +629,7 @@ export async function runArchitectFallback(task: string, ctx: ToolContext): Prom
       identity: ctx.identity,
       allowedAgents: ctx.allowedAgents,
       signal: ctx.signal,
+      ...fanOutRunOptions(ctx),
       approvalCallback: ctx.approvalCallback,
       humanInLoopSteps: ctx.humanInLoopSteps,
       swarmState: ctx.swarmState,
@@ -940,6 +943,7 @@ registerTool({
       userId: ctx.userId,
       identity: ctx.identity,
       signal: ctx.signal,
+      ...fanOutRunOptions(ctx),
       approvalCallback: ctx.approvalCallback,
       humanInLoopSteps: ctx.humanInLoopSteps,
       inlineConfig,
