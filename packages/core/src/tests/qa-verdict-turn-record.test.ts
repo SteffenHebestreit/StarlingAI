@@ -47,6 +47,7 @@ import { runTurn } from "../agent/runtime.js";
 import { persistTurnPlan } from "../agent/turn-plan.js";
 import { getConfig, resetConfigForTests } from "../config/loader.js";
 import { registerTool, unregisterTool } from "../tools/registry.js";
+import { writeSharedFact } from "../swarm/memory.js";
 
 // Session f4ebf47b, turn 4: the user asked for the Qwen model, record_plan's only criterion was
 // about style, the file was rendered on the fast tier, and the answer said Qwen.
@@ -150,7 +151,7 @@ describe("the QA delivery verdict at runtime", () => {
     .filter((messages) => messages[0]?.content.startsWith("You are a concise QA reviewer"))
     .map((messages) => messages[1]!.content);
 
-  async function runImageTurn(opts: { artifacts: Array<Record<string, unknown>>; userWords?: string }): Promise<string[]> {
+  async function runImageTurn(opts: { artifacts: Array<Record<string, unknown>>; userWords?: string; sharedFinding?: [string, string] }): Promise<string[]> {
     getConfig().orchestration.qaDeliveryLoop = true;
     // The final answer, not a relayed specialist output, is what this checks.
     getConfig().orchestration.relaySingleDeliverable = false;
@@ -183,6 +184,7 @@ describe("the QA delivery verdict at runtime", () => {
           wide: false,
           createdAt: new Date().toISOString(),
         });
+        if (opts.sharedFinding) await writeSharedFact(session.id, ...opts.sharedFinding);
         return {
           success: true,
           output: "[image_creator]: Das Bild wurde mit dem Qwen-Modell generiert: generated/images/sunset_qwen.png",
@@ -226,6 +228,15 @@ describe("the QA delivery verdict at runtime", () => {
     expect(afterAnswer).toContain("[image_creator]\nDas Bild wurde mit dem Qwen-Modell generiert: generated/images/sunset_qwen.png");
     expect(afterAnswer!.indexOf(QA_SOURCE_HEADER)).toBeGreaterThan(afterAnswer!.indexOf(ANSWER.slice(0, 40)));
     expect(beforeAnswer).not.toContain(QA_SOURCE_HEADER);
+  });
+
+  it("shows the reviewer the findings the specialist shared, which the answer is written from too (session 04d6ccd2)", async () => {
+    const { QA_SHARED_FINDINGS_LABEL } = await import("../agent/qa-source-block.js");
+    getConfig().orchestration.qaVerdictSeesSources = true;
+    const prompts = await runImageTurn({ artifacts: [], sharedFinding: ["sunset_render_light", "Rendered with a low sun at 4 degrees, golden-hour preset."] });
+    const afterAnswer = prompts[0]!.split("\nANSWER:\n")[1]!;
+    expect(afterAnswer).toContain(`${QA_SHARED_FINDINGS_LABEL}\n- sunset_render_light: Rendered with a low sun at 4 degrees, golden-hour preset.`);
+    expect(afterAnswer.indexOf(QA_SHARED_FINDINGS_LABEL)).toBeGreaterThan(afterAnswer.indexOf("[image_creator]"));
   });
 
   it("shows no source when qaVerdictSeesSources is off", async () => {

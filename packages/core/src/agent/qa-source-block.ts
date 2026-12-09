@@ -7,7 +7,8 @@
  * each), it failed correct answers 60-100% of the time, citing the missing evidence or its own,
  * older knowledge ("Node.js 24 does not exist"). This block puts the results after the answer.
  *
- * Only the current turn's results, and only what can be a fact: routing tools (which agent could
+ * The current turn's results and the shared findings the answer's writer was given, and only what
+ * can be a fact: routing tools (which agent could
  * do it, the swarm's state) and a plan without its results are left out. When the results do not
  * fit the budget the block is left out whole: a reviewer shown part of the source would read every
  * fact from the rest as invented.
@@ -30,7 +31,7 @@ import { supersededPlanReportCalls } from "./turn-tool-contribution.js";
  */
 export const QA_SOURCE_MAX_CHARS = 64_000;
 
-export const QA_SOURCE_HEADER = "SOURCE — what this turn's tools and specialists returned, which the ANSWER above was written from. "
+export const QA_SOURCE_HEADER = "SOURCE — what this turn's tools and specialists returned, and the findings they shared, which the ANSWER above was written from. "
   + "It is not part of the answer. Check two things against it: every fact the ANSWER states is in the source (a fact the "
   + "source does not contain, or contradicts, is invented — FAIL), and the ANSWER itself leaves out nothing the criteria ask "
   + "for (FAIL if it does). Judge facts only against this source, never against your own knowledge: it may be out of date, "
@@ -51,10 +52,21 @@ export interface SourceHistoryMessage extends TurnBoundaryMessage {
   metadata?: Record<string, unknown>;
 }
 
-/** The SOURCE block for the verdict, or "" when the turn's tools returned nothing that fits. */
+/** Labels the shared findings in the block, after the tools' results. */
+export const QA_SHARED_FINDINGS_LABEL = "[shared findings]";
+
+/**
+ * The SOURCE block for the verdict, or "" when the turn's tools returned nothing that fits.
+ *
+ * `sharedFindings`: the "- key: value" lines the answer's writer was given (evidence-recovery.ts
+ * sharedFindingLines). A specialist's findings reach the answer that way as well as through its
+ * result, and a figure only a finding held read as invented: session 04d6ccd2's reviewer failed
+ * a payload the answer had from a shared finding, and the rewrite it asked for was thrown away.
+ * They count toward the budget like any result: shown without the rest, the rest reads as invented.
+ */
 export function formatQaSourceBlock(
   history: readonly SourceHistoryMessage[],
-  options: { maxChars?: number; header?: string } = {},
+  options: { maxChars?: number; header?: string; sharedFindings?: readonly string[] } = {},
 ): string {
   const turn = history.slice(currentTurnStartIndex(history) + 1);
   const toolNames = new Map<string, string>();
@@ -78,6 +90,8 @@ export function formatQaSourceBlock(
     const label = metadata["planExecution"] === true ? "" : agent || name;
     pieces.push(label ? `[${label}]\n${text}` : text);
   }
+  const findings = (options.sharedFindings ?? []).filter((line) => line.trim());
+  if (findings.length > 0) pieces.push(`${QA_SHARED_FINDINGS_LABEL}\n${findings.join("\n")}`);
   if (pieces.length === 0) return "";
   const body = pieces.join("\n\n");
   if (body.length > (options.maxChars ?? QA_SOURCE_MAX_CHARS)) return "";

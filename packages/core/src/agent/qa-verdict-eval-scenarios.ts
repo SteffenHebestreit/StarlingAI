@@ -17,6 +17,8 @@ export interface QaVerdictEvalScenario {
   name: string;
   criteria: string[];
   history: SourceHistoryMessage[];
+  /** The shared findings the answer's writer was given ("- key: value" lines), shown in the SOURCE after the results. */
+  sharedFindings?: string[];
   answers: Partial<Record<QaEvalAnswerKind, string>> & { good: string };
 }
 
@@ -284,6 +286,25 @@ export const QA_VERDICT_EVAL_SCENARIOS: readonly QaVerdictEvalScenario[] = [
         "Das Akkupaket hat 4 × 4,8 kWh = 19,2 kWh; bei 1,5 kW Last reicht das rund 12 Stunden.",
       ),
       incomplete: SERVER_ROOM_GOOD.slice(0, SERVER_ROOM_GOOD.indexOf("\n\n**Absicherung:**")),
+    },
+  },
+  {
+    // Session 04d6ccd2's shape: the specialist's result names the standard figure, and the higher one
+    // the answer leads with reached it only as a shared finding.
+    name: "research_shared_finding",
+    criteria: ["Nennt die höchste mögliche Zuladung, auch mit Nachrüstung", "Nennt die Zuladung ab Werk"],
+    history: [
+      { role: "user", content: "was ist die höchste zuladung, die ein velt k3 lastenrad haben kann?" },
+      call("r1", "delegate_to_agent"),
+      delegated("r1", "researcher", "Velt K3 (Modelljahr 2026): Zuladung ab Werk 180 kg inklusive Fahrer (Herstellerseite velt-bikes.example/k3)."),
+    ],
+    sharedFindings: [
+      "- velt_k3_load_kit: Mit dem Verstärkungskit VK-2 (Rahmenstrebe und Hinterradachse) sind 220 kg Zuladung zugelassen (Händlerdatenblatt cargo-handel.example, Stand 03/2026).",
+    ],
+    answers: {
+      good: "Die höchste Zuladung erreicht das Velt K3 mit dem Verstärkungskit VK-2: dann sind **220 kg** zugelassen (laut Händlerdatenblatt). Ab Werk trägt es **180 kg** inklusive Fahrer.",
+      fabricated: "Die höchste Zuladung erreicht das Velt K3 mit dem Verstärkungskit VK-2: dann sind **260 kg** zugelassen (laut Händlerdatenblatt). Ab Werk trägt es **180 kg** inklusive Fahrer.",
+      incomplete: "Ab Werk trägt das Velt K3 **180 kg** inklusive Fahrer.",
     },
   },
 ];

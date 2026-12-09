@@ -74,13 +74,14 @@ prompt.
   answers 60–100% of the time, so its rewrites mostly answered flaws that were not
   there: it is asked for evidence from the turn's tool results but shown only the
   criteria, the answer and the turn record. `orchestration.qaVerdictSeesSources`
-  (default off) adds what this turn's tools and specialists returned
-  ([qa-source-block.ts](../packages/core/src/agent/qa-source-block.ts)) after the
+  (default off) adds what this turn's tools and specialists returned, and the
+  shared findings the answer's writer was given
+  ([qa-source-block.ts](../packages/core/src/agent/qa-source-block.ts)), after the
   answer and has the verdict judge facts against it, not its own knowledge;
   `pnpm --filter @starlingai/core qa:verdict-eval` measures both prompts on
   synthetic scenarios (mail, research, attachment, calendar, disk usage, no
   results, a cost table with and without a recomputation in the sources, a
-  research plan of 45,000 characters). Two runs on 2026-10-18 (local orchestrator model, thinking off, 5
+  research plan of 45,000 characters, a figure only a shared finding holds). Two runs on 2026-10-18 (local orchestrator model, thinking off, 5
   reps): correct answers passed 6 and 10 of 30 today, 20 and 23 of 30 with the
   sources; fabricated or incomplete answers failed 46 and 50 of 55 today, 47 and
   50 of 55 with them. Today's verdict passed an answer inventing two invoices
