@@ -225,4 +225,28 @@ describe("a coordinator's fan-out pauses for the user's message", () => {
     expect(workerCalls).toHaveLength(0);
     expect(result.output).toContain("was asked to wrap up early after the user's message");
   });
+
+  it("a worker of a pausing fan-out applies the user's message to its own task only; a run on its own to the rest of its work", async () => {
+    // In the lab a running worker took on the work the message asked for while its caller delegated
+    // the same work again: both wrote it. The caller decides what is added, dropped or reassigned.
+    turnSteeringManager.enqueue(ROOT, "Series B is no longer needed; evaluate series C instead.");
+    coordinatorStep = (call) => (call === 1
+      ? toolCall("parallel_delegate", { tasks: [{ agentName: "analyst", task: "Evaluate Nordlicht series A." }] })
+      : text("Series A evaluated."));
+    const coordinated = runCoordinator();
+    await until(() => workerCalls.length === 1, "the worker's model call");
+    expect(workerCalls[0]!.task).toContain("Series B is no longer needed");
+    expect(workerCalls[0]!.task).toContain("Whoever gave you this task reads it too");
+    expect(workerCalls[0]!.task).not.toContain("apply it to the REST of your work");
+    workerCalls[0]!.release("Series A: 41 readings.");
+    await coordinated;
+
+    // The control: the same worker run on its own takes the message as its own instruction.
+    workerCalls.length = 0;
+    const alone = runSubAgentWithStats({ agentName: "analyst", task: "Evaluate Nordlicht series A.", parentSessionId: ROOT, workspacePath: tempDir });
+    await until(() => workerCalls.length === 1, "the lone run's model call");
+    expect(workerCalls[0]!.task).toContain("apply it to the REST of your work");
+    workerCalls[0]!.release("Series A: 41 readings.");
+    await alone;
+  });
 });

@@ -2796,6 +2796,10 @@ export interface SubAgentRunOptions {
   /** Aborted to have the run wrap up after its current step and hand back what it has, as at its
    *  deadline (ToolContext.windDownSignal): a paused fan-out's caller stopped it. */
   windDownSignal?: AbortSignal;
+  /** The run is one piece of a fan-out whose caller decides what the user's message changes about
+   *  the work (agent/steering-checkpoint.ts fanOutRunOptions): the run applies a message to
+   *  its own task only. */
+  callerDecidesOnSteering?: boolean;
   approvalCallback?: ToolContext["approvalCallback"];
   onProgress?: (event: SubAgentProgressEvent) => void;
   /** The turn's progress reporter (agent/turn-progress.ts), for the run's own delegations: a coordinator's specialists tell their finishes. */
@@ -6019,8 +6023,14 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       if (fresh.length === 0) return;
       for (const message of fresh) steeringSeen.add(message.id);
       const note = `${STEERING_PREFIX} The user sent this while you were working on this task. It is their own `
-        + "instruction: apply it to the REST of your work now — adjust course, drop what it makes irrelevant — "
-        + "without redoing steps you have finished.\n" + fresh.map((message) => `- ${message.text}`).join("\n");
+        + (opts.callerDecidesOnSteering
+          // The caller reads it too, and adds, drops or reassigns the work (agent/steering-checkpoint.ts).
+          ? "instruction. Whoever gave you this task reads it too and decides what work is added, dropped or given "
+            + "to someone else: apply only what it changes about how you do YOUR task, without redoing steps you have "
+            + "finished, and do not take on work it asks for beyond your task.\n"
+          : "instruction: apply it to the REST of your work now — adjust course, drop what it makes irrelevant — "
+            + "without redoing steps you have finished.\n")
+        + fresh.map((message) => `- ${message.text}`).join("\n");
       // Strict chat templates reject two user turns in a row: a run that has not answered yet
       // (or just took a correction) gets the note on its last user message instead.
       const last = history.at(-1);

@@ -281,4 +281,43 @@ describe("operator-stop halts delegation escalation and preserves evidence", () 
     // The run itself was handed the signal, so it could wrap up rather than be cut off.
     expect(wrapped.seenSignals[0]).toBe(wrapped.windDown.signal);
   }, 30_000);
+
+  it("a run its caller cancels gives its turn slot back; one that ran keeps it", async () => {
+    // A run dropped after the user's message delivered nothing: the work replacing it must still be
+    // able to run on the same agent within the turn's per-agent cap.
+    const [{ getTool }] = await Promise.all([import("../tools/registry.js")]);
+    await import("../tools/sub-agent.js");
+    const delegateOnce = async (cancelled: boolean) => {
+      const counts = new Map<string, number>();
+      const abort = new AbortController();
+      runSubAgentWithStatsMock.mockImplementation(async (args: SubAgentRunOptions): Promise<SubAgentRunResult> => {
+        if (cancelled) abort.abort();
+        return {
+          output: cancelled ? "" : RESEARCH_BODY,
+          stats: {
+            agentName: args.agentName,
+            sessionId: `sub:${args.parentSessionId}:${args.agentName}:test`,
+            promptChars: 0,
+            userContentChars: String(args.task ?? "").length,
+            toolCount: 1,
+            toolNames: ["web_search"],
+            iterations: 1,
+            usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+            maxIterations: 5,
+            model: "mock",
+            capabilities: [],
+            terminalState: cancelled ? "error" : "completed",
+            outcome: cancelled ? "failure" : "success",
+          },
+        };
+      });
+      await getTool("delegate_to_agent")!.execute(
+        { agentName: "researcher", task: "Research the IM73A135V01 mic" },
+        { sessionId: `session-slot-${cancelled}`, workspacePath, swarmState: freshSwarmState(), signal: abort.signal, _turnAgentCounts: counts },
+      );
+      return counts.get("researcher");
+    };
+    expect(await delegateOnce(false)).toBe(1);
+    expect(await delegateOnce(true)).toBe(0);
+  }, 30_000);
 });

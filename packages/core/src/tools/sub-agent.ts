@@ -152,6 +152,7 @@ import {
   STEERED,
   applyStopAndDrop,
   fanOutPauseReport,
+  fanOutRunOptions,
   holdPausedFanOut,
   markSteeringAnnounced,
   peekPausedFanOut,
@@ -2790,7 +2791,8 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
         ...(ctx.userRole ? { userRole: ctx.userRole } : {}),
         allowedAgents: ctx.allowedAgents,
         signal: ctx.signal,
-        ...(ctx.windDownSignal ? { windDownSignal: ctx.windDownSignal } : {}),
+        // A paused fan-out's caller may ask this run to wrap up, and decides on the user's message.
+        ...fanOutRunOptions(ctx),
         approvalCallback: ctx.approvalCallback,
         onProgress: ctx.onSubAgentProgress,
         ...(ctx.reportProgress ? { reportProgress: ctx.reportProgress } : {}),
@@ -3301,6 +3303,10 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       if (capacityPermit) {
         await releaseProviderPermit(capacityPermit).catch(() => { /* permit TTL self-heals */ });
       }
+      // A run its caller cancelled — dropped after the user's message (agent/steering-checkpoint.ts),
+      // or the turn ended — delivered nothing: it gives its turn slot back, so the work that replaces
+      // it can still run on the same agent.
+      if (ctx.signal?.aborted) ctx._turnAgentCounts.set(candidate, Math.max(0, (ctx._turnAgentCounts.get(candidate) ?? 1) - 1));
     }
   }
 
