@@ -415,6 +415,24 @@ export interface ToolContext {
    */
   signal?: AbortSignal;
   /**
+   * Aborted to ask the work under this call to wrap up: a delegation's run ends after its current
+   * step and hands back what it has, as at its deadline, and tries no further fallback agent. The
+   * hard `signal` discards instead. Set per member by the fan-out tools that pause for a steering
+   * message (agent/steering-checkpoint.ts), and handed down so a coordinator's own runs wrap up too.
+   */
+  windDownSignal?: AbortSignal;
+  /**
+   * The ids of the turn's steering messages this caller has already read: a specialist's run folds
+   * them in at each iteration (agent/sub-agent.ts). Unset for the orchestrator, which has read what
+   * its runtime drained. A fan-out tool pauses for any other (agent/steering-checkpoint.ts).
+   */
+  steeringSeenIds?: () => ReadonlySet<string>;
+  /**
+   * Internal: this call runs as a member of a fan-out that pauses for steering itself, so a fan-out
+   * inside it (a direct plan step naming parallel_delegate) does not pause for the same message.
+   */
+  _steeringCheckpointOwned?: true;
+  /**
    * When the current turn began (epoch ms). Lets a tool tell this turn's state from a previous
    * turn's leftovers — the turn-plan slot, for one, outlives the turn that recorded it.
    */

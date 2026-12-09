@@ -36,6 +36,19 @@ import { createFanOutExecutionRecords, readExecutionRecord, unbackedFiguresMaske
 import { UNOBSERVED_FIGURE_MARKER } from "../agent/figure-provenance.js";
 import { progressFileNames, progressStepOf } from "../agent/turn-progress.js";
 import { currentTurnStartIndex } from "../agent/turn-boundary.js";
+import {
+  STEERED,
+  STEERING_PAUSE_LEAD,
+  holdPausedFanOut,
+  markSteeringAnnounced,
+  peekPausedFanOut,
+  memberState,
+  startCheckpointMember,
+  takePausedFanOut,
+  untilSettledOrSteered,
+  watchSteering,
+  type CheckpointMember,
+} from "../agent/steering-checkpoint.js";
 // The labels of the turn context a step's task carries after its own line, shared with the readers
 // that measure what the step itself asks (taskOwnWordChars, delegationAsksForFile).
 import {
@@ -62,6 +75,7 @@ import {
   PLAN_MARKED_DONE_LEAD,
   PLAN_RESULTS_HEADING,
   PLAN_RETRIED_LEAD,
+  PLAN_STOPPED_LEAD,
   formatPlanStepResult,
   planResultsOmittedNote,
 } from "../agent/runtime-evidence-dump.js";
@@ -245,6 +259,122 @@ export function buildRestOfPlan(plan: TurnPlan, step: TurnPlanStep): string | un
   });
   if (others.length > REST_OF_PLAN_MAX_STEPS) lines.push(`- …and ${others.length - REST_OF_PLAN_MAX_STEPS} more`);
   return [PLAN_REST_OF_PLAN_LEAD, ...lines].join("\n");
+}
+
+/** The ways on from a plan paused for the user's message, closing the pause report. */
+const PLAN_PAUSE_OPTIONS = "Read the message, then:\n"
+  + "  - It changes nothing about these steps → call execute_plan: it waits for the running steps and runs the rest.\n"
+  + "  - A running step should end now and keep what it has → execute_plan({stop:[\"<id>\"]}). Steps no longer wanted → "
+  + "execute_plan({drop:[\"<id>\"]}): a running one is cancelled, a finished one's result discarded, and the steps depending on them go with them.\n"
+  + "  - Steps must be added or changed → record_plan with the revised plan: a step you keep unchanged under the same id keeps its result, or keeps running. "
+  + "Then execute_plan.\n"
+  + "Do NOT write the final answer while a step you keep is still running.";
+
+/** What a plan re-recorded in the same turn keeps of the one it replaces (carryPlanOutcomes). */
+export interface PlanRevision {
+  /** The outcomes the new plan starts from: those of the steps it kept. */
+  outcomes: TurnPlanStepOutcome[];
+  /** Kept steps that had finished, with their results. */
+  kept: string[];
+  /** Kept steps still running from a paused execute_plan, which the next call collects. */
+  stillRunning: string[];
+  /** Steps that were running and are gone or changed: their runs are to be cancelled. */
+  cancelled: string[];
+  /** Steps that had finished and are gone or changed: their results are discarded. */
+  discarded: string[];
+}
+
+/** The same work, as far as a step's result can tell: what runs it, what it is told, what it builds on. */
+function sameStepWork(a: TurnPlanStep, b: TurnPlanStep): boolean {
+  const deps = (step: TurnPlanStep): string => JSON.stringify([...(step.dependsOn ?? [])].sort());
+  return a.kind === b.kind
+    && a.description === b.description
+    && (a.agent ?? "") === (b.agent ?? "")
+    && (a.workflow ?? "") === (b.workflow ?? "")
+    && (a.tool ?? "") === (b.tool ?? "")
+    && JSON.stringify(a.toolArgs ?? {}) === JSON.stringify(b.toolArgs ?? {})
+    && JSON.stringify(a.deliverable ?? null) === JSON.stringify(b.deliverable ?? null)
+    && deps(a) === deps(b);
+}
+
+/**
+ * What a plan re-recorded in the same turn keeps of the one it replaces. record_plan stored every
+ * plan fresh, so revising one after the user's message (agent/steering-checkpoint.ts) threw away the
+ * results of the steps it kept, and ran them again. Now a step kept under its id, doing the same
+ * work, keeps its result, or keeps running if a paused call left it running; so does nothing that
+ * builds on a step that changed, since its result came from what that step produced before. Failed,
+ * dropped and handed-back steps start over: re-recording one is asking for it again. Exported for
+ * tests.
+ */
+export function carryPlanOutcomes(earlier: Pick<TurnPlan, "steps" | "outcomes">, next: Pick<TurnPlan, "steps">): PlanRevision {
+  const before = new Map(earlier.steps.map((step) => [step.id, step]));
+  const outcomeOf = new Map((earlier.outcomes ?? []).map((outcome) => [outcome.id, outcome]));
+  const carried = new Set(next.steps
+    .filter((step) => {
+      const previous = before.get(step.id);
+      const status = outcomeOf.get(step.id)?.status;
+      return previous !== undefined && (status === "done" || status === "running") && sameStepWork(previous, step);
+    })
+    .map((step) => step.id));
+  for (let shrank = true; shrank;) {
+    shrank = false;
+    for (const step of next.steps) {
+      if (carried.has(step.id) && (step.dependsOn ?? []).some((dep) => !carried.has(dep))) {
+        carried.delete(step.id);
+        shrank = true;
+      }
+    }
+  }
+  const revision: PlanRevision = { outcomes: [], kept: [], stillRunning: [], cancelled: [], discarded: [] };
+  for (const outcome of earlier.outcomes ?? []) {
+    if (carried.has(outcome.id)) {
+      revision.outcomes.push(outcome);
+      (outcome.status === "running" ? revision.stillRunning : revision.kept).push(outcome.id);
+    } else if (outcome.status === "running") {
+      revision.cancelled.push(outcome.id);
+    } else if (outcome.status === "done" && before.get(outcome.id)) {
+      revision.discarded.push(outcome.id);
+    }
+  }
+  return revision;
+}
+
+/**
+ * Carry what a plan re-recorded in this turn keeps of the one it replaces (carryPlanOutcomes), and
+ * cancel the paused runs of the steps it changed or removed. The plan comes back with the kept
+ * outcomes, or as it was when there is nothing to keep. Exported for record_plan.
+ */
+export function revisePlanInTurn(earlier: TurnPlan | null, next: TurnPlan, ctx: ToolContext): { plan: TurnPlan; revision?: PlanRevision } {
+  const recordedAt = earlier ? Date.parse(earlier.createdAt) : Number.NaN;
+  if (!earlier?.outcomes?.length || ctx.turnStartedAt === undefined || !Number.isFinite(recordedAt) || recordedAt < ctx.turnStartedAt) {
+    return { plan: next };
+  }
+  const revision = carryPlanOutcomes(earlier, next);
+  const held = peekPausedFanOut(ctx.sessionId, "execute_plan");
+  for (const id of revision.cancelled) held?.members.get(id)?.drop();
+  if (revision.cancelled.length + revision.kept.length + revision.stillRunning.length + revision.discarded.length === 0) {
+    return { plan: next };
+  }
+  return { plan: revision.outcomes.length > 0 ? { ...next, outcomes: revision.outcomes } : next, revision };
+}
+
+/** The detail a step dropped at the user's request carries. */
+const DROPPED_DETAIL = "dropped at the user's request; any result it had was discarded";
+
+/** The steps that depend on any of `ids`, directly or further down the chain, in plan order. */
+function dependentsOf(plan: Pick<TurnPlan, "steps">, ids: ReadonlySet<string>): TurnPlanStep[] {
+  const reached = new Set(ids);
+  const found = new Set<string>();
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const step of plan.steps) {
+      if (reached.has(step.id) || !(step.dependsOn ?? []).some((dep) => reached.has(dep))) continue;
+      reached.add(step.id);
+      found.add(step.id);
+      grew = true;
+    }
+  }
+  return plan.steps.filter((step) => found.has(step.id));
 }
 
 interface StepRun {
@@ -715,7 +845,9 @@ registerTool({
     + "result back to you, which is what you write the final answer from. A `direct` step with no tool stays yours: it reports those "
     + "(and anything waiting on them), and once you have done them, call execute_plan again with completed:[\"<their ids>\"] to run "
     + "the steps that were waiting. Use this instead of re-issuing the plan's steps "
-    + "as separate tool calls; the plan's order and parallelism are then actually honoured rather than reconstructed.",
+    + "as separate tool calls; the plan's order and parallelism are then actually honoured rather than reconstructed. "
+    + "When the user sends a message while steps run, it returns at once, PAUSED, with the steps still running: "
+    + "call it again to carry on, with stop or drop to end steps the message makes unwanted.",
   parameters: {
     type: "object",
     properties: {
@@ -727,7 +859,17 @@ registerTool({
       retry: {
         type: "array",
         items: { type: "string" },
-        description: "Ids of failed steps to attempt again.",
+        description: "Ids of failed (or dropped) steps to attempt again.",
+      },
+      stop: {
+        type: "array",
+        items: { type: "string" },
+        description: "Ids of RUNNING steps to wrap up now: each ends after its current action and keeps what it has. A step not started yet is dropped instead.",
+      },
+      drop: {
+        type: "array",
+        items: { type: "string" },
+        description: "Ids of steps the user no longer wants: a running one is cancelled, a finished one's result is discarded, one not started never runs. Steps depending on them are dropped with them.",
       },
     },
   },
@@ -804,11 +946,22 @@ registerTool({
       if (tool) spent.set(tool, (spent.get(tool) ?? 0) + 1);
     }
 
-    const marked = accept(idList(args["completed"]), (status) => status !== "done", "done", "done by the orchestrator");
-    const retried = accept(idList(args["retry"]), (status) => status === "failed" || status === "manual", "pending", "retried");
+    const marked = accept(idList(args["completed"]), (status) => status !== "done" && status !== "running", "done", "done by the orchestrator");
+    const retried = accept(idList(args["retry"]), (status) => status === "failed" || status === "manual" || status === "dropped", "pending", "retried");
     for (const id of retried) details.delete(id);
-    // A step left "running" by an interrupted earlier call is retried rather than stranded.
-    for (const [id, status] of statuses) if (status === "running") statuses.set(id, "pending");
+
+    // STEPS STILL RUNNING FROM A CALL THAT PAUSED for the user's message (agent/steering-checkpoint.ts).
+    // That call returned with them running and left them held; this one collects them before it runs
+    // anything after them. A step stored as running with nothing held is one an interrupted call left
+    // behind, and runs again. A held run whose step is no longer running here (record_plan changed
+    // or removed it) has nobody to report to, and is cancelled.
+    const inFlight = new Map<string, CheckpointMember<{ step: TurnPlanStep; run: StepRun }>>();
+    const priorPause = takePausedFanOut<{ step: TurnPlanStep; run: StepRun }>(ctx.sessionId, "execute_plan");
+    for (const member of priorPause?.members.values() ?? []) {
+      if (statuses.get(member.id) === "running" && member.ending !== "drop") inFlight.set(member.id, member);
+      else member.drop();
+    }
+    for (const [id, status] of statuses) if (status === "running" && !inFlight.has(id)) statuses.set(id, "pending");
 
     // execute_plan dispatches from INSIDE one tool call, so the turn loop's per-turn caps never see
     // any of it. Left unbounded, a 12-step plan fans out 12 times in a turn that believes it allows
@@ -830,6 +983,50 @@ registerTool({
     const replySteps: string[] = [];
     /** Every call this run made, reported so the TURN applies its own accounting to each. */
     const nestedCalls: NestedToolCall[] = [];
+
+    // STOP AND DROP: what the user's message made unwanted. A dropped step is cancelled if it runs,
+    // loses its result if it finished, and never runs if it had not started; the steps depending on
+    // it go with it, since they would build on what was discarded. A stopped step wraps up and keeps
+    // what it has (CheckpointMember.stop); one that has not started has nothing to keep, and is
+    // dropped instead. A dropped run was dispatched, so its call is reported, as one that delivered
+    // nothing.
+    const droppedNow: string[] = [];
+    const stoppedNow: string[] = [];
+    const dropStep = (id: string, detail: string): void => {
+      const member = inFlight.get(id);
+      if (member) {
+        member.drop();
+        inFlight.delete(id);
+        const tool = dispatchTargetOf(byId.get(id)!);
+        if (tool) nestedCalls.push({ tool, success: false });
+      }
+      statuses.set(id, "dropped");
+      details.set(id, detail);
+      results.delete(id);
+      droppedNow.push(id);
+    };
+    const toDrop = new Set<string>();
+    for (const id of idList(args["drop"])) {
+      if (!byId.has(id)) { unknownIds.push(id); continue; }
+      if (statuses.get(id) !== "dropped") toDrop.add(id);
+    }
+    for (const id of idList(args["stop"])) {
+      if (!byId.has(id)) { unknownIds.push(id); continue; }
+      const member = inFlight.get(id);
+      if (member) {
+        member.stop();
+        stoppedNow.push(id);
+      } else if ((statuses.get(id) ?? "pending") === "pending") {
+        toDrop.add(id);
+      }
+    }
+    for (const id of toDrop) dropStep(id, DROPPED_DETAIL);
+    for (const step of dependentsOf(plan, new Set(toDrop))) {
+      if (statuses.get(step.id) === "dropped") continue;
+      const on = (step.dependsOn ?? []).find((dep) => toDrop.has(dep) || droppedNow.includes(dep));
+      dropStep(step.id, `dropped with ${on ?? "a dropped step"}, which it depends on`);
+    }
+
     // Steps the delegate budget has deferred. Held out of the frontier rather than breaking the
     // loop: planFrontier hands back ONE step per round unless a parallelGroup widens it, so
     // stopping at the first capped delegate abandoned everything behind it — including `direct`
@@ -848,65 +1045,109 @@ registerTool({
     const mayGather = ctx.turnEvidence?.required === true && await planMayGather(plan, ctx);
     let gatherPointId: string | undefined;
 
+    // A MESSAGE FROM THE USER PAUSES THE WAIT (agent/steering-checkpoint.ts). Checked before each
+    // batch goes out and raced against the batch: the call returns with the batch still running,
+    // and the orchestrator reads the message before anything else is dispatched.
+    const watch = watchSteering(ctx);
+    let steered = false;
     let round = 0;
-    for (; round < maxRounds; round++) {
-      // The turn can be cancelled mid-plan; without this the scheduler walks the rest of it and
-      // dispatches specialists nobody is waiting for any more.
-      if (ctx.signal?.aborted) { exitReason = "aborted"; break; }
-      const frontier = planFrontier(plan, statuses, deferred);
-      blocked = frontier.blocked;
-      if (frontier.batch.length === 0) break;
+    try {
+      for (; round < maxRounds; round++) {
+        // The turn can be cancelled mid-plan; without this the scheduler walks the rest of it and
+        // dispatches specialists nobody is waiting for any more.
+        if (ctx.signal?.aborted) { exitReason = "aborted"; break; }
+        if (inFlight.size === 0) {
+          if (watch?.hasArrived()) { steered = true; break; }
+          const frontier = planFrontier(plan, statuses, deferred);
+          blocked = frontier.blocked;
+          if (frontier.batch.length === 0) break;
 
-      const batch = frontier.batch.filter((step) => {
-        const tool = dispatchTargetOf(step);
-        const limit = tool ? getPerTurnToolCallLimit(tool) : undefined;
-        if (!tool || limit === undefined) return true;
-        if (spentOnTurn(tool) >= limit) { capHit = tool; deferred.add(step.id); return false; }
-        spent.set(tool, spentOnTurn(tool) + 1);
-        return true;
-      });
-      if (batch.length === 0) continue;
-      if (round === maxRounds - 1) exitReason = "rounds";
+          const batch = frontier.batch.filter((step) => {
+            const tool = dispatchTargetOf(step);
+            const limit = tool ? getPerTurnToolCallLimit(tool) : undefined;
+            if (!tool || limit === undefined) return true;
+            if (spentOnTurn(tool) >= limit) { capHit = tool; deferred.add(step.id); return false; }
+            spent.set(tool, spentOnTurn(tool) + 1);
+            return true;
+          });
+          if (batch.length === 0) continue;
+          if (round === maxRounds - 1) exitReason = "rounds";
 
-      for (const step of batch) statuses.set(step.id, "running");
-      // Which of the batch are still out, for each finished step's progress message: statuses holds
-      // the whole batch as running until every one of them is back.
-      const stillOut = new Set(batch.map((step) => step.id));
-      if (mayGather && gatherPointId === undefined) gatherPointId = batchGatherPoint(batch, ctx);
-      // The per-agent repeat cap is 2 per turn, so a parallelGroup of three steps sharing one
-      // specialist was refused at the third. Raised for parallel batches only, the same three steps
-      // as a sequence still were (nightly lab 2026-10-30: one page per step, all content_writer).
-      // Every batch now gets room for its own steps on top of what each agent has already run.
-      const batchCtx = withScheduledDelegationAllowance(
-        ctx,
-        batch.map((step) => (step.kind === "delegate" ? step.agent : undefined)),
-        batch.length,
-      );
-      const outcomes = await Promise.all(
-        batch.map((step) => runStep(plan, step, results, withTurnGatherRole(batchCtx, step.id === gatherPointId)).then((run) => {
-          stillOut.delete(step.id);
-          if (ctx.reportProgress) reportStepProgress(plan, step, run, statuses, stillOut, ctx.reportProgress);
-          return { step, run };
-        })),
-      );
-      for (const { step, run } of outcomes) {
-        if (run.call) nestedCalls.push(run.call);
-        if (run.status === "done") dispatchedOk.push(step.id);
-        if (run.status === "manual" && isPartOfTheReply(plan, step)) {
-          statuses.set(step.id, "done");
-          details.set(step.id, "reasoning step — nothing to dispatch; it is the answer you write next");
-          replySteps.push(step.id);
-          continue;
+          for (const step of batch) statuses.set(step.id, "running");
+          // Which of the batch are still out, for each finished step's progress message: statuses holds
+          // the whole batch as running until every one of them is back.
+          const stillOut = new Set(batch.map((step) => step.id));
+          if (mayGather && gatherPointId === undefined) gatherPointId = batchGatherPoint(batch, ctx);
+          // The per-agent repeat cap is 2 per turn, so a parallelGroup of three steps sharing one
+          // specialist was refused at the third. Raised for parallel batches only, the same three steps
+          // as a sequence still were (nightly lab 2026-10-30: one page per step, all content_writer).
+          // Every batch now gets room for its own steps on top of what each agent has already run.
+          const batchCtx = withScheduledDelegationAllowance(
+            ctx,
+            batch.map((step) => (step.kind === "delegate" ? step.agent : undefined)),
+            batch.length,
+          );
+          for (const step of batch) {
+            inFlight.set(step.id, startCheckpointMember(
+              step.id,
+              step.description,
+              withTurnGatherRole(batchCtx, step.id === gatherPointId),
+              (memberCtx) => runStep(plan, step, results, memberCtx).then((run) => {
+                stillOut.delete(step.id);
+                // A dropped step tells nothing: the user cancelled it.
+                if (ctx.reportProgress && !memberCtx.signal?.aborted) reportStepProgress(plan, step, run, statuses, stillOut, ctx.reportProgress);
+                return { step, run };
+              }),
+            ));
+          }
         }
-        statuses.set(step.id, run.status);
-        if (run.detail) details.set(step.id, run.detail);
-        if (run.result) results.set(step.id, run.result);
-        if (run.artifacts) artifacts.push(...run.artifacts);
-        if (run.toolFailures) specialistToolFailures.push(...run.toolFailures);
-        stepExecutions.add(run.executionMetadata, step.agent);
-        if (run.status === "failed" && run.maskedFigures) maskedSteps.push(step.id);
-        if (run.status === "done" || run.status === "failed") ran.push(step.id);
+
+        const members = [...inFlight.values()];
+        const outcomes = await untilSettledOrSteered(Promise.all(members.map((member) => member.promise)), watch);
+        if (outcomes === STEERED) { steered = true; break; }
+        inFlight.clear();
+        for (const [index, { step: ranStep, run }] of outcomes.entries()) {
+          // The plan's own step: a run held across a re-recorded plan carries the step it started as.
+          const step = byId.get(ranStep.id) ?? ranStep;
+          const ending = members[index]?.ending;
+          if (statuses.get(step.id) === "dropped") {
+            if (run.call) nestedCalls.push({ ...run.call, success: false });
+            continue;
+          }
+          if (run.call) nestedCalls.push(run.call);
+          if (ending === "stop" && run.status === "failed") {
+            // Wrapped up at the user's request with nothing usable: what they asked for, not a failure.
+            statuses.set(step.id, "dropped");
+            details.set(step.id, "wrapped up at the user's request before it had a usable result");
+            results.delete(step.id);
+            if (run.artifacts) artifacts.push(...run.artifacts);
+            continue;
+          }
+          if (run.status === "done") dispatchedOk.push(step.id);
+          if (run.status === "manual" && isPartOfTheReply(plan, step)) {
+            statuses.set(step.id, "done");
+            details.set(step.id, "reasoning step — nothing to dispatch; it is the answer you write next");
+            replySteps.push(step.id);
+            continue;
+          }
+          statuses.set(step.id, run.status);
+          if (ending === "stop" && run.status === "done") details.set(step.id, "wrapped up early at the user's request; the result is what it had by then");
+          else if (run.detail) details.set(step.id, run.detail);
+          if (run.result) results.set(step.id, run.result);
+          if (run.artifacts) artifacts.push(...run.artifacts);
+          if (run.toolFailures) specialistToolFailures.push(...run.toolFailures);
+          stepExecutions.add(run.executionMetadata, step.agent);
+          if (run.status === "failed" && run.maskedFigures) maskedSteps.push(step.id);
+          if (run.status === "done" || run.status === "failed") ran.push(step.id);
+        }
       }
+    } finally {
+      watch?.dispose();
+    }
+    // Held for the call that collects them (agent/steering-checkpoint.ts); each message pauses once.
+    if (steered) {
+      holdPausedFanOut(ctx.sessionId, { tool: "execute_plan", members: inFlight as Map<string, CheckpointMember<unknown>>, pausedAt: Date.now() });
+      markSteeringAnnounced(ctx);
     }
 
     // THE REPORTED RESULTS, each with its share of the budget, in plan order. Past as many results
@@ -935,6 +1176,7 @@ registerTool({
     const failed = finalOutcomes.filter((o) => o.status === "failed");
     const manual = finalOutcomes.filter((o) => o.status === "manual");
     const pending = finalOutcomes.filter((o) => o.status === "pending");
+    const droppedSteps = finalOutcomes.filter((o) => o.status === "dropped");
     // A dependency the plan never defined can never be satisfied — that is a malformed plan, not
     // work in progress, and it must not be reported as a finished one.
     const malformed = blocked.filter((b) => b.kind === "missing");
@@ -957,6 +1199,55 @@ registerTool({
         return `  - ${o.id} (${step?.kind ?? "?"}) ${step?.description ?? ""}${o.detail ? ` — ${o.detail}` : ""}`;
       })
       .join("\n");
+    // What this call was told to stop, ignore or redo, said once in either report.
+    const requestLine = [
+      marked.length > 0 ? `${PLAN_MARKED_DONE_LEAD}${marked.join(", ")}.` : "",
+      retried.length > 0 ? `${PLAN_RETRIED_LEAD}${retried.join(", ")}.` : "",
+      stoppedNow.length > 0 ? `${PLAN_STOPPED_LEAD}${stoppedNow.join(", ")} — each keeps what it has by then.` : "",
+      unknownIds.length > 0 ? `${PLAN_IGNORED_IDS_LEAD}${unknownIds.join(", ")}.` : "",
+    ].filter(Boolean).join(" ");
+
+    // PAUSED FOR THE USER'S MESSAGE (agent/steering-checkpoint.ts). Not a plan report: nothing has
+    // finished that the answer could be written from, and the steps still running are held for the
+    // call that collects them. The model reads the message right after this and picks one of the
+    // ways on (PLAN_PAUSE_OPTIONS). Carries the calls and files of the steps that did finish, which
+    // no later report repeats.
+    if (steered) {
+      const running = plan.steps.filter((step) => inFlight.has(step.id));
+      logAudit("steering_checkpoint", {
+        tool: "execute_plan",
+        running: running.length,
+        done: done.length,
+        pending: pending.length,
+        dropped: droppedSteps.length,
+      }, { sessionId: ctx.sessionId, severity: "info" });
+      const pause = [`${STEERING_PAUSE_LEAD} the steps marked RUNNING keep working while you read it. Plan: ${done.length}/${plan.steps.length} step(s) completed.`];
+      if (running.length > 0) {
+        pause.push(`RUNNING:\n${running.map((step) => `  - ${step.id} (${step.kind}${step.agent ? ` ${step.agent}` : ""}) ${step.description} — ${memberState(inFlight.get(step.id)!)}`).join("\n")}`);
+      }
+      if (pending.length > 0) pause.push(`NOT STARTED:\n${describe(pending)}`);
+      if (done.length > 0) pause.push(`DONE:\n${describe(done)}`);
+      if (failed.length > 0) pause.push(`FAILED:\n${describe(failed)}`);
+      if (manual.length > 0) pause.push(`YOURS TO DO:\n${describe(manual)}`);
+      if (droppedSteps.length > 0) pause.push(`DROPPED:\n${describe(droppedSteps)}`);
+      if (requestLine) pause.push(requestLine);
+      pause.push(PLAN_PAUSE_OPTIONS);
+      return {
+        success: true,
+        output: pause.join("\n\n"),
+        metadata: {
+          steeringCheckpoint: true,
+          steps: plan.steps.length,
+          done: done.length,
+          runningSteps: running.map((step) => step.id),
+          planCreatedAt: plan.createdAt,
+          nestedCalls,
+          ...(artifacts.length > 0 ? { artifacts } : {}),
+          ...(specialistToolFailures.length > 0 ? { specialistToolFailures } : {}),
+          ...stepExecutions.metadata(),
+        },
+      };
+    }
 
     // THE RESULTS THEMSELVES. Naming the steps and then saying "synthesize the answer from their
     // results" is what produces an invented answer: the orchestrator was handed the roll-call and
@@ -992,6 +1283,9 @@ registerTool({
     if (manual.length > 0) {
       sections.push(`YOURS TO DO — do these now, then call execute_plan({completed:["<id>"]}) with their ids to continue:\n${describe(manual)}`);
     }
+    if (droppedSteps.length > 0) {
+      sections.push(`DROPPED at the user's request — not run, or stopped and discarded; do not present them as done:\n${describe(droppedSteps)}`);
+    }
     if (blocked.length > 0) {
       sections.push(`WAITING — cannot run yet:\n${blocked.map((b) => `  - ${b.step.id} — ${b.reason}`).join("\n")}`);
     }
@@ -1021,13 +1315,7 @@ registerTool({
         + `Narrow the plan, do them yourself, or tell the user what is missing.`);
     }
     sections.push(...resultSections);
-    if (marked.length > 0 || retried.length > 0 || unknownIds.length > 0) {
-      sections.push([
-        marked.length > 0 ? `${PLAN_MARKED_DONE_LEAD}${marked.join(", ")}.` : "",
-        retried.length > 0 ? `${PLAN_RETRIED_LEAD}${retried.join(", ")}.` : "",
-        unknownIds.length > 0 ? `${PLAN_IGNORED_IDS_LEAD}${unknownIds.join(", ")}.` : "",
-      ].filter(Boolean).join(" "));
-    }
+    if (requestLine) sections.push(requestLine);
     sections.push(
       outstanding > 0 ? PLAN_CLOSING_OUTSTANDING : PLAN_CLOSING_ALL_RAN,
     );
@@ -1052,6 +1340,7 @@ registerTool({
         failed: failed.length,
         manual: manual.length,
         pending: pending.length,
+        ...(droppedSteps.length > 0 ? { dropped: droppedSteps.length } : {}),
         executed: ran,
         // The steps whose results the report carries, in its order: read where the results are shown
         // to the user without the report around them (planReportResultsForDisplay), and, with the

@@ -83,6 +83,7 @@ import { remainingWorkflowStepAgents, renderWorkflowStepContinuationDirective, r
 import { longRunningGenerationManager } from "./long-running-generation.js";
 import { turnDocumentEvidence } from "./turn-document-evidence.js";
 import { recordUnconsumedSteering, turnSteeringManager, type SteeringMessage } from "./turn-steering.js";
+import { beginTurnFanOuts, endTurnFanOuts } from "./steering-checkpoint.js";
 import { followSteeringInterrupt, runWithSteeringInterrupt } from "./steering-interrupt.js";
 import { registerSessionAbortController, deregisterSessionAbortController } from "./warden.js";
 import { consumePendingSessionCancel } from "../swarm/control.js";
@@ -1018,6 +1019,10 @@ export function classifyPostOrchestrationDisposition(
   // honesty backstop never armed. When the flag is on, recognize the incomplete-graph result too.
   const taskGraphFailureDisposition = getConfig().orchestration?.taskGraphFailureDisposition === true;
   const orchestrationResults = toolResultMessages.filter((message) => {
+    // A fan-out that paused for the user's message (agent/steering-checkpoint.ts) has delivered
+    // nothing to synthesize, retry or continue from: its work is still running, and the message the
+    // model reads next decides what becomes of it. Its report says so; no directive is added to it.
+    if ((message.metadata ?? {})["steeringCheckpoint"] === true) return false;
     const text = typeof message.content === "string" ? stripDelegatedRunRecord(message.content) : "";
     // execute_plan dispatches the delegations and workflows the markers below name, one level down,
     // so its OWN result carries none of them and matched nothing here. An iteration whose only call
@@ -1529,6 +1534,9 @@ async function runTurnImpl(opts: RunTurnOptions, progress?: TurnProgressReporter
   // A grant is TURN-scoped. Without this it would silently make every later turn of a
   // long-lived session unbounded too — the same leak clearStopRequested exists to prevent.
   longRunningGenerationManager.clearUnbounded(sessionId);
+  // Fan-out work paused for a steering message and never collected ends with the turn
+  // (agent/steering-checkpoint.ts); the number keeps a replaced turn's late end off its successor's.
+  const fanOutGeneration = beginTurnFanOuts(sessionId);
   // Mark this turn live so the user can steer it mid-flight (drained in the loop);
   // cleared in the finally below so the active flag never leaks across turns. The token
   // makes that clearing this turn's own: a superseded turn unwinding late cannot switch
@@ -1638,6 +1646,7 @@ async function runTurnImpl(opts: RunTurnOptions, progress?: TurnProgressReporter
     longRunningGenerationManager.off("lrg:unbounded", onUnboundedGrant);
     deregisterSessionAbortController(sessionId, wardenAbort);
     turnSteeringManager.markTurnDone(sessionId, steeringToken);
+    endTurnFanOuts(sessionId, fanOutGeneration);
   }
 }
 
@@ -5130,7 +5139,10 @@ async function _runTurn(
       // record_plan, failed with "No plan recorded this turn", and the two calls after the plan was
       // recorded were both served that failure from the cache. The turn then reported a previous
       // turn's completed plan as this turn's work, and the work was never done.
-      const resultDependsOnState = STATE_DEPENDENT_TOOL_NAMES.has(tc.name);
+      // A paused fan-out's report is never the answer to a repeat of its call: the work it paused is
+      // still running, and calling again is how it is collected (agent/steering-checkpoint.ts).
+      const resultDependsOnState = STATE_DEPENDENT_TOOL_NAMES.has(tc.name)
+        || cachedToolCall?.metadata?.["steeringCheckpoint"] === true;
       if (
         !resultDependsOnState
         && cachedToolCall

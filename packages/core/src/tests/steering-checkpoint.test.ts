@@ -1,0 +1,372 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ToolContext, ToolResult } from "../tools/registry.js";
+import type { TurnPlan } from "../agent/turn-plan.js";
+
+/**
+ * A MESSAGE FROM THE USER PAUSES A PLAN'S WAIT (agent/steering-checkpoint.ts).
+ *
+ * execute_plan used to return only once every step it started had come back, so the orchestrator
+ * read a message typed meanwhile only after the slowest specialist was done: nothing the message
+ * made pointless could be stopped, nothing it asked for added. Here every dispatched step is held
+ * open by the test until it resolves it, and the tests prove: the call returns at once with the
+ * step still running; the next call collects that same run instead of starting it again; `drop`
+ * cancels a run and what builds on it; `stop` winds a run down and keeps its result; a plan
+ * revised in the same turn keeps the steps it left unchanged; and what nobody collected ends with
+ * the turn.
+ */
+
+interface Dispatch {
+  name: string;
+  args: Record<string, unknown>;
+  ctx: ToolContext;
+  resolve: (result: ToolResult) => void;
+}
+const dispatched: Dispatch[] = [];
+
+vi.mock("../tools/registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../tools/registry.js")>();
+  return {
+    ...actual,
+    executeTool: vi.fn((name: string, args: Record<string, unknown>, toolCtx: ToolContext) => {
+      // record_plan's fold runs the real executor; only what the executor dispatches is held.
+      if (name === "execute_plan") return actual.executeTool(name, args, toolCtx);
+      return new Promise<ToolResult>((resolve) => {
+        dispatched.push({ name, args, ctx: toolCtx, resolve });
+        // A cancelled run comes back the way a delegation does when its signal aborts.
+        toolCtx.signal?.addEventListener("abort", () => resolve({ success: false, output: "", error: "Turn cancelled — delegation aborted." }), { once: true });
+      });
+    }),
+  };
+});
+
+const { getTool } = await import("../tools/registry.js");
+await import("../tools/plan-executor.js");
+await import("../tools/turn-plan-tool.js");
+const { persistTurnPlan, loadTurnPlan, clearTurnPlanForSession } = await import("../agent/turn-plan.js");
+const { carryPlanOutcomes } = await import("../tools/plan-executor.js");
+const { turnSteeringManager } = await import("../agent/turn-steering.js");
+const {
+  beginTurnFanOuts,
+  endTurnFanOuts,
+  resetSteeringCheckpointsForTests,
+  startCheckpointMember,
+  watchSteering,
+} = await import("../agent/steering-checkpoint.js");
+const { classifyPostOrchestrationDisposition } = await import("../agent/runtime.js");
+const { buildModelVisibleToolResult } = await import("../agent/tool-result-format.js");
+
+const SESSION = "steering-checkpoint-session";
+
+const basePlan = (steps: TurnPlan["steps"]): TurnPlan => ({
+  objective: "compare the Nordlicht measurement series",
+  steps,
+  acceptanceCriteria: [],
+  stopConditions: [],
+  riskTier: "low",
+  wide: false,
+  createdAt: new Date(0).toISOString(),
+});
+
+const ctx = (extra: Record<string, unknown> = {}) => ({ sessionId: SESSION, workspacePath: "/w", ...extra }) as unknown as ToolContext;
+const executePlan = (args: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): Promise<ToolResult> =>
+  getTool("execute_plan")!.execute(args, ctx(extra));
+
+async function until(condition: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (condition()) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+const stepOf = (dispatch: Dispatch | undefined): string => String(dispatch?.args["task"] ?? "").split("\n")[0] ?? "";
+
+describe("execute_plan pauses for the user's message", () => {
+  let token: string;
+  beforeEach(async () => {
+    dispatched.length = 0;
+    // Each test is its own turn: a plan an earlier test recorded "this turn" must not be revised.
+    await clearTurnPlanForSession(SESSION);
+    turnSteeringManager.resetForTests();
+    resetSteeringCheckpointsForTests();
+    token = turnSteeringManager.markTurnActive(SESSION);
+  });
+  afterEach(() => {
+    turnSteeringManager.markTurnDone(SESSION, token);
+    resetSteeringCheckpointsForTests();
+    vi.clearAllMocks();
+  });
+
+  it("returns at once with the step still running, and the next call collects that same run", async () => {
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher" },
+      { id: "s2", description: "write the comparison", kind: "delegate", agent: "content_writer", dependsOn: ["s1"] },
+    ]));
+    const first = executePlan();
+    await until(() => dispatched.length === 1, "s1 to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "Also include the Nordlicht winter values.");
+
+    const paused = await first;
+    expect(paused.metadata?.["steeringCheckpoint"]).toBe(true);
+    expect(paused.metadata?.["planExecution"]).toBeUndefined();
+    expect(paused.metadata?.["runningSteps"]).toEqual(["s1"]);
+    expect(paused.output).toContain("PAUSED FOR THE USER'S MESSAGE");
+    expect(paused.output).toMatch(/RUNNING:\n {2}- s1 /);
+    expect(dispatched[0]!.ctx.signal?.aborted).toBe(false);
+    expect((await loadTurnPlan(SESSION))?.outcomes?.find((o) => o.id === "s1")?.status).toBe("running");
+
+    // The orchestrator reads the message (the runtime drains it) and carries on.
+    turnSteeringManager.drain(SESSION, token);
+    const second = executePlan();
+    dispatched[0]!.resolve({ success: true, output: "SERIES-A: 41 readings" });
+    await until(() => dispatched.length === 2, "s2 to be dispatched");
+    expect(String(dispatched[1]!.args["task"])).toContain("SERIES-A: 41 readings");
+    dispatched[1]!.resolve({ success: true, output: "comparison written" });
+    const done = await second;
+
+    expect(done.metadata?.["planExecution"]).toBe(true);
+    expect(done.metadata?.["done"]).toBe(2);
+    // s1 ran once: collected, not dispatched again.
+    expect(dispatched.filter((d) => d.args["agentName"] === "researcher")).toHaveLength(1);
+    expect((done.metadata?.["nestedCalls"] as unknown[]).length).toBe(2);
+  });
+
+  it("pauses before dispatching anything for a message the orchestrator has not read, and only once", async () => {
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher" },
+    ]));
+    turnSteeringManager.enqueue(SESSION, "Use series B instead.");
+
+    const paused = await executePlan();
+    expect(paused.metadata?.["steeringCheckpoint"]).toBe(true);
+    expect(dispatched).toHaveLength(0);
+    expect(paused.output).toMatch(/NOT STARTED:\n {2}- s1/);
+
+    // Called again without the message drained (a caller that reads none): it does not pause on
+    // the same message a second time.
+    const next = executePlan();
+    await until(() => dispatched.length === 1, "s1 to be dispatched");
+    dispatched[0]!.resolve({ success: true, output: "done" });
+    expect((await next).metadata?.["planExecution"]).toBe(true);
+  });
+
+  it("drop cancels a running step, discards it, and drops the steps that build on it", async () => {
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+      { id: "s2", description: "evaluate series B", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+      { id: "s3", description: "chart series B", kind: "delegate", agent: "chart_designer", dependsOn: ["s2"] },
+    ]));
+    const first = executePlan();
+    await until(() => dispatched.length === 2, "the parallel group to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "Series B is no longer needed.");
+    expect((await first).metadata?.["steeringCheckpoint"]).toBe(true);
+    turnSteeringManager.drain(SESSION, token);
+
+    const seriesB = dispatched.find((d) => stepOf(d).includes("evaluate series B"))!;
+    const seriesA = dispatched.find((d) => stepOf(d).includes("evaluate series A"))!;
+    const second = executePlan({ drop: ["s2"] });
+    await until(() => seriesB.ctx.signal?.aborted === true, "s2 to be cancelled");
+    expect(seriesA.ctx.signal?.aborted).toBe(false);
+    seriesA.resolve({ success: true, output: "SERIES-A: 41 readings" });
+    const result = await second;
+
+    expect(result.metadata?.["done"]).toBe(1);
+    expect(result.metadata?.["failed"]).toBe(0);
+    expect(result.metadata?.["dropped"]).toBe(2);
+    expect(result.output).toContain("DROPPED at the user's request");
+    expect(result.output).toContain("s3 (delegate) chart series B — dropped with s2, which it depends on");
+    // The chart step never ran.
+    expect(dispatched.some((d) => d.args["agentName"] === "chart_designer")).toBe(false);
+    const outcomes = (await loadTurnPlan(SESSION))?.outcomes ?? [];
+    expect(outcomes.map((o) => [o.id, o.status])).toEqual([["s1", "done"], ["s2", "dropped"], ["s3", "dropped"]]);
+  });
+
+  it("stop winds a running step down and keeps what it hands back", async () => {
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher" },
+    ]));
+    const first = executePlan();
+    await until(() => dispatched.length === 1, "s1 to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "That is enough detail, wrap it up.");
+    await first;
+    turnSteeringManager.drain(SESSION, token);
+
+    const second = executePlan({ stop: ["s1"] });
+    await until(() => dispatched[0]!.ctx.windDownSignal?.aborted === true, "s1 to be asked to wrap up");
+    expect(dispatched[0]!.ctx.signal?.aborted).toBe(false);
+    dispatched[0]!.resolve({ success: true, output: "SERIES-A so far: 12 readings" });
+    const result = await second;
+
+    expect(result.metadata?.["done"]).toBe(1);
+    expect(result.output).toContain("SERIES-A so far: 12 readings");
+    expect(result.output).toContain("Asked to wrap up: s1");
+  });
+
+  it("a plan revised in the same turn keeps an unchanged running step and cancels a removed one", async () => {
+    const turnStartedAt = Date.now() - 1_000;
+    const record = (steps: unknown[]) => getTool("record_plan")!.execute(
+      { objective: "compare the Nordlicht measurement series", steps },
+      ctx({ turnStartedAt }),
+    );
+    const seriesA = { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher", parallelGroup: 1 };
+    await record([seriesA, { id: "s2", description: "evaluate series B", kind: "delegate", agent: "researcher", parallelGroup: 1 }]);
+    const first = executePlan({}, { turnStartedAt });
+    await until(() => dispatched.length === 2, "both steps to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "Drop series B, add the winter values for A.");
+    expect((await first).metadata?.["steeringCheckpoint"]).toBe(true);
+    turnSteeringManager.drain(SESSION, token);
+
+    const revised = await record([
+      seriesA,
+      { id: "s3", description: "add the winter values for series A", kind: "delegate", agent: "researcher", dependsOn: ["s1"] },
+    ]);
+    expect(revised.output).toContain("still running, collected by execute_plan: s1");
+    expect(revised.output).toContain("cancelled while running, as you changed or removed them: s2");
+    const runA = dispatched.find((d) => stepOf(d).includes("evaluate series A"))!;
+    const runB = dispatched.find((d) => stepOf(d).includes("evaluate series B"))!;
+    expect(runB.ctx.signal?.aborted).toBe(true);
+    expect(runA.ctx.signal?.aborted).toBe(false);
+
+    const second = executePlan({}, { turnStartedAt });
+    runA.resolve({ success: true, output: "SERIES-A: 41 readings" });
+    await until(() => dispatched.length === 3, "s3 to be dispatched");
+    expect(String(dispatched[2]!.args["task"])).toContain("SERIES-A: 41 readings");
+    dispatched[2]!.resolve({ success: true, output: "winter values added" });
+    const done = await second;
+    expect(done.metadata?.["done"]).toBe(2);
+    // Series A ran once, across the revision.
+    expect(dispatched.filter((d) => stepOf(d).includes("evaluate series A"))).toHaveLength(1);
+  });
+
+  it("record_plan running the plan in the same call says it started, not that it ran, when it pauses", async () => {
+    const recording = getTool("record_plan")!.execute(
+      { objective: "compare the Nordlicht measurement series", steps: [{ id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher" }] },
+      ctx({ turnStartedAt: Date.now() - 1_000, responseToolCalls: ["record_plan"] }),
+    );
+    await until(() => dispatched.length === 1, "s1 to be dispatched from inside record_plan");
+    turnSteeringManager.enqueue(SESSION, "Also include the Nordlicht winter values.");
+    const result = await recording;
+
+    expect(result.metadata?.["steeringCheckpoint"]).toBe(true);
+    expect(result.output).toContain("STARTED in this same call");
+    expect(result.output).toContain("PAUSED FOR THE USER'S MESSAGE");
+    // The fold's receipt would tell the model every step has run and not to call execute_plan again.
+    expect(result.output).not.toContain("EXECUTED in this same call");
+    expect(dispatched[0]!.ctx.signal?.aborted).toBe(false);
+  });
+
+  it("what nobody collected is cancelled when the turn ends, and a replaced turn's end leaves it alone", async () => {
+    const generation = beginTurnFanOuts(SESSION);
+    await persistTurnPlan(SESSION, basePlan([{ id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher" }]));
+    const first = executePlan();
+    await until(() => dispatched.length === 1, "s1 to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "Never mind.");
+    await first;
+
+    const replacement = beginTurnFanOuts(SESSION);
+    endTurnFanOuts(SESSION, generation);
+    expect(dispatched[0]!.ctx.signal?.aborted).toBe(false);
+    endTurnFanOuts(SESSION, replacement);
+    expect(dispatched[0]!.ctx.signal?.aborted).toBe(true);
+  });
+});
+
+describe("carryPlanOutcomes", () => {
+  const step = (id: string, description: string, dependsOn?: string[]) =>
+    ({ id, description, kind: "delegate" as const, agent: "researcher", ...(dependsOn ? { dependsOn } : {}) });
+
+  it("keeps an unchanged step's result, and drops what changed or builds on a change", () => {
+    const earlier = {
+      steps: [step("s1", "evaluate series A"), step("s2", "evaluate series B"), step("s3", "compare", ["s2"]), step("s4", "chart series A", ["s1"])],
+      outcomes: [
+        { id: "s1", status: "done" as const, result: "A" },
+        { id: "s2", status: "done" as const, result: "B" },
+        { id: "s3", status: "done" as const, result: "A vs B" },
+        { id: "s4", status: "running" as const },
+      ],
+    };
+    const revision = carryPlanOutcomes(earlier, {
+      steps: [step("s1", "evaluate series A"), step("s2", "evaluate series B, winter only"), step("s3", "compare", ["s2"]), step("s4", "chart series A", ["s1"])],
+    });
+    expect(revision.kept).toEqual(["s1"]);
+    expect(revision.stillRunning).toEqual(["s4"]);
+    expect(revision.discarded).toEqual(["s2", "s3"]);
+    expect(revision.cancelled).toEqual([]);
+    expect(revision.outcomes.map((o) => o.id)).toEqual(["s1", "s4"]);
+  });
+
+  it("cancels a running step that was removed, and starts failed steps over", () => {
+    const revision = carryPlanOutcomes({
+      steps: [step("s1", "evaluate series A"), step("s2", "evaluate series B")],
+      outcomes: [{ id: "s1", status: "failed" as const }, { id: "s2", status: "running" as const }],
+    }, { steps: [step("s1", "evaluate series A")] });
+    expect(revision.cancelled).toEqual(["s2"]);
+    expect(revision.outcomes).toEqual([]);
+  });
+});
+
+describe("the steering checkpoint watch", () => {
+  beforeEach(() => {
+    turnSteeringManager.resetForTests();
+    resetSteeringCheckpointsForTests();
+  });
+
+  it("does not pause without a running turn, or inside a fan-out that pauses itself", () => {
+    expect(watchSteering(ctx())).toBeNull();
+    turnSteeringManager.markTurnActive(SESSION);
+    expect(watchSteering(ctx({ _steeringCheckpointOwned: true }))).toBeNull();
+    expect(watchSteering(ctx())).not.toBeNull();
+  });
+
+  it("a specialist pauses only for a message it has not folded in", async () => {
+    turnSteeringManager.markTurnActive(SESSION);
+    const { id } = turnSteeringManager.enqueue(SESSION, "first note");
+    const seen = new Set([id!]);
+    const watch = watchSteering(ctx({ steeringSeenIds: () => seen }))!;
+    expect(watch.hasArrived()).toBe(false);
+    turnSteeringManager.enqueue(SESSION, "second note");
+    await watch.arrived;
+    expect(watch.hasArrived()).toBe(true);
+    watch.dispose();
+  });
+
+  it("onEnqueued is not called for a message already waiting", () => {
+    turnSteeringManager.markTurnActive(SESSION);
+    turnSteeringManager.enqueue(SESSION, "waiting");
+    const heard: number[] = [];
+    const off = turnSteeringManager.onEnqueued(SESSION, () => heard.push(1));
+    expect(heard).toEqual([]);
+    turnSteeringManager.enqueue(SESSION, "new");
+    expect(heard).toEqual([1]);
+    off();
+  });
+
+  it("a member's stop winds it down and its drop cancels it; the caller's abort reaches it", () => {
+    const parent = new AbortController();
+    const seen: ToolContext[] = [];
+    const member = startCheckpointMember("t1", "probe", ctx({ signal: parent.signal }), async (memberCtx) => { seen.push(memberCtx); return 1; });
+    expect(seen[0]!._steeringCheckpointOwned).toBe(true);
+    member.stop();
+    expect(seen[0]!.windDownSignal?.aborted).toBe(true);
+    expect(seen[0]!.signal?.aborted).toBe(false);
+    const other = startCheckpointMember("t2", "probe", ctx({ signal: parent.signal }), async (memberCtx) => { seen.push(memberCtx); return 2; });
+    parent.abort();
+    expect(seen[1]!.signal?.aborted).toBe(true);
+    expect(other.ending).toBeUndefined();
+  });
+});
+
+describe("a paused fan-out's result", () => {
+  const pause = "PAUSED FOR THE USER'S MESSAGE — it follows this result. Nothing was stopped: the tasks marked running keep working while you read it.";
+
+  it("is neither a finished orchestration nor framed as one", () => {
+    // Whatever its text says: framed like a finished fan-out, the same text classifies as one.
+    const framed = `Parallel delegation completed. Successful tasks: 1/2. Failed tasks: 0.\nObserved evidence:\n${pause}`;
+    const message = { role: "tool" as const, content: framed, metadata: { steeringCheckpoint: true, nestedCalls: [] } };
+    expect(classifyPostOrchestrationDisposition([message])).toBe("none");
+    expect(classifyPostOrchestrationDisposition([{ ...message, metadata: {} }])).not.toBe("none");
+    expect(buildModelVisibleToolResult("parallel_delegate", pause, { steeringCheckpoint: true })).toBe(pause);
+    // Without the mark the same tool's result is framed as a finished fan-out.
+    expect(buildModelVisibleToolResult("parallel_delegate", pause, {})).toContain("Parallel delegation completed");
+  });
+});

@@ -379,6 +379,24 @@ class TurnSteeringManager {
     };
   }
 
+  /**
+   * Call `listener` for each message queued into the session's running turn from now on, and never
+   * for one already queued. Returns the call that stops listening; the listener goes with its turn.
+   *
+   * For the fan-out tools that pause for a message (agent/steering-checkpoint.ts). whenQueued fires
+   * at once while the queue holds an undrained message, and a specialist's fan-out waits under an
+   * orchestrator that drains nothing until that specialist returns: it would pause on the same
+   * message at every call. What counts as new to a caller is its own to decide, from the log.
+   */
+  onEnqueued(sessionId: string, listener: () => void): () => void {
+    const state = this._turns.get(rootOf(sessionId));
+    if (!state) return () => {};
+    state.listeners.add(listener);
+    return () => {
+      state.listeners.delete(listener);
+    };
+  }
+
   /** Boolean form of enqueue: true when queued, false when no turn is active. */
   enqueueIfActive(sessionId: string, text: string): boolean {
     return this.enqueue(sessionId, text).queued;

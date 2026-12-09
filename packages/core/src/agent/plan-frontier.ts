@@ -73,7 +73,7 @@ export function planFrontier(
     // means "not yet", and the caller comes back after the next batch.
     const dead = unsettled.filter((dep) => {
       const status = statusOf(dep);
-      return status === "failed" || status === "manual";
+      return status === "failed" || status === "manual" || status === "dropped";
     });
     if (dead.length > 0) {
       blocked.push({ step, reason: `depends on ${dead.join(", ")}, which did not complete`, kind: "dead" });

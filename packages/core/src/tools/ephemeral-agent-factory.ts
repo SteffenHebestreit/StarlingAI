@@ -329,6 +329,8 @@ async function requestArchitectSpec(task: string, ctx: ToolContext, previousCont
       userId: ctx.userId,
       identity: ctx.identity,
       signal: ctx.signal,
+      // A paused fan-out's caller may ask this run to wrap up (ToolContext.windDownSignal).
+      ...(ctx.windDownSignal ? { windDownSignal: ctx.windDownSignal } : {}),
       approvalCallback: ctx.approvalCallback,
       humanInLoopSteps: ctx.humanInLoopSteps,
       maxIterationsOverride: ctx.maxIterationsOverride,

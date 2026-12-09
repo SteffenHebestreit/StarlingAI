@@ -430,6 +430,8 @@ export function delegationCarriesOwnEvidence(metadata?: Record<string, unknown>)
  * the rest is room for the report's own sections.
  */
 export const PLAN_REPORT_MAX_CHARS = 40_000;
+/** The most of a paused fan-out's report the model is shown: a handful of steps and the ways on. */
+const STEERING_PAUSE_REPORT_MAX_CHARS = 6_000;
 
 /**
  * An EXPLICIT success verdict: the sub-agent closed with `<final_answer status="success">`, which
@@ -634,6 +636,11 @@ function frameToolResult(
   frameContext?: ToolResultFrameContext,
 ): string {
   const fallback = truncateForContext(resultText, 600);
+
+  // A fan-out paused for the user's message (agent/steering-checkpoint.ts): its report says what is
+  // running and how to carry on, and none of the frames below fits it. The "completed" frames would
+  // tell the model to answer from work that is still running, and the fallback would cut the ways on.
+  if (metadata?.["steeringCheckpoint"] === true) return truncatePlainText(resultText, STEERING_PAUSE_REPORT_MAX_CHARS);
 
   if (toolName === "delegate_to_agent" || toolName === "swarm_delegate") {
     const agentName = typeof metadata?.["agentName"] === "string" ? String(metadata["agentName"]) : "delegated agent";

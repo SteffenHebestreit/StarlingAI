@@ -213,6 +213,7 @@ export const PLAN_FINAL_STEP_HEADING = "FINAL STEP — yours, in the reply (noth
 export const PLAN_MARKED_DONE_LEAD = "Marked done: ";
 export const PLAN_RETRIED_LEAD = "Retried: ";
 export const PLAN_IGNORED_IDS_LEAD = "Ignored — no such step id: ";
+export const PLAN_STOPPED_LEAD = "Asked to wrap up: ";
 export const PLAN_CLOSING_ALL_RAN = "Every step has run. Synthesize the final answer from the results above, against the acceptance criteria.";
 export const PLAN_CLOSING_OUTSTANDING = "Do NOT write the final answer while steps above are outstanding.";
 const PLAN_RESULTS_OMITTED_TAIL = " further result(s) omitted for length.)";
@@ -306,7 +307,7 @@ export function planReportResultsForDisplay(report: string, facts: PlanReportFac
   const at = text.indexOf(PLAN_RESULTS_HEADING);
   if (at < 0) return null;
   let results = text.slice(at + PLAN_RESULTS_HEADING.length);
-  const ends = [PLAN_FINAL_STEP_HEADING, PLAN_MARKED_DONE_LEAD, PLAN_RETRIED_LEAD, PLAN_IGNORED_IDS_LEAD, PLAN_CLOSING_ALL_RAN, PLAN_CLOSING_OUTSTANDING]
+  const ends = [PLAN_FINAL_STEP_HEADING, PLAN_MARKED_DONE_LEAD, PLAN_RETRIED_LEAD, PLAN_STOPPED_LEAD, PLAN_IGNORED_IDS_LEAD, PLAN_CLOSING_ALL_RAN, PLAN_CLOSING_OUTSTANDING]
     .map((lead) => results.indexOf(`\n\n${lead}`))
     .filter((index) => index >= 0);
   const omitted = new RegExp(`\\n\\n\\((\\d+)${escapeRegExp(PLAN_RESULTS_OMITTED_TAIL)}`).exec(results);
