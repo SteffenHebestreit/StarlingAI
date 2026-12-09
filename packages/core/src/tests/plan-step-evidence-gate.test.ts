@@ -104,6 +104,7 @@ describe("the research gate's turn trigger", () => {
 
   afterEach(async () => {
     vi.doUnmock("../tools/agent-routing.js");
+    vi.doUnmock("../agent/routing-english.js");
     delete process.env["SAI_CONFIG_PATH"];
     (await import("../config/loader.js")).resetConfigForTests();
     await (await import("../swarm/memory.js")).resetSharedMemoryForTests();
@@ -976,6 +977,14 @@ describe("the research gate's turn trigger", () => {
         tools: ["mail_list_accounts", "calendar_list_calendars", "calendar_list_events", "calendar_create_event", "calendar_update_event", "calendar_delete_event", "contacts_list_address_books", "contacts_search", "contacts_create", "contacts_update", "contacts_delete", "extract_calendar", "generate_ics", "read_file", "list_files", "datetime_arithmetic", "read_shared_facts", "share_finding"],
         routingGenerated: label("ACT", "user_channel", "live_system"),
       },
+      prompt_optimizer: {
+        tools: ["read_file", "list_files", "read_shared_facts", "share_finding", "write_file", "edit_file"],
+        routingGenerated: label("PRODUCE", "workspace", "text"),
+      },
+      api_integrator: {
+        tools: ["http_request", "web_search", "web_fetch", "url_inspect", "read_file", "write_file", "edit_file", "list_files", "json_query", "regex_test", "read_shared_facts", "share_finding"],
+        routingGenerated: label("GATHER", "external_network", "url"),
+      },
     };
 
     beforeEach(async () => {
@@ -1129,6 +1138,89 @@ describe("the research gate's turn trigger", () => {
       expect(rows("delegation_routing_filtered_research_incapable")).toEqual([
         expect.objectContaining({ droppedAgents: ["web_coder"], redirectedTo: "researcher", trigger: "turn_evidence" }),
       ]);
+    }, 30_000);
+
+    // ── A coordinator's own German research step: the research gate reads the task in English ────
+    //
+    // Session eb4f5863: mission_coordinator delegated two German research steps naming no agent, on a
+    // nested session with no verdict of its own. The full route ranked nothing; the shortened query
+    // sent one step to prompt_optimizer (0.788), which cannot open a page, and ranked researcher
+    // first for the other at 0.748, under the 0.75 floor, so an architect-built agent ran instead.
+
+    /** Invented in the live steps' shape: a German research ask, the products and prices it wants. */
+    const GERMAN_RESEARCH_STEP = "Recherchiere alle verfügbaren Nachrüst-Optionen für die Lüftungsanlage Nordlicht AX-200 und nenne für jede Option Hersteller, konkreten Produkttyp und Preis.";
+    const ENGLISH_RESEARCH_STEP = "Research all available retrofit options for the Nordlicht AX-200 ventilation unit and name the manufacturer, specific product type and price for each option.";
+    /** A step that asks for nothing outside: its English carries no research shape. */
+    const GERMAN_REWRITE_STEP = "Formuliere den folgenden Systemprompt für den Nordlicht-Assistenten kürzer und klarer, ohne seine Regeln zu ändern.";
+    const ENGLISH_REWRITE_STEP = "Rewrite the following system prompt for the Nordlicht assistant shorter and clearer without changing its rules.";
+    /** Stands in for the translation tier, which this file does not run. */
+    const englishAs = (renderings: Record<string, string>) => vi.doMock("../agent/routing-english.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("../agent/routing-english.js")>();
+      return {
+        ...actual,
+        primeRoutingEnglish: () => undefined,
+        routingEnglish: async (text: string) => {
+          const english = renderings[text.trim()];
+          return english
+            ? { text: english, translated: true, outcome: "translated" as const, language: "de" }
+            : { text: text.trim(), translated: false, outcome: "english" as const, language: "en" };
+        },
+      };
+    });
+
+    it("sends a German research step the shortened route gives to a page-less agent to research instead", async () => {
+      englishAs({ [GERMAN_RESEARCH_STEP]: ENGLISH_RESEARCH_STEP });
+      routeByQuery([GERMAN_RESEARCH_STEP], [], [{ name: "prompt_optimizer", score: 0.788 }]);
+      await delegate({ task: GERMAN_RESEARCH_STEP, deliverable: "answer" }, specialistCtx("s-de-research-short"));
+
+      expect(ran()).toEqual(["researcher"]);
+      expect(rows("delegation_routing_filtered_research_incapable")).toEqual([
+        expect.objectContaining({ droppedAgents: ["prompt_optimizer"], shortenedQuery: expect.any(String) }),
+      ]);
+      expect(rows("delegation_routing_shortened_recovered")).toEqual([]);
+    }, 30_000);
+
+    it("keeps the same step on the page-less agent when nothing reads it in English (the case above discriminates)", async () => {
+      // No rendering: the gate reads the German words only, as it did before.
+      englishAs({});
+      routeByQuery([GERMAN_RESEARCH_STEP], [], [{ name: "prompt_optimizer", score: 0.788 }]);
+      await delegate({ task: GERMAN_RESEARCH_STEP, deliverable: "answer" }, specialistCtx("s-de-research-raw"));
+
+      expect(ran()).toEqual(["prompt_optimizer"]);
+    }, 30_000);
+
+    it("runs the shortened route's research-capable top pick under the floor, not an architect-built agent", async () => {
+      englishAs({ [GERMAN_RESEARCH_STEP]: ENGLISH_RESEARCH_STEP });
+      routeByQuery([GERMAN_RESEARCH_STEP], [], [{ name: "researcher", score: 0.748 }, { name: "api_integrator", score: 0.7394 }]);
+      await delegate({ task: GERMAN_RESEARCH_STEP, deliverable: "answer" }, specialistCtx("s-de-research-floor"));
+
+      expect(ran()).toEqual(["researcher"]);
+      expect(rows("delegation_routing_shortened_recovered")).toEqual([
+        expect.objectContaining({ agent: "researcher", researchGate: true }),
+      ]);
+      expect(rows("architect_fallback_started")).toEqual([]);
+    }, 30_000);
+
+    it("runs the full route's research-capable top pick under the floor before any shortened query", async () => {
+      englishAs({ [GERMAN_RESEARCH_STEP]: ENGLISH_RESEARCH_STEP });
+      routeByQuery([GERMAN_RESEARCH_STEP], [{ name: "researcher", score: 0.70 }], [{ name: "prompt_optimizer", score: 0.788 }]);
+      await delegate({ task: GERMAN_RESEARCH_STEP, deliverable: "answer" }, specialistCtx("s-de-research-full"));
+
+      expect(ran()).toEqual(["researcher"]);
+      // Step 1 took it: the shortened route never ran, so it neither recovered a pick nor had one
+      // filtered. (Reading the German words only, Step 1 passed researcher by and the shortened
+      // route's gate reached researcher again through the fallback, leaving that row.)
+      expect(rows("delegation_routing_shortened_recovered")).toEqual([]);
+      expect(rows("delegation_routing_filtered_research_incapable")).toEqual([]);
+    }, 30_000);
+
+    it("leaves a German step that asks for nothing outside to the ranking", async () => {
+      englishAs({ [GERMAN_REWRITE_STEP]: ENGLISH_REWRITE_STEP });
+      routeByQuery([GERMAN_REWRITE_STEP], [], [{ name: "prompt_optimizer", score: 0.788 }]);
+      await delegate({ task: GERMAN_REWRITE_STEP, deliverable: "answer" }, specialistCtx("s-de-rewrite"));
+
+      expect(ran()).toEqual(["prompt_optimizer"]);
+      expect(rows("delegation_routing_filtered_research_incapable")).toEqual([]);
     }, 30_000);
   });
 });

@@ -121,7 +121,7 @@ import type { ChatProvider } from "../providers/lmstudio.js";
 import { effectiveOrchestration } from "../runtime/effort-context.js";
 import { normalizeDelegationTaskLanguage } from "../agent/delegation-language.js";
 import { attemptRestatementRescue } from "../agent/routing-restatement.js";
-import { routingEnglish } from "../agent/routing-english.js";
+import { primeRoutingEnglish, routingEnglish } from "../agent/routing-english.js";
 import { logAudit } from "../audit/logger.js";
 import { childLogger } from "../logger.js";
 import { appendOutcome, extractTaskKeywords, type AgentCostProfile } from "../agent/outcomes.js";
@@ -1326,6 +1326,9 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
   // The research gate's turn trigger for a ROUTED pick: decided at this delegation's first routing
   // round and kept for the rest (see Step 1 below).
   let routedTurnTriggered: boolean | undefined;
+  // The research gate for a ROUTED pick: the task's words, read also as the router reads them, in
+  // English. Decided at this delegation's first routing round and kept (see Step 1 below).
+  let routedResearchGate: boolean | undefined;
   // Whether the delegation has a file of the user's to read (delegationHasUserFile), asked once and
   // only when a ranking offers an agent that reads nothing else. Asked right after the routing call
   // that offered one, before the turn trigger is read, so the gates below stay synchronous: an await
@@ -1664,7 +1667,8 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
     // image_creator / chart_designer from being routed a research task and
     // returning narrative-only "Let me search online…" non-answers.
     // (Regression: session 64b90fcc, 2026-05-29.)
-    if (textRequiresResearch && routingCandidates.length > 0) {
+    const researchGateArmed = routedResearchGate ?? textRequiresResearch;
+    if (researchGateArmed && routingCandidates.length > 0) {
       const researchCapable = routingCandidates.filter((cand) => agentIsResearchCapable(cand.name));
       if (researchCapable.length === 0) {
         logAudit("delegation_routing_filtered_research_incapable", {
@@ -1695,7 +1699,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
     // rule (tabReaderUnserved): on a turn the judge flagged, it is dropped until an agent that
     // drives the browser has run for this session.
     const tabReadersBarred = !turnTriggered && ctx.turnEvidence?.required === true && !swarmHasDrivenSharedBrowser(ctx);
-    if ((turnTriggered || tabReadersBarred) && !textRequiresResearch && routingCandidates.length > 0) {
+    if ((turnTriggered || tabReadersBarred) && !researchGateArmed && routingCandidates.length > 0) {
       const turnCfg = getConfig();
       const turnPromoted = readPromotedAgents(turnCfg.workspacePath);
       const unfitForTurn = turnTriggered ? agentCfgWorksOnlyFromHandedText : agentCfgOnlyReadsOpenBrowserTab;
@@ -1920,9 +1924,23 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       // accumulated outcome data, and incurs no extra latency.
       if (candidateQueue.length === 0) {
         const nearMisses: Array<{ name: string; score: number }> = [];
+        // The research gate below reads the task in English; started beside the routing call, which
+        // renders only the routingQuery when the caller gave one.
+        if (routedResearchGate === undefined && !textRequiresResearch) primeRoutingEnglish(request.task);
         const allRoutingCandidates = await routeAgentCandidates(request.routingQuery ?? request.task, ctx, excludedFromRouting(), nearMisses);
         if (unroutedNearMisses.length === 0 && allRoutingCandidates.length === 0) unroutedNearMisses = [...nearMisses];
         await settleUserFile(allRoutingCandidates);
+        // THE RESEARCH GATE READS THE TASK AS THE ROUTER DOES. Its shape (taskRequiresExternalResearch)
+        // matches English only, and a coordinator's own steps carry no turn trigger, so a research step
+        // a coordinator wrote in German was routed as if it asked for nothing outside. In session
+        // eb4f5863 two such steps went one to prompt_optimizer, which cannot open a page and filled the
+        // shared facts with notes about prompts, and one past researcher (0.748, under the 0.75 floor)
+        // to an architect-built agent. Asked here, after the routing call and before the gates, so the
+        // gates stay synchronous; the rendering is the router's own when it routed on the task.
+        if (routedResearchGate === undefined) {
+          routedResearchGate = textRequiresResearch
+            || taskRequiresExternalResearch((await routingEnglish(request.task)).text);
+        }
         // A SCENE'S OWN AGENT BEFORE NO AGENT. Inside a scene the agents a delegation may reach are
         // the few chosen for that work (ctx.allowedAgents), and the router's floor, set for the whole
         // catalog, can leave every one of them under it: in the E2E run of 2026-10-22 a
@@ -2014,7 +2032,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
           const runnerUp = routingCandidates[1];
           const gathererLeads = !runnerUp || topCandidate.score - runnerUp.score >= ROUTED_GATHERER_LEAD_MARGIN;
           const researchTaskHasCapableCandidate =
-            (textRequiresResearch && agentIsResearchCapable(topCandidate.name))
+            (routedResearchGate && agentIsResearchCapable(topCandidate.name))
             || ((routedTurnTriggered || taskNamesWebAddress(request.task))
               && agentGathersDirectly(topCandidate.name)
               && !delegationAsksForFile(request.task, request.deliverable)
@@ -2071,7 +2089,11 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
             shortened,
           );
           const top = shortlisted[0];
-          if (top && shouldPreferCatalogAgent(top.score, top.confidence, skillMatchThreshold)) {
+          // Held to Step 1's research rule: on a research step the gates left only agents that can
+          // reach the web, and the top one takes the step under the floor too, rather than an
+          // architect-built agent (Step 1's researchTaskHasCapableCandidate, see there).
+          const researchTop = top !== undefined && routedResearchGate === true && agentIsResearchCapable(top.name);
+          if (top && (researchTop || shouldPreferCatalogAgent(top.score, top.confidence, skillMatchThreshold))) {
             bestAutoMatchScore = top.score;
             bestAutoMatchConfidence = top.confidence;
             routingCandidateMap.set(top.name, {
@@ -2086,6 +2108,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
               agent: top.name,
               score: Number(top.score.toFixed(3)),
               confidence: top.confidence,
+              ...(researchTop ? { researchGate: true } : {}),
             }, { sessionId: ctx.sessionId });
           } else if (top) {
             underThresholdPick ??= top;
@@ -2156,7 +2179,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
         }
         // Same research-capability gate as semantic routing (Step 1): never let
         // bidding hand a source-sensitive task to a web-incapable generator.
-        if (taskRequiresExternalResearch(request.task) && bids.length > 0) {
+        if ((routedResearchGate ?? textRequiresResearch) && bids.length > 0) {
           const researchCapableBids = bids.filter((bid) => agentIsResearchCapable(bid.agentName));
           if (researchCapableBids.length === 0) {
             logAudit("delegation_bidding_filtered_research_incapable", {
