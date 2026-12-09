@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { ToolTier, getToolTier, isToolAllowed, type ToolApprovalPolicy } from "../guardrails/tool-tiers.js";
 import type { LLMToolDef } from "../providers/lmstudio.js";
 import type { TurnUserWords } from "../agent/delegation-user-words.js";
+import type { CallerNotes } from "../agent/steering-checkpoint.js";
 import type { UserInputOutcome, UserInputRequest } from "../agent/user-input.js";
 import type { TurnProgressFacts } from "../agent/turn-progress.js";
 import { computeQueryEmbedding, computeTextEmbeddings, cosineSimilarity, isEmbeddingAvailable } from "../providers/embeddings.js";
@@ -430,8 +431,15 @@ export interface ToolContext {
   /**
    * Internal: this call runs as a member of a fan-out that pauses for steering itself, so a fan-out
    * inside it (a direct plan step naming parallel_delegate) does not pause for the same message.
+   * A specialist run as such a member sets it for its own tools too: its caller reads the message.
    */
   _steeringCheckpointOwned?: true;
+  /**
+   * The notes a fan-out's caller sends this piece of it while it runs (the resuming call's `tell`,
+   * agent/steering-checkpoint.ts): a delegation's run reads them at each iteration. Set per member,
+   * and not handed to the run's own tools: a note is for the piece it was sent to.
+   */
+  callerNotes?: CallerNotes;
   /**
    * When the current turn began (epoch ms). Lets a tool tell this turn's state from a previous
    * turn's leftovers — the turn-plan slot, for one, outlives the turn that recorded it.

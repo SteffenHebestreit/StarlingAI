@@ -185,6 +185,8 @@ export type CoreAuditEventType =
   // A message steered in after the answer was written ended its polish (QA, rewrite) and was read in the same turn
   | "turn_steering_polish_cut"
   | "sub_agent_steering_injected"
+  // A piece of a paused fan-out read the note its caller sent it (the resuming call's `tell`)
+  | "sub_agent_caller_note_injected"
   // A fan-out paused its wait for a steering message, and a later call resumed it (agent/steering-checkpoint.ts)
   | "steering_checkpoint"
   | "steering_checkpoint_resumed"
