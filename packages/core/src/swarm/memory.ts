@@ -21,6 +21,7 @@
  */
 import { childLogger } from "../logger.js";
 import type { LMStudioProvider } from "../providers/lmstudio.js";
+import { recordRunWrite, resetRunWritesForTests, takeRunWrites, writerChain, writerDiscarded, type RunWrite } from "./run-writes.js";
 
 const log = childLogger("swarm:memory");
 
@@ -198,20 +199,38 @@ function recordFactKeyThisTurn(sessionId: string, key: string): void {
  * Write a shared fact for the session.
  * key: short identifier, e.g. "resolved_hostname" or "user_email"
  * value: the fact value (truncated to FACT_VALUE_MAX chars)
+ *
+ * Inside a fan-out member the write is recorded with the value it replaces, so dropping the run
+ * takes it back (swarm/run-writes.ts); a run already dropped writes nothing.
  */
 export async function writeSharedFact(sessionId: string, key: string, value: string): Promise<void> {
+  const chain = writerChain();
+  if (writerDiscarded(chain)) {
+    log.info({ key, sessionId }, "Shared fact not written: the run writing it was dropped");
+    return;
+  }
   const safeVal = value.slice(0, FACT_VALUE_MAX);
+  const keyWrittenThisTurn = currentTurnFactKeys(sessionId).has(key);
+  const previous = chain.length > 0 ? await getFact(sessionId, key) : null;
   recordFactKeyThisTurn(sessionId, key);
   _factEmbeddingCache.delete(sessionId);
-  const redis = await getRedis();
+  await storeFact(sessionId, key, safeVal);
+  if (chain.length === 0) return;
+  const write: RunWrite = { kind: "fact", sessionId, key, previous, written: safeVal, keyWrittenThisTurn };
+  recordRunWrite(chain, write);
+  // Dropped while this write was on its way: the roll-back may have run before it landed.
+  if (writerDiscarded(chain)) await rollBackWrites([write]);
+}
 
+async function storeFact(sessionId: string, key: string, value: string): Promise<void> {
+  const redis = await getRedis();
   if (redis) {
     try {
       const k = factsKey(sessionId);
       await (redis as {
         hset: (k: string, field: string, val: string) => Promise<void>;
         expire: (k: string, ttl: number) => Promise<void>;
-      }).hset(k, key, safeVal);
+      }).hset(k, key, value);
       await (redis as { expire: (k: string, ttl: number) => Promise<void> }).expire(k, SESSION_TTL_S);
       return;
     } catch (err) {
@@ -220,14 +239,11 @@ export async function writeSharedFact(sessionId: string, key: string, value: str
   }
 
   const map = _facts.get(sessionId) ?? new Map<string, string>();
-  map.set(key, safeVal);
+  map.set(key, value);
   _facts.set(sessionId, map);
 }
 
-/**
- * Read a single shared fact. Returns null if not found.
- */
-export async function readSharedFact(sessionId: string, key: string): Promise<string | null> {
+async function getFact(sessionId: string, key: string): Promise<string | null> {
   const redis = await getRedis();
   if (redis) {
     try {
@@ -240,10 +256,76 @@ export async function readSharedFact(sessionId: string, key: string): Promise<st
   return _facts.get(sessionId)?.get(key) ?? null;
 }
 
+async function removeFact(sessionId: string, key: string): Promise<void> {
+  const redis = await getRedis();
+  if (redis) {
+    try {
+      await (redis as { hdel: (k: string, ...f: string[]) => Promise<number> }).hdel(factsKey(sessionId), key);
+      return;
+    } catch (err) {
+      log.warn({ err, key }, "removeFact Redis failed — using in-process");
+    }
+  }
+  _facts.get(sessionId)?.delete(key);
+}
+
+// ── Dropped runs: their writes rolled back ───────────────────────────────────
+
+/** Roll-backs under way; a read waits for them, so it never sees what a dropped run wrote. */
+const _pendingRollbacks = new Set<Promise<void>>();
+
+async function settleRollbacks(): Promise<void> {
+  if (_pendingRollbacks.size > 0) await Promise.allSettled([..._pendingRollbacks]);
+}
+
+/**
+ * Undo writes, newest first. A fact goes back to the value it replaced, or away when it was new,
+ * unless something wrote the key again since: that later value is kept work's, and stays.
+ */
+async function rollBackWrites(writes: readonly RunWrite[]): Promise<void> {
+  for (const write of [...writes].reverse()) {
+    if (write.kind === "fact") {
+      if (await getFact(write.sessionId, write.key) !== write.written) continue;
+      if (write.previous === null) await removeFact(write.sessionId, write.key);
+      else await storeFact(write.sessionId, write.key, write.previous);
+      _factEmbeddingCache.delete(write.sessionId);
+      // Not written this turn but for this run: the reuse that trusts this turn's keys must not
+      // trust it now (findReusableSessionEvidence).
+      if (!write.keyWrittenThisTurn) _factKeysThisTurn.get(write.sessionId)?.delete(write.key);
+    } else {
+      await removeResult(write.sessionId, write.entry);
+    }
+  }
+}
+
+/**
+ * Take back what the run `token` wrote to the shared channel, and stop it writing more
+ * (swarm/run-writes.ts). For a fan-out member the user's message dropped. Reads wait for it.
+ */
+export function discardRunWrites(token: string): Promise<void> {
+  const writes = takeRunWrites(token);
+  if (writes.length === 0) return Promise.resolve();
+  const done: Promise<void> = rollBackWrites(writes)
+    .then(() => { log.info({ writes: writes.length }, "Rolled back the shared writes of a dropped run"); })
+    .catch((err: unknown) => { log.warn({ err }, "Rolling back a dropped run's shared writes failed"); })
+    .finally(() => { _pendingRollbacks.delete(done); });
+  _pendingRollbacks.add(done);
+  return done;
+}
+
+/**
+ * Read a single shared fact. Returns null if not found.
+ */
+export async function readSharedFact(sessionId: string, key: string): Promise<string | null> {
+  await settleRollbacks();
+  return getFact(sessionId, key);
+}
+
 /**
  * Read all shared facts for a session.
  */
 export async function readAllFacts(sessionId: string): Promise<Record<string, string>> {
+  await settleRollbacks();
   const redis = await getRedis();
   if (redis) {
     try {
@@ -637,8 +719,21 @@ const messagesKey = (sid: string) => `starlingai:mem:${sid}:messages`;
  * Capped at RESULTS_MAX entries per session to prevent unbounded growth.
  */
 export async function appendPartialResult(entry: PartialResult & { sessionId: string }): Promise<void> {
+  const chain = writerChain();
+  if (writerDiscarded(chain)) {
+    log.info({ taskId: entry.taskId, sessionId: entry.sessionId }, "Partial result not written: the run writing it was dropped");
+    return;
+  }
   const { sessionId, ...rest } = entry;
   const safeEntry: PartialResult = { ...rest, content: rest.content.slice(0, RESULT_CONTENT_MAX) };
+  await storeResult(sessionId, safeEntry);
+  if (chain.length === 0) return;
+  const write: RunWrite = { kind: "result", sessionId, entry: JSON.stringify(safeEntry) };
+  recordRunWrite(chain, write);
+  if (writerDiscarded(chain)) await rollBackWrites([write]);
+}
+
+async function storeResult(sessionId: string, safeEntry: PartialResult): Promise<void> {
   const redis = await getRedis();
 
   if (redis) {
@@ -662,10 +757,27 @@ export async function appendPartialResult(entry: PartialResult & { sessionId: st
   _results.set(sessionId, list);
 }
 
+/** Remove one stored partial result, given as it was serialized when stored. */
+async function removeResult(sessionId: string, serialized: string): Promise<void> {
+  const redis = await getRedis();
+  if (redis) {
+    try {
+      await (redis as { lrem: (k: string, count: number, v: string) => Promise<number> }).lrem(resultsKey(sessionId), 1, serialized);
+      return;
+    } catch (err) {
+      log.warn({ err }, "removeResult Redis failed — using in-process");
+    }
+  }
+  const list = _results.get(sessionId);
+  const index = list?.findIndex((stored) => JSON.stringify(stored) === serialized) ?? -1;
+  if (list && index >= 0) list.splice(index, 1);
+}
+
 /**
  * Read all partial results for a session, oldest first.
  */
 export async function readPartialResults(sessionId: string): Promise<PartialResult[]> {
+  await settleRollbacks();
   const redis = await getRedis();
   if (redis) {
     try {
@@ -1269,6 +1381,8 @@ export async function resetSharedMemoryForTests(): Promise<void> {
   _localGraphDefs.clear();
   _localGraphStarted.clear();
   _drainedGraphSessions.clear();
+  _pendingRollbacks.clear();
+  resetRunWritesForTests();
   if (_redis) {
     try { await (_redis as { quit: () => Promise<void> }).quit(); } catch { /* ignore */ }
   }

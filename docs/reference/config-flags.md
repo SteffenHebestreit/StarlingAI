@@ -18,8 +18,8 @@ Every public schema field, where it is declared, and how many production files r
 | `adaptive` | packages/core/src/config/schemas/decisions.ts:76 | 15 |
 | `addHosts` | packages/core/src/config/schema.ts:819 | 2 |
 | `admin` | packages/core/src/config/schema.ts:497 | 73 |
-| `after` | packages/core/src/config/schema.ts:1689 | 366 |
-| `agents` | packages/core/src/config/schema.ts:1677 | 221 |
+| `after` | packages/core/src/config/schema.ts:1689 | 367 |
+| `agents` | packages/core/src/config/schema.ts:1677 | 223 |
 | `alertmanager` | packages/core/src/config/schema.ts:1277 | 1 |
 | `all` | packages/core/src/config/schema.ts:1448 | 373 |
 | `allowedAgents` | packages/core/src/config/schema.ts:1468 | 31 |
@@ -112,7 +112,7 @@ Every public schema field, where it is declared, and how many production files r
 | `container` | packages/core/src/config/schema.ts:825 | 94 |
 | `contextWindow` | packages/core/src/config/schema.ts:146 | 14 |
 | `control` | packages/core/src/config/schema.ts:1948 | 79 |
-| `coordinatorToolCaps` | packages/core/src/config/schemas/orchestration.ts:973 | 4 |
+| `coordinatorToolCaps` | packages/core/src/config/schemas/orchestration.ts:974 | 4 |
 | `corsAllowedOrigins` | packages/core/src/config/schema.ts:410 | 2 |
 | `cpus` | packages/core/src/config/schema.ts:945 | 11 |
 | `createdAt` | packages/core/src/config/schema.ts:461 | 62 |
@@ -169,7 +169,7 @@ Every public schema field, where it is declared, and how many production files r
 | `dmPolicy` | packages/core/src/config/schemas/channels.ts:18 | 5 |
 | `domain` | packages/core/src/config/schema.ts:1018 | 49 |
 | `driveMinProbability` | packages/core/src/config/schemas/decisions.ts:107 | 1 |
-| `durableApprovals` | packages/core/src/config/schemas/orchestration.ts:965 | 3 |
+| `durableApprovals` | packages/core/src/config/schemas/orchestration.ts:966 | 3 |
 | `durableTaskGraph` | packages/core/src/config/schema.ts:1904 | 4 |
 | `editor` | packages/core/src/config/schema.ts:1643 | 24 |
 | `effectContracts` | packages/core/src/config/schema.ts:1380 | 1 |
@@ -187,7 +187,7 @@ Every public schema field, where it is declared, and how many production files r
 | `engramBaseUrl` | packages/core/src/config/schemas/retrieval.ts:92 | 2 |
 | `env` | packages/core/src/config/schema.ts:807 | 136 |
 | `errorMatches` | packages/core/src/config/schema.ts:1688 | 3 |
-| `evidence` | packages/core/src/config/schema.ts:1940 | 135 |
+| `evidence` | packages/core/src/config/schema.ts:1940 | 136 |
 | `evidenceAnchoringLengthScaled` | packages/core/src/config/schemas/orchestration.ts:312 | 1 |
 | `evidenceAnchoringOnGatheredEvidence` | packages/core/src/config/schemas/orchestration.ts:292 | 1 |
 | `excludeDelegationWaitFromTurnBudget` | packages/core/src/config/schemas/orchestration.ts:595 | 3 |
@@ -320,7 +320,7 @@ Every public schema field, where it is declared, and how many production files r
 | `mcpServer` | packages/core/src/config/schemas/multimodal.ts:16 | 3 |
 | `mechanism` | packages/core/src/config/schemas/models.ts:37 | 21 |
 | `memoryMb` | packages/core/src/config/schema.ts:944 | 5 |
-| `message` | packages/core/src/config/schema.ts:1697 | 428 |
+| `message` | packages/core/src/config/schema.ts:1697 | 429 |
 | `messages` | packages/core/src/config/schemas/models.ts:98 | 128 |
 | `method` | packages/core/src/config/schema.ts:1165 | 111 |
 | `midTurnSteering` | packages/core/src/config/schemas/orchestration.ts:938 | 4 |
@@ -346,7 +346,7 @@ Every public schema field, where it is declared, and how many production files r
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:116 | 8 |
 | `network` | packages/core/src/config/schema.ts:817 | 65 |
-| `node` | packages/core/src/config/schema.ts:1184 | 315 |
+| `node` | packages/core/src/config/schema.ts:1184 | 316 |
 | `normalizeDelegationToEnglish` | packages/core/src/config/schemas/orchestration.ts:619 | 3 |
 | `notes` | packages/core/src/config/schema.ts:923 | 76 |
 | `oneLiner` | packages/core/src/config/schema.ts:1032 | 3 |
@@ -368,7 +368,7 @@ Every public schema field, where it is declared, and how many production files r
 | `password` | packages/core/src/config/schema.ts:917 | 55 |
 | `passwordHash` | packages/core/src/config/schema.ts:455 | 5 |
 | `passwordSelector` | packages/core/src/config/schema.ts:921 | 5 |
-| `path` | packages/core/src/config/schemas/decisions.ts:130 | 372 |
+| `path` | packages/core/src/config/schemas/decisions.ts:130 | 373 |
 | `pattern` | packages/core/src/config/schema.ts:1541 | 77 |
 | `patterns` | packages/core/src/config/schema.ts:1451 | 33 |
 | `pdf` | packages/core/src/config/schemas/render.ts:18 | 34 |
@@ -378,9 +378,9 @@ Every public schema field, where it is declared, and how many production files r
 | `perSenderRateLimitCount` | packages/core/src/config/schemas/channels.ts:24 | 5 |
 | `perSenderRateLimitWindowMs` | packages/core/src/config/schemas/channels.ts:26 | 5 |
 | `persistLogins` | packages/core/src/config/schemas/browser.ts:34 | 1 |
-| `perTurnCaps` | packages/core/src/config/schemas/orchestration.ts:976 | 5 |
+| `perTurnCaps` | packages/core/src/config/schemas/orchestration.ts:977 | 5 |
 | `phoneNumberId` | packages/core/src/config/schemas/channels.ts:53 | 6 |
-| `planApproval` | packages/core/src/config/schemas/orchestration.ts:949 | 1 |
+| `planApproval` | packages/core/src/config/schemas/orchestration.ts:950 | 1 |
 | `planDrivenContinuation` | packages/core/src/config/schemas/orchestration.ts:51 | 2 |
 | `planFirst` | packages/core/src/config/schemas/orchestration.ts:21 | 1 |
 | `planRoundFold` | packages/core/src/config/schemas/orchestration.ts:65 | 10 |
@@ -511,7 +511,7 @@ Every public schema field, where it is declared, and how many production files r
 | `stableToolBlock` | packages/core/src/config/schemas/orchestration.ts:792 | 4 |
 | `stagedArtifactBuildDirective` | packages/core/src/config/schemas/orchestration.ts:514 | 1 |
 | `stagedArtifactBuilds` | packages/core/src/config/schemas/orchestration.ts:486 | 1 |
-| `steeringCheckpoints` | packages/core/src/config/schemas/orchestration.ts:945 | 1 |
+| `steeringCheckpoints` | packages/core/src/config/schemas/orchestration.ts:946 | 1 |
 | `steps` | packages/core/src/config/schema.ts:1567 | 123 |
 | `stopPhrases` | packages/core/src/config/schemas/multimodal.ts:276 | 3 |
 | `store` | packages/core/src/config/schema.ts:1895 | 198 |
@@ -523,7 +523,7 @@ Every public schema field, where it is declared, and how many production files r
 | `subAgentMaxTokens` | packages/core/src/config/schemas/effort.ts:33 | 2 |
 | `subAgentPreEvidenceResearchForce` | packages/core/src/config/schemas/orchestration.ts:233 | 1 |
 | `subAgentSynthesisReserveMs` | packages/core/src/config/schemas/orchestration.ts:713 | 2 |
-| `subAgentToolCaps` | packages/core/src/config/schemas/orchestration.ts:969 | 4 |
+| `subAgentToolCaps` | packages/core/src/config/schemas/orchestration.ts:970 | 4 |
 | `subAgentTurnSloMs` | packages/core/src/config/schema.ts:2052 | 4 |
 | `submitSelector` | packages/core/src/config/schema.ts:922 | 5 |
 | `supersedeStaleFacts` | packages/core/src/config/schema.ts:1808 | 1 |
@@ -550,7 +550,7 @@ Every public schema field, where it is declared, and how many production files r
 | `timeoutMs` | packages/core/src/config/schema.ts:92 | 121 |
 | `timeZone` | packages/core/src/config/schema.ts:1531 | 16 |
 | `toggleKey` | packages/core/src/config/schemas/models.ts:39 | 3 |
-| `token` | packages/core/src/config/schema.ts:1288 | 221 |
+| `token` | packages/core/src/config/schema.ts:1288 | 223 |
 | `tokenId` | packages/core/src/config/schema.ts:1187 | 1 |
 | `tokenSecret` | packages/core/src/config/schema.ts:1188 | 1 |
 | `toolCallPrefill` | packages/core/src/config/schema.ts:284 | 7 |
@@ -569,12 +569,12 @@ Every public schema field, where it is declared, and how many production files r
 | `translation` | packages/core/src/config/schema.ts:308 | 10 |
 | `transport` | packages/core/src/config/schema.ts:804 | 39 |
 | `triggers` | packages/core/src/config/schema.ts:1568 | 31 |
-| `trust` | packages/core/src/config/schema.ts:2273 | 21 |
+| `trust` | packages/core/src/config/schema.ts:2273 | 22 |
 | `trustModelRouting` | packages/core/src/config/schema.ts:363 | 2 |
 | `trustProxyHeader` | packages/core/src/config/schema.ts:569 | 1 |
 | `turnTimeoutMs` | packages/core/src/config/schema.ts:404 | 23 |
-| `type` | packages/core/src/config/schema.ts:1106 | 617 |
-| `unbackedActionClaims` | packages/core/src/config/schemas/orchestration.ts:987 | 1 |
+| `type` | packages/core/src/config/schema.ts:1106 | 618 |
+| `unbackedActionClaims` | packages/core/src/config/schemas/orchestration.ts:988 | 1 |
 | `ungroundedFactualAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:166 | 2 |
 | `untrustedContentFrame` | packages/core/src/config/schema.ts:1389 | 1 |
 | `upfrontSourceSensitiveClassifier` | packages/core/src/config/schemas/orchestration.ts:199 | 4 |

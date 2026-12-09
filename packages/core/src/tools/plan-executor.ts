@@ -39,6 +39,7 @@ import { currentTurnStartIndex } from "../agent/turn-boundary.js";
 import {
   STEERED,
   STEERING_PAUSE_LEAD,
+  discardFinishedRun,
   holdPausedFanOut,
   markSteeringAnnounced,
   peekPausedFanOut,
@@ -352,6 +353,9 @@ export function revisePlanInTurn(earlier: TurnPlan | null, next: TurnPlan, ctx: 
   const revision = carryPlanOutcomes(earlier, next);
   const held = peekPausedFanOut(ctx.sessionId, "execute_plan");
   for (const id of revision.cancelled) held?.members.get(id)?.drop();
+  // A finished step whose result the new plan discards takes back what it shared, so the step that
+  // replaces it is not served the old findings as evidence already gathered.
+  for (const id of revision.discarded) void discardFinishedRun(ctx.sessionId, "execute_plan", id);
   if (revision.cancelled.length + revision.kept.length + revision.stillRunning.length + revision.discarded.length === 0) {
     return { plan: next };
   }
@@ -999,6 +1003,9 @@ registerTool({
         inFlight.delete(id);
         const tool = dispatchTargetOf(byId.get(id)!);
         if (tool) nestedCalls.push({ tool, success: false });
+      } else if (statuses.get(id) === "done" || statuses.get(id) === "failed") {
+        // Finished: what it shared goes with its result.
+        void discardFinishedRun(ctx.sessionId, "execute_plan", id);
       }
       statuses.set(id, "dropped");
       details.set(id, detail);
@@ -1098,6 +1105,7 @@ registerTool({
                 if (ctx.reportProgress && !memberCtx.signal?.aborted) reportStepProgress(plan, step, run, statuses, stillOut, ctx.reportProgress);
                 return { step, run };
               }),
+              "execute_plan",
             ));
           }
         }
