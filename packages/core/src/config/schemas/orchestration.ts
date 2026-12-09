@@ -940,8 +940,9 @@ export const OrchestrationSchema = z.object({
    *  run_task_graph waits on its specialists pauses that wait. The tool returns at once with what
    *  has finished and what is still running, the running work goes on, and the caller reads the
    *  message and decides: carry on, wrap a run up, drop a run and its result, or re-record the
-   *  plan (unchanged steps keep their results). Without it the caller reads the message only once
-   *  every specialist has returned. Default on. */
+   *  plan (unchanged steps keep their results). A dropped run's shared findings and partial
+   *  results are taken back with it (swarm/run-writes.ts). Without it the caller reads the message
+   *  only once every specialist has returned. Default on. */
   steeringCheckpoints: z.boolean().default(true),
   /** When true, a high-stakes or wide plan pauses for human approval in the
    *  operator dock before the orchestrator executes it. Off by default until the

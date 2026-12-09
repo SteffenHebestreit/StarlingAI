@@ -12,7 +12,7 @@ import type { TurnPlan } from "../agent/turn-plan.js";
  * step still running; the next call collects that same run instead of starting it again; `drop`
  * cancels a run and what builds on it; `stop` winds a run down and keeps its result; a plan
  * revised in the same turn keeps the steps it left unchanged; and what nobody collected ends with
- * the turn.
+ * the turn. A dropped run also takes back what it shared (swarm/run-writes.ts).
  */
 
 interface Dispatch {
@@ -23,6 +23,10 @@ interface Dispatch {
 }
 const dispatched: Dispatch[] = [];
 
+/** What a dispatched step shares as it starts (`now`), and while it unwinds from a cancel (`late`). */
+interface StepShares { now?: Array<[string, string]>; late?: Array<[string, string]>; partial?: string; latePartial?: string }
+let sharesOf: (task: string) => StepShares = () => ({});
+
 vi.mock("../tools/registry.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../tools/registry.js")>();
   return {
@@ -30,11 +34,27 @@ vi.mock("../tools/registry.js", async (importOriginal) => {
     executeTool: vi.fn((name: string, args: Record<string, unknown>, toolCtx: ToolContext) => {
       // record_plan's fold runs the real executor; only what the executor dispatches is held.
       if (name === "execute_plan") return actual.executeTool(name, args, toolCtx);
-      return new Promise<ToolResult>((resolve) => {
-        dispatched.push({ name, args, ctx: toolCtx, resolve });
-        // A cancelled run comes back the way a delegation does when its signal aborts.
-        toolCtx.signal?.addEventListener("abort", () => resolve({ success: false, output: "", error: "Turn cancelled — delegation aborted." }), { once: true });
-      });
+      // Everything below runs in the step's own run, as a specialist's writes do.
+      return (async () => {
+        const memory = await import("../swarm/memory.js");
+        const shares = sharesOf(String(args["task"] ?? ""));
+        for (const [key, value] of shares.now ?? []) await memory.writeSharedFact(toolCtx.sessionId, key, value);
+        if (shares.partial) {
+          await memory.appendPartialResult({ sessionId: toolCtx.sessionId, taskId: "t", agentName: String(args["agentName"]), content: shares.partial, ts: "0" });
+        }
+        return new Promise<ToolResult>((resolve) => {
+          dispatched.push({ name, args, ctx: toolCtx, resolve });
+          // A cancelled run comes back the way a delegation does when its signal aborts, sharing on its way out.
+          const aborted = new Promise<void>((r) => toolCtx.signal?.addEventListener("abort", () => r(), { once: true }));
+          void aborted.then(async () => {
+            for (const [key, value] of shares.late ?? []) await memory.writeSharedFact(toolCtx.sessionId, key, value);
+            if (shares.latePartial) {
+              await memory.appendPartialResult({ sessionId: toolCtx.sessionId, taskId: "t", agentName: String(args["agentName"]), content: shares.latePartial, ts: "1" });
+            }
+            resolve({ success: false, output: "", error: "Turn cancelled — delegation aborted." });
+          });
+        });
+      })();
     }),
   };
 });
@@ -47,12 +67,14 @@ const { carryPlanOutcomes } = await import("../tools/plan-executor.js");
 const { turnSteeringManager } = await import("../agent/turn-steering.js");
 const {
   beginTurnFanOuts,
+  discardFinishedRun,
   endTurnFanOuts,
   resetSteeringCheckpointsForTests,
   startCheckpointMember,
   watchSteering,
 } = await import("../agent/steering-checkpoint.js");
 const { classifyPostOrchestrationDisposition } = await import("../agent/runtime.js");
+const { readAllFacts, readPartialResults, writeSharedFact, resetSharedMemoryForTests } = await import("../swarm/memory.js");
 const { buildModelVisibleToolResult } = await import("../agent/tool-result-format.js");
 
 const SESSION = "steering-checkpoint-session";
@@ -85,6 +107,8 @@ describe("execute_plan pauses for the user's message", () => {
   let token: string;
   beforeEach(async () => {
     dispatched.length = 0;
+    sharesOf = () => ({});
+    await resetSharedMemoryForTests();
     // Each test is its own turn: a plan an earlier test recorded "this turn" must not be revised.
     await clearTurnPlanForSession(SESSION);
     turnSteeringManager.resetForTests();
@@ -238,6 +262,63 @@ describe("execute_plan pauses for the user's message", () => {
     expect(dispatched.filter((d) => stepOf(d).includes("evaluate series A"))).toHaveLength(1);
   });
 
+  it("a dropped step takes back what it shared, and shares nothing more; a kept step's findings stay", async () => {
+    // A finding from before the plan, which series B overwrites while it runs.
+    await writeSharedFact(SESSION, "nordlicht_station", "north mast");
+    sharesOf = (task) => task.includes("evaluate series B")
+      ? { now: [["series_b_mean", "17.2"], ["nordlicht_station", "south mast"]], late: [["series_b_note", "cut off"]], partial: "SERIES-B partial", latePartial: "SERIES-B cut off" }
+      : task.includes("evaluate series A") ? { now: [["series_a_mean", "41.0"]] } : {};
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+      { id: "s2", description: "evaluate series B", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+    ]));
+    const first = executePlan();
+    await until(() => dispatched.length === 2, "the parallel group to be dispatched");
+    expect((await readAllFacts(SESSION))["series_b_mean"]).toBe("17.2");
+    turnSteeringManager.enqueue(SESSION, "Series B is no longer needed.");
+    await first;
+    turnSteeringManager.drain(SESSION, token);
+
+    const second = executePlan({ drop: ["s2"] });
+    const seriesA = dispatched.find((d) => stepOf(d).includes("evaluate series A"))!;
+    const seriesB = dispatched.find((d) => stepOf(d).includes("evaluate series B"))!;
+    await until(() => seriesB.ctx.signal?.aborted === true, "s2 to be cancelled");
+    seriesA.resolve({ success: true, output: "SERIES-A: 41 readings" });
+    await second;
+
+    const facts = await readAllFacts(SESSION);
+    expect(facts["series_a_mean"]).toBe("41.0");
+    expect(facts["series_b_mean"]).toBeUndefined();
+    expect(facts["nordlicht_station"]).toBe("north mast");
+    // Written by the cancelled run on its way out, after the drop.
+    expect(facts["series_b_note"]).toBeUndefined();
+    const partials = (await readPartialResults(SESSION)).map((r) => r.content);
+    expect(partials).not.toContain("SERIES-B partial");
+    expect(partials).not.toContain("SERIES-B cut off");
+  });
+
+  it("a re-recorded plan that changes a finished step takes back what that step shared", async () => {
+    const turnStartedAt = Date.now() - 1_000;
+    sharesOf = (task) => task.includes("evaluate series A") ? { now: [["series_a_mean", "41.0"]] }
+      : task.includes("evaluate series B") ? { now: [["series_b_mean", "17.2"]] } : {};
+    const record = (steps: unknown[]) => getTool("record_plan")!.execute(
+      { objective: "compare the Nordlicht measurement series", steps },
+      ctx({ turnStartedAt }),
+    );
+    const seriesB = { id: "s2", description: "evaluate series B", kind: "delegate", agent: "researcher", parallelGroup: 1 };
+    await record([{ id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher", parallelGroup: 1 }, seriesB]);
+    const run = executePlan({}, { turnStartedAt });
+    await until(() => dispatched.length === 2, "both steps to be dispatched");
+    for (const dispatch of dispatched) dispatch.resolve({ success: true, output: `${stepOf(dispatch)}: done` });
+    expect((await run).metadata?.["done"]).toBe(2);
+
+    const revised = await record([{ id: "s1", description: "evaluate series A, winter only", kind: "delegate", agent: "researcher", parallelGroup: 1 }, seriesB]);
+    expect(revised.output).toContain("results discarded, as you changed them or what they build on: s1");
+    const facts = await readAllFacts(SESSION);
+    expect(facts["series_a_mean"]).toBeUndefined();
+    expect(facts["series_b_mean"]).toBe("17.2");
+  });
+
   it("record_plan running the plan in the same call says it started, not that it ran, when it pauses", async () => {
     const recording = getTool("record_plan")!.execute(
       { objective: "compare the Nordlicht measurement series", steps: [{ id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher" }] },
@@ -328,6 +409,25 @@ describe("the steering checkpoint watch", () => {
     await watch.arrived;
     expect(watch.hasArrived()).toBe(true);
     watch.dispose();
+  });
+
+  it("a finished step's run is taken back by its step id only within its own turn", async () => {
+    await resetSharedMemoryForTests();
+    const shareAs = async (key: string) => {
+      const member = startCheckpointMember("s1", "evaluate series A", ctx(), () => writeSharedFact(SESSION, key, "41.0"), "execute_plan");
+      await member.promise;
+    };
+    const earlierTurn = beginTurnFanOuts(SESSION);
+    await shareAs("series_a_mean");
+    endTurnFanOuts(SESSION, earlierTurn);
+    // The next turn's s1 is another step: discarding it leaves the earlier turn's findings alone.
+    beginTurnFanOuts(SESSION);
+    await discardFinishedRun(SESSION, "execute_plan", "s1");
+    expect((await readAllFacts(SESSION))["series_a_mean"]).toBe("41.0");
+    // The control: within its turn, the step's run is taken back.
+    await shareAs("series_a_max");
+    await discardFinishedRun(SESSION, "execute_plan", "s1");
+    expect((await readAllFacts(SESSION))["series_a_max"]).toBeUndefined();
   });
 
   it("onEnqueued is not called for a message already waiting", () => {

@@ -17,9 +17,16 @@
  *
  * The running work is held here between the two calls, by the caller's session and tool. Nothing
  * runs on unheld: what a caller never collects is cancelled when its run ends, or with the turn.
+ *
+ * A dropped run also takes back what it wrote to the shared channel (swarm/run-writes.ts): each
+ * member runs as its own writer, so the findings and partial results of work the person no longer
+ * wants do not reach the agents that run next, the answer, or its QA.
  */
+import { randomUUID } from "node:crypto";
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
+import { discardRunWrites } from "../swarm/memory.js";
+import { runAsWriter } from "../swarm/run-writes.js";
 import type { ToolContext, ToolResult } from "../tools/registry.js";
 import { rootSessionOf } from "./session-ids.js";
 import { turnSteeringManager } from "./turn-steering.js";
@@ -124,6 +131,8 @@ export async function untilSettledOrSteered<T>(work: Promise<T>, watch: Steering
 export interface CheckpointMember<T> {
   readonly id: string;
   readonly label: string;
+  /** The run's writer token: what it wrote to the shared channel is recorded under it. */
+  readonly token: string;
   readonly startedAt: number;
   readonly promise: Promise<T>;
   /** True once `promise` has settled. */
@@ -132,8 +141,34 @@ export interface CheckpointMember<T> {
   ending?: "stop" | "drop";
   /** Wrap up: the run ends after its current step and hands back what it has. */
   stop(): void;
-  /** Cancel: the run is aborted, and its result is the caller's to discard. */
+  /** Cancel: the run is aborted, and its result and what it shared are discarded. */
   drop(): void;
+}
+
+/** The last run of each fan-out piece, by caller, tool and piece id: a finished one can still be discarded. */
+const lastRuns = new Map<string, Map<string, string>>();
+
+function rememberRun(owner: string, tool: CheckpointTool, id: string, token: string): void {
+  let runs = lastRuns.get(owner);
+  if (!runs) {
+    runs = new Map();
+    lastRuns.set(owner, runs);
+    if (lastRuns.size > MAX_CALLERS) {
+      const oldest = lastRuns.keys().next().value;
+      if (oldest !== undefined) lastRuns.delete(oldest);
+    }
+  }
+  runs.set(`${tool}:${id}`, token);
+}
+
+/**
+ * Take back what the last run of a fan-out piece shared, once it has finished and its result is
+ * discarded (a plan step dropped after it was done, or changed by a re-recorded plan). A running
+ * member is dropped instead (CheckpointMember.drop), which does the same.
+ */
+export function discardFinishedRun(owner: string, tool: CheckpointTool, id: string): Promise<void> {
+  const token = lastRuns.get(owner)?.get(`${tool}:${id}`);
+  return token ? discardRunWrites(token) : Promise.resolve();
 }
 
 /**
@@ -147,7 +182,10 @@ export function startCheckpointMember<T>(
   label: string,
   ctx: ToolContext,
   run: (memberCtx: ToolContext) => Promise<T>,
+  tool?: CheckpointTool,
 ): CheckpointMember<T> {
+  const token = randomUUID();
+  if (tool) rememberRun(ctx.sessionId, tool, id, token);
   const abort = new AbortController();
   const windDown = new AbortController();
   // The turn's counters are created on the caller's context before the copy, so the member adds to
@@ -164,6 +202,7 @@ export function startCheckpointMember<T>(
   const member: CheckpointMember<T> = {
     id,
     label,
+    token,
     startedAt: Date.now(),
     settled: false,
     promise: undefined as unknown as Promise<T>,
@@ -176,9 +215,10 @@ export function startCheckpointMember<T>(
       if (member.ending === "drop") return;
       member.ending = "drop";
       if (!member.settled) abort.abort();
+      void discardRunWrites(token);
     },
   };
-  const promise = run(memberCtx).finally(() => { member.settled = true; });
+  const promise = runAsWriter(token, () => run(memberCtx)).finally(() => { member.settled = true; });
   // A paused member may settle while nobody awaits it, and a rejection there must not go unhandled.
   promise.catch(() => {});
   (member as { promise: Promise<T> }).promise = promise;
@@ -286,6 +326,10 @@ export function endTurnFanOuts(sessionId: string, generation: number): void {
   for (const owner of [...paused.keys(), ...announced.keys()]) {
     if (rootSessionOf(owner) === root) abandonPausedFanOuts(owner);
   }
+  // The next turn's steps start over: a step id it reuses is not this turn's run.
+  for (const owner of [...lastRuns.keys()]) {
+    if (rootSessionOf(owner) === root) lastRuns.delete(owner);
+  }
 }
 
 /** Reset for tests. */
@@ -294,6 +338,7 @@ export function resetSteeringCheckpointsForTests(): void {
   paused.clear();
   announced.clear();
   turnGenerations.clear();
+  lastRuns.clear();
 }
 
 /** The call that resumes a paused parallel_delegate or run_task_graph (PausedFanOut.resume). */
