@@ -3323,10 +3323,12 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
   let effectiveDeadlineAt = turnTimeoutMs ? Date.now() + turnTimeoutMs : undefined;
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   const onDeadline = (): void => {
+    // The run's own grant OR its turn's: the operator answers the dock for one run of a
+    // delegation tree, and the grant waives the clock for the whole tree.
     if (longRunningGenerationManager.isUnbounded(subSessionId)) {
       log.info(
         { agentName: opts.agentName, runSessionId: subSessionId, turnTimeoutMs },
-        "Turn deadline suppressed — this run was granted unbounded budget",
+        "Turn deadline suppressed — this run or its turn was granted unbounded budget",
       );
       deadlineArmed = false;
       return;
@@ -6090,7 +6092,12 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // still died at turnTimeoutMs mid-synthesis). maxIterations and
       // provider failures remain the safety bounds; an operator "stop"
       // still wins.
-      if (!lrgOperatorStop && turnTimeoutReached && longRunningGenerationManager.isUnbounded(subSessionId)) {
+      if (
+        !lrgOperatorStop
+        && turnTimeoutReached
+        && longRunningGenerationManager.isUnbounded(subSessionId)
+        && !longRunningGenerationManager.isStopRequested(subSessionId)
+      ) {
         turnTimeoutReached = false;
         // Clearing the latch alone is not enough: the deadline also ABORTED the run's
         // model signal, and an aborted controller stays aborted. Without this the run
@@ -6106,7 +6113,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           iterations,
         }, { sessionId: opts.parentSessionId, severity: "info" });
       }
-      if (!lrgOperatorStop && !longRunningGenerationManager.isUnbounded(subSessionId)) {
+      // A stop outranks a grant. The stop poll used to sit under `!isUnbounded`, so a run
+      // the operator had granted ignored a later stop (the cancel button included); with the
+      // grant now covering the whole turn, that would have muted the stop for every run in it.
+      if (!lrgOperatorStop) {
         if (longRunningGenerationManager.isStopRequested(subSessionId)) {
           // Operator stopped this run (or the whole turn). Mark the run for
           // synthesis on the next iteration — reuses the existing
@@ -6115,8 +6125,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           lrgOperatorStop = true;
           turnTimeoutReached = true;
         } else if (
-          workingMs() > lrgWallThresholdMs
-          || usage.completionTokens > lrgTokenThreshold
+          !longRunningGenerationManager.isUnbounded(subSessionId)
+          && (workingMs() > lrgWallThresholdMs || usage.completionTokens > lrgTokenThreshold)
         ) {
           // Effort-tier policy answers "this run is taking a while — keep going?"
           // automatically so the operator isn't pinged on every crossing:
@@ -6715,11 +6725,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           // the stream is still running. A callback, not a boolean: the grant
           // routinely lands mid-generation (that is when the dock asks), and the
           // provider consults it only at the instant its burn guard would fire.
-          // Both scopes count — the run-scoped grant this loop's own escape hatches
-          // read, and a turn-scoped grant covering the whole delegation tree.
-          isUnbounded: () =>
-            longRunningGenerationManager.isUnbounded(subSessionId)
-            || longRunningGenerationManager.isTurnUnbounded(subSessionId),
+          // Both scopes count (isUnbounded reads the run's own grant and its turn's),
+          // the same reader this loop's own escape hatches use.
+          isUnbounded: () => longRunningGenerationManager.isUnbounded(subSessionId),
         };
         response = drivenStep
           ? drivenStepResponse(drivenStep)

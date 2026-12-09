@@ -155,6 +155,13 @@ describe("longRunningGenerationManager — operator stop latches the turn", () =
     expect(longRunningGenerationManager.isStopRequested(otherTurn)).toBe(false);
   });
 
+  it("a stop on the turn outranks an earlier unbounded grant", async () => {
+    longRunningGenerationManager.markUnbounded(coord);
+    longRunningGenerationManager.requestStop("turnA", "user_cancel:admin", "admin");
+    await expect(longRunningGenerationManager.requestContinuation(req(child))).resolves.toBe("stop");
+    await expect(longRunningGenerationManager.requestContinuation(req(coord))).resolves.toBe("stop");
+  });
+
   it("clearStopRequested re-enables prompting for the next turn", async () => {
     const first = longRunningGenerationManager.requestContinuation(req(coord));
     longRunningGenerationManager.resolveRequest(longRunningGenerationManager.listPending()[0]!.id, "stop", "admin");
@@ -198,6 +205,21 @@ describe("longRunningGenerationManager.notifyLongRunning — non-blocking surfac
     longRunningGenerationManager.resolveRequest(longRunningGenerationManager.listPending()[0]!.id, "unbounded");
     expect(longRunningGenerationManager.isUnbounded(run)).toBe(true);
     expect(notify().surfaced).toBe(false);
+  });
+
+  it("is a no-op once a SIBLING run's grant covers the turn (no second ask)", () => {
+    // Session eb4f5863: the operator granted one coordinator, and its child surfaced a
+    // fresh dock entry at 238 s anyway, because only the run's own grant was read.
+    longRunningGenerationManager.markUnbounded("sub:turnX:mission_coordinator:0");
+    expect(longRunningGenerationManager.isUnbounded(run)).toBe(true);
+    expect(notify().surfaced).toBe(false);
+    expect(longRunningGenerationManager.listPending()).toHaveLength(0);
+  });
+
+  it("a grant in another turn does not cover this run", () => {
+    longRunningGenerationManager.markUnbounded("sub:turnY:mission_coordinator:0");
+    expect(longRunningGenerationManager.isUnbounded(run)).toBe(false);
+    expect(notify().surfaced).toBe(true);
   });
 
   it("is a no-op once the turn has been stopped", () => {
