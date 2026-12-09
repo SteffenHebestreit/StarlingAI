@@ -137,7 +137,7 @@ describe("execute_plan pauses for the user's message", () => {
     expect(paused.output).toContain("PAUSED FOR THE USER'S MESSAGE");
     expect(paused.output).toMatch(/RUNNING:\n {2}- s1 /);
     // Replacing work goes through the plan, so the new step runs beside the running ones.
-    expect(paused.output).toContain("a step you left out is cancelled, and a new one runs beside the running ones");
+    expect(paused.output).toContain("A step you leave out, or describe otherwise, is cancelled, and a new one runs beside the running ones");
     expect(dispatched[0]!.ctx.signal?.aborted).toBe(false);
     expect((await loadTurnPlan(SESSION))?.outcomes?.find((o) => o.id === "s1")?.status).toBe("running");
 
@@ -376,6 +376,43 @@ describe("carryPlanOutcomes", () => {
     expect(revision.discarded).toEqual(["s2", "s3"]);
     expect(revision.cancelled).toEqual([]);
     expect(revision.outcomes.map((o) => o.id)).toEqual(["s1", "s4"]);
+  });
+
+  it("keeps a running step re-recorded with a note added; one described otherwise, replaced in its place or handed to another agent is cancelled", () => {
+    const writer = (id: string, description: string, extra: Record<string, unknown> = {}) =>
+      ({ id, description, kind: "delegate" as const, agent: "content_writer", ...extra });
+    const earlier = {
+      steps: [
+        writer("s1", "Produkttext 'Nordlicht-Laterne' schreiben", { deliverable: "file" }),
+        writer("s2", "Produkttext 'Fjordkessel' schreiben"),
+        writer("s3", "Produkttext 'Moosbank' schreiben"),
+        writer("s4", "Produkttext 'Polarkiste' schreiben"),
+        writer("s5", "Bild zum Fjordkessel suchen"),
+        writer("s6", "Produktliste lesen"),
+      ],
+      outcomes: [
+        ...["s1", "s2", "s3", "s4", "s5"].map((id) => ({ id, status: "running" as const })),
+        { id: "s6", status: "done" as const, result: "vier Produkte" },
+      ],
+    };
+    const revision = carryPlanOutcomes(earlier, {
+      steps: [
+        // A note after it, the deliverable left out: the run has its own.
+        writer("s1", "Produkttext 'Nordlicht-Laterne' schreiben — läuft bereits, nicht neu starten"),
+        // A note before it, other case and spacing.
+        writer("s2", "Läuft bereits: produkttext 'Fjordkessel'  schreiben"),
+        // The replacement for a dropped step, in its place under its id, with the same agent.
+        writer("s3", "Produkttext 'Gletscherbecher' schreiben (ersetzt die Moosbank)"),
+        writer("s4", "Kurzen Text über die Polarkiste verfassen"),
+        writer("s5", "Bild zum Fjordkessel suchen", { agent: "image_creator" }),
+        // A finished step's result answers its description as it was: a note is a change there.
+        writer("s6", "Produktliste lesen (erledigt)"),
+      ],
+    });
+    expect(revision.stillRunning).toEqual(["s1", "s2"]);
+    expect(revision.cancelled).toEqual(["s3", "s4", "s5"]);
+    expect(revision.kept).toEqual([]);
+    expect(revision.discarded).toEqual(["s6"]);
   });
 
   it("cancels a running step that was removed, and starts failed steps over", () => {

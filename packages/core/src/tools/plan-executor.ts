@@ -267,8 +267,9 @@ const PLAN_PAUSE_OPTIONS = "Read the message, then:\n"
   + "  - It changes nothing about these steps → call execute_plan: it waits for the running steps and runs the rest.\n"
   + "  - A running step should end now and keep what it has → execute_plan({stop:[\"<id>\"]}). Steps no longer wanted → "
   + "execute_plan({drop:[\"<id>\"]}): a running one is cancelled, a finished one's result discarded, and the steps depending on them go with them.\n"
-  + "  - Steps must be added, changed or replaced → record_plan with the revised plan, leaving out what is no longer wanted: a step you keep "
-  + "unchanged under the same id keeps its result, or keeps running, a step you left out is cancelled, and a new one runs beside the running ones. "
+  + "  - Steps must be added, changed or replaced → record_plan with the revised plan, leaving out what is no longer wanted. A step you keep "
+  + "stays in its place under its id, with its description as listed (a note added to it is fine): it keeps its result, or keeps running. "
+  + "A step you leave out, or describe otherwise, is cancelled, and a new one runs beside the running ones. "
   + "Then execute_plan. Do not delegate a new piece of work yourself while steps still run.\n"
   + "Do NOT write the final answer while a step you keep is still running.";
 
@@ -286,25 +287,47 @@ export interface PlanRevision {
   discarded: string[];
 }
 
-/** The same work, as far as a step's result can tell: what runs it, what it is told, what it builds on. */
-function sameStepWork(a: TurnPlanStep, b: TurnPlanStep): boolean {
+/** What runs a step and what it builds on: its kind, agent, workflow, tool with its arguments, and dependencies. */
+function sameStepRunner(a: TurnPlanStep, b: TurnPlanStep): boolean {
   const deps = (step: TurnPlanStep): string => JSON.stringify([...(step.dependsOn ?? [])].sort());
   return a.kind === b.kind
-    && a.description === b.description
     && (a.agent ?? "") === (b.agent ?? "")
     && (a.workflow ?? "") === (b.workflow ?? "")
     && (a.tool ?? "") === (b.tool ?? "")
     && JSON.stringify(a.toolArgs ?? {}) === JSON.stringify(b.toolArgs ?? {})
-    && JSON.stringify(a.deliverable ?? null) === JSON.stringify(b.deliverable ?? null)
     && deps(a) === deps(b);
+}
+
+/** The same work, as far as a step's result can tell: what runs it, what it is told, what it builds on. */
+function sameStepWork(a: TurnPlanStep, b: TurnPlanStep): boolean {
+  return sameStepRunner(a, b)
+    && a.description === b.description
+    && JSON.stringify(a.deliverable ?? null) === JSON.stringify(b.deliverable ?? null);
+}
+
+/**
+ * A running step re-recorded as the work it is doing, which keeps running: the same runner, and a
+ * description that still says all the running one said. A note added to it is not new work. In the
+ * steering lab (2026-12-09) the model marked the steps it kept "— läuft bereits, nicht neu starten"
+ * and the exact comparison cancelled 130 s of work on both and ran them again. Neither is a
+ * deliverable the revision leaves out: the run has its own already. Other wording, or other work in
+ * the step's place, still cancels the run; the replacement for a dropped step lands under that
+ * step's id when the plan keeps its order, with the same agent.
+ */
+function keepsRunning(running: TurnPlanStep, next: TurnPlanStep): boolean {
+  const said = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
+  return sameStepRunner(running, next)
+    && (next.deliverable === undefined || JSON.stringify(running.deliverable ?? null) === JSON.stringify(next.deliverable))
+    && said(next.description).includes(said(running.description));
 }
 
 /**
  * What a plan re-recorded in the same turn keeps of the one it replaces. record_plan stored every
  * plan fresh, so revising one after the user's message (agent/steering-checkpoint.ts) threw away the
  * results of the steps it kept, and ran them again. Now a step kept under its id, doing the same
- * work, keeps its result, or keeps running if a paused call left it running; so does nothing that
- * builds on a step that changed, since its result came from what that step produced before. Failed,
+ * work, keeps its result (sameStepWork), or keeps running if a paused call left it running
+ * (keepsRunning); nothing that builds on a step that changed keeps its result, since that came from
+ * what the step produced before. Failed,
  * dropped and handed-back steps start over: re-recording one is asking for it again. Exported for
  * tests.
  */
@@ -315,7 +338,8 @@ export function carryPlanOutcomes(earlier: Pick<TurnPlan, "steps" | "outcomes">,
     .filter((step) => {
       const previous = before.get(step.id);
       const status = outcomeOf.get(step.id)?.status;
-      return previous !== undefined && (status === "done" || status === "running") && sameStepWork(previous, step);
+      if (previous === undefined) return false;
+      return status === "done" ? sameStepWork(previous, step) : status === "running" && keepsRunning(previous, step);
     })
     .map((step) => step.id));
   for (let shrank = true; shrank;) {
