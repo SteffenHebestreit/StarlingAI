@@ -106,6 +106,8 @@ interface QaDeliveryGateResult {
   repairSkipped?: "answer_exceeds_repair_budget" | "plan_steps_not_run";
   /** A rewrite was made, no verdict passed it, and the original answer shipped. */
   repairWithheld?: boolean;
+  /** What became of each contested verdict (orchestration.qaContest), in round order. */
+  contests?: Array<"withdrawn" | "upheld" | "conceded" | "unquotable" | "no_source" | "no_reply">;
 }
 
 /** Structural result shape of runDeliverableConsistencyGate (declared locally). */
@@ -763,6 +765,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
         ...qaFlawsForAudit(gate.flaws),
         ...(gate.repairSkipped ? { repairSkipped: gate.repairSkipped } : {}),
         ...(gate.repairWithheld ? { repairWithheld: true } : {}),
+        ...(gate.contests ? { qaContest: gate.contests } : {}),
         ...(stepsNotRun.length > 0 ? { planStepsNotRun: stepsNotRun.map((step) => step.id) } : {}),
       }, { sessionId: session.id, severity: gate.changed || gate.unverified || stepsNotRun.length > 0 ? "warn" : "info" });
     }

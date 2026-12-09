@@ -100,7 +100,19 @@ prompt.
   scenario (2026-12-08, 5 reps): without the source the multiplied total
   passed 5 of 5; with it, the good answer passed 5 of 5 and the multiplied
   total and the incomplete answer failed 5 of 5 each. The cold verdict call
-  took 18 s at about 17,000 prompt tokens, against 8.5 s in that session. Pure bounded loop in
+  took 18 s at about 17,000 prompt tokens, against 8.5 s in that session.
+  `orchestration.qaContest` (default off, needs the sources) disputes a failing
+  verdict before anything is rewritten. The reviewer's fresh view, with no part
+  of the conversation, is what makes it useful, and also why it can miss a
+  passage in a long source. One short call on the answer's provider looks for
+  passages of the answer or the source that show the flagged statement is
+  supported, quoted word for word. The quotes must be found where the reviewer
+  could read them; then the reviewer judges again with them in front of it, and
+  that verdict decides: a PASS ships the answer as it is, a FAIL goes on to the
+  repair. In session 04d6ccd2 a figure the source held was called invented, and
+  the rewrite ran 91 s and was thrown away. The audit row records each contest
+  as `qaContest` (withdrawn, upheld, conceded, unquotable, no_source, no_reply);
+  `qa:verdict-eval --variants sources,sources_contest` measures it. Pure bounded loop in
   [qa-delivery-loop.ts](../packages/core/src/agent/qa-delivery-loop.ts)
   (fail-open, unit-tested); the runtime supplies a synthesis-tier verdict `check`
   and a `forceSynthesis` `improve`, wired into `_runTurn` **after** the existing

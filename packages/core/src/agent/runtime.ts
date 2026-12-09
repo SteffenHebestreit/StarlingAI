@@ -28,8 +28,8 @@ import { filterForcedOrchestrationTools } from "./forced-orchestration-tools.js"
 import { getToolsAsLLMDefs, executeTool, normalizeToolCall, autoApprovingCallback, type ApprovalCallback, type SwarmState, type ToolContext } from "../tools/registry.js";
 import { isToolAllowed } from "../guardrails/tool-tiers.js";
 import { loadTurnPlan, clearTurnPlanForSession, decidePlanContinuation, renderPlanContinuationDirective } from "./turn-plan.js";
-import { runQaDeliveryLoop, parseQaVerdict, resolveQaVerdictStatus, qaRequiresEvidence, buildQaImproveInstruction, buildQaVerdictInstruction, QA_VERDICT_SYSTEM_PROMPT, type QaVerdict, type QaVerdictStatus } from "./qa-delivery-loop.js";
-import { formatQaSourceBlock } from "./qa-source-block.js";
+import { runQaDeliveryLoop, parseQaVerdict, resolveQaVerdictStatus, qaRequiresEvidence, buildQaImproveInstruction, buildQaVerdictInstruction, QA_VERDICT_SYSTEM_PROMPT, buildQaContestBlock, buildQaContestInstruction, parseQaContestReply, locateQaContestQuotes, QA_CONTEST_SYSTEM_PROMPT, type QaContestOutcome, type QaContestResult, type QaVerdict, type QaVerdictStatus } from "./qa-delivery-loop.js";
+import { formatQaSourceBlock, QA_SOURCE_HEADER } from "./qa-source-block.js";
 import { formatQaTurnRecord } from "./qa-turn-record.js";
 import type { TurnUserWords } from "./delegation-user-words.js";
 import {
@@ -6678,7 +6678,7 @@ async function runQaDeliveryGate(
   requireEvidence = false,
   turnUserWords?: TurnUserWords,
   plannedWorkNotRun = false,
-): Promise<{ answer: string; changed: boolean; rounds: number; passed: boolean; status: QaVerdictStatus; evidence?: string; artifactProbeStatus: ArtifactProbeStatus; artifactProbeCount: number; escalated: boolean; unverified: boolean; noVerdict?: boolean; flaws?: string[]; repairSkipped?: "answer_exceeds_repair_budget" | "plan_steps_not_run"; repairWithheld?: boolean }> {
+): Promise<{ answer: string; changed: boolean; rounds: number; passed: boolean; status: QaVerdictStatus; evidence?: string; artifactProbeStatus: ArtifactProbeStatus; artifactProbeCount: number; escalated: boolean; unverified: boolean; noVerdict?: boolean; flaws?: string[]; repairSkipped?: "answer_exceeds_repair_budget" | "plan_steps_not_run"; repairWithheld?: boolean; contests?: QaContestOutcome[] }> {
   const verdictProvider = getChatProviderForTier("synthesis") ?? provider;
 
   // Tool-equipped clean-context judge (orchestration.qaToolJudge): when this turn produced
@@ -6738,7 +6738,37 @@ async function runQaDeliveryGate(
         },
       }));
 
+  // What the last prose verdict was shown, for a contest of it (orchestration.qaContest): its second
+  // look gets the same blocks, and its quotes are checked against the same source. Null when the
+  // last verdict came from elsewhere (a probe, the tool judge), which a quote cannot answer.
+  type ProseVerdictInput = { disputedEvidenceBlock: string; turnRecordBlock: string; sourceBlock: string };
+  let lastProseVerdict: ProseVerdictInput | null = null;
+  const proseVerdict = async (current: string, crit: string[], input: ProseVerdictInput, contestBlock?: string): Promise<QaVerdict> => {
+    const instruction = buildQaVerdictInstruction({
+      criteria: crit,
+      answer: current,
+      requireEvidence: effectiveRequireEvidence,
+      ...input,
+      ...(contestBlock ? { contestBlock } : {}),
+    });
+    const messages: LLMMessage[] = [
+      { role: "system", content: QA_VERDICT_SYSTEM_PROMPT },
+      { role: "user", content: instruction },
+    ];
+    const abort = new AbortController();
+    const stopFollowing = followSteeringInterrupt(abort);
+    try {
+      const resp = await timedQaModelCall(() => runWithCallAttribution({ callSite: "qa", agentName: "qa_verdict" }, () =>
+        verdictProvider.complete(messages, [], abort.signal, qaVerdictCallOptions())));
+      return parseQaVerdict(resp.content ?? "");
+    } finally {
+      stopFollowing();
+      abort.abort();
+    }
+  };
+
   const check = async (current: string, crit: string[]): Promise<QaVerdict> => {
+    lastProseVerdict = null;
     if (signal.aborted) return { pass: true, noVerdict: true }; // fail open on abort — nobody judged it
     // QA-304: deterministic artifact probes run FIRST — no model call. A broken,
     // truncated, or dead artifact is an objective FAIL with reproducible receipts
@@ -6812,29 +6842,44 @@ async function runQaDeliveryGate(
     const sourceBlock = effectiveOrchestration().qaVerdictSeesSources === true
       ? formatQaSourceBlock(session.getHistory(), { sharedFindings: await sharedFindingLines(session.id) })
       : "";
-    const instruction = buildQaVerdictInstruction({
-      criteria: crit,
-      answer: current,
-      requireEvidence: effectiveRequireEvidence,
-      disputedEvidenceBlock,
-      turnRecordBlock,
-      sourceBlock,
-    });
-    const messages: LLMMessage[] = [
-      { role: "system", content: QA_VERDICT_SYSTEM_PROMPT },
-      { role: "user", content: instruction },
-    ];
-    const abort = new AbortController();
-    const stopFollowing = followSteeringInterrupt(abort);
-    try {
-      const resp = await timedQaModelCall(() => runWithCallAttribution({ callSite: "qa", agentName: "qa_verdict" }, () =>
-        verdictProvider.complete(messages, [], abort.signal, qaVerdictCallOptions())));
-      return parseQaVerdict(resp.content ?? "");
-    } finally {
-      stopFollowing();
-      abort.abort();
-    }
+    const input: ProseVerdictInput = { disputedEvidenceBlock, turnRecordBlock, sourceBlock };
+    lastProseVerdict = input;
+    return proseVerdict(current, crit, input);
   };
+
+  // orchestration.qaContest: the answer's side disputes a failing verdict with quotes from what the
+  // reviewer read, and the reviewer looks again (qa-delivery-loop.ts QaDeliveryDeps.contest). The
+  // contest runs on the provider that wrote the answer; the second look on the verdict's.
+  const contest = effectiveOrchestration().qaContest === true
+    ? async (current: string, flaws: string, crit: string[]): Promise<QaContestResult> => {
+      const judged = lastProseVerdict;
+      if (!judged?.sourceBlock) return { outcome: "no_source" };
+      if (signal.aborted) return { outcome: "no_reply" };
+      const abort = new AbortController();
+      const stopFollowing = followSteeringInterrupt(abort);
+      let reply: string;
+      try {
+        const resp = await timedQaModelCall(() => runWithCallAttribution({ callSite: "qa", agentName: "qa_contest" }, () =>
+          provider.complete([
+            { role: "system", content: QA_CONTEST_SYSTEM_PROMPT },
+            { role: "user", content: buildQaContestInstruction({ answer: current, flaws, sourceBlock: judged.sourceBlock }) },
+          ], [], abort.signal, qaVerdictCallOptions())));
+        reply = resp.content ?? "";
+      } finally {
+        stopFollowing();
+        abort.abort();
+      }
+      const { quotes, conceded } = parseQaContestReply(reply);
+      if (quotes.length === 0) return { outcome: conceded ? "conceded" : "no_reply" };
+      // Only what the reviewer could read: the answer and the source, without the source's instructions.
+      const located = locateQaContestQuotes(quotes, { answer: current, source: judged.sourceBlock.replace(QA_SOURCE_HEADER, "") });
+      if (!located) return { outcome: "unquotable" };
+      if (signal.aborted) return { outcome: "no_reply" };
+      const verdict = await proseVerdict(current, crit, judged, buildQaContestBlock(flaws, located));
+      if (verdict.noVerdict) return { outcome: "no_reply" };
+      return { outcome: verdict.pass ? "withdrawn" : "upheld", verdict };
+    }
+    : undefined;
 
   // Set when the answer was too long to hand a rewrite whole (answerFitsRepair), so the audit row
   // says why the repair did not run.
@@ -6866,6 +6911,7 @@ async function runQaDeliveryGate(
     shipOnlyConfirmedRepairs: effectiveOrchestration().qaShipUnconfirmedRepairs !== true,
     plannedWorkNotRun,
     ...(escalate ? { escalate } : {}),
+    ...(contest ? { contest } : {}),
   });
 
   // QA-305 answer map: which ledger claims does the shipped answer actually
@@ -6909,6 +6955,7 @@ async function runQaDeliveryGate(
     ...(result.flaws ? { flaws: result.flaws } : {}),
     ...(skippedRepair ? { repairSkipped: skippedRepair } : {}),
     ...(result.repairWithheld ? { repairWithheld: true } : {}),
+    ...(result.contests ? { contests: result.contests } : {}),
   };
 }
 
