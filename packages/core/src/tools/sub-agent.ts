@@ -151,6 +151,7 @@ import { awaitQuorum } from "../agent/delegation-quorum.js";
 import {
   STEERED,
   applyStopAndDrop,
+  applyTell,
   fanOutPauseReport,
   fanOutRunOptions,
   holdPausedFanOut,
@@ -158,6 +159,10 @@ import {
   peekPausedFanOut,
   startCheckpointMember,
   takePausedFanOut,
+  hasTell,
+  tellParameterSchema,
+  tellReportLine,
+  unreadNoteIds,
   untilSettledOrSteered,
   watchSteering,
   type CheckpointMember,
@@ -3639,7 +3644,7 @@ registerTool({
 registerTool({
   name: "run_task_graph",
   description: "Execute a dependency-aware swarm task graph. Ready nodes run in parallel, dependent nodes wait for prerequisites, and failed nodes can fall back to alternative agents. "
-    + "When the user sends a message while nodes run, it returns at once, PAUSED, with the nodes still running and no new one started: call it with resume:true to carry on, with stop or drop for nodes the message makes unwanted.",
+    + "When the user sends a message while nodes run, it returns at once, PAUSED, with the nodes still running and no new one started: call it with resume:true to carry on, with stop or drop for nodes the message makes unwanted and tell for a node that carries on differently.",
   parameters: {
     type: "object",
     properties: {
@@ -3682,13 +3687,14 @@ registerTool({
       resume: { type: "boolean", description: "Carry on with this run's graph that PAUSED for the user's message, instead of starting a new one." },
       stop: { type: "array", items: { type: "string" }, description: "With resume: ids of running nodes to wrap up now, each keeping what it has. A node not started yet is dropped instead." },
       drop: { type: "array", items: { type: "string" }, description: "With resume: ids of nodes the user no longer wants: a running one is cancelled, a finished one's result discarded, one not started never runs; the nodes depending on them go with them." },
+      tell: tellParameterSchema("node"),
     },
   },
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     // A GRAPH THAT PAUSED FOR THE USER'S MESSAGE is carried on, never started over
-    // (agent/steering-checkpoint.ts): its nodes are still running. stop or drop without nodes can
-    // only mean it.
-    const resuming = args["resume"] === true || (!Array.isArray(args["nodes"]) && (Array.isArray(args["stop"]) || Array.isArray(args["drop"])));
+    // (agent/steering-checkpoint.ts): its nodes are still running. stop, drop or tell without nodes
+    // can only mean it.
+    const resuming = args["resume"] === true || (!Array.isArray(args["nodes"]) && (Array.isArray(args["stop"]) || Array.isArray(args["drop"]) || hasTell(args)));
     if (resuming) {
       const unit = takePausedFanOut(ctx.sessionId, "run_task_graph");
       if (!unit?.resume) {
@@ -3702,7 +3708,7 @@ registerTool({
         success: false,
         output: "",
         error: "An earlier run_task_graph call is paused with its nodes still running. Carry it on first with run_task_graph({resume:true}), "
-          + "with stop or drop for the nodes the user's message made unwanted, then start new work in another call.",
+          + "with stop or drop for the nodes the user's message made unwanted or tell for one that carries on differently, then start new work in another call.",
       };
     }
     const rawNodes = Array.isArray(args["nodes"]) ? args["nodes"] as TaskGraphNodeInput[] : [];
@@ -4178,11 +4184,23 @@ registerTool({
           droppedNow.push(id);
         }
       }
-      logAudit("steering_checkpoint_resumed", { tool: "run_task_graph", stopped: stoppedNow.length, dropped: droppedNow.length }, { sessionId: callCtx.sessionId, severity: "info" });
+      // After stop and drop: a node this call ends is told nothing, and is not reported as missed.
+      const tell = applyTell(members.values(), resumeArgs);
+      const notTold: string[] = [];
+      for (const id of tell.missed) {
+        if (stoppedNow.includes(id) || droppedNow.includes(id)) continue;
+        if (nodeById.has(id) || id === "*" || id === "all") notTold.push(id);
+        else if (!unknown.includes(id)) unknown.push(id);
+      }
+      logAudit("steering_checkpoint_resumed", { tool: "run_task_graph", stopped: stoppedNow.length, dropped: droppedNow.length, told: tell.told.length }, { sessionId: callCtx.sessionId, severity: "info" });
       holdStarts = false;
       releaseStarts?.();
       const result = await collect(callCtx);
-      return unknown.length > 0 ? { ...result, output: `${result.output}\n\nIgnored — no such node id: ${unknown.join(", ")}.` } : result;
+      const notes = [
+        tellReportLine(tell.told, notTold, unreadNoteIds(members.values())),
+        unknown.length > 0 ? `Ignored — no such node id: ${unknown.join(", ")}.` : "",
+      ].filter(Boolean).join(" ");
+      return notes ? { ...result, output: `${result.output}\n\n${notes}` } : result;
     };
     return collect(ctx);
   },
@@ -5238,7 +5256,7 @@ export function deduplicateRunnableDelegations<T extends { task: string; context
 registerTool({
   name: "parallel_delegate",
   description: "Run multiple independent sub-agent tasks in parallel and collect all results. Use when the orchestrator needs outputs from 2–5 independent partitions. Repeating the same agent is allowed when each task is a distinct partition of the work. Returns all results concatenated with separators. "
-    + "When the user sends a message while tasks run, it returns at once, PAUSED, with the tasks still running: call it with resume:true to collect them, with stop or drop for tasks the message makes unwanted.",
+    + "When the user sends a message while tasks run, it returns at once, PAUSED, with the tasks still running: call it with resume:true to collect them, with stop or drop for tasks the message makes unwanted and tell for a task that carries on differently.",
   parameters: {
     type: "object",
     properties: {
@@ -5262,13 +5280,14 @@ registerTool({
       resume: { type: "boolean", description: "Collect the tasks of this run's call that PAUSED for the user's message, instead of starting new ones." },
       stop: { type: "array", items: { type: "string" }, description: "With resume: ids of running tasks to wrap up now, each keeping what it has." },
       drop: { type: "array", items: { type: "string" }, description: "With resume: ids of tasks the user no longer wants: cancelled, and their results discarded." },
+      tell: tellParameterSchema("task"),
     },
   },
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     // A CALL THAT PAUSED FOR THE USER'S MESSAGE is collected, never started over
-    // (agent/steering-checkpoint.ts): its tasks are still running. stop or drop without tasks can
-    // only mean it.
-    const resuming = args["resume"] === true || (!Array.isArray(args["tasks"]) && (Array.isArray(args["stop"]) || Array.isArray(args["drop"])));
+    // (agent/steering-checkpoint.ts): its tasks are still running. stop, drop or tell without tasks
+    // can only mean it.
+    const resuming = args["resume"] === true || (!Array.isArray(args["tasks"]) && (Array.isArray(args["stop"]) || Array.isArray(args["drop"]) || hasTell(args)));
     if (resuming) {
       const unit = takePausedFanOut(ctx.sessionId, "parallel_delegate");
       if (!unit?.resume) {
@@ -5282,7 +5301,7 @@ registerTool({
         success: false,
         output: "",
         error: `An earlier parallel_delegate call is paused with its tasks still running (${[...paused.members.values()].map((member) => `${member.id} ${member.label}`).join("; ")}). `
-          + "Collect it first with parallel_delegate({resume:true}), with stop or drop for the tasks the user's message made unwanted, then delegate new work in another call.",
+          + "Collect it first with parallel_delegate({resume:true}), with stop or drop for the tasks the user's message made unwanted or tell for one that carries on differently, then delegate new work in another call.",
       };
     }
     const tasks = Array.isArray(args["tasks"])
@@ -5571,9 +5590,22 @@ registerTool({
     };
     const resumeParallel: FanOutResume = async (resumeArgs, callCtx) => {
       const { stopped, dropped, unknown } = applyStopAndDrop(members, resumeArgs);
-      logAudit("steering_checkpoint_resumed", { tool: "parallel_delegate", stopped: stopped.length, dropped: dropped.length }, { sessionId: callCtx.sessionId, severity: "info" });
+      // After stop and drop: a task this call ends is told nothing, and is not reported as missed.
+      const tell = applyTell(members, resumeArgs);
+      const known = new Set(members.map((member) => member.id));
+      const notTold: string[] = [];
+      for (const id of tell.missed) {
+        if (stopped.includes(id) || dropped.includes(id)) continue;
+        if (known.has(id) || id === "*" || id === "all") notTold.push(id);
+        else if (!unknown.includes(id)) unknown.push(id);
+      }
+      logAudit("steering_checkpoint_resumed", { tool: "parallel_delegate", stopped: stopped.length, dropped: dropped.length, told: tell.told.length }, { sessionId: callCtx.sessionId, severity: "info" });
       const result = await collect(callCtx);
-      return unknown.length > 0 ? { ...result, output: `${result.output}\n\nIgnored — no such task id: ${unknown.join(", ")}.` } : result;
+      const notes = [
+        tellReportLine(tell.told, notTold, unreadNoteIds(members)),
+        unknown.length > 0 ? `Ignored — no such task id: ${unknown.join(", ")}.` : "",
+      ].filter(Boolean).join(" ");
+      return notes ? { ...result, output: `${result.output}\n\n${notes}` } : result;
     };
     return collect(ctx);
   },

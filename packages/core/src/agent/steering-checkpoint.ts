@@ -2,18 +2,26 @@
  * Steering checkpoints: a fan-out pauses its wait for a message the person typed into the turn.
  *
  * execute_plan, parallel_delegate and run_task_graph wait inside one tool call until every
- * specialist they started has returned. A message typed meanwhile was folded into the specialists'
- * own runs (agent/sub-agent.ts foldNewSteeringIntoRun), but the caller that planned the work read
- * it only when the slowest of them was done: nobody could drop a step the message made pointless,
- * add the one it asked for, or end a run that was now off course. They ran to the end, and the
- * caller planned again over their results.
+ * specialist they started has returned. A message typed meanwhile reached the caller that planned
+ * the work only when the slowest of them was done: nobody could drop a step the message made
+ * pointless, add the one it asked for, or end a run that was now off course. They ran to the end,
+ * and the caller planned again over their results.
  *
  * Here the wait races the message. When one arrives the tool returns at once with what has
  * finished and what is still running, and the running work goes ON: nothing is lost by pausing.
  * The caller reads the message at its next step and decides. It can call again to collect, wrap a
  * run up early while keeping what it has (`stop`: the run's windDownSignal), cancel a run and
- * discard its result (`drop`: the run's abort signal), or re-record the plan, which keeps the
- * results and the runs of the steps it leaves unchanged (tools/turn-plan-tool.ts).
+ * discard its result (`drop`: the run's abort signal), send a run a note on what changes for it
+ * (`tell`: the run's callerNotes), or re-record the plan, which keeps the results and the runs of
+ * the steps it leaves unchanged (tools/turn-plan-tool.ts).
+ *
+ * THE CALLER IS THE ONLY READER. The pieces of such a fan-out do not read the user's message
+ * themselves (fanOutRunOptions): what reaches a running piece is the caller's note, about that
+ * piece. The message used to be folded into every running specialist as well (agent/sub-agent.ts
+ * foldNewSteeringIntoRun), each told to apply it to its own task only. Over two lab measurements
+ * (2026-12-09) the runs that had it folded in wrote another step's work in 25 of 32 cases, and
+ * those that had not in 1 of 10: "drop X, write Y instead" is an instruction, and a run that reads
+ * it writes Y, whatever it is told about whose work Y is.
  *
  * The running work is held here between the two calls, by the caller's session and tool. Nothing
  * runs on unheld: what a caller never collects is cancelled when its run ends, or with the turn.
@@ -28,6 +36,7 @@ import { childLogger } from "../logger.js";
 import { discardRunWrites } from "../swarm/memory.js";
 import { runAsWriter } from "../swarm/run-writes.js";
 import type { ToolContext, ToolResult } from "../tools/registry.js";
+import { FAN_OUT_NOTE_UNREAD_LEAD, FAN_OUT_NOT_TOLD_LEAD, FAN_OUT_TOLD_LEAD } from "./runtime-evidence-dump.js";
 import { rootSessionOf } from "./session-ids.js";
 import { turnSteeringManager } from "./turn-steering.js";
 
@@ -127,6 +136,15 @@ export async function untilSettledOrSteered<T>(work: Promise<T>, watch: Steering
   return Promise.race([work, watch.arrived.then((): typeof STEERED => STEERED)]);
 }
 
+/** Opens the note a fan-out's caller sends to one running piece (the resuming call's `tell`). */
+export const CALLER_NOTE_PREFIX = "[NOTE FROM WHOEVER GAVE YOU THIS TASK — sent while you work]";
+
+/** The notes a fan-out's caller has sent to one piece (CheckpointMember.tell), for the runs doing its work. */
+export interface CallerNotes {
+  /** The notes from position `from` on, oldest first: a run reads on from where it left off. */
+  since(from: number): readonly string[];
+}
+
 /** One piece of work a fan-out started: a plan step, a parallel task, a graph node. */
 export interface CheckpointMember<T> {
   readonly id: string;
@@ -143,24 +161,32 @@ export interface CheckpointMember<T> {
   stop(): void;
   /** Cancel: the run is aborted, and its result and what it shared are discarded. */
   drop(): void;
+  /**
+   * Send the run a note on what changes for it: it reads the note at its next step and carries on.
+   * False when the run has ended or is being ended, and the note went nowhere.
+   */
+  tell(note: string): boolean;
+  /** How many of the caller's notes no run of this piece has read. Once it has settled: never read. */
+  unreadNotes(): number;
 }
 
 /**
  * What a run started from `ctx` takes from a fan-out that pauses for the user's message, for every
  * way a piece runs (a delegated specialist, an ephemeral agent and its architect):
  * - windDownSignal: the caller's request to wrap up (`stop`).
- * - callerDecidesOnSteering: the caller reads the message too and decides what work is added,
- *   dropped or reassigned, so the run applies a message only to how it does its own task
- *   (agent/sub-agent.ts). Acting on the rest as well, a running piece took on the work the message
- *   asked for while its caller delegated the same work again: in the lab both wrote the
- *   replacement text, and the dropped piece wrote it first.
+ * - callerDecidesOnSteering: the caller reads the message and decides what it changes, so the run
+ *   does not read it, and neither do the runs it starts (agent/sub-agent.ts). A running piece that
+ *   read it took on the work the message asked for while its caller planned the same work again:
+ *   in the lab both wrote the replacement text, and the dropped piece wrote it first.
+ * - callerNotes: what the caller tells this piece instead (`tell`).
  */
 export function fanOutRunOptions(
-  ctx: Pick<ToolContext, "_steeringCheckpointOwned" | "windDownSignal">,
-): { windDownSignal?: AbortSignal; callerDecidesOnSteering?: true } {
+  ctx: Pick<ToolContext, "_steeringCheckpointOwned" | "windDownSignal" | "callerNotes">,
+): { windDownSignal?: AbortSignal; callerDecidesOnSteering?: true; callerNotes?: CallerNotes } {
   return {
     ...(ctx.windDownSignal ? { windDownSignal: ctx.windDownSignal } : {}),
     ...(ctx._steeringCheckpointOwned === true && steeringCheckpointsEnabled() ? { callerDecidesOnSteering: true as const } : {}),
+    ...(ctx.callerNotes ? { callerNotes: ctx.callerNotes } : {}),
   };
 }
 
@@ -194,7 +220,16 @@ export function discardFinishedRun(owner: string, tool: CheckpointTool, id: stri
  * Start one member under its own signals: an abort for `drop`, chained to the caller's, and a
  * wind-down for `stop`, chained to the caller's own wind-down so a coordinator asked to wrap up
  * passes it on. The member's context marks it as owned, so a fan-out inside it does not pause for
- * the same message.
+ * the same message, and carries the notes its caller sends it (`tell`). A fan-out tool run as the
+ * piece itself never pauses, so nobody can tell its pieces anything: they read the notes of the
+ * piece they work for, as they take its wind-down.
+ *
+ * A specialist run as the piece reads the notes itself and hands them to nobody: its own tools get
+ * none (ToolContext.callerNotes). A note says what changes for the piece, and a coordinator decides
+ * what that means for the workers it started; handed to each of them, "do C instead of B" would be
+ * done by every one. The cost: a coordinator waiting on its own fan-out reads the note when that
+ * returns, and a run in a container never reads one. Either way the caller is told when a piece
+ * ended with a note unread (unreadNoteIds).
  */
 export function startCheckpointMember<T>(
   id: string,
@@ -207,6 +242,14 @@ export function startCheckpointMember<T>(
   if (tool) rememberRun(ctx.sessionId, tool, id, token);
   const abort = new AbortController();
   const windDown = new AbortController();
+  const notes: string[] = [];
+  let notesRead = 0;
+  const ownNotes: CallerNotes = {
+    since(from) {
+      notesRead = notes.length;
+      return notes.slice(Math.max(0, from));
+    },
+  };
   // The turn's counters are created on the caller's context before the copy, so the member adds to
   // the turn's tally instead of starting one of its own (as tools/sub-agent.ts withTurnGatherRole).
   if (!ctx._turnAgentCounts) ctx._turnAgentCounts = new Map();
@@ -216,6 +259,7 @@ export function startCheckpointMember<T>(
     ...ctx,
     signal: ctx.signal ? AbortSignal.any([ctx.signal, abort.signal]) : abort.signal,
     windDownSignal: ctx.windDownSignal ? AbortSignal.any([ctx.windDownSignal, windDown.signal]) : windDown.signal,
+    callerNotes: ctx.callerNotes ?? ownNotes,
     _steeringCheckpointOwned: true,
   };
   const member: CheckpointMember<T> = {
@@ -236,6 +280,13 @@ export function startCheckpointMember<T>(
       if (!member.settled) abort.abort();
       void discardRunWrites(token);
     },
+    tell(note) {
+      const text = note.trim();
+      if (!text || member.settled || member.ending) return false;
+      notes.push(text);
+      return true;
+    },
+    unreadNotes: () => notes.length - notesRead,
   };
   const promise = runAsWriter(token, () => run(memberCtx)).finally(() => { member.settled = true; });
   // A paused member may settle while nobody awaits it, and a rejection there must not go unhandled.
@@ -396,6 +447,96 @@ export function applyStopAndDrop(
   return { stopped, dropped, unknown };
 }
 
+/** A resuming call's `tell`, read leniently: [{id, note}], or one {id: note} object. */
+function notesOf(value: unknown): Array<{ id: string; note: string }> {
+  const text = (entry: unknown): string => (typeof entry === "string" ? entry.trim() : "");
+  if (Array.isArray(value)) {
+    return value.flatMap((entry) => {
+      if (!entry || typeof entry !== "object") return [];
+      const record = entry as Record<string, unknown>;
+      const id = text(record["id"]);
+      const note = text(record["note"] ?? record["message"] ?? record["text"]);
+      return id && note ? [{ id, note }] : [];
+    });
+  }
+  if (value && typeof value === "object") {
+    return Object.entries(value as Record<string, unknown>).flatMap(([id, note]) => (text(note) ? [{ id: id.trim(), note: text(note) }] : []));
+  }
+  return [];
+}
+
+/** True when a call carries notes for running pieces: with no new work named, it can only mean a paused call. */
+export function hasTell(args: Record<string, unknown>): boolean {
+  return notesOf(args["tell"]).length > 0;
+}
+
+/** The id that names every running piece in a `tell`. */
+const TELL_EVERY_RUNNING = new Set(["*", "all"]);
+
+/**
+ * Apply a resuming call's `tell` to the running members it names ("*" for each of them): each gets
+ * its note at its next step. Ids with no running member come back as `missed`, for the caller to
+ * tell apart (finished, not started, ended by this same call, or unknown).
+ */
+export function applyTell(
+  members: Iterable<CheckpointMember<unknown>>,
+  args: Record<string, unknown>,
+): { told: string[]; missed: string[] } {
+  const all = [...members];
+  const byId = new Map(all.map((member) => [member.id, member]));
+  const told: string[] = [];
+  const missed: string[] = [];
+  for (const { id, note } of notesOf(args["tell"])) {
+    if (TELL_EVERY_RUNNING.has(id) && !byId.has(id)) {
+      const reached = all.filter((member) => member.tell(note)).map((member) => member.id);
+      for (const memberId of reached) {
+        if (!told.includes(memberId)) told.push(memberId);
+      }
+      if (reached.length === 0 && !missed.includes(id)) missed.push(id);
+      continue;
+    }
+    if (byId.get(id)?.tell(note)) {
+      if (!told.includes(id)) told.push(id);
+    } else if (!missed.includes(id)) {
+      missed.push(id);
+    }
+  }
+  return { told, missed: missed.filter((id) => !told.includes(id)) };
+}
+
+/** The pieces that ended without reading a note their caller sent them, for the collecting report. */
+export function unreadNoteIds(members: Iterable<CheckpointMember<unknown>>): string[] {
+  return [...members].filter((member) => member.settled && member.ending !== "drop" && member.unreadNotes() > 0).map((member) => member.id);
+}
+
+/**
+ * What a call says of its `tell` and of notes that went unread, or "" when there is nothing to say.
+ * `notTold` are the ids named that had no running piece.
+ */
+export function tellReportLine(told: readonly string[], notTold: readonly string[], unread: readonly string[]): string {
+  return [
+    told.length > 0 ? `${FAN_OUT_TOLD_LEAD}${told.join(", ")}.` : "",
+    notTold.length > 0 ? `${FAN_OUT_NOT_TOLD_LEAD}${notTold.join(", ")}.` : "",
+    unread.length > 0 ? `${FAN_OUT_NOTE_UNREAD_LEAD}${unread.join(", ")}.` : "",
+  ].filter(Boolean).join(" ");
+}
+
+/** The `tell` parameter of a fan-out tool, in the words of its unit. */
+export function tellParameterSchema(unit: "step" | "task" | "node"): Record<string, unknown> {
+  return {
+    type: "array",
+    items: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: `Id of a RUNNING ${unit}, or "*" for every running one.` },
+        note: { type: "string", description: `What changes for that ${unit}, in words it can act on: it has not read the user's message.` },
+      },
+      required: ["id", "note"],
+    },
+    description: `Notes for running ${unit}s that carry on differently after the user's message: each reads its note at its next action and keeps working.`,
+  };
+}
+
 /**
  * The report of a parallel_delegate or run_task_graph call paused for the user's message: what runs,
  * what finished, what has not started, and the ways on. Collected nothing, so it reports no calls.
@@ -408,7 +549,7 @@ export function fanOutPauseReport(
   const unit = tool === "parallel_delegate" ? "task" : "node";
   const now = Date.now();
   const lines = [
-    `${STEERING_PAUSE_LEAD} the ${unit}s marked running keep working while you read it.`,
+    `${STEERING_PAUSE_LEAD} the ${unit}s marked running keep working while you read it, and have not seen it.`,
     `${unit.toUpperCase()}S:\n${members.map((member) => `  - ${member.id} ${member.label} — ${memberState(member, now)}`).join("\n")}`,
   ];
   if (notStarted.length > 0) {
@@ -419,6 +560,7 @@ export function fanOutPauseReport(
     + `  - It changes nothing about these ${unit}s → ${tool}({resume:true}) collects them${notStarted.length > 0 ? " and runs the rest" : ""}.\n`
     + `  - A running ${unit} should end now and keep what it has → ${tool}({resume:true, stop:["<id>"]}). ${unit[0]!.toUpperCase()}${unit.slice(1)}s no longer wanted → `
     + `${tool}({resume:true, drop:["<id>"]}): cancelled, and their results discarded${tool === "run_task_graph" ? "; the nodes depending on them are dropped with them" : ""}.\n`
+    + `  - A running ${unit} should carry on differently → ${tool}({resume:true, tell:[{id:"<id>", note:"<what changes for it>"}]}): it reads your note and keeps working.\n`
     + "  - Work must be added → resume this call first, then start the new work in another call.\n"
     + `Do NOT write the final answer while a ${unit} you keep is still running.`,
   );

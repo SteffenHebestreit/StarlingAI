@@ -32,7 +32,7 @@ import { bindRequestUserInput, HUMAN_WAIT_RECHECK_MS, trackHumanWaits } from "./
 import { isDeclinedByUser } from "./user-input.js";
 import { getConfig } from "../config/loader.js";
 import { turnSteeringManager } from "./turn-steering.js";
-import { abandonPausedFanOuts } from "./steering-checkpoint.js";
+import { CALLER_NOTE_PREFIX, abandonPausedFanOuts, type CallerNotes } from "./steering-checkpoint.js";
 import { rootSessionOf } from "./session-ids.js";
 import { STEERING_PREFIX } from "./turn-boundary.js";
 import { failedWriteTarget } from "./unwritten-file-claims.js";
@@ -2796,10 +2796,13 @@ export interface SubAgentRunOptions {
   /** Aborted to have the run wrap up after its current step and hand back what it has, as at its
    *  deadline (ToolContext.windDownSignal): a paused fan-out's caller stopped it. */
   windDownSignal?: AbortSignal;
-  /** The run is one piece of a fan-out whose caller decides what the user's message changes about
-   *  the work (agent/steering-checkpoint.ts fanOutRunOptions): the run applies a message to
-   *  its own task only. */
+  /** The run is one piece of a fan-out whose caller reads the user's message and decides what it
+   *  changes (agent/steering-checkpoint.ts fanOutRunOptions): the run does not read the message,
+   *  and neither do the runs it starts. */
   callerDecidesOnSteering?: boolean;
+  /** What that caller tells this piece while it runs (the resuming call's `tell`): read at each
+   *  iteration, from where the run left off. */
+  callerNotes?: CallerNotes;
   approvalCallback?: ToolContext["approvalCallback"];
   onProgress?: (event: SubAgentProgressEvent) => void;
   /** The turn's progress reporter (agent/turn-progress.ts), for the run's own delegations: a coordinator's specialists tell their finishes. */
@@ -4153,6 +4156,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // The steering this run has folded in: its fan-outs pause only for a message it has not read
       // (agent/steering-checkpoint.ts). Read when a tool runs, once the loop has set it up.
       steeringSeenIds: () => steeringSeen,
+      // A piece of a fan-out whose caller reads the user's message: this run does not read it, so
+      // its own fan-outs do not pause for it and the runs it starts do not read it either.
+      ...(opts.callerDecidesOnSteering ? { _steeringCheckpointOwned: true as const } : {}),
     };
 
     // ── A2A: drain any pending messages addressed to this agent ────────────────
@@ -6015,39 +6021,61 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // message reached the orchestrator five minutes later and never reached this run. So each
     // iteration reads the turn's steering log and folds in what this run has not seen. What the
     // orchestrator had already taken when the run started is in its prompt (turnUserWords).
+    //
+    // Not as a piece of a fan-out that pauses for the message (opts.callerDecidesOnSteering): there
+    // the caller reads it at once and decides, and a piece that read it too did the work it asked
+    // for besides its own (agent/steering-checkpoint.ts). Such a piece reads what its caller tells
+    // it instead (opts.callerNotes).
     const steeringRoot = opts.parentSessionId ?? subSessionId;
     const steeringSeen = new Set(turnSteeringManager.turnLogOf(steeringRoot).filter((m) => m.taken).map((m) => m.id));
+    let callerNotesRead = 0;
     const foldNewSteeringIntoRun = (): void => {
       if (!(getConfig().orchestration?.midTurnSteering ?? true)) return;
-      const fresh = turnSteeringManager.turnLogOf(steeringRoot).filter((m) => !steeringSeen.has(m.id));
-      if (fresh.length === 0) return;
+      const fresh = opts.callerDecidesOnSteering
+        ? []
+        : turnSteeringManager.turnLogOf(steeringRoot).filter((m) => !steeringSeen.has(m.id));
+      const fromCaller = opts.callerNotes?.since(callerNotesRead) ?? [];
+      if (fresh.length === 0 && fromCaller.length === 0) return;
       for (const message of fresh) steeringSeen.add(message.id);
-      const note = `${STEERING_PREFIX} The user sent this while you were working on this task. It is their own `
-        + (opts.callerDecidesOnSteering
-          // The caller reads it too, and adds, drops or reassigns the work (agent/steering-checkpoint.ts).
-          ? "instruction. Whoever gave you this task reads it too and decides what work is added, dropped or given "
-            + "to someone else: apply only what it changes about how you do YOUR task, without redoing steps you have "
-            + "finished, and do not take on work it asks for beyond your task.\n"
-          : "instruction: apply it to the REST of your work now — adjust course, drop what it makes irrelevant — "
-            + "without redoing steps you have finished.\n")
-        + fresh.map((message) => `- ${message.text}`).join("\n");
+      callerNotesRead += fromCaller.length;
+      const note = [
+        fresh.length > 0
+          ? `${STEERING_PREFIX} The user sent this while you were working on this task. It is their own `
+            + "instruction: apply it to the REST of your work now — adjust course, drop what it makes irrelevant — "
+            + "without redoing steps you have finished.\n" + fresh.map((message) => `- ${message.text}`).join("\n")
+          : "",
+        fromCaller.length > 0
+          ? `${CALLER_NOTE_PREFIX} It changes how you do this task: apply it to the rest of your work now, `
+            + "without redoing steps you have finished.\n" + fromCaller.map((text) => `- ${text}`).join("\n")
+          : "",
+      ].filter(Boolean).join("\n\n");
       // Strict chat templates reject two user turns in a row: a run that has not answered yet
       // (or just took a correction) gets the note on its last user message instead.
       const last = history.at(-1);
       if (last?.role === "user" && typeof last.content === "string") last.content = `${last.content}\n\n${note}`;
       else history.push({ role: "user", content: note });
-      logAudit("sub_agent_steering_injected", {
-        agentName: opts.agentName,
-        runSessionId: subSessionId,
-        count: fresh.length,
-        iteration: iterations,
-      }, { sessionId: opts.parentSessionId, severity: "info" });
+      if (fresh.length > 0) {
+        logAudit("sub_agent_steering_injected", {
+          agentName: opts.agentName,
+          runSessionId: subSessionId,
+          count: fresh.length,
+          iteration: iterations,
+        }, { sessionId: opts.parentSessionId, severity: "info" });
+      }
+      if (fromCaller.length > 0) {
+        logAudit("sub_agent_caller_note_injected", {
+          agentName: opts.agentName,
+          runSessionId: subSessionId,
+          count: fromCaller.length,
+          iteration: iterations,
+        }, { sessionId: opts.parentSessionId, severity: "info" });
+      }
       opts.onProgress?.({
         agentName: opts.agentName,
         kind: "thinking",
         iteration: iterations,
         activity: "steering",
-        summary: `${opts.agentName} picked up your message`,
+        summary: fresh.length > 0 ? `${opts.agentName} picked up your message` : `${opts.agentName} picked up a change to its task`,
       });
     };
 

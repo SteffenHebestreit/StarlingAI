@@ -39,6 +39,10 @@ import { currentTurnStartIndex } from "../agent/turn-boundary.js";
 import {
   STEERED,
   STEERING_PAUSE_LEAD,
+  applyTell,
+  tellParameterSchema,
+  tellReportLine,
+  unreadNoteIds,
   discardFinishedRun,
   holdPausedFanOut,
   markSteeringAnnounced,
@@ -267,6 +271,7 @@ const PLAN_PAUSE_OPTIONS = "Read the message, then:\n"
   + "  - It changes nothing about these steps → call execute_plan: it waits for the running steps and runs the rest.\n"
   + "  - A running step should end now and keep what it has → execute_plan({stop:[\"<id>\"]}). Steps no longer wanted → "
   + "execute_plan({drop:[\"<id>\"]}): a running one is cancelled, a finished one's result discarded, and the steps depending on them go with them.\n"
+  + "  - A running step should carry on differently → execute_plan({tell:[{id:\"<id>\", note:\"<what changes for it>\"}]}): it reads your note and keeps working.\n"
   + "  - Steps must be added, changed or replaced → record_plan with the revised plan, leaving out what is no longer wanted. A step you keep "
   + "stays in its place under its id, with its description as listed (a note added to it is fine): it keeps its result, or keeps running. "
   + "A step you leave out, or describe otherwise, is cancelled, and a new one runs beside the running ones. "
@@ -876,8 +881,8 @@ registerTool({
     + "the steps that were waiting. Use this instead of re-issuing the plan's steps "
     + "as separate tool calls; the plan's order and parallelism are then actually honoured rather than reconstructed. "
     + "When the user sends a message while steps run, it returns at once, PAUSED, with the steps still running: "
-    + "call it again to carry on, with stop or drop to end steps the message makes unwanted, or call record_plan with the revised "
-    + "plan to add or replace steps beside the ones still running.",
+    + "call it again to carry on, with stop or drop to end steps the message makes unwanted and tell for a step that carries on "
+    + "differently, or call record_plan with the revised plan to add or replace steps beside the ones still running.",
   parameters: {
     type: "object",
     properties: {
@@ -901,6 +906,7 @@ registerTool({
         items: { type: "string" },
         description: "Ids of steps the user no longer wants: a running one is cancelled, a finished one's result is discarded, one not started never runs. Steps depending on them are dropped with them.",
       },
+      tell: tellParameterSchema("step"),
     },
   },
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
@@ -1060,6 +1066,27 @@ registerTool({
       dropStep(step.id, `dropped with ${on ?? "a dropped step"}, which it depends on`);
     }
 
+    // TELL: what the user's message changes for a step that carries on. The running steps have not
+    // read the message (agent/steering-checkpoint.ts), so the note is all a step learns of it. After
+    // stop and drop: a step this call ends is told nothing, and is not reported as missed.
+    const tell = applyTell(inFlight.values(), args);
+    const notTold: string[] = [];
+    for (const id of tell.missed) {
+      if (stoppedNow.includes(id) || droppedNow.includes(id)) continue;
+      if (byId.has(id) || id === "*" || id === "all") notTold.push(id);
+      else if (!unknownIds.includes(id)) unknownIds.push(id);
+    }
+    /** Steps that finished without reading a note sent to them, in this call or the one before. */
+    const noteUnread: string[] = [];
+    if (priorPause) {
+      logAudit("steering_checkpoint_resumed", {
+        tool: "execute_plan",
+        stopped: stoppedNow.length,
+        dropped: droppedNow.length,
+        told: tell.told.length,
+      }, { sessionId: ctx.sessionId, severity: "info" });
+    }
+
     // Steps the delegate budget has deferred. Held out of the frontier rather than breaking the
     // loop: planFrontier hands back ONE step per round unless a parallelGroup widens it, so
     // stopping at the first capped delegate abandoned everything behind it — including `direct`
@@ -1140,6 +1167,7 @@ registerTool({
         const outcomes = await untilSettledOrSteered(Promise.all(members.map((member) => member.promise)), watch);
         if (outcomes === STEERED) { steered = true; break; }
         inFlight.clear();
+        noteUnread.push(...unreadNoteIds(members).filter((id) => statuses.get(id) !== "dropped"));
         for (const [index, { step: ranStep, run }] of outcomes.entries()) {
           // The plan's own step: a run held across a re-recorded plan carries the step it started as.
           const step = byId.get(ranStep.id) ?? ranStep;
@@ -1238,6 +1266,7 @@ registerTool({
       marked.length > 0 ? `${PLAN_MARKED_DONE_LEAD}${marked.join(", ")}.` : "",
       retried.length > 0 ? `${PLAN_RETRIED_LEAD}${retried.join(", ")}.` : "",
       stoppedNow.length > 0 ? `${PLAN_STOPPED_LEAD}${stoppedNow.join(", ")} — each keeps what it has by then.` : "",
+      tellReportLine(tell.told, notTold, noteUnread),
       unknownIds.length > 0 ? `${PLAN_IGNORED_IDS_LEAD}${unknownIds.join(", ")}.` : "",
     ].filter(Boolean).join(" ");
 
@@ -1255,7 +1284,7 @@ registerTool({
         pending: pending.length,
         dropped: droppedSteps.length,
       }, { sessionId: ctx.sessionId, severity: "info" });
-      const pause = [`${STEERING_PAUSE_LEAD} the steps marked RUNNING keep working while you read it. Plan: ${done.length}/${plan.steps.length} step(s) completed.`];
+      const pause = [`${STEERING_PAUSE_LEAD} the steps marked RUNNING keep working while you read it, and have not seen it. Plan: ${done.length}/${plan.steps.length} step(s) completed.`];
       if (running.length > 0) {
         pause.push(`RUNNING:\n${running.map((step) => `  - ${step.id} (${step.kind}${step.agent ? ` ${step.agent}` : ""}) ${step.description} — ${memberState(inFlight.get(step.id)!)}`).join("\n")}`);
       }

@@ -939,10 +939,13 @@ export const OrchestrationSchema = z.object({
   /** With midTurnSteering: a message that arrives while execute_plan, parallel_delegate or
    *  run_task_graph waits on its specialists pauses that wait. The tool returns at once with what
    *  has finished and what is still running, the running work goes on, and the caller reads the
-   *  message and decides: carry on, wrap a run up, drop a run and its result, or re-record the
-   *  plan (unchanged steps keep their results). A dropped run's shared findings and partial
-   *  results are taken back with it (swarm/run-writes.ts). Without it the caller reads the message
-   *  only once every specialist has returned. Default on. */
+   *  message and decides: carry on, wrap a run up, drop a run and its result, tell a run what
+   *  changes for it, or re-record the plan (unchanged steps keep their results). The caller is
+   *  the only reader: the running specialists of such a fan-out do not read the message
+   *  themselves, and learn of it what the caller tells them. A dropped run's shared findings and
+   *  partial results are taken back with it (swarm/run-writes.ts). Without it the caller reads the
+   *  message only once every specialist has returned, and each running specialist reads it
+   *  itself. Default on. */
   steeringCheckpoints: z.boolean().default(true),
   /** When true, a high-stakes or wide plan pauses for human approval in the
    *  operator dock before the orchestrator executes it. Off by default until the

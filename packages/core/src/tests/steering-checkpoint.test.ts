@@ -66,8 +66,11 @@ const { persistTurnPlan, loadTurnPlan, clearTurnPlanForSession } = await import(
 const { carryPlanOutcomes } = await import("../tools/plan-executor.js");
 const { turnSteeringManager } = await import("../agent/turn-steering.js");
 const {
+  applyTell,
   beginTurnFanOuts,
   discardFinishedRun,
+  hasTell,
+  unreadNoteIds,
   endTurnFanOuts,
   resetSteeringCheckpointsForTests,
   startCheckpointMember,
@@ -217,15 +220,60 @@ describe("execute_plan pauses for the user's message", () => {
     await first;
     turnSteeringManager.drain(SESSION, token);
 
-    const second = executePlan({ stop: ["s1"] });
+    // A note for the step this call stops goes nowhere, and is not reported as one that missed.
+    const second = executePlan({ stop: ["s1"], tell: [{ id: "s1", note: "Add the spring values." }] });
     await until(() => dispatched[0]!.ctx.windDownSignal?.aborted === true, "s1 to be asked to wrap up");
     expect(dispatched[0]!.ctx.signal?.aborted).toBe(false);
+    expect(dispatched[0]!.ctx.callerNotes?.since(0)).toEqual([]);
     dispatched[0]!.resolve({ success: true, output: "SERIES-A so far: 12 readings" });
     const result = await second;
 
     expect(result.metadata?.["done"]).toBe(1);
     expect(result.output).toContain("SERIES-A so far: 12 readings");
     expect(result.output).toContain("Asked to wrap up: s1");
+    expect(result.output).not.toContain("Told —");
+    expect(result.output).not.toContain("Not told —");
+  });
+
+  it("tell hands a running step the caller's note; a step that ends first, or is not running, is said so", async () => {
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+      { id: "s2", description: "evaluate series B", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+      { id: "s3", description: "chart both series", kind: "delegate", agent: "chart_designer", dependsOn: ["s1", "s2"] },
+    ]));
+    const first = executePlan();
+    await until(() => dispatched.length === 2, "the parallel group to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "Count the winter readings only.");
+    const paused = await first;
+    // The running steps have not read the message: the caller is told so, and how to pass it on.
+    expect(paused.output).toContain("keep working while you read it, and have not seen it");
+    expect(paused.output).toContain("execute_plan({tell:[{id:\"<id>\", note:\"<what changes for it>\"}]})");
+    turnSteeringManager.drain(SESSION, token);
+
+    const seriesA = dispatched.find((d) => stepOf(d).includes("evaluate series A"))!;
+    const seriesB = dispatched.find((d) => stepOf(d).includes("evaluate series B"))!;
+    expect(seriesA.ctx.callerNotes?.since(0)).toEqual([]);
+    const second = executePlan({ tell: [
+      { id: "s1", note: "Count winter readings only." },
+      { id: "s2", note: "Count winter readings only." },
+      { id: "s3", note: "Chart winter only." },
+      { id: "s9", note: "No such step." },
+    ] });
+    await until(() => seriesA.ctx.callerNotes?.since(0).length === 1, "s1 to be handed its note");
+    // Each step reads its own notes: s1 has read its note above, s2 ends without reading its own.
+    expect(seriesA.ctx.callerNotes?.since(1)).toEqual([]);
+    seriesA.resolve({ success: true, output: "SERIES-A: 9 winter readings" });
+    seriesB.resolve({ success: true, output: "SERIES-B: 17 readings" });
+    await until(() => dispatched.length === 3, "s3 to be dispatched");
+    dispatched[2]!.resolve({ success: true, output: "CHART" });
+    const result = await second;
+
+    expect(result.output).toContain("Told — each reads its note at its next action: s1, s2.");
+    expect(result.output).toContain("Not told — not running, so the note went nowhere: s3.");
+    expect(result.output).toContain("Note not read — finished before reading the note you sent, so check the result against it: s2.");
+    expect(result.output).toContain("Ignored — no such step id: s9.");
+    // The step started after the note was sent is not handed another step's note.
+    expect(dispatched[2]!.ctx.callerNotes?.since(0)).toEqual([]);
   });
 
   it("a plan revised in the same turn keeps an unchanged running step and cancels a removed one", async () => {
@@ -492,6 +540,63 @@ describe("the steering checkpoint watch", () => {
     parent.abort();
     expect(seen[1]!.signal?.aborted).toBe(true);
     expect(other.ending).toBeUndefined();
+  });
+
+  it("a member's tell reaches its run from where the run left off; an ended member takes none", async () => {
+    const seen: ToolContext[] = [];
+    let finish!: () => void;
+    const member = startCheckpointMember("t1", "probe", ctx(), (memberCtx) => { seen.push(memberCtx); return new Promise<number>((r) => { finish = () => r(1); }); });
+    expect(member.tell("  ")).toBe(false);
+    expect(member.tell("Count winter readings only.")).toBe(true);
+    expect(member.unreadNotes()).toBe(1);
+    expect(seen[0]!.callerNotes?.since(0)).toEqual(["Count winter readings only."]);
+    expect(member.unreadNotes()).toBe(0);
+    expect(member.tell("And spring.")).toBe(true);
+    expect(seen[0]!.callerNotes?.since(1)).toEqual(["And spring."]);
+    // A fan-out inside the piece hands its own pieces the piece's notes, as it does the wind-down.
+    const inner: ToolContext[] = [];
+    startCheckpointMember("t1a", "inner probe", seen[0]!, async (memberCtx) => { inner.push(memberCtx); return 1; });
+    expect(inner[0]!.callerNotes?.since(0)).toEqual(["Count winter readings only.", "And spring."]);
+
+    member.stop();
+    expect(member.tell("Too late.")).toBe(false);
+    finish();
+    await member.promise;
+    expect(member.tell("Too late.")).toBe(false);
+    expect(seen[0]!.callerNotes?.since(0)).toHaveLength(2);
+  });
+
+  it("applyTell reaches the running members named, every one for \"*\", and names what it missed", async () => {
+    const hold = () => new Promise<number>(() => {});
+    const running = startCheckpointMember("a", "probe", ctx(), hold);
+    const other = startCheckpointMember("b", "probe", ctx(), hold);
+    const done = startCheckpointMember("c", "probe", ctx(), async () => 1);
+    await done.promise;
+    const members = [running, other, done];
+
+    expect(applyTell(members, { tell: [{ id: "a", note: "one" }, { id: "c", note: "late" }, { id: "zz", note: "nobody" }, { id: "a" }] }))
+      .toEqual({ told: ["a"], missed: ["c", "zz"] });
+    expect(applyTell(members, { tell: [{ id: "*", note: "everyone" }] })).toEqual({ told: ["a", "b"], missed: [] });
+    // One {id: note} object reads the same, and `message` for `note`.
+    expect(applyTell(members, { tell: { b: "two" } })).toEqual({ told: ["b"], missed: [] });
+    expect(applyTell(members, { tell: [{ id: "b", message: "three" }] })).toEqual({ told: ["b"], missed: [] });
+    expect(running.unreadNotes()).toBe(2);
+    expect(other.unreadNotes()).toBe(3);
+    expect(hasTell({ tell: [{ id: "a", note: "x" }] })).toBe(true);
+    expect(hasTell({ tell: [] })).toBe(false);
+    expect(hasTell({})).toBe(false);
+    // Nobody running: "*" reached no one, and says so.
+    running.drop();
+    other.drop();
+    expect(applyTell(members, { tell: [{ id: "*", note: "anyone?" }] })).toEqual({ told: [], missed: ["*"] });
+    // A piece that ended unread is named once it is collected; a dropped one is not, nor one still running.
+    let finish!: () => void;
+    const late = startCheckpointMember("d", "probe", ctx(), () => new Promise<number>((r) => { finish = () => r(1); }));
+    expect(late.tell("for d")).toBe(true);
+    expect(unreadNoteIds([...members, late])).toEqual([]);
+    finish();
+    await late.promise;
+    expect(unreadNoteIds([...members, late])).toEqual(["d"]);
   });
 });
 
