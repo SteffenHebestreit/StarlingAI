@@ -185,7 +185,22 @@
       "capabilities": ["blog and editorial writing", "product and marketing copy", "newsletter writing", "press-release drafting", "social-media copy", "user-facing documentation", "brand tone adaptation", "static website generation", "microsite and docs-site authoring", "reveal.js slide-deck generation", "Word (.docx) document authoring", "PowerPoint (.pptx) deck authoring"],
       "tags": ["content", "copywriting", "blog", "newsletter", "marketing", "press-release", "social-media", "documentation", "static-website", "microsite", "docs-site", "presentation", "slide-deck", "reveal.js", "docx", "word", "pptx", "powerpoint"],
       "model": {
-        "enableThinking": false,
+        // Thinking ON since 2026-12-10. It had been off since the blanket "thinking off for
+        // specialists" of 2026-05 on Qwen 3.6, and was never measured on Qwen4. Replayed on
+        // Qwen4 with the writer alone, interleaved runs: without thinking it rewrote its own text
+        // in about 60% of runs (each time fixing English or CJK tokens in its German draft and
+        // often adding new ones) and wrote another plan step's product in 7 of 44. With thinking
+        // (reasoning_effort high, a few hundred to ~3K reasoning characters): 0 of 12 and 0 of 12,
+        // median 35 s against 48 s for a product text, and 64 s against 139 s for a four-page
+        // microsite, built in one generate_website call 5 of 5 (without: page by page into the
+        // per-run limit, the rest written by hand). The German errors themselves stay: they are
+        // the model's. Effort tiers: high and max send "high" on Qwen4, the level measured; low
+        // turns thinking off again, and the 0.3 pin holds for those calls. A thinking call takes
+        // the model profile's sampling and logs the pin as ignored once. Why it was off: at max
+        // effort a writer forced to think once reasoned through its whole completion budget and
+        // wrote nothing (audit 463d6192, Qwen 3.6, see agent/sub-agent-model-config.ts). On Qwen4
+        // its reasoning stayed under ~3K characters in every measured run.
+        "enableThinking": true,
         "temperature": 0.3
       },
       // 14, matching web_coder and backend_coder — the other two agents that hand-build a
