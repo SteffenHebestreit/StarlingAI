@@ -79,8 +79,36 @@ export function takeRunWrites(token: string): RunWrite[] {
   return writes;
 }
 
+/**
+ * The workspace files each run wrote, by token, each named once. A file is not taken back when its
+ * run is dropped: a run may have changed a file that was there before it, and the caller cannot
+ * tell which. It is named instead, so the report on the dropped run does not say its work is gone
+ * while the file is still on disk (steering lab 2026-12-10: the answer called a text "not written"
+ * that the cancelled step had saved). Kept apart from the journals, which a drop empties.
+ */
+const filesByRun = new Map<string, string[]>();
+
+/** Record that the current code wrote `path` to the workspace, for each run it writes as. */
+export function recordRunFile(path: string, chain: readonly string[] = writerChain()): void {
+  for (const token of chain) {
+    let files = filesByRun.get(token);
+    if (!files) {
+      files = [];
+      filesByRun.set(token, files);
+      cap(filesByRun);
+    }
+    if (!files.includes(path)) files.push(path);
+  }
+}
+
+/** The workspace files the run `token` wrote, in the order it first wrote them. */
+export function filesWrittenBy(token: string): readonly string[] {
+  return filesByRun.get(token) ?? [];
+}
+
 /** Reset for tests. */
 export function resetRunWritesForTests(): void {
   journals.clear();
   discarded.clear();
+  filesByRun.clear();
 }

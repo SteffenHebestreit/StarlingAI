@@ -23,8 +23,11 @@ interface Dispatch {
 }
 const dispatched: Dispatch[] = [];
 
-/** What a dispatched step shares as it starts (`now`), and while it unwinds from a cancel (`late`). */
-interface StepShares { now?: Array<[string, string]>; late?: Array<[string, string]>; partial?: string; latePartial?: string }
+/**
+ * What a dispatched step shares as it starts (`now`), and while it unwinds from a cancel (`late`),
+ * and the workspace files it writes as it starts (`files`, recorded as the sub-agent loop records them).
+ */
+interface StepShares { now?: Array<[string, string]>; late?: Array<[string, string]>; partial?: string; latePartial?: string; files?: string[] }
 let sharesOf: (task: string) => StepShares = () => ({});
 
 vi.mock("../tools/registry.js", async (importOriginal) => {
@@ -39,6 +42,8 @@ vi.mock("../tools/registry.js", async (importOriginal) => {
         const memory = await import("../swarm/memory.js");
         const shares = sharesOf(String(args["task"] ?? ""));
         for (const [key, value] of shares.now ?? []) await memory.writeSharedFact(toolCtx.sessionId, key, value);
+        const { recordRunFile } = await import("../swarm/run-writes.js");
+        for (const file of shares.files ?? []) recordRunFile(file);
         if (shares.partial) {
           await memory.appendPartialResult({ sessionId: toolCtx.sessionId, taskId: "t", agentName: String(args["agentName"]), content: shares.partial, ts: "0" });
         }
@@ -62,13 +67,14 @@ vi.mock("../tools/registry.js", async (importOriginal) => {
 const { getTool } = await import("../tools/registry.js");
 await import("../tools/plan-executor.js");
 await import("../tools/turn-plan-tool.js");
-const { persistTurnPlan, loadTurnPlan, clearTurnPlanForSession } = await import("../agent/turn-plan.js");
+const { appendTurnPlanSteps, persistTurnPlan, loadTurnPlan, clearTurnPlanForSession } = await import("../agent/turn-plan.js");
 const { carryPlanOutcomes } = await import("../tools/plan-executor.js");
 const { turnSteeringManager } = await import("../agent/turn-steering.js");
 const {
   applyTell,
   beginTurnFanOuts,
   discardFinishedRun,
+  droppedFilesClause,
   hasTell,
   unreadNoteIds,
   endTurnFanOuts,
@@ -139,8 +145,10 @@ describe("execute_plan pauses for the user's message", () => {
     expect(paused.metadata?.["runningSteps"]).toEqual(["s1"]);
     expect(paused.output).toContain("PAUSED FOR THE USER'S MESSAGE");
     expect(paused.output).toMatch(/RUNNING:\n {2}- s1 /);
-    // Replacing work goes through the plan, so the new step runs beside the running ones.
-    expect(paused.output).toContain("A step you leave out, or describe otherwise, is cancelled, and a new one runs beside the running ones");
+    // New work is added beside the running steps, without listing them again; a rebuilt plan starts
+    // its new steps only once the running ones are done.
+    expect(paused.output).toContain("Work the plan does not have → execute_plan({add:[{description:\"<the step>\", agent:\"<specialist>\"}]}): it starts at once, beside the running steps, which you do not list again.");
+    expect(paused.output).toContain("Its new steps start once the running ones are done.");
     expect(dispatched[0]!.ctx.signal?.aborted).toBe(false);
     expect((await loadTurnPlan(SESSION))?.outcomes?.find((o) => o.id === "s1")?.status).toBe("running");
 
@@ -276,12 +284,144 @@ describe("execute_plan pauses for the user's message", () => {
     expect(dispatched[2]!.ctx.callerNotes?.since(0)).toEqual([]);
   });
 
+  it("add starts a new step at once beside the running ones, and drop with add replaces a step in one call", async () => {
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "write the Nordlicht lantern text", kind: "delegate", agent: "content_writer" },
+      { id: "s2", description: "write the Fjordkessel text", kind: "delegate", agent: "content_writer" },
+      { id: "s3", description: "write the Moosbank text", kind: "delegate", agent: "content_writer" },
+    ]));
+    const first = executePlan();
+    await until(() => dispatched.length === 1, "s1 to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "Drop the Moosbank, write one for the Gletscherbecher instead.");
+    expect((await first).metadata?.["steeringCheckpoint"]).toBe(true);
+    turnSteeringManager.drain(SESSION, token);
+
+    const second = executePlan({
+      drop: ["s3"],
+      add: [{ description: "write the Gletscherbecher text", agent: "content_writer" }],
+      objective: "three product texts: Nordlicht lantern, Fjordkessel, Gletscherbecher",
+    });
+    // The new step starts while s1 still runs; s1 is neither cancelled nor started again.
+    await until(() => dispatched.length === 2, "the added step to be dispatched");
+    const added = dispatched[1]!;
+    expect(stepOf(added)).toBe("STEP s4 — write the Gletscherbecher text");
+    expect(String(added.args["task"])).toContain("three product texts: Nordlicht lantern, Fjordkessel, Gletscherbecher");
+    // It is shown the plan as it stands: the step it replaces is not one of its siblings.
+    expect(String(added.args["context"])).toContain("write the Fjordkessel text");
+    expect(String(added.args["context"])).not.toContain("Moosbank");
+    expect(dispatched[0]!.ctx.signal?.aborted).toBe(false);
+
+    dispatched[0]!.resolve({ success: true, output: "lantern text saved" });
+    added.resolve({ success: true, output: "Gletscherbecher text saved" });
+    await until(() => dispatched.length === 3, "s2 to be dispatched");
+    expect(stepOf(dispatched[2])).toBe("STEP s2 — write the Fjordkessel text");
+    dispatched[2]!.resolve({ success: true, output: "Fjordkessel text saved" });
+    const result = await second;
+
+    expect(result.metadata?.["done"]).toBe(3);
+    expect(result.output).toContain("Gletscherbecher text saved");
+    expect(result.output).toContain("Added to the plan: s4.");
+    expect(dispatched.filter((d) => stepOf(d).includes("Nordlicht"))).toHaveLength(1);
+    const stored = await loadTurnPlan(SESSION);
+    expect(stored?.objective).toBe("three product texts: Nordlicht lantern, Fjordkessel, Gletscherbecher");
+    expect(stored?.outcomes?.map((o) => [o.id, o.status])).toEqual([["s1", "done"], ["s2", "done"], ["s3", "dropped"], ["s4", "done"]]);
+  });
+
+  it("an added step that needs a running step's result waits for it; one the plan cannot run is not added", async () => {
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher" },
+    ]));
+    const first = executePlan();
+    await until(() => dispatched.length === 1, "s1 to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "Chart series A when it is done.");
+    await first;
+    turnSteeringManager.drain(SESSION, token);
+
+    const second = executePlan({
+      add: [
+        { id: "chart", description: "chart series A", agent: "chart_designer", dependsOn: ["s1"] },
+        { description: "chart series C", agent: "chart_designer", dependsOn: ["s9"] },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(dispatched).toHaveLength(1);
+    dispatched[0]!.resolve({ success: true, output: "SERIES-A: 41 readings" });
+    await until(() => dispatched.length === 2, "the chart step to be dispatched");
+    expect(stepOf(dispatched[1])).toBe("STEP chart — chart series A");
+    expect(String(dispatched[1]!.args["task"])).toContain("SERIES-A: 41 readings");
+    dispatched[1]!.resolve({ success: true, output: "chart made" });
+    const result = await second;
+
+    expect(result.metadata?.["done"]).toBe(2);
+    expect(result.output).toContain("Added to the plan: chart.");
+    expect(result.output).toContain("Not added — no description, past the plan's step limit, or depending on a step the plan does not have: 1 step(s).");
+    expect((await loadTurnPlan(SESSION))?.steps.map((step) => step.id)).toEqual(["s1", "chart"]);
+  });
+
+  it("drop names the files a dropped step wrote, which stay; a step that never ran here names none", async () => {
+    sharesOf = (task) => (task.includes("Moosbank") ? { files: ["texts/moosbank.md"] } : task.includes("draft") ? { files: ["texts/draft.md"] } : {});
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "write the Moosbank text", kind: "delegate", agent: "content_writer", parallelGroup: 1 },
+      { id: "s2", description: "write the draft", kind: "delegate", agent: "content_writer", parallelGroup: 1 },
+    ]));
+    const first = executePlan();
+    await until(() => dispatched.length === 2, "both steps to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "The Moosbank is no longer needed.");
+    await first;
+    turnSteeringManager.drain(SESSION, token);
+
+    const moosbank = dispatched.find((d) => stepOf(d).includes("Moosbank"))!;
+    const draft = dispatched.find((d) => stepOf(d).includes("draft"))!;
+    const second = executePlan({ drop: ["s1"] });
+    await until(() => moosbank.ctx.signal?.aborted === true, "s1 to be cancelled");
+    draft.resolve({ success: true, output: "draft saved" });
+    const result = await second;
+    expect(result.output).toContain(
+      "s1 (delegate) write the Moosbank text — dropped at the user's request; any result it had was discarded; the files it wrote stay in the workspace: texts/moosbank.md",
+    );
+
+    // A finished step dropped later names the files of its run.
+    const later = await executePlan({ drop: ["s2"] });
+    expect(later.output).toContain(
+      "s2 (delegate) write the draft — dropped at the user's request; any result it had was discarded; the files it wrote stay in the workspace: texts/draft.md",
+    );
+
+    // A step that never ran here wrote nothing, though an earlier run under its id did.
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "write the Fjordkessel text", kind: "delegate", agent: "content_writer" },
+    ]));
+    const unrun = await executePlan({ drop: ["s1"] });
+    expect(unrun.output).toContain("s1 (delegate) write the Fjordkessel text — dropped at the user's request; any result it had was discarded");
+    expect(unrun.output).not.toContain("moosbank.md");
+  });
+
+  it("a step asked to wrap up that comes back with nothing names the files it wrote", async () => {
+    sharesOf = () => ({ files: ["texts/half-done.md"] });
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "write the Moosbank text", kind: "delegate", agent: "content_writer" },
+    ]));
+    const first = executePlan();
+    await until(() => dispatched.length === 1, "s1 to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "Stop the Moosbank text.");
+    await first;
+    turnSteeringManager.drain(SESSION, token);
+
+    const second = executePlan({ stop: ["s1"] });
+    await until(() => dispatched[0]!.ctx.windDownSignal?.aborted === true, "s1 to be asked to wrap up");
+    dispatched[0]!.resolve({ success: false, output: "", error: "stopped before a result" });
+    const result = await second;
+    expect(result.output).toContain(
+      "s1 (delegate) write the Moosbank text — wrapped up at the user's request before it had a usable result; the files it wrote stay in the workspace: texts/half-done.md",
+    );
+  });
+
   it("a plan revised in the same turn keeps an unchanged running step and cancels a removed one", async () => {
     const turnStartedAt = Date.now() - 1_000;
     const record = (steps: unknown[]) => getTool("record_plan")!.execute(
       { objective: "compare the Nordlicht measurement series", steps },
       ctx({ turnStartedAt }),
     );
+    sharesOf = (task) => (task.includes("series B") ? { files: ["series/b.csv"] } : {});
     const seriesA = { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher", parallelGroup: 1 };
     await record([seriesA, { id: "s2", description: "evaluate series B", kind: "delegate", agent: "researcher", parallelGroup: 1 }]);
     const first = executePlan({}, { turnStartedAt });
@@ -296,6 +436,7 @@ describe("execute_plan pauses for the user's message", () => {
     ]);
     expect(revised.output).toContain("still running, collected by execute_plan: s1");
     expect(revised.output).toContain("cancelled while running, as you changed or removed them: s2");
+    expect(revised.output).toContain("the files they wrote stay in the workspace — s2: series/b.csv");
     const runA = dispatched.find((d) => stepOf(d).includes("evaluate series A"))!;
     const runB = dispatched.find((d) => stepOf(d).includes("evaluate series B"))!;
     expect(runB.ctx.signal?.aborted).toBe(true);
@@ -399,6 +540,30 @@ describe("execute_plan pauses for the user's message", () => {
     expect(dispatched[0]!.ctx.signal?.aborted).toBe(false);
     endTurnFanOuts(SESSION, replacement);
     expect(dispatched[0]!.ctx.signal?.aborted).toBe(true);
+  });
+});
+
+describe("appendTurnPlanSteps", () => {
+  it("gives added steps ids the plan does not use, keeps the plan's own, and refuses one depending on a step the plan lacks, with what depends on it", () => {
+    const plan = basePlan([
+      { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher" },
+      { id: "s2", description: "evaluate series B", kind: "delegate", agent: "researcher" },
+    ]);
+    const { plan: next, added, refused } = appendTurnPlanSteps(plan, [
+      { id: "s1", description: "chart series A", agent: "chart_designer" },
+      { description: "chart series B", agent: "chart_designer", dependsOn: ["s2"] },
+      { id: "w", description: "add the winter values", dependsOn: ["s9"] },
+      { description: "chart the winter values", dependsOn: ["w"] },
+      { description: "  " },
+    ]);
+    expect(added.map((step) => [step.id, step.description, step.dependsOn ?? []])).toEqual([
+      ["s3", "chart series A", []],
+      ["s4", "chart series B", ["s2"]],
+    ]);
+    expect(refused).toBe(3);
+    expect(next.steps.slice(0, 2)).toEqual(plan.steps);
+    expect(next.steps.map((step) => step.id)).toEqual(["s1", "s2", "s3", "s4"]);
+    expect(appendTurnPlanSteps(plan, undefined)).toEqual({ plan, added: [], refused: 0 });
   });
 });
 
@@ -597,6 +762,15 @@ describe("the steering checkpoint watch", () => {
     finish();
     await late.promise;
     expect(unreadNoteIds([...members, late])).toEqual(["d"]);
+  });
+});
+
+describe("droppedFilesClause", () => {
+  it("names up to six files and counts the rest; a piece that wrote none adds nothing", () => {
+    expect(droppedFilesClause([])).toBe("");
+    expect(droppedFilesClause(["a.md"])).toBe("; the files it wrote stay in the workspace: a.md");
+    const eight = ["1.md", "2.md", "3.md", "4.md", "5.md", "6.md", "7.md", "8.md"];
+    expect(droppedFilesClause(eight)).toBe("; the files it wrote stay in the workspace: 1.md, 2.md, 3.md, 4.md, 5.md, 6.md and 2 more");
   });
 });
 

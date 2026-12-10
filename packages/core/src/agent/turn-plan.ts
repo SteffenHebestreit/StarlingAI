@@ -283,6 +283,33 @@ export function normalizeTurnPlan(rawInput: Record<string, unknown>): TurnPlan {
   };
 }
 
+/**
+ * Steps added to a recorded plan while it runs (execute_plan `add`), read the way record_plan reads
+ * its steps. Read together with the plan's own steps, so the ids those hold are reserved first and
+ * the step limit counts them: an added step with no id, or with one the plan already uses, gets the
+ * next free `sN`. The plan's own steps stay as they are. An added step is refused when it depends on
+ * a step the plan does not have (nothing would ever run it), and with it whatever depends on it.
+ */
+export function appendTurnPlanSteps(plan: TurnPlan, rawSteps: unknown): { plan: TurnPlan; added: TurnPlanStep[]; refused: number } {
+  const raw = coerceStepsValue(rawSteps);
+  if (raw.length === 0) return { plan, added: [], refused: 0 };
+  let added = normalizeTurnPlan({ steps: [...plan.steps, ...raw] }).steps.slice(plan.steps.length);
+  for (let shrank = true; shrank;) {
+    const ids = new Set([...plan.steps, ...added].map((step) => step.id));
+    const kept = added.filter((step) => (step.dependsOn ?? []).every((dep) => ids.has(dep)));
+    shrank = kept.length < added.length;
+    added = kept;
+  }
+  if (added.length === 0) return { plan, added, refused: raw.length };
+  const steps = [...plan.steps, ...added];
+  return { plan: { ...plan, steps, wide: plan.wide || countParallelWidth(steps) > 2 }, added, refused: raw.length - added.length };
+}
+
+/** A plan objective as record_plan reads one: trimmed and clamped, empty when there is none. */
+export function readPlanObjective(value: unknown): string {
+  return clampString(value);
+}
+
 /** Largest number of steps sharing one parallelGroup (the planned fan-out width). */
 export function countParallelWidth(steps: TurnPlanStep[]): number {
   const groups = new Map<number, number>();
