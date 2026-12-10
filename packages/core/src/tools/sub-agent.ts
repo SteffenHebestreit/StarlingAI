@@ -165,9 +165,11 @@ import {
   unreadNoteIds,
   untilSettledOrSteered,
   watchSteering,
+  droppedFilesClause,
   type CheckpointMember,
   type FanOutResume,
 } from "../agent/steering-checkpoint.js";
+import { filesWrittenBy } from "../swarm/run-writes.js";
 import { shouldCheckSubAgentDisagreement, checkSubAgentDisagreement } from "../agent/sub-agent-disagreement.js";
 
 // Re-export the agent-routing public surface so existing importers of
@@ -3686,7 +3688,7 @@ registerTool({
       },
       resume: { type: "boolean", description: "Carry on with this run's graph that PAUSED for the user's message, instead of starting a new one." },
       stop: { type: "array", items: { type: "string" }, description: "With resume: ids of running nodes to wrap up now, each keeping what it has. A node not started yet is dropped instead." },
-      drop: { type: "array", items: { type: "string" }, description: "With resume: ids of nodes the user no longer wants: a running one is cancelled, a finished one's result discarded, one not started never runs; the nodes depending on them go with them." },
+      drop: { type: "array", items: { type: "string" }, description: "With resume: ids of nodes the user no longer wants: a running one is cancelled, a finished one's result discarded (files it wrote stay in the workspace), one not started never runs; the nodes depending on them go with them." },
       tell: tellParameterSchema("node"),
     },
   },
@@ -4096,7 +4098,10 @@ registerTool({
       const summary = rawNodes.map((node) => {
         const task = swarmState.tasks[node.id];
         const why = dropped.get(node.id);
-        if (why) return `- ${node.id} [dropped: ${why}] ${task?.selectedAgent ?? node.agentName ?? "unassigned"}`;
+        if (why) {
+          const member = members.get(node.id);
+          return `- ${node.id} [dropped: ${why}${droppedFilesClause(member ? filesWrittenBy(member.token) : [])}] ${task?.selectedAgent ?? node.agentName ?? "unassigned"}`;
+        }
         const reusedMark = reused.has(node.id) ? " (reused prior completed result)" : "";
         return `- ${node.id} [${task?.status ?? "unknown"}] ${task?.selectedAgent ?? node.agentName ?? "unassigned"}${reusedMark}`;
       }).join("\n");
@@ -5279,7 +5284,7 @@ registerTool({
       },
       resume: { type: "boolean", description: "Collect the tasks of this run's call that PAUSED for the user's message, instead of starting new ones." },
       stop: { type: "array", items: { type: "string" }, description: "With resume: ids of running tasks to wrap up now, each keeping what it has." },
-      drop: { type: "array", items: { type: "string" }, description: "With resume: ids of tasks the user no longer wants: cancelled, and their results discarded." },
+      drop: { type: "array", items: { type: "string" }, description: "With resume: ids of tasks the user no longer wants: cancelled, and their results discarded (files they wrote stay in the workspace)." },
       tell: tellParameterSchema("task"),
     },
   },
@@ -5444,15 +5449,20 @@ registerTool({
      * failure, and its files, figures and failed calls are not carried up.
      */
     const orch = effectiveOrchestration();
-    const aggregate = async (results: ToolResult[], endings: ReadonlyArray<"stop" | "drop" | undefined> = []): Promise<ToolResult> => {
+    const aggregate = async (
+      results: ToolResult[],
+      endings: ReadonlyArray<"stop" | "drop" | undefined> = [],
+      files: ReadonlyArray<readonly string[]> = [],
+    ): Promise<ToolResult> => {
       const droppedAt = new Set(results.flatMap((result, index) =>
         endings[index] === "drop" || (endings[index] === "stop" && !result.success) ? [index] : []));
       const formatted = results.map((result, index) => {
         const label = dispatchTasks[index]?.agentName ?? `task_${index + 1}`;
         if (droppedAt.has(index)) {
-          return endings[index] === "drop"
-            ? `**[${label}]** (dropped at the user's request; its result was discarded)`
-            : `**[${label}]** (wrapped up at the user's request before it had a usable result)`;
+          const ending = endings[index] === "drop"
+            ? "dropped at the user's request; its result was discarded"
+            : "wrapped up at the user's request before it had a usable result";
+          return `**[${label}]** (${ending}${droppedFilesClause(files[index] ?? [])})`;
         }
         if (result.success) return `**[${label}]**:\n${result.output}`;
         return `**[${label}]** (failed): ${result.error ?? "unknown error"}`;
@@ -5573,7 +5583,9 @@ registerTool({
       } finally {
         watch?.dispose();
       }
-      if (results !== STEERED) return aggregate(results, members.map((member) => member.ending));
+      if (results !== STEERED) {
+        return aggregate(results, members.map((member) => member.ending), members.map((member) => filesWrittenBy(member.token)));
+      }
       holdPausedFanOut(callCtx.sessionId, {
         tool: "parallel_delegate",
         members: new Map(members.map((member) => [member.id, member as CheckpointMember<unknown>])),

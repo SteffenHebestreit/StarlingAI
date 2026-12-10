@@ -83,10 +83,12 @@ writeFileSync(configPath, JSON.stringify({
     analyst: { description: "Evaluates one measurement series.", systemPrompt: "Evaluate the measurement series you are given.", tools: [], maxIterations: 2 },
     surveyor: { description: "Evaluates one measurement series in several steps.", systemPrompt: "Evaluate the measurement series you are given.", tools: ["read_shared_facts"], maxIterations: 8 },
     relay: { description: "Hands a measurement series to an analyst.", systemPrompt: "Relay the evaluation to your analyst.", tools: ["parallel_delegate"], maxIterations: 4 },
+    scribe: { description: "Evaluates one measurement series and saves it.", systemPrompt: "Evaluate the measurement series you are given.", tools: ["write_file"], maxIterations: 4 },
   },
 }), "utf8");
 
 await import("../tools/sub-agent.js");
+await import("../tools/filesystem.js");
 const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
 const { turnSteeringManager } = await import("../agent/turn-steering.js");
 const { resetSteeringCheckpointsForTests } = await import("../agent/steering-checkpoint.js");
@@ -167,12 +169,12 @@ describe("a coordinator's fan-out pauses for the user's message", () => {
     expect(result.output).toContain("41 readings");
   });
 
-  it("parallel_delegate: drop cancels a running worker and discards its result", async () => {
+  it("parallel_delegate: drop cancels a running worker and discards its result, naming the file it saved", async () => {
     coordinatorStep = (call) => {
       if (call === 1) {
         return toolCall("parallel_delegate", { tasks: [
           { agentName: "analyst", task: "Evaluate Nordlicht series A." },
-          { agentName: "analyst", task: "Evaluate Nordlicht series B." },
+          { agentName: "scribe", task: "Evaluate Nordlicht series B." },
         ] });
       }
       if (call === 2) {
@@ -183,14 +185,18 @@ describe("a coordinator's fan-out pauses for the user's message", () => {
     };
     const run = runCoordinator();
     await until(() => workerCalls.length === 2, "both workers to start");
+    // Series B saves its draft, and is evaluating on when the message comes.
+    workerCalls.find((worker) => worker.task.includes("series B"))!.callTool("write_file", { path: "series/b.md", content: "# Series B: 17 readings" });
+    await until(() => workerCalls.length === 3, "series B to go on after saving");
     turnSteeringManager.enqueue(ROOT, "Series B is not needed any more.");
     await run;
 
-    const seriesB = workerCalls.find((worker) => worker.task.includes("series B"))!;
+    const seriesB = workerCalls.filter((worker) => worker.task.includes("series B")).at(-1)!;
     expect(seriesB.signal?.aborted).toBe(true);
     expect(coordinatorConvos[2]).toContain("SERIES-A: 41 readings");
-    expect(coordinatorConvos[2]).toContain("dropped at the user's request");
-    expect(workerCalls).toHaveLength(2);
+    // Its result is discarded, its file is not: the report says where it is, as write_file put it.
+    expect(coordinatorConvos[2]).toContain("(dropped at the user's request; its result was discarded; the files it wrote stay in the workspace: generated/series/b.md)");
+    expect(workerCalls).toHaveLength(3);
   });
 
   it("run_task_graph: no new node starts while paused; resume starts it, drop cancels another", async () => {
@@ -201,7 +207,7 @@ describe("a coordinator's fan-out pauses for the user's message", () => {
       if (call === 1) {
         return toolCall("run_task_graph", { nodes: [
           { id: "a", agentName: "analyst", task: "Evaluate Nordlicht series A." },
-          { id: "b", agentName: "analyst", task: "Evaluate Nordlicht series B." },
+          { id: "b", agentName: "scribe", task: "Evaluate Nordlicht series B." },
           { id: "c", agentName: "analyst", task: "Evaluate Nordlicht series C, building on series A.", dependsOn: ["a"] },
         ] });
       }
@@ -214,6 +220,8 @@ describe("a coordinator's fan-out pauses for the user's message", () => {
     };
     const run = runCoordinator();
     await until(() => workerCalls.length === 2, "a and b to start");
+    workerCalls.find((worker) => worker.task.includes("series B"))!.callTool("write_file", { path: "series/b-graph.md", content: "# Series B" });
+    await until(() => workerCalls.length === 3, "b to go on after saving");
     turnSteeringManager.enqueue(ROOT, "Skip series B.");
     await until(() => coordinatorConvos.length === 2, "the coordinator to read the pause");
     expect(coordinatorConvos[1]).toContain("PAUSED FOR THE USER'S MESSAGE");
@@ -221,15 +229,15 @@ describe("a coordinator's fan-out pauses for the user's message", () => {
     // Series A finishes while the graph is paused: c, which waits on it, does not start yet.
     workerCalls.find((worker) => worker.task.includes("series A"))!.release("SERIES-A: 41 readings");
     await new Promise((r) => setTimeout(r, 100));
-    expect(workerCalls).toHaveLength(2);
+    expect(workerCalls).toHaveLength(3);
     decide();
-    await until(() => workerCalls.length === 3, "c to start after the resume");
+    await until(() => workerCalls.length === 4, "c to start after the resume");
     workerCalls.find((worker) => worker.task.includes("series C"))!.release("SERIES-C: 9 readings");
     await run;
 
-    const seriesB = workerCalls.find((worker) => worker.task.includes("series B"))!;
+    const seriesB = workerCalls.filter((worker) => worker.task.includes("series B")).at(-1)!;
     expect(seriesB.signal?.aborted).toBe(true);
-    expect(coordinatorConvos[2]).toContain("- b [dropped: dropped at the user's request");
+    expect(coordinatorConvos[2]).toContain("- b [dropped: dropped at the user's request; any result it had was discarded; the files it wrote stay in the workspace: generated/series/b-graph.md]");
     // a had finished and c had not started; b was dropped by the same call, so it is not named.
     expect(coordinatorConvos[2]).toContain("Not told — not running, so the note went nowhere: a, c. Ignored — no such node id: x.");
     expect(coordinatorConvos[2]).toContain("- c [completed]");

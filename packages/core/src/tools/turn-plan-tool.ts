@@ -18,6 +18,7 @@ import { planHasDispatchableStep, revisePlanInTurn, stepToolReachable, type Plan
 import { orchestratorTurnChangeState } from "../agent/turn-change-request.js";
 import { getPerTurnToolCallLimit } from "../agent/delegation-response-collapse.js";
 import { turnSteeringManager } from "../agent/turn-steering.js";
+import { namedFiles } from "../agent/steering-checkpoint.js";
 import { deliverableParameterSchema } from "./delegation-artifact-classification.js";
 
 const log = childLogger("tool:record_plan");
@@ -241,6 +242,11 @@ function planRevisionNote(revision: PlanRevision): string {
     revision.stillRunning.length > 0 ? `still running, collected by execute_plan: ${revision.stillRunning.join(", ")}` : "",
     revision.cancelled.length > 0 ? `cancelled while running, as you changed or removed them: ${revision.cancelled.join(", ")}` : "",
     revision.discarded.length > 0 ? `results discarded, as you changed them or what they build on: ${revision.discarded.join(", ")}` : "",
+    // Discarded is the result, not the files: a cancelled step that had saved its text was reported
+    // to the user as "not written" (steering lab 2026-12-10).
+    revision.leftFiles?.length
+      ? `the files they wrote stay in the workspace — ${revision.leftFiles.map(({ id, files }) => `${id}: ${namedFiles(files)}`).join("; ")}`
+      : "",
   ].filter(Boolean);
   return parts.length > 0 ? ` From the plan this replaces — ${parts.join("; ")}.` : "";
 }

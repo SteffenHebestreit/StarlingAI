@@ -214,6 +214,9 @@ export const PLAN_MARKED_DONE_LEAD = "Marked done: ";
 export const PLAN_RETRIED_LEAD = "Retried: ";
 export const PLAN_IGNORED_IDS_LEAD = "Ignored — no such step id: ";
 export const PLAN_STOPPED_LEAD = "Asked to wrap up: ";
+/** What execute_plan says of the steps its call added (`add`), and of those it could not. */
+export const PLAN_ADDED_LEAD = "Added to the plan: ";
+export const PLAN_NOT_ADDED_LEAD = "Not added — no description, past the plan's step limit, or depending on a step the plan does not have: ";
 /**
  * What a fan-out call says of the notes its caller sent to running pieces (`tell`,
  * agent/steering-checkpoint.ts): in the plan report, and after a parallel_delegate or
@@ -316,7 +319,8 @@ export function planReportResultsForDisplay(report: string, facts: PlanReportFac
   if (at < 0) return null;
   let results = text.slice(at + PLAN_RESULTS_HEADING.length);
   const ends = [
-    PLAN_FINAL_STEP_HEADING, PLAN_MARKED_DONE_LEAD, PLAN_RETRIED_LEAD, PLAN_STOPPED_LEAD, FAN_OUT_TOLD_LEAD, FAN_OUT_NOT_TOLD_LEAD,
+    PLAN_FINAL_STEP_HEADING, PLAN_ADDED_LEAD, PLAN_NOT_ADDED_LEAD, PLAN_MARKED_DONE_LEAD, PLAN_RETRIED_LEAD, PLAN_STOPPED_LEAD,
+    FAN_OUT_TOLD_LEAD, FAN_OUT_NOT_TOLD_LEAD,
     FAN_OUT_NOTE_UNREAD_LEAD, PLAN_IGNORED_IDS_LEAD, PLAN_CLOSING_ALL_RAN, PLAN_CLOSING_OUTSTANDING,
   ]
     .map((lead) => results.indexOf(`\n\n${lead}`))

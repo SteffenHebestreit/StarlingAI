@@ -140,6 +140,7 @@ import { isSessionDegraded, registerWardenRunStop } from "./warden.js";
 import { checkSiblingWrite } from "./sibling-write-ownership.js";
 import { isRunInternalWithdrawalReason } from "./run-blocked-tool-reasons.js";
 import { claimAgentMessages, readAllFacts, type AgentMessageClaim } from "../swarm/memory.js";
+import { recordRunFile } from "../swarm/run-writes.js";
 import { sanitizeTranscriptContent } from "./sanitize-response.js";
 import { truncateToolResult, extractKeyFacts, extractedFindingIsLowValue, stripEditorialNotes } from "../tools/result-shaping.js";
 import { inferCompletedRunOutcome, parseFinalAnswerTag, type DelegationDeliverable } from "../tools/delegation-artifact-classification.js";
@@ -8961,6 +8962,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             try {
               noteArtifactWriter(artifactConversation, resolveWorkspaceWritePath(mutatedPath, effectiveWorkspacePath).resolved, opts.agentName);
             } catch { /* outside the workspace: nothing to scope */ }
+            // Named if the fan-out piece this run works for is dropped (swarm/run-writes.ts). The
+            // write tools report the path workspace-relative, as the report names it.
+            recordRunFile(mutatedPath);
           }
 
           // A CACHED READ OF A FILE THAT HAS SINCE CHANGED IS A WRONG ANSWER.

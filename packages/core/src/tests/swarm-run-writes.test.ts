@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it } from "vitest";
  * that roll-back: what it restores, what it leaves alone, and the writes that race it.
  */
 const memory = await import("../swarm/memory.js");
-const { runAsWriter } = await import("../swarm/run-writes.js");
+const { filesWrittenBy, recordRunFile, resetRunWritesForTests, runAsWriter } = await import("../swarm/run-writes.js");
 
 const SESSION = "run-writes-session";
 
@@ -96,5 +96,36 @@ describe("a dropped run's shared writes", () => {
 
     // The delegation reuse trusts this turn's keys as evidence gathered for this request.
     expect([...memory.currentTurnFactKeys(SESSION)]).toEqual(["nordlicht_station"]);
+  });
+});
+
+describe("a run's files", () => {
+  beforeEach(() => resetRunWritesForTests());
+
+  it("are named once each, in the order first written, for the run and every run it works inside", async () => {
+    await runAsWriter("outer", async () => {
+      recordRunFile("texts/moosbank.md");
+      // The inner run's files are the outer run's too.
+      await runAsWriter("inner", async () => {
+        recordRunFile("series/b.csv");
+        recordRunFile("texts/moosbank.md");
+        recordRunFile("series/b.csv");
+      });
+    });
+    // Outside every run: nobody's.
+    recordRunFile("texts/unowned.md");
+
+    expect(filesWrittenBy("outer")).toEqual(["texts/moosbank.md", "series/b.csv"]);
+    expect(filesWrittenBy("inner")).toEqual(["series/b.csv", "texts/moosbank.md"]);
+    expect(filesWrittenBy("nobody")).toEqual([]);
+  });
+
+  it("are still named after the run's shared writes are rolled back", async () => {
+    await runAsWriter("dropped", async () => {
+      await memory.writeSharedFact(SESSION, "series_b_mean", "17.2");
+      recordRunFile("series/b.csv");
+    });
+    await memory.discardRunWrites("dropped");
+    expect(filesWrittenBy("dropped")).toEqual(["series/b.csv"]);
   });
 });

@@ -112,7 +112,7 @@ Every public schema field, where it is declared, and how many production files r
 | `container` | packages/core/src/config/schema.ts:825 | 95 |
 | `contextWindow` | packages/core/src/config/schema.ts:146 | 14 |
 | `control` | packages/core/src/config/schema.ts:1948 | 79 |
-| `coordinatorToolCaps` | packages/core/src/config/schemas/orchestration.ts:977 | 4 |
+| `coordinatorToolCaps` | packages/core/src/config/schemas/orchestration.ts:978 | 4 |
 | `corsAllowedOrigins` | packages/core/src/config/schema.ts:410 | 2 |
 | `cpus` | packages/core/src/config/schema.ts:945 | 11 |
 | `createdAt` | packages/core/src/config/schema.ts:461 | 62 |
@@ -169,7 +169,7 @@ Every public schema field, where it is declared, and how many production files r
 | `dmPolicy` | packages/core/src/config/schemas/channels.ts:18 | 5 |
 | `domain` | packages/core/src/config/schema.ts:1018 | 49 |
 | `driveMinProbability` | packages/core/src/config/schemas/decisions.ts:107 | 1 |
-| `durableApprovals` | packages/core/src/config/schemas/orchestration.ts:969 | 3 |
+| `durableApprovals` | packages/core/src/config/schemas/orchestration.ts:970 | 3 |
 | `durableTaskGraph` | packages/core/src/config/schema.ts:1904 | 4 |
 | `editor` | packages/core/src/config/schema.ts:1643 | 24 |
 | `effectContracts` | packages/core/src/config/schema.ts:1380 | 1 |
@@ -378,9 +378,9 @@ Every public schema field, where it is declared, and how many production files r
 | `perSenderRateLimitCount` | packages/core/src/config/schemas/channels.ts:24 | 5 |
 | `perSenderRateLimitWindowMs` | packages/core/src/config/schemas/channels.ts:26 | 5 |
 | `persistLogins` | packages/core/src/config/schemas/browser.ts:34 | 1 |
-| `perTurnCaps` | packages/core/src/config/schemas/orchestration.ts:980 | 5 |
+| `perTurnCaps` | packages/core/src/config/schemas/orchestration.ts:981 | 5 |
 | `phoneNumberId` | packages/core/src/config/schemas/channels.ts:53 | 6 |
-| `planApproval` | packages/core/src/config/schemas/orchestration.ts:953 | 1 |
+| `planApproval` | packages/core/src/config/schemas/orchestration.ts:954 | 1 |
 | `planDrivenContinuation` | packages/core/src/config/schemas/orchestration.ts:51 | 2 |
 | `planFirst` | packages/core/src/config/schemas/orchestration.ts:21 | 1 |
 | `planRoundFold` | packages/core/src/config/schemas/orchestration.ts:65 | 10 |
@@ -511,7 +511,7 @@ Every public schema field, where it is declared, and how many production files r
 | `stableToolBlock` | packages/core/src/config/schemas/orchestration.ts:792 | 4 |
 | `stagedArtifactBuildDirective` | packages/core/src/config/schemas/orchestration.ts:514 | 1 |
 | `stagedArtifactBuilds` | packages/core/src/config/schemas/orchestration.ts:486 | 1 |
-| `steeringCheckpoints` | packages/core/src/config/schemas/orchestration.ts:949 | 1 |
+| `steeringCheckpoints` | packages/core/src/config/schemas/orchestration.ts:950 | 1 |
 | `steps` | packages/core/src/config/schema.ts:1567 | 123 |
 | `stopPhrases` | packages/core/src/config/schemas/multimodal.ts:276 | 3 |
 | `store` | packages/core/src/config/schema.ts:1895 | 198 |
@@ -523,7 +523,7 @@ Every public schema field, where it is declared, and how many production files r
 | `subAgentMaxTokens` | packages/core/src/config/schemas/effort.ts:33 | 2 |
 | `subAgentPreEvidenceResearchForce` | packages/core/src/config/schemas/orchestration.ts:233 | 1 |
 | `subAgentSynthesisReserveMs` | packages/core/src/config/schemas/orchestration.ts:713 | 2 |
-| `subAgentToolCaps` | packages/core/src/config/schemas/orchestration.ts:973 | 4 |
+| `subAgentToolCaps` | packages/core/src/config/schemas/orchestration.ts:974 | 4 |
 | `subAgentTurnSloMs` | packages/core/src/config/schema.ts:2052 | 4 |
 | `submitSelector` | packages/core/src/config/schema.ts:922 | 5 |
 | `supersedeStaleFacts` | packages/core/src/config/schema.ts:1808 | 1 |
@@ -574,7 +574,7 @@ Every public schema field, where it is declared, and how many production files r
 | `trustProxyHeader` | packages/core/src/config/schema.ts:569 | 1 |
 | `turnTimeoutMs` | packages/core/src/config/schema.ts:404 | 23 |
 | `type` | packages/core/src/config/schema.ts:1106 | 618 |
-| `unbackedActionClaims` | packages/core/src/config/schemas/orchestration.ts:991 | 1 |
+| `unbackedActionClaims` | packages/core/src/config/schemas/orchestration.ts:992 | 1 |
 | `ungroundedFactualAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:166 | 2 |
 | `untrustedContentFrame` | packages/core/src/config/schema.ts:1389 | 1 |
 | `upfrontSourceSensitiveClassifier` | packages/core/src/config/schemas/orchestration.ts:199 | 4 |

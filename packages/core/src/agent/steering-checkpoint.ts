@@ -12,8 +12,9 @@
  * The caller reads the message at its next step and decides. It can call again to collect, wrap a
  * run up early while keeping what it has (`stop`: the run's windDownSignal), cancel a run and
  * discard its result (`drop`: the run's abort signal), send a run a note on what changes for it
- * (`tell`: the run's callerNotes), or re-record the plan, which keeps the results and the runs of
- * the steps it leaves unchanged (tools/turn-plan-tool.ts).
+ * (`tell`: the run's callerNotes), add plan steps that start at once beside the running ones
+ * (execute_plan `add`), or re-record the plan, which keeps the results and the runs of the steps it
+ * leaves unchanged (tools/turn-plan-tool.ts).
  *
  * THE CALLER IS THE ONLY READER. The pieces of such a fan-out do not read the user's message
  * themselves (fanOutRunOptions): what reaches a running piece is the caller's note, about that
@@ -28,13 +29,14 @@
  *
  * A dropped run also takes back what it wrote to the shared channel (swarm/run-writes.ts): each
  * member runs as its own writer, so the findings and partial results of work the person no longer
- * wants do not reach the agents that run next, the answer, or its QA.
+ * wants do not reach the agents that run next, the answer, or its QA. The files it wrote to the
+ * workspace stay, and the report on it names them (droppedFilesClause).
  */
 import { randomUUID } from "node:crypto";
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
 import { discardRunWrites } from "../swarm/memory.js";
-import { runAsWriter } from "../swarm/run-writes.js";
+import { filesWrittenBy, runAsWriter } from "../swarm/run-writes.js";
 import type { ToolContext, ToolResult } from "../tools/registry.js";
 import { FAN_OUT_NOTE_UNREAD_LEAD, FAN_OUT_NOT_TOLD_LEAD, FAN_OUT_TOLD_LEAD } from "./runtime-evidence-dump.js";
 import { rootSessionOf } from "./session-ids.js";
@@ -214,6 +216,30 @@ function rememberRun(owner: string, tool: CheckpointTool, id: string, token: str
 export function discardFinishedRun(owner: string, tool: CheckpointTool, id: string): Promise<void> {
   const token = lastRuns.get(owner)?.get(`${tool}:${id}`);
   return token ? discardRunWrites(token) : Promise.resolve();
+}
+
+/** The workspace files the last run of a fan-out piece wrote, for the report when it is dropped. */
+export function filesOfLastRun(owner: string, tool: CheckpointTool, id: string): readonly string[] {
+  const token = lastRuns.get(owner)?.get(`${tool}:${id}`);
+  return token ? filesWrittenBy(token) : [];
+}
+
+/** How many of a dropped piece's files its report names; the rest are counted. */
+const DROPPED_FILES_SHOWN = 6;
+
+/** A dropped piece's files as its report names them: the first few, and how many more. */
+export function namedFiles(files: readonly string[]): string {
+  const shown = files.slice(0, DROPPED_FILES_SHOWN);
+  const more = files.length - shown.length;
+  return `${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+}
+
+/**
+ * What the report on a dropped piece adds when the piece wrote files: its result is discarded, its
+ * files are not (swarm/run-writes.ts recordRunFile). Empty when it wrote none.
+ */
+export function droppedFilesClause(files: readonly string[]): string {
+  return files.length === 0 ? "" : `; the files it wrote stay in the workspace: ${namedFiles(files)}`;
 }
 
 /**
@@ -559,7 +585,7 @@ export function fanOutPauseReport(
     "Read the message, then:\n"
     + `  - It changes nothing about these ${unit}s → ${tool}({resume:true}) collects them${notStarted.length > 0 ? " and runs the rest" : ""}.\n`
     + `  - A running ${unit} should end now and keep what it has → ${tool}({resume:true, stop:["<id>"]}). ${unit[0]!.toUpperCase()}${unit.slice(1)}s no longer wanted → `
-    + `${tool}({resume:true, drop:["<id>"]}): cancelled, and their results discarded${tool === "run_task_graph" ? "; the nodes depending on them are dropped with them" : ""}.\n`
+    + `${tool}({resume:true, drop:["<id>"]}): cancelled, and their results discarded (files they wrote stay in the workspace)${tool === "run_task_graph" ? "; the nodes depending on them are dropped with them" : ""}.\n`
     + `  - A running ${unit} should carry on differently → ${tool}({resume:true, tell:[{id:"<id>", note:"<what changes for it>"}]}): it reads your note and keeps working.\n`
     + "  - Work must be added → resume this call first, then start the new work in another call.\n"
     + `Do NOT write the final answer while a ${unit} you keep is still running.`,
