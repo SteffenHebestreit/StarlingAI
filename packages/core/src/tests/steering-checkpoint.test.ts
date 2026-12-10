@@ -311,10 +311,11 @@ describe("execute_plan pauses for the user's message", () => {
     expect(String(added.args["context"])).not.toContain("Moosbank");
     expect(dispatched[0]!.ctx.signal?.aborted).toBe(false);
 
+    // s1 done: the plan's next step starts at once, while the added step still runs.
     dispatched[0]!.resolve({ success: true, output: "lantern text saved" });
-    added.resolve({ success: true, output: "Gletscherbecher text saved" });
     await until(() => dispatched.length === 3, "s2 to be dispatched");
     expect(stepOf(dispatched[2])).toBe("STEP s2 — write the Fjordkessel text");
+    added.resolve({ success: true, output: "Gletscherbecher text saved" });
     dispatched[2]!.resolve({ success: true, output: "Fjordkessel text saved" });
     const result = await second;
 
@@ -327,12 +328,13 @@ describe("execute_plan pauses for the user's message", () => {
     expect(stored?.outcomes?.map((o) => [o.id, o.status])).toEqual([["s1", "done"], ["s2", "done"], ["s3", "dropped"], ["s4", "done"]]);
   });
 
-  it("an added step that needs a running step's result waits for it; one the plan cannot run is not added", async () => {
+  it("an added step that needs a running step's result starts once that step is done; one the plan cannot run is not added", async () => {
     await persistTurnPlan(SESSION, basePlan([
-      { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher" },
+      { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+      { id: "s2", description: "evaluate series B", kind: "delegate", agent: "researcher", parallelGroup: 1 },
     ]));
     const first = executePlan();
-    await until(() => dispatched.length === 1, "s1 to be dispatched");
+    await until(() => dispatched.length === 2, "the parallel group to be dispatched");
     turnSteeringManager.enqueue(SESSION, "Chart series A when it is done.");
     await first;
     turnSteeringManager.drain(SESSION, token);
@@ -344,18 +346,106 @@ describe("execute_plan pauses for the user's message", () => {
       ],
     });
     await new Promise((r) => setTimeout(r, 30));
-    expect(dispatched).toHaveLength(1);
-    dispatched[0]!.resolve({ success: true, output: "SERIES-A: 41 readings" });
-    await until(() => dispatched.length === 2, "the chart step to be dispatched");
-    expect(stepOf(dispatched[1])).toBe("STEP chart — chart series A");
-    expect(String(dispatched[1]!.args["task"])).toContain("SERIES-A: 41 readings");
-    dispatched[1]!.resolve({ success: true, output: "chart made" });
+    expect(dispatched).toHaveLength(2);
+    // s1 done: the chart starts at once, while s2 still runs.
+    dispatched.find((d) => stepOf(d).includes("series A"))!.resolve({ success: true, output: "SERIES-A: 41 readings" });
+    await until(() => dispatched.length === 3, "the chart step to be dispatched");
+    expect(stepOf(dispatched[2])).toBe("STEP chart — chart series A");
+    expect(String(dispatched[2]!.args["task"])).toContain("SERIES-A: 41 readings");
+    dispatched[2]!.resolve({ success: true, output: "chart made" });
+    dispatched.find((d) => stepOf(d).includes("series B"))!.resolve({ success: true, output: "SERIES-B: 17 readings" });
     const result = await second;
 
-    expect(result.metadata?.["done"]).toBe(2);
+    expect(result.metadata?.["done"]).toBe(3);
     expect(result.output).toContain("Added to the plan: chart.");
     expect(result.output).toContain("Not added — no description, past the plan's step limit, or depending on a step the plan does not have: 1 step(s).");
-    expect((await loadTurnPlan(SESSION))?.steps.map((step) => step.id)).toEqual(["s1", "chart"]);
+    const stored = await loadTurnPlan(SESSION);
+    expect(stored?.steps.map((step) => step.id)).toEqual(["s1", "s2", "chart"]);
+    expect(stored?.joined).toEqual(["chart"]);
+  });
+
+  it("the plan's own steps keep its order: the step after a parallel group waits for all of it", async () => {
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+      { id: "s2", description: "evaluate series B", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+      { id: "s3", description: "write the comparison", kind: "delegate", agent: "content_writer" },
+    ]));
+    const running = executePlan();
+    await until(() => dispatched.length === 2, "the parallel group to be dispatched");
+    dispatched.find((d) => stepOf(d).includes("series A"))!.resolve({ success: true, output: "SERIES-A: 41 readings" });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(dispatched).toHaveLength(2);
+    dispatched.find((d) => stepOf(d).includes("series B"))!.resolve({ success: true, output: "SERIES-B: 17 readings" });
+    await until(() => dispatched.length === 3, "s3 to be dispatched");
+    dispatched[2]!.resolve({ success: true, output: "comparison written" });
+    expect((await running).metadata?.["done"]).toBe(3);
+  });
+
+  it("a step added in an earlier call still runs beside the plan after another pause", async () => {
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "write the Nordlicht lantern text", kind: "delegate", agent: "content_writer" },
+      { id: "s2", description: "write the Fjordkessel text", kind: "delegate", agent: "content_writer" },
+    ]));
+    const first = executePlan();
+    await until(() => dispatched.length === 1, "s1 to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "Also write one for the Gletscherbecher.");
+    await first;
+    turnSteeringManager.drain(SESSION, token);
+
+    const second = executePlan({ add: [{ description: "write the Gletscherbecher text", agent: "content_writer" }] });
+    await until(() => dispatched.length === 2, "the added step to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "Keep them short.");
+    expect((await second).metadata?.["steeringCheckpoint"]).toBe(true);
+    turnSteeringManager.drain(SESSION, token);
+
+    // Collected by a call that added nothing: s2 still starts once s1 is done, beside s3.
+    const progress: Array<{ step?: { id: string }; running?: Array<{ id: string }> }> = [];
+    const third = executePlan({}, { reportProgress: (update: (typeof progress)[number]) => progress.push(update) });
+    dispatched[0]!.resolve({ success: true, output: "lantern text saved" });
+    await until(() => dispatched.length === 3, "s2 to be dispatched");
+    expect(stepOf(dispatched[2])).toBe("STEP s2 — write the Fjordkessel text");
+    dispatched[2]!.resolve({ success: true, output: "Fjordkessel text saved" });
+    await until(() => progress.some((update) => update.step?.id === "s2"), "s2's progress message");
+    // Its progress message names the step a call before this one started, still running.
+    expect(progress.find((update) => update.step?.id === "s2")?.running?.map((step) => step.id)).toEqual(["s3"]);
+    dispatched[1]!.resolve({ success: true, output: "Gletscherbecher text saved" });
+    expect((await third).metadata?.["done"]).toBe(3);
+  });
+
+  it("an added step the plan reaches when nothing else runs starts once", async () => {
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher" },
+    ]));
+    const first = executePlan();
+    await until(() => dispatched.length === 1, "s1 to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "Chart series A when it is done.");
+    await first;
+    turnSteeringManager.drain(SESSION, token);
+
+    const second = executePlan({ add: [{ id: "chart", description: "chart series A", agent: "chart_designer", dependsOn: ["s1"] }] });
+    dispatched[0]!.resolve({ success: true, output: "SERIES-A: 41 readings" });
+    await until(() => dispatched.length === 2, "the chart step to be dispatched");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(dispatched).toHaveLength(2);
+    dispatched[1]!.resolve({ success: true, output: "chart made" });
+    expect((await second).metadata?.["done"]).toBe(2);
+  });
+
+  it("a cancelled turn collects every step it was running, and starts nothing more", async () => {
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "evaluate series A", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+      { id: "s2", description: "evaluate series B", kind: "delegate", agent: "researcher", parallelGroup: 1 },
+      { id: "s3", description: "write the comparison", kind: "delegate", agent: "content_writer" },
+    ]));
+    const turn = new AbortController();
+    const running = executePlan({}, { signal: turn.signal });
+    await until(() => dispatched.length === 2, "the parallel group to be dispatched");
+    turn.abort();
+    const result = await running;
+
+    expect(dispatched).toHaveLength(2);
+    expect((await loadTurnPlan(SESSION))?.outcomes?.map((o) => [o.id, o.status])).toEqual([["s1", "failed"], ["s2", "failed"], ["s3", "pending"]]);
+    expect(result.output).toContain("the turn was cancelled before these ran");
   });
 
   it("drop names the files a dropped step wrote, which stay; a step that never ran here names none", async () => {

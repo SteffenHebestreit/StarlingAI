@@ -936,8 +936,9 @@ registerTool({
       tell: tellParameterSchema("step"),
       add: {
         type: "array",
-        description: "New steps for work the plan does not have yet, in record_plan's step form. Each one that waits on no unfinished step starts at once, "
-          + "beside the steps still running; the steps already in the plan are not listed again. To replace a step, drop it and add its replacement in the same call.",
+        description: "New steps for work the plan does not have yet, in record_plan's step form. Each starts beside the steps still running as soon as "
+          + "the steps in its dependsOn are done (at once when it has none), and holds none of the plan's own steps back; the steps already in the plan "
+          + "are not listed again. To replace a step, drop it and add its replacement in the same call.",
         items: {
           type: "object",
           properties: {
@@ -1169,9 +1170,9 @@ registerTool({
     const mayGather = ctx.turnEvidence?.required === true && await planMayGather(plan, ctx);
     let gatherPointId: string | undefined;
 
-    // A MESSAGE FROM THE USER PAUSES THE WAIT (agent/steering-checkpoint.ts). Checked before each
-    // batch goes out and raced against the batch: the call returns with the batch still running,
-    // and the orchestrator reads the message before anything else is dispatched.
+    // A MESSAGE FROM THE USER PAUSES THE WAIT (agent/steering-checkpoint.ts). Checked before steps
+    // go out and raced against the steps running: the call returns with them still running, and
+    // the orchestrator reads the message before anything else is dispatched.
     const watch = watchSteering(ctx);
     let steered = false;
     let round = 0;
@@ -1185,12 +1186,15 @@ registerTool({
       spent.set(tool, spentOnTurn(tool) + 1);
       return true;
     });
+    // The steps out right now, for each finished step's progress message: statuses hold a step as
+    // running until the loop below collects it, after its progress message went out.
+    const out = new Set(inFlight.keys());
     /** Start `batch` beside whatever runs: each step a member the next message can pause for. */
     const launch = (batch: readonly TurnPlanStep[]): void => {
-      for (const step of batch) statuses.set(step.id, "running");
-      // Which of the batch are still out, for each finished step's progress message: statuses holds
-      // the whole batch as running until every one of them is back.
-      const stillOut = new Set(batch.map((step) => step.id));
+      for (const step of batch) {
+        statuses.set(step.id, "running");
+        out.add(step.id);
+      }
       if (mayGather && gatherPointId === undefined) gatherPointId = batchGatherPoint(batch, ctx);
       // The per-agent repeat cap is 2 per turn, so a parallelGroup of three steps sharing one
       // specialist was refused at the third. Raised for parallel batches only, the same three steps
@@ -1210,84 +1214,107 @@ registerTool({
           step.description,
           withTurnGatherRole(batchCtx, step.id === gatherPointId),
           (memberCtx) => runStep(current, step, results, memberCtx).then((run) => {
-            stillOut.delete(step.id);
+            out.delete(step.id);
             // A dropped step tells nothing: the user cancelled it.
-            if (ctx.reportProgress && !memberCtx.signal?.aborted) reportStepProgress(plan, step, run, statuses, stillOut, ctx.reportProgress);
+            if (ctx.reportProgress && !memberCtx.signal?.aborted) reportStepProgress(plan, step, run, statuses, out, ctx.reportProgress);
             return { step, run };
           }),
           "execute_plan",
         ));
       }
     };
-    // The steps this call added that need nothing unfinished: they start at once, beside the steps
-    // still running. The plan's own next steps start, in its order, when nothing runs.
-    let joining = addition.added.filter((step) =>
-      (statuses.get(step.id) ?? "pending") === "pending" && (step.dependsOn ?? []).every((dep) => statuses.get(dep) === "done"));
+
+    // WHAT STARTS NEXT. The plan's own steps keep its order: its next batch starts once none of its
+    // own steps runs (planFrontier). A step added while it ran (`add`, plan.joined) runs beside it:
+    // it starts as soon as the steps it depends on are done, whatever else runs, and holds none of
+    // the plan's own steps back. Waiting for every running step before starting anything made the
+    // plan's next step wait for an added one too (steering lab 2026-12-10: the next step started
+    // 37 s after the step before it had finished, when the added step did).
+    const joined = new Set(plan.joined ?? []);
+    const startable = (): TurnPlanStep[] => {
+      const planIdle = [...inFlight.keys()].every((id) => joined.has(id));
+      const frontier = planIdle ? planFrontier(plan, statuses, deferred) : undefined;
+      if (frontier) blocked = frontier.blocked;
+      const wanted = (frontier?.batch ?? []).filter((step) => !joined.has(step.id));
+      for (const step of plan.steps) {
+        if (!joined.has(step.id) || deferred.has(step.id) || (statuses.get(step.id) ?? "pending") !== "pending") continue;
+        if ((step.dependsOn ?? []).every((dep) => statuses.get(dep) === "done")) wanted.push(step);
+      }
+      return wanted;
+    };
+
+    /** Take one finished step's outcome into the statuses, the results and the report. */
+    const collect = (member: CheckpointMember<{ step: TurnPlanStep; run: StepRun }>, { step: ranStep, run }: { step: TurnPlanStep; run: StepRun }): void => {
+      inFlight.delete(member.id);
+      out.delete(member.id);
+      if (statuses.get(member.id) !== "dropped") noteUnread.push(...unreadNoteIds([member]));
+      // The plan's own step: a run held across a re-recorded plan carries the step it started as.
+      const step = byId.get(ranStep.id) ?? ranStep;
+      if (statuses.get(step.id) === "dropped") {
+        if (run.call) nestedCalls.push({ ...run.call, success: false });
+        return;
+      }
+      if (run.call) nestedCalls.push(run.call);
+      if (member.ending === "stop" && run.status === "failed") {
+        // Wrapped up at the user's request with nothing usable: what they asked for, not a failure.
+        statuses.set(step.id, "dropped");
+        details.set(step.id, `wrapped up at the user's request before it had a usable result${droppedFilesClause(filesWrittenBy(member.token))}`);
+        results.delete(step.id);
+        if (run.artifacts) artifacts.push(...run.artifacts);
+        return;
+      }
+      if (run.status === "done") dispatchedOk.push(step.id);
+      if (run.status === "manual" && isPartOfTheReply(plan, step)) {
+        statuses.set(step.id, "done");
+        details.set(step.id, "reasoning step — nothing to dispatch; it is the answer you write next");
+        replySteps.push(step.id);
+        return;
+      }
+      statuses.set(step.id, run.status);
+      if (member.ending === "stop" && run.status === "done") details.set(step.id, "wrapped up early at the user's request; the result is what it had by then");
+      else if (run.detail) details.set(step.id, run.detail);
+      if (run.result) results.set(step.id, run.result);
+      if (run.artifacts) artifacts.push(...run.artifacts);
+      if (run.toolFailures) specialistToolFailures.push(...run.toolFailures);
+      stepExecutions.add(run.executionMetadata, step.agent);
+      if (run.status === "failed" && run.maskedFigures) maskedSteps.push(step.id);
+      if (run.status === "done" || run.status === "failed") ran.push(step.id);
+    };
 
     try {
-      for (; round < maxRounds; round++) {
+      for (;;) {
         // The turn can be cancelled mid-plan; without this the scheduler walks the rest of it and
-        // dispatches specialists nobody is waiting for any more.
-        if (ctx.signal?.aborted) { exitReason = "aborted"; break; }
-        if (inFlight.size === 0 || joining.length > 0) {
+        // dispatches specialists nobody is waiting for any more. The steps out were cancelled with
+        // it, and what they hand back is collected.
+        if (ctx.signal?.aborted) {
+          exitReason = "aborted";
+          for (const member of [...inFlight.values()]) collect(member, await member.promise);
+          break;
+        }
+        // Each start is a round; past the limit nothing more starts, and what runs is collected.
+        const wanted = round < maxRounds ? startable() : [];
+        if (wanted.length > 0) {
           if (watch?.hasArrived()) { steered = true; break; }
-          const frontier = inFlight.size === 0 ? planFrontier(plan, statuses, deferred) : undefined;
-          if (frontier) blocked = frontier.blocked;
-          const wanted = [...(frontier?.batch ?? [])];
-          for (const step of joining) {
-            if (!wanted.some((other) => other.id === step.id) && (statuses.get(step.id) ?? "pending") === "pending") wanted.push(step);
-          }
-          joining = [];
-          if (wanted.length === 0 && inFlight.size === 0) break;
-
+          round++;
           const batch = affordable(wanted);
           if (batch.length > 0) {
-            if (round === maxRounds - 1) exitReason = "rounds";
+            if (round === maxRounds) exitReason = "rounds";
             launch(batch);
-          } else if (inFlight.size === 0) {
-            continue;
           }
         }
-
+        if (inFlight.size === 0) {
+          // Nothing runs: done, or every step wanted was deferred and the next look skips it.
+          if (wanted.length === 0) break;
+          continue;
+        }
+        // The first step back is collected at once, and what it unblocks starts beside the rest.
         const members = [...inFlight.values()];
-        const outcomes = await untilSettledOrSteered(Promise.all(members.map((member) => member.promise)), watch);
-        if (outcomes === STEERED) { steered = true; break; }
-        inFlight.clear();
-        noteUnread.push(...unreadNoteIds(members).filter((id) => statuses.get(id) !== "dropped"));
-        for (const [index, { step: ranStep, run }] of outcomes.entries()) {
-          // The plan's own step: a run held across a re-recorded plan carries the step it started as.
-          const step = byId.get(ranStep.id) ?? ranStep;
-          const ending = members[index]?.ending;
-          if (statuses.get(step.id) === "dropped") {
-            if (run.call) nestedCalls.push({ ...run.call, success: false });
-            continue;
-          }
-          if (run.call) nestedCalls.push(run.call);
-          if (ending === "stop" && run.status === "failed") {
-            // Wrapped up at the user's request with nothing usable: what they asked for, not a failure.
-            statuses.set(step.id, "dropped");
-            details.set(step.id, `wrapped up at the user's request before it had a usable result${droppedFilesClause(filesWrittenBy(members[index]!.token))}`);
-            results.delete(step.id);
-            if (run.artifacts) artifacts.push(...run.artifacts);
-            continue;
-          }
-          if (run.status === "done") dispatchedOk.push(step.id);
-          if (run.status === "manual" && isPartOfTheReply(plan, step)) {
-            statuses.set(step.id, "done");
-            details.set(step.id, "reasoning step — nothing to dispatch; it is the answer you write next");
-            replySteps.push(step.id);
-            continue;
-          }
-          statuses.set(step.id, run.status);
-          if (ending === "stop" && run.status === "done") details.set(step.id, "wrapped up early at the user's request; the result is what it had by then");
-          else if (run.detail) details.set(step.id, run.detail);
-          if (run.result) results.set(step.id, run.result);
-          if (run.artifacts) artifacts.push(...run.artifacts);
-          if (run.toolFailures) specialistToolFailures.push(...run.toolFailures);
-          stepExecutions.add(run.executionMetadata, step.agent);
-          if (run.status === "failed" && run.maskedFigures) maskedSteps.push(step.id);
-          if (run.status === "done" || run.status === "failed") ran.push(step.id);
-        }
+        const first = await untilSettledOrSteered(
+          Promise.race(members.map((member) => member.promise.then((outcome) => ({ member, outcome })))),
+          watch,
+        );
+        if (first === STEERED) { steered = true; break; }
+        collect(first.member, first.outcome);
       }
     } finally {
       watch?.dispose();
