@@ -106,6 +106,12 @@ export interface TurnPlan {
    * orchestrator did itself from one nobody did. Present only once the executor has run.
    */
   outcomes?: TurnPlanStepOutcome[];
+  /**
+   * The ids of the steps added while the plan ran (execute_plan `add`, appendTurnPlanSteps). They
+   * run beside the plan's own steps, each once the steps it depends on are done, and do not hold
+   * the plan's own order back. A plan recorded anew has none: its steps are all its own.
+   */
+  joined?: string[];
 }
 
 const MAX_STEPS = 12;
@@ -289,6 +295,7 @@ export function normalizeTurnPlan(rawInput: Record<string, unknown>): TurnPlan {
  * the step limit counts them: an added step with no id, or with one the plan already uses, gets the
  * next free `sN`. The plan's own steps stay as they are. An added step is refused when it depends on
  * a step the plan does not have (nothing would ever run it), and with it whatever depends on it.
+ * The added ids are kept in the plan's `joined`, so the steps run beside the plan in later calls too.
  */
 export function appendTurnPlanSteps(plan: TurnPlan, rawSteps: unknown): { plan: TurnPlan; added: TurnPlanStep[]; refused: number } {
   const raw = coerceStepsValue(rawSteps);
@@ -302,7 +309,8 @@ export function appendTurnPlanSteps(plan: TurnPlan, rawSteps: unknown): { plan: 
   }
   if (added.length === 0) return { plan, added, refused: raw.length };
   const steps = [...plan.steps, ...added];
-  return { plan: { ...plan, steps, wide: plan.wide || countParallelWidth(steps) > 2 }, added, refused: raw.length - added.length };
+  const joined = [...(plan.joined ?? []), ...added.map((step) => step.id)];
+  return { plan: { ...plan, steps, joined, wide: plan.wide || countParallelWidth(steps) > 2 }, added, refused: raw.length - added.length };
 }
 
 /** A plan objective as record_plan reads one: trimmed and clamped, empty when there is none. */
