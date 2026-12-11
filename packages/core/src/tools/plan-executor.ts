@@ -455,6 +455,15 @@ interface StepRun {
 }
 
 /**
+ * A step's recorded files or failed calls, each marked with the step whose run made it. The records
+ * name the agent, and a plan often gives several steps to one agent: the report's lists then could
+ * not say which step wrote a file (agent/tool-result-format.ts producedFileLine).
+ */
+function markedWithStep(entries: unknown[], key: "sourceStep" | "step", stepId: string): unknown[] {
+  return entries.map((entry) => (entry && typeof entry === "object" && !Array.isArray(entry) ? { ...entry, [key]: stepId } : entry));
+}
+
+/**
  * What a step dispatches to, or null when it is the orchestrator's own work.
  *
  * All three kinds go out through the normal tool path, so each inherits the tier gate, the
@@ -1260,7 +1269,7 @@ registerTool({
         statuses.set(step.id, "dropped");
         details.set(step.id, `wrapped up at the user's request before it had a usable result${droppedFilesClause(filesWrittenBy(member.token))}`);
         results.delete(step.id);
-        if (run.artifacts) artifacts.push(...run.artifacts);
+        if (run.artifacts) artifacts.push(...markedWithStep(run.artifacts, "sourceStep", step.id));
         return;
       }
       if (run.status === "done") dispatchedOk.push(step.id);
@@ -1274,8 +1283,8 @@ registerTool({
       if (member.ending === "stop" && run.status === "done") details.set(step.id, "wrapped up early at the user's request; the result is what it had by then");
       else if (run.detail) details.set(step.id, run.detail);
       if (run.result) results.set(step.id, run.result);
-      if (run.artifacts) artifacts.push(...run.artifacts);
-      if (run.toolFailures) specialistToolFailures.push(...run.toolFailures);
+      if (run.artifacts) artifacts.push(...markedWithStep(run.artifacts, "sourceStep", step.id));
+      if (run.toolFailures) specialistToolFailures.push(...markedWithStep(run.toolFailures, "step", step.id));
       stepExecutions.add(run.executionMetadata, step.agent);
       if (run.status === "failed" && run.maskedFigures) maskedSteps.push(step.id);
       if (run.status === "done" || run.status === "failed") ran.push(step.id);

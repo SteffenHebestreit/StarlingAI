@@ -505,6 +505,35 @@ describe("execute_plan pauses for the user's message", () => {
     );
   });
 
+  it("a step asked to wrap up whose run comes back unusable hands its recorded file up with its step", async () => {
+    // The one failed run that carries files: its script ran and its figures were made up
+    // (tools/plan-executor.ts runStep). Wrapped up, the step is dropped and the file still goes up.
+    const script = { filename: "count.js", outputPath: "generated/count.js", sourceTool: "write_file", sourceAgent: "coder" };
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "count the Moosbank orders with a script", kind: "delegate", agent: "coder" },
+    ]));
+    const first = executePlan();
+    await until(() => dispatched.length === 1, "s1 to be dispatched");
+    turnSteeringManager.enqueue(SESSION, "Stop the count.");
+    await first;
+    turnSteeringManager.drain(SESSION, token);
+
+    const second = executePlan({ stop: ["s1"] });
+    await until(() => dispatched[0]!.ctx.windDownSignal?.aborted === true, "s1 to be asked to wrap up");
+    dispatched[0]!.resolve({
+      success: true,
+      output: "[coder]: Es gibt [not observed] Bestellungen.",
+      metadata: {
+        agentName: "coder", delegationOutcome: "partial", terminalState: "completed",
+        specialistExecutions: { attempted: 1, failed: 1, succeededWithOutput: 0, unobservedFigures: 1 },
+        artifacts: [script],
+      },
+    });
+    const result = await second;
+    expect(result.output).toContain("s1 (delegate) count the Moosbank orders with a script — wrapped up at the user's request before it had a usable result");
+    expect(result.metadata?.["artifacts"]).toEqual([{ ...script, sourceStep: "s1" }]);
+  });
+
   it("a plan revised in the same turn keeps an unchanged running step and cancels a removed one", async () => {
     const turnStartedAt = Date.now() - 1_000;
     const record = (steps: unknown[]) => getTool("record_plan")!.execute(

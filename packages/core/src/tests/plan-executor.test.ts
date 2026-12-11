@@ -36,6 +36,7 @@ vi.mock("../tools/registry.js", async (importOriginal) => {
 
 const { getTool } = await import("../tools/registry.js");
 await import("../tools/plan-executor.js");
+const { buildModelVisibleToolResult } = await import("../agent/tool-result-format.js");
 const { persistTurnPlan, loadTurnPlan } = await import("../agent/turn-plan.js");
 
 const SESSION = "plan-exec-session";
@@ -320,7 +321,41 @@ describe("execute_plan dispatches each step to the tool that runs that kind", ()
     await persistTurnPlan(SESSION, basePlan([{ id: "s1", description: "build the deck", kind: "delegate" }]));
 
     const result = await run();
-    expect(result.metadata?.["artifacts"]).toEqual([{ path: "deck.html" }]);
+    expect(result.metadata?.["artifacts"]).toEqual([{ path: "deck.html", sourceStep: "s1" }]);
+  });
+
+  it("marks every file and failed call with the step whose run made it, so steps given to one agent are told apart", async () => {
+    // Steering lab 2026-12-10: three steps went to content_writer, the first also wrote the third's
+    // text, and the list said "by content_writer" for each file. The reply gave that file to the
+    // step it belonged to, which had written nothing.
+    const written = (name: string) => ({ outputPath: `generated/${name}.md`, filename: `${name}.md`, sourceTool: "generate_document", sourceAgent: "content_writer" });
+    const refused = { agent: "content_writer", tool: "generate_document", error: "per-run limit reached" };
+    const lantern = written("lantern");
+    respond = (_name, args) => (String(args["task"]).startsWith("STEP s1")
+      ? { success: true, output: "lantern and bench written", metadata: { artifacts: [lantern, written("bench")] } }
+      : String(args["task"]).startsWith("STEP s2")
+        ? { success: true, output: "kettle written", metadata: { artifacts: [written("kettle")], specialistToolFailures: [refused] } }
+        : { success: true, output: "the bench text was already there" });
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "write the lantern text", kind: "delegate", agent: "content_writer", parallelGroup: 1 },
+      { id: "s2", description: "write the kettle text", kind: "delegate", agent: "content_writer", parallelGroup: 1 },
+      { id: "s3", description: "write the bench text", kind: "delegate", agent: "content_writer", parallelGroup: 1 },
+    ]));
+
+    const result = await run();
+
+    const steps = (result.metadata?.["artifacts"] as Array<Record<string, unknown>>).map((file) => [file["filename"], file["sourceStep"]]);
+    expect(steps.sort()).toEqual([["bench.md", "s1"], ["kettle.md", "s2"], ["lantern.md", "s1"]]);
+    expect(result.metadata?.["specialistToolFailures"]).toEqual([{ ...refused, step: "s2" }]);
+    // What the orchestrator reads: the bench text is s1's, and no file is s3's.
+    const frame = buildModelVisibleToolResult("execute_plan", result.output, result.metadata);
+    expect(frame).toContain("- generated/bench.md (generate_document by content_writer in step s1)");
+    expect(frame).toContain("- generated/kettle.md (generate_document by content_writer in step s2)");
+    expect(frame).toContain("- generate_document by content_writer in step s2: per-run limit reached");
+    expect(frame).not.toContain("in step s3)");
+    // The records the steps handed up are not changed in place: the run's own lists stay as they were.
+    expect(lantern).not.toHaveProperty("sourceStep");
+    expect(refused).not.toHaveProperty("step");
   });
 
   it("posts a progress message as each step comes back: what it made, what runs beside it, what is next", async () => {
@@ -374,7 +409,7 @@ describe("execute_plan dispatches each step to the tool that runs that kind", ()
 
     const result = await run();
     expect(result.metadata?.["failed"]).toBe(1);
-    expect(result.metadata?.["specialistToolFailures"]).toEqual([drawFailure, fetchFailure]);
+    expect(result.metadata?.["specialistToolFailures"]).toEqual([{ ...drawFailure, step: "s1" }, { ...fetchFailure, step: "s2" }]);
   });
 
   it("stops at the per-turn delegate cap instead of fanning out past it", async () => {
@@ -1023,7 +1058,7 @@ describe("execute_plan and the code its steps' runs executed", () => {
     expect(result.metadata?.["specialistExecutions"]).toEqual(MASKED);
     expect(result.metadata?.["maskedRuns"]).toEqual([{ agentName: "coder", executions: MASKED, artifacts: [PRIMES] }]);
     // Its file still goes up, to be named as written but not run successfully.
-    expect(result.metadata?.["artifacts"]).toEqual([PRIMES]);
+    expect(result.metadata?.["artifacts"]).toEqual([{ ...PRIMES, sourceStep: "s1" }]);
     // And the turn is told the plan's failure is that step's masked figures and nothing else.
     expect(result.metadata?.["maskedSteps"]).toEqual(["s1"]);
   });
@@ -1095,7 +1130,7 @@ describe("execute_plan and the code its steps' runs executed", () => {
     const result = await run();
 
     expect(result.metadata?.["maskedRuns"]).toEqual([{ agentName: "coder", executions: MASKED, artifacts: [PRIMES] }]);
-    expect(result.metadata?.["artifacts"]).toEqual([PRIMES, REPORT]);
+    expect(result.metadata?.["artifacts"]).toEqual([{ ...PRIMES, sourceStep: "s1" }, { ...REPORT, sourceStep: "s1" }]);
   });
 
   it("control: a step whose script printed is done, carried on, and its record summed", async () => {
