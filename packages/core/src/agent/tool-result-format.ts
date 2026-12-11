@@ -451,7 +451,7 @@ const TOOL_FAILURES_MAX_LINES = 4;
 // The headers, and how the checks that read a whole frame step past the block, are in
 // delegated-run-record.ts.
 
-/** A recorded tool, agent, engine, tier or model is printed only when it reads as a name: a few tokens, no prose or markup. */
+/** A recorded tool, agent, plan step, engine, tier or model is printed only when it reads as a name: a few tokens, no prose or markup. */
 const RECORDED_NAME_RE = /^[\w.:/@+-]+(?: [\w.:/@+-]+){0,5}$/;
 
 function recordedName(value: unknown): string | undefined {
@@ -468,13 +468,20 @@ function singleLine(value: string, maxChars: number): string {
   return flat.length <= maxChars ? flat : `${flat.slice(0, maxChars - 3).trimEnd()}...`;
 }
 
+/**
+ * The step is named beside the agent because the agent alone is not an origin in a plan: with three
+ * steps given to content_writer, "by content_writer" fits each of them. In the steering lab
+ * (2026-12-10) the first of them also wrote another step's text, and the reply said that file came
+ * from the step it belonged to.
+ */
 function producedFileLine(record: ArtifactRecord, frameAgent: string | undefined): string {
   const tool = recordedName(record.sourceTool);
   const agent = recordedName(record.sourceAgent);
+  const step = recordedName(record.sourceStep);
   const engine = recordedName(record.engine);
   const tier = recordedName(record.tier);
   const model = recordedName(record.model);
-  const origin = [tool, agent && agent !== frameAgent ? `by ${agent}` : ""].filter(Boolean).join(" ");
+  const origin = [tool, agent && agent !== frameAgent ? `by ${agent}` : "", step ? `in step ${step}` : ""].filter(Boolean).join(" ");
   const details = [
     engine ? `engine ${engine}` : "",
     tier ? `tier ${tier}` : "",
@@ -498,10 +505,11 @@ function toolFailureLines(failures: unknown, frameAgent: string | undefined, dec
     const tool = recordedName(value["tool"]);
     if (!tool) continue;
     const agent = recordedName(value["agent"]);
+    const step = recordedName(value["step"]);
     const error = typeof value["error"] === "string" ? singleLine(value["error"], 160) : "";
     // The file it meant to write: nothing was written there, so the reply must not name it as saved.
     const target = typeof value["target"] === "string" && value["target"] ? ` (wanted to write ${singleLine(value["target"], 120)}; nothing was written)` : "";
-    const line = `- ${tool}${agent && agent !== frameAgent ? ` by ${agent}` : ""}${target}: ${error || "no error text"}`;
+    const line = `- ${tool}${agent && agent !== frameAgent ? ` by ${agent}` : ""}${step ? ` in step ${step}` : ""}${target}: ${error || "no error text"}`;
     counts.set(line, (counts.get(line) ?? 0) + 1);
   }
   return [...counts].map(([line, count]) => (count > 1 ? `${line} (x${count})` : line));
