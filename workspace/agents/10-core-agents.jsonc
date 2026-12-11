@@ -7,9 +7,14 @@
       "capabilities": ["multi-agent mission execution", "parallel slice partitioning", "task-graph dependency sequencing", "cross-topic result synthesis", "drafting handoff to author specialists", "final quality gating", "acceptance-checklist tracking", "ephemeral agent spin-up"],
       "tags": ["coordination", "orchestration", "parallel", "task-graph", "dependencies", "synthesis", "quality-gate", "acceptance", "mission", "multi-area", "execution"],
       "model": {
-        // Reasoning role: deliberation rung. Explicit effort overrides the
-        // enableThinking toggle below, which predates graded effort and would
-        // otherwise map to "none" (thinking fully off) on Qwen 3.8.
+        // Reasoning role: THIS AGENT THINKS, whatever the toggle below reads. The pinned effort
+        // decides, and on every effort tier: on Qwen4 "medium" goes out as "high" (checked
+        // 2026-12-11 for low, medium, high and max). `enableThinking: false` turns nothing off
+        // here, because a pinned level from medium up overrules it (providers/lmstudio.ts
+        // effortLevelFor, the profile's vetoLevels), and the effort dial leaves a pinned level
+        // alone. The toggle predates graded effort; on its own it would mean "none" (thinking
+        // fully off) on Qwen 3.8 and Qwen4. It stays false because the provider's handling of
+        // this exact pair is what is tested and measured.
         "reasoningEffort": "medium",
         "enableThinking": false
       },
@@ -99,9 +104,14 @@
       "capabilities": ["web source research", "official documentation lookup", "specification and standards discovery", "release-note lookup", "product and comparison research", "cross-source fact-checking", "source-metadata capture for writers", "published security-advisory lookup", "current single-fact lookup (weather, news, match results, lottery numbers, prices and quotes)"],
       "tags": ["research", "web-research", "documentation", "sources", "specifications", "standards", "release-notes", "fact-checking", "comparison-research", "advisory-lookup", "live-facts", "weather", "news"],
       "model": {
-        // Reasoning role: deliberation rung. Explicit effort overrides the
-        // enableThinking toggle below, which predates graded effort and would
-        // otherwise map to "none" (thinking fully off) on Qwen 3.8.
+        // Reasoning role: THIS AGENT THINKS, whatever the toggle below reads. The pinned effort
+        // decides, and on every effort tier: on Qwen4 "medium" goes out as "high" (checked
+        // 2026-12-11 for low, medium, high and max). `enableThinking: false` turns nothing off
+        // here, because a pinned level from medium up overrules it (providers/lmstudio.ts
+        // effortLevelFor, the profile's vetoLevels), and the effort dial leaves a pinned level
+        // alone. The toggle predates graded effort; on its own it would mean "none" (thinking
+        // fully off) on Qwen 3.8 and Qwen4. It stays false because the provider's handling of
+        // this exact pair is what is tested and measured.
         "reasoningEffort": "medium",
         "enableThinking": false
       },
