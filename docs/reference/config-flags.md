@@ -512,7 +512,7 @@ Every public schema field, where it is declared, and how many production files r
 | `stagedArtifactBuildDirective` | packages/core/src/config/schemas/orchestration.ts:514 | 1 |
 | `stagedArtifactBuilds` | packages/core/src/config/schemas/orchestration.ts:486 | 1 |
 | `steeringCheckpoints` | packages/core/src/config/schemas/orchestration.ts:950 | 1 |
-| `steps` | packages/core/src/config/schema.ts:1567 | 123 |
+| `steps` | packages/core/src/config/schema.ts:1567 | 124 |
 | `stopPhrases` | packages/core/src/config/schemas/multimodal.ts:276 | 3 |
 | `store` | packages/core/src/config/schema.ts:1895 | 198 |
 | `stub` | packages/core/src/config/schema.ts:1654 | 35 |
@@ -561,7 +561,7 @@ Every public schema field, where it is declared, and how many production files r
 | `toolName` | packages/core/src/config/schemas/multimodal.ts:17 | 76 |
 | `toolPolicy` | packages/core/src/config/schema.ts:1653 | 1 |
 | `toolRerankMinTools` | packages/core/src/config/schemas/orchestration.ts:703 | 2 |
-| `tools` | packages/core/src/config/schema.ts:1054 | 311 |
+| `tools` | packages/core/src/config/schema.ts:1054 | 312 |
 | `topK` | packages/core/src/config/schema.ts:193 | 7 |
 | `topLogprobs` | packages/core/src/config/schemas/decisions.ts:164 | 7 |
 | `topP` | packages/core/src/config/schema.ts:192 | 5 |
