@@ -534,17 +534,38 @@ function splitKey(key: string, graph: ApiGraph): [string, string] | null {
 }
 
 /**
- * Where a picture goes: "<node>.<input>", or a node alone when it has exactly one input that takes
- * an uploaded picture. The lab's image_creator wrote {"LoadImage": ...} for the 3D template's one
- * picture, was refused, and spent a turn writing "122.image".
+ * What a loader input takes from the workspace: a picture (LoadImage and its kin, ComfyUI's
+ * image_upload) or a 3D model (Load 3D, file_upload). A model goes into the input folder's 3d/,
+ * the only place Load 3D lists.
  */
-function pictureTarget(key: string, graph: ApiGraph, catalog: NodeCatalog): [string, string] | null {
+const UPLOADS = {
+  picture: { flag: "image_upload", folder: "" },
+  model: { flag: "file_upload", folder: "3d/" },
+} as const;
+type UploadKind = keyof typeof UPLOADS;
+
+/** The file types Load 3D (Advanced) reads, a single file each. */
+const MODEL_FILE_TYPES = new Set([".glb", ".gltf", ".obj", ".fbx", ".stl"]);
+
+function uploadKind(id: string, input: string, graph: ApiGraph, catalog: NodeCatalog): UploadKind | null {
+  const def = catalog[graph[id]!.class_type];
+  const config = def ? nodeInputs(def, graph[id]!.inputs).find((entry) => entry.name === input)?.config : undefined;
+  if (!config) return null;
+  return (Object.keys(UPLOADS) as UploadKind[]).find((kind) => config[UPLOADS[kind].flag]) ?? null;
+}
+
+/**
+ * Where a workspace file goes: "<node>.<input>", or a node alone when it has exactly one input
+ * that takes an upload. The lab's image_creator wrote {"LoadImage": ...} for the 3D template's
+ * one picture, was refused, and spent a turn writing "122.image".
+ */
+function uploadTarget(key: string, graph: ApiGraph, catalog: NodeCatalog, param: string): [string, string] | null {
   const split = splitKey(key, graph);
   if (split) return split;
   try {
-    const id = resolveNodeRef(graph, key, "images");
+    const id = resolveNodeRef(graph, key, param);
     const def = catalog[graph[id]!.class_type];
-    const uploads = def ? nodeInputs(def, graph[id]!.inputs).filter((input) => input.config["image_upload"]) : [];
+    const uploads = def ? nodeInputs(def, graph[id]!.inputs).filter((input) => Object.values(UPLOADS).some((kind) => input.config[kind.flag])) : [];
     return uploads.length === 1 ? [id, uploads[0]!.name] : null;
   } catch {
     return null;
@@ -553,7 +574,7 @@ function pictureTarget(key: string, graph: ApiGraph, catalog: NodeCatalog): [str
 
 /** A checkGraph line that names the fix, worth adding to ComfyUI's own refusal. */
 function isFixHint(hint: string): boolean {
-  return hint.includes("closest") || hint.includes("load it with") || hint.includes("comfyui_run's images") || hint.includes("gives one");
+  return hint.includes("closest") || hint.includes("load it with") || hint.includes("comfyui_run's images") || hint.includes("comfyui_run's models") || hint.includes("gives one");
 }
 
 /** "<node>.<input>" a checkGraph line is about ("node 470 (LoadImage).image: ..."). */
@@ -574,15 +595,15 @@ function whereToChange(graph: ApiGraph, catalog: NodeCatalog): string {
 }
 
 /**
- * A workspace picture for a LoadImage input, found the way the agent names it. comfyui_run's answer
- * names a picture by its place ("generated/comfyui/fox_snow_base.png"), and the lab's image_creator
- * gave the next run "fox_snow_base.png": the run failed with ENOENT and the workspace's internal
- * path, the agent tried to repair the workflow by hand, and the upscale it was for never ran.
- * Tried in order: the path as written, the same path where a write puts it, the same path in the
- * folder this tool saves its pictures in, and last a file the person attached under that name
- * (readWorkspaceBinaryFile with the session). Null when none of them is there.
+ * A workspace file for a loader input (a picture, a 3D model), found the way the agent names it.
+ * comfyui_run's answer names a picture by its place ("generated/comfyui/fox_snow_base.png"), and
+ * the lab's image_creator gave the next run "fox_snow_base.png": the run failed with ENOENT and
+ * the workspace's internal path, the agent tried to repair the workflow by hand, and the upscale
+ * it was for never ran. Tried in order: the path as written, the same path where a write puts it,
+ * the same path in the folder this tool saves its files in, and last a file the person attached
+ * under that name (readWorkspaceBinaryFile with the session). Null when none of them is there.
  */
-async function readInputPicture(path: string, ctx: ToolContext): Promise<Awaited<ReturnType<typeof readWorkspaceBinaryFile>> | null> {
+async function readInputFile(path: string, ctx: ToolContext): Promise<Awaited<ReturnType<typeof readWorkspaceBinaryFile>> | null> {
   const names = [
     () => path,
     () => resolveWorkspaceWritePath(path, ctx.workspacePath).relativePath,
@@ -682,8 +703,8 @@ registerTool({
     "Run a ComfyUI workflow and save what it produces (images, video) into the workspace. workflow is a workspace"
     + " workflow file, editor:<name> or template:<name>. prompt says what the picture should show, without naming"
     + " where the workflow keeps its prompt; set changes inputs for this run only; images sends workspace"
-    + " pictures to LoadImage inputs. The same workflow with the same seed gives the same picture again: new_seed"
-    + " rolls every seed.",
+    + " pictures to LoadImage inputs, models sends workspace 3D models to Load 3D inputs. The same workflow with the"
+    + " same seed gives the same picture again: new_seed rolls every seed.",
   parameters: {
     type: "object",
     properties: {
@@ -691,6 +712,7 @@ registerTool({
       prompt: { type: "string", description: "What the picture should show, for this run: written to the workflow's prompt input, wherever it is" },
       set: { type: "object", description: "\"<node>.<input>\": value for this run, the node by id or by a type only one node has, e.g. {\"6.text\": \"a red fox\", \"KSampler.steps\": 30}" },
       images: { type: "object", description: "\"<node id>.<input>\": workspace image path, for LoadImage nodes" },
+      models: { type: "object", description: "\"<node id>.<input>\": workspace 3D model path (.glb, .obj, .stl, .fbx), for Load 3D nodes" },
       new_seed: { type: "boolean", description: "Give every seed a new random value (default false)" },
       output_name: { type: "string", description: "Base name of the saved files" },
     },
@@ -740,13 +762,22 @@ registerTool({
       const completed: string[] = [];
       for (const [id, name] of targets) completed.push(...completeChoices(id, graph[id]!, catalog[graph[id]!.class_type], [name]));
       const uploadFolder = libraryFolder(ctx);
-      for (const [key, path] of Object.entries((args["images"] as Record<string, unknown> | undefined) ?? {})) {
-        const target = pictureTarget(key, graph, catalog);
-        if (!target) return unknownKey("images", key, graph, catalog);
-        if (typeof path !== "string") return fail(`images: "${key}" takes a workspace image path`, { rejectedBeforeEffect: true });
-        const file = await readInputPicture(path, ctx);
-        if (!file) return fail(`images: "${key}": there is no picture ${path} in the workspace. comfyui_run saves its pictures under generated/comfyui/ and names each one in its answer`, { rejectedBeforeEffect: true });
-        graph[target[0]]!.inputs[target[1]] = await uploadInputImage(endpoint, Buffer.from(file.bytes), file.filename, uploadFolder);
+      // Either map reaches either kind of loader: the input decides where the file goes, and a
+      // model named under images still lands in Load 3D's folder.
+      const files = (["images", "models"] as const).flatMap((param) =>
+        Object.entries((args[param] as Record<string, unknown> | undefined) ?? {}).map(([key, path]) => ({ param, key, path })));
+      for (const { param, key, path } of files) {
+        const target = uploadTarget(key, graph, catalog, param);
+        if (!target) return unknownKey(param, key, graph, catalog);
+        const kind = uploadKind(target[0], target[1], graph, catalog) ?? (param === "models" ? "model" : "picture");
+        const noun = kind === "model" ? "3D model" : "picture";
+        if (typeof path !== "string") return fail(`${param}: "${key}" takes a workspace ${kind === "model" ? "3D model" : "image"} path`, { rejectedBeforeEffect: true });
+        if (kind === "model" && !MODEL_FILE_TYPES.has(extname(path).toLowerCase())) {
+          return fail(`${param}: "${key}" is a Load 3D input and takes a 3D model (${[...MODEL_FILE_TYPES].join(", ")}), not ${basename(path)}`, { rejectedBeforeEffect: true });
+        }
+        const file = await readInputFile(path, ctx);
+        if (!file) return fail(`${param}: "${key}": there is no ${noun} ${path} in the workspace. comfyui_run saves its ${kind === "model" ? "3D models" : "pictures"} under generated/comfyui/ and names each one in its answer`, { rejectedBeforeEffect: true });
+        graph[target[0]]!.inputs[target[1]] = await uploadInputImage(endpoint, Buffer.from(file.bytes), file.filename, `${UPLOADS[kind].folder}${uploadFolder}`);
         uploaded.add(`${target[0]}.${target[1]}`);
         changes.push(`${key}=${file.relativePath}`);
       }

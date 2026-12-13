@@ -3,13 +3,13 @@
 # Built for an NVIDIA GPU (docker-compose.gpu.yml adds the reservation). Without a visible
 # CUDA device the entrypoint starts it on the CPU, which works but is too slow to be useful.
 #
-# Pinned on purpose: ComfyUI to a release tag, the one custom node to a reviewed commit.
+# Pinned on purpose: ComfyUI to a release tag, the converter node to a reviewed commit.
 # No ComfyUI-Manager: nothing installs nodes or pulls code at run time. Model files are
 # not in the image; fetch_models.py downloads them into the comfyui-models volume.
 FROM python:3.13-slim-trixie
 
 ARG COMFYUI_REPO=https://github.com/Comfy-Org/ComfyUI.git
-ARG COMFYUI_REF=v0.44.0
+ARG COMFYUI_REF=v0.48.0
 # Converts a workflow saved in the ComfyUI editor into the API format /prompt runs.
 # Reviewed at this commit: pure data transform (json, logging, aiohttp, ComfyUI's nodes),
 # no file, network or process access.
@@ -45,6 +45,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
 COPY entrypoint.sh fetch_models.py models.json /opt/starlingai/
+# Our own workflows, for models no official template uses yet: a folder with no nodes whose
+# example_workflows/ ComfyUI lists at /workflow_templates. The tools offer them as template:<name>.
+COPY starlingai-node /opt/comfyui/custom_nodes/starlingai
 
 RUN useradd --create-home --uid 1000 comfy \
     && mkdir -p /data/output /data/input /data/user /opt/comfyui/models/.downloads /opt/comfyui/temp \

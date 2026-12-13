@@ -143,7 +143,11 @@ export interface ComfyUiTemplate {
   models: string[];
 }
 
-/** The official workflow templates the ComfyUI package serves at /templates. */
+/**
+ * The workflow templates the server offers: the official ones its templates package serves at
+ * /templates, then those custom node folders ship in example_workflows/ (this image's own, from
+ * docker/comfyui/workflows). An official name wins over a shipped one.
+ */
 export async function listTemplates(endpoint: ComfyUiEndpoint): Promise<ComfyUiTemplate[]> {
   const index = await json<unknown>(await request(endpoint, "/templates/index.json"), "Listing ComfyUI's templates failed");
   const templates: ComfyUiTemplate[] = [];
@@ -162,7 +166,43 @@ export async function listTemplates(endpoint: ComfyUiEndpoint): Promise<ComfyUiT
       });
     }
   }
+  const official = new Set(templates.map((t) => t.name));
+  for (const { module, name } of await shippedTemplates(endpoint)) {
+    if (official.has(name)) continue;
+    // What it is comes from the file itself (extra.template); the folder has no index.
+    const about = await readShippedTemplate(endpoint, module, name).then((workflow) => (workflow as { extra?: { template?: Record<string, unknown> } })?.extra?.template ?? {}, () => null);
+    if (!about) continue;
+    const field = (key: string): string => (typeof about[key] === "string" ? (about[key] as string) : "");
+    templates.push({
+      name,
+      title: field("title") || name,
+      description: field("description"),
+      category: field("category"),
+      models: Array.isArray(about["models"]) ? (about["models"] as unknown[]).filter((m): m is string => typeof m === "string") : [],
+    });
+  }
   return templates;
+}
+
+/**
+ * The workflows custom node folders ship (ComfyUI's /workflow_templates: folder → names). Empty
+ * when the server has none or does not answer: they come on top of the official templates.
+ */
+async function shippedTemplates(endpoint: ComfyUiEndpoint): Promise<Array<{ module: string; name: string }>> {
+  try {
+    const response = await request(endpoint, "/workflow_templates");
+    if (!response.ok) return [];
+    const folders = (await response.json()) as unknown;
+    if (!folders || typeof folders !== "object" || Array.isArray(folders)) return [];
+    return Object.entries(folders as Record<string, unknown>).flatMap(([module, names]) =>
+      (Array.isArray(names) ? names : []).filter((name): name is string => typeof name === "string" && /^[\w.-]+$/.test(name)).map((name) => ({ module, name })));
+  } catch {
+    return [];
+  }
+}
+
+async function readShippedTemplate(endpoint: ComfyUiEndpoint, module: string, name: string): Promise<unknown> {
+  return json<unknown>(await request(endpoint, `/api/workflow_templates/${encodeURIComponent(module)}/${name}.json`), `Reading template ${name} failed`);
 }
 
 /** Node types the editor draws but the server never runs. */
@@ -236,7 +276,11 @@ export async function templateReadiness(endpoint: ComfyUiEndpoint, templates: Co
 export async function readTemplate(endpoint: ComfyUiEndpoint, name: string): Promise<unknown> {
   if (!/^[\w.-]+$/.test(name)) throw new ComfyUiError(`"${name}" is not a template name`);
   const response = await request(endpoint, `/templates/${name}.json`);
-  if (response.status === 404) throw new ComfyUiError(`ComfyUI has no template "${name}"`, 404);
+  if (response.status === 404) {
+    const shipped = (await shippedTemplates(endpoint)).find((t) => t.name === name);
+    if (shipped) return readShippedTemplate(endpoint, shipped.module, name);
+    throw new ComfyUiError(`ComfyUI has no template "${name}"`, 404);
+  }
   return json<unknown>(response, `Reading template ${name} failed`);
 }
 
@@ -451,7 +495,7 @@ export async function fetchOutput(endpoint: ComfyUiEndpoint, ref: OutputRef): Pr
   return { bytes: Buffer.from(await response.arrayBuffer()), contentType: response.headers.get("content-type") ?? "application/octet-stream" };
 }
 
-/** Puts a workspace image into ComfyUI's input folder; returns the name a LoadImage node takes. */
+/** Puts a workspace file (a picture, a 3D model) into ComfyUI's input folder; returns the name its loader node takes. */
 export async function uploadInputImage(endpoint: ComfyUiEndpoint, bytes: Buffer, filename: string, subfolder: string): Promise<string> {
   const form = new FormData();
   form.append("image", new Blob([new Uint8Array(bytes)]), filename);
