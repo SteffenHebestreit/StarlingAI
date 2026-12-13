@@ -337,7 +337,7 @@ Every public schema field, where it is declared, and how many production files r
 | `modelModeration` | packages/core/src/config/schema.ts:1390 | 4 |
 | `modelPresets` | packages/core/src/config/schema.ts:1986 | 2 |
 | `modelPresetScope` | packages/core/src/config/schema.ts:2001 | 5 |
-| `models` | packages/core/src/config/schema.ts:646 | 103 |
+| `models` | packages/core/src/config/schema.ts:646 | 104 |
 | `moderateInputs` | packages/core/src/config/schema.ts:1396 | 1 |
 | `moderateToolOutputs` | packages/core/src/config/schema.ts:1397 | 1 |
 | `monthlyUsd` | packages/core/src/config/schema.ts:649 | 2 |

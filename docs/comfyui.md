@@ -22,8 +22,9 @@ Starting it also hands the gateway its address. `SAI_COMFYUI_URL` (default `http
 
 ## The container (`docker/comfyui`)
 
-- ComfyUI is pinned to a release tag (`COMFYUI_REF`, currently `v0.44.0`) and uses PyTorch cu130.
+- ComfyUI is pinned to a release tag (`COMFYUI_REF`, currently `v0.48.0`) and uses PyTorch cu130.
 - One custom node is baked in: [workflow-to-api-converter-endpoint](https://github.com/SethRobinson/comfyui-workflow-to-api-converter-endpoint), pinned to a reviewed commit. It turns a workflow saved in the editor into the API format that `/prompt` runs. ComfyUI has no server-side converter of its own. The node is a pure data transform with no file, network or process access.
+- Our own workflows ship in `docker/comfyui/starlingai-node`, copied to `custom_nodes/starlingai`. The folder has no nodes. ComfyUI lists the files in its `example_workflows/` at `/workflow_templates`, and the editor shows them among its templates. The tools offer them as `template:<name>` next to the official ones; an official template of the same name wins. Each file says what it is in `extra.template` (title, description, category, models), and its loaders name their files in `properties.models`, which is how the catalogue tells whether it runs here.
 - ComfyUI-Manager is not installed, so nothing installs nodes or pulls code at run time.
 - The server runs with `--offline`. Paid partner (API) nodes are off, and the editor fetches nothing from the internet.
 - The editor is published on the host's loopback only (`127.0.0.1:${SAI_COMFYUI_PORT:-8188}`), because ComfyUI has no login of its own. The gateway reaches it over the internal network.
@@ -41,8 +42,9 @@ Starting it also hands the gateway its address. `SAI_COMFYUI_URL` (default `http
 | `3d` | Pixal3D int8 (Comfy-Org), its DINOv3 encoder, the TRELLIS.2 shape and texture VAEs, MoGe and BiRefNet: one picture to a textured 3D model | ~10 GB | MIT |
 | `3d-trellis2` | TRELLIS.2 4B int8: the other model behind the same template's switch. Optional: loads only when named | ~5 GB | MIT |
 | `3d-multiview` | Pixal3D multi-view int8: front, back, left and right pictures to one model. Optional: loads only when named | ~6 GB | MIT |
+| `3d-refine` | Direct3D-V3 int8, its three stages (512, 1024, 1536) and their DINOv3 ViT-H encoder: a model and a picture of its front to finer geometry, our template `3d_refine_model_direct3d_v3`. Needs the `3d` set. Optional: loads only when named | ~5.7 GB | MIT; the encoder under the DINOv3 License |
 
-The file names match ComfyUI's official templates, so those templates run unchanged.
+The file names match ComfyUI's official templates, so those templates run unchanged. Direct3D-V3 is the 1.0 release: the 1.1 files in the same repository need ComfyUI code that came after v0.48.0.
 
 - `COMFYUI_MODEL_SETS` picks sets by name, comma separated. Empty means every set not marked optional, `none` means nothing.
 - `COMFYUI_FETCH_MODELS=0` turns the download off.
@@ -54,7 +56,7 @@ The file names match ComfyUI's official templates, so those templates run unchan
 |---|---|---|
 | `comfyui_catalog` | 0 | Looks up node types (a search, whose best hits show their inputs and outputs, or one type in full), model files (a folder or a word from a file name), the official templates this server can run, and the editor's saved workflows. |
 | `comfyui_workflow` | 1 | Creates or changes a workflow kept as an API-format JSON file in the workspace. It starts from a template, an editor workflow or a PNG ComfyUI made, applies `insert` / `add` / `set` / `remove` / `title` operations, and checks the result against the server's nodes and model files. It can also save the workflow to the editor's library (`save_to_editor`) or write an editor-format file (`editor_file`). |
-| `comfyui_run` | 1 | Runs a workflow file, `editor:<name>` or `template:<name>`. `set` overrides inputs for this run only, and `images` uploads workspace pictures to LoadImage inputs; a picture an earlier run saved is found by its file name alone. The outputs are saved under `generated/comfyui/`. |
+| `comfyui_run` | 1 | Runs a workflow file, `editor:<name>` or `template:<name>`. `set` overrides inputs for this run only, `images` uploads workspace pictures to LoadImage inputs, and `models` uploads workspace 3D models (GLB, glTF, OBJ, FBX, STL) to Load 3D inputs, into the `3d/` folder that Load 3D lists. The input decides where a file goes, so a model named under `images` still lands there. A file an earlier run saved is found by its file name alone. The outputs are saved under `generated/comfyui/`. |
 
 `image_creator` holds all three, and they are grantable to ephemeral agents. `researcher` also holds `comfyui_catalog`. A question about what the server has installed is usually flagged as needing outside facts, and a step on such a turn that names an agent working only from the text it is handed is redirected to `researcher`. The installed models are on the ComfyUI server, so the researcher reads them from there. Because they reach a configured service, an agent holding them runs in-process. `comfyui_run` is never answered from a turn's replay cache, since the workflow file it names can change between two identical calls.
 

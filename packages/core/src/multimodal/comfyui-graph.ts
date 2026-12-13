@@ -436,8 +436,10 @@ function checkValue(id: string, classType: string, input: InputInfo, value: unkn
         errors.push(`${where}: "${String(value)}" is installed, but as a choice of ${owners.slice(0, 3).join(", ")}: load it with ${owners[0]!.split(".")[0]} instead (a template for the model shows the loaders it needs)`);
         return;
       }
-      // LoadImage and its kin list ComfyUI's input folder: a picture gets there by upload.
-      const upload = input.config["image_upload"] ? "; send a workspace picture to it with comfyui_run's images" : "";
+      // LoadImage and its kin, and Load 3D, list ComfyUI's input folder: a file gets there by upload.
+      const upload = input.config["image_upload"]
+        ? "; send a workspace picture to it with comfyui_run's images"
+        : input.config["file_upload"] ? "; send a workspace 3D model to it with comfyui_run's models" : "";
       if (input.options.length === 0) {
         errors.push(`${where}: "${String(value)}" is not there: ComfyUI has no files for this input${upload}`);
         return;
@@ -1386,7 +1388,7 @@ export function keyInputs(graph: ApiGraph, catalog: NodeCatalog): string {
     if (list.length < 4) list.push(`${id}.${input}`);
     groups.set(group, list);
   }
-  const order = ["prompt", "negative prompt", "seed", "settings", "model files", "pictures (comfyui_run images)"];
+  const order = ["prompt", "negative prompt", "seed", "settings", "model files", "pictures (comfyui_run images)", "3D models (comfyui_run models)"];
   return order.filter((g) => groups.has(g)).map((g) => `${g}: ${groups.get(g)!.join(", ")}`).join("; ");
 }
 
@@ -1469,6 +1471,7 @@ function classifiedInputs(graph: ApiGraph, catalog: NodeCatalog): ClassifiedInpu
       }
       if (input.config["control_after_generate"]) add("seed");
       else if (input.config["image_upload"]) add("pictures (comfyui_run images)");
+      else if (input.config["file_upload"]) add("3D models (comfyui_run models)");
       else if (typeof value === "string" && MODEL_FILE.test(value)) add("model files");
       else if (input.type === "STRING" && input.config["multiline"]) addText();
       else if (SETTING_NAMES.has(input.name)) add("settings");

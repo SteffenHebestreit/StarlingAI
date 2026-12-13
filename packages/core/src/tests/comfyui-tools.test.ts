@@ -32,6 +32,13 @@ const CATALOG = {
   ComfySwitchNode: { input: { required: { switch: ["BOOLEAN", {}] }, optional: { on_false: ["COMFY_MATCHTYPE_V3", {}], on_true: ["COMFY_MATCHTYPE_V3", {}] } }, output: ["COMFY_MATCHTYPE_V3"] },
   PrimitiveStringMultiline: { input: { required: { value: ["STRING", { multiline: true }] } }, output: ["STRING"] },
   UpscaleModelLoader: { input: { required: { model_name: [["RealESRGAN_x4plus.pth"], {}] } }, output: ["UPSCALE_MODEL"] },
+  // As v0.48's /object_info declares it: a V3 combo listing input/3d, with ComfyUI's file upload.
+  Load3DAdvanced: {
+    input: { required: { model_file: ["COMBO", { multiselect: false, options: ["none"], file_upload: true }], viewport_state: ["LOAD_3D", {}], width: ["INT", { default: 1024 }], height: ["INT", { default: 1024 }] } },
+    output: ["FILE_3D", "LOAD3D_MODEL_INFO", "LOAD3D_CAMERA", "INT", "INT"],
+  },
+  Get3DComponents: { input: { required: { model_3d: ["FILE_3D", {}] } }, output: ["MESH"] },
+  SaveGLB: { output_node: true, input: { required: { mesh: ["MESH", {}], filename_prefix: ["STRING", { default: "mesh/ComfyUI" }] } }, output: [] },
   ImageUpscaleWithModel: { input: { required: { upscale_model: ["UPSCALE_MODEL", {}], image: ["IMAGE", {}] } }, output: ["IMAGE"] },
 };
 
@@ -63,6 +70,9 @@ interface Server {
   /** What a finished run saved, and what /view serves for it; a picture when left out. */
   outputs?: Record<string, unknown>;
   view?: { bytes: Uint8Array<ArrayBuffer>; type: string };
+  /** What custom node folders ship in example_workflows (ComfyUI's /workflow_templates), and the files. */
+  shipped?: Record<string, string[]>;
+  shippedFiles?: Record<string, unknown>;
 }
 
 function stubComfy(server: Server) {
@@ -88,6 +98,13 @@ function stubComfy(server: Server) {
     if (path === "/templates/image_qwen_image_2_1_t2i.json") {
       return json({ nodes: [{ id: 1, type: "UNETLoader", properties: { models: [{ name: "qwen_image_2.1_int8_convrot.safetensors" }] } }], links: [] });
     }
+    if (path === "/workflow_templates") return json(server.shipped ?? {});
+    if (path.startsWith("/api/workflow_templates/")) {
+      const file = server.shippedFiles?.[path.slice("/api/workflow_templates/".length)];
+      return file ? json(file) : new Response("missing", { status: 404 });
+    }
+    // An official template the package does not have: v0.48's handler answers 404.
+    if (path.startsWith("/templates/")) return new Response("missing", { status: 404 });
     if (path === "/workflow/convert" && method === "POST") return json(templateGraph());
     if (path === "/prompt" && method === "POST") {
       server.prompts.push(JSON.parse(String(init?.body)));
@@ -470,6 +487,62 @@ describe("comfyui tools", () => {
       expect(named.output).toContain(`${key}=photo.png`);
     }
     expect(server.uploads).toHaveLength(3);
+  });
+
+  it("lists a workflow this image ships beside the official templates, and starts from it", async () => {
+    // A shipped file under an official template's name does not shadow it.
+    server.shipped = { starlingai: ["3d_refine_model", "image_qwen_image_2_1_t2i"] };
+    server.shippedFiles = {
+      "starlingai/image_qwen_image_2_1_t2i.json": { nodes: [], links: [], extra: { template: { title: "Shadow copy" } } },
+      "starlingai/3d_refine_model.json": {
+        nodes: [{ id: 7, type: "UNETLoader", properties: { models: [{ name: "direct3d_v3_512_int8_convrot.safetensors" }] } }],
+        links: [],
+        extra: { template: { title: "Refine a 3D model", description: "A model and its picture to finer geometry", category: "3D Model", models: ["Direct3D-V3"] } },
+      },
+    };
+    const listed = await call("comfyui_catalog", { look_up: "templates", query: "refine" });
+    expect(listed.output).toBe("template:3d_refine_model — Refine a 3D model (3D Model) [needs direct3d_v3_512_int8_convrot.safetensors]: A model and its picture to finer geometry");
+    // Read from the folder that ships it once the official templates have no such name.
+    const started = await call("comfyui_workflow", { path: "comfyui/refine.json", start_from: "template:3d_refine_model", allow_unready: true });
+    expect(started.success).toBe(true);
+    expect(started.output).toContain("template 3d_refine_model");
+    const reads = fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname);
+    expect(reads).toContain("/api/workflow_templates/starlingai/3d_refine_model.json");
+    // Without a query only what runs here: its model files are not installed.
+    const ready = (await call("comfyui_catalog", { look_up: "templates" })).output;
+    expect(ready).not.toContain("3d_refine_model");
+    expect(ready.match(/template:image_qwen_image_2_1_t2i /g)).toHaveLength(1);
+    expect(ready).not.toContain("Shadow copy");
+  });
+
+  it("sends a workspace 3D model to a Load 3D input, into the 3d folder Load 3D lists", async () => {
+    mkdirSync(join(tempDir, "generated", "comfyui"), { recursive: true });
+    writeFileSync(join(tempDir, "generated", "comfyui", "refine-run.json"), JSON.stringify({
+      "4": { class_type: "Load3DAdvanced", inputs: { model_file: "none", viewport_state: {}, width: 1024, height: 1024 } },
+      "5": { class_type: "Get3DComponents", inputs: { model_3d: ["4", 0] } },
+      "22": { class_type: "SaveGLB", inputs: { mesh: ["5", 0], filename_prefix: "3d/refined" } },
+    }));
+    writeFileSync(join(tempDir, "generated", "comfyui", "coarse.glb"), Buffer.from("glTF"));
+    writeFileSync(join(tempDir, "photo.png"), PNG_1X1);
+
+    const result = await call("comfyui_run", { workflow: "comfyui/refine-run.json", models: { "4.model_file": "coarse.glb" } });
+    expect(result.success).toBe(true);
+    expect(server.uploads).toEqual(["3d/starlingai/coarse.glb"]);
+    expect((server.prompts[0]!["prompt"] as Record<string, { inputs: Record<string, unknown> }>)["4"]!.inputs["model_file"]).toBe("3d/starlingai/coarse.glb");
+    expect(result.output).toContain("4.model_file=generated/comfyui/coarse.glb");
+
+    // The node alone, and under images: the input decides where the file goes.
+    const named = await call("comfyui_run", { workflow: "comfyui/refine-run.json", images: { Load3DAdvanced: "coarse.glb" } });
+    expect(named.success).toBe(true);
+    expect(server.uploads[1]).toBe("3d/starlingai/coarse.glb");
+
+    // A picture for a Load 3D input, or a model that is not there: refused, nothing sent.
+    const picture = await call("comfyui_run", { workflow: "comfyui/refine-run.json", models: { "4.model_file": "photo.png" } });
+    expect(picture.error).toBe('models: "4.model_file" is a Load 3D input and takes a 3D model (.glb, .gltf, .obj, .fbx, .stl), not photo.png');
+    const missing = await call("comfyui_run", { workflow: "comfyui/refine-run.json", models: { "4.model_file": "rough.glb" } });
+    expect(missing.error).toBe('models: "4.model_file": there is no 3D model rough.glb in the workspace. comfyui_run saves its 3D models under generated/comfyui/ and names each one in its answer');
+    expect(server.uploads).toHaveLength(2);
+    expect(server.prompts).toHaveLength(2);
   });
 
   it("saves a 3D model as one, with the triangles the saved file has", async () => {
