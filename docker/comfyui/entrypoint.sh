@@ -14,6 +14,8 @@ if [ "${COMFYUI_FETCH_MODELS:-1}" != "0" ]; then
 fi
 
 # --offline: no paid partner nodes, and the editor fetches nothing from the internet.
+# --temp-directory /data: previews go to /data/temp, which ComfyUI (0.48 and later) removes at
+# each start; under the root-owned /opt/comfyui it could not, and warned.
 # shellcheck disable=SC2086
 exec python /opt/comfyui/main.py \
     --listen 0.0.0.0 --port 8188 \
@@ -21,4 +23,5 @@ exec python /opt/comfyui/main.py \
     --output-directory /data/output \
     --input-directory /data/input \
     --user-directory /data/user \
+    --temp-directory /data \
     $DEVICE_ARGS ${COMFYUI_EXTRA_ARGS:-}

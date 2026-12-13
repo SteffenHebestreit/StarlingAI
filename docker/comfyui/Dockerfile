@@ -50,8 +50,8 @@ COPY entrypoint.sh fetch_models.py models.json /opt/starlingai/
 COPY starlingai-node /opt/comfyui/custom_nodes/starlingai
 
 RUN useradd --create-home --uid 1000 comfy \
-    && mkdir -p /data/output /data/input /data/user /opt/comfyui/models/.downloads /opt/comfyui/temp \
-    && chown -R comfy:comfy /data /opt/comfyui/models /opt/comfyui/custom_nodes /opt/comfyui/temp \
+    && mkdir -p /data/output /data/input /data/user /opt/comfyui/models/.downloads \
+    && chown -R comfy:comfy /data /opt/comfyui/models /opt/comfyui/custom_nodes \
     && chmod 0755 /opt/starlingai/entrypoint.sh
 
 USER comfy
