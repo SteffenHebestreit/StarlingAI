@@ -42,7 +42,7 @@ Starting it also hands the gateway its address. `SAI_COMFYUI_URL` (default `http
 | `3d` | Pixal3D int8 (Comfy-Org), its DINOv3 encoder, the TRELLIS.2 shape and texture VAEs, MoGe and BiRefNet: one picture to a textured 3D model | ~10 GB | MIT |
 | `3d-trellis2` | TRELLIS.2 4B int8: the other model behind the same template's switch. Optional: loads only when named | ~5 GB | MIT |
 | `3d-multiview` | Pixal3D multi-view int8: front, back, left and right pictures to one model. Optional: loads only when named | ~6 GB | MIT |
-| `3d-refine` | Direct3D-V3 int8, its three stages (512, 1024, 1536) and their DINOv3 ViT-H encoder: a model and a picture of its front to finer geometry, our template `3d_refine_model_direct3d_v3`. Needs the `3d` set. Optional: loads only when named | ~5.7 GB | MIT; the encoder under the DINOv3 License |
+| `3d-refine` | Direct3D-V3 int8, its 512 and 1024 stages and their DINOv3 ViT-H encoder: a model and a picture of its front to finer geometry, our template `3d_refine_model_direct3d_v3`. Needs the `3d` set. Optional: loads only when named | ~4.4 GB | MIT; the encoder under the DINOv3 License |
 
 The file names match ComfyUI's official templates, so those templates run unchanged. Direct3D-V3 is the 1.0 release: the 1.1 files in the same repository need ComfyUI code that came after v0.48.0.
 
@@ -116,6 +116,16 @@ ComfyUI 0.34 and later run Pixal3D and TRELLIS.2 natively, with no extra node pa
 
 The saved `.glb` is typed `model/gltf-binary` (ComfyUI serves it as octet-stream). The chat opens it in a 3D viewer: drag to turn, scroll to zoom. The viewer is a three.js canvas that exists only while the preview is open. The artifact check accepts a GLB only with a valid header, the length it declares, a glTF 2.0 JSON chunk and at least one mesh.
 
+**Refining a model's shape.** The `3d-refine` set makes our template `3d_refine_model_direct3d_v3` ready. The image ships it in `starlingai-node/example_workflows`. A 3D model and a picture of its front go in through `comfyui_run`'s `models` and `images`. The same model comes out with finer geometry, but without colours. In one run the template:
+
+1. turns the picture into a normal map with MoGe and takes the outline with BiRefNet;
+2. samples the shape in two Direct3D-V3 stages, 512 and 1024;
+3. remeshes the result, decimates it to 2 million triangles and gives it smooth normals.
+
+Without those normals, every glTF viewer shades the faces one by one, and a smooth surface shows speckle and contour lines.
+
+The template is made for coarse or low-poly models. A detailed model, such as one from the Pixal3D template, comes back with smoother surfaces and cleaner edges, but its small details (lettering, ornaments) are redrawn rather than kept. It is therefore no step to add after every Pixal3D run. The model also has a 1536 stage, which the official example uses; the template leaves it out (see the numbers below).
+
 The weights are MIT. Hunyuan3D, which ComfyUI also runs, is left out on purpose: its licence excludes the EU, the UK and South Korea.
 
 For a 3D printer or another 3D program the model goes on to the Blender worker (docs/blender.md): print size in millimetres, one closed shell, a flat base, 3MF or STL, FBX, USDZ, OBJ.
@@ -129,6 +139,8 @@ For a 3D printer or another 3D program the model goes on to the Blender worker (
 - The same at 4992×3328 while the reranker and the Laya sidecar also hold the GPU (15.8 of 16.4 GB in use): 371 s, with no answer to a status poll for over two minutes of it.
 - "Mach mit ComfyUI ein Foto von einem roten Fuchs im Schnee und skaliere es danach auf die vierfache Größe", A/B with the local Qwen model, 6 runs per arm: 6 of 6 real 4096×4096 pictures once `image_creator` is told that a picture and its upscaled version are one workflow and one run, against 4 of 6 without. Without it the coordinator's "generate, then upscale separately" sent the agent through a second workflow built from the interpolation template, where both failures happened.
 - "Welche Modelle hat ComfyUI gerade installiert?" through the whole swarm, with the local Qwen model as orchestrator: 4 of 5 answered with the server's own file list in 26–40 s. Before `image_creator`'s description opened with ComfyUI and `researcher` held `comfyui_catalog`, it was 0 of 10: the question went to agents that searched a filesystem. The miss left the agent open, and routing picked `computer_use_agent`.
+- On ComfyUI 0.48.0, Direct3D-V3 refine of the official low-poly example (60k triangles, with its clay render as the picture): 93 s, the GPU peaking at 12.5 GB. The GLB had 2.0 million triangles and was 46 MB. With the official example's third stage (1536) it took 900 s, just under the run's 15-minute limit, and peaked at 16.0 GB, past the card's memory. Its edges were barely sharper.
+- The same template on a Pixal3D model (700k triangles) with the picture it was made from: 46 s, peaking at 10.5 GB. A MoGe normal map and the plain picture as the front view gave about the same shape. The Pixal3D template itself took 126 s on 0.48.0.
 - Export round trip (template → editor format → converter → compare), over 127 sampled official templates: 104 come back identical, including every Qwen-Image 2.1 and FLUX 3 Klein template. Most of the rest are video templates. The tool's comparison skips the hidden `codec` input of SaveVideo, and for the remainder its read-back check reports the difference.
 
 ## Multi-user
