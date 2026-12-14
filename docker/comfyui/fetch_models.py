@@ -9,6 +9,7 @@ for a template another set already makes ready) loads only when named. A gated f
 accepted the model's license; without it that file is skipped with a note, not an error.
 """
 
+import fcntl
 import json
 import os
 import pathlib
@@ -65,10 +66,23 @@ def fetch_from_url(entry: dict, target: pathlib.Path) -> None:
     partial.rename(target)
 
 
+def wait_for_other_runs() -> None:
+    """Take a lock that this run holds until it ends: a second run (one started by hand beside
+    the one at start) waits, because each run removes the shared download cache at its end.
+    The kernel drops the lock with the process, so a killed run leaves nothing to clean up."""
+    lock = os.open(STAGING / ".lock", os.O_RDONLY | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log("another download is running; waiting for it to finish")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+
+
 def main() -> int:
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     token = os.environ.get("HF_TOKEN") or None
     STAGING.mkdir(parents=True, exist_ok=True)
+    wait_for_other_runs()
     failed = 0
     for model_set in selected_sets(manifest):
         for entry in model_set["files"]:

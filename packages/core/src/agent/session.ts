@@ -37,8 +37,8 @@ import { midTurnUserMessages, startsTurn } from "./turn-boundary.js";
 import { attachmentEntryKey, extractArtifactsFromMetadata } from "./artifact-metadata.js";
 import { currentChatRequestId } from "../runtime/request-context.js";
 import { followUpMarkOf, type FollowUpMark } from "../runtime/follow-up-mark.js";
-import { isKnowledgeBaseWorkerReport, isPlanReportResult, isRetrievalEvidenceResult, isWorkflowRunResult } from "./turn-tool-contribution.js";
-import { knowledgeBaseWorkerReportMaxChars, retrievalEvidenceCeilingChars, workflowRunResultMaxChars } from "./tool-result-format.js";
+import { isKnowledgeBaseWorkerReport, isPlanReportResult, isRetrievalEvidenceResult, isWorkflowRunResult, supersededPlanReportCalls } from "./turn-tool-contribution.js";
+import { knowledgeBaseWorkerReportMaxChars, PLAN_REPORT_MAX_CHARS, retrievalEvidenceCeilingChars, workflowRunResultMaxChars } from "./tool-result-format.js";
 
 const log = childLogger("agent:session");
 const TRANSIENT_TURN_SYSTEM_PREFIXES = [
@@ -428,14 +428,17 @@ export class AgentSession {
       ? { role: "user", content: this.earlierSummary }
       : undefined;
     if (summaryMessage) collapsed.push(summaryMessage);
-    // The plan report's 12K allowance is for the turn that is answering from it. Once that turn
-    // is over the report is history like any other delegation result — held at the delegation
-    // cap, not carried in full into every later turn's prompt. A mid-turn steering message is
-    // user-role but does not open a turn (agent/turn-boundary.ts).
+    // The plan report's allowance is for the turn that is answering from it, and only for the
+    // latest report of a plan: an earlier one (YOURS TO DO, then the resumed call) carries nothing
+    // the later one does not (supersededPlanReportCalls). Once that turn is over the report is
+    // history like any other delegation result — held at the delegation cap, not carried in full
+    // into every later turn's prompt. A mid-turn steering message is user-role but does not open a
+    // turn (agent/turn-boundary.ts).
     let currentTurnStart = -1;
     for (let k = this.history.length - 1; k >= 0; k -= 1) {
       if (startsTurn(this.history[k]!)) { currentTurnStart = k; break; }
     }
+    const supersededPlanReports = supersededPlanReportCalls(this.history.slice(currentTurnStart + 1));
     let i = 0;
     while (i < this.history.length) {
       const msg = this.history[i]!;
@@ -493,7 +496,7 @@ export class AgentSession {
           // A workflow run's answer likewise: the frame has held it, header and all, to the same
           // budget, and at the delegation snippet the turn that ran the job read only its head.
           const snippetLimit = isPlanReportResult(call.function.name, resultMetadata.get(call.id))
-            ? (i > currentTurnStart ? 12000 : 2000)
+            ? (i > currentTurnStart && !supersededPlanReports.has(call.id) ? PLAN_REPORT_MAX_CHARS : 2000)
             : isRetrievalEvidenceResult(call.function.name) && i > currentTurnStart
               ? retrievalEvidenceCeilingChars()
               : kbWorkerReport && i > currentTurnStart

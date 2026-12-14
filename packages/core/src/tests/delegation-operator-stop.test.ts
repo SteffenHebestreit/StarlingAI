@@ -231,4 +231,93 @@ describe("operator-stop halts delegation escalation and preserves evidence", () 
 
     longRunningGenerationManager.resetForTests();
   }, 30_000);
+
+  it("does not escalate to the fallback agent once the caller asked the run to wrap up (a paused fan-out's stop)", async () => {
+    // agent/steering-checkpoint.ts: `stop` on a paused member winds its run down through
+    // ctx.windDownSignal. The run hands back what it has; trying the fallback next would start the
+    // work over that the user's message asked to end.
+    const [{ getTool }] = await Promise.all([import("../tools/registry.js")]);
+    await import("../tools/sub-agent.js");
+
+    // The researcher fails with nothing usable, which escalates to the fallback; the control shows it does.
+    const delegateOnce = async (askedToWrapUp: boolean) => {
+      runSubAgentWithStatsMock.mockClear();
+      const windDown = new AbortController();
+      const seenSignals: Array<AbortSignal | undefined> = [];
+      runSubAgentWithStatsMock.mockImplementation(async (args: SubAgentRunOptions): Promise<SubAgentRunResult> => {
+        seenSignals.push(args.windDownSignal);
+        if (args.agentName === "researcher" && askedToWrapUp) windDown.abort();
+        return {
+          output: args.agentName === "researcher" ? "" : "mission_coordinator: started the research over",
+          stats: {
+            agentName: args.agentName,
+            sessionId: `sub:${args.parentSessionId}:${args.agentName}:test`,
+            promptChars: 0,
+            userContentChars: String(args.task ?? "").length,
+            toolCount: 1,
+            toolNames: ["web_search"],
+            iterations: 1,
+            usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+            maxIterations: 5,
+            model: "mock",
+            capabilities: [],
+            terminalState: args.agentName === "researcher" ? "error" : "completed",
+            outcome: args.agentName === "researcher" ? "failure" : "success",
+          },
+        };
+      });
+      await getTool("delegate_to_agent")!.execute(
+        { agentName: "researcher", fallbackAgents: ["mission_coordinator"], task: "Research the IM73A135V01 mic" },
+        { sessionId: `session-wind-down-${askedToWrapUp}`, workspacePath, swarmState: freshSwarmState(), windDownSignal: windDown.signal },
+      );
+      return { agents: runSubAgentWithStatsMock.mock.calls.map((call) => call[0].agentName), seenSignals, windDown };
+    };
+
+    const control = await delegateOnce(false);
+    expect(control.agents).toEqual(["researcher", "mission_coordinator"]);
+
+    const wrapped = await delegateOnce(true);
+    expect(wrapped.agents).toEqual(["researcher"]);
+    // The run itself was handed the signal, so it could wrap up rather than be cut off.
+    expect(wrapped.seenSignals[0]).toBe(wrapped.windDown.signal);
+  }, 30_000);
+
+  it("a run its caller cancels gives its turn slot back; one that ran keeps it", async () => {
+    // A run dropped after the user's message delivered nothing: the work replacing it must still be
+    // able to run on the same agent within the turn's per-agent cap.
+    const [{ getTool }] = await Promise.all([import("../tools/registry.js")]);
+    await import("../tools/sub-agent.js");
+    const delegateOnce = async (cancelled: boolean) => {
+      const counts = new Map<string, number>();
+      const abort = new AbortController();
+      runSubAgentWithStatsMock.mockImplementation(async (args: SubAgentRunOptions): Promise<SubAgentRunResult> => {
+        if (cancelled) abort.abort();
+        return {
+          output: cancelled ? "" : RESEARCH_BODY,
+          stats: {
+            agentName: args.agentName,
+            sessionId: `sub:${args.parentSessionId}:${args.agentName}:test`,
+            promptChars: 0,
+            userContentChars: String(args.task ?? "").length,
+            toolCount: 1,
+            toolNames: ["web_search"],
+            iterations: 1,
+            usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+            maxIterations: 5,
+            model: "mock",
+            capabilities: [],
+            terminalState: cancelled ? "error" : "completed",
+            outcome: cancelled ? "failure" : "success",
+          },
+        };
+      });
+      await getTool("delegate_to_agent")!.execute(
+        { agentName: "researcher", task: "Research the IM73A135V01 mic" },
+        { sessionId: `session-slot-${cancelled}`, workspacePath, swarmState: freshSwarmState(), signal: abort.signal, _turnAgentCounts: counts },
+      );
+      return counts.get("researcher");
+    };
+    expect(await delegateOnce(false)).toBe(1);
+    expect(await delegateOnce(true)).toBe(0);
+  }, 30_000);
 });

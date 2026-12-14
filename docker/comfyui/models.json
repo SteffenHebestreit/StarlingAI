@@ -47,6 +47,16 @@
       ]
     },
     {
+      "name": "3d-refine",
+      "optional": true,
+      "description": "Direct3D-V3, int8 (MIT; its DINOv3 encoder under the DINOv3 License): a 3D model and a picture of its front to the same model with finer geometry, shape only, our template 3d_refine_model_direct3d_v3; its 512 and 1024 stages and their DINOv3 ViT-H encoder; needs the 3d set",
+      "files": [
+        { "folder": "diffusion_models", "name": "direct3d_v3_512_int8_convrot.safetensors", "repo": "Comfy-Org/Direct3D-v3", "revision": "87eb28efa85057d6b2b4843b2641b22df8ede363", "path": "diffusion_models/direct3d_v3_512_int8_convrot.safetensors" },
+        { "folder": "diffusion_models", "name": "direct3d_v3_1024_int8_convrot.safetensors", "repo": "Comfy-Org/Direct3D-v3", "revision": "87eb28efa85057d6b2b4843b2641b22df8ede363", "path": "diffusion_models/direct3d_v3_1024_int8_convrot.safetensors" },
+        { "folder": "clip_vision", "name": "dino_v3_vit_h_bf16.safetensors", "repo": "Comfy-Org/Direct3D-v3", "revision": "87eb28efa85057d6b2b4843b2641b22df8ede363", "path": "clip_vision/dino_v3_vit_h_bf16.safetensors" }
+      ]
+    },
+    {
       "name": "upscale",
       "description": "Real-ESRGAN x4plus (BSD-3-Clause): 4x upscaling",
       "files": [

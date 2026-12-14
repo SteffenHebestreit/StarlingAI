@@ -29,6 +29,10 @@ import { buildDynamicTurnGuidance, extractAssistantName } from "./intent-classif
 import { buildProfileBiasedQuery } from "./user-profile-prefetch.js";
 import { timedPhase, type TurnPerformanceMetrics } from "./turn-metrics.js";
 import type { RunTurnOptions, TurnOutput } from "./turn-types.js";
+import type { TurnProgressFacts } from "./turn-progress.js";
+
+/** How long the attached files may take to read in before the person is told (prepareDocumentRag). */
+export const READING_MESSAGE_DELAY_MS = 4_000;
 import { lastAssistantReplyText } from "./reply-language.js";
 import { segmentFor } from "../runtime/user-scope.js";
 
@@ -305,6 +309,8 @@ export async function prepareDocumentRag(args: {
   userMessage: string;
   opts: RunTurnOptions;
   session: AgentSession;
+  /** The turn's progress messages: told when the attached files take a while to read in. */
+  reportProgress?: (facts: TurnProgressFacts) => void;
 }): Promise<{
   documentRagFoundDocs: boolean;
   /** A file the user attached this turn was indexed: the turn's searches get a larger budget. */
@@ -330,9 +336,20 @@ export async function prepareDocumentRag(args: {
   let documentRagFoundDocs = false;
   let documentsAttachedThisTurn = false;
   let shownExcerpts: Array<{ key: string; chars: number }> = [];
+  // Reading a file in can take a minute: engram asks a model about each of its sections (session
+  // 71e3a090: 74 s for a 10.9 MB page, with nothing said). Past a few seconds the person is told.
+  let readingTimer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const { augmentTurnWithDocuments } = await import("../retrieval/document-rag.js");
-    const aug = await timedPhase("documentRag", () => augmentTurnWithDocuments({
+    const rag = await import("../retrieval/document-rag.js");
+    // The message is a courtesy: nothing about it may cost the turn its document context.
+    let reading: string[] = [];
+    try {
+      if (args.reportProgress) reading = rag.attachmentsToReadIn(opts.userAttachments);
+    } catch (err) {
+      log.warn({ err }, "could not name the attachments being read in — no reading message");
+    }
+    if (reading.length > 0) readingTimer = setTimeout(() => args.reportProgress!({ kind: "reading", files: reading }), READING_MESSAGE_DELAY_MS);
+    const aug = await timedPhase("documentRag", () => rag.augmentTurnWithDocuments({
       ctx: { sessionId: session.id, ...(session.userId ? { userId: session.userId } : {}), ...(session.identity() ? { identity: session.identity() } : {}) },
       workspacePath: session.getWorkspacePath(),
       query: ragQuery,
@@ -356,6 +373,8 @@ export async function prepareDocumentRag(args: {
     }
   } catch (err) {
     log.warn({ err }, "document RAG augmentation failed — continuing without it");
+  } finally {
+    if (readingTimer) clearTimeout(readingTimer);
   }
   return { documentRagFoundDocs, documentsAttachedThisTurn, shownExcerpts };
 }

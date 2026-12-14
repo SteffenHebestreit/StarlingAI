@@ -11,6 +11,7 @@ import {
   retrieveDocumentContext,
   retrieveDocumentContextWithStatus,
   augmentTurnWithDocuments,
+  attachmentsToReadIn,
   formatDocumentContext,
   buildInlineDocumentContext,
   isLowRetrievalConfidence,
@@ -485,5 +486,30 @@ describe("list_documents — an unreachable store is not an empty library", () =
     expect(r.error).toMatch(/did not respond .*NOT evidence that no documents have been ingested/);
     expect(r.output).not.toMatch(/No documents have been ingested/);
     cfg.mockRestore();
+  });
+});
+
+describe("attachmentsToReadIn", () => {
+  const attachments = [
+    { filename: "angebot-2027.pdf", relativePath: "uploads/angebot-2027.pdf", contentType: "application/pdf" },
+    { filename: "", relativePath: "uploads\\preise.xlsx" },
+    { filename: "foto.jpg", relativePath: "uploads/foto.jpg", contentType: "image/jpeg" },
+    { filename: "ordner", relativePath: "uploads/ordner", isDirectory: true },
+    { filename: "ohne-pfad.txt" },
+  ];
+
+  it("names the files augmentTurnWithDocuments reads in: no picture, no folder, nothing without a path", () => {
+    const cfg = mockDocRagConfig({ autoIngestAttachments: true });
+    expect(attachmentsToReadIn(attachments)).toEqual(["angebot-2027.pdf", "preise.xlsx"]);
+    cfg.mockRestore();
+  });
+
+  it("names none when it reads none in: auto-ingest off, or no document store", () => {
+    const cfg = mockDocRagConfig({ autoIngestAttachments: false });
+    expect(attachmentsToReadIn(attachments)).toEqual([]);
+    cfg.mockRestore();
+    mockDocRagConfig({ autoIngestAttachments: true });
+    vi.spyOn(engram, "engramConfigured").mockReturnValue(false);
+    expect(attachmentsToReadIn(attachments)).toEqual([]);
   });
 });

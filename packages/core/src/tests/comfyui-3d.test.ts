@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { validateArtifactBytes } from "../agent/artifact-validators.js";
-import { applyEditorDrawnWidgetValues, checkGraph, setPrompt, type ApiGraph, type NodeCatalog } from "../multimodal/comfyui-graph.js";
+import { applyEditorDrawnWidgetValues, checkGraph, keyInputs, setPrompt, type ApiGraph, type NodeCatalog } from "../multimodal/comfyui-graph.js";
 import { outputContentType } from "../tools/comfyui.js";
 
 // The 3D save node as ComfyUI v0.44's /object_info declares it: its viewport input has a type of
@@ -112,6 +112,26 @@ describe("words for a workflow that starts from a picture", () => {
     expect(() => setPrompt(graph, withUpload, "a ceramic teapot")).toThrow(/starts from a picture, not from words\. Make the picture first/);
     // Without a picture input it says only that there is no prompt.
     expect(() => setPrompt(converted(), catalog, "a ceramic teapot")).toThrow(/none of its texts becomes conditioning$/);
+  });
+});
+
+describe("a workflow that starts from a 3D model", () => {
+  // Load 3D (Advanced) as v0.48 declares it: a V3 combo over input/3d with ComfyUI's file upload.
+  const withLoader: NodeCatalog = {
+    ...catalog,
+    Load3DAdvanced: {
+      input: { required: { model_file: ["COMBO", { options: ["none", "3d/starlingai/robot.glb"], file_upload: true }], viewport_state: ["LOAD_3D", {}], width: ["INT", { default: 1024 }], height: ["INT", { default: 1024 }] } },
+      output: ["FILE_3D", "LOAD3D_MODEL_INFO", "LOAD3D_CAMERA", "INT", "INT"],
+    },
+  };
+  const graph = (file: string): ApiGraph => ({
+    "4": { class_type: "Load3DAdvanced", inputs: { model_file: file, viewport_state: {}, width: 1024, height: 1024 } },
+    "322": { class_type: "Save3DAdvanced", inputs: { model_3d: ["4", 0], filename_prefix: "3d/ComfyUI", viewport_state: {}, width: 1024, height: 1024 } },
+  });
+
+  it("names where its model goes, and how a workspace model gets there", () => {
+    expect(keyInputs(graph("3d/starlingai/robot.glb"), withLoader)).toContain("3D models (comfyui_run models): 4.model_file");
+    expect(checkGraph(graph("teapot.glb"), withLoader).errors.join(" | ")).toMatch(/node 4 \(Load3DAdvanced\)\.model_file: .*send a workspace 3D model to it with comfyui_run's models/);
   });
 });
 

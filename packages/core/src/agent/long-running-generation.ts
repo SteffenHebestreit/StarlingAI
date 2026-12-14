@@ -183,16 +183,11 @@ class LongRunningGenerationManager extends EventEmitter {
     /** Fallback outcome when the operator never responds. Defaults to "stop". */
     defaultOutcome?: LongRunningOutcome;
   }): Promise<LongRunningOutcome> {
-    // Short-circuit: once a run has been granted "unbounded", further
-    // threshold crossings on the same run are no-ops.
-    if (this._unboundedRuns.has(opts.runSessionId)) {
-      return Promise.resolve("unbounded");
-    }
-
     // Short-circuit: the operator already chose `stop` for this turn — auto-stop
     // every subsequent run in the same turn instead of re-prompting. This is what
     // ends the ask→stop→re-delegate→ask loop when a coordinator keeps spawning
-    // fresh sub-agents after the operator has said to stop.
+    // fresh sub-agents after the operator has said to stop. Checked before the
+    // grant: a stop given after an unbounded grant still wins.
     const root = rootOf(opts.runSessionId);
     if (this._stopRequestedRoots.has(root)) {
       logAudit("long_running_generation_auto_stopped", {
@@ -201,6 +196,12 @@ class LongRunningGenerationManager extends EventEmitter {
         reason: "operator_stopped_turn",
       }, { sessionId: opts.parentSessionId, severity: "info" });
       return Promise.resolve("stop");
+    }
+
+    // Short-circuit: once the run or its turn has been granted "unbounded",
+    // further threshold crossings are no-ops.
+    if (this.isUnbounded(opts.runSessionId)) {
+      return Promise.resolve("unbounded");
     }
 
     // Idempotent on (runSessionId): if a prior request is still pending
@@ -320,7 +321,7 @@ class LongRunningGenerationManager extends EventEmitter {
     completionTokens: number;
     iterations: number;
   }): { surfaced: boolean } {
-    if (this._unboundedRuns.has(opts.runSessionId)) return { surfaced: false };
+    if (this.isUnbounded(opts.runSessionId)) return { surfaced: false };
     if (this._stopRequestedRoots.has(rootOf(opts.runSessionId))) return { surfaced: false };
     const existing = [...this._requests.values()].find(
       (r) => r.state === "pending" && r.runSessionId === opts.runSessionId,
@@ -455,10 +456,14 @@ class LongRunningGenerationManager extends EventEmitter {
     }
   }
 
-  /** Has this run been granted unbounded budget? Cheap; suitable for the
-   *  per-iteration check in the sub-agent loop before deciding to ask. */
+  /** Is this run covered by an unbounded grant: its own, or the one on the turn it belongs
+   *  to? Cheap; suitable for the per-iteration check in the sub-agent loop before deciding
+   *  to ask. Both count because a grant is filed against the turn (_grantRoot): reading
+   *  only the run's own let a sibling die on its 240 s default deadline minutes after the
+   *  operator had granted the turn, and the next sibling ask the operator again (session
+   *  eb4f5863). */
   isUnbounded(runSessionId: string): boolean {
-    return this._unboundedRuns.has(runSessionId);
+    return this._unboundedRuns.has(runSessionId) || this._unboundedRoots.has(rootOf(runSessionId));
   }
 
   /**

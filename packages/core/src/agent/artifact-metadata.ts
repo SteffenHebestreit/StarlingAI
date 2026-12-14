@@ -17,6 +17,12 @@ export interface ArtifactRecord {
   readonly filename?: string;
   readonly sourceTool?: string;
   readonly sourceAgent?: string;
+  /**
+   * The step of a plan whose run wrote the file, where execute_plan passed the record up
+   * (tools/plan-executor.ts). The agent alone does not say it: a plan often gives several steps to
+   * one agent.
+   */
+  readonly sourceStep?: string;
   /** Human name of what rendered the file (e.g. "Qwen-Image 2.1"), where the tool records one. */
   readonly engine?: string;
   readonly tier?: string;
@@ -27,17 +33,18 @@ export interface ArtifactRecord {
 /** Nested `artifacts` lists are followed this deep; the shapes seen in practice are one or two. */
 const MAX_NESTING = 4;
 
-const STRING_KEYS = ["outputPath", "filename", "sourceTool", "sourceAgent", "engine", "tier", "model"] as const;
+const STRING_KEYS = ["outputPath", "filename", "sourceTool", "sourceAgent", "sourceStep", "engine", "tier", "model"] as const;
 
 /**
  * Every file recorded in `metadata.artifacts`, including nested `artifacts` lists, one record per
  * path. When the same path appears twice, the later record wins: the later write is the file that
  * is on disk. The first appearance keeps its position. Entries with neither outputPath nor
- * filename are skipped.
+ * filename are skipped. A record nested under one that names a plan step belongs to that step: it
+ * is the step the reader of the plan's report knows, whatever a run inside it called its own.
  */
 export function collectArtifactRecords(metadata: unknown): ArtifactRecord[] {
   const byRef = new Map<string, ArtifactRecord>();
-  const visit = (entries: unknown, depth: number): void => {
+  const visit = (entries: unknown, depth: number, enclosingStep?: string): void => {
     if (!Array.isArray(entries) || depth > MAX_NESTING) return;
     for (const entry of entries) {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
@@ -48,11 +55,12 @@ export function collectArtifactRecords(metadata: unknown): ArtifactRecord[] {
         const trimmed = typeof raw === "string" ? raw.trim() : "";
         if (trimmed) record[key] = trimmed;
       }
+      if (enclosingStep) record["sourceStep"] = enclosingStep;
       const elapsedMs = value["elapsedMs"];
       if (typeof elapsedMs === "number" && Number.isFinite(elapsedMs) && elapsedMs >= 0) record["elapsedMs"] = elapsedMs;
       const ref = (record["outputPath"] ?? record["filename"]) as string | undefined;
       if (ref) byRef.set(ref, { ref, ...record } as ArtifactRecord);
-      visit(value["artifacts"], depth + 1);
+      visit(value["artifacts"], depth + 1, record["sourceStep"] as string | undefined);
     }
   };
   if (metadata && typeof metadata === "object") visit((metadata as Record<string, unknown>)["artifacts"], 0);

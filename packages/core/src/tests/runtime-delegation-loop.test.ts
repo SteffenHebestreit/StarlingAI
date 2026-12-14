@@ -64,7 +64,7 @@ import { AgentSession, resetSessionsForTests } from "../agent/session.js";
 import { logAudit } from "../audit/logger.js";
 import { buildModelVisibleToolResult, deriveDelegationTaskFromArgs, runTurn } from "../agent/runtime.js";
 import { getConfig, resetConfigForTests } from "../config/loader.js";
-import { registerTool, unregisterTool } from "../tools/registry.js";
+import { registerTool, unregisterTool, type ToolContext } from "../tools/registry.js";
 import { turnSteeringManager } from "../agent/turn-steering.js";
 import { currentChatRequestId } from "../runtime/request-context.js";
 import { writeSharedFact } from "../swarm/memory.js";
@@ -2790,6 +2790,54 @@ describe("runtime delegated-loop regressions", () => {
     expect(toolMessages[1]?.content).toContain("already called 'read_file' with identical arguments");
   });
 
+  it("never replays a paused fan-out's report, and cancels its uncollected work when the turn ends", async () => {
+    // agent/steering-checkpoint.ts: a fan-out that paused for the user's message is collected by
+    // calling it again, with the same arguments. Served from the cache, that call would hand back the
+    // pause report and leave the work running unseen; and work nobody collects must not outlive the turn.
+    const freshRuntime = await loadFreshRuntimeForToolMode("hybrid");
+    const checkpoint = await import("../agent/steering-checkpoint.js");
+
+    let llmCallCount = 0;
+    streamMock.mockImplementation(() => {
+      llmCallCount += 1;
+      if (llmCallCount <= 2) return createToolCallStream(`fan_${llmCallCount}`, "read_file", { path: "workspace/README.md" });
+      return createTextStream("Collected the paused work.");
+    });
+
+    const memberSignals: AbortSignal[] = [];
+    let calls = 0;
+    const fanOutMock = vi.fn(async (_args: Record<string, unknown>, ctx: ToolContext) => {
+      calls += 1;
+      // Each call leaves one run held, never settling, as a paused fan-out does.
+      const member = checkpoint.startCheckpointMember(`s${calls}`, "evaluate series A", ctx, async (memberCtx) => {
+        memberSignals.push(memberCtx.signal!);
+        return new Promise<never>(() => {});
+      });
+      checkpoint.holdPausedFanOut(ctx.sessionId, { tool: "execute_plan", members: new Map([[member.id, member]]), pausedAt: Date.now() });
+      return { success: true, output: `${checkpoint.STEERING_PAUSE_LEAD} s${calls} keeps running.`, metadata: { steeringCheckpoint: true } };
+    });
+    freshRuntime.registerTool({
+      name: "read_file",
+      description: "Read a workspace file.",
+      parameters: { type: "object", properties: {} },
+      execute: fanOutMock,
+    });
+
+    const session = new freshRuntime.AgentSession({ channel: "test", workspacePath, systemPrompt: "You are a test agent." });
+    const observedToolResults: string[] = [];
+    await freshRuntime.runTurn({
+      session,
+      userMessage: "Review the workspace README file.",
+      onToolResult: (_toolCallId, _name, toolResult) => observedToolResults.push(toolResult),
+    });
+
+    expect(fanOutMock).toHaveBeenCalledTimes(2);
+    expect(observedToolResults[1]).not.toContain("This is a cached result");
+    // Neither run was collected: both end with the turn.
+    expect(memberSignals).toHaveLength(2);
+    expect(memberSignals.every((signal) => signal.aborted)).toBe(true);
+  });
+
   it("treats maxIterationsOverride=0 as unlimited instead of skipping the turn loop", async () => {
     const freshRuntime = await loadFreshRuntimeForToolMode("hybrid");
 
@@ -5267,16 +5315,46 @@ describe("mid-turn steering the loop takes, and steering it never reaches", () =
     expect(session.getHistory().filter((message) => message.requestId !== "req-a")).toEqual([]);
   });
 
-  it("hands back a message sent while the final answer was being written, instead of dropping it", async () => {
-    // The turn is past its last drain. The message used to be deleted with the queue at turn end:
-    // shown as sent, never answered, gone on reload.
+  it("reads a message sent while the final answer was being written, below that answer, in the same turn", async () => {
+    // The answer was written and the message waited for nothing a drain could reach: it went out as
+    // a turn of its own after the answer shipped (session 04d6ccd2). The answer stays as the part
+    // before the cut, and the loop takes one more step with the message.
+    const session = makeSession();
+    let llmCallCount = 0;
+    streamMock.mockImplementation(() => {
+      llmCallCount += 1;
+      if (llmCallCount === 1) {
+        turnSteeringManager.enqueue(session.id, "use the qwen model", "late-steer-01");
+        return createTextStream("Hello there.");
+      }
+      return createTextStream("Hello there, from the qwen model.");
+    });
+
+    const result = await runTurn({ session, userMessage: "Say hello." });
+
+    expect(streamMock).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(streamMock.mock.calls[1]?.[0])).toContain("use the qwen model");
+    expect(result.response).toBe("Hello there, from the qwen model.");
+    expect(result.unconsumedSteering).toBeUndefined();
+    expect(session.toTranscript().map((entry) => [entry.role, entry.content, entry.midTurn])).toEqual([
+      ["user", "Say hello.", undefined],
+      ["assistant", "Hello there.", undefined],
+      ["user", "use the qwen model", true],
+      ["assistant", "Hello there, from the qwen model.", undefined],
+    ]);
+    expect(turnSteeringManager.isTurnActive(session.id)).toBe(false);
+  });
+
+  it("hands back a message sent while the final answer was being written when the loop has no step left", async () => {
+    // Past the loop's ceiling the message cannot be read in the turn. It used to be deleted with
+    // the queue at turn end: shown as sent, never answered, gone on reload.
     const session = makeSession();
     streamMock.mockImplementation(() => {
       turnSteeringManager.enqueue(session.id, "use the qwen model", "late-steer-01");
       return createTextStream("Hello there.");
     });
 
-    const result = await runTurn({ session, userMessage: "Say hello." });
+    const result = await runTurn({ session, userMessage: "Say hello.", maxIterationsOverride: 1 });
 
     expect(streamMock).toHaveBeenCalledTimes(1);
     expect(result.response).toBe("Hello there.");
