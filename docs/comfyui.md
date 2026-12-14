@@ -32,7 +32,7 @@ Starting it also hands the gateway its address. `SAI_COMFYUI_URL` (default `http
 
 ### Models
 
-`docker/comfyui/fetch_models.py` downloads the files listed in `docker/comfyui/models.json` at each start. Files already in place are skipped. Each file lands under a temporary name and is renamed only when complete, so ComfyUI never lists half a model. The downloads run in the background, so the server answers at once.
+`docker/comfyui/fetch_models.py` downloads the files listed in `docker/comfyui/models.json` at each start. Files already in place are skipped. Each file lands under a temporary name and is renamed only when complete, so ComfyUI never lists half a model. The downloads run in the background, so the server answers at once. A second run, such as one started by hand with `docker exec`, waits until the first has finished.
 
 | Set | Files | Size | Licence |
 |---|---|---|---|
