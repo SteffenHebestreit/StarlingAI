@@ -129,7 +129,7 @@ writeFileSync(configPath, "{}", "utf8");
 const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
 const { resetConfigForTests } = await import("../config/loader.js");
 const { readAllFacts, resetSharedMemoryForTests } = await import("../swarm/memory.js");
-const { registerTool, unregisterTool } = await import("../tools/registry.js");
+const { getTool, registerTool, unregisterTool } = await import("../tools/registry.js");
 
 const AGENT = "distill_async_probe";
 const DISTILLED = "- IM73A135V01: SNR 73 dB(A), AOP 135 dB SPL (Source: https://www.infineon.com/im73a135v01)";
@@ -152,7 +152,7 @@ function searchResultFor(topic: string): string {
 }
 const SEARCH_RESULT = searchResultFor("IM73A135V01 datasheet");
 
-function writeTempConfig(turnTimeoutMs?: number): void {
+function writeTempConfig(turnTimeoutMs?: number, tools: string[] = ["web_search"]): void {
   writeFileSync(configPath, JSON.stringify({
     workspacePath: tempDir,
     agents: { defaultContainerized: false },
@@ -160,7 +160,7 @@ function writeTempConfig(turnTimeoutMs?: number): void {
       [AGENT]: {
         description: "Probe specialist that exercises asynchronous per-finding distillation.",
         systemPrompt: "Gather evidence with the tools, then answer.",
-        tools: ["web_search"],
+        tools,
         maxIterations: 3,
         ...(turnTimeoutMs ? { turnTimeoutMs } : {}),
       },
@@ -188,9 +188,9 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  *  final text; `responses` / `body` override the worker script and the search bodies. */
 function startProbe(
   tag: string,
-  options: { responses?: unknown[]; body?: (query: string) => string; turnTimeoutMs?: number } = {},
+  options: { responses?: unknown[]; body?: (query: string) => string; turnTimeoutMs?: number; tools?: string[] } = {},
 ) {
-  writeTempConfig(options.turnTimeoutMs);
+  writeTempConfig(options.turnTimeoutMs, options.tools);
   const queue: unknown[] = options.responses ?? [
     toolCall("s1", "web_search", { query: "IM73A135V01 datasheet" }),
     text("Final answer written from the search result."),
@@ -394,6 +394,62 @@ describe("per-finding distillation runs off the tool loop's critical path", () =
       .map((e) => e.payload["reason"]);
     expect(forcedReasons).not.toContain("sufficient_evidence");
     expect(forcedReasons).not.toContain("sufficient_evidence_tools_stripped");
+  });
+
+  it("hands the distiller a browser page's text, and a second visit of the page is no new finding", async () => {
+    // Harness lab 2026-12-14: a browser page's finding was its console line, under the distill's
+    // 200-char floor, so no browser page was ever distilled; and every visit was a new finding,
+    // the browser's log-file name being part of its answer.
+    distillAnswers = [DISTILLED, DISTILLED];
+    const tree = [
+      "- generic [ref=e1]:",
+      "  - complementary [ref=e2]:",
+      ...Array.from({ length: 40 }, (_, i) => `    - link "Kategorie Nummer ${i + 1}" [ref=e${i + 3}] [cursor=pointer]:\n      - /url: /kategorie/${i + 1}/`),
+      "  - main [ref=e50]:",
+      ...Array.from({ length: 12 }, (_, i) => `    - heading "Sorte ${i + 1} aus dem Moosgrund" [level=3] [ref=e${i + 51}]\n    - paragraph [ref=e${i + 70}]: ${i + 4},90 €`),
+    ].join("\n");
+    let visit = 0;
+    const answer = () => [
+      "### Page", "- Page URL: https://tee.example/seite-1.html", "- Page Title: Tee", "- Console: 1 errors, 0 warnings",
+      "### Snapshot", "```yaml", tree, "```",
+      "### Events", `- New console entries: .playwright-mcp/console-2026-12-14T14-5${++visit}-00-000Z.log#L1`,
+    ].join("\n");
+    const previous = getTool("browser_navigate");
+    registerTool({
+      name: "browser_navigate",
+      description: "Open a page in the browser.",
+      parameters: { type: "object", properties: { url: { type: "string" } } },
+      async execute() {
+        return { success: true, output: answer() } as never;
+      },
+    });
+    try {
+      const url = "https://tee.example/seite-1.html";
+      const probe = startProbe("browser", {
+        tools: ["browser_navigate"],
+        responses: [
+          toolCall("n1", "browser_navigate", { url }),
+          toolCall("n2", "browser_navigate", { url }),
+          text("Final answer written from the page."),
+        ],
+      });
+      try {
+        await probe.run;
+      } finally {
+        probe.cleanup();
+      }
+    } finally {
+      if (previous) registerTool(previous);
+      else unregisterTool("browser_navigate");
+    }
+
+    expect(visit).toBe(2);
+    const distills = recordedCalls.filter((c) => isDistillPrompt(c.messages));
+    expect(distills).toHaveLength(1);
+    const raw = String(distills[0]!.messages.find((m) => m.role === "user")!.content);
+    expect(raw).toContain("Sorte 12 aus dem Moosgrund\n15,90 €");
+    for (const marker of ["[ref=", "/url:", "Kategorie Nummer", "Console:", ".playwright-mcp"]) expect(raw, marker).not.toContain(marker);
+    expect(auditEvents.filter((e) => e.payload["phase"] === "shared_finding_auto")).toHaveLength(1);
   });
 
   it("starts the next model call before the distillation resolves, and logs its completion row only after the fact is stored", async () => {

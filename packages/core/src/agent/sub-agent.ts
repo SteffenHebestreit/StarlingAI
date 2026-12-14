@@ -142,7 +142,7 @@ import { isRunInternalWithdrawalReason } from "./run-blocked-tool-reasons.js";
 import { claimAgentMessages, readAllFacts, type AgentMessageClaim } from "../swarm/memory.js";
 import { recordRunFile } from "../swarm/run-writes.js";
 import { sanitizeTranscriptContent } from "./sanitize-response.js";
-import { truncateToolResult, extractKeyFacts, extractedFindingIsLowValue, stripEditorialNotes } from "../tools/result-shaping.js";
+import { truncateToolResult, extractKeyFacts, extractedFindingIsLowValue, readableBrowserAnswer, stripEditorialNotes } from "../tools/result-shaping.js";
 import { inferCompletedRunOutcome, parseFinalAnswerTag, type DelegationDeliverable } from "../tools/delegation-artifact-classification.js";
 import { coerceJsonArrayArg } from "../tools/json-arg-coercion.js";
 import { clearWebTableSessionState } from "../tools/web-table-budget.js";
@@ -1232,8 +1232,12 @@ function autoShareUsefulFinding(params: {
   signal?: AbortSignal;
   distill?: { enabled: boolean; minChars: number; budget: { remaining: number }; provider?: ChatProvider };
 }): { extracted: string; stored: Promise<string | null> } | null {
+  // A browser answer as its page's text (readableBrowserAnswer): the yaml tree's markers and the
+  // browser's own run notes are not evidence, and its log-file names made every visit of one page
+  // a new finding (harness lab 2026-12-14: one page stored up to 8 times in one run).
+  const readable = readableBrowserAnswer(params.evidence);
   // Normalize only for length check and dedup key — preserve structure for extraction
-  const normalized = params.evidence.replace(/\s+/g, " ").trim();
+  const normalized = readable.replace(/\s+/g, " ").trim();
   if (normalized.length < 180) return null;
   if (params.toolName === "share_finding" || params.toolName === "read_shared_facts") return null;
   if (/^(?:No agents matched|No workflows matched|Tool calls executed:|Iterations completed:)/i.test(normalized)) return null;
@@ -1281,7 +1285,9 @@ function autoShareUsefulFinding(params: {
       const distilled = await distillFindingForSharedFacts({
         objective: params.objective,
         toolName: params.toolName,
-        rawEvidence: params.evidence,
+        // The page's text, not its yaml tree: the distiller reads the first 6,000 characters, and
+        // of a shop page's tree those are the header and the category sidebar, before any product.
+        rawEvidence: readable,
         // Distillation is a lightweight extraction — run it on the routing tier
         // (a smaller/faster model) when one is configured, so the per-finding
         // distill cost stays low on a single GPU. Falls back to the agent's own
