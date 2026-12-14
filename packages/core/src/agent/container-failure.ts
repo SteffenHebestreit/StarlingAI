@@ -102,14 +102,28 @@ export function looksLikeProviderErrorEcho(value: string): boolean {
 }
 
 /**
+ * A note a program put on data it cut, in square brackets on one line, naming the cut:
+ * "[web_fetch output truncated: original 33072 chars, …]", "[Output truncated at 65536 bytes]",
+ * "… [truncated — this tool result was clamped to fit the context window]". The data around it is
+ * real; a model's excuse for not using what it has is prose ("the output appears truncated").
+ */
+const TRUNCATION_NOTICE_RE = /\[[^[\]\n]{0,400}\b(?:truncated|clamped)\b[^[\]\n]{0,400}\]/gi;
+
+/**
  * Detect a sub-agent/synthesis claim that some upstream evidence/output/workflow
  * result was "truncated" / "cut off" / "not visible" — a common hallucination
  * when the model invents a missing-context excuse instead of using what it has.
  * Single source of truth: previously duplicated byte-for-byte in runtime.ts and
  * sub-agent.ts (a drift hazard for a guard that feeds several call sites in both).
+ *
+ * A notice the runtime or a tool puts on data it shortened is not such a claim, and is left out
+ * before the test (TRUNCATION_NOTICE_RE). Harness lab 2026-12-14: every tool result over
+ * MAX_TOOL_RESULT_CHARS carries "[<tool> output truncated: original … chars, …]", which read as a
+ * claim, so the result counted as boilerplate — no shared finding, no evidence bytes — for the
+ * biggest pages a run read (a shop page of 33,072 chars, in 10 of 10 runs).
  */
 export function looksLikeHallucinatedTruncationClaim(value: string): boolean {
-  const trimmed = value.trim();
+  const trimmed = value.replace(TRUNCATION_NOTICE_RE, " ").trim();
   if (!trimmed) return false;
   return /\b(?:workflow|tool|delegat(?:ed|ion)|evidence|output|result|context|inhalt|ergebnis)\b.{0,140}\b(?:truncated|cut\s+off|cuts\s+off|abgeschnitten|not\s+visible|nicht\s+sichtbar|cannot\s+see)\b/i.test(trimmed)
     || /\b(?:truncated|cut\s+off|cuts\s+off|abgeschnitten|not\s+visible|nicht\s+sichtbar|cannot\s+see)\b.{0,140}\b(?:workflow|tool|delegat(?:ed|ion)|evidence|output|result|context|inhalt|ergebnis)\b/i.test(trimmed);
