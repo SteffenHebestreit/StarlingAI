@@ -254,7 +254,7 @@ Every public schema field, where it is declared, and how many production files r
 | `keywords` | packages/core/src/config/schemas/multimodal.ts:275 | 31 |
 | `kubeconfigPath` | packages/core/src/config/schema.ts:1211 | 1 |
 | `kubectlBinary` | packages/core/src/config/schema.ts:1209 | 1 |
-| `label` | packages/core/src/config/schema.ts:327 | 196 |
+| `label` | packages/core/src/config/schema.ts:327 | 197 |
 | `labeledAt` | packages/core/src/config/schema.ts:1036 | 1 |
 | `labeledBy` | packages/core/src/config/schema.ts:1035 | 1 |
 | `language` | packages/core/src/config/schemas/multimodal.ts:39 | 140 |
@@ -342,7 +342,7 @@ Every public schema field, where it is declared, and how many production files r
 | `moderateToolOutputs` | packages/core/src/config/schema.ts:1397 | 1 |
 | `monthlyUsd` | packages/core/src/config/schema.ts:649 | 2 |
 | `mounts` | packages/core/src/config/schema.ts:816 | 19 |
-| `name` | packages/core/src/config/schema.ts:2274 | 513 |
+| `name` | packages/core/src/config/schema.ts:2274 | 514 |
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:116 | 8 |
 | `network` | packages/core/src/config/schema.ts:817 | 65 |
@@ -460,7 +460,7 @@ Every public schema field, where it is declared, and how many production files r
 | `roles` | packages/core/src/config/schema.ts:1642 | 33 |
 | `rolesClaim` | packages/core/src/config/schema.ts:522 | 1 |
 | `routedTimeoutMs` | packages/core/src/config/schema.ts:1491 | 1 |
-| `routing` | packages/core/src/config/schema.ts:298 | 131 |
+| `routing` | packages/core/src/config/schema.ts:298 | 132 |
 | `routingEnglish` | packages/core/src/config/schemas/orchestration.ts:922 | 6 |
 | `routingRestatementRescue` | packages/core/src/config/schemas/orchestration.ts:903 | 1 |
 | `routingTierPresetFallback` | packages/core/src/config/schemas/orchestration.ts:860 | 2 |

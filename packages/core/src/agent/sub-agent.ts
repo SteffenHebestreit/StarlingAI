@@ -91,7 +91,7 @@ import { frameUntrustedToolMessages, untrustedFramingEnabled } from "../guardrai
 import { attachedFilesBlock } from "./conversation-attachments.js";
 import { looksLikeContainerLevelFailure, looksLikeModelTemplateArtifact, looksLikeProviderErrorEcho, looksLikeHallucinatedTruncationClaim } from "./container-failure.js";
 import { WORKER_REGISTERED_TOOL_NAMES, missingContainerTools, formatMissingContainerToolsFailure } from "./container-tool-support.js";
-import { agentCfgDomainTools, agentCfgGathersDirectly, agentCfgHasNoUsableTools, isBrowserTabViewToolName, taskNamesWebAddress } from "../tools/agent-routing.js";
+import { agentCfgDomainTools, agentCfgGathersDirectly, agentCfgHasNoUsableTools, isBrowserTabViewToolName, isWebReachingToolName, taskNamesWebAddress } from "../tools/agent-routing.js";
 import { reportedPageUrls } from "../tools/browser-page-report.js";
 import { appendOutcome, computeAdaptiveSubAgentTimeoutMs, extractTaskKeywords } from "./outcomes.js";
 import { recordAccount } from "../runtime/user-scope.js";
@@ -4618,7 +4618,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
      * masked figures counted in its record, so the parent's frame and the turn's directive say so.
      * The runtime's own lines (files on disk, byte counts) are never touched.
      */
-    const buildScaffold = (params: Parameters<typeof buildInterruptedSubAgentOutput>[0]): string => {
+    const buildScaffold = (scaffold: Omit<Parameters<typeof buildInterruptedSubAgentOutput>[0], "pageTextTool">): string => {
+      const params = { ...scaffold, pageTextTool: isWebReachingToolName };
       if (!tracksFigures || !noExecutionCompleted(executionRecord)) return buildInterruptedSubAgentOutput(params);
       const unreceived = unreceivedOwnClaims(true);
       let masked = 0;
@@ -5330,7 +5331,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         toolCount,
         iterations,
         artifacts,
-        evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history }),
+        evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history, pageTextTool: isWebReachingToolName }),
         primaryDelegationBody: extractMostRecentSubstantialDelegationBody(history),
         mutatedFileLines: currentMutatedFileLines(),
       });
@@ -5346,15 +5347,17 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         return { result: rawResult, forcedOutcome: null };
       }
 
+      // resolveInterruptedEvidenceSnippets already leaves out a model's claim of a cut, and keeps a
+      // page's text that only reads like one.
       const usableBufferedSnippets = resolveInterruptedEvidenceSnippets({
         recentEvidenceSnippets,
         history,
         maxSnippets: 6,
-      }).filter((snippet) => !looksLikeHallucinatedTruncationClaim(snippet));
+        pageTextTool: isWebReachingToolName,
+      });
       const usableHistorySnippets = usableBufferedSnippets.length > 0
         ? usableBufferedSnippets
-        : resolveInterruptedEvidenceSnippets({ history, maxSnippets: 6 })
-            .filter((snippet) => !looksLikeHallucinatedTruncationClaim(snippet));
+        : resolveInterruptedEvidenceSnippets({ history, maxSnippets: 6, pageTextTool: isWebReachingToolName });
 
       if (usableHistorySnippets.length === 0) {
         return { result: rawResult, forcedOutcome: null };
@@ -6410,7 +6413,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           toolCount,
           iterations,
           artifacts,
-          evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history }),
+          evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history, pageTextTool: isWebReachingToolName }),
           primaryDelegationBody: currentPrimaryDelegationBody(),
           mutatedFileLines: currentMutatedFileLines(),
         });
@@ -6447,7 +6450,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           toolCount,
           iterations,
           artifacts,
-          evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history }),
+          evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history, pageTextTool: isWebReachingToolName }),
           primaryDelegationBody: currentPrimaryDelegationBody(),
           mutatedFileLines: currentMutatedFileLines(),
         });
@@ -6938,7 +6941,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             toolCount,
             iterations,
             artifacts,
-            evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history }),
+            evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history, pageTextTool: isWebReachingToolName }),
             primaryDelegationBody: currentPrimaryDelegationBody(),
             mutatedFileLines: currentMutatedFileLines(),
           });
@@ -6992,7 +6995,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             toolCount,
             iterations,
             artifacts,
-            evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history }),
+            evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history, pageTextTool: isWebReachingToolName }),
             primaryDelegationBody: currentPrimaryDelegationBody(),
             mutatedFileLines: currentMutatedFileLines(),
           });
@@ -7210,7 +7213,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           toolCount,
           iterations,
           artifacts,
-          evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history }),
+          evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history, pageTextTool: isWebReachingToolName }),
           primaryDelegationBody: currentPrimaryDelegationBody(),
           mutatedFileLines: currentMutatedFileLines(),
         });
@@ -8727,7 +8730,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             // A fan-out paused for the user's message (agent/steering-checkpoint.ts) reports what is
             // running, not anything found: shared, its "how to carry on" reached the siblings as a finding.
             && result.metadata?.["steeringCheckpoint"] !== true
-            && !looksLikeInterruptedEvidenceBoilerplate(usefulTrimmed)
+            // A web tool answers with a page's words, which no model wrote: a page saying "the export
+            // result was truncated" is a fact, not a made-up claim of a cut (sub-agent-interruption.ts).
+            && !looksLikeInterruptedEvidenceBoilerplate(usefulTrimmed, { pageText: isWebReachingToolName(tc.name) })
             && !looksLikeProviderErrorEcho(usefulTrimmed);
           // Discovery/meta tool output is ROUTING metadata, not evidence. Auto-sharing
           // it pollutes shared session facts with catalog dumps and "NEXT ACTION:
@@ -9880,6 +9885,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       recentEvidenceSnippets,
       history,
       maxSnippets: 6,
+      pageTextTool: isWebReachingToolName,
     });
     const recoveredUsefulEvidence = recoveredEvidenceSnippets.length > 0;
     const maxIterationsOutput = workflowPassthroughOutput
