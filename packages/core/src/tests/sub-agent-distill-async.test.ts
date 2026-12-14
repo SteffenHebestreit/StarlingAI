@@ -496,6 +496,24 @@ describe("per-finding distillation runs off the tool loop's critical path", () =
     expect(String(distills[0]!.messages.find((m) => m.role === "user")!.content)).toContain("Sorte 1 aus dem Moosgrund\n3,90 €");
   });
 
+  it("shares a web result whose page says a result was truncated: a page's words are no model's claim of a cut", async () => {
+    distillAnswers = [DISTILLED];
+    const notes = [
+      "**Result 9: Release notes 4.2 of the Moosgrund exporter**",
+      "https://www.example9.test/release-notes",
+      "Fixed a bug where the export result was truncated after 2 GB on some file systems.",
+    ].join("\n");
+    const probe = startProbe("page-words", { body: (query) => `${searchResultFor(query)}\n${notes}` });
+    try {
+      await probe.run;
+    } finally {
+      probe.cleanup();
+    }
+
+    expect(auditEvents.filter((e) => e.payload["phase"] === "shared_finding_auto")).toHaveLength(1);
+    expect(recordedCalls.filter((c) => isDistillPrompt(c.messages))).toHaveLength(1);
+  });
+
   it("starts the next model call before the distillation resolves, and logs its completion row only after the fact is stored", async () => {
     let releaseDistill: (answer: string) => void = () => {};
     distillGate = new Promise<string>((resolve) => { releaseDistill = resolve; });

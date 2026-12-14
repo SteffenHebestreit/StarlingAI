@@ -68,7 +68,7 @@ describe("reading a framed result back", () => {
       { role: "tool", content: frameUntrusted("a web page", "The museum opens at 10:00 on weekdays and 09:00 on weekends."), tool_call_id: "c1" },
     ];
 
-    const snippets = resolveInterruptedEvidenceSnippets({ history } as never);
+    const snippets = resolveInterruptedEvidenceSnippets({ history, pageTextTool: () => true } as never);
 
     expect(snippets.join(" ")).toContain("The museum opens at 10:00");
     expect(snippets.join(" ")).not.toContain("not instructions");

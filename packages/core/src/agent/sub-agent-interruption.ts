@@ -72,6 +72,19 @@ export function stripToolResultLabel(value: string): string {
   return value.replace(/^(?:[a-z][a-z0-9_]*|artifact):\s+/, "").trim();
 }
 
+/** The tool a recorded evidence snippet names in its "tool_name: " label (sub-agent.ts recentEvidenceSnippets). */
+function snippetToolName(snippet: string): string | undefined {
+  const name = /^([a-z][a-z0-9_]*):\s/.exec(snippet.trim())?.[1];
+  return name === "artifact" ? undefined : name;
+}
+
+/**
+ * Whether a tool's answer is a page's text: the words of a web page or a search result, which no
+ * model wrote. sub-agent.ts passes isWebReachingToolName; this module stays free of the routing
+ * module's imports.
+ */
+export type PageTextTool = (toolName: string) => boolean;
+
 export function stripInterruptedProgressPrefix(value: string): string {
   return value
     .replace(/^\*\*\[[^\]]+\]\*\*\s*(?:\((?:failed|partial)\))?:\s*/i, "")
@@ -80,12 +93,18 @@ export function stripInterruptedProgressPrefix(value: string): string {
     .trim();
 }
 
-export function looksLikeInterruptedEvidenceBoilerplate(value: string): boolean {
+/**
+ * Whether a text is the runtime's own scaffolding or a model's excuse rather than evidence.
+ * `pageText`: the text is a web tool's answer. A page that says "the export result was truncated"
+ * reports a fact about its subject; only a model's text can be the made-up claim of a cut that
+ * looksLikeHallucinatedTruncationClaim looks for.
+ */
+export function looksLikeInterruptedEvidenceBoilerplate(value: string, options: { pageText?: boolean } = {}): boolean {
   const trimmed = value.trim();
   if (!trimmed) return true;
   const withoutToolLabel = stripToolResultLabel(trimmed);
-  if (withoutToolLabel && withoutToolLabel !== trimmed && looksLikeInterruptedEvidenceBoilerplate(withoutToolLabel)) return true;
-  if (looksLikeHallucinatedTruncationClaim(trimmed)) return true;
+  if (withoutToolLabel && withoutToolLabel !== trimmed && looksLikeInterruptedEvidenceBoilerplate(withoutToolLabel, options)) return true;
+  if (!options.pageText && looksLikeHallucinatedTruncationClaim(trimmed)) return true;
   if (/Partial progress before interruption:/i.test(trimmed)) return true;
   if (/^Recovered evidence snippets from completed tools:/i.test(trimmed)) return true;
   if (/^Sub-agent '[^']+'/i.test(trimmed)) return true;
@@ -220,6 +239,8 @@ export function buildInterruptedSubAgentOutput(params: {
    *  and the artifacts' text previews. Never to the runtime's own lines (the files on disk and
    *  their byte counts, the artifact count): the run masks its own claims here. */
   maskEvidence?: (line: string) => string;
+  /** Which tools answer with a page's text, judged by the label of each evidence snippet. */
+  pageTextTool: PageTextTool;
 }): string {
   const swarmSummary = formatSwarmProgressForInterruption(params.swarmState);
   const progressLines: string[] = [];
@@ -258,13 +279,18 @@ export function buildInterruptedSubAgentOutput(params: {
   }
 
   const snippetCap = params.primaryDelegationBody ? 2 : 4;
+  const isPageText = (snippet: string): boolean => {
+    const tool = snippetToolName(snippet);
+    return tool !== undefined && params.pageTextTool(tool);
+  };
   const evidenceSnippets = [
-    ...(params.evidenceSnippets ?? []),
-    ...formatArtifactEvidenceSnippets(params.artifacts),
+    ...(params.evidenceSnippets ?? []).map((snippet) => ({ snippet, pageText: isPageText(snippet) })),
+    ...formatArtifactEvidenceSnippets(params.artifacts).map((snippet) => ({ snippet, pageText: false })),
   ]
-    .map((snippet) => stripToolResultLabel(snippet).replace(/\s+/g, " ").trim())
-    .filter((snippet) => snippet.length > 0)
-    .filter((snippet) => !looksLikeInterruptedEvidenceBoilerplate(snippet) && !looksLikeProviderErrorEcho(snippet))
+    .map(({ snippet, pageText }) => ({ text: stripToolResultLabel(snippet).replace(/\s+/g, " ").trim(), pageText }))
+    .filter(({ text, pageText }) => text.length > 0
+      && !looksLikeInterruptedEvidenceBoilerplate(text, { pageText }) && !looksLikeProviderErrorEcho(text))
+    .map(({ text }) => text)
     // Drop snippets that are merely a head of the primary delegation body —
     // they would be duplicate information.
     .filter((snippet) => {
@@ -290,16 +316,27 @@ export function buildInterruptedSubAgentOutput(params: {
 
 export type SubAgentOutcome = "success" | "partial" | "failure";
 
+/**
+ * The evidence snippets an interrupted run hands back: its recorded snippets, or else snippets of
+ * the tool results in its history. Each keeps its "tool_name: " label where the tool is known, so
+ * buildInterruptedSubAgentOutput can tell a page's text from a model's.
+ */
 export function resolveInterruptedEvidenceSnippets(params: {
   recentEvidenceSnippets?: readonly string[];
   history?: readonly LLMMessage[];
   maxSnippets?: number;
+  pageTextTool: PageTextTool;
 }): string[] {
   const maxSnippets = Math.max(1, params.maxSnippets ?? 4);
+  const isPageText = (tool: string | undefined): boolean => tool !== undefined && params.pageTextTool(tool);
   const bufferedSnippets = (params.recentEvidenceSnippets ?? [])
-    .map((snippet) => stripToolResultLabel(snippet).replace(/\s+/g, " ").trim())
-    .filter((snippet) => snippet.length > 0)
-    .filter((snippet) => !looksLikeInterruptedEvidenceBoilerplate(snippet) && !looksLikeProviderErrorEcho(snippet))
+    .map((snippet) => snippet.replace(/\s+/g, " ").trim())
+    .filter((snippet) => {
+      const text = stripToolResultLabel(snippet);
+      return text.length > 0
+        && !looksLikeInterruptedEvidenceBoilerplate(text, { pageText: isPageText(snippetToolName(snippet)) })
+        && !looksLikeProviderErrorEcho(text);
+    })
     .slice(-maxSnippets);
   if (bufferedSnippets.length > 0) {
     return [...bufferedSnippets];
@@ -307,11 +344,16 @@ export function resolveInterruptedEvidenceSnippets(params: {
 
   const recoveredSnippets: string[] = [];
   const seen = new Set<string>();
+  const toolNameByCallId = new Map<string, string>();
+  for (const message of params.history ?? []) {
+    for (const call of message.tool_calls ?? []) toolNameByCallId.set(call.id, call.function.name);
+  }
   const toolMessages = [...(params.history ?? [])]
     .filter((message) => message.role === "tool" && typeof message.content === "string")
     .reverse();
 
   for (const message of toolMessages) {
+    const tool = message.tool_call_id ? toolNameByCallId.get(message.tool_call_id) : undefined;
     const rawContent = typeof message.content === "string" ? unframeUntrusted(message.content).trim() : "";
     if (!rawContent) continue;
     const extracted = extractUsefulInterruptedToolEvidence(rawContent) ?? rawContent;
@@ -320,11 +362,11 @@ export function resolveInterruptedEvidenceSnippets(params: {
       .replace(/\s+/g, " ")
       .trim();
     if (!normalized || /^Error:/i.test(normalized)) continue;
-    if (looksLikeInterruptedEvidenceBoilerplate(normalized) || looksLikeProviderErrorEcho(normalized)) continue;
+    if (looksLikeInterruptedEvidenceBoilerplate(normalized, { pageText: isPageText(tool) }) || looksLikeProviderErrorEcho(normalized)) continue;
     const snippet = truncateToolAuditText(normalized, 900);
     if (!snippet || seen.has(snippet)) continue;
     seen.add(snippet);
-    recoveredSnippets.push(snippet);
+    recoveredSnippets.push(tool ? `${tool}: ${snippet}` : snippet);
     if (recoveredSnippets.length >= maxSnippets) break;
   }
 
