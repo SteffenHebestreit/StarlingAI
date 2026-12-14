@@ -130,6 +130,7 @@ const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
 const { resetConfigForTests } = await import("../config/loader.js");
 const { readAllFacts, resetSharedMemoryForTests } = await import("../swarm/memory.js");
 const { getTool, registerTool, unregisterTool } = await import("../tools/registry.js");
+const { MAX_TOOL_RESULT_CHARS } = await import("../tools/result-shaping.js");
 
 const AGENT = "distill_async_probe";
 const DISTILLED = "- IM73A135V01: SNR 73 dB(A), AOP 135 dB SPL (Source: https://www.infineon.com/im73a135v01)";
@@ -450,6 +451,49 @@ describe("per-finding distillation runs off the tool loop's critical path", () =
     expect(raw).toContain("Sorte 12 aus dem Moosgrund\n15,90 €");
     for (const marker of ["[ref=", "/url:", "Kategorie Nummer", "Console:", ".playwright-mcp"]) expect(raw, marker).not.toContain(marker);
     expect(auditEvents.filter((e) => e.payload["phase"] === "shared_finding_auto")).toHaveLength(1);
+  });
+
+  it("shares a browser page over the tool-result cap, its cut notice being no claim of a cut", async () => {
+    // Harness lab 2026-12-14: a shop page of 33,072 chars was cut to the cap, and the cut's own
+    // notice read as a model's "the output was truncated", so the page never became a finding.
+    distillAnswers = [DISTILLED];
+    const tree = [
+      "- main [ref=e1]:",
+      ...Array.from({ length: 400 }, (_, i) => `  - heading "Sorte ${i + 1} aus dem Moosgrund" [level=3] [ref=e${2 * i + 2}]\n  - paragraph [ref=e${2 * i + 3}]: ${(i % 17) + 3},90 €`),
+    ].join("\n");
+    const answer = ["### Page", "- Page URL: https://tee.example/alle.html", "### Snapshot", "```yaml", tree, "```"].join("\n");
+    expect(answer.length).toBeGreaterThan(MAX_TOOL_RESULT_CHARS);
+    const previous = getTool("browser_navigate");
+    registerTool({
+      name: "browser_navigate",
+      description: "Open a page in the browser.",
+      parameters: { type: "object", properties: { url: { type: "string" } } },
+      async execute() {
+        return { success: true, output: answer } as never;
+      },
+    });
+    try {
+      const probe = startProbe("browser-cut", {
+        tools: ["browser_navigate"],
+        responses: [
+          toolCall("n1", "browser_navigate", { url: "https://tee.example/alle.html" }),
+          text("Final answer written from the page."),
+        ],
+      });
+      try {
+        await probe.run;
+      } finally {
+        probe.cleanup();
+      }
+    } finally {
+      if (previous) registerTool(previous);
+      else unregisterTool("browser_navigate");
+    }
+
+    expect(auditEvents.filter((e) => e.payload["phase"] === "shared_finding_auto")).toHaveLength(1);
+    const distills = recordedCalls.filter((c) => isDistillPrompt(c.messages));
+    expect(distills).toHaveLength(1);
+    expect(String(distills[0]!.messages.find((m) => m.role === "user")!.content)).toContain("Sorte 1 aus dem Moosgrund\n3,90 €");
   });
 
   it("starts the next model call before the distillation resolves, and logs its completion row only after the fact is stored", async () => {
