@@ -40,6 +40,107 @@ export function truncateToolResult(content: string, toolName: string): string {
 }
 
 /**
+ * ARIA landmarks of page chrome: the site header, menus, a sidebar, the footer. Roles the browser
+ * assigns from the markup (<header>, <nav>, <aside>, <footer>), the same on a page in any language.
+ */
+const CHROME_LANDMARKS = new Set(["banner", "navigation", "complementary", "contentinfo"]);
+
+/** A node line of Playwright's yaml snapshot: role, "name", [attributes], and an inline value. */
+const SNAPSHOT_NODE_RE = /^([a-z][\w-]*)(?:\s+"((?:[^"\\]|\\.)*)")?((?:\s+\[[^\]]*\])*)\s*(?::\s*(.*))?$/;
+
+function unquoteYamlScalar(text: string): string {
+  const value = text.trim();
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) return value.slice(1, -1).replace(/''/g, "'");
+  if (value.length >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (typeof parsed === "string") return parsed;
+    } catch {
+      // not JSON-quoted: kept as written
+    }
+  }
+  return value;
+}
+
+/** Icon-font glyphs (private use) and invisible format characters, which carry no text. */
+function visibleText(text: string): string {
+  return text.replace(/[\p{Co}\p{Cf}]/gu, "").replace(/\s+/g, " ").trim();
+}
+
+function snapshotPieces(yaml: string, skipChrome: boolean): string[] {
+  const pieces: string[] = [];
+  let skipBelow = -1;
+  for (const rawLine of yaml.split("\n")) {
+    const dash = rawLine.indexOf("- ");
+    if (dash < 0 || rawLine.slice(0, dash).trim() !== "") continue;
+    const indent = dash;
+    if (skipBelow >= 0) {
+      if (indent > skipBelow) continue;
+      skipBelow = -1;
+    }
+    const content = unquoteYamlScalar(rawLine.slice(dash + 2));
+    if (content.startsWith("/url:")) continue;
+    const node = SNAPSHOT_NODE_RE.exec(content);
+    if (!node) continue;
+    const role = node[1]!;
+    if (skipChrome && CHROME_LANDMARKS.has(role)) {
+      skipBelow = indent;
+      continue;
+    }
+    const name = node[2] !== undefined ? visibleText(node[2].replace(/\\(.)/g, "$1")) : "";
+    const value = node[4] !== undefined ? visibleText(unquoteYamlScalar(node[4])) : "";
+    for (const piece of [name, value !== name ? value : ""]) {
+      if (piece && pieces[pieces.length - 1] !== piece) pieces.push(piece);
+    }
+  }
+  return pieces;
+}
+
+/**
+ * The text a Playwright accessibility snapshot (its yaml tree) shows: each node's name and value
+ * on a line, without the [ref=…] and [cursor=…] markers and link targets the browser needs and a
+ * reader does not, and without the page's chrome landmarks (banner, navigation, complementary,
+ * contentinfo) — unless leaving them out would leave almost nothing, as on a page that puts all of
+ * itself inside one of them.
+ *
+ * Harness lab 2026-12-14: extractKeyFacts dropped the whole snapshot of Playwright MCP 1.61 as
+ * "navigation scaffolding", and the snapshot is all of the page's text. Every browser_navigate of a
+ * shop page was stored as a shared finding reading "- Console: 1 errors, 0 warnings"; a run that
+ * reached its deadline wrote its answer from eight of those and told the user the page could not
+ * be fetched, with all three pages read.
+ */
+export function readableSnapshotText(yaml: string): string {
+  const main = snapshotPieces(yaml, true).join("\n");
+  if (main.length >= 200) return main;
+  const all = snapshotPieces(yaml, false).join("\n");
+  return all.length > main.length ? all : main;
+}
+
+/** A Playwright MCP answer's yaml snapshot section: "### Snapshot" over a ```yaml block. */
+const SNAPSHOT_SECTION_RE = /#{1,4}[ \t]*Snapshot[ \t]*\n```(?:ya?ml)?[ \t]*\n([\s\S]*?)```/g;
+
+/**
+ * A Playwright MCP answer: its "### Ran Playwright code" header, its "### Page" header over the
+ * page's URL, or its "### Snapshot" over a yaml tree.
+ */
+const BROWSER_ANSWER_RE = /^#{1,4}[ \t]*(?:Ran Playwright code[ \t]*$|Page[ \t]*\n-[ \t]+Page URL:|Snapshot[ \t]*\n```ya?ml)/m;
+
+/**
+ * A browser answer as a reader takes it: the snapshot's text in place of its yaml tree, and without
+ * what the browser reports about its own run — the console count on the page's header lines and the
+ * "### Events" section pointing at its log files, which change with every visit, so two visits of
+ * one page read the same. Any other text comes back unchanged: a fetched page's own "### Events"
+ * list is the page's text.
+ */
+export function readableBrowserAnswer(text: string): string {
+  if (!BROWSER_ANSWER_RE.test(text)) return text;
+  return text
+    .replace(SNAPSHOT_SECTION_RE, (_whole, yaml: string) => `${readableSnapshotText(yaml)}\n`)
+    .replace(/^-[ \t]+Console:[ \t]*\d+[ \t]+errors?,[ \t]*\d+[ \t]+warnings?[ \t]*$\n?/gm, "")
+    .replace(/^#{1,4}[ \t]*Events[ \t]*\n(?:-[^\n]*(?:\n|$))*/gm, "");
+}
+
+/**
  * Extracts key factual content from a raw tool result for shared-facts storage.
  *
  * Unlike a simple head-truncation, this strips boilerplate headers, bare URL
@@ -52,8 +153,9 @@ export function truncateToolResult(content: string, toolName: string): string {
  * without adding knowledge.
  */
 export function extractKeyFacts(text: string, toolName: string, maxChars = 600): string {
-  // Strip known boilerplate common across tool result types.
-  const cleaned = text
+  // Strip known boilerplate common across tool result types. A browser answer's snapshot becomes
+  // the page's text first (readableBrowserAnswer); the old "### Page state" shape below is dropped.
+  const cleaned = readableBrowserAnswer(text)
     // StarlingAI's own injected agent hint — appended to sub-agent web tool output
     // (web.ts shareSuffix). It is our text, never a fact; it must never be stored as a
     // shared finding or echoed back to the user (audit 65f46046: it surfaced verbatim
@@ -74,8 +176,9 @@ export function extractKeyFacts(text: string, toolName: string, maxChars = 600):
     .replace(/#{1,4}\s*Page state[\s\S]*?(?=\n#{1,4}\s|\n\n[A-Z#]|$)/m, "")
     // Also catch inline Page Snapshot yaml blocks not preceded by the header
     .replace(/-\s+Page Snapshot:\s*`yaml[\s\S]*?`/g, "")
-    // Playwright MCP 1.61 shape: "### Snapshot" with the yaml tree or a link to its file, the
-    // "### Ran Playwright code" block, and a bare "### Page" header over the URL/title lines.
+    // Playwright MCP 1.61 shape: "### Snapshot" with a link to the tree's file (the tree itself
+    // became text above), the "### Ran Playwright code" block, and a bare "### Page" header over
+    // the URL/title lines.
     .replace(/#{1,4}[ \t]*Snapshot[ \t]*\n```[\s\S]*?```/g, "")
     .replace(/#{1,4}[ \t]*Snapshot[ \t]*\n-[ \t]*\[Snapshot\]\([^)\n]*\)[^\n]*/g, "")
     .replace(/#{1,4}[ \t]*Ran Playwright code[ \t]*\n```[\s\S]*?```/g, "")
