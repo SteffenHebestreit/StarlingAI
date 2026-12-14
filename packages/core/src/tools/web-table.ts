@@ -8,6 +8,11 @@
  * correct 596 became 740 after a coverage re-synthesis invented four rows. Values and totals now
  * never pass through the model: it names a column and a condition, this tool computes.
  *
+ * A page without a data table is read from its lists of repeated records (tools/html-lists.ts):
+ * a shop's product cards are a table whose rows are the cards. Harness lab 2026-12-14: on a
+ * three-page category of 48 cards browser_agent called web_table in 10 of 10 runs and was told
+ * "no <table>" every time; 1 of 10 then counted and averaged right by eye.
+ *
  * Two sources. "url" (the default) fetches the pages through web_fetch's guarded path: every URL
  * is checked by checkUrlSsrf before any request and one refusal fails the call; safeFetchFinal
  * re-checks every redirect hop and connects through the DNS-pinned guardedDispatcher; an
@@ -31,6 +36,7 @@ import {
   CONDITION_OPS,
   decodeHtmlBytes,
   displayText,
+  isDataTable,
   newCellBudget,
   parseHtmlTables,
   shownColumnName,
@@ -40,8 +46,10 @@ import {
   type Condition,
   type ConditionOp,
   type PageInput,
+  type ParsedDocument,
   type TableQuery,
 } from "./html-tables.js";
+import { findItemLists, listTablesForPages, type ItemList } from "./html-lists.js";
 
 const log = childLogger("tool:web_table");
 
@@ -284,10 +292,15 @@ function fetchFailure(error: string, meta: WebTableMeta): ToolResult {
 
 /** The hint for a source with no table, from the caller's own tools. */
 function noTableHint(drives: boolean, source: "url" | "tab"): string {
-  if (source === "tab") return "the page the browser tab shows has no <table> (yet); wait for the table to appear, then call web_table with source \"tab\" again";
+  if (source === "tab") return "the page the browser tab shows has no <table> and no list of repeated items (yet); wait for them to appear, then call web_table with source \"tab\" again";
   return drives
-    ? "the page has no <table> in its HTML; the table may be drawn by script: open the page in the browser, wait for the table, then call web_table with source \"tab\""
-    : "the page has no <table> in its HTML; the table may be drawn by script; web_fetch reads the page's text";
+    ? "the page has no <table> and no list of repeated items in its HTML; they may be drawn by script: open the page in the browser, wait for them, then call web_table with source \"tab\""
+    : "the page has no <table> and no list of repeated items in its HTML; they may be drawn by script; web_fetch reads the page's text";
+}
+
+/** A page's lists of repeated records, read only where it has no data table (tools/html-lists.ts). */
+function listsOf(doc: ParsedDocument, html: string, cut: boolean): ItemList[] {
+  return doc.tables.some(isDataTable) ? [] : findItemLists(html, { cut });
 }
 
 async function drivesBrowser(ctx: ToolContext): Promise<boolean> {
@@ -346,6 +359,7 @@ async function fromUrls(request: Request, ctx: ToolContext): Promise<ToolResult>
   const deadline = Date.now() + callDeadlineMs;
   const budget: CellBudget = newCellBudget();
   const pages: PageInput[] = [];
+  const pageLists: Array<{ doc: ParsedDocument; lists: ItemList[] }> = [];
   const finalUrls: string[] = [];
   const finalByPage = new Map<string, number>();
   const notes: string[] = [];
@@ -391,6 +405,7 @@ async function fromUrls(request: Request, ctx: ToolContext): Promise<ToolResult>
       if (decoded.unknownLabel) notes.push(`page ${page}: unknown charset ${JSON.stringify(displayText(decoded.unknownLabel).slice(0, 40))}, read as UTF-8`);
       if (cut) notes.push(`page ${page} (${url}) was cut at ${bytes.byteLength} bytes; what came after was not read`);
       const doc = parseHtmlTables(decoded.text, budget, { cut });
+      pageLists.push({ doc, lists: listsOf(doc, decoded.text, cut) });
       finalByPage.set(finalKey, page);
       finalUrls.push(finalUrl);
       pages.push({ page, url, doc });
@@ -424,6 +439,8 @@ async function fromUrls(request: Request, ctx: ToolContext): Promise<ToolResult>
     }
   }
 
+  // After every page is read: a list's columns are chosen over the items of all its pages.
+  listTablesForPages(pageLists, budget);
   const result = computeTables(pages, request.query, { sourceNote: "fetched directly (without the browser's session)", notes });
   return finish(result, { ...meta, finalUrls, pagesRead: pages.length, pagesSkipped: skipped }, ctx);
 }
@@ -456,7 +473,9 @@ async function fromTab(request: Request, ctx: ToolContext): Promise<ToolResult> 
     out.push(html);
     size += html.length;
   }
-  return JSON.stringify({ t: out, c: cut, u: document.URL, l: (document.documentElement && document.documentElement.lang) || '', f: ${web.FRAME_ADDRESSES} });
+  const dataTable = top.some((t) => Array.from(t.rows).some((r) => r.cells.length >= 2));
+  const body = !dataTable && document.body ? document.body.outerHTML : '';
+  return JSON.stringify({ t: out, c: cut, u: document.URL, l: (document.documentElement && document.documentElement.lang) || '', f: ${web.FRAME_ADDRESSES}, b: body.slice(0, ${WEB_TABLE_LIMITS.tabChars}), bc: body.length > ${WEB_TABLE_LIMITS.tabChars} });
 }`;
   let report: string;
   try {
@@ -466,7 +485,7 @@ async function fromTab(request: Request, ctx: ToolContext): Promise<ToolResult> 
     if (err instanceof Stopped) return fetchFailure(`${stoppedText(err.why)}; the browser tab's tables were not read`, meta);
     return fetchFailure(`the browser tab's tables could not be read: ${err instanceof Error ? err.message : String(err)}`, meta);
   }
-  let read: { t?: unknown; c?: unknown; u?: unknown; l?: unknown; f?: unknown } = {};
+  let read: { t?: unknown; c?: unknown; u?: unknown; l?: unknown; f?: unknown; b?: unknown; bc?: unknown } = {};
   try {
     const value: unknown = JSON.parse(web.evaluateResultText(report));
     if (value && typeof value === "object") read = value as typeof read;
@@ -494,9 +513,15 @@ async function fromTab(request: Request, ctx: ToolContext): Promise<ToolResult> 
   }
   const tables = Array.isArray(read.t) ? read.t.filter((entry): entry is string => typeof entry === "string") : [];
   const cut = read.c === true;
-  const doc = parseHtmlTables(tables.join("\n"), newCellBudget(), { cut });
+  const budget = newCellBudget();
+  const doc = parseHtmlTables(tables.join("\n"), budget, { cut });
   doc.lang = typeof read.l === "string" && read.l.trim() ? read.l.trim() : null;
+  // The tab script sends the page's body only when it holds no data table: its lists are read from it.
+  const body = typeof read.b === "string" ? read.b : "";
+  const bodyCut = read.bc === true;
+  if (body) listTablesForPages([{ doc, lists: listsOf(doc, body, bodyCut) }], budget);
   const notes = cut ? [`the page has more tables than were read (at most ${WEB_TABLE_LIMITS.tabTables}, ${WEB_TABLE_LIMITS.tabChars} characters)`] : [];
+  if (bodyCut) notes.push(`the page's HTML was read as far as its first ${WEB_TABLE_LIMITS.tabChars} characters`);
   const shown = displayText(tabUrl).slice(0, 300);
   const result = computeTables([{ page: 1, url: tabUrl, doc }], request.query, { sourceNote: `read from the browser tab showing ${shown}`, notes });
   return finish(result, { ...meta, urls: [tabUrl], finalUrls: [tabUrl], pagesRead: 1, pagesSkipped: [] }, ctx);
@@ -509,12 +534,15 @@ registerTool({
   description:
     "Read the tables of a web page — or of every page of a paginated table — as rows, and compute "
     + "sum, count, min, max or avg of a column over all rows, optionally filtered (where) or per group "
-    + "(group_by). Use it for any total, count or extreme taken from a table instead of adding up or "
-    + "counting rows yourself. By default it fetches the URL(s) directly, without the browser's login "
-    + "or page state; source \"tab\" reads the page your browser tab shows now.",
+    + "(group_by). A page without a table is read from its list of repeated items, such as product "
+    + "cards or search results: one row per item, one column per field. Use it for any total, count or "
+    + "extreme taken from a table or such a list instead of adding up or counting rows yourself. By "
+    + "default it fetches the URL(s) directly, without the browser's login or page state; source "
+    + "\"tab\" reads the page your browser tab shows now.",
   embeddingDescription:
-    "Extract HTML tables from a web page as rows; sum, count, minimum, maximum, average, filter and "
-    + "group a table column deterministically across one or more pages.",
+    "Extract HTML tables, or lists of repeated items such as product cards, from a web page as rows; "
+    + "sum, count, minimum, maximum, average, filter and group a column deterministically across one "
+    + "or more pages.",
   parameters: {
     type: "object",
     properties: {

@@ -427,7 +427,7 @@ export function pageShowingTable(tool: string, args: Record<string, unknown> | u
 
 /**
  * Whether a web_table call may run after the evidence strip withdrew the gathering tools. web_table
- * is not a gathering tool (it reads no page without a table), so the strip leaves it callable, and
+ * is not a gathering tool (it reads no page without a table or a list), so the strip leaves it callable, and
  * a run told "write the final answer now" could fetch ten new pages with it. Computing over pages
  * the run has already read is exactly what it should do at that point: a call is allowed when it
  * computes (aggregates, where or group_by, or reads the open browser tab) and every URL it names is

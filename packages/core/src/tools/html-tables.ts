@@ -112,6 +112,9 @@ export interface ParsedTable {
   footer: TableCell[][];
   /** A cap cut the table: rows after the first `rows.length` were not read. */
   truncated: boolean;
+  /** Set when the table was built from a list of repeated elements, not a <table>
+   *  (tools/html-lists.ts): the repeated element, as its last steps ("li.product > article"). */
+  listItem?: string;
 }
 
 export interface ParsedDocument {
@@ -174,7 +177,7 @@ function asciiLower(text: string): string {
   return text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
 }
 
-interface ScannedTag {
+export interface ScannedTag {
   name: string;
   end: boolean;
   attrs: Map<string, string>;
@@ -239,7 +242,7 @@ function spanOf(value: string | undefined, zeroMeans: number): number {
   return Math.min(TABLE_LIMITS.span, parsed);
 }
 
-function hiddenBy(attrs: Map<string, string>): boolean {
+export function hiddenBy(attrs: Map<string, string>): boolean {
   return attrs.has("hidden") || /display\s*:\s*none/i.test(attrs.get("style") ?? "");
 }
 
@@ -259,7 +262,7 @@ function stripInvisible(text: string): string {
  * than its source, so decoding grows from `room` source characters until it fills the room, and a
  * cut is moved before an "&" just behind it, so no entity is decoded from half its source.
  */
-function appendDecoded(current: string, raw: string): string {
+export function appendDecoded(current: string, raw: string): string {
   const room = TABLE_LIMITS.cellChars - current.length;
   if (room <= 0) return current;
   for (let take = room; ; take *= 2) {
@@ -280,8 +283,85 @@ function appendDecoded(current: string, raw: string): string {
 
 /** A cell's stored text: invisible characters out, ASCII whitespace evened out. No-break spaces stay,
  *  because they group thousands ("1 234"). */
-function cellText(parts: string): string {
+export function cellText(parts: string): string {
   return stripInvisible(parts).replace(/[ \t\n\r\f]+/g, " ").trim();
+}
+
+/**
+ * One forward pass over a document: its text runs and its tags, in order. Comments, doctypes and
+ * processing instructions are skipped, and so is the content of a raw-text element (<script>,
+ * <style>, …), each by one search for its end. Returns where the pass stopped: the document's
+ * length when it ended on a tag, less when it ended inside a tag, a comment or a raw-text element,
+ * or in text after its last tag (handed to onText first). What the searches and tag reads passed
+ * over is counted in work.scannedChars.
+ */
+export function scanHtml(html: string, onText: (raw: string) => void, onTag: (tag: ScannedTag) => void): number {
+  const lower = asciiLower(html);
+  const length = html.length;
+  /** Where `needle` next stands in `text` (html or lower) from `from`, or -1; what the search passed over is counted. */
+  const find = (text: string, needle: string, from: number): number => {
+    const at = text.indexOf(needle, from);
+    work.scannedChars += (at < 0 ? length : at) - from;
+    return at;
+  };
+  let pos = 0;
+  scan: while (pos < length) {
+    const lt = find(html, "<", pos);
+    if (lt < 0) {
+      onText(html.slice(pos));
+      break;
+    }
+    if (lt > pos) onText(html.slice(pos, lt));
+    if (html.startsWith("<!--", lt)) {
+      if (html.startsWith("<!-->", lt)) {
+        pos = lt + 5;
+        continue;
+      }
+      if (html.startsWith("<!--->", lt)) {
+        pos = lt + 6;
+        continue;
+      }
+      const close = find(html, "-->", lt + 4);
+      if (close < 0) break;
+      pos = close + 3;
+      continue;
+    }
+    const next = html.charCodeAt(lt + 1);
+    if (next === 33 || next === 63) {
+      const close = find(html, ">", lt + 2);
+      if (close < 0) break;
+      pos = close + 1;
+      continue;
+    }
+    const nameCode = next === 47 ? html.charCodeAt(lt + 2) : next;
+    if (!isAsciiAlphaCode(nameCode)) {
+      onText("<");
+      pos = lt + 1;
+      continue;
+    }
+    const tag = scanTag(html, lt);
+    work.scannedChars += (tag ? tag.next : length) - lt;
+    if (!tag) break;
+    pos = tag.next;
+    if (!tag.end && RAW_TEXT_ELEMENTS.has(tag.name)) {
+      let search = pos;
+      for (;;) {
+        const close = find(lower, `</${tag.name}`, search);
+        if (close < 0) break scan;
+        const after = html.charCodeAt(close + 2 + tag.name.length);
+        if (Number.isNaN(after) || isSpaceCode(after) || after === 47 || after === 62) {
+          const gt = find(html, ">", close);
+          if (gt < 0) break scan;
+          pos = gt + 1;
+          break;
+        }
+        search = close + 2;
+      }
+      continue;
+    }
+    onTag(tag);
+  }
+  return pos;
 }
 
 /**
@@ -293,14 +373,7 @@ export function parseHtmlTables(html: string, budget: CellBudget = newCellBudget
   work.scannedChars = 0;
   work.decodedChars = 0;
   work.gridPositions = 0;
-  const lower = asciiLower(html);
   const length = html.length;
-  /** Where `needle` next stands in `text` (html or lower) from `from`, or -1; what the search passed over is counted. */
-  const find = (text: string, needle: string, from: number): number => {
-    const at = text.indexOf(needle, from);
-    work.scannedChars += (at < 0 ? length : at) - from;
-    return at;
-  };
   const stack: OpenTable[] = [];
   const finished: OpenTable[] = [];
   let opened = 0;
@@ -443,63 +516,7 @@ export function parseHtmlTables(html: string, budget: CellBudget = newCellBudget
     onText(" ");
   };
 
-  let pos = 0;
-  scan: while (pos < length) {
-    const lt = find(html, "<", pos);
-    if (lt < 0) {
-      onText(html.slice(pos));
-      break;
-    }
-    if (lt > pos) onText(html.slice(pos, lt));
-    if (html.startsWith("<!--", lt)) {
-      if (html.startsWith("<!-->", lt)) {
-        pos = lt + 5;
-        continue;
-      }
-      if (html.startsWith("<!--->", lt)) {
-        pos = lt + 6;
-        continue;
-      }
-      const close = find(html, "-->", lt + 4);
-      if (close < 0) break;
-      pos = close + 3;
-      continue;
-    }
-    const next = html.charCodeAt(lt + 1);
-    if (next === 33 || next === 63) {
-      const close = find(html, ">", lt + 2);
-      if (close < 0) break;
-      pos = close + 1;
-      continue;
-    }
-    const nameCode = next === 47 ? html.charCodeAt(lt + 2) : next;
-    if (!isAsciiAlphaCode(nameCode)) {
-      onText("<");
-      pos = lt + 1;
-      continue;
-    }
-    const tag = scanTag(html, lt);
-    work.scannedChars += (tag ? tag.next : length) - lt;
-    if (!tag) break;
-    pos = tag.next;
-    if (!tag.end && RAW_TEXT_ELEMENTS.has(tag.name)) {
-      let search = pos;
-      for (;;) {
-        const close = find(lower, `</${tag.name}`, search);
-        if (close < 0) break scan;
-        const after = html.charCodeAt(close + 2 + tag.name.length);
-        if (Number.isNaN(after) || isSpaceCode(after) || after === 47 || after === 62) {
-          const gt = find(html, ">", close);
-          if (gt < 0) break scan;
-          pos = gt + 1;
-          break;
-        }
-        search = close + 2;
-      }
-      continue;
-    }
-    onTag(tag);
-  }
+  const pos = scanHtml(html, onText, onTag);
   // A table left open at the end of the document (cut, or never closed) is read as far as it went;
   // when the document itself was cut short, by a cap here or by the body cap of the fetch, it has more.
   while (stack.length > 0) {
@@ -715,7 +732,7 @@ function codePointEnd(text: string, count: number): number {
 }
 
 /** At most `max` code points, the last one "…" when cut. Reads only as far as the cut, not the whole text. */
-function capped(text: string, max: number): string {
+export function capped(text: string, max: number): string {
   if (text.length <= max || codePointEnd(text, max) >= text.length) return text;
   return `${text.slice(0, codePointEnd(text, max - 1))}…`;
 }
@@ -742,6 +759,7 @@ function describeTable(table: ParsedTable): string {
   const parts = [`table ${table.number}`];
   if (table.id) parts.push(`id ${quoted(table.id, ID_CHARS)}`);
   if (table.caption) parts.push(`caption ${quoted(table.caption, ID_CHARS)}`);
+  if (table.listItem) parts.push(`(a list of repeated ${quoted(table.listItem, ID_CHARS)} elements, not a <table>)`);
   return parts.join(" ");
 }
 
@@ -764,7 +782,7 @@ function listColumns(columns: readonly string[]): string {
   return columns.length > 40 ? `${shown} | … ${columns.length - 40} more` : shown;
 }
 
-function isDataTable(table: ParsedTable): boolean {
+export function isDataTable(table: ParsedTable): boolean {
   return table.columns.length >= 2 && table.rows.length >= 1;
 }
 
