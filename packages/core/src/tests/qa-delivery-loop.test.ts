@@ -3,6 +3,7 @@ import {
   runQaDeliveryLoop, parseQaVerdict, verdictHasEvidence, type QaDeliveryDeps, qaRequiresEvidence,
   buildQaImproveInstruction, buildCriteriaVerifyInstruction, currentAnswerBlock, qaFlawsForAudit,
   answerFitsRepair, answerRepairMaxChars, QA_DISCLOSURE_RULE, QA_ACTION_HONESTY_RULE,
+  buildQaContestBlock, buildQaContestInstruction, buildQaVerdictInstruction, parseQaContestReply, locateQaContestQuotes,
 } from "../agent/qa-delivery-loop.js";
 import { BUILTIN_EFFORT_PROFILES, runWithEffortContext } from "../runtime/effort-context.js";
 
@@ -572,5 +573,112 @@ describe("the failing verdicts' flaws", () => {
     const flaw = `${"word ".repeat(58)}${token} tail`;   // the token spans characters 290 to 321
     const [entry] = qaFlawsForAudit([flaw]).qaFlaws ?? [];
     expect(entry).toBe(`${"word ".repeat(58).trimEnd()}…`);
+  });
+});
+
+describe("runQaDeliveryLoop — a failing verdict is contested before any repair (qaContest)", () => {
+  // Session 04d6ccd2: a figure the source held was called invented, and the rewrite it asked for
+  // ran 91 s and was thrown away.
+  it("ships the answer as it is when the second verdict, shown the quotes, passes it", async () => {
+    const improve = vi.fn(async (a: string) => `${a} (rewritten)`);
+    const contest = vi.fn(async () => ({ outcome: "withdrawn" as const, verdict: { status: "pass" as const, pass: true, evidence: "120 kg per shelf with TR-2" } }));
+    const r = await runQaDeliveryLoop("v0", CRITERIA, deps({
+      check: async () => ({ status: "fail", pass: false, flaws: "120 kg is invented" }),
+      improve, contest, shipOnlyConfirmedRepairs: true, requireEvidence: true,
+    }));
+    expect(contest).toHaveBeenCalledWith("v0", "120 kg is invented", CRITERIA);
+    expect(improve).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ answer: "v0", rounds: 0, passed: true, status: "pass", evidence: "120 kg per shelf with TR-2", unverified: false });
+    expect(r.contests).toEqual(["withdrawn"]);
+    expect(r.flaws).toEqual(["120 kg is invented"]);
+  });
+
+  it("goes on to the repair with the second verdict's flaws when it fails again", async () => {
+    let checks = 0;
+    const improve = vi.fn(async () => "v1");
+    const r = await runQaDeliveryLoop("v0", CRITERIA, deps({
+      check: async () => (++checks === 1 ? { pass: false, flaws: "first" } : { pass: true, evidence: "fixed now" }),
+      improve,
+      contest: async () => ({ outcome: "upheld", verdict: { pass: false, flaws: "second" } }),
+      shipOnlyConfirmedRepairs: true,
+    }));
+    expect(improve).toHaveBeenCalledWith("v0", "second");
+    expect(r.answer).toBe("v1");
+    expect(r.contests).toEqual(["upheld"]);
+    expect(r.flaws).toEqual(["first", "second"]);
+  });
+
+  it("leaves the first verdict standing when the contest concedes, cites nothing it could read, or throws", async () => {
+    for (const contest of [
+      async () => ({ outcome: "conceded" as const }),
+      async () => ({ outcome: "unquotable" as const }),
+      async () => { throw new Error("model down"); },
+    ]) {
+      const improve = vi.fn(async () => "v1");
+      const r = await runQaDeliveryLoop("v0", CRITERIA, deps({ check: async () => ({ pass: false, flaws: "first" }), improve, contest, maxRounds: 2 }));
+      expect(improve).toHaveBeenCalledWith("v0", "first");
+      expect(r.contests).toHaveLength(2);
+    }
+  });
+
+  it("never takes a second look that gave no verdict for a pass", async () => {
+    const improve = vi.fn(async () => "v1");
+    const r = await runQaDeliveryLoop("v0", CRITERIA, deps({
+      check: async () => ({ pass: false, flaws: "first" }),
+      improve,
+      contest: async () => ({ outcome: "withdrawn", verdict: { pass: true, noVerdict: true } }),
+      maxRounds: 1,
+    }));
+    expect(r.passed).toBe(false);
+    expect(r.status).toBe("fail");
+  });
+
+  it("without a contest dep, records none", async () => {
+    const r = await runQaDeliveryLoop("v0", CRITERIA, deps({ check: async () => ({ pass: false, flaws: "x" }), maxRounds: 1 }));
+    expect(r.contests).toBeUndefined();
+  });
+});
+
+describe("the contest's quotes", () => {
+  it("are read from QUOTE lines, and a reply without any concedes only when it says so", () => {
+    expect(parseQaContestReply("QUOTE: \"Mit dem Zusatzträger TR-2 trägt das Regal 120 kg\"\n**QUOTE**: ab Werk 80 kg je Boden")).toEqual({
+      quotes: ["Mit dem Zusatzträger TR-2 trägt das Regal 120 kg", "ab Werk 80 kg je Boden"], conceded: false,
+    });
+    expect(parseQaContestReply("CONCEDE")).toEqual({ quotes: [], conceded: true });
+    expect(parseQaContestReply("The reviewer is wrong.")).toEqual({ quotes: [], conceded: false });
+  });
+
+  it("count only when found word for word where the reviewer could read them, and say where", () => {
+    const source = "[shared findings]\n- shelf_kit: Mit dem Zusatzträger **TR-2** trägt das Regal 120 kg je Boden (Händlerdatenblatt).";
+    const answer = "Ab Werk trägt das Regal 80 kg je Boden, mit dem Zusatzträger 120 kg.";
+    const where = { answer, source };
+    expect(locateQaContestQuotes(["mit dem Zusatzträger TR-2   trägt das Regal 120 kg"], where)).toEqual([
+      { text: "mit dem Zusatzträger TR-2   trägt das Regal 120 kg", foundIn: "SOURCE" },
+    ]);
+    expect(locateQaContestQuotes(["Mit dem Zusatzträger … 120 kg je Boden"], where)?.[0]?.foundIn).toBe("SOURCE");
+    expect(locateQaContestQuotes(["Ab Werk trägt das Regal 80 kg je Boden"], where)?.[0]?.foundIn).toBe("ANSWER");
+    // Invented, or a bare figure that proves nothing about where it stands.
+    expect(locateQaContestQuotes(["Mit dem Zusatzträger TR-2 trägt das Regal 150 kg"], where)).toBeNull();
+    expect(locateQaContestQuotes(["120 kg"], where)).toBeNull();
+    // Every quote must be found, and the parts of one quote in the same text.
+    expect(locateQaContestQuotes(["Mit dem Zusatzträger TR-2", "steht nirgends im Text"], where)).toBeNull();
+    expect(locateQaContestQuotes(["Ab Werk trägt das Regal … Händlerdatenblatt"], where)).toBeNull();
+    expect(locateQaContestQuotes([], where)).toBeNull();
+  });
+
+  it("go back to the reviewer after the source, with the disputed verdict and where each was found", () => {
+    const block = buildQaContestBlock("120 kg is invented", [
+      { text: "Mit dem Zusatzträger TR-2 trägt das Regal 120 kg", foundIn: "SOURCE" },
+      { text: "Ab Werk trägt das Regal 80 kg je Boden", foundIn: "ANSWER" },
+    ]);
+    expect(block).toContain('"120 kg is invented"');
+    expect(block).toContain("> [SOURCE] Mit dem Zusatzträger TR-2 trägt das Regal 120 kg");
+    expect(block).toContain("> [ANSWER] Ab Werk trägt das Regal 80 kg je Boden");
+    // A passage of the answer never backs a fact the answer states.
+    expect(block).toContain("never that a fact in it is backed");
+    const instruction = buildQaVerdictInstruction({ criteria: ["c"], answer: "ANSWER TEXT", requireEvidence: true, sourceBlock: "SOURCE BLOCK", contestBlock: block });
+    expect(instruction.indexOf(block)).toBeGreaterThan(instruction.indexOf("SOURCE BLOCK"));
+    expect(instruction.indexOf(block)).toBeLessThan(instruction.indexOf("Reply on a SINGLE line"));
+    expect(buildQaContestInstruction({ answer: "ANSWER TEXT", flaws: "120 kg is invented", sourceBlock: "SOURCE BLOCK" })).toMatch(/120 kg is invented[\s\S]*ANSWER TEXT[\s\S]*SOURCE BLOCK[\s\S]*QUOTE:[\s\S]*CONCEDE/);
   });
 });

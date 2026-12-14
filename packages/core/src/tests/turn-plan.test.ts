@@ -9,6 +9,10 @@ import {
   renderTurnPlan,
   type TurnPlan,
 } from "../agent/turn-plan.js";
+import { PLAN_VALUE_MAX } from "../swarm/memory.js";
+
+/** Steps of 3,800 characters of arguments each that the store cannot hold by themselves. */
+const STEPS_OVER_THE_CAP = Math.ceil(PLAN_VALUE_MAX / 3_800) + 1;
 
 /**
  * First-class turn plan (Phase 2): coercion of loose tool args into a validated
@@ -258,7 +262,7 @@ describe("turn plan — persistence (root-session scoped)", () => {
     // plan one character over does not return truncated — it does not return at all, and a turn in
     // the middle of its own plan is told no plan was ever recorded. Step results are the only
     // unbounded part, and exactly what a resumed call needs, so they are what gets shed.
-    const huge = "x".repeat(20_000);
+    const huge = "x".repeat(PLAN_VALUE_MAX / 2 + 1);
     await persistTurnPlan("plan-root", {
       objective: "do the thing",
       acceptanceCriteria: [],
@@ -328,7 +332,7 @@ describe("turn plan — persistence (root-session scoped)", () => {
       riskTier: "low",
       wide: false,
       createdAt: new Date(0).toISOString(),
-      steps: Array.from({ length: 10 }, (_, i) => ({
+      steps: Array.from({ length: STEPS_OVER_THE_CAP }, (_, i) => ({
         id: `s${i}`,
         description: "save a report",
         kind: "direct" as const,
@@ -357,18 +361,18 @@ describe("turn plan — persistence (root-session scoped)", () => {
       createdAt: new Date(0).toISOString(),
       // Sized so the result budgets alone can never fit it: the arguments are over the cap by
       // themselves, so the argless rung is the one that decides, and it is built on the shed copy.
-      steps: Array.from({ length: 10 }, (_, i) => ({
+      steps: Array.from({ length: STEPS_OVER_THE_CAP }, (_, i) => ({
         id: `s${i}`,
         description: "step",
         kind: "direct" as const,
         tool: "write_file",
         toolArgs: { content: "a".repeat(3_800) },
       })),
-      outcomes: Array.from({ length: 10 }, (_, i) => ({ id: `s${i}`, status: "done" as const, result: "r".repeat(9_000) })),
+      outcomes: Array.from({ length: STEPS_OVER_THE_CAP }, (_, i) => ({ id: `s${i}`, status: "done" as const, result: "r".repeat(9_000) })),
     });
 
     const loaded = await loadTurnPlan("plan-root");
-    expect(loaded?.outcomes).toHaveLength(10);              // the record survived
+    expect(loaded?.outcomes).toHaveLength(STEPS_OVER_THE_CAP); // the record survived
     expect(loaded?.outcomes?.every((o) => o.status === "done")).toBe(true);
   });
 

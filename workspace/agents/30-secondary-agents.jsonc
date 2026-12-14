@@ -120,7 +120,19 @@
       "capabilities": ["status briefings", "handoff packets", "executive status memos", "decisions-and-owners tracking", "action item lists", "stand-up preparation"],
       "tags": ["briefing", "handoff", "status", "executive-memo", "action-items", "standup", "blockers"],
       "model": {
-        "enableThinking": false,
+        // Thinking ON since 2026-12-11, measured on Qwen4 with this agent alone: three German notes
+        // files into one Markdown briefing, 8 runs each way, the order swapped every round. Without
+        // thinking it made a PDF, DOCX, PPTX or ZIP nobody asked for in 4 of 8 and saved the same
+        // document again in 3 of 8; median 116 s (71 to 179). With thinking (reasoning_effort high,
+        // about 900 reasoning characters): one generate_document call in 8 of 8, three of them with
+        // one small edit after it, median 62.5 s (56 to 70). Every briefing of both kinds carried all
+        // 24 facts checked. What thinking did not improve: 2 of 8 thinking briefings had a stray
+        // foreign token (Chinese characters once, "Repair-Policy" once) against 0 of 8, too few runs
+        // to tell from chance. The same replay kept summarizer and mail_agent OFF: a summary gained
+        // nothing, and mail drafts got worse (a wrong shop name, promises the facts did not give).
+        // The 0.15 pin holds for the low effort tier, which turns thinking off again; a thinking call
+        // takes the model profile's sampling.
+        "enableThinking": true,
         "temperature": 0.15
       },
       "maxIterations": 8,

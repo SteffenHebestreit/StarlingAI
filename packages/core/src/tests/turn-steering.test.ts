@@ -354,6 +354,45 @@ describe("turnSteeringManager", () => {
       .toEqual([{ id: "steer-blue-01", text: "make it blue" }]);
   });
 
+  it("tells a listener when a message is queued into its turn, at once when one already waits", () => {
+    const token = turnSteeringManager.markTurnActive("root-w");
+    const heard: string[] = [];
+    const stop = turnSteeringManager.whenQueued("sub:root-w:researcher:1", token, () => heard.push("queued"));
+    expect(heard).toEqual([]);
+    turnSteeringManager.enqueue("root-w", "paint the garden shed green");
+    turnSteeringManager.enqueue("root-w", "and the door as well");
+    expect(heard).toEqual(["queued", "queued"]);
+    stop();
+    turnSteeringManager.enqueue("root-w", "after stop");
+    expect(heard).toEqual(["queued", "queued"]);
+    // Queued before anyone listened: the listener hears it on subscribing.
+    const late: string[] = [];
+    turnSteeringManager.whenQueued("root-w", token, () => late.push("waiting"));
+    expect(late).toEqual(["waiting"]);
+    // Drained, nothing waits any more.
+    turnSteeringManager.drain("root-w", token);
+    const drained: string[] = [];
+    turnSteeringManager.whenQueued("root-w", token, () => drained.push("x"));
+    expect(drained).toEqual([]);
+  });
+
+  it("does not tell a listener of another turn, or of a turn that ended", () => {
+    const first = turnSteeringManager.markTurnActive("root-x");
+    const heard: string[] = [];
+    turnSteeringManager.whenQueued("root-x", first, () => heard.push("first"));
+    // A newer turn takes the root: the old turn's listener hears nothing of its messages.
+    const second = turnSteeringManager.markTurnActive("root-x");
+    turnSteeringManager.enqueue("root-x", "for the new turn");
+    expect(heard).toEqual([]);
+    // A stale token cannot subscribe to the turn that replaced it.
+    turnSteeringManager.whenQueued("root-x", first, () => heard.push("stale"));
+    expect(heard).toEqual([]);
+    turnSteeringManager.closeTurn("root-x", second);
+    turnSteeringManager.whenQueued("root-x", second, () => heard.push("closed"));
+    turnSteeringManager.enqueue("root-x", "nobody running");
+    expect(heard).toEqual([]);
+  });
+
   it("carries a failed turn's leftovers on the error it rethrows", () => {
     const err = new Error("provider timed out");
     recordUnconsumedSteering(err, [{ id: "late-id-0001", text: "late one" }]);

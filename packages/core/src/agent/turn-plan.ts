@@ -68,8 +68,13 @@ export interface TurnPlanStep {
   deliverable?: DelegationDeliverable;
 }
 
-/** What became of one step. `pending` steps have not been attempted this turn. */
-export type TurnPlanStepStatus = "pending" | "running" | "done" | "failed" | "manual";
+/**
+ * What became of one step. `pending` steps have not been attempted this turn. `dropped` steps were
+ * cancelled at the user's request, mid-run or before it, and any result they had was discarded
+ * (execute_plan `drop`); the steps depending on one are dropped with it. `running` outlives a call
+ * only while the call paused for a steering message (agent/steering-checkpoint.ts).
+ */
+export type TurnPlanStepStatus = "pending" | "running" | "done" | "failed" | "manual" | "dropped";
 
 export interface TurnPlanStepOutcome {
   id: string;
@@ -101,6 +106,12 @@ export interface TurnPlan {
    * orchestrator did itself from one nobody did. Present only once the executor has run.
    */
   outcomes?: TurnPlanStepOutcome[];
+  /**
+   * The ids of the steps added while the plan ran (execute_plan `add`, appendTurnPlanSteps). They
+   * run beside the plan's own steps, each once the steps it depends on are done, and do not hold
+   * the plan's own order back. A plan recorded anew has none: its steps are all its own.
+   */
+  joined?: string[];
 }
 
 const MAX_STEPS = 12;
@@ -276,6 +287,35 @@ export function normalizeTurnPlan(rawInput: Record<string, unknown>): TurnPlan {
     wide: raw["wide"] === true || countParallelWidth(steps) > 2,
     createdAt: new Date().toISOString(),
   };
+}
+
+/**
+ * Steps added to a recorded plan while it runs (execute_plan `add`), read the way record_plan reads
+ * its steps. Read together with the plan's own steps, so the ids those hold are reserved first and
+ * the step limit counts them: an added step with no id, or with one the plan already uses, gets the
+ * next free `sN`. The plan's own steps stay as they are. An added step is refused when it depends on
+ * a step the plan does not have (nothing would ever run it), and with it whatever depends on it.
+ * The added ids are kept in the plan's `joined`, so the steps run beside the plan in later calls too.
+ */
+export function appendTurnPlanSteps(plan: TurnPlan, rawSteps: unknown): { plan: TurnPlan; added: TurnPlanStep[]; refused: number } {
+  const raw = coerceStepsValue(rawSteps);
+  if (raw.length === 0) return { plan, added: [], refused: 0 };
+  let added = normalizeTurnPlan({ steps: [...plan.steps, ...raw] }).steps.slice(plan.steps.length);
+  for (let shrank = true; shrank;) {
+    const ids = new Set([...plan.steps, ...added].map((step) => step.id));
+    const kept = added.filter((step) => (step.dependsOn ?? []).every((dep) => ids.has(dep)));
+    shrank = kept.length < added.length;
+    added = kept;
+  }
+  if (added.length === 0) return { plan, added, refused: raw.length };
+  const steps = [...plan.steps, ...added];
+  const joined = [...(plan.joined ?? []), ...added.map((step) => step.id)];
+  return { plan: { ...plan, steps, joined, wide: plan.wide || countParallelWidth(steps) > 2 }, added, refused: raw.length - added.length };
+}
+
+/** A plan objective as record_plan reads one: trimmed and clamped, empty when there is none. */
+export function readPlanObjective(value: unknown): string {
+  return clampString(value);
 }
 
 /** Largest number of steps sharing one parallelGroup (the planned fan-out width). */

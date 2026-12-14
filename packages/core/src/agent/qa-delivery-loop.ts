@@ -165,6 +165,122 @@ export interface QaDeliveryDeps {
    * to caveat. In session 7afef123 the rewrite took 125 s and was discarded for invented figures.
    */
   plannedWorkNotRun?: boolean;
+  /**
+   * OPTIONAL dispute of a failing verdict before anything is rewritten (orchestration.qaContest).
+   * The reviewer sees the answer and its source with no part of the conversation, and that fresh
+   * view is what makes it useful; it is also why it can miss a passage in a long source. Given
+   * the failing verdict, the contest points to passages that show the flagged statement is
+   * supported, quoted word for word from what the reviewer could read, and the reviewer judges
+   * again with them in front of it. Its second verdict decides: a PASS ships the answer as it
+   * is, a FAIL goes on to the repair. No quote, or one found in neither the answer nor the
+   * source, leaves the first verdict standing. In session 04d6ccd2 a figure the source held
+   * was called invented, and the rewrite it asked for ran 91 s and was thrown away.
+   */
+  contest?: (answer: string, flaws: string, criteria: string[]) => Promise<QaContestResult>;
+}
+
+/** What became of a contested verdict: see QaDeliveryDeps.contest. */
+export type QaContestOutcome =
+  /** The second verdict passed the answer. */
+  | "withdrawn"
+  /** The second verdict failed it again. */
+  | "upheld"
+  /** The contest found nothing to dispute. */
+  | "conceded"
+  /** A quote was found in neither the answer nor the source: the first verdict stands. */
+  | "unquotable"
+  /** The reviewer saw no source, so nothing it could have read can be quoted. */
+  | "no_source"
+  /** No usable reply, from the contest or from the second verdict. */
+  | "no_reply";
+
+export interface QaContestResult {
+  outcome: QaContestOutcome;
+  /** The second verdict, shown the quotes: set for "withdrawn" and "upheld" only. */
+  verdict?: QaVerdict;
+}
+
+/** How long one quote of a contest may be. */
+export const QA_CONTEST_QUOTE_MAX_CHARS = 300;
+/** How short a quote may be: a bare figure or word proves nothing about where it stands. */
+const QA_CONTEST_QUOTE_MIN_CHARS = 12;
+
+/** The contest call's system message. */
+export const QA_CONTEST_SYSTEM_PROMPT = "You check a reviewer's verdict against what it read. Output only QUOTE lines or CONCEDE, never a rewritten answer.";
+
+/** The contest call's instruction: the failing verdict, the answer and the source the reviewer saw. */
+export function buildQaContestInstruction(input: { answer: string; flaws: string; sourceBlock: string }): string {
+  return [
+    "A reviewer checked the ANSWER below against the SOURCE after it and failed it:",
+    input.flaws,
+    "",
+    "ANSWER:",
+    input.answer,
+    "",
+    input.sourceBlock,
+    "",
+    "Does the SOURCE show that what the reviewer called invented or wrong is supported, or does the ANSWER contain what the reviewer called missing?",
+    `If so, reply with one line per passage that shows it: QUOTE: <the passage, copied character for character from the SOURCE or the ANSWER, at most ${QA_CONTEST_QUOTE_MAX_CHARS} characters>`,
+    "If the reviewer is right, or neither settles it, reply exactly: CONCEDE",
+    "Reply with nothing else.",
+  ].join("\n");
+}
+
+/** The quotes of a contest reply, and whether it conceded. Pure. */
+export function parseQaContestReply(reply: string): { quotes: string[]; conceded: boolean } {
+  const quotes: string[] = [];
+  for (const line of (reply ?? "").split(/\r?\n/)) {
+    const match = /^[\s>*_-]*QUOTE[*_]*\s*:\s*(.+)$/i.exec(line);
+    if (!match) continue;
+    const quote = match[1]!.trim().replace(/^["'“”„«»`]+|["'“”„«»`]+$/g, "").trim();
+    if (quote) quotes.push(quote);
+  }
+  return { quotes, conceded: quotes.length === 0 && /^[^\p{L}]*CONCEDE\b/imu.test(reply ?? "") };
+}
+
+/** A contest's quote, and where it was found. */
+export interface QaContestQuote {
+  text: string;
+  foundIn: "SOURCE" | "ANSWER";
+}
+
+/**
+ * Where each quote stands word for word, the source before the answer, or null when one stands in
+ * neither. Spacing, case and emphasis marks do not count, and a quote may skip a stretch with an
+ * ellipsis; each part it then has must be found in the same text. A quote with no part long enough
+ * to place counts as not found: a contest that cites what the reviewer could not have read leaves
+ * the verdict standing. Pure.
+ */
+export function locateQaContestQuotes(quotes: readonly string[], where: { answer: string; source: string }): QaContestQuote[] | null {
+  if (quotes.length === 0) return null;
+  const normalize = (text: string) => text.replace(/[*`]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  const source = normalize(where.source);
+  const answer = normalize(where.answer);
+  const located: QaContestQuote[] = [];
+  for (const quote of quotes) {
+    const text = quote.slice(0, QA_CONTEST_QUOTE_MAX_CHARS);
+    const parts = normalize(text).split(/\s*(?:…|\.\.\.)\s*/).filter(Boolean);
+    if (!parts.some((part) => part.length >= QA_CONTEST_QUOTE_MIN_CHARS)) return null;
+    const within = (haystack: string) => parts.every((part) => haystack.includes(part));
+    if (within(source)) located.push({ text, foundIn: "SOURCE" });
+    else if (within(answer)) located.push({ text, foundIn: "ANSWER" });
+    else return null;
+  }
+  return located;
+}
+
+/**
+ * What the second verdict is told: the disputed verdict and the quotes, each marked with where it was
+ * found. A passage of the answer can show the answer has what was called missing; it can never back
+ * a fact the answer states, and the reviewer is told so.
+ */
+export function buildQaContestBlock(flaws: string, quotes: readonly QaContestQuote[]): string {
+  return [
+    `CONTESTED — the earlier verdict said: "${flaws}". The answer's writer disputes it and points to these passages, each found word for word where it is marked:`,
+    ...quotes.map((quote) => `> [${quote.foundIn}] ${quote.text}`),
+    "Check the flagged statement against them. A SOURCE passage can show a fact is backed; an ANSWER passage only shows what the answer contains, never that a fact in it is backed. "
+      + "Where they show the flagged statement is backed or present, do not fail the answer for it; where they do not, the flaw stands.",
+  ].join("\n");
 }
 
 /**
@@ -217,6 +333,8 @@ export interface QaDeliveryResult {
   /** No repair ran on a failing verdict: planned work did not run and there is no escalation that
    *  could do it (plannedWorkNotRun). */
   repairSkipped?: "plan_steps_not_run";
+  /** What became of each contested verdict, in round order; absent when none was contested. */
+  contests?: QaContestOutcome[];
   /** True when the shipped answer must NOT be presented as QA-confirmed: its verdict
    *  was not an evidence-backed PASS. Under `strict` this covers a bare PASS, malformed
    *  reviewer output, and a thrown check; under legacy mode it is set only when
@@ -250,12 +368,40 @@ export async function runQaDeliveryLoop(
   // Every failing verdict's flaws, on every result from here on: a reply that is a repair cannot
   // be explained without what the repair was asked to fix.
   const failedVerdictFlaws: string[] = [];
-  const named = (): { flaws?: string[] } => (failedVerdictFlaws.length > 0 ? { flaws: [...failedVerdictFlaws] } : {});
+  const contestOutcomes: QaContestOutcome[] = [];
+  const named = (): { flaws?: string[]; contests?: QaContestOutcome[] } => ({
+    ...(failedVerdictFlaws.length > 0 ? { flaws: [...failedVerdictFlaws] } : {}),
+    ...(contestOutcomes.length > 0 ? { contests: [...contestOutcomes] } : {}),
+  });
   // What ships when no verdict passed: the latest rewrite, or (shipOnlyConfirmedRepairs) the
   // answer the loop was given.
   const unconfirmed = (): { answer: string; repairWithheld?: true } => (deps.shipOnlyConfirmedRepairs === true && current !== answer
     ? { answer, repairWithheld: true }
     : { answer: current });
+  // A passing verdict ships the answer it judged.
+  const passedWith = (verdict: QaVerdict, round: number): QaDeliveryResult => {
+    // An empty or unparseable reply keeps pass:true so delivery fails open, but nobody judged
+    // the answer: it is recorded as no verdict, never as a pass.
+    const noVerdict = verdict.noVerdict === true;
+    const status = resolveQaVerdictStatus(verdict);
+    // The tri-state status is always the parser truth (for scorecards/telemetry).
+    // The `unverified` caveat is policy: strict mode surfaces every non-evidence-
+    // backed PASS; legacy mode only when requireEvidence explicitly demanded it.
+    const unverified = (deps.strict === true && status === "unverified")
+      || (!!deps.requireEvidence && !verdictHasEvidence(verdict));
+    const evidence = verdictHasEvidence(verdict) ? verdict.evidence!.trim() : undefined;
+    return {
+      answer: current,
+      rounds: round,
+      passed: !noVerdict,
+      status: unverified || noVerdict ? "unverified" : status,
+      ...(evidence ? { evidence } : {}),
+      escalated,
+      unverified,
+      ...(noVerdict ? { noVerdict: true } : {}),
+      ...named(),
+    };
+  };
   for (let round = 0; round < maxRounds; round += 1) {
     let verdict: QaVerdict;
     try {
@@ -266,31 +412,24 @@ export async function runQaDeliveryLoop(
       // strict policy's call.
       return { ...unconfirmed(), rounds: round, passed: false, status: "unverified", escalated, unverified: deps.strict === true, noVerdict: true, ...named() };
     }
-    if (verdict.pass) {
-      // An empty or unparseable reply keeps pass:true so delivery fails open, but nobody judged
-      // the answer: it is recorded as no verdict, never as a pass.
-      const noVerdict = verdict.noVerdict === true;
-      const status = resolveQaVerdictStatus(verdict);
-      // The tri-state status is always the parser truth (for scorecards/telemetry).
-      // The `unverified` caveat is policy: strict mode surfaces every non-evidence-
-      // backed PASS; legacy mode only when requireEvidence explicitly demanded it.
-      const unverified = (deps.strict === true && status === "unverified")
-        || (!!deps.requireEvidence && !verdictHasEvidence(verdict));
-      const evidence = verdictHasEvidence(verdict) ? verdict.evidence!.trim() : undefined;
-      return {
-        answer: current,
-        rounds: round,
-        passed: !noVerdict,
-        status: unverified || noVerdict ? "unverified" : status,
-        ...(evidence ? { evidence } : {}),
-        escalated,
-        unverified,
-        ...(noVerdict ? { noVerdict: true } : {}),
-        ...named(),
-      };
-    }
+    if (verdict.pass) return passedWith(verdict, round);
 
     if (verdict.flaws?.trim()) failedVerdictFlaws.push(verdict.flaws.trim());
+    // Disputed before any repair: a verdict withdrawn on a quote ships the answer as it is.
+    if (deps.contest && verdict.flaws?.trim()) {
+      let contested: QaContestResult;
+      try {
+        contested = await deps.contest(current, verdict.flaws.trim(), criteria);
+      } catch {
+        contested = { outcome: "no_reply" };
+      }
+      contestOutcomes.push(contested.outcome);
+      if (contested.verdict?.pass && contested.verdict.noVerdict !== true) return passedWith(contested.verdict, round);
+      if (contested.verdict && !contested.verdict.pass) {
+        verdict = contested.verdict;
+        if (verdict.flaws?.trim()) failedVerdictFlaws.push(verdict.flaws.trim());
+      }
+    }
     // Planned work did not run, and nothing here can run it: a rewrite would re-word what it was to check.
     if (deps.plannedWorkNotRun === true && !deps.escalate) {
       return { ...unconfirmed(), rounds: round, passed: false, status: "fail", escalated, unverified: false, repairSkipped: "plan_steps_not_run", ...named() };
@@ -438,6 +577,8 @@ export function buildQaVerdictInstruction(input: {
   disputedEvidenceBlock?: string;
   turnRecordBlock?: string;
   sourceBlock?: string;
+  /** A contested verdict's second look (buildQaContestBlock), after the source. */
+  contestBlock?: string;
 }): string {
   // No-PASS-without-evidence (orchestration.qaEvidenceRequired / implied by qaToolJudge): ask the
   // reviewer to ground a PASS in a concrete verifiable fact. A PASS with no evidence is downgraded
@@ -456,6 +597,7 @@ export function buildQaVerdictInstruction(input: {
     input.answer,
     "",
     ...(input.sourceBlock ? [input.sourceBlock, ""] : []),
+    ...(input.contestBlock ? [input.contestBlock, ""] : []),
     passLine,
     // Fraud-check rows: the two frauds a prose-only reviewer can
     // still catch — silent scope expansion and debug debris surfaced in the

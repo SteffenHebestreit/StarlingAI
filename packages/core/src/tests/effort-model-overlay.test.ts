@@ -4,8 +4,8 @@ import type { ModelConfig } from "../config/schema.js";
 
 /**
  * The effort dial RAISES budget/reasoning for a thorough turn, but it must respect an
- * agent's explicit opt-out: a builder (content_writer) sets enableThinking:false so its
- * whole completion budget goes to write_file calls. At max effort the unconditional
+ * agent's explicit opt-out: a builder that sets enableThinking:false (content_writer did until
+ * 2026-12-10) wants its whole completion budget for write_file calls. At max effort the unconditional
  * thinking:true overrode that and the builder burned its entire 32K-token budget reasoning
  * and never called write_file (audit 463d6192). Precedence: explicit opt-out > dial > default.
  */

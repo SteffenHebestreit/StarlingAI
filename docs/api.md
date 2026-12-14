@@ -817,7 +817,7 @@ When a turn exceeds its time limit, the gateway parks the session (the next mess
 
 ### Mid-turn steering
 
-A message sent while a turn runs is folded into that turn at its next safe point instead of starting a new one. It is sent with `POST /api/sessions/:sessionId/steer` and a body of `{ message, clientMessageId?, requestId? }`. The reply `{ steered, active, id? }` says whether the message was queued. `id` is the `clientMessageId` when that has the accepted shape (8 to 64 of `A-Za-z0-9_-`), and a server id otherwise. A retry with the same id is queued once.
+A message sent while a turn runs is folded into that turn at its next safe point instead of starting a new one. That includes the time after the answer is written, while the turn still checks and reworks it (the QA verdict and rewrite): the message ends that work, the model call in flight included, and the answer written so far stays as the part before the cut. Only a turn with no loop step left hands such a message back (see below). It is sent with `POST /api/sessions/:sessionId/steer` and a body of `{ message, clientMessageId?, requestId? }`. The reply `{ steered, active, id? }` says whether the message was queued. `id` is the `clientMessageId` when that has the accepted shape (8 to 64 of `A-Za-z0-9_-`), and a server id otherwise. A retry with the same id is queued once.
 
 `requestId` names the `chat.send` turn the message was typed into, and only that turn takes it. When another turn holds the session, or none does, nothing is queued and the reply (HTTP 200) is:
 
@@ -852,7 +852,7 @@ When the turn reads queued messages, the connection that started it gets:
 
 `segmentText` is the text the transcript keeps for the part of the answer before this cut, or `""` when that part wrote none. Like the transcript, it passes over an entry another turn wrote, such as the late write of a turn this one replaced. A live view splits the answer there, so it matches what a reload shows.
 
-Messages the turn never read ride its final `status` as `unconsumedSteering`, and the client sends them on as the next turn. When that status cannot be delivered because the connection that started the turn is gone, the session keeps them. `session.get` lists them as `unreadSteering`, the next `chat.send` reply hands them back, and they are pushed at once to the session's open connections:
+Messages the turn never read ride its final `status` as `unconsumedSteering`, and the client sends them on as the next turn. These are messages that came in once the loop had no step left, or in the moment between the last check of the answer and the turn's end. When that status cannot be delivered because the connection that started the turn is gone, the session keeps them. `session.get` lists them as `unreadSteering`, the next `chat.send` reply hands them back, and they are pushed at once to the session's open connections:
 
 ```json
 {

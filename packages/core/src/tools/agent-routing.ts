@@ -925,9 +925,11 @@ const SEARCH_ONLINE_TASK_RE = /\b(search online|search the web|web search|look (
 // off, and the boundary translation that would hand this shape English is off by default
 // (orchestration.normalizeDelegationToEnglish). A plan step written in German therefore never
 // matched here, and web_coder ran a "die Website … abrufen" step it cannot do (E2E 2026-10-07,
-// 2f31f387). A non-English research step now reaches the research gate through its TURN TRIGGER
-// (executeDelegationWithFallback in tools/sub-agent.ts): the up-front judge's verdict and the named
-// agent's routing taxonomy, no words at all.
+// 2f31f387). A non-English research step now reaches the research gate two ways
+// (executeDelegationWithFallback in tools/sub-agent.ts): a step that names its agent through the
+// TURN TRIGGER (the up-front judge's verdict and the named agent's routing taxonomy, no words at
+// all), and a routed step, whose task is also read here in the English the router searches with
+// (agent/routing-english.ts), so a coordinator's own German research step is gated too.
 const WEB_RESEARCH_VERB_RE = /\b(?:research|investigat\w+|searche?s?|find|look\s*up|gather|compare|recommend)\b/i;
 // External web nouns now also cover PRODUCT/MODEL/TOOL SELECTION research — "find the
 // best image MODEL", "compare GPUs", "research the top framework". The field of real
@@ -945,7 +947,8 @@ const WORKSPACE_CODE_MARKER_RE = /\b(?:codebase|workspace|repository|repo|source
  * explicit "search online / validate" phrasing and the vetted research patterns. When true, the
  * chosen agent MUST be research-capable — this is a correctness invariant, not a routing
  * preference. The research gate has a second, language-independent trigger that does not read
- * the text (the turn trigger in executeDelegationWithFallback).
+ * the text (the turn trigger in executeDelegationWithFallback), and a routed delegation passes its
+ * task here in English as well as as written.
  */
 export function taskRequiresExternalResearch(task: string): boolean {
   const t = task ?? "";

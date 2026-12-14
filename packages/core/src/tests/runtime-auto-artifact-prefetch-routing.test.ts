@@ -834,7 +834,7 @@ describe("startDiscoveryPrefetch onCapsuleAgents", () => {
       userMessage: MERMAID_REQUEST,
       sessionId: "s-prefetch",
       onCapsuleAgents: (agents) => { seen.push({ agents, resolved }); },
-    }).then((text) => { resolved = true; return text; });
+    }).capsule().then((text) => { resolved = true; return text; });
     expect(await capsule).toContain("diagram_designer [high]");
     expect(seen).toEqual([{
       agents: [{ name: "diagram_designer", confidence: "high" }, { name: "summarizer", confidence: "medium" }],
@@ -850,7 +850,7 @@ describe("startDiscoveryPrefetch onCapsuleAgents", () => {
       sessionId: "s-late",
       budgetMs: 20,
       onCapsuleAgents: (agents) => { seen.push(agents); },
-    });
+    }).capsule();
     expect(lateCapsule).toBe("");
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(seen).toEqual([]);
@@ -860,7 +860,7 @@ describe("startDiscoveryPrefetch onCapsuleAgents", () => {
       userMessage: MERMAID_REQUEST,
       sessionId: "s-throws",
       onCapsuleAgents: () => { throw new Error("observer"); },
-    });
+    }).capsule();
     expect(capsule).toContain("diagram_designer");
   });
 });

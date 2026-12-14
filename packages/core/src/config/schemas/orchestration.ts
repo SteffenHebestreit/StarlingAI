@@ -363,8 +363,16 @@ export const OrchestrationSchema = z.object({
    *  60–100% of the time, so the rewrites mostly answered flaws that did not exist and sometimes
    *  wrote the reviewer's mistake into the reply. A rewrite a verdict passed still ships. */
   qaShipUnconfirmedRepairs: z.boolean().default(false),
-  /** When true, the QA delivery verdict is shown what this turn's tools returned (agent/qa-source-block.ts),
-   *  after the answer, and told to judge facts against it rather than its own knowledge. Without it the
+  /** When true, a failing QA verdict is disputed before anything is rewritten: one short call on the
+   *  answer's provider looks for passages of the answer or the source that show the flagged statement
+   *  is supported, quoted word for word; quotes found there go back to the reviewer, whose second
+   *  verdict decides (a PASS ships the answer as it is, a FAIL goes on to the repair). A quote found in
+   *  neither leaves the first verdict standing. Needs qaVerdictSeesSources (nothing to quote without a
+   *  source). Default OFF: measured 2026-12-09 it changed no verdict on the eval's scenarios (the wrong
+   *  fails disputed wordings, not facts) and cost about 1 s per judged answer (docs/staged-orchestration.md). */
+  qaContest: z.boolean().default(false),
+  /** When true, the QA delivery verdict is shown what this turn's tools returned and the shared findings the
+   *  answer's writer was given (agent/qa-source-block.ts), after the answer, and told to judge facts against it rather than its own knowledge. Without it the
    *  verdict is asked for tool-result evidence it never sees. Default OFF: it changes the reviewer prompt;
    *  `pnpm --filter @starlingai/core qa:verdict-eval` measures it against today's verdict first. */
   qaVerdictSeesSources: z.boolean().default(false),
@@ -923,9 +931,23 @@ export const OrchestrationSchema = z.object({
   /** When true, a message the user sends WHILE a turn is running is folded into
    *  that turn as steering at the next tool-loop iteration (instead of only being
    *  able to Stop). The runtime drains a per-turn queue before each model call and
-   *  appends it as an authoritative user message. Default on; opt-out disables the
-   *  drain, so such messages come back unconsumed when the turn ends. */
+   *  appends it as an authoritative user message. A message sent after the answer is
+   *  written, while the turn still checks and reworks it, ends that work and is read in
+   *  one more loop step. Default on; opt-out disables the drain, so such messages come
+   *  back unconsumed when the turn ends. */
   midTurnSteering: z.boolean().default(true),
+  /** With midTurnSteering: a message that arrives while execute_plan, parallel_delegate or
+   *  run_task_graph waits on its specialists pauses that wait. The tool returns at once with what
+   *  has finished and what is still running, the running work goes on, and the caller reads the
+   *  message and decides: carry on, wrap a run up, drop a run and its result, tell a run what
+   *  changes for it, add plan steps that start beside the running ones, or re-record the plan
+   *  (unchanged steps keep their results). The caller is the only reader: the running
+   *  specialists of such a fan-out do not read the message themselves, and learn of it what the
+   *  caller tells them. A dropped run's shared findings and partial results are taken back with
+   *  it (swarm/run-writes.ts); the files it wrote stay, and its report names them. Without it the
+   *  caller reads the message only once every specialist has returned, and each running
+   *  specialist reads it itself. Default on. */
+  steeringCheckpoints: z.boolean().default(true),
   /** When true, a high-stakes or wide plan pauses for human approval in the
    *  operator dock before the orchestrator executes it. Off by default until the
    *  dock plan card is confirmed end-to-end. */

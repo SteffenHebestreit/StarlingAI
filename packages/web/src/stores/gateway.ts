@@ -2261,7 +2261,10 @@ export const useGatewayStore = defineStore("gateway", () => {
   }
 
   function cloneSwarmState(swarmState: SwarmState): SwarmState {
-    return structuredClone(swarmState);
+    // Often the live run, which sits behind a reactive proxy: structuredClone refuses that, and the
+    // throw ended the final status before what the turn never read was sent on (session 04d6ccd2).
+    // Swarm state is plain wire data, so a JSON copy is a full one.
+    return JSON.parse(JSON.stringify(swarmState)) as SwarmState;
   }
 
   function summarizeTaskTitle(task: string, maxLength = 80): string {

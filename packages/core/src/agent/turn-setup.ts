@@ -42,17 +42,6 @@ export const DISCOVERY_PREFETCH_BUDGET_MS = 2500;
 export const DISCOVERY_PREFETCH_TRANSLATED_BUDGET_MS = 4500;
 
 /**
- * Start a turn's discovery prefetch (orchestration.discoveryPrefetch): bounded by `budgetMs`, timed
- * as the `discoveryPrefetch` phase, noted for the intent readout's shadow, and never rejecting — an
- * error and the timeout both resolve to "".
- *
- * WHERE IT STARTS (finding 2026-10-05). It reads only the user's message and the turn's agent grant,
- * so the runtime starts it the moment the receptionist's fast lane has declined the turn, beside the
- * source judge, and hands the promise to the first prompt assembly. Started inside that assembly it
- * began only after the judge's wait and the document retrieval, and its embedding round-trip — up to
- * the whole cap — sat on the path to the first orchestrator token instead of behind them.
- */
-/**
  * The text a turn's catalog searches read (the discovery capsule, the English rendering for it): what
  * the person typed. The web chat puts an attachment's analysis IN FRONT of the typed words
  * ("Image analysis (photo.jpg): ..."), and searched as a whole that analysis was the query: a photo's
@@ -66,6 +55,33 @@ export function catalogSearchText(userMessage: string, userWords: string | undef
   return typed ? typed : userMessage;
 }
 
+/** A started discovery prefetch (startDiscoveryPrefetch). */
+export interface DiscoveryPrefetch {
+  /**
+   * The capsule for the turn's first prompt: "" on a timeout or an error, never a rejection. Asking
+   * is what lets the cap end the wait; before that, a capsule that comes late is still used.
+   */
+  capsule(): Promise<string>;
+}
+
+/**
+ * Start a turn's discovery prefetch (orchestration.discoveryPrefetch): bounded by `budgetMs`, timed
+ * as the `discoveryPrefetch` phase, noted for the intent readout's shadow, and never rejecting — an
+ * error and the timeout both resolve to "".
+ *
+ * WHERE IT STARTS (finding 2026-10-05). It reads only the user's message and the turn's agent grant,
+ * so the runtime starts it the moment the receptionist's fast lane has declined the turn, beside the
+ * source judge, and hands it to the first prompt assembly. Started inside that assembly it began only
+ * after the judge's wait and the document retrieval, and its embedding round-trip — up to the whole
+ * cap — sat on the path to the first orchestrator token instead of behind them.
+ *
+ * WHAT THE CAP BOUNDS: the wait, not the search. The capsule is given up only once the cap has run
+ * out AND the first prompt asks for it (`capsule()`), so it never holds that prompt longer than the
+ * cap did. A capsule that comes after the cap while the turn is still busy elsewhere is used: in
+ * session 71e3a090 (2026-12-08) an attachment's retrieval held the turn for 74 s, the capsule's
+ * search queued behind that same retrieval's embeddings, and the capsule was dropped at 4.5 s that
+ * the prompt would have waited for anyway. The orchestrator then planned without it.
+ */
 export function startDiscoveryPrefetch(params: {
   userMessage: string;
   sessionId: string;
@@ -77,15 +93,17 @@ export function startDiscoveryPrefetch(params: {
   /** The cap when the request's catalog search waits on its translation (routingEnglishAsksModel). */
   translatedBudgetMs?: number;
   /**
-   * The capsule's agents with their routing confidence, in its order, called before the returned
-   * promise settles. Only when the capsule came within the budget, so a caller sees exactly the
-   * routing the turn's first prompt was built with; not at all on a timeout or an error.
+   * The capsule's agents with their routing confidence, in its order, called before `capsule()`
+   * settles. Only when the capsule is used, so a caller sees exactly the routing the turn's first
+   * prompt was built with; not at all on a timeout or an error.
    */
   onCapsuleAgents?: (agents: readonly DiscoveryCapsuleAgent[]) => void;
-}): Promise<string> {
+}): DiscoveryPrefetch {
   const budgetMs = params.budgetMs ?? DISCOVERY_PREFETCH_BUDGET_MS;
   const translatedBudgetMs = params.translatedBudgetMs ?? DISCOVERY_PREFETCH_TRANSLATED_BUDGET_MS;
-  return timedPhase("discoveryPrefetch", async () => {
+  let asked!: () => void;
+  const consumerWaits = new Promise<void>((resolve) => { asked = resolve; });
+  const capsule = timedPhase("discoveryPrefetch", async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     // The capsule's agent names, for the intent readout's shadow (agent/intent-shadow.ts): the
     // candidate list the turn actually had, so none when the capsule came too late.
@@ -103,18 +121,20 @@ export function startDiscoveryPrefetch(params: {
             capsuleCandidates = agents ?? [];
           },
         }),
-        new Promise<string>((resolve) => {
-          const giveUp = () => {
-            capsuleLate = true;
-            resolve("");
-          };
-          // Asked when the short cap runs out, not at the start: by then the language is known, and
-          // a request the model translates has the rest of the longer cap.
-          timer = setTimeout(() => {
-            const rest = translatedBudgetMs - budgetMs;
-            if (rest > 0 && routingEnglishAsksModel(params.userMessage)) timer = setTimeout(giveUp, rest);
-            else giveUp();
-          }, budgetMs);
+        Promise.all([
+          new Promise<void>((capOver) => {
+            // Asked when the short cap runs out, not at the start: by then the language is known,
+            // and a request the model translates has the rest of the longer cap.
+            timer = setTimeout(() => {
+              const rest = translatedBudgetMs - budgetMs;
+              if (rest > 0 && routingEnglishAsksModel(params.userMessage)) timer = setTimeout(capOver, rest);
+              else capOver();
+            }, budgetMs);
+          }),
+          consumerWaits,
+        ]).then(() => {
+          capsuleLate = true;
+          return "";
         }),
       ]);
       noteIntentShadowCapsule(params.sessionId, capsuleLate ? { status: "timeout" } : { status: "ok", agents: capsuleAgents });
@@ -130,6 +150,12 @@ export function startDiscoveryPrefetch(params: {
       if (timer) clearTimeout(timer);
     }
   }).catch(() => "");
+  return {
+    capsule: () => {
+      asked();
+      return capsule;
+    },
+  };
 }
 
 /**

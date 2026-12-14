@@ -600,6 +600,22 @@ export function isImageAttachment(att: Pick<TurnAttachment, "filename" | "relati
 }
 
 /**
+ * Whether augmentTurnWithDocuments reads an attachment in: a file, not a folder, and not a picture.
+ * An uploaded picture is stored so it can be an edit base, not so it can be read as a document: its
+ * analysis is already inlined into the message, and extracting text from the pixels here would at
+ * best duplicate it and at worst add an "attachment not readable" note that contradicts it.
+ */
+function readsIn(att: TurnAttachment): boolean {
+  return !att.isDirectory && Boolean(att.relativePath) && !isImageAttachment(att);
+}
+
+/** The names of the attachments augmentTurnWithDocuments will read in this turn; none when it reads none in. */
+export function attachmentsToReadIn(attachments: readonly TurnAttachment[] | undefined): string[] {
+  if (!attachments?.length || !engramConfigured() || !getConfig().retrieval.documentRag.autoIngestAttachments) return [];
+  return attachments.filter(readsIn).map((att) => att.filename || att.relativePath!.split(/[\\/]/).pop()!);
+}
+
+/**
  * Per-turn document-RAG augmentation, called by the runtime at the start of a
  * turn: (1) auto-ingest any files attached THIS turn into the session corpus
  * (so they're searchable immediately — engram dedupes by content hash, so
@@ -641,12 +657,7 @@ export async function augmentTurnWithDocuments(input: {
       import("../storage/object-store.js"),
     ]);
     for (const att of input.attachments) {
-      if (att.isDirectory || !att.relativePath) continue;
-      // An uploaded picture is stored so it can be an edit base, not so it can be read as a
-      // document: its analysis is already inlined into the message, and extracting text from
-      // the pixels here would at best duplicate it and at worst add an "attachment not
-      // readable" note that contradicts it.
-      if (isImageAttachment(att)) continue;
+      if (!readsIn(att) || !att.relativePath) continue;
       try {
         // Chat attachments are persisted through the object store (scanAndStoreUpload →
         // putUpload), and under `storage.backend: "s3"` — the bundled compose DEFAULT —

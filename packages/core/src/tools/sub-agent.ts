@@ -121,7 +121,7 @@ import type { ChatProvider } from "../providers/lmstudio.js";
 import { effectiveOrchestration } from "../runtime/effort-context.js";
 import { normalizeDelegationTaskLanguage } from "../agent/delegation-language.js";
 import { attemptRestatementRescue } from "../agent/routing-restatement.js";
-import { routingEnglish } from "../agent/routing-english.js";
+import { primeRoutingEnglish, routingEnglish } from "../agent/routing-english.js";
 import { logAudit } from "../audit/logger.js";
 import { childLogger } from "../logger.js";
 import { appendOutcome, extractTaskKeywords, type AgentCostProfile } from "../agent/outcomes.js";
@@ -148,6 +148,28 @@ const log = childLogger("tool:sub-agent");
 import { isCanonicalResearchSliceTask } from "../agent/source-sensitive-delegation.js";
 import { delegationAgentsOf, type NestedToolCall } from "../agent/turn-tool-contribution.js";
 import { awaitQuorum } from "../agent/delegation-quorum.js";
+import {
+  STEERED,
+  applyStopAndDrop,
+  applyTell,
+  fanOutPauseReport,
+  fanOutRunOptions,
+  holdPausedFanOut,
+  markSteeringAnnounced,
+  peekPausedFanOut,
+  startCheckpointMember,
+  takePausedFanOut,
+  hasTell,
+  tellParameterSchema,
+  tellReportLine,
+  unreadNoteIds,
+  untilSettledOrSteered,
+  watchSteering,
+  droppedFilesClause,
+  type CheckpointMember,
+  type FanOutResume,
+} from "../agent/steering-checkpoint.js";
+import { filesWrittenBy } from "../swarm/run-writes.js";
 import { shouldCheckSubAgentDisagreement, checkSubAgentDisagreement } from "../agent/sub-agent-disagreement.js";
 
 // Re-export the agent-routing public surface so existing importers of
@@ -1326,6 +1348,9 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
   // The research gate's turn trigger for a ROUTED pick: decided at this delegation's first routing
   // round and kept for the rest (see Step 1 below).
   let routedTurnTriggered: boolean | undefined;
+  // The research gate for a ROUTED pick: the task's words, read also as the router reads them, in
+  // English. Decided at this delegation's first routing round and kept (see Step 1 below).
+  let routedResearchGate: boolean | undefined;
   // Whether the delegation has a file of the user's to read (delegationHasUserFile), asked once and
   // only when a ranking offers an agent that reads nothing else. Asked right after the routing call
   // that offered one, before the turn trigger is read, so the gates below stay synchronous: an await
@@ -1664,7 +1689,8 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
     // image_creator / chart_designer from being routed a research task and
     // returning narrative-only "Let me search online…" non-answers.
     // (Regression: session 64b90fcc, 2026-05-29.)
-    if (textRequiresResearch && routingCandidates.length > 0) {
+    const researchGateArmed = routedResearchGate ?? textRequiresResearch;
+    if (researchGateArmed && routingCandidates.length > 0) {
       const researchCapable = routingCandidates.filter((cand) => agentIsResearchCapable(cand.name));
       if (researchCapable.length === 0) {
         logAudit("delegation_routing_filtered_research_incapable", {
@@ -1695,7 +1721,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
     // rule (tabReaderUnserved): on a turn the judge flagged, it is dropped until an agent that
     // drives the browser has run for this session.
     const tabReadersBarred = !turnTriggered && ctx.turnEvidence?.required === true && !swarmHasDrivenSharedBrowser(ctx);
-    if ((turnTriggered || tabReadersBarred) && !textRequiresResearch && routingCandidates.length > 0) {
+    if ((turnTriggered || tabReadersBarred) && !researchGateArmed && routingCandidates.length > 0) {
       const turnCfg = getConfig();
       const turnPromoted = readPromotedAgents(turnCfg.workspacePath);
       const unfitForTurn = turnTriggered ? agentCfgWorksOnlyFromHandedText : agentCfgOnlyReadsOpenBrowserTab;
@@ -1884,11 +1910,15 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
     // in audit 5a6db38d, where a stopped researcher's partial was discarded and a
     // coordinator re-decomposed the same slice. Breaking here falls through to the
     // bestPartialResult return so the captured evidence is surfaced.
-    if (taskState.attempts.length > 0 && longRunningGenerationManager.isStopRequested(ctx.sessionId)) {
+    // The same when the caller asked this delegation to wrap up (ToolContext.windDownSignal): the
+    // person's message made the rest of it unwanted, and a fallback agent would start it over.
+    const callerWoundDown = ctx.windDownSignal?.aborted === true;
+    if (taskState.attempts.length > 0 && (callerWoundDown || longRunningGenerationManager.isStopRequested(ctx.sessionId))) {
       logAudit("delegation_halted_operator_stop", {
         taskTitle: title,
         phase: "escalation",
         attempts: taskState.attempts.length,
+        ...(callerWoundDown ? { by: "caller" } : {}),
       }, { sessionId: ctx.sessionId, severity: "info" });
       break;
     }
@@ -1920,9 +1950,23 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       // accumulated outcome data, and incurs no extra latency.
       if (candidateQueue.length === 0) {
         const nearMisses: Array<{ name: string; score: number }> = [];
+        // The research gate below reads the task in English; started beside the routing call, which
+        // renders only the routingQuery when the caller gave one.
+        if (routedResearchGate === undefined && !textRequiresResearch) primeRoutingEnglish(request.task);
         const allRoutingCandidates = await routeAgentCandidates(request.routingQuery ?? request.task, ctx, excludedFromRouting(), nearMisses);
         if (unroutedNearMisses.length === 0 && allRoutingCandidates.length === 0) unroutedNearMisses = [...nearMisses];
         await settleUserFile(allRoutingCandidates);
+        // THE RESEARCH GATE READS THE TASK AS THE ROUTER DOES. Its shape (taskRequiresExternalResearch)
+        // matches English only, and a coordinator's own steps carry no turn trigger, so a research step
+        // a coordinator wrote in German was routed as if it asked for nothing outside. In session
+        // eb4f5863 two such steps went one to prompt_optimizer, which cannot open a page and filled the
+        // shared facts with notes about prompts, and one past researcher (0.748, under the 0.75 floor)
+        // to an architect-built agent. Asked here, after the routing call and before the gates, so the
+        // gates stay synchronous; the rendering is the router's own when it routed on the task.
+        if (routedResearchGate === undefined) {
+          routedResearchGate = textRequiresResearch
+            || taskRequiresExternalResearch((await routingEnglish(request.task)).text);
+        }
         // A SCENE'S OWN AGENT BEFORE NO AGENT. Inside a scene the agents a delegation may reach are
         // the few chosen for that work (ctx.allowedAgents), and the router's floor, set for the whole
         // catalog, can leave every one of them under it: in the E2E run of 2026-10-22 a
@@ -2014,7 +2058,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
           const runnerUp = routingCandidates[1];
           const gathererLeads = !runnerUp || topCandidate.score - runnerUp.score >= ROUTED_GATHERER_LEAD_MARGIN;
           const researchTaskHasCapableCandidate =
-            (textRequiresResearch && agentIsResearchCapable(topCandidate.name))
+            (routedResearchGate && agentIsResearchCapable(topCandidate.name))
             || ((routedTurnTriggered || taskNamesWebAddress(request.task))
               && agentGathersDirectly(topCandidate.name)
               && !delegationAsksForFile(request.task, request.deliverable)
@@ -2071,7 +2115,11 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
             shortened,
           );
           const top = shortlisted[0];
-          if (top && shouldPreferCatalogAgent(top.score, top.confidence, skillMatchThreshold)) {
+          // Held to Step 1's research rule: on a research step the gates left only agents that can
+          // reach the web, and the top one takes the step under the floor too, rather than an
+          // architect-built agent (Step 1's researchTaskHasCapableCandidate, see there).
+          const researchTop = top !== undefined && routedResearchGate === true && agentIsResearchCapable(top.name);
+          if (top && (researchTop || shouldPreferCatalogAgent(top.score, top.confidence, skillMatchThreshold))) {
             bestAutoMatchScore = top.score;
             bestAutoMatchConfidence = top.confidence;
             routingCandidateMap.set(top.name, {
@@ -2086,6 +2134,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
               agent: top.name,
               score: Number(top.score.toFixed(3)),
               confidence: top.confidence,
+              ...(researchTop ? { researchGate: true } : {}),
             }, { sessionId: ctx.sessionId });
           } else if (top) {
             underThresholdPick ??= top;
@@ -2156,7 +2205,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
         }
         // Same research-capability gate as semantic routing (Step 1): never let
         // bidding hand a source-sensitive task to a web-incapable generator.
-        if (taskRequiresExternalResearch(request.task) && bids.length > 0) {
+        if ((routedResearchGate ?? textRequiresResearch) && bids.length > 0) {
           const researchCapableBids = bids.filter((bid) => agentIsResearchCapable(bid.agentName));
           if (researchCapableBids.length === 0) {
             logAudit("delegation_bidding_filtered_research_incapable", {
@@ -2749,6 +2798,8 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
         ...(ctx.userRole ? { userRole: ctx.userRole } : {}),
         allowedAgents: ctx.allowedAgents,
         signal: ctx.signal,
+        // A paused fan-out's caller may ask this run to wrap up, and decides on the user's message.
+        ...fanOutRunOptions(ctx),
         approvalCallback: ctx.approvalCallback,
         onProgress: ctx.onSubAgentProgress,
         ...(ctx.reportProgress ? { reportProgress: ctx.reportProgress } : {}),
@@ -3259,6 +3310,10 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       if (capacityPermit) {
         await releaseProviderPermit(capacityPermit).catch(() => { /* permit TTL self-heals */ });
       }
+      // A run its caller cancelled — dropped after the user's message (agent/steering-checkpoint.ts),
+      // or the turn ended — delivered nothing: it gives its turn slot back, so the work that replaces
+      // it can still run on the same agent.
+      if (ctx.signal?.aborted) ctx._turnAgentCounts.set(candidate, Math.max(0, (ctx._turnAgentCounts.get(candidate) ?? 1) - 1));
     }
   }
 
@@ -3590,7 +3645,8 @@ registerTool({
 
 registerTool({
   name: "run_task_graph",
-  description: "Execute a dependency-aware swarm task graph. Ready nodes run in parallel, dependent nodes wait for prerequisites, and failed nodes can fall back to alternative agents.",
+  description: "Execute a dependency-aware swarm task graph. Ready nodes run in parallel, dependent nodes wait for prerequisites, and failed nodes can fall back to alternative agents. "
+    + "When the user sends a message while nodes run, it returns at once, PAUSED, with the nodes still running and no new one started: call it with resume:true to carry on, with stop or drop for nodes the message makes unwanted and tell for a node that carries on differently.",
   parameters: {
     type: "object",
     properties: {
@@ -3630,10 +3686,33 @@ registerTool({
           required: ["id", "task"],
         },
       },
+      resume: { type: "boolean", description: "Carry on with this run's graph that PAUSED for the user's message, instead of starting a new one." },
+      stop: { type: "array", items: { type: "string" }, description: "With resume: ids of running nodes to wrap up now, each keeping what it has. A node not started yet is dropped instead." },
+      drop: { type: "array", items: { type: "string" }, description: "With resume: ids of nodes the user no longer wants: a running one is cancelled, a finished one's result discarded (files it wrote stay in the workspace), one not started never runs; the nodes depending on them go with them." },
+      tell: tellParameterSchema("node"),
     },
-    required: ["nodes"],
   },
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+    // A GRAPH THAT PAUSED FOR THE USER'S MESSAGE is carried on, never started over
+    // (agent/steering-checkpoint.ts): its nodes are still running. stop, drop or tell without nodes
+    // can only mean it.
+    const resuming = args["resume"] === true || (!Array.isArray(args["nodes"]) && (Array.isArray(args["stop"]) || Array.isArray(args["drop"]) || hasTell(args)));
+    if (resuming) {
+      const unit = takePausedFanOut(ctx.sessionId, "run_task_graph");
+      if (!unit?.resume) {
+        return { success: false, output: "", error: "No run_task_graph call of this run is paused, so there is nothing to resume. Call run_task_graph with nodes to start a graph." };
+      }
+      return (unit.resume as FanOutResume)(args, ctx);
+    }
+    const pausedGraph = peekPausedFanOut(ctx.sessionId, "run_task_graph");
+    if (pausedGraph) {
+      return {
+        success: false,
+        output: "",
+        error: "An earlier run_task_graph call is paused with its nodes still running. Carry it on first with run_task_graph({resume:true}), "
+          + "with stop or drop for the nodes the user's message made unwanted or tell for one that carries on differently, then start new work in another call.",
+      };
+    }
     const rawNodes = Array.isArray(args["nodes"]) ? args["nodes"] as TaskGraphNodeInput[] : [];
     if (rawNodes.length === 0) {
       return { success: false, output: "", error: "nodes array must not be empty" };
@@ -3782,6 +3861,45 @@ registerTool({
     }
 
     const active = new Map<string, Promise<{ node: TaskGraphNodeInput; result: ToolResult }>>();
+    // Each started node as a member that can be paused for, wound down or dropped
+    // (agent/steering-checkpoint.ts).
+    const members = new Map<string, CheckpointMember<{ node: TaskGraphNodeInput; result: ToolResult }>>();
+    // Nodes the user dropped, with why: cancelled if running, discarded if finished, never started
+    // if not. Neither completed nor failed nor blocked: what the user asked for.
+    const dropped = new Map<string, string>();
+    // The files each node this run executed produced, so a node dropped after it finished takes
+    // its files out of the graph's result.
+    const nodeArtifactsById = new Map<string, Record<string, unknown>[]>();
+    // While the call is paused for the user's message no new node starts: the message may make it
+    // unwanted. The nodes running go on; resuming releases the rest.
+    let holdStarts = false;
+    let releaseStarts: (() => void) | undefined;
+    let startsReleased: Promise<void> = Promise.resolve();
+    const nodeById = new Map(rawNodes.map((node) => [node.id, node]));
+
+    const dropNode = (nodeId: string, why: string): void => {
+      if (dropped.has(nodeId)) return;
+      dropped.set(nodeId, why);
+      remaining.delete(nodeId);
+      completed.delete(nodeId);
+      failed.delete(nodeId);
+      blocked.delete(nodeId);
+      members.get(nodeId)?.drop();
+      const node = nodeById.get(nodeId);
+      const task = getOrCreateSwarmTask(ctx, nodeId, node?.title ?? summarizeText(node?.task ?? nodeId, 80), node?.dependsOn ?? []);
+      task.status = "blocked";
+      task.error = why;
+      publishSwarmState(ctx);
+      emitSwarmEvent("graph_node_blocked", {
+        sessionId: ctx.sessionId,
+        taskId: nodeId,
+        data: { graphId, reason: "dropped_by_user" },
+      });
+      // What builds on a dropped node goes with it: it would build on what was discarded.
+      for (const dependent of rawNodes) {
+        if ((dependent.dependsOn ?? []).includes(nodeId)) dropNode(dependent.id, `dropped with ${nodeId}, which it depends on`);
+      }
+    };
 
     const blockFailedDependents = () => {
       for (const [nodeId, node] of [...remaining.entries()]) {
@@ -3803,6 +3921,7 @@ registerTool({
     };
 
     const startReadyNodes = () => {
+      if (holdStarts) return;
       const ready = [...remaining.values()].filter((node) => (node.dependsOn ?? []).every((dep) => completed.has(dep)));
       if (graphMayGather && gatherNodeId === undefined) {
         const index = batchEvidenceGatherPoint(ctx, ready.map((node) => node.agentName));
@@ -3831,136 +3950,264 @@ registerTool({
         }
 
         const ownerLabel = `node '${node.id}'${node.agentName ? ` (${node.agentName})` : ""}`;
-        active.set(node.id, runAsWriteSibling(writeGroup, node.id, ownerLabel, node.task, () => executeDelegationWithFallback({
-          agentName: node.agentName,
-          task: node.task,
-          context: node.context,
-          fallbackAgents: node.fallbackAgents,
-          routingQuery: node.routingQuery,
-          skillMatchThreshold: node.skillMatchThreshold,
-          taskId: node.id,
-          taskTitle: node.title,
-          dependsOn: node.dependsOn,
-          deliverable: readDelegationDeliverable(node.deliverable),
-        }, withTurnGatherRole(delegatedCtx, node.id === gatherNodeId))).then((result) => ({ node, result })));
+        const member = startCheckpointMember(
+          node.id,
+          `${node.agentName ?? "routed"}: ${node.title ?? summarizeText(node.task, 100)}`,
+          withTurnGatherRole(delegatedCtx, node.id === gatherNodeId),
+          (memberCtx) => runAsWriteSibling(writeGroup, node.id, ownerLabel, node.task, () => executeDelegationWithFallback({
+            agentName: node.agentName,
+            task: node.task,
+            context: node.context,
+            fallbackAgents: node.fallbackAgents,
+            routingQuery: node.routingQuery,
+            skillMatchThreshold: node.skillMatchThreshold,
+            taskId: node.id,
+            taskTitle: node.title,
+            dependsOn: node.dependsOn,
+            deliverable: readDelegationDeliverable(node.deliverable),
+          }, memberCtx)).then((result) => ({ node, result })),
+        );
+        members.set(node.id, member);
+        active.set(node.id, member.promise);
       }
     };
 
-    while (remaining.size > 0 || active.size > 0) {
-      blockFailedDependents();
+    /** The graph from here to its result. Runs on while the call is paused, starting nothing new. */
+    const drive = async (): Promise<ToolResult> => {
+      while (remaining.size > 0 || active.size > 0) {
+        blockFailedDependents();
 
-      if (active.size === 0) {
-        startReadyNodes();
-      }
+        if (active.size === 0) {
+          startReadyNodes();
+        }
 
-      if (active.size === 0) {
-        if (remaining.size === 0) {
+        if (active.size === 0) {
+          if (remaining.size === 0) {
+            break;
+          }
+          if (holdStarts) {
+            await startsReleased;
+            continue;
+          }
+
+          for (const [nodeId, node] of remaining.entries()) {
+            const task = getOrCreateSwarmTask(ctx, nodeId, node.title ?? summarizeText(node.task, 80), node.dependsOn ?? []);
+            task.status = "blocked";
+            task.error = task.error ?? "Task graph could not make progress; check dependencies for cycles.";
+            publishSwarmState(ctx);
+            blocked.add(nodeId);
+
+            emitSwarmEvent("graph_node_blocked", {
+              sessionId: ctx.sessionId,
+              taskId: nodeId,
+              data: { graphId, reason: "cycle_detected" },
+            });
+          }
+          remaining.clear();
           break;
         }
 
-        for (const [nodeId, node] of remaining.entries()) {
-          const task = getOrCreateSwarmTask(ctx, nodeId, node.title ?? summarizeText(node.task, 80), node.dependsOn ?? []);
-          task.status = "blocked";
-          task.error = task.error ?? "Task graph could not make progress; check dependencies for cycles.";
-          publishSwarmState(ctx);
-          blocked.add(nodeId);
-
-          emitSwarmEvent("graph_node_blocked", {
-            sessionId: ctx.sessionId,
-            taskId: nodeId,
-            data: { graphId, reason: "cycle_detected" },
-          });
+        const { node, result } = await Promise.race(active.values());
+        active.delete(node.id);
+        // Dropped while it ran: whatever it returns is what the user discarded.
+        if (dropped.has(node.id)) {
+          startReadyNodes();
+          continue;
         }
-        remaining.clear();
-        break;
-      }
+        // Asked to wrap up and came back with nothing usable: what the user asked for, not a failure.
+        if (members.get(node.id)?.ending === "stop" && !result.success) {
+          dropNode(node.id, "wrapped up at the user's request before it had a usable result");
+          startReadyNodes();
+          continue;
+        }
+        nodeRuns[node.id] = delegationAgentsOf(result.metadata);
+        const nodeToolFailures = result.metadata?.["specialistToolFailures"];
+        if (Array.isArray(nodeToolFailures)) graphToolFailures.push(...nodeToolFailures);
+        graphExecutions.add(result.metadata, node.agentName);
 
-      const { node, result } = await Promise.race(active.values());
-      active.delete(node.id);
-      nodeRuns[node.id] = delegationAgentsOf(result.metadata);
-      const nodeToolFailures = result.metadata?.["specialistToolFailures"];
-      if (Array.isArray(nodeToolFailures)) graphToolFailures.push(...nodeToolFailures);
-      graphExecutions.add(result.metadata, node.agentName);
-
-      if (result.success) {
-        completed.add(node.id);
-        const arts = result.metadata?.["artifacts"];
-        const nodeArtifacts: Record<string, unknown>[] = [];
-        if (Array.isArray(arts)) {
-          for (const artifact of arts) {
-            if (artifact && typeof artifact === "object") {
-              graphArtifacts.push(artifact as Record<string, unknown>);
-              nodeArtifacts.push(artifact as Record<string, unknown>);
+        if (result.success) {
+          completed.add(node.id);
+          const arts = result.metadata?.["artifacts"];
+          const nodeArtifacts: Record<string, unknown>[] = [];
+          if (Array.isArray(arts)) {
+            for (const artifact of arts) {
+              if (artifact && typeof artifact === "object") {
+                graphArtifacts.push(artifact as Record<string, unknown>);
+                nodeArtifacts.push(artifact as Record<string, unknown>);
+              }
             }
           }
+          nodeArtifactsById.set(node.id, nodeArtifacts);
+          // Only GENUINELY terminal completions are ledger-worthy: HSETNX makes the
+          // first record permanent, so a partial / in-flight / followed-partial
+          // result recorded here would satisfy every future retry with weak output.
+          const meta = result.metadata ?? {};
+          const genuinelyComplete =
+            meta["delegationOutcome"] !== "partial"
+            && !meta["partialFallback"]
+            && !meta["inFlight"]
+            && meta["winnerStatus"] !== "partial";
+          if (durableLedgerEnabled && genuinelyComplete) {
+            await recordCompletedTaskGraphNode(ledgerSessionId, nodeLedgerKeys.get(node.id)!, {
+              nodeId: node.id,
+              output: result.output,
+              completedAt: new Date().toISOString(),
+              ...(nodeArtifacts.length > 0 ? { artifacts: nodeArtifacts } : {}),
+            });
+          }
+        } else {
+          failed.add(node.id);
         }
-        // Only GENUINELY terminal completions are ledger-worthy: HSETNX makes the
-        // first record permanent, so a partial / in-flight / followed-partial
-        // result recorded here would satisfy every future retry with weak output.
-        const meta = result.metadata ?? {};
-        const genuinelyComplete =
-          meta["delegationOutcome"] !== "partial"
-          && !meta["partialFallback"]
-          && !meta["inFlight"]
-          && meta["winnerStatus"] !== "partial";
-        if (durableLedgerEnabled && genuinelyComplete) {
-          await recordCompletedTaskGraphNode(ledgerSessionId, nodeLedgerKeys.get(node.id)!, {
-            nodeId: node.id,
-            output: result.output,
-            completedAt: new Date().toISOString(),
-            ...(nodeArtifacts.length > 0 ? { artifacts: nodeArtifacts } : {}),
-          });
-        }
-      } else {
-        failed.add(node.id);
+
+        blockFailedDependents();
+        startReadyNodes();
       }
 
-      blockFailedDependents();
-      startReadyNodes();
-    }
+      // Emit graph completion event
+      emitSwarmEvent("graph_completed", {
+        sessionId: ctx.sessionId,
+        taskId: graphId,
+        data: {
+          completedNodes: [...completed],
+          failedNodes: [...failed],
+          blockedNodes: [...blocked],
+          ...(dropped.size > 0 ? { droppedNodes: [...dropped.keys()] } : {}),
+          success: failed.size === 0,
+        },
+      });
 
-    // Emit graph completion event
-    emitSwarmEvent("graph_completed", {
-      sessionId: ctx.sessionId,
-      taskId: graphId,
-      data: {
-        completedNodes: [...completed],
-        failedNodes: [...failed],
-        blockedNodes: [...blocked],
+      // GRF-206: the graph reached a TERMINAL state (every node completed,
+      // failed, or blocked) — delete the durable definition so the restart
+      // scanner owes nothing. A crash before this line leaves the definition
+      // behind, which is exactly the resume evidence.
+      if (durableGraphEnabled) {
+        await deleteTaskGraphDefinition(graphDefSessionId, graphId).catch(() => { /* best-effort */ });
+        await deleteTaskGraphStartedMarkers(graphDefSessionId, graphId).catch(() => { /* best-effort */ });
+      }
+
+      // A cancelled run marks its own task failed as it unwinds, after dropNode marked it: what the
+      // user dropped reads as dropped in the state the coordinator is shown, not as a failure.
+      for (const [nodeId, why] of dropped) {
+        const task = swarmState.tasks[nodeId];
+        if (!task) continue;
+        task.status = "blocked";
+        task.error = why;
+      }
+      if (dropped.size > 0) publishSwarmState(ctx);
+
+      const summary = rawNodes.map((node) => {
+        const task = swarmState.tasks[node.id];
+        const why = dropped.get(node.id);
+        if (why) {
+          const member = members.get(node.id);
+          return `- ${node.id} [dropped: ${why}${droppedFilesClause(member ? filesWrittenBy(member.token) : [])}] ${task?.selectedAgent ?? node.agentName ?? "unassigned"}`;
+        }
+        const reusedMark = reused.has(node.id) ? " (reused prior completed result)" : "";
+        return `- ${node.id} [${task?.status ?? "unknown"}] ${task?.selectedAgent ?? node.agentName ?? "unassigned"}${reusedMark}`;
+      }).join("\n");
+      // A node dropped after it finished takes its files with it.
+      const discardedFiles = new Set([...dropped.keys()].flatMap((nodeId) => nodeArtifactsById.get(nodeId) ?? []));
+      const keptArtifacts = graphArtifacts.filter((artifact) => !discardedFiles.has(artifact));
+
+      return {
         success: failed.size === 0,
-      },
-    });
-
-    // GRF-206: the graph reached a TERMINAL state (every node completed,
-    // failed, or blocked) — delete the durable definition so the restart
-    // scanner owes nothing. A crash before this line leaves the definition
-    // behind, which is exactly the resume evidence.
-    if (durableGraphEnabled) {
-      await deleteTaskGraphDefinition(graphDefSessionId, graphId).catch(() => { /* best-effort */ });
-      await deleteTaskGraphStartedMarkers(graphDefSessionId, graphId).catch(() => { /* best-effort */ });
-    }
-
-    const summary = rawNodes.map((node) => {
-      const task = swarmState.tasks[node.id];
-      const reusedMark = reused.has(node.id) ? " (reused prior completed result)" : "";
-      return `- ${node.id} [${task?.status ?? "unknown"}] ${task?.selectedAgent ?? node.agentName ?? "unassigned"}${reusedMark}`;
-    }).join("\n");
-
-    return {
-      success: failed.size === 0,
-      output: `Swarm task graph complete.\n${summary}\n\n${formatSwarmState(swarmState)}`,
-      metadata: {
-        completed: [...completed],
-        failed: [...failed],
-        blocked: [...blocked],
-        ...(reused.size > 0 ? { reused: [...reused] } : {}),
-        nodeRuns,
-        swarmState,
-        ...(graphArtifacts.length > 0 ? { artifacts: graphArtifacts } : {}),
-        ...(graphToolFailures.length > 0 ? { specialistToolFailures: graphToolFailures } : {}),
-        ...graphExecutions.metadata(),
-      },
+        output: `Swarm task graph complete.\n${summary}\n\n${formatSwarmState(swarmState)}`,
+        metadata: {
+          completed: [...completed],
+          failed: [...failed],
+          blocked: [...blocked],
+          ...(dropped.size > 0 ? { dropped: [...dropped.keys()] } : {}),
+          ...(reused.size > 0 ? { reused: [...reused] } : {}),
+          nodeRuns,
+          swarmState,
+          ...(keptArtifacts.length > 0 ? { artifacts: keptArtifacts } : {}),
+          ...(graphToolFailures.length > 0 ? { specialistToolFailures: graphToolFailures } : {}),
+          ...graphExecutions.metadata(),
+        },
+      };
     };
+
+    const driven = drive();
+    driven.catch(() => {});
+    const collect = async (callCtx: ToolContext): Promise<ToolResult> => {
+      const watch = watchSteering(callCtx);
+      let outcome: ToolResult | typeof STEERED;
+      try {
+        outcome = await untilSettledOrSteered(driven, watch);
+      } finally {
+        watch?.dispose();
+      }
+      if (outcome !== STEERED) return outcome;
+      if (!holdStarts) {
+        holdStarts = true;
+        startsReleased = new Promise<void>((release) => { releaseStarts = release; });
+      }
+      holdPausedFanOut(callCtx.sessionId, {
+        tool: "run_task_graph",
+        members: new Map([...members].map(([id, member]) => [id, member as CheckpointMember<unknown>])),
+        pausedAt: Date.now(),
+        resume: resumeGraph,
+        // Uncollected at the end of the run or turn: nothing more starts, and the drive ends.
+        onAbandon: () => {
+          for (const nodeId of [...remaining.keys()]) dropNode(nodeId, "not started: the call was never resumed");
+          holdStarts = false;
+          releaseStarts?.();
+        },
+      });
+      markSteeringAnnounced(callCtx);
+      const notStarted = [...remaining.values()].map((node) => ({
+        id: node.id,
+        label: `${node.agentName ?? "routed"}: ${node.title ?? summarizeText(node.task, 100)}`,
+      }));
+      logAudit("steering_checkpoint", {
+        tool: "run_task_graph",
+        running: [...members.values()].filter((member) => !member.settled).length,
+        finished: completed.size + failed.size,
+        notStarted: notStarted.length,
+      }, { sessionId: callCtx.sessionId, severity: "info" });
+      return fanOutPauseReport("run_task_graph", [...members.values()], notStarted);
+    };
+    const resumeGraph: FanOutResume = async (resumeArgs, callCtx) => {
+      const idList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && id.length > 0) : []);
+      const unknown: string[] = [];
+      const droppedNow: string[] = [];
+      const stoppedNow: string[] = [];
+      for (const id of idList(resumeArgs["drop"])) {
+        if (!nodeById.has(id)) { unknown.push(id); continue; }
+        dropNode(id, "dropped at the user's request; any result it had was discarded");
+        droppedNow.push(id);
+      }
+      for (const id of idList(resumeArgs["stop"])) {
+        if (!nodeById.has(id)) { if (!unknown.includes(id)) unknown.push(id); continue; }
+        if (dropped.has(id)) continue;
+        const member = members.get(id);
+        if (member && !member.settled) {
+          member.stop();
+          stoppedNow.push(id);
+        } else if (remaining.has(id)) {
+          dropNode(id, "stopped before it started");
+          droppedNow.push(id);
+        }
+      }
+      // After stop and drop: a node this call ends is told nothing, and is not reported as missed.
+      const tell = applyTell(members.values(), resumeArgs);
+      const notTold: string[] = [];
+      for (const id of tell.missed) {
+        if (stoppedNow.includes(id) || droppedNow.includes(id)) continue;
+        if (nodeById.has(id) || id === "*" || id === "all") notTold.push(id);
+        else if (!unknown.includes(id)) unknown.push(id);
+      }
+      logAudit("steering_checkpoint_resumed", { tool: "run_task_graph", stopped: stoppedNow.length, dropped: droppedNow.length, told: tell.told.length }, { sessionId: callCtx.sessionId, severity: "info" });
+      holdStarts = false;
+      releaseStarts?.();
+      const result = await collect(callCtx);
+      const notes = [
+        tellReportLine(tell.told, notTold, unreadNoteIds(members.values())),
+        unknown.length > 0 ? `Ignored — no such node id: ${unknown.join(", ")}.` : "",
+      ].filter(Boolean).join(" ");
+      return notes ? { ...result, output: `${result.output}\n\n${notes}` } : result;
+    };
+    return collect(ctx);
   },
 });
 
@@ -5013,7 +5260,8 @@ export function deduplicateRunnableDelegations<T extends { task: string; context
 
 registerTool({
   name: "parallel_delegate",
-  description: "Run multiple independent sub-agent tasks in parallel and collect all results. Use when the orchestrator needs outputs from 2–5 independent partitions. Repeating the same agent is allowed when each task is a distinct partition of the work. Returns all results concatenated with separators.",
+  description: "Run multiple independent sub-agent tasks in parallel and collect all results. Use when the orchestrator needs outputs from 2–5 independent partitions. Repeating the same agent is allowed when each task is a distinct partition of the work. Returns all results concatenated with separators. "
+    + "When the user sends a message while tasks run, it returns at once, PAUSED, with the tasks still running: call it with resume:true to collect them, with stop or drop for tasks the message makes unwanted and tell for a task that carries on differently.",
   parameters: {
     type: "object",
     properties: {
@@ -5034,10 +5282,33 @@ registerTool({
         },
         description: "Array of independent tasks to run in parallel (max 5)",
       },
+      resume: { type: "boolean", description: "Collect the tasks of this run's call that PAUSED for the user's message, instead of starting new ones." },
+      stop: { type: "array", items: { type: "string" }, description: "With resume: ids of running tasks to wrap up now, each keeping what it has." },
+      drop: { type: "array", items: { type: "string" }, description: "With resume: ids of tasks the user no longer wants: cancelled, and their results discarded (files they wrote stay in the workspace)." },
+      tell: tellParameterSchema("task"),
     },
-    required: ["tasks"],
   },
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+    // A CALL THAT PAUSED FOR THE USER'S MESSAGE is collected, never started over
+    // (agent/steering-checkpoint.ts): its tasks are still running. stop, drop or tell without tasks
+    // can only mean it.
+    const resuming = args["resume"] === true || (!Array.isArray(args["tasks"]) && (Array.isArray(args["stop"]) || Array.isArray(args["drop"]) || hasTell(args)));
+    if (resuming) {
+      const unit = takePausedFanOut(ctx.sessionId, "parallel_delegate");
+      if (!unit?.resume) {
+        return { success: false, output: "", error: "No parallel_delegate call of this run is paused, so there is nothing to resume. Call parallel_delegate with tasks to start new work." };
+      }
+      return (unit.resume as FanOutResume)(args, ctx);
+    }
+    const paused = peekPausedFanOut(ctx.sessionId, "parallel_delegate");
+    if (paused) {
+      return {
+        success: false,
+        output: "",
+        error: `An earlier parallel_delegate call is paused with its tasks still running (${[...paused.members.values()].map((member) => `${member.id} ${member.label}`).join("; ")}). `
+          + "Collect it first with parallel_delegate({resume:true}), with stop or drop for the tasks the user's message made unwanted or tell for one that carries on differently, then delegate new work in another call.",
+      };
+    }
     const tasks = Array.isArray(args["tasks"])
       ? (args["tasks"] as Array<{ agentName?: string; task: string; context?: string; fallbackAgents?: string[]; routingQuery?: string; skillMatchThreshold?: number; deliverable?: unknown }>)
       : [];
@@ -5135,6 +5406,10 @@ registerTool({
       { sessionId: ctx.sessionId }
     );
 
+    // The swarm state the slices record into, on the caller's context before any copy of it: each
+    // slice runs on a copy of its own (startCheckpointMember), and a state first created there was
+    // lost to the next call, whose same research then found nothing to reuse.
+    ensureSwarmState(ctx, dispatchTasks[0]?.task ?? "parallel delegation");
     const delegatedCtx = withDelegationFanoutAllowance(
       ctx,
       dispatchTasks.map((taskSpec) => taskSpec.agentName),
@@ -5167,15 +5442,116 @@ registerTool({
         }, withTurnGatherRole(ctxOverride, index === gatherSlice)),
       );
 
+    /**
+     * The call's result from its slices' results, in task order. A slice the user dropped
+     * (parallel_delegate `drop`), or asked to wrap up and that came back with nothing, delivered
+     * nothing anyone asked for any more: it is named as such, counted neither a success nor a
+     * failure, and its files, figures and failed calls are not carried up.
+     */
+    const orch = effectiveOrchestration();
+    const aggregate = async (
+      results: ToolResult[],
+      endings: ReadonlyArray<"stop" | "drop" | undefined> = [],
+      files: ReadonlyArray<readonly string[]> = [],
+    ): Promise<ToolResult> => {
+      const droppedAt = new Set(results.flatMap((result, index) =>
+        endings[index] === "drop" || (endings[index] === "stop" && !result.success) ? [index] : []));
+      const formatted = results.map((result, index) => {
+        const label = dispatchTasks[index]?.agentName ?? `task_${index + 1}`;
+        if (droppedAt.has(index)) {
+          const ending = endings[index] === "drop"
+            ? "dropped at the user's request; its result was discarded"
+            : "wrapped up at the user's request before it had a usable result";
+          return `**[${label}]** (${ending}${droppedFilesClause(files[index] ?? [])})`;
+        }
+        if (result.success) return `**[${label}]**:\n${result.output}`;
+        return `**[${label}]** (failed): ${result.error ?? "unknown error"}`;
+      });
+
+      const succeeded = results.filter((result, index) => result.success && !droppedAt.has(index)).length;
+
+      // Propagate each sub-task's produced artifacts to the parent turn. Single
+      // delegate_to_agent and run_workflow already surface their delegate's
+      // artifacts via metadata.artifacts (collectTurnArtifactAttachments recurses
+      // into it); parallel_delegate previously dropped them. The cost: a fan-out
+      // that actually BUILT a deliverable (e.g. backend_coder writing a full
+      // multi-file WebApp) surfaced ZERO downloads on the final message AND every
+      // artifact-aware honesty guard (auto-build "already built?", false-completion
+      // banner) saw "0 produced" — so the turn shipped a research-only stub with no
+      // sign of the built app (audit 411ed14f: iSAQB learn-platform built by
+      // backend_coder, never surfaced). Aggregate them here.
+      const aggregatedArtifacts: Record<string, unknown>[] = [];
+      // Each slice's failed tool calls, failed slices included; every entry names its agent.
+      const aggregatedToolFailures: unknown[] = [];
+      // And the code each slice's run executed, so the coordinator's own figure check and the turn's
+      // read the record a single delegate_to_agent hands back (agent/delegated-run-record.ts).
+      const sliceExecutions = createFanOutExecutionRecords();
+      for (const [index, result] of results.entries()) {
+        if (droppedAt.has(index)) continue;
+        sliceExecutions.add(result.metadata, dispatchTasks[index]?.agentName);
+        const arts = result.metadata?.["artifacts"];
+        if (Array.isArray(arts)) {
+          for (const artifact of arts) {
+            if (artifact && typeof artifact === "object") {
+              aggregatedArtifacts.push(artifact as Record<string, unknown>);
+            }
+          }
+        }
+        const sliceToolFailures = result.metadata?.["specialistToolFailures"];
+        if (Array.isArray(sliceToolFailures)) aggregatedToolFailures.push(...sliceToolFailures);
+      }
+
+      // DISAGREEMENT-AS-SIGNAL (orchestration.subAgentDisagreementVerify, default-off): when
+      // ≥2 slices succeeded, a cheap routing-tier check flags contradictory outputs so the
+      // orchestrator reconciles them in synthesis instead of silently merging. Fails open.
+      let disagreementMarker: string | null = null;
+      if (shouldCheckSubAgentDisagreement({ enabled: orch.subAgentDisagreementVerify === true, succeeded })) {
+        const successfulOutputs = results
+          .map((result, index) => ({ label: dispatchTasks[index]?.agentName ?? `task_${index + 1}`, text: result.output ?? "", success: result.success && !droppedAt.has(index) }))
+          .filter((entry) => entry.success && entry.text.trim().length > 0)
+          .map(({ label, text }) => ({ label, text }));
+        disagreementMarker = await checkSubAgentDisagreement(successfulOutputs, delegatedCtx.signal, ctx.sessionId);
+      }
+
+      const baseOutput = formatted.join("\n\n---\n\n");
+      return {
+        // A call whose every slice the user dropped did what was asked of it.
+        success: succeeded > 0 || (results.length > 0 && droppedAt.size === results.length),
+        output: disagreementMarker ? `${disagreementMarker}\n\n${baseOutput}` : baseOutput,
+        metadata: {
+          taskCount: dispatchTasks.length,
+          succeeded,
+          failed: results.length - succeeded - droppedAt.size,
+          ...(droppedAt.size > 0 ? { dropped: droppedAt.size } : {}),
+          // ONE CALL, N DELEGATIONS. The turn counts a fan-out as a single delegation, so a plan
+          // whose step dispatched three specialists in one call looked one-third done and
+          // decidePlanContinuation told the model to redo steps that had already run. Reported the
+          // way execute_plan reports its steps, so the turn's own accounting applies to each child
+          // (agent/turn-tool-contribution.ts). Each carries the agents its slice's result named: a
+          // slice that names no agent is routed, and the architect fallback may answer it with an
+          // ephemeral agent, so who ran cannot be read from the turn's grant. A dropped slice
+          // delivered nothing, and counts as no delegation.
+          nestedCalls: results.map((result, index) => ({
+            tool: "delegate_to_agent",
+            success: result.success === true && !droppedAt.has(index),
+            ...delegationAgentsOf(result.metadata),
+          })),
+          ...(disagreementMarker ? { subAgentDisagreement: true } : {}),
+          ...(aggregatedArtifacts.length > 0 ? { artifacts: aggregatedArtifacts } : {}),
+          ...(aggregatedToolFailures.length > 0 ? { specialistToolFailures: aggregatedToolFailures } : {}),
+          ...sliceExecutions.metadata(),
+          ...(duplicatesRemoved > 0 ? { requestedTaskCount: runnableTasks.length, duplicatesRemoved } : {}),
+        },
+      };
+    };
+
     // QUORUM EARLY-SYNTHESIS (orchestration.quorumEarlySynthesis, default-off): return as
     // soon as ceil(quorumFraction * N) slices SUCCEED (+ a straggler grace window), aborting
     // the rest, instead of blocking on the slowest. Default-off path is the original
     // Promise.all (wait-for-all), byte-for-byte.
-    const orch = effectiveOrchestration();
-    let results: ToolResult[];
     if (orch.quorumEarlySynthesis === true && dispatchTasks.length > 1) {
       const k = Math.max(1, Math.ceil((orch.quorumFraction ?? 0.6) * dispatchTasks.length));
-      results = await awaitQuorum<ToolResult>(
+      const results = await awaitQuorum<ToolResult>(
         dispatchTasks.map((taskSpec, index) => (signal: AbortSignal) =>
           runSlice(taskSpec, index, { ...delegatedCtx, signal })),
         {
@@ -5187,92 +5563,65 @@ registerTool({
           ...(delegatedCtx.signal ? { parentSignal: delegatedCtx.signal } : {}),
         },
       );
-    } else {
-      results = await Promise.all(
-        dispatchTasks.map((taskSpec, index) => runSlice(taskSpec, index, delegatedCtx)),
-      );
+      return aggregate(results);
     }
 
-    const formatted = results.map((result, index) => {
-      const label = dispatchTasks[index]?.agentName ?? `task_${index + 1}`;
-      if (result.success) return `**[${label}]**:\n${result.output}`;
-      return `**[${label}]** (failed): ${result.error ?? "unknown error"}`;
-    });
-
-    const succeeded = results.filter(result => result.success).length;
-
-    // Propagate each sub-task's produced artifacts to the parent turn. Single
-    // delegate_to_agent and run_workflow already surface their delegate's
-    // artifacts via metadata.artifacts (collectTurnArtifactAttachments recurses
-    // into it); parallel_delegate previously dropped them. The cost: a fan-out
-    // that actually BUILT a deliverable (e.g. backend_coder writing a full
-    // multi-file WebApp) surfaced ZERO downloads on the final message AND every
-    // artifact-aware honesty guard (auto-build "already built?", false-completion
-    // banner) saw "0 produced" — so the turn shipped a research-only stub with no
-    // sign of the built app (audit 411ed14f: iSAQB learn-platform built by
-    // backend_coder, never surfaced). Aggregate them here.
-    const aggregatedArtifacts: Record<string, unknown>[] = [];
-    // Each slice's failed tool calls, failed slices included; every entry names its agent.
-    const aggregatedToolFailures: unknown[] = [];
-    // And the code each slice's run executed, so the coordinator's own figure check and the turn's
-    // read the record a single delegate_to_agent hands back (agent/delegated-run-record.ts).
-    const sliceExecutions = createFanOutExecutionRecords();
-    for (const [index, result] of results.entries()) {
-      sliceExecutions.add(result.metadata, dispatchTasks[index]?.agentName);
-      const arts = result.metadata?.["artifacts"];
-      if (Array.isArray(arts)) {
-        for (const artifact of arts) {
-          if (artifact && typeof artifact === "object") {
-            aggregatedArtifacts.push(artifact as Record<string, unknown>);
-          }
-        }
+    // Each slice as a member that can be paused for, wound down or dropped
+    // (agent/steering-checkpoint.ts): a message from the user returns the call with the slices
+    // still running, and the call that resumes it collects them.
+    const members = dispatchTasks.map((taskSpec, index) => startCheckpointMember(
+      taskIds[index] ?? `task_${index + 1}`,
+      `${taskSpec.agentName ?? "routed"}: ${summarizeText(taskSpec.task, 100)}`,
+      delegatedCtx,
+      (memberCtx) => runSlice(taskSpec, index, memberCtx),
+    ));
+    const collect = async (callCtx: ToolContext): Promise<ToolResult> => {
+      const watch = watchSteering(callCtx);
+      let results: ToolResult[] | typeof STEERED;
+      try {
+        results = await untilSettledOrSteered(Promise.all(members.map((member) => member.promise)), watch);
+      } finally {
+        watch?.dispose();
       }
-      const sliceToolFailures = result.metadata?.["specialistToolFailures"];
-      if (Array.isArray(sliceToolFailures)) aggregatedToolFailures.push(...sliceToolFailures);
-    }
-
-    // DISAGREEMENT-AS-SIGNAL (orchestration.subAgentDisagreementVerify, default-off): when
-    // ≥2 slices succeeded, a cheap routing-tier check flags contradictory outputs so the
-    // orchestrator reconciles them in synthesis instead of silently merging. Fails open.
-    let disagreementMarker: string | null = null;
-    if (shouldCheckSubAgentDisagreement({ enabled: orch.subAgentDisagreementVerify === true, succeeded })) {
-      const successfulOutputs = results
-        .map((result, index) => ({ label: dispatchTasks[index]?.agentName ?? `task_${index + 1}`, text: result.output ?? "", success: result.success }))
-        .filter((entry) => entry.success && entry.text.trim().length > 0)
-        .map(({ label, text }) => ({ label, text }));
-      disagreementMarker = await checkSubAgentDisagreement(successfulOutputs, delegatedCtx.signal, ctx.sessionId);
-    }
-
-    const baseOutput = formatted.join("\n\n---\n\n");
-    return {
-      success: succeeded > 0,
-      output: disagreementMarker ? `${disagreementMarker}\n\n${baseOutput}` : baseOutput,
-      metadata: {
-        taskCount: dispatchTasks.length,
-        succeeded,
-        failed: results.length - succeeded,
-        // ONE CALL, N DELEGATIONS. The turn counts a fan-out as a single delegation, so a plan
-        // whose step dispatched three specialists in one call looked one-third done and
-        // decidePlanContinuation told the model to redo steps that had already run. Reported the
-        // way execute_plan reports its steps, so the turn's own accounting applies to each child
-        // (agent/turn-tool-contribution.ts). Each carries the agents its slice's result named: a
-        // slice that names no agent is routed, and the architect fallback may answer it with an
-        // ephemeral agent, so who ran cannot be read from the turn's grant.
-        nestedCalls: results.map((result) => ({
-          tool: "delegate_to_agent",
-          success: result.success === true,
-          ...delegationAgentsOf(result.metadata),
-        })),
-        ...(disagreementMarker ? { subAgentDisagreement: true } : {}),
-        ...(aggregatedArtifacts.length > 0 ? { artifacts: aggregatedArtifacts } : {}),
-        ...(aggregatedToolFailures.length > 0 ? { specialistToolFailures: aggregatedToolFailures } : {}),
-        ...sliceExecutions.metadata(),
-        ...(duplicatesRemoved > 0 ? { requestedTaskCount: runnableTasks.length, duplicatesRemoved } : {}),
-      },
+      if (results !== STEERED) {
+        return aggregate(results, members.map((member) => member.ending), members.map((member) => filesWrittenBy(member.token)));
+      }
+      holdPausedFanOut(callCtx.sessionId, {
+        tool: "parallel_delegate",
+        members: new Map(members.map((member) => [member.id, member as CheckpointMember<unknown>])),
+        pausedAt: Date.now(),
+        resume: resumeParallel,
+      });
+      markSteeringAnnounced(callCtx);
+      logAudit("steering_checkpoint", {
+        tool: "parallel_delegate",
+        running: members.filter((member) => !member.settled).length,
+        finished: members.filter((member) => member.settled).length,
+      }, { sessionId: callCtx.sessionId, severity: "info" });
+      return fanOutPauseReport("parallel_delegate", members);
     };
+    const resumeParallel: FanOutResume = async (resumeArgs, callCtx) => {
+      const { stopped, dropped, unknown } = applyStopAndDrop(members, resumeArgs);
+      // After stop and drop: a task this call ends is told nothing, and is not reported as missed.
+      const tell = applyTell(members, resumeArgs);
+      const known = new Set(members.map((member) => member.id));
+      const notTold: string[] = [];
+      for (const id of tell.missed) {
+        if (stopped.includes(id) || dropped.includes(id)) continue;
+        if (known.has(id) || id === "*" || id === "all") notTold.push(id);
+        else if (!unknown.includes(id)) unknown.push(id);
+      }
+      logAudit("steering_checkpoint_resumed", { tool: "parallel_delegate", stopped: stopped.length, dropped: dropped.length, told: tell.told.length }, { sessionId: callCtx.sessionId, severity: "info" });
+      const result = await collect(callCtx);
+      const notes = [
+        tellReportLine(tell.told, notTold, unreadNoteIds(members)),
+        unknown.length > 0 ? `Ignored — no such task id: ${unknown.join(", ")}.` : "",
+      ].filter(Boolean).join(" ");
+      return notes ? { ...result, output: `${result.output}\n\n${notes}` } : result;
+    };
+    return collect(ctx);
   },
 });
-
 /** The account id a mission started by this call is stamped with, when its owner is an account. */
 function missionOwnerAccount(ctx: ToolContext): { account?: string } {
   const owner = ctx.userId ? toolCallIdentity(ctx) : undefined;

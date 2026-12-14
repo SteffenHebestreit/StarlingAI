@@ -159,21 +159,18 @@ beforeAll(async () => {
       },
     };
   });
-  const [gatewayModule, policyModule, authModule, auditModule, extensionModule, kbModule, migrationModule] = await Promise.all([
-    import("../gateway/index.js"),
-    import("../gateway/route-policies.js"),
-    import("../gateway/auth.js"),
-    import("../audit/logger.js"),
-    import("../extension/index.js"),
-    import("../gateway/knowledge-base-routes.js"),
-    import("../gateway/account-migration-routes.js"),
-  ]);
-  policies = policyModule;
-  auth = authModule;
-  audit = auditModule;
-  extensions = extensionModule;
-  knowledgeBaseRoutes = kbModule;
-  accountMigrationRoutes = migrationModule;
+  // One import at a time, the gateway first. Vitest picks the mock or the original by the importing
+  // module's call stack, and while the factory above loads the original it puts the mock on the
+  // stack of whoever imported it: this file's, for the import below. Imports started together
+  // (Promise.all) could begin under that stack, and on a slow machine (CI under coverage) the
+  // gateway did: it bound the original module, no caller was ever held, and the reset test stalled.
+  const gatewayModule = await import("../gateway/index.js");
+  policies = await import("../gateway/route-policies.js");
+  auth = await import("../gateway/auth.js");
+  audit = await import("../audit/logger.js");
+  extensions = await import("../extension/index.js");
+  knowledgeBaseRoutes = await import("../gateway/knowledge-base-routes.js");
+  accountMigrationRoutes = await import("../gateway/account-migration-routes.js");
   const doctorRole = { name: "doctor", description: "a fork's role at operator rank", rank: 80 };
   extensions._recordLoadedExtension(
     { name: "test-extension", version: "1", toolNames: [], auditEvents: [], roles: [doctorRole], loadedAt: "", source: "test" },

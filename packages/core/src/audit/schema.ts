@@ -182,7 +182,16 @@ export type CoreAuditEventType =
   // Mid-turn user steering — fold user guidance into a running turn
   | "turn_steering_enqueued"
   | "turn_steering_injected"
+  // A message steered in after the answer was written ended its polish (QA, rewrite) and was read in the same turn
+  | "turn_steering_polish_cut"
   | "sub_agent_steering_injected"
+  // A piece of a paused fan-out read the note its caller sent it (the resuming call's `tell`)
+  | "sub_agent_caller_note_injected"
+  // A fan-out paused its wait for a steering message, and a later call resumed it (agent/steering-checkpoint.ts)
+  | "steering_checkpoint"
+  | "steering_checkpoint_resumed"
+  // A delegated run wound down because its caller asked it to wrap up after the user's message
+  | "sub_agent_wound_down_by_caller"
   // Structured user input — a tool's question and how it ended (agent/user-input-broker.ts)
   | "user_input_requested"
   | "user_input_resolved"

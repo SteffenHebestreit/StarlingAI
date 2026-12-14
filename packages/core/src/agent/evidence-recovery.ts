@@ -48,6 +48,21 @@ function rankCurrentTurnFirst(thisTurn: ReadonlySet<string>, left: string, right
 }
 
 export async function formatSharedFactsForFinalSynthesis(sessionId: string, maxChars = 4_000): Promise<string> {
+  const lines = await sharedFindingLines(sessionId, maxChars);
+  if (lines.length === 0) return "";
+  return [
+    "[SHARED FINDINGS AVAILABLE] Use these shared findings when producing the final answer. Do not duplicate work or answer from training data when a shared finding covers the fact.",
+    ...lines,
+  ].join("\n");
+}
+
+/**
+ * The shared findings an answer is written from, one "- key: value" line each, exactly as the final
+ * synthesis gets them (formatSharedFactsForFinalSynthesis); [] when there are none or they cannot be
+ * read. The QA verdict is shown the same lines: in session 04d6ccd2 the answer's payload figure came
+ * from a finding the reviewer never saw, which called it invented.
+ */
+export async function sharedFindingLines(sessionId: string, maxChars = 4_000): Promise<string[]> {
   try {
     const facts = await readAllFacts(sessionId);
     const thisTurn = currentTurnFactKeys(sessionId);
@@ -57,7 +72,6 @@ export async function formatSharedFactsForFinalSynthesis(sessionId: string, maxC
       // a prior turn's facts sorted ahead of it by key alone — the facts-side twin of audit
       // 2f4f5fe6, where an old deliverable became the answer to an unrelated later question.
       .sort(([left], [right]) => rankCurrentTurnFirst(thisTurn, left, right) || left.localeCompare(right));
-    if (entries.length === 0) return "";
 
     const lines: string[] = [];
     let usedChars = 0;
@@ -68,14 +82,10 @@ export async function formatSharedFactsForFinalSynthesis(sessionId: string, maxC
       usedChars += line.length;
       if (lines.length >= 20) break;
     }
-
-    return [
-      "[SHARED FINDINGS AVAILABLE] Use these shared findings when producing the final answer. Do not duplicate work or answer from training data when a shared finding covers the fact.",
-      ...lines,
-    ].join("\n");
+    return lines;
   } catch (err) {
     log.debug({ err, sessionId }, "Failed to load shared findings for final synthesis");
-    return "";
+    return [];
   }
 }
 

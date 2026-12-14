@@ -43,7 +43,7 @@ import { formatScopedMemoryGuidance } from "../memory/service.js";
 import { retrieveSkillGuidance } from "../skills/service.js";
 import { formatUserModelGuidance } from "../user-model/service.js";
 import { buildMemoryCapsule } from "./receptionist.js";
-import { catalogSearchText, startDiscoveryPrefetch, turnContextInjected } from "./turn-setup.js";
+import { catalogSearchText, startDiscoveryPrefetch, turnContextInjected, type DiscoveryPrefetch } from "./turn-setup.js";
 import { buildUserProfileEvidence } from "./user-profile-prefetch.js";
 import { AGENT_DISCOVERY_TOOL_NAMES } from "./delegation-response-collapse.js";
 import { loadTurnPlan } from "./turn-plan.js";
@@ -71,7 +71,7 @@ export interface AssembleTurnSystemMessagesParams {
    * The discovery prefetch the runtime already started for this turn (startDiscoveryPrefetch),
    * consumed by iteration 0. Absent, iteration 0 starts its own.
    */
-  startedDiscoveryPrefetch?: Promise<string>;
+  startedDiscoveryPrefetch?: DiscoveryPrefetch;
   initialDynamicGuidance: DynamicTurnGuidance | null;
   documentRagFoundDocs: boolean;
   trajectoryInjectionContext: string;
@@ -318,11 +318,12 @@ export async function assembleTurnSystemMessages(
     // batch.) Skills surface reusable approaches the swarm distilled; guidance only.
     const skillRetrievalEnabled = injectTurnContext && getConfig().skillLibrary.enabled;
     // Discovery prefetch (staged orchestration S4). The runtime starts it as soon as the fast lane
-    // declines the turn and hands the promise in (startedDiscoveryPrefetch, finding 2026-10-05), so
-    // its embedding round-trip overlaps the source judge and the document retrieval, not only the
-    // memory+skill embeddings below. Started here only when no promise was handed in. Soft head start
+    // declines the turn and hands it in (startedDiscoveryPrefetch, finding 2026-10-05), so its
+    // embedding round-trip overlaps the source judge and the document retrieval, not only the
+    // memory+skill embeddings below. Started here only when none was handed in. Soft head start
     // (not a gate), compact + droppable, flag-gated; best-effort — errors and the timeout both
-    // resolve to an empty capsule (startDiscoveryPrefetch).
+    // resolve to an empty capsule. Asking for it here is what starts its cap's give-up: a capsule
+    // that came while the turn was busy before this point is used (startDiscoveryPrefetch).
     const discoveryPrefetchPromise: Promise<string> =
       iterationCount === 0 && getConfig().orchestration?.discoveryPrefetch
         ? (params.startedDiscoveryPrefetch
@@ -330,7 +331,7 @@ export async function assembleTurnSystemMessages(
             userMessage: catalogSearchText(userMessage, currentRequestContext()?.userWords),
             sessionId: session.id,
             ...(allowedAgents ? { allowedAgents } : {}),
-          }))
+          })).capsule()
         : Promise.resolve("");
     // Proactive user-profile prefetch (orchestration.userProfilePrefetch, default-off,
     // eval-gated): on a userOwnFacts turn (a question about the user's OWN background /
