@@ -821,8 +821,9 @@ export function isBrowserTabViewToolName(toolName: string): boolean {
  */
 export function isWebGatheringToolName(toolName: string): boolean {
   if (toolName === "url_inspect" || BROWSER_TAB_VIEW_TOOL_NAMES.has(toolName)) return false;
-  // web_table reads a page's tables and nothing else: given a page without one it returns no
-  // text. An agent holding only web_table would be handed "read this page" tasks it cannot do.
+  // web_table reads a page's tables, or its lists of repeated items, and nothing else: given a page
+  // without either it returns no text. An agent holding only web_table would be handed "read this
+  // page" tasks it cannot do.
   if (toolName === "web_table") return false;
   return isWebReachingToolName(toolName);
 }

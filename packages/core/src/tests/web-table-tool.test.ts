@@ -80,7 +80,7 @@ const calls = (callTool: ReturnType<typeof browser>) => callTool.mock.calls.map(
   input.name === "browser_navigate" ? `navigate ${String(input.arguments["url"])}` : input.name);
 
 /** A browser_evaluate answer as Playwright MCP renders it, for the tab script's JSON. */
-function tabAnswer(read: { t: string[]; u: string; l?: string; f?: unknown; c?: boolean }, pageUrl = read.u): string {
+function tabAnswer(read: { t: string[]; u: string; l?: string; f?: unknown; c?: boolean; b?: string; bc?: boolean }, pageUrl = read.u): string {
   return `### Result\n${JSON.stringify(JSON.stringify({ c: false, l: "de", f: [], ...read }))}\n### Page\n- Page URL: ${pageUrl}\n- Page Title: Seite`;
 }
 const lagerTable = (): string => /<table[\s\S]*<\/table>/.exec(fixture("lager.html"))![0];
@@ -348,10 +348,10 @@ describe("web_table source url: pages", () => {
     site({ [`${PUBLIC}/lieferstatus.html`]: () => html(fixture("lieferstatus.html")) });
     const driver = await webTable({ url: `${PUBLIC}/lieferstatus.html`, aggregates: ["count"] }, ctx({ allowedTools: ["web_table", "browser_navigate", "browser_snapshot"] }));
     expect(driver.success).toBe(false);
-    expect(driver.error).toContain("open the page in the browser, wait for the table, then call web_table with source \"tab\"");
+    expect(driver.error).toContain("open the page in the browser, wait for them, then call web_table with source \"tab\"");
     expect((driver.metadata?.["webTable"] as { fetchFailed?: boolean }).fetchFailed).toBe(true);
     const reader = await webTable({ url: `${PUBLIC}/lieferstatus.html`, aggregates: ["count"] }, ctx({ allowedTools: ["web_table", "web_fetch", "browser_snapshot"] }));
-    expect(reader.error).toBe("the page has no <table> in its HTML; the table may be drawn by script; web_fetch reads the page's text");
+    expect(reader.error).toBe("the page has no <table> and no list of repeated items in its HTML; they may be drawn by script; web_fetch reads the page's text");
     expect((reader.metadata?.["webTable"] as { fetchFailed?: boolean }).fetchFailed).toBe(true);
   });
 
@@ -414,6 +414,47 @@ describe("web_table source tab", () => {
     expect(r.error).toBe(`the browser tab shows ${PUBLIC}/lager.html, not ${PUBLIC}/preise.html; open that page in the browser first, or give its URL with source "url"`);
     const same = await webTable({ source: "tab", url: `${PUBLIC}/lager.html#mitte`, aggregates: ["count"] }, driver());
     expect(same.success).toBe(true);
+  });
+});
+
+describe("web_table over a list of repeated items", () => {
+  const driver = () => ctx({ allowedTools: ["web_table", "browser_navigate", "browser_click", "browser_snapshot"] });
+
+  it("reads the product cards of every page given and computes over all of them", async () => {
+    const { PAGE_1_CARDS, PAGE_2_CARDS, shopPage } = await import("./fixtures/card-shop.js");
+    serve({
+      [`${PUBLIC}/tee/seite-1.html`]: () => html(shopPage(PAGE_1_CARDS, 1, 2)),
+      [`${PUBLIC}/tee/seite-2.html`]: () => html(shopPage(PAGE_2_CARDS, 2, 2)),
+    });
+    const r = await webTable({ url: [`${PUBLIC}/tee/seite-1.html`, `${PUBLIC}/tee/seite-2.html`], column: "price", where: [{ column: "price", op: "<", value: 6 }], aggregates: ["count", "min"] });
+    expect(r.success, r.error).toBe(true);
+    expect(r.output.split("\n").slice(0, 3)).toEqual([
+      "where column 4 \"p.price\" < 6 → 3 of 8 rows kept",
+      "count = 3",
+      "min(column 4 \"p.price\") = 4,80 at 1·4 \"Kamillenblüte\" — 3 rows kept, 3 numeric of 3 (decimal comma, from the cells)",
+    ]);
+    expect(r.metadata?.["webTable"]).toMatchObject({ pagesRead: 2, rows: 8, table: "table 1 (a list of repeated \"div.row > div.col\" elements, not a <table>) on each" });
+  });
+
+  it("reads them from the browser tab's page, which the tab sends when it holds no data table", async () => {
+    const { PAGE_1_CARDS, shopPage } = await import("./fixtures/card-shop.js");
+    const page = shopPage(PAGE_1_CARDS, 1, 2);
+    const body = /<body>[\s\S]*<\/body>/.exec(page)![0];
+    browser({ browser_evaluate: tabAnswer({ t: [], u: `${PUBLIC}/tee/seite-1.html`, b: body }) });
+    const r = await webTable({ source: "tab", column: "price", aggregates: ["count", "max"] }, driver());
+    expect(r.success, r.error).toBe(true);
+    expect(r.output.split("\n").slice(0, 2)).toEqual([
+      "count = 6",
+      "max(column 4 \"p.price\") = 11,50 at 1·6 \"Grüner Tee Nebelhang\" — all 6 rows, 6 numeric of 6 (decimal comma, from the cells)",
+    ]);
+  });
+
+  it("sends the page's body for its lists only when the page has no data table", async () => {
+    const callTool = browser({ browser_evaluate: tabAnswer({ t: [lagerTable()], u: `${PUBLIC}/lager.html` }) });
+    await webTable({ source: "tab", column: "Südtal", aggregates: ["sum"] }, driver());
+    const script = String((callTool.mock.calls[0]![0] as { arguments: Record<string, unknown> }).arguments["function"]);
+    expect(script).toContain("const dataTable = top.some((t) => Array.from(t.rows).some((r) => r.cells.length >= 2));");
+    expect(script).toContain("const body = !dataTable && document.body ? document.body.outerHTML : '';");
   });
 });
 

@@ -709,7 +709,7 @@ export function buildSubAgentToolInventory(toolNames: string[] | undefined): str
   // tool gets the inventory it always had. Agents that added 18 cells in their heads answered
   // 609 and 740 for a stock of 596 (E2E 2026-10-09).
   if (availableTools.includes("web_table")) {
-    guidance.push("Take a total, count, minimum or maximum over a web table's rows from web_table instead of adding up or counting rows yourself; for a table spread over several pages, give it every page's URL.");
+    guidance.push("Take a total, count, minimum or maximum over a web table's rows, or over a page's repeated items such as product cards, from web_table instead of adding up or counting them yourself; for a table or list spread over several pages, give it every page's URL.");
   }
 
   if (availableTools.includes("search_agents")) {
