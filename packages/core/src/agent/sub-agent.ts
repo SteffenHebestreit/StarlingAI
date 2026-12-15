@@ -1050,6 +1050,16 @@ export function buildFactsFirstSynthesisMessages(task: string, curatedFindings: 
 export const DISTILL_CALL_DEADLINE_MS = 60_000;
 
 /**
+ * Whether the extraction thinks: agents.defaults.model.tierReasoningEffort.distillation set to an effort
+ * other than "none" (providers/index.ts tierModelDefaults gives the controls). Measured on Qwen4 at
+ * "high": 13.7 s median per call, 31.9 s the slowest of 40, well inside the deadline above.
+ */
+export function distillationThinks(defaultModel: { tierReasoningEffort?: { distillation?: string } }): boolean {
+  const effort = defaultModel.tierReasoningEffort?.distillation;
+  return Boolean(effort && effort !== "none");
+}
+
+/**
  * Controls for the sub-agent's end-of-run synthesis passes (timeout, soft-deadline, max-iterations).
  *
  * The prompt those passes send is a fresh 2-message facts-first prompt (buildFactsFirstSynthesisMessages)
@@ -4803,7 +4813,15 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // A distillation tier comes first when one is set (agents.defaults.model.tiers.distillation):
       // these calls run beside this agent's own, and on its model they compete with them for the
       // GPU and evict its cached prompt (session e2b53b6f).
-      provider: getChatProviderForTier("distillation") ?? routingTierProvider(),
+      //
+      // With a distillation effort set (agents.defaults.model.tierReasoningEffort.distillation) the
+      // extraction thinks, on the distillation tier's model or else on the routing tier's: the shared
+      // routing provider keeps its thinking-off controls for the progress judge, so this one is its own.
+      provider: getChatProviderForTier("distillation")
+        ?? (distillationThinks(config.agents.defaults.model)
+          ? getChatProviderForTier("routing", tierModelDefaults("distillation"))
+            ?? createChatProvider({ ...modelConfig, ...tierModelDefaults("distillation") }, providerEndpoint)
+          : routingTierProvider()),
     };
     let cascadeSynthesisForced = false;
     let sufficiencySynthesisNudged = false;

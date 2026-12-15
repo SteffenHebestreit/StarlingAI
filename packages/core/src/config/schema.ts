@@ -314,6 +314,16 @@ export const ModelConfigSchema = z.object({
      *  routing tier does it, as before. */
     distillation: z.string().max(200).optional(),
   }).optional(),
+  /** The reasoning effort a tier's calls run at, where it is not off. Today only `distillation`:
+   *  unset (or "none"), the extraction runs with thinking off, as every tier call does; set, it
+   *  thinks at that effort, on the distillation tier's model or, without one, on the routing tier's.
+   *  Lab 2026-12-15 (40 real extractions from the decision ledger, Qwen4): "high" kept every figure
+   *  the thinking-off extraction held and found ~45 % more, missed no relevant page (thinking off
+   *  dismissed 2 of 32), broke none of the extraction's rules; it took 13.7 s median per call
+   *  instead of 9.1 (p90 28 s, none past DISTILL_CALL_DEADLINE_MS) and ~75 % more tokens. */
+  tierReasoningEffort: z.object({
+    distillation: z.enum(["none", "low", "medium", "high", "xhigh"]).optional(),
+  }).optional(),
 });
 
 /** A named, runtime-switchable alternate for the default chat model (the
