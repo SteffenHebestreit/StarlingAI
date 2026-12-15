@@ -1,4 +1,4 @@
-import { getConfig } from "../config/loader.js";
+import { getConfig, peekConfig } from "../config/loader.js";
 import { withPromotedAgents } from "../agent/promoted-agents.js";
 import { LMStudioProvider, type ChatProvider, type OpenAICompatibleProviderRuntimeSnapshot } from "./lmstudio.js";
 import { AnthropicProvider, ANTHROPIC_DEFAULT_BASE_URL } from "./anthropic.js";
@@ -474,6 +474,13 @@ export function getChatProviderWithOverride(override: Partial<ModelConfig>): Cha
 export type ModelTier = "routing" | "synthesis" | "narration" | "translation" | "distillation";
 
 export function tierModelDefaults(tier: ModelTier): Partial<ModelConfig> {
+  // The one tier whose effort is configurable (ModelConfig.tierReasoningEffort): an extraction, not a
+  // verdict, and measured to hold more of what it reads when it thinks. Read from the config in force
+  // only: a process that never loaded one keeps the tier off.
+  if (tier === "distillation") {
+    const effort = peekConfig()?.agents.defaults.model.tierReasoningEffort?.distillation;
+    if (effort && effort !== "none") return { enableThinking: true, reasoningEffort: effort };
+  }
   return tier === "routing" || tier === "narration" || tier === "translation" || tier === "distillation"
     ? { enableThinking: false, reasoningEffort: "none" }
     : {};

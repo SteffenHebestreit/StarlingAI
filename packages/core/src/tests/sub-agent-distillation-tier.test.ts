@@ -11,10 +11,15 @@ import { join } from "node:path";
  * competed with it for the GPU and evicted its cached prompt: in session e2b53b6f a researcher
  * waited 76 s of a 271 s run for them. agents.defaults.model.tiers.distillation now names the model
  * they run on; unset, they run on the routing tier as before.
+ *
+ * And they may think: agents.defaults.model.tierReasoningEffort.distillation. On 40 real extractions
+ * (lab 2026-12-15) thinking at "high" held every figure the thinking-off pass held and ~45 % more.
+ * Unset, the extraction keeps the tier's thinking-off controls; the routing tier's own calls keep
+ * theirs either way.
  */
 
-/** The model each provider instance was built for, and which of them served the distillation. */
-const servedBy: Array<{ model: string; distill: boolean }> = [];
+/** The model each provider instance was built for, its thinking controls, and which of them served the distillation. */
+const servedBy: Array<{ model: string; distill: boolean; enableThinking?: boolean; reasoningEffort?: string }> = [];
 const responseQueue = vi.fn();
 
 function text(content: string) {
@@ -25,12 +30,16 @@ vi.mock("../providers/lmstudio.js", async (importActual) => ({
   ...(await importActual<typeof import("../providers/lmstudio.js")>()),
   LMStudioProvider: class {
     private readonly model: string;
+    private readonly thinking: { enableThinking?: boolean; reasoningEffort?: string };
     // (baseUrl, apiKey, modelConfig): the model is the config's primary, provider prefix and all.
-    constructor(_baseUrl: string, _apiKey: string, modelConfig: { primary?: string }) { this.model = String(modelConfig?.primary ?? ""); }
+    constructor(_baseUrl: string, _apiKey: string, modelConfig: { primary?: string; enableThinking?: boolean; reasoningEffort?: string }) {
+      this.model = String(modelConfig?.primary ?? "");
+      this.thinking = { enableThinking: modelConfig?.enableThinking, reasoningEffort: modelConfig?.reasoningEffort };
+    }
     private answer(messages: unknown) {
       const msgs = messages as Array<{ role: string; content: unknown }>;
       const distill = msgs.some((m) => m.role === "system" && /evidence-distillation step/i.test(String(m.content)));
-      servedBy.push({ model: this.model, distill });
+      servedBy.push({ model: this.model, distill, ...this.thinking });
       return distill ? Promise.resolve(text("- The release is out (Source: https://example.test/release)")) : responseQueue();
     }
     async complete(messages: unknown) { return this.answer(messages); }
@@ -48,7 +57,8 @@ const configPath = join(tempDir, "starlingai.json");
 process.env["SAI_CONFIG_PATH"] = configPath;
 writeFileSync(configPath, "{}", "utf8");
 const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
-const { resetConfigForTests } = await import("../config/loader.js");
+const { getConfig, resetConfigForTests } = await import("../config/loader.js");
+const { tierModelDefaults } = await import("../providers/index.js");
 const { resetSharedMemoryForTests } = await import("../swarm/memory.js");
 const { registerTool, unregisterTool } = await import("../tools/registry.js");
 
@@ -65,10 +75,10 @@ const SEARCH_RESULT = [
   ].join("\n")),
 ].join("\n");
 
-function writeTempConfig(tiers: Record<string, string>): void {
+function writeTempConfig(tiers: Record<string, string>, model: Record<string, unknown> = {}): void {
   writeFileSync(configPath, JSON.stringify({
     workspacePath: tempDir,
-    agents: { defaultContainerized: false, defaults: { model: { primary: "lmstudio/worker-model", tiers } } },
+    agents: { defaultContainerized: false, defaults: { model: { primary: "lmstudio/worker-model", tiers, ...model } } },
     subAgents: {
       [AGENT]: {
         description: "Probe specialist whose findings are distilled.",
@@ -81,8 +91,8 @@ function writeTempConfig(tiers: Record<string, string>): void {
   resetConfigForTests();
 }
 
-async function runProbe(tiers: Record<string, string>): Promise<void> {
-  writeTempConfig(tiers);
+async function runProbe(tiers: Record<string, string>, model: Record<string, unknown> = {}): Promise<void> {
+  writeTempConfig(tiers, model);
   const queue = [
     { content: "", tool_calls: [{ id: "s1", name: "web_search", arguments: { query: "release" } }], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, finishReason: "tool_calls" },
     text("Final answer."),
@@ -129,5 +139,46 @@ describe("agents.defaults.model.tiers.distillation", () => {
     const distills = servedBy.filter((call) => call.distill);
     expect(distills.length).toBeGreaterThan(0);
     expect(distills.every((call) => call.model.endsWith("routing-model"))).toBe(true);
+    expect(distills.every((call) => call.enableThinking === false && call.reasoningEffort === "none")).toBe(true);
+  });
+
+  it("with a distillation effort, thinks at it on the routing tier's model, the specialist untouched", async () => {
+    await runProbe({ routing: "lmstudio/routing-model" }, { tierReasoningEffort: { distillation: "high" } });
+
+    const distills = servedBy.filter((call) => call.distill);
+    expect(distills.length).toBeGreaterThan(0);
+    expect(distills.every((call) => call.model.endsWith("routing-model") && call.enableThinking === true && call.reasoningEffort === "high")).toBe(true);
+    expect(servedBy.filter((call) => !call.distill).every((call) => call.model.endsWith("worker-model"))).toBe(true);
+  });
+
+  it("with a distillation model and an effort, thinks at it on that model", async () => {
+    await runProbe({ routing: "lmstudio/routing-model", distillation: "lmstudio/small-distiller" }, { tierReasoningEffort: { distillation: "xhigh" } });
+
+    const distills = servedBy.filter((call) => call.distill);
+    expect(distills.length).toBeGreaterThan(0);
+    expect(distills.every((call) => call.model.endsWith("small-distiller") && call.enableThinking === true && call.reasoningEffort === "xhigh")).toBe(true);
+  });
+
+  it("an effort of none is thinking off, as unset", async () => {
+    await runProbe({ routing: "lmstudio/routing-model" }, { tierReasoningEffort: { distillation: "none" } });
+
+    const distills = servedBy.filter((call) => call.distill);
+    expect(distills.length).toBeGreaterThan(0);
+    expect(distills.every((call) => call.model.endsWith("routing-model") && call.enableThinking === false && call.reasoningEffort === "none")).toBe(true);
+  });
+
+  it("the effort moves the distillation tier's controls only, and only once a config is in force", () => {
+    // Written but not yet loaded: nothing in force, so the tier stays off (no config pulled in by it).
+    writeTempConfig({ routing: "lmstudio/routing-model" }, { tierReasoningEffort: { distillation: "high" } });
+    expect(tierModelDefaults("distillation")).toEqual({ enableThinking: false, reasoningEffort: "none" });
+
+    getConfig();
+    expect(tierModelDefaults("distillation")).toEqual({ enableThinking: true, reasoningEffort: "high" });
+    expect(tierModelDefaults("routing")).toEqual({ enableThinking: false, reasoningEffort: "none" });
+    expect(tierModelDefaults("narration")).toEqual({ enableThinking: false, reasoningEffort: "none" });
+
+    writeTempConfig({ routing: "lmstudio/routing-model" }, { tierReasoningEffort: { distillation: "none" } });
+    getConfig();
+    expect(tierModelDefaults("distillation")).toEqual({ enableThinking: false, reasoningEffort: "none" });
   });
 });
