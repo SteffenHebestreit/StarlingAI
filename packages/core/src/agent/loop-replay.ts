@@ -61,8 +61,13 @@ export const REPLAY_IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   "web_search", "web_fetch", "workspace_search", "grep_files", "glob_files",
 ]);
 
-/** A result the digest shrinks: MAX_STALE_TOOL_RESULT_CHARS in agent/sub-agent-history.ts. */
+/** A result the digest shrinks: MAX_STALE_TOOL_RESULT_CHARS in agent/sub-agent-history.ts, and for a web page
+ *  STALE_PAGE_TEXT_CHARS (the cached web tools here: web_search, web_fetch; the browser is never replayed). */
 const DIGESTED_ABOVE_CHARS = 2_000;
+const PAGE_DIGESTED_ABOVE_CHARS = 8_000;
+export const REPLAY_DIGEST_BOUNDS = { file: DIGESTED_ABOVE_CHARS, page: PAGE_DIGESTED_ABOVE_CHARS } as const;
+const digestedAbove = (tool: string): number =>
+  tool === "web_search" || tool === "web_fetch" ? PAGE_DIGESTED_ABOVE_CHARS : DIGESTED_ABOVE_CHARS;
 
 /** The run's own model calls carry its tool list; side calls (distillation, facts-first answers) do not. */
 function isLoopModelCall(row: AuditRow): boolean {
@@ -268,7 +273,7 @@ function replayRefusals(run: RunRows, startMs: number): ReplayedRun["refusal"] {
         continue;
       }
       const takenAway = run.trims.some((trim) => trim > entry.answeredAt && trim <= t)
-        || (entry.answerChars > DIGESTED_ABOVE_CHARS && run.digests.some((digest) => digest > entry.answeredAt && digest <= t));
+        || (entry.answerChars > digestedAbove(tool) && run.digests.some((digest) => digest > entry.answeredAt && digest <= t));
       const decision = classifyCallReplay({ priorIdenticalSinceWrite: entry.calls, priorAnswerVerbatim: !takenAway });
       entry.calls = decision.identicalAfter;
       if (decision.action === "refuse") {

@@ -17,7 +17,7 @@ function row(type: string, sessionId: string, atS: number, data: Record<string, 
 }
 
 /** One iteration: the model call that asked for the tools, then their done rows. */
-function iteration(session: string, atS: number, calls: Array<{ tool: string; args: Record<string, unknown>; preview: string; cached?: boolean; skipped?: string; outputPath?: string }>): AuditRow[] {
+function iteration(session: string, atS: number, calls: Array<{ tool: string; args: Record<string, unknown>; preview: string; cached?: boolean; skipped?: string; outputPath?: string; outputChars?: number }>): AuditRow[] {
   return [
     row("provider_model_call", session, atS, { callSite: "sub_agent", toolCount: 12, durationMs: 2_000 }),
     ...calls.map((c, i) => row("sub_agent_tool_call", session, atS + 0.1 * (i + 1), {
@@ -31,6 +31,7 @@ function iteration(session: string, atS: number, calls: Array<{ tool: string; ar
       ...(c.cached ? { cachedResult: true } : {}),
       ...(c.skipped ? { skippedReason: c.skipped } : {}),
       ...(c.outputPath ? { metadata: { outputPath: c.outputPath } } : {}),
+      ...(c.outputChars !== undefined ? { outputChars: c.outputChars } : {}),
     })),
   ];
 }
@@ -172,5 +173,27 @@ describe("loops:replay — the report", () => {
     expect(args.session).toBe("c297c5ea");
     expect(args.json).toBe(true);
     expect(() => parseLoopsReplayArgs(["--bogus"], "/repo")).toThrow(/unknown argument/);
+  });
+});
+
+describe("loops:replay — what a digest takes away", () => {
+  // A digest rewrites a stale file read over 2,000 chars, so a call after it is the re-read the
+  // digest asks for; a fetched page keeps its text up to 8,000 chars (agent/sub-agent-history.ts
+  // STALE_PAGE_TEXT_CHARS), so a 5,000-char page is still in front of the model after one.
+  const firstRefusal = (call: { tool: string; args: Record<string, unknown> }): number | undefined => {
+    const s = `sub:turn-d:researcher:${call.tool}`;
+    const body = [
+      ...iteration(s, 10, [{ ...call, preview: "the answer", outputChars: 5_000 }]),
+      row("sub_agent_history_digested", s, 12, { agentName: "researcher", digested: 1 }),
+      ...Array.from({ length: 6 }, (_, i) => iteration(s, 15 + i * 5, [{ ...call, preview: "the answer", outputChars: 5_000, cached: true }])).flat(),
+    ];
+    return replayLoopBrake(run(s, body, 60, "partial")).runs[0]!.refusal.firstAt?.call;
+  };
+
+  it("counts a page's repeat through a digest, and starts a file read's count over at it", () => {
+    const page = firstRefusal({ tool: "web_fetch", args: { url: "https://tee.example/sorten.html" } });
+    const file = firstRefusal({ tool: "read_file", args: { path: "notes.md" } });
+    expect(page).toBe(4);
+    expect(file).toBeGreaterThan(page!);
   });
 });

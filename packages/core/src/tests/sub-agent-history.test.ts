@@ -2,7 +2,16 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { trimSubAgentHistory, freshWindowStart, DIGEST_BATCH_MIN_CHARS } from "../agent/sub-agent-history.js";
+import {
+  trimSubAgentHistory,
+  freshWindowStart,
+  DIGEST_BATCH_MIN_CHARS,
+  MAX_STALE_TOOL_RESULT_CHARS,
+  STALE_PAGE_TEXT_CHARS,
+} from "../agent/sub-agent-history.js";
+import { REPLAY_DIGEST_BOUNDS } from "../agent/loop-replay.js";
+import { MAX_TOOL_RESULT_CHARS, truncateToolResult } from "../tools/result-shaping.js";
+import { isWebReachingToolName } from "../tools/agent-routing.js";
 import {
   computePromptTokenBudget,
   estimatePromptTokensForRequest,
@@ -85,6 +94,7 @@ function replay(opts: { trim: boolean }): {
         systemPromptChars: SYSTEM_PROMPT_CHARS,
         tools: TOOLS,
         contextWindow: CONTEXT_WINDOW,
+        pageTextTool: isWebReachingToolName,
       });
       digestedPerIteration.push(trimmed.digested);
       deferredPerIteration.push(trimmed.deferredStaleChars);
@@ -162,18 +172,18 @@ describe("sub-agent history — the measured run", () => {
     for (let n = 1; n <= 4; n++) appendIteration(history, n, n === 4 ? { readChars: BIG_READ_CHARS } : undefined);
 
     // Immediately after the read, the result is the freshest evidence: untouched.
-    trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW });
+    trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW, pageTextTool: isWebReachingToolName });
     const readResult = history.find((m) => m.role === "tool" && typeof m.content === "string" && m.content.includes("read4"))!;
     expect((readResult.content as string).length).toBe(BIG_READ_CHARS);
 
     // One more turn: still inside the fresh window (FRESH_TOOL_TURNS = 2).
     appendIteration(history, 5);
-    trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW });
+    trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW, pageTextTool: isWebReachingToolName });
     expect((readResult.content as string).length).toBe(BIG_READ_CHARS);
 
     // Two turns on, the agent has acted on it — now it is digested, head+tail.
     appendIteration(history, 6);
-    const first = trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW });
+    const first = trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW, pageTextTool: isWebReachingToolName });
     expect(first.digested).toBeGreaterThan(0);
     const digested = readResult.content as string;
     expect(digested.length).toBeLessThan(2_000);
@@ -183,7 +193,7 @@ describe("sub-agent history — the measured run", () => {
 
     // Idempotent: re-running does not re-digest or re-append a marker.
     appendIteration(history, 7);
-    trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW });
+    trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW, pageTextTool: isWebReachingToolName });
     expect(readResult.content).toBe(digested);
     expect((digested.match(/chars elided/g) ?? []).length).toBe(1);
   });
@@ -193,7 +203,7 @@ describe("sub-agent history — the measured run", () => {
     // Ten, not four: eight stale 6 KB write bodies ≈ 46K chars of stale mass, over the
     // batch threshold. Four left 11.5K — deferred, not digested, under the batching rule.
     for (let n = 1; n <= 10; n++) appendIteration(history, n);
-    const result = trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW });
+    const result = trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW, pageTextTool: isWebReachingToolName });
     expect(result.digested).toBe(8);
 
     const stale = history.find((m) => m.role === "assistant" && m.tool_calls?.[0]?.function.arguments.includes("part1.js"))!;
@@ -218,7 +228,7 @@ describe("sub-agent history — the measured run", () => {
       { role: "tool", content: "third short result", tool_call_id: "c" },
     ];
     const before = JSON.stringify(history);
-    const result = trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW });
+    const result = trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW, pageTextTool: isWebReachingToolName });
     expect(result).toEqual({ dropped: 0, clamped: 0, digested: 0, digestedStaleChars: 0, digestTrigger: null, deferredStaleChars: 0 });
     expect(JSON.stringify(history)).toBe(before);
   });
@@ -227,7 +237,7 @@ describe("sub-agent history — the measured run", () => {
     const history: LLMMessage[] = [{ role: "user", content: "task" }];
     appendIteration(history, 1, { readChars: BIG_READ_CHARS });
     expect(freshWindowStart(history)).toBe(0);
-    trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW });
+    trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow: CONTEXT_WINDOW, pageTextTool: isWebReachingToolName });
     expect((history[2]!.content as string).length).toBe(BIG_READ_CHARS);
   });
 });
@@ -265,7 +275,7 @@ describe("sub-agent history — the digest batches", () => {
     return history;
   };
   const trim = (history: LLMMessage[], contextWindow = CONTEXT_WINDOW) =>
-    trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow });
+    trimSubAgentHistory(history, { systemPromptChars: SYSTEM_PROMPT_CHARS, tools: TOOLS, contextWindow, pageTextTool: isWebReachingToolName });
 
   it("defers a single 30K-char stale result and reports what it is carrying", () => {
     const history = staleHistory([{ readChars: 30_000 }]);
@@ -375,7 +385,7 @@ describe("sub-agent history — the overflow guard", () => {
       history.push({ role: "tool", content: body(1_500, `r${n}`), tool_call_id: id });
     }
     // A tiny window forces the drop loop to run.
-    const result = trimSubAgentHistory(history, { systemPromptChars: 200, tools: [], contextWindow: 8_192 });
+    const result = trimSubAgentHistory(history, { systemPromptChars: 200, tools: [], contextWindow: 8_192, pageTextTool: isWebReachingToolName });
     expect(result.dropped).toBeGreaterThan(0);
 
     // Every surviving tool result still has the assistant message that called it.
@@ -394,7 +404,7 @@ describe("sub-agent history — the overflow guard", () => {
       { role: "assistant", content: null, tool_calls: [{ id: "a", type: "function", function: { name: "read_file", arguments: "{}" } }] },
       { role: "tool", content: body(200_000, "huge"), tool_call_id: "a" },
     ];
-    const result = trimSubAgentHistory(history, { systemPromptChars: 200, tools: [], contextWindow: 8_192 });
+    const result = trimSubAgentHistory(history, { systemPromptChars: 200, tools: [], contextWindow: 8_192, pageTextTool: isWebReachingToolName });
     expect(result.clamped).toBeGreaterThan(0);
     // Still present as evidence — both deadline-synthesis paths bail without one.
     const survivor = history.find((m) => m.role === "tool")!;
@@ -465,7 +475,7 @@ describe("the history digest and a delegated deliverable", () => {
 
   it("leaves the delegation result whole while still digesting the file read beside it", () => {
     const history = historyWithBoth();
-    const result = trimSubAgentHistory(history, { systemPromptChars: 100, tools: [], contextWindow: 131_072 });
+    const result = trimSubAgentHistory(history, { systemPromptChars: 100, tools: [], contextWindow: 131_072, pageTextTool: isWebReachingToolName });
 
     // The stale file read is exactly what the digest is for.
     expect(String(history[4]!.content).length).toBeLessThan(FILE_READ.length);
@@ -480,7 +490,7 @@ describe("the history digest and a delegated deliverable", () => {
   it("does not count the exempt deliverable as deferred stale mass either", () => {
     const history = historyWithBoth();
     history[4]!.content = "short read";
-    const result = trimSubAgentHistory(history, { systemPromptChars: 100, tools: [], contextWindow: 131_072 });
+    const result = trimSubAgentHistory(history, { systemPromptChars: 100, tools: [], contextWindow: 131_072, pageTextTool: isWebReachingToolName });
     // Exempt means not a candidate at all — not "a candidate the batch is waiting on".
     expect(result).toEqual({ dropped: 0, clamped: 0, digested: 0, digestedStaleChars: 0, digestTrigger: null, deferredStaleChars: 0 });
     expect(history[2]!.content).toBe(DELIVERABLE);
@@ -491,8 +501,201 @@ describe("the history digest and a delegated deliverable", () => {
       const history = historyWithBoth();
       history[2]!.content = `${prefix} — 3 agents\n\n${"z".repeat(16_000)}`;
       const before = String(history[2]!.content);
-      trimSubAgentHistory(history, { systemPromptChars: 100, tools: [], contextWindow: 131_072 });
+      trimSubAgentHistory(history, { systemPromptChars: 100, tools: [], contextWindow: 131_072, pageTextTool: isWebReachingToolName });
       expect(history[2]!.content).toBe(before);
     }
+  });
+});
+
+/**
+ * A WEB PAGE IS NOT A FILE ON DISK.
+ *
+ * Harness lab 2026-12-14: a browser agent reading a category over three pages. By the third page
+ * the first had left the fresh window and was digested like a file read: its first 1,200 chars —
+ * the code line, the URL, the site header, no product — and a pointer at read_file, which cannot
+ * fetch a page. The agent navigated back, which pushed the next page out: 13-23 navigations, and
+ * of the 16 runs with a digest one answered right.
+ */
+describe("the history digest and a web page", () => {
+  const price = (k: number): string => `${(k % 17) + 3},90 €`;
+  const sort = (k: number): string => `Sorte ${k} aus dem Moosgrund`;
+
+  /** Page `n` of an invented tea shop as Playwright MCP answers a navigation: header, an intro, a
+   *  sidebar of `categories` links, and `items` products in the main list — the yaml tree, refs and link
+   *  targets being most of its bytes, as on the measured page. */
+  function shopPage(n: number, opts: { items?: number; categories?: number; firstItem?: number } = {}): string {
+    const items = opts.items ?? 20;
+    const first = opts.firstItem ?? (n - 1) * items + 1;
+    const tree = [
+      "- generic [active] [ref=e1]:",
+      "  - banner [ref=e2]:",
+      "    - link \"Kräuterkontor Moosgrund\" [ref=e3] [cursor=pointer]:",
+      "      - /url: ../../index.html",
+      "  - heading \"Alle Sorten\" [level=1] [ref=e6]",
+      "  - paragraph [ref=e7]: Unsere Kräutertees kommen aus dem Moosgrund, werden von Hand gemischt und in kleinen Mengen abgefüllt. Jede Sorte steht hier mit ihrem Preis je 100 Gramm, nach dem Namen geordnet und über drei Seiten verteilt.",
+      "  - complementary [ref=e4]:",
+      ...Array.from({ length: opts.categories ?? 150 }, (_, i) =>
+        `    - listitem [ref=e${1_000 + i}]:\n      - link "Kategorie ${i + 1}" [ref=e${2_000 + i}] [cursor=pointer]:\n        - /url: ../kategorie-${i + 1}/index.html`),
+      "  - main [ref=e5]:",
+      ...Array.from({ length: items }, (_, i) => {
+        const k = first + i;
+        return [
+          `    - article [ref=e${10_000 + 4 * k}]:`,
+          `      - link "${sort(k)}" [ref=e${10_001 + 4 * k}] [cursor=pointer]:`,
+          `        - /url: ../sorte-${k}/index.html`,
+          `      - paragraph [ref=e${10_002 + 4 * k}]: ${price(k)}`,
+          `      - button "In den Korb" [ref=e${10_003 + 4 * k}] [cursor=pointer]`,
+        ].join("\n");
+      }),
+      `    - listitem [ref=e9]: Seite ${n} von 3`,
+    ].join("\n");
+    return [
+      "### Ran Playwright code", "```js", `await page.goto('https://tee.example/sorten/seite-${n}.html');`, "```",
+      "### Page", `- Page URL: https://tee.example/sorten/seite-${n}.html`, "- Page Title: Sorten | Kräuterkontor Moosgrund",
+      "- Console: 1 errors, 0 warnings",
+      "### Snapshot", "```yaml", tree, "```",
+      "### Events", `- New console entries: .playwright-mcp/console-seite-${n}.log#L1`,
+    ].join("\n");
+  }
+
+  /** The task, one tool turn per result, then `fresh` small turns that push them out of the window. */
+  function runOf(results: Array<{ tool: string; content: string }>, fresh = 1): LLMMessage[] {
+    const history: LLMMessage[] = [{ role: "user", content: "Wie viele Sorten kosten unter 10 €? Alle Seiten." }];
+    [...results, ...Array.from({ length: fresh }, () => ({ tool: "share_finding", content: "ok" }))].forEach(({ tool, content }, i) => {
+      history.push({ role: "assistant", content: null, tool_calls: [{ id: `c${i}`, type: "function", function: { name: tool, arguments: JSON.stringify({ i }) } }] });
+      history.push({ role: "tool", tool_call_id: `c${i}`, content });
+    });
+    return history;
+  }
+  const trim = (history: LLMMessage[], contextWindow = CONTEXT_WINDOW, systemPromptChars = SYSTEM_PROMPT_CHARS) =>
+    trimSubAgentHistory(history, { systemPromptChars, tools: TOOLS, contextWindow, pageTextTool: isWebReachingToolName });
+
+  it("keeps a stale browser page's text, every product and price, in place of its head", () => {
+    const pages = [1, 2, 3].map((n) => shopPage(n));
+    const history = runOf(pages.map((content) => ({ tool: "browser_navigate", content })));
+    // Pages 1 and 2 are stale, page 3 and the turn after it are the fresh window.
+    expect(freshWindowStart(history)).toBe(5);
+    expect(pages[0]!.length).toBeGreaterThan(20_000);
+
+    const result = trim(history);
+
+    expect(result.digestTrigger).toBe("batch");
+    for (const [n, index] of [[1, 2], [2, 4]] as const) {
+      const text = history[index]!.content as string;
+      for (let k = (n - 1) * 20 + 1; k <= n * 20; k++) expect(text).toContain(`${sort(k)}\n${price(k)}`);
+      expect(text).toContain(`Page URL: https://tee.example/sorten/seite-${n}.html`);
+      expect(text).toContain(`Seite ${n} von 3`);
+      // Gone: the tree, refs and link targets, the sidebar, the browser's console and log lines.
+      expect(text).not.toMatch(/\[ref=|\/url:|Kategorie 1\b|Console:|### Events/);
+      // No pointer at a tool that cannot fetch a page.
+      expect(text).not.toContain("read_file");
+      expect(text.length).toBeLessThan(STALE_PAGE_TEXT_CHARS);
+    }
+    // The fresh page is what the agent works from: as it came.
+    expect(history[6]!.content).toBe(pages[2]);
+  });
+
+  it("keeps the cut notice of a page over the result cap, and the products after it", () => {
+    // The cut lands in the sidebar (the head keeps 70 % of the cap) and the tail starts in the
+    // product list: read as the sidebar's own lines, the tail's products would be skipped. The
+    // intro above the sidebar is page text enough that the reader keeps to the main content.
+    const cut = truncateToolResult(shopPage(1, { categories: 220, items: 200 }), "browser_navigate");
+    expect(cut).toContain("[browser_navigate output truncated: original");
+    expect(cut.indexOf("  - main [ref=e5]:")).toBe(-1);
+    const history = runOf([cut, shopPage(2), shopPage(3)].map((content) => ({ tool: "browser_navigate", content })));
+
+    trim(history);
+
+    const text = history[2]!.content as string;
+    expect(text).toMatch(/\[browser_navigate output truncated: original \d+ chars, showing first \d+ \+ last \d+ chars\./);
+    expect(text).toContain(`${sort(200)}\n${price(200)}`);
+    expect(text.indexOf(sort(200))).toBeGreaterThan(text.indexOf("output truncated"));
+    expect(text).toContain("Unsere Kräutertees kommen aus dem Moosgrund");
+    expect(text).not.toContain("Kategorie");
+    expect(text.length).toBeLessThan(MAX_TOOL_RESULT_CHARS);
+  });
+
+  it("keeps a fetched page whole up to the page bound, cuts a longer one to it, and a file read as before", () => {
+    const article = (chars: number, seed: string) => `# ${seed}\n\n${body(chars, seed)}`;
+    const shortPage = article(6_000, "short page");
+    const longPage = article(30_000, "long page");
+    const history = runOf([
+      { tool: "web_fetch", content: shortPage },
+      { tool: "web_fetch", content: longPage },
+      { tool: "read_file", content: body(30_000, "file") },
+    ], 2);
+
+    const result = trim(history);
+
+    expect(result.digestTrigger).toBe("batch");
+    expect(history[2]!.content).toBe(shortPage);
+    const long = history[4]!.content as string;
+    expect(long.length).toBeLessThanOrEqual(STALE_PAGE_TEXT_CHARS);
+    expect(long.length).toBeGreaterThan(MAX_STALE_TOOL_RESULT_CHARS);
+    expect(long.startsWith(longPage.slice(0, 1_000))).toBe(true);
+    expect(long.endsWith(longPage.slice(-1_000))).toBe(true);
+    expect(long).toContain("chars of this page elided");
+    expect(long).not.toContain("read_file");
+    // A file is still on disk: digested to the file bound, pointing at read_file.
+    const file = history[6]!.content as string;
+    expect(file.length).toBeLessThan(MAX_STALE_TOOL_RESULT_CHARS);
+    expect(file).toContain("read_file offset/limit");
+    // The short page is no stale mass at all: only the long page and the file count.
+    expect(result.digestedStaleChars).toBe(longPage.length - long.length + 30_000 - file.length);
+  });
+
+  it("is idempotent over pages: the next call changes nothing", () => {
+    const history = runOf([
+      { tool: "browser_navigate", content: shopPage(1) },
+      { tool: "browser_navigate", content: shopPage(2) },
+      { tool: "web_fetch", content: `# lang\n\n${body(30_000, "long page")}` },
+    ], 2);
+    expect(trim(history).digested).toBe(3);
+    const after = JSON.stringify(history);
+
+    expect(trim(history)).toEqual({ dropped: 0, clamped: 0, digested: 0, digestedStaleChars: 0, digestTrigger: null, deferredStaleChars: 0 });
+    expect(JSON.stringify(history)).toBe(after);
+  });
+
+  it("cuts the pages' text to the file bound before dropping one when the request does not fit", () => {
+    // contextWindow 16_384 → a budget of 8_192 tokens; four stale pages of 7,500 chars of text
+    // each (under the page bound, so the first pass leaves them) are ≈10K tokens on their own.
+    const pages = [1, 2, 3, 4].map((n) => `# Seite ${n}\n\n${body(7_500, `seite ${n}`)}`);
+    const history = runOf(pages.map((content) => ({ tool: "web_fetch", content })), 2);
+    const messages = history.length;
+
+    const result = trim(history, 16_384, 200);
+
+    expect(result.dropped).toBe(0);
+    expect(history).toHaveLength(messages);
+    expect(result.digestTrigger).toBe("overflow");
+    for (const index of [2, 4, 6, 8]) {
+      const text = history[index]!.content as string;
+      expect(text.length).toBeLessThan(MAX_STALE_TOOL_RESULT_CHARS);
+      expect(text).toContain("chars of this page elided");
+      expect(text).not.toContain("read_file");
+    }
+  });
+
+  it("counts a browser page both passes rewrote as one message", () => {
+    // Twelve stale pages of 70 products: the first pass turns each into ~3K chars of text, which
+    // still overflows a 16_384 window (a budget of 8_192 tokens), so the second cuts that text.
+    const history = runOf(Array.from({ length: 12 }, (_, i) => ({ tool: "browser_navigate", content: shopPage(i + 1, { items: 70 }) })), 2);
+
+    const result = trim(history, 16_384, 200);
+
+    expect(result.dropped).toBe(0);
+    expect(result.digestTrigger).toBe("overflow");
+    expect(result.digested).toBe(12);
+    for (let i = 0; i < 12; i++) {
+      const text = history[2 + 2 * i]!.content as string;
+      expect(text.length).toBeLessThan(MAX_STALE_TOOL_RESULT_CHARS);
+      expect(text).toContain("Unsere Kräutertees");
+      expect(text).not.toContain("[ref=");
+    }
+  });
+
+  it("matches the bounds the loop replay assumes", () => {
+    expect(REPLAY_DIGEST_BOUNDS).toEqual({ file: MAX_STALE_TOOL_RESULT_CHARS, page: STALE_PAGE_TEXT_CHARS });
   });
 });

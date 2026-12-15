@@ -10,6 +10,7 @@
 
 import type { LLMMessage } from "../providers/lmstudio.js";
 import { trimSubAgentHistory } from "./sub-agent-history.js";
+import { isWebReachingToolName } from "../tools/agent-routing.js";
 import { getToolsAsLLMDefs, executeTool, normalizeToolCall, type ToolContext } from "../tools/registry.js";
 import { isToolAllowed } from "../guardrails/tool-tiers.js";
 import { scanOutput } from "../guardrails/output.js";
@@ -137,6 +138,7 @@ async function main(): Promise<void> {
         systemPromptChars: systemPrompt.length,
         tools,
         contextWindow: resolvedModelConfig.contextWindow,
+        pageTextTool: isWebReachingToolName,
       });
 
       const messages: LLMMessage[] = [

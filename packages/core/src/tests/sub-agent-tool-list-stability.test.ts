@@ -366,12 +366,17 @@ describe("sub-agent wire tool list stays byte-identical for the whole run", () =
     });
     expect(digestRows[0]!.payload["digestedStaleChars"]).toBeGreaterThanOrEqual(40_000);
     // ...and the mass on the row is the mass that left the wire: the request after the digest
-    // carries the head+tail excerpt, not the page.
+    // carries the page's start and end, not the page — within the bound a web page keeps
+    // (agent/sub-agent-history.ts STALE_PAGE_TEXT_CHARS, 8,000), not a file read's 2,000.
     const digestedOnWire = recordedCalls
       .flatMap((call) => call.messages)
-      .filter((message) => message.role === "tool" && String(message.content).includes("chars elided"));
+      .filter((message) => message.role === "tool" && String(message.content).includes("chars of this page elided"));
     expect(digestedOnWire.length).toBeGreaterThanOrEqual(2);
-    for (const message of digestedOnWire) expect(String(message.content).length).toBeLessThan(2_000);
+    for (const message of digestedOnWire) {
+      expect(String(message.content).length).toBeLessThanOrEqual(8_000);
+      expect(String(message.content).length).toBeGreaterThan(2_000);
+      expect(String(message.content)).not.toContain("read_file");
+    }
   }, 30_000);
 
   it("runs the empty-answer rescue on the same prompt head with the instruction trailing, under tool_choice none", async () => {
