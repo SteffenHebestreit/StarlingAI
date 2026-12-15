@@ -785,7 +785,9 @@ services:
     networks:
       - starlingai-browser
     healthcheck:
-      test: ["CMD-SHELL", "ss -tlnp | grep -q 6080 && ss -tlnp | grep -q 9222"]
+      # Chrome itself, through the CDP proxy: the proxy listens on 9222 even when Chrome is down
+      # (it answers 502), so a port check alone reported a browser-less container healthy.
+      test: ["CMD-SHELL", "ss -tlnp | grep -q 6080 && curl -sf -m 3 -o /dev/null http://127.0.0.1:9222/json/version"]
       interval: 15s
       timeout: 5s
       retries: 5
