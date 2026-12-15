@@ -2181,8 +2181,11 @@ export const ConfigSchema = z.object({
        *    two cached replays), while the earlier answer is still verbatim in the
        *    conversation, is refused instead of replayed; an iteration of refusals is a blocked one, so the
        *    existing two-in-a-row stop ends the run with its synthesis (progress-verifier.ts
-       *    classifyCallReplay);
-       *  - the progress supervisor counts NEW results rather than successful calls, and a
+       *    classifyCallReplay); a web tool's call that names its page by address, which no cache
+       *    answers, is refused the same way when the same page text came back every time and
+       *    nothing new came back since the last one (callNamesAnAddress);
+       *  - the progress supervisor counts NEW results rather than successful calls (a web page by
+       *    its text, not the browser's log lines), and a
        *    stall of STALL_LIMIT windows that each issued 5+ calls is wound down as "looping"
        *    even when the run has written files (BUSY_WINDOW_MIN_ATTEMPTED_CALLS).
        * Motivated by run c297c5ea: four content_writer runs re-issued the same greps for

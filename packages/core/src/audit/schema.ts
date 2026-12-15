@@ -345,7 +345,8 @@ export type CoreAuditEventType =
   | "coverage_shortfall_resynthesis"
   | "sub_agent_assistant_text_with_tool_calls_suppressed"
   | "sub_agent_tool_loop_detected"
-  // The loop brake withdrew a call (agents.performance.loopBrake): {action, tool, repeats, answered, sinceWrite}.
+  // The loop brake withdrew a call (agents.performance.loopBrake): {action, tool, repeats, answered, sinceWrite,
+  // page?: true when it was a page loaded again by its address}.
   | "sub_agent_tool_loop_enforced"
   | "sub_agent_synthesis_forced"
   | "hallucinated_truncation_bypass"
