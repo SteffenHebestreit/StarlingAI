@@ -169,13 +169,21 @@
           // step). Not the task model: on lmstudio/qwen they timed out on 10 of 13 under load in the
           // lab (2026-11-05). "translate" is Gemma 4 E4B on corsair (8 slots), already resident:
           // 0.3-1.3 s per message, the same German as qwen's.
-          "narration": "lmstudio/translate"
-          // Distillation tier ("distillation") — the fact extraction a specialist runs on each tool
-          // result it shares, beside its own calls. Unset: the routing tier (qwen), where it competes
-          // with the specialist for the GPU and its cached prompt (a researcher waited 76 s of 271 s
-          // for it, 2026-11-19). "lmstudio/translate" is the candidate; not set until its extractions
-          // have been compared with qwen's on real pages, since the researcher's answer is built from them.
-        }
+          "narration": "lmstudio/translate",
+          // Distillation tier — the fact extraction a specialist runs on each web result it shares,
+          // beside its own calls. Unset it ran on the routing tier (qwen), the specialist's own
+          // station, where it competes with it for the GPU and its cached prompt (a researcher waited
+          // 76 s of 271 s for it, 2026-11-19). Qwen4 pinned to the worker station instead: in the lab
+          // (2026-12-15, 30 researcher runs) the researcher's own calls ran 11.4 s each instead of
+          // 16.9 and a turn took as long as with the extraction thinking off on the shared station,
+          // where at "high" it took 18 % longer. "lmstudio/translate" (Gemma 4 E4B) was faster but
+          // kept 40 % of qwen's figures: not used.
+          "distillation": "lmstudio/corsair/qwen4-35b-a3b"
+        },
+        // The extraction thinks: at "high" it kept every figure the thinking-off extraction held and
+        // found ~45 % more, on 40 real pages (2026-12-15); 13.7 s median per call, none near its 60 s
+        // deadline.
+        "tierReasoningEffort": { "distillation": "high" }
       }
     },
     "ephemeralGeneration": {
