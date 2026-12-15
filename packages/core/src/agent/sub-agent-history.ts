@@ -77,6 +77,8 @@ import {
   type LLMMessage,
   type LLMToolDef,
 } from "../providers/lmstudio.js";
+import { readableBrowserAnswer } from "../tools/result-shaping.js";
+import type { PageTextTool } from "./sub-agent-interruption.js";
 
 /** Bound for a tool result that survives trimming because it is the last evidence. */
 const MAX_PINNED_TOOL_RESULT_CHARS = 4_000;
@@ -112,9 +114,33 @@ export const DIGEST_BATCH_MIN_CHARS = 40_000;
  *  lines ("does it still close?") are evidence as much as its first. Sized so a
  *  digested result is comfortably under the threshold that selected it — that, not a
  *  sentinel scan, is what makes the pass idempotent across iterations. */
-const MAX_STALE_TOOL_RESULT_CHARS = 2_000;
+export const MAX_STALE_TOOL_RESULT_CHARS = 2_000;
 const STALE_RESULT_HEAD_CHARS = 1_200;
 const STALE_RESULT_TAIL_CHARS = 400;
+
+/**
+ * A WEB PAGE IS NOT A FILE ON DISK.
+ *
+ * The digest above rests on the bytes still being where read_file can fetch them back. A page
+ * the run fetched, searched or opened in the browser is not: getting it back is another request,
+ * and in the browser another navigation, which replaces the page the tab shows. Harness lab
+ * 2026-12-14, a browser agent reading a category over three pages: a page's Playwright answer is
+ * ~29K chars, so by the third page the first had left the fresh window and was cut to its first
+ * 1,200 chars (the code line, the URL and the site header: no product) with a pointer at
+ * read_file. The agent navigated back to read it again, which pushed the next page out, 13-23
+ * navigations per run; of 19 runs, the 16 that had a digest answered right once.
+ *
+ * So a stale page is digested to its TEXT: a browser answer loses its yaml tree, refs and link
+ * targets (readableBrowserAnswer — refs are for clicking on a page the tab has usually left, and a
+ * snapshot of the tab gives fresh ones), not the page's words. That first page, held at the
+ * 32,768-char result cap, became 2,198 chars: the 17 books and prices the cap had left it, and the
+ * cap's notice that its middle is missing. Text over STALE_PAGE_TEXT_CHARS keeps its start and end
+ * within that bound, under a note that does not name read_file. A page's text is ~3K tokens at the bound,
+ * ≈0.1 s per iteration to carry warm; the re-navigation it saves costs a model call each.
+ */
+export const STALE_PAGE_TEXT_CHARS = 8_000;
+const STALE_PAGE_HEAD_CHARS = 6_000;
+const STALE_PAGE_TAIL_CHARS = 1_500;
 
 /** A stale `tool_calls[].arguments` payload is digested per STRING VALUE, so the
  *  short fields stay intact — `path`, `action`, and the `old_string` anchor an
@@ -157,6 +183,9 @@ export function trimSubAgentHistory(
     tools: readonly LLMToolDef[];
     contextWindow: number;
     minKeep?: number;
+    /** Which tools' results are web pages (STALE_PAGE_TEXT_CHARS): tools/agent-routing.ts
+     *  isWebReachingToolName in both runners, passed in so this module stays free of its imports. */
+    pageTextTool: PageTextTool;
   },
 ): {
   dropped: number;
@@ -185,8 +214,8 @@ export function trimSubAgentHistory(
   // window slides one turn per iteration, so an unconditional pass rewrote a message —
   // and re-prefilled the whole window behind it — every single time). The overflow path
   // is the exception: when the request does not fit, digest before DROPPING outright.
-  const plan = planStaleDigest(history);
-  let digested = 0;
+  const plan = planStaleDigest(history, opts.pageTextTool, STALE_PAGE_TEXT_CHARS);
+  const rewritten = new Set<LLMMessage>();
   let digestedStaleChars = 0;
   let digestTrigger: "batch" | "overflow" | null = null;
   let deferredStaleChars = 0;
@@ -195,10 +224,23 @@ export function trimSubAgentHistory(
     // pendingStaleChars IS the mass removed — reported, not re-measured.
     digestTrigger = plan.pendingStaleChars >= DIGEST_BATCH_MIN_CHARS ? "batch" : "overflow";
     digestedStaleChars = plan.pendingStaleChars;
-    digested = plan.apply();
+    for (const message of plan.apply()) rewritten.add(message);
   } else {
     deferredStaleChars = plan.pendingStaleChars;
   }
+  // Still over the window with the pages' text kept: cut that text to a file read's bound before
+  // the drop loop below takes whole pages out — what this pass did with them before pages kept
+  // their text, so a small-window model loses no more than it did.
+  if (!fits()) {
+    const tight = planStaleDigest(history, opts.pageTextTool, MAX_STALE_TOOL_RESULT_CHARS);
+    if (tight.pendingStaleChars > 0) {
+      digestTrigger = "overflow";
+      digestedStaleChars += tight.pendingStaleChars;
+      for (const message of tight.apply()) rewritten.add(message);
+    }
+  }
+  // A message both passes rewrote is one message rewritten.
+  const digested = rewritten.size;
 
   let dropped = 0;
   while (history.length > minKeep && !fits()) {
@@ -294,15 +336,27 @@ export function freshWindowStart(history: readonly LLMMessage[], freshTurns = FR
 interface StaleDigestPlan {
   /** Σ over stale candidates of (current length − digested length). */
   pendingStaleChars: number;
-  /** Rewrites every candidate in one pass. Returns how many messages changed. */
-  apply(): number;
+  /** Rewrites every candidate in one pass. Returns the messages it changed. */
+  apply(): LLMMessage[];
 }
 
-/** What the agent has already acted on, and what each piece digests to. */
-function planStaleDigest(history: LLMMessage[], freshTurns = FRESH_TOOL_TURNS): StaleDigestPlan {
+/** What the agent has already acted on, and what each piece digests to. A web page's result
+ *  keeps its text up to `pageTextChars` (STALE_PAGE_TEXT_CHARS; a file read's bound when the
+ *  request overflows). */
+function planStaleDigest(
+  history: LLMMessage[],
+  pageTextTool: PageTextTool,
+  pageTextChars: number,
+  freshTurns = FRESH_TOOL_TURNS,
+): StaleDigestPlan {
   const boundary = freshWindowStart(history, freshTurns);
   const edits: Array<{ message: LLMMessage; content: string | null; args: Array<{ index: number; digest: string }> }> = [];
   let pendingStaleChars = 0;
+  // A tool message names its call, the call names the tool.
+  const toolByCallId = new Map<string, string>();
+  for (let i = 1; i < boundary; i++) {
+    for (const call of history[i]?.tool_calls ?? []) toolByCallId.set(call.id, call.function.name);
+  }
   // From 1: index 0 is the task statement, pinned here for the same reason the drop
   // loop pins it — it is the only statement of what the run is FOR.
   for (let i = 1; i < boundary; i++) {
@@ -313,7 +367,10 @@ function planStaleDigest(history: LLMMessage[], freshTurns = FRESH_TOOL_TURNS): 
 
     if (message.role === "tool" && typeof message.content === "string"
       && !DELEGATION_RESULT_PREFIX_RE.test(message.content)) {
-      content = digestStaleToolResult(message.content);
+      const tool = message.tool_call_id !== undefined ? toolByCallId.get(message.tool_call_id) : undefined;
+      content = tool !== undefined && pageTextTool(tool)
+        ? digestStalePageResult(message.content, pageTextChars)
+        : digestStaleToolResult(message.content);
       if (content !== null) pendingStaleChars += message.content.length - content.length;
     }
 
@@ -334,7 +391,7 @@ function planStaleDigest(history: LLMMessage[], freshTurns = FRESH_TOOL_TURNS): 
         if (edit.content !== null) edit.message.content = edit.content;
         for (const { index, digest } of edit.args) edit.message.tool_calls![index]!.function.arguments = digest;
       }
-      return edits.length;
+      return edits.map((edit) => edit.message);
     },
   };
 }
@@ -350,6 +407,25 @@ function digestStaleToolResult(content: string): string | null {
   const digest = `${head}\n… [${content.length - head.length - tail.length} chars elided — `
     + `stale tool result, already acted on. Re-read the source (read_file offset/limit) `
     + `if you still need the middle.]\n${tail}`;
+  return digest.length < content.length ? digest : null;
+}
+
+/** A stale web page's result as its text (readableBrowserAnswer; any other page comes back as
+ *  it is), whole up to `maxChars`, else its start and end within that bound. Null to leave it
+ *  alone. Idempotent by the bound: a page's text is a fixed point of readableBrowserAnswer, and
+ *  a digest is never longer than `maxChars`. */
+function digestStalePageResult(content: string, maxChars: number): string | null {
+  const text = readableBrowserAnswer(content);
+  let digest = text;
+  if (text.length > maxChars) {
+    const [headChars, tailChars] = maxChars >= STALE_PAGE_TEXT_CHARS
+      ? [STALE_PAGE_HEAD_CHARS, STALE_PAGE_TAIL_CHARS]
+      : [STALE_RESULT_HEAD_CHARS, STALE_RESULT_TAIL_CHARS];
+    const head = text.slice(0, headChars);
+    const tail = text.slice(text.length - tailChars);
+    digest = `${head}\n… [${text.length - head.length - tail.length} chars of this page elided — `
+      + `an older page, kept as its start and end.]\n${tail}`;
+  }
   return digest.length < content.length ? digest : null;
 }
 

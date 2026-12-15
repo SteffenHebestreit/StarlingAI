@@ -68,7 +68,7 @@ Every public schema field, where it is declared, and how many production files r
 | `blendMode` | packages/core/src/config/schemas/retrieval.ts:40 | 4 |
 | `blockOn` | packages/core/src/config/schema.ts:1399 | 1 |
 | `botToken` | packages/core/src/config/schemas/channels.ts:10 | 10 |
-| `browser` | packages/core/src/config/schemas/decisions.ts:104 | 132 |
+| `browser` | packages/core/src/config/schemas/decisions.ts:104 | 134 |
 | `bucket` | packages/core/src/config/schema.ts:586 | 35 |
 | `budget` | packages/core/src/config/schema.ts:1913 | 111 |
 | `budgets` | packages/core/src/config/schema.ts:647 | 16 |
@@ -275,7 +275,7 @@ Every public schema field, where it is declared, and how many production files r
 | `maxBaseCandidates` | packages/core/src/config/schemas/multimodal.ts:268 | 1 |
 | `maxBodyBytes` | packages/core/src/config/schema.ts:406 | 3 |
 | `maxCalls` | packages/core/src/config/schema.ts:1696 | 5 |
-| `maxChars` | packages/core/src/config/schema.ts:1398 | 32 |
+| `maxChars` | packages/core/src/config/schema.ts:1398 | 33 |
 | `maxConcurrent` | packages/core/src/config/schema.ts:1061 | 3 |
 | `maxConcurrentCrawls` | packages/core/src/config/schemas/retrieval.ts:208 | 1 |
 | `maxConcurrentPerModel` | packages/core/src/config/schemas/multimodal.ts:161 | 1 |
@@ -342,7 +342,7 @@ Every public schema field, where it is declared, and how many production files r
 | `moderateToolOutputs` | packages/core/src/config/schema.ts:1397 | 1 |
 | `monthlyUsd` | packages/core/src/config/schema.ts:649 | 2 |
 | `mounts` | packages/core/src/config/schema.ts:816 | 19 |
-| `name` | packages/core/src/config/schema.ts:2274 | 514 |
+| `name` | packages/core/src/config/schema.ts:2274 | 515 |
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:116 | 8 |
 | `network` | packages/core/src/config/schema.ts:817 | 65 |
@@ -460,7 +460,7 @@ Every public schema field, where it is declared, and how many production files r
 | `roles` | packages/core/src/config/schema.ts:1642 | 33 |
 | `rolesClaim` | packages/core/src/config/schema.ts:522 | 1 |
 | `routedTimeoutMs` | packages/core/src/config/schema.ts:1491 | 1 |
-| `routing` | packages/core/src/config/schema.ts:298 | 132 |
+| `routing` | packages/core/src/config/schema.ts:298 | 134 |
 | `routingEnglish` | packages/core/src/config/schemas/orchestration.ts:922 | 6 |
 | `routingRestatementRescue` | packages/core/src/config/schemas/orchestration.ts:903 | 1 |
 | `routingTierPresetFallback` | packages/core/src/config/schemas/orchestration.ts:860 | 2 |

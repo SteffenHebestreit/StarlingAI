@@ -6675,6 +6675,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         systemPromptChars: systemPrompt.length + nudgeMessage.length,
         tools: effectiveTools,
         contextWindow: modelConfig.contextWindow,
+        pageTextTool: isWebReachingToolName,
       });
       // The trim shortens history in place, so everything left in it has been read. Reset under the
       // same combined condition the pre-trim absorb used: left gated on tracksFigures alone,

@@ -67,10 +67,20 @@ function visibleText(text: string): string {
   return text.replace(/[\p{Co}\p{Cf}]/gu, "").replace(/\s+/g, " ").trim();
 }
 
+/** truncateToolResult's notice, on its own line where it cut a snapshot in two. */
+const CUT_NOTICE_LINE_RE = /^\[[\w-]+ output truncated: original \d+ chars, showing first \d+ \+ last \d+ chars\.[^\n]*\]$/;
+
 function snapshotPieces(yaml: string, skipChrome: boolean): string[] {
   const pieces: string[] = [];
   let skipBelow = -1;
   for (const rawLine of yaml.split("\n")) {
+    // Kept in the page's text: without it, a page cut in the middle reads as a whole one. What
+    // follows it is another part of the tree, so a landmark skipped above it ends here.
+    if (CUT_NOTICE_LINE_RE.test(rawLine.trim())) {
+      pieces.push(rawLine.trim());
+      skipBelow = -1;
+      continue;
+    }
     const dash = rawLine.indexOf("- ");
     if (dash < 0 || rawLine.slice(0, dash).trim() !== "") continue;
     const indent = dash;
