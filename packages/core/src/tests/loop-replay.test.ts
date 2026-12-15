@@ -128,6 +128,49 @@ describe("loops:replay — the refusal rule over audit rows", () => {
     expect(replayed.refusal.stopAt).toMatchObject({ call: 6 });
   });
 
+  it("a page loaded again by its address is refused as in the loop: the cycle of sub-agent-loop-brake.test.ts P1", () => {
+    // index, page 2, page 3, round and round: the 4th load of page 3 in a row of nothing new (call 12)
+    // and of the index (call 13) are refused, as the shipped loop refuses them.
+    const s = "sub:turn-p:browser_agent:12";
+    const cycle = ["index.html", "page-2.html", "page-3.html"];
+    const load = (page: string) => {
+      const url = `https://shop.example.test/sorten/${page}`;
+      return { tool: "browser_navigate", args: { url }, preview: `### Ran Playwright code await page.goto('${url}'); ### Page - Page URL: ${url}`, outputChars: 2_400 };
+    };
+    const body = Array.from({ length: 16 }, (_, i) => iteration(s, 10 + i * 5, [load(cycle[i % 3]!)])).flat();
+    expect(replayLoopBrake(run(s, body, 100, "partial")).runs[0]!.refusal).toMatchObject({ firstAt: { call: 12 }, stopAt: { call: 13 } });
+
+    // A list page between new detail pages is never refused.
+    const t = "sub:turn-q:browser_agent:13";
+    const browse = Array.from({ length: 14 }, (_, i) => iteration(t, 10 + i * 5, [load(i % 2 === 0 ? "index.html" : `detail-${i}.html`)])).flat();
+    expect(replayLoopBrake(run(t, browse, 90, "success")).runs[0]!.refusal).toMatchObject({ firstAt: null, refusals: 0 });
+
+    // A new page between the loads lets the 4th load run.
+    const v = "sub:turn-v:browser_agent:16";
+    const detour = ["index.html", "index.html", "index.html", "page-2.html", "index.html"].map((page, i) => iteration(v, 10 + i * 5, [load(page)])).flat();
+    expect(replayLoopBrake(run(v, detour, 40, "success")).runs[0]!.refusal).toMatchObject({ firstAt: null, refusals: 0 });
+
+    // A call without an address (a snapshot re-polled while the page loads) is never refused.
+    const u = "sub:turn-r:browser_agent:14";
+    const polls = Array.from({ length: 8 }, (_, i) => iteration(u, 10 + i * 5, [{ tool: "browser_snapshot", args: {}, preview: "page: loading…" }])).flat();
+    expect(replayLoopBrake(run(u, polls, 60, "success")).runs[0]!.refusal).toMatchObject({ firstAt: null, refusals: 0 });
+  });
+
+  it("a page loaded again after a digest that could have cut it is a re-read, and the count starts over", () => {
+    const s = "sub:turn-s:browser_agent:15";
+    const url = "https://shop.example.test/sorten/index.html";
+    const load = (outputChars: number) => ({ tool: "browser_navigate", args: { url }, preview: `### Page - Page URL: ${url}`, outputChars });
+    const body = (outputChars: number) => [
+      ...iteration(s, 10, [load(outputChars)]), ...iteration(s, 15, [load(outputChars)]), ...iteration(s, 20, [load(outputChars)]),
+      row("sub_agent_history_digested", s, 22, { digested: 3 }),
+      ...iteration(s, 25, [load(outputChars)]), ...iteration(s, 30, [load(outputChars)]), ...iteration(s, 35, [load(outputChars)]),
+    ];
+    // Over the page bound: taken away, so loads 4-6 run (load 7 would be refused).
+    expect(replayLoopBrake(run(s, body(20_000), 40, "partial")).runs[0]!.refusal.firstAt).toBeNull();
+    // Under it the page text stays whole through the digest: the 4th load is refused.
+    expect(replayLoopBrake(run(s, body(6_000), 40, "partial")).runs[0]!.refusal.firstAt).toMatchObject({ call: 4 });
+  });
+
   it("replays in full once a trim took the earlier answer away", () => {
     const s = "sub:turn-e:content_writer:5";
     const body = [

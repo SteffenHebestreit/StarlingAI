@@ -119,6 +119,7 @@ import {
   runWithRequestContext,
 } from "../runtime/request-context.js";
 import {
+  callNamesAnAddress,
   classifyCallReplay,
   classifyRunProgress,
   classifyWriteLoop,
@@ -4671,6 +4672,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // model (the stale-result digest and the overflow trim rewrite or drop them).
     const loopBrakeEnabled = config.agents.performance.loopBrake !== false;
     const replaysSinceWrite = new Map<string, { calls: number; answers: LLMMessage[] }>();
+    // The same brake for a page loaded again by its address (progress-verifier.ts
+    // callNamesAnAddress), which no cache answers: per (tool, exact args), identical calls since the
+    // last write that brought back the same page text, that text and the raw answer, the messages
+    // that carried it, and novelToolOutcomes when it last came back. Cleared with the map above.
+    const pageRepeatsSinceWrite = new Map<string, { calls: number; page: string; raw: string; answers: LLMMessage[]; novelAt: number }>();
     let loopEnforced: SubAgentLoopEnforced | undefined;
     // One tail hint on the run's first refusal, delivered with the next iteration's nudges.
     let loopBrakeHint: string | null = null;
@@ -8218,19 +8224,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // cached success it leaves executedToolThisIteration alone, and an iteration of refusals
         // is a blocked one that the two-in-a-row stop below ends. The wire list is not touched.
         const loopBrakeEntry = loopBrakeEnabled ? replaysSinceWrite.get(idemKey) : undefined;
-        const loopBrakeRefuses = (answerBody: string): boolean => {
-          if (!loopBrakeEntry) return false;
-          // Still verbatim in front of the model: in this iteration's results or in the history,
-          // with the whole answer intact. The digest rewrites a stale result in place and the trim
-          // drops it, and a call after either is the re-read the digest asks for.
-          const verbatim = loopBrakeEntry.answers.some((message) => typeof message.content === "string"
-            && message.content.includes(answerBody)
-            && (toolResults.includes(message) || history.includes(message)));
-          if (!verbatim) loopBrakeEntry.answers = [];
-          const decision = classifyCallReplay({ priorIdenticalSinceWrite: loopBrakeEntry.calls, priorAnswerVerbatim: verbatim });
-          loopBrakeEntry.calls = decision.identicalAfter;
-          if (decision.action === "replay") return false;
-          const answered = loopBrakeEntry.answers.length;
+        // The refusal both brakes give (a cached repeat, a page loaded again by its address): the
+        // call did not run, its answer `answered` times since the last write is still above.
+        const refuseRepeat = (answered: number, repeats: number, page: boolean): void => {
           const refusal = `Refused: '${tc.name}' with these exact arguments is withdrawn until a file changes. `
             + `It returned the same result ${answered} times since the last file change, and that answer is still above, `
             + "unchanged. Calling it again with the same arguments will be refused again. Work from that answer: change "
@@ -8248,18 +8244,19 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             agentName: opts.agentName,
             action: "refuse",
             tool: tc.name,
-            repeats: decision.identicalAfter,
+            repeats,
             answered,
             sinceWrite: true,
+            ...(page ? { page: true } : {}),
             toolCallId: tc.id,
           }, { sessionId: subSessionId, severity: "warn" });
           toolResults.push({ role: "tool", content: refusal, tool_call_id: tc.id });
           refusedThisIteration = true;
           const target = loopTargetOf(argsSig);
           if (!loopEnforced) {
-            loopEnforced = { tool: tc.name, target, repeats: decision.identicalAfter, via: "refuse", endedRun: false };
+            loopEnforced = { tool: tc.name, target, repeats, via: "refuse", endedRun: false };
           } else if (loopEnforced.via === "refuse" && loopEnforced.tool === tc.name && loopEnforced.target === target) {
-            loopEnforced.repeats = decision.identicalAfter;
+            loopEnforced.repeats = repeats;
           }
           if (!loopBrakeHinted) {
             loopBrakeHinted = true;
@@ -8267,6 +8264,20 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
               + "times since the last file change, and the call was refused. Repeating a call does not change its answer. "
               + "Use the answer you already have, try a different tool or different arguments, or write your final answer now.";
           }
+        };
+        const loopBrakeRefuses = (answerBody: string): boolean => {
+          if (!loopBrakeEntry) return false;
+          // Still verbatim in front of the model: in this iteration's results or in the history,
+          // with the whole answer intact. The digest rewrites a stale result in place and the trim
+          // drops it, and a call after either is the re-read the digest asks for.
+          const verbatim = loopBrakeEntry.answers.some((message) => typeof message.content === "string"
+            && message.content.includes(answerBody)
+            && (toolResults.includes(message) || history.includes(message)));
+          if (!verbatim) loopBrakeEntry.answers = [];
+          const decision = classifyCallReplay({ priorIdenticalSinceWrite: loopBrakeEntry.calls, priorAnswerVerbatim: verbatim });
+          loopBrakeEntry.calls = decision.identicalAfter;
+          if (decision.action === "replay") return false;
+          refuseRepeat(loopBrakeEntry.answers.length, decision.identicalAfter, false);
           return true;
         };
         if (IDEMPOTENT_TOOLS.has(tc.name)) {
@@ -8347,6 +8358,30 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           // counting toward the all-tools-stripped loop break.
           if (prev.success) executedToolThisIteration = true;
           continue;
+        }
+
+        // A page loaded again by its address (progress-verifier.ts callNamesAnAddress): no cache
+        // answered it above, so it would run. Refused like a cached repeat when every identical call
+        // since the last write brought back the same page text, nothing new came back since the
+        // last one, and that page is still in front of the model — whole, as it came back or as the
+        // digest's page text (a page the digest cut is a re-read, not a loop).
+        const pageEntry = pageRepeatsSinceWrite.get(idemKey); // none with the brake off: see below
+        if (pageEntry) {
+          const stillThere = pageEntry.answers.some((message) => typeof message.content === "string"
+            && (toolResults.includes(message) || history.includes(message))
+            && (message.content.includes(pageEntry.raw) || message.content.includes(pageEntry.page)));
+          const decision = classifyCallReplay({
+            priorIdenticalSinceWrite: pageEntry.calls,
+            priorAnswerVerbatim: stillThere && novelToolOutcomes === pageEntry.novelAt,
+          });
+          if (decision.action === "refuse") {
+            pageEntry.calls = decision.identicalAfter;
+            refuseRepeat(pageEntry.answers.length, decision.identicalAfter, true);
+            continue;
+          }
+          // Taken away, or something new came back since: this load is a re-read, and the count
+          // starts again from it (classifyCallReplay's reset).
+          if (decision.identicalAfter === 1) pageRepeatsSinceWrite.delete(idemKey);
         }
 
         // What a run shares becomes a fact other agents build on, so a figure it publishes while no
@@ -8596,8 +8631,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           if (checksActionClaims) succeededConsequentialTools.add(tc.name);
           // The supervisor's progress counter: a success counts only when it brought back a result
           // this run has not seen (isNovelToolOutcome). Taken from resultContent here, before any
-          // note or nudge is appended to the message that carries it.
-          if (isNovelToolOutcome(seenToolOutcomes, tc.name, resultContent, true)) novelToolOutcomes += 1;
+          // note or nudge is appended to the message that carries it. A web tool's by its page text
+          // (readableBrowserAnswer): two visits of one page differ in the browser's own log lines,
+          // not in what the page shows.
+          const outcome = isWebReachingToolName(tc.name) ? readableBrowserAnswer(resultContent) : resultContent;
+          if (isNovelToolOutcome(seenToolOutcomes, tc.name, outcome, true)) novelToolOutcomes += 1;
           // Track substantive evidence for share_finding nudge (Phase A5)
           const SUBSTANTIVE_THRESHOLDS: Record<string, number> = {
             web_search: 1_024,
@@ -9002,6 +9040,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           // The loop brake counts "since the last write" for the same reason: a repeat after a
           // change is a check of the change, not a loop.
           replaysSinceWrite.clear();
+          pageRepeatsSinceWrite.clear();
         } else if (UNREPORTED_FILE_CHANGE_TOOLS.has(tc.name)) {
           // A command, checkout or delegation may have changed files without naming them, whether
           // it succeeded or not, so the other tools' answers go (agent/unreported-file-changes.ts).
@@ -9015,6 +9054,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           }
           for (const key of [...replaysSinceWrite.keys()]) {
             if (answerStaleAfterFileChange(toolOfCacheKey(key), tc.name)) replaysSinceWrite.delete(key);
+          }
+          // A page may be served from the workspace (a site under construction).
+          for (const key of [...pageRepeatsSinceWrite.keys()]) {
+            if (answerStaleAfterFileChange(toolOfCacheKey(key), tc.name)) pageRepeatsSinceWrite.delete(key);
           }
         }
 
@@ -9047,6 +9090,19 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         if (loopBrakeEnabled && (idempotentCallCache.has(idemKey)
           || (lastToolCallSig.get(tc.name)?.args === argsSig && !readsLiveState(tc.name, tc.arguments) && !NEVER_REPLAYED_TOOLS.has(tc.name)))) {
           replaysSinceWrite.set(idemKey, { calls: 1, answers: [executedAnswer] });
+        }
+        // A page that came back by its address: one more identical call when it is the same page
+        // text (an entry still here had nothing new come back since its last one: the check above
+        // drops it otherwise), else the count starts again. A failed load counts for nothing.
+        if (loopBrakeEnabled && result.success && isWebReachingToolName(tc.name) && callNamesAnAddress(tc.arguments)) {
+          const page = readableBrowserAnswer(resultContent);
+          const prior = pageRepeatsSinceWrite.get(idemKey);
+          if (prior && prior.page === page) {
+            prior.calls += 1;
+            prior.answers.push(executedAnswer);
+          } else {
+            pageRepeatsSinceWrite.set(idemKey, { calls: 1, page, raw: resultContent, answers: [executedAnswer], novelAt: novelToolOutcomes });
+          }
         }
       }
 

@@ -575,6 +575,30 @@ export function loopTargetOf(argsJson: string): string {
   return compact.length > LOOP_TARGET_MAX_CHARS ? `${compact.slice(0, LOOP_TARGET_MAX_CHARS - 1)}…` : compact;
 }
 
+/**
+ * ── A PAGE LOADED AGAIN BY ITS ADDRESS ─────────────────────────────────────────────────
+ *
+ * The brake above acts where a cache would answer, and no cache answers a browser: a page is live
+ * state, so every browser_navigate runs. Harness lab 2026-12-14 (browser_agent, a category of three
+ * pages): runs went index -> page 2 -> page 3 -> index ... up to 21 navigations, every page coming
+ * back with the text it had shown before, while sub_agent_tool_loop_detected logged
+ * identical_args_repeat up to 17 times a run and nothing acted on it; the runs ended at the
+ * iteration cap and guessed.
+ *
+ * So a web tool's call that names its page by address (an http(s) URL among its arguments) is
+ * refused like a cached repeat — by classifyCallReplay, from the fourth — when three things hold:
+ * every identical call since the last write brought back the same page text; nothing new came back
+ * since the previous one (no call of the run returned a result it had not seen); and that page is
+ * still in front of the model. A call without an address reads the live state — a snapshot or a
+ * wait re-polled while a page loads — and is never refused this way. A list page opened again
+ * between detail pages is not refused either: each detail page is new.
+ */
+export function callNamesAnAddress(args: Record<string, unknown> | undefined): boolean {
+  if (!args) return false;
+  return Object.values(args).some((value) => (Array.isArray(value) ? value : [value])
+    .some((entry) => typeof entry === "string" && /^\s*https?:\/\/\S/i.test(entry)));
+}
+
 export type WriteLoopKind = "identical_rewrite" | "content_oscillation";
 
 /**

@@ -24,8 +24,13 @@
  *    An iteration whose calls were all refused, skipped in the log or answered with a cached failure
  *    is blocked; two in a row are the stop.
  *  - "STILL VERBATIM" is approximated: an overflow trim after the answer, or a digest after an answer
- *    over 2,000 characters (the size a stale result is cut to), takes the answer away. Which messages
- *    a digest actually rewrote is not logged, so this errs toward replaying.
+ *    over 2,000 characters (the size a stale result is cut to; 8,000 for a web page), takes the answer
+ *    away. Which messages a digest actually rewrote is not logged, so this errs toward replaying.
+ *  - A PAGE LOADED AGAIN BY ITS ADDRESS (a web tool's call no cache answers, with an http(s) URL among
+ *    its arguments) is the same page when its preview is, and "nothing new since the last identical
+ *    load" when no call that ran in between brought back a tool + preview the run had not seen — the
+ *    shipped loop compares the page's whole text, so a preview that matches over a page that changed
+ *    further down counts as the same page here (toward refusing).
  *  - The SUPERVISOR is sampled at fixed 180 s windows from the run's start (the real one samples at
  *    the top of the first iteration past each window). A new result is an executed, successful call
  *    whose tool + preview the run had not seen; assistant output and reasoning are not in the tool
@@ -37,6 +42,7 @@
  */
 import type { AuditRow } from "./latency-attribution.js";
 import {
+  callNamesAnAddress,
   classifyCallReplay,
   classifyRunProgress,
   EMPTY_PROGRESS_SAMPLE,
@@ -46,7 +52,7 @@ import {
 import { truncateToolAuditText } from "./sub-agent-interruption.js";
 import { answerStaleAfterFileChange, UNREPORTED_FILE_CHANGE_TOOLS } from "./unreported-file-changes.js";
 
-/** Tools the brake never answers from a cache, as in agent/sub-agent.ts (isLiveStateTool, NEVER_REPLAYED_TOOLS). */
+/** Tools no cache ever answers, as in agent/sub-agent.ts (isLiveStateTool, NEVER_REPLAYED_TOOLS). */
 function neverReplayed(tool: string): boolean {
   const own = tool.replace(/^mcp__[a-z0-9_]+?__/i, "");
   return own.startsWith("browser_") || own.startsWith("computer_") || tool.startsWith("mcp__blender__")
@@ -61,13 +67,25 @@ export const REPLAY_IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   "web_search", "web_fetch", "workspace_search", "grep_files", "glob_files",
 ]);
 
+/** tools/agent-routing.ts isWebReachingToolName: the tools whose answer is a web page. A copy, for the reason
+ *  above; sub-agent-loop-brake.test.ts holds the two equal. */
+const REPLAY_WEB_TOOLS: ReadonlySet<string> = new Set([
+  "web_search", "web_fetch", "web_table", "fetch_image", "url_inspect",
+  "mcp__playwright__browser_navigate", "mcp__playwright__browser_click", "mcp__playwright__browser_type",
+  "mcp__playwright__browser_snapshot", "mcp__playwright__browser_screenshot",
+]);
+export function replayWebTool(tool: string): boolean {
+  return REPLAY_WEB_TOOLS.has(tool) || tool.startsWith("browser_");
+}
+
 /** A result the digest shrinks: MAX_STALE_TOOL_RESULT_CHARS in agent/sub-agent-history.ts, and for a web page
- *  STALE_PAGE_TEXT_CHARS (the cached web tools here: web_search, web_fetch; the browser is never replayed). */
+ *  STALE_PAGE_TEXT_CHARS. A browser page is digested to its text, which the log does not size: its raw size
+ *  stands in for it, which takes more answers away than the digest does (toward replaying). */
 const DIGESTED_ABOVE_CHARS = 2_000;
 const PAGE_DIGESTED_ABOVE_CHARS = 8_000;
 export const REPLAY_DIGEST_BOUNDS = { file: DIGESTED_ABOVE_CHARS, page: PAGE_DIGESTED_ABOVE_CHARS } as const;
 const digestedAbove = (tool: string): number =>
-  tool === "web_search" || tool === "web_fetch" ? PAGE_DIGESTED_ABOVE_CHARS : DIGESTED_ABOVE_CHARS;
+  replayWebTool(tool) ? PAGE_DIGESTED_ABOVE_CHARS : DIGESTED_ABOVE_CHARS;
 
 /** The run's own model calls carry its tool list; side calls (distillation, facts-first answers) do not. */
 function isLoopModelCall(row: AuditRow): boolean {
@@ -228,6 +246,23 @@ function replayRefusals(run: RunRows, startMs: number): ReplayedRun["refusal"] {
   // Each tool's last EXECUTED arguments since the last write (lastToolCallSig in agent/sub-agent.ts):
   // what the consecutive cache compares a non-idempotent call with. Replays and refusals leave it.
   const lastExecutedArgs = new Map<string, string>();
+  // (tool, arguments) of a page loaded by its address -> identical loads since the last write that
+  // brought back the same preview, and the run's count of new results when the last one did.
+  const pages = new Map<string, { calls: number; preview: string; answeredAt: number; answerChars: number; novelAt: number }>();
+  // New results (tool + preview) among the calls that ran, as the shipped loop counts them.
+  const seenOutcomes = new Set<string>();
+  let novel = 0;
+  const ran = (row: AuditRow, tool: string): void => {
+    if (row.data["success"] !== true) return;
+    const outcome = `${tool}\u0000${preview(row)}`;
+    if (seenOutcomes.has(outcome)) return;
+    seenOutcomes.add(outcome);
+    novel += 1;
+  };
+  const answerChars = (row: AuditRow): number => (typeof row.data["outputChars"] === "number" ? row.data["outputChars"] : 0);
+  const takenAwaySince = (answeredAt: number, chars: number, tool: string, t: number): boolean =>
+    run.trims.some((trim) => trim > answeredAt && trim <= t)
+    || (chars > digestedAbove(tool) && run.digests.some((digest) => digest > answeredAt && digest <= t));
   let refusals = 0;
   let firstAt: ReplayedRun["refusal"]["firstAt"] = null;
   let blockedInARow = 0;
@@ -241,8 +276,10 @@ function replayRefusals(run: RunRows, startMs: number): ReplayedRun["refusal"] {
       const t = at(row);
       const tool = String(row.data["tool"] ?? "-");
       if (isSuccessfulWrite(row)) {
+        ran(row, tool);
         counts.clear();
         lastExecutedArgs.clear();
+        pages.clear();
         continue;
       }
       // Capped, malformed or otherwise refused in the log itself: blocked there already.
@@ -250,15 +287,57 @@ function replayRefusals(run: RunRows, startMs: number): ReplayedRun["refusal"] {
         blocked += 1;
         continue;
       }
-      if (neverReplayed(tool)) continue;
-      const argsJson = JSON.stringify(row.data["args"] ?? {});
+      const args = row.data["args"];
+      const argsJson = JSON.stringify(args ?? {});
       const key = `${tool}\u0000${argsJson}\u0000${String(row.data["success"])}\u0000${preview(row)}`;
-      const entry = counts.get(key);
+      const entry = neverReplayed(tool) ? undefined : counts.get(key);
       // Would a cache answer it at all? The A→B→A cache for an idempotent tool, otherwise only the
       // consecutive one. A call no cache answers executes, and its count starts over.
       const cacheAnswers = entry !== undefined && (REPLAY_IDEMPOTENT_TOOLS.has(tool) || lastExecutedArgs.get(tool) === argsJson);
+      // A page loaded again by its address, which no cache answers (progress-verifier.ts
+      // callNamesAnAddress): the same page is its preview, "nothing new since" is the run's count of
+      // new results, unchanged since the last identical load.
+      if (!cacheAnswers && replayWebTool(tool) && callNamesAnAddress(args && typeof args === "object" ? args as Record<string, unknown> : undefined)) {
+        const pageKey = `${tool}\u0000${argsJson}`;
+        let prior = pages.get(pageKey);
+        if (prior) {
+          const decision = classifyCallReplay({
+            priorIdenticalSinceWrite: prior.calls,
+            priorAnswerVerbatim: !takenAwaySince(prior.answeredAt, prior.answerChars, tool, t) && novel === prior.novelAt,
+          });
+          if (decision.action === "refuse") {
+            prior.calls = decision.identicalAfter;
+            refusals += 1;
+            blocked += 1;
+            refusedHere = true;
+            firstAt ??= { call: callNumber, s: (t - startMs) / 1000, tool };
+            continue;
+          }
+          // A re-read: the count starts again from this load.
+          if (decision.identicalAfter === 1) prior = undefined;
+        }
+        ran(row, tool);
+        if (!neverReplayed(tool)) {
+          counts.set(key, { calls: 1, answeredAt: t, answerChars: answerChars(row) });
+          lastExecutedArgs.set(tool, argsJson);
+        }
+        if (row.data["success"] !== true) continue;
+        if (prior && prior.preview === preview(row)) {
+          prior.calls += 1;
+          prior.answeredAt = t;
+          prior.answerChars = answerChars(row);
+        } else {
+          pages.set(pageKey, { calls: 1, preview: preview(row), answeredAt: t, answerChars: answerChars(row), novelAt: novel });
+        }
+        continue;
+      }
+      if (neverReplayed(tool)) {
+        ran(row, tool);
+        continue;
+      }
       if (!entry || !cacheAnswers) {
-        counts.set(key, { calls: 1, answeredAt: t, answerChars: typeof row.data["outputChars"] === "number" ? row.data["outputChars"] : 0 });
+        ran(row, tool);
+        counts.set(key, { calls: 1, answeredAt: t, answerChars: answerChars(row) });
         lastExecutedArgs.set(tool, argsJson);
         // A command, checkout or delegation that ran may have changed files it does not name: the
         // other tools' answers are forgotten, its own kept (agent/unreported-file-changes.ts).
@@ -269,11 +348,13 @@ function replayRefusals(run: RunRows, startMs: number): ReplayedRun["refusal"] {
           for (const executed of [...lastExecutedArgs.keys()]) {
             if (answerStaleAfterFileChange(executed, tool)) lastExecutedArgs.delete(executed);
           }
+          for (const page of [...pages.keys()]) {
+            if (answerStaleAfterFileChange(page.slice(0, page.indexOf("\u0000")), tool)) pages.delete(page);
+          }
         }
         continue;
       }
-      const takenAway = run.trims.some((trim) => trim > entry.answeredAt && trim <= t)
-        || (entry.answerChars > digestedAbove(tool) && run.digests.some((digest) => digest > entry.answeredAt && digest <= t));
+      const takenAway = takenAwaySince(entry.answeredAt, entry.answerChars, tool, t);
       const decision = classifyCallReplay({ priorIdenticalSinceWrite: entry.calls, priorAnswerVerbatim: !takenAway });
       entry.calls = decision.identicalAfter;
       if (decision.action === "refuse") {
