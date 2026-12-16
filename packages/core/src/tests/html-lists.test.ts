@@ -80,6 +80,43 @@ describe("what is not a list of records", () => {
   });
 });
 
+describe("groups of records", () => {
+  const teaser = (time: string, title: string, source: string) =>
+    `<article class="teaser"><time>${time}</time><h3>${title}</h3><span class="src">${source}</span></article>`;
+
+  it("a day's heading over its articles: the days stay a list, the articles are read as one beside them", () => {
+    const html = "<main>"
+      + `<section class="day"><h2>Heute</h2><span class="sr">Meldungen des Tages</span>${teaser("08:40", "Kräutermarkt öffnet", "Moosgrund-Bote")}${teaser("08:00", "Teepreise stabil", "Kontor-Blatt")}${teaser("07:15", "Neue Lindenernte", "Moosgrund-Bote")}</section>`
+      + `<section class="day"><h2>Gestern</h2><span class="sr">Meldungen des Tages</span>${teaser("22:10", "Hagebutten knapp", "Kontor-Blatt")}${teaser("19:30", "Minze im Angebot", "Moosgrund-Bote")}</section>`
+      + "</main>";
+    const lists = findItemLists(html);
+    expect(lists.map((list) => [list.item, list.items.length])).toEqual([["main > section.day", 2], ["section.day > article.teaser", 5]]);
+    expect(lists[1]!.items[3]!.get("h3")).toBe("Hagebutten knapp");
+    // web_table counts the articles, not the days, once the caller names the articles' table.
+    expect(output([html], { table: "2", column: "h3", aggregates: ["count"] })).toContain("count = 5");
+  });
+
+  it("a page block holding a list among other blocks: the list is read on its own", () => {
+    const sorte = (name: string, date: string) => `<li><span class="name">${name}</span><span class="date">${date}</span><a class="dl" href="#">Datenblatt</a></li>`;
+    const html = "<section class='main'>"
+      + "<div class='row'><h2>Über das Kontor</h2><p>Seit 1998 in Moosgrund.</p><p>Alle Sorten aus eigenem Anbau.</p></div>"
+      + `<div class='row'><h2>Alle Sorten</h2><p>Nach Erntedatum.</p><ol class='sorten'>${sorte("Bergminze", "2026-05-02")}${sorte("Hagebutte", "2026-09-14")}${sorte("Lindenblüte", "2026-06-20")}${sorte("Kamille", "2026-07-01")}${sorte("Melisse", "2026-06-03")}${sorte("Salbei", "2026-08-11")}</ol></div>`
+      + "</section>";
+    const lists = findItemLists(html);
+    expect(lists.map((list) => [list.item, list.items.length])).toContainEqual(["ol.sorten > li", 6]);
+    expect(lists.find((list) => list.item === "ol.sorten > li")!.items[4]!.get("span.date")).toBe("2026-06-03");
+  });
+
+  it("a record whose own records hold less than half its fields stays one record", () => {
+    const variant = (size: string, price: string, sku: string) => `<li class="variant"><b>${size}</b><i>${price}</i><span>${sku}</span></li>`;
+    const item = (name: string) => `<li class="product"><h2>${name}</h2><p class="price">ab 4,90 €</p><p class="desc">Aus Moosgrund.</p>`
+      + "<p class='origin'>Eigener Anbau</p><p class='stock'>Auf Lager</p><p class='rating'>4,6 von 5</p><p class='ship'>Versand in 2 Tagen</p>"
+      + `<ul class="variants">${variant("50 g", "4,90 €", "KM-50")}${variant("100 g", "8,90 €", "KM-100")}</ul></li>`;
+    const html = `<ul class="products">${item("Bergminze")}${item("Hagebutte")}${item("Melisse")}</ul>`;
+    expect(findItemLists(html).map((list) => [list.item, list.items.length])).toEqual([["ul.products > li.product", 3]]);
+  });
+});
+
 describe("bounds", () => {
   it("reads a page nested ten thousand deep without recursion and stops at its depth cap", () => {
     const html = `${"<div>".repeat(10_000)}<p>tief</p>${"</div>".repeat(10_000)}<ul><li><b>a</b><i>1</i></li><li><b>b</b><i>2</i></li></ul>`;

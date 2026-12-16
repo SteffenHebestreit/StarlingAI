@@ -254,7 +254,7 @@ Every public schema field, where it is declared, and how many production files r
 | `keywords` | packages/core/src/config/schemas/multimodal.ts:275 | 31 |
 | `kubeconfigPath` | packages/core/src/config/schema.ts:1221 | 1 |
 | `kubectlBinary` | packages/core/src/config/schema.ts:1219 | 1 |
-| `label` | packages/core/src/config/schema.ts:337 | 197 |
+| `label` | packages/core/src/config/schema.ts:337 | 198 |
 | `labeledAt` | packages/core/src/config/schema.ts:1046 | 1 |
 | `labeledBy` | packages/core/src/config/schema.ts:1045 | 1 |
 | `language` | packages/core/src/config/schemas/multimodal.ts:39 | 140 |
