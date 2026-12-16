@@ -8,10 +8,11 @@
  * correct 596 became 740 after a coverage re-synthesis invented four rows. Values and totals now
  * never pass through the model: it names a column and a condition, this tool computes.
  *
- * A page without a data table is read from its lists of repeated records (tools/html-lists.ts):
- * a shop's product cards are a table whose rows are the cards. Harness lab 2026-12-14: on a
- * three-page category of 48 cards browser_agent called web_table in 10 of 10 runs and was told
- * "no <table>" every time; 1 of 10 then counted and averaged right by eye.
+ * A page's lists of repeated records are read as tables too (tools/html-lists.ts): a shop's product
+ * cards are a table whose rows are the cards. Harness lab 2026-12-14: on a three-page category of 48
+ * cards browser_agent called web_table in 10 of 10 runs and was told "no <table>" every time; 1 of
+ * 10 then counted and averaged right by eye. A call that names no table takes the page's own
+ * <table>s first; the lists are chosen by number, and the answer names the ones it passed over.
  *
  * Two sources. "url" (the default) fetches the pages through web_fetch's guarded path: every URL
  * is checked by checkUrlSsrf before any request and one refusal fails the call; safeFetchFinal
@@ -298,9 +299,9 @@ function noTableHint(drives: boolean, source: "url" | "tab"): string {
     : "the page has no <table> and no list of repeated items in its HTML; they may be drawn by script; web_fetch reads the page's text";
 }
 
-/** A page's lists of repeated records, read only where it has no data table (tools/html-lists.ts). */
+/** A page's lists of repeated records (tools/html-lists.ts), outside its data tables where it has any. */
 function listsOf(doc: ParsedDocument, html: string, cut: boolean): ItemList[] {
-  return doc.tables.some(isDataTable) ? [] : findItemLists(html, { cut });
+  return findItemLists(html, { cut, skipTables: doc.tables.some(isDataTable) });
 }
 
 async function drivesBrowser(ctx: ToolContext): Promise<boolean> {
@@ -473,9 +474,9 @@ async function fromTab(request: Request, ctx: ToolContext): Promise<ToolResult> 
     out.push(html);
     size += html.length;
   }
-  const dataTable = top.some((t) => Array.from(t.rows).some((r) => r.cells.length >= 2));
-  const body = !dataTable && document.body ? document.body.outerHTML : '';
-  return JSON.stringify({ t: out, c: cut, u: document.URL, l: (document.documentElement && document.documentElement.lang) || '', f: ${web.FRAME_ADDRESSES}, b: body.slice(0, ${WEB_TABLE_LIMITS.tabChars}), bc: body.length > ${WEB_TABLE_LIMITS.tabChars} });
+  const body = document.body ? document.body.outerHTML : '';
+  const room = Math.max(0, ${WEB_TABLE_LIMITS.tabChars} - size);
+  return JSON.stringify({ t: out, c: cut, u: document.URL, l: (document.documentElement && document.documentElement.lang) || '', f: ${web.FRAME_ADDRESSES}, b: body.slice(0, room), bc: body.length > room });
 }`;
   let report: string;
   try {
@@ -516,7 +517,7 @@ async function fromTab(request: Request, ctx: ToolContext): Promise<ToolResult> 
   const budget = newCellBudget();
   const doc = parseHtmlTables(tables.join("\n"), budget, { cut });
   doc.lang = typeof read.l === "string" && read.l.trim() ? read.l.trim() : null;
-  // The tab script sends the page's body only when it holds no data table: its lists are read from it.
+  // The tab script sends the page's body in what room its tables leave: its lists are read from it.
   const body = typeof read.b === "string" ? read.b : "";
   const bodyCut = read.bc === true;
   if (body) listTablesForPages([{ doc, lists: listsOf(doc, body, bodyCut) }], budget);
@@ -534,8 +535,8 @@ registerTool({
   description:
     "Read the tables of a web page — or of every page of a paginated table — as rows, and compute "
     + "sum, count, min, max or avg of a column over all rows, optionally filtered (where) or per group "
-    + "(group_by). A page without a table is read from its list of repeated items, such as product "
-    + "cards or search results: one row per item, one column per field. Use it for any total, count or "
+    + "(group_by). A page's lists of repeated items, such as product cards or search results, are read "
+    + "as tables too: one row per item, one column per field. Use it for any total, count or "
     + "extreme taken from a table or such a list instead of adding up or counting rows yourself. By "
     + "default it fetches the URL(s) directly, without the browser's login or page state; source "
     + "\"tab\" reads the page your browser tab shows now.",

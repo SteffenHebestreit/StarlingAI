@@ -915,6 +915,28 @@ function tableByArgument(tables: readonly ParsedTable[], argument: string): Pars
     ?? tables.find((table) => table.caption && normalizeText(table.caption) === normalized);
 }
 
+/**
+ * The page's own <table>s where it has any, else its lists. A page's lists are read beside its
+ * tables (tools/html-lists.ts), and a call that names no table chose as before they were: the one
+ * <table>, or the one whose columns fit. A list is chosen by its number, or where no <table> fits.
+ */
+function ownTablesFirst(tables: readonly ParsedTable[]): readonly ParsedTable[] {
+  return tables.some((table) => !table.listItem) ? tables.filter((table) => !table.listItem) : tables;
+}
+
+/** The lists a call's automatic choice passed over, named so the caller can take one instead. */
+function listsPassedOver(page: PageInput, chosen: ParsedTable, query: TableQuery): string | null {
+  if (query.table !== undefined || chosen.listItem) return null;
+  const lists = page.doc.tables.filter((table) => table.listItem && isDataTable(table));
+  if (lists.length === 0) return null;
+  const shown = lists.slice(0, LISTS_PASSED_OVER_SHOWN).map((table) => `${describeTable(table)} with ${table.rows.length} rows`);
+  if (lists.length > shown.length) shown.push(`${lists.length - shown.length} more`);
+  return `the page also has lists of repeated items, read as tables: ${shown.join("; ")}; name one with table to read it instead`;
+}
+
+/** How many passed-over lists listsPassedOver names. */
+const LISTS_PASSED_OVER_SHOWN = 3;
+
 function chooseTable(page: PageInput, query: TableQuery, namedColumns: readonly string[], pageCount: number): { table: ParsedTable } | { error: string } {
   const where = pageCount > 1 ? ` on page ${page.page} (${capped(displayText(page.url), 120)})` : "";
   const tables = page.doc.tables;
@@ -925,10 +947,11 @@ function chooseTable(page: PageInput, query: TableQuery, namedColumns: readonly 
   }
   const candidates = tables.filter(isDataTable);
   if (namedColumns.length === 0) {
-    if (candidates.length === 1) return { table: candidates[0]! };
-    return { error: `${candidates.length === 0 ? "no data table" : `${candidates.length} tables`}${where}; name one with table (its number or id):\n${listTables(tables, page.doc.tablesNotRead)}` };
+    const pool = ownTablesFirst(candidates);
+    if (pool.length === 1) return { table: pool[0]! };
+    return { error: `${pool.length === 0 ? "no data table" : `${pool.length} tables`}${where}; name one with table (its number or id):\n${listTables(tables, page.doc.tablesNotRead)}` };
   }
-  const fitting = candidates.filter((table) => namedColumns.every((name) => resolveColumn(table.columns, name).ok));
+  const fitting = ownTablesFirst(candidates.filter((table) => namedColumns.every((name) => resolveColumn(table.columns, name).ok)));
   if (fitting.length === 1) return { table: fitting[0]! };
   const named = namedColumns.map((name) => quoted(name, HEADER_CHARS)).join(", ");
   if (fitting.length === 0) {
@@ -1369,6 +1392,8 @@ export function computeTables(pages: readonly PageInput[], query: TableQuery, op
     lines.push(`page ${skipped.page} (${capped(displayText(page.url), 120)}) skipped: ${skipped.reason}`);
   }
   for (const note of options.notes ?? []) lines.push(note);
+  const passedOver = listsPassedOver(chosen[0]!.page, chosen[0]!.table, query);
+  if (passedOver) lines.push(passedOver);
   const struckCells = rows.reduce((count, row) => count + row.cells.filter((cell) => cell.struck).length, 0);
   if (struckCells > 0) lines.push(`${struckCells} cell${struckCells === 1 ? " has" : "s have"} struck-through text (~~…~~), not part of ${struckCells === 1 ? "its value" : "their values"}`);
   const footerRows = chosen.flatMap(({ table }) => table.footer);
