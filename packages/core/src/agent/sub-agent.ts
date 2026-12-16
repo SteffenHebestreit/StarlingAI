@@ -990,19 +990,43 @@ async function formatSharedFactsContext(sessionId: string, maxChars = 2_400): Pr
   }
 }
 
+/** How much of the run's context a facts-first synthesis keeps: a whole rest-of-plan block (8 steps, ~2 KB) fits. */
+const FACTS_FIRST_CONTEXT_MAX_CHARS = 2_400;
+
+/** Said to a facts-first synthesis only when the run had a context (see buildFactsFirstSynthesisMessages). */
+const FACTS_FIRST_OWN_STEP_RULE =
+  "If the context gives parts of the work to other steps, answer only your own step: do not do their part, and do not report it as missing. ";
+
 /**
  * Build the facts-first synthesis prompt: the user's TASK plus the CURATED
  * FINDINGS already gathered this run, instead of the ~20K-token raw history the
  * slow 35B chokes on (audit 1dc806bf: researchers gathered 13-16 findings then
- * "produced no final response"). Pure + exported for tests.
+ * "produced no final response").
+ *
+ * `context` is the run's own context, which this prompt replaced along with the history. A plan
+ * step's context is the rest of the plan ("do only your STEP"), while its task names the whole turn's
+ * objective and acceptance criteria. In session 16e82a27 a researcher kept to its step through every
+ * tool round, then its synthesis, shown the objective and the user's "Erstelle dann eine WebApp"
+ * without the rest of the plan, wrote the web app itself: 171 s and 8,000 tokens, cut off at the cap,
+ * while content_writer's step built the real one. That synthesis, replayed 10 times per prompt, kept
+ * to its step 0/10 times without the context, 4/10 with it ahead of the task (as the run's first
+ * message has it), 16/20 with it after the findings, right before the closing line, and 10/10 with
+ * that and the own-step sentence in the system head, which this builds; the clean answers took
+ * about 50 s. The sentence is only said when there is a context, so a run without one gets the
+ * prompt it always had. Pure + exported for tests.
  */
-export function buildFactsFirstSynthesisMessages(task: string, curatedFindings: string): LLMMessage[] {
+export function buildFactsFirstSynthesisMessages(task: string, curatedFindings: string, context?: string): LLMMessage[] {
+  const ctx = context?.trim() ?? "";
+  const clipped = ctx.length > FACTS_FIRST_CONTEXT_MAX_CHARS
+    ? `${ctx.slice(0, FACTS_FIRST_CONTEXT_MAX_CHARS)}\n…(context clipped)`
+    : ctx;
   return [
     {
       role: "system",
       content:
         "You are writing the FINAL answer for the task below. You are given CURATED FINDINGS already gathered and verified during this run. "
         + "Write the complete, well-structured final answer NOW from those findings. "
+        + (clipped ? FACTS_FIRST_OWN_STEP_RULE : "")
         + "Include every concrete fact, name, number, spec, price, and source URL the findings contain; never invent anything not present, and mark anything the findings did not establish as unverified. "
         // Anti-conflation: a weak model mixes specs across components — e.g. a run
         // that gathered an ANALOG microphone's specs AND a separate chip's I2S
@@ -1016,6 +1040,7 @@ export function buildFactsFirstSynthesisMessages(task: string, curatedFindings: 
       content:
         `TASK:\n${task.trim()}\n\n`
         + `CURATED FINDINGS (already gathered + verified this run — your source material):\n${curatedFindings}\n\n`
+        + (clipped ? `Context:\n${clipped}\n\n` : "")
         + "Write the complete final answer now.",
     },
   ];
@@ -5445,7 +5470,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // teammate's figure that reached it only here was masked as made up (review of E2E
       // 2026-10-07). What the run shared itself is in them too, and stays its own claim.
       if (tracksFigures) addReceivedFigureKeys(observedFigureKeys, curated, ownClaimFigureKeys);
-      return buildFactsFirstSynthesisMessages(`${opts.task}${userWordsBlock}`, curated);
+      return buildFactsFirstSynthesisMessages(`${opts.task}${userWordsBlock}`, curated, opts.context);
     };
     /** Run a forced-synthesis completion, preferring the streaming accumulator so
      *  it gets token-progress + the per-chunk inactivity abort (a hung synthesis
