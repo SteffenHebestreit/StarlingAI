@@ -436,7 +436,17 @@ describe("web_table over a list of repeated items", () => {
     expect(r.metadata?.["webTable"]).toMatchObject({ pagesRead: 2, rows: 8, table: "table 1 (a list of repeated \"div.row > div.col\" elements, not a <table>) on each" });
   });
 
-  it("reads them from the browser tab's page, which the tab sends when it holds no data table", async () => {
+  it("reads a page's lists beside its own table, whose rows are not read again as a list", async () => {
+    const { PAGE_1_CARDS, shopPage } = await import("./fixtures/card-shop.js");
+    const table = "<table><tr><th>Sorte</th><th>Lager</th></tr><tr><td>Bergminze</td><td>12</td></tr><tr><td>Melisse</td><td>4</td></tr><tr><td>Salbei</td><td>9</td></tr></table>";
+    serve({ [`${PUBLIC}/tee/lager.html`]: () => html(shopPage(PAGE_1_CARDS, 1, 2).replace("<h1>Tee</h1>", `<h1>Tee</h1>${table}`)) });
+    const r = await webTable({ url: `${PUBLIC}/tee/lager.html`, aggregates: ["count"] });
+    expect(r.success, r.error).toBe(true);
+    expect(r.output).toContain("count = 3");
+    expect(r.output).toContain("the page also has lists of repeated items, read as tables: table 2 (a list of repeated \"div.row > div.col\" elements, not a <table>) with 6 rows; name one with table to read it instead");
+  });
+
+  it("reads them from the browser tab's page, whose body the tab sends", async () => {
     const { PAGE_1_CARDS, shopPage } = await import("./fixtures/card-shop.js");
     const page = shopPage(PAGE_1_CARDS, 1, 2);
     const body = /<body>[\s\S]*<\/body>/.exec(page)![0];
@@ -449,12 +459,21 @@ describe("web_table over a list of repeated items", () => {
     ]);
   });
 
-  it("sends the page's body for its lists only when the page has no data table", async () => {
+  it("sends the page's body for its lists in the room its tables leave", async () => {
     const callTool = browser({ browser_evaluate: tabAnswer({ t: [lagerTable()], u: `${PUBLIC}/lager.html` }) });
     await webTable({ source: "tab", column: "Südtal", aggregates: ["sum"] }, driver());
     const script = String((callTool.mock.calls[0]![0] as { arguments: Record<string, unknown> }).arguments["function"]);
-    expect(script).toContain("const dataTable = top.some((t) => Array.from(t.rows).some((r) => r.cells.length >= 2));");
-    expect(script).toContain("const body = !dataTable && document.body ? document.body.outerHTML : '';");
+    expect(script).toContain("const room = Math.max(0, 2000000 - size);");
+    expect(script).toContain("b: body.slice(0, room), bc: body.length > room");
+  });
+
+  it("reads a tab page's lists beside its own table, taken by a column only the list has", async () => {
+    const { PAGE_1_CARDS, shopPage } = await import("./fixtures/card-shop.js");
+    const body = /<body>[\s\S]*<\/body>/.exec(shopPage(PAGE_1_CARDS, 1, 2))![0];
+    browser({ browser_evaluate: tabAnswer({ t: [lagerTable()], u: `${PUBLIC}/tee/seite-1.html`, b: body }) });
+    const r = await webTable({ source: "tab", column: "price", aggregates: ["count"] }, driver());
+    expect(r.success, r.error).toBe(true);
+    expect(r.output.split("\n")[0]).toBe("count = 6");
   });
 });
 

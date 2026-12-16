@@ -3,19 +3,19 @@
  * of one <table> (tools/html-tables.ts computeTables). The shop is invented (fixtures/card-shop.ts).
  */
 import { describe, expect, it } from "vitest";
-import { computeTables, newCellBudget, parseHtmlTables, type PageInput } from "../tools/html-tables.js";
+import { computeTables, isDataTable, newCellBudget, parseHtmlTables, type PageInput } from "../tools/html-tables.js";
 import { findItemLists, LIST_LIMITS, listTablesForPages } from "../tools/html-lists.js";
 import { PAGE_1_CARDS, PAGE_2_CARDS, shopPage } from "./fixtures/card-shop.js";
 
 const PAGE_1 = shopPage(PAGE_1_CARDS, 1, 2);
 const PAGE_2 = shopPage(PAGE_2_CARDS, 2, 2);
 
-/** The pages as web_table reads them: tables parsed, then the lists added over all pages at once. */
+/** The pages as web_table reads them (listsOf in tools/web-table.ts): tables parsed, then the lists added over all pages at once. */
 function read(htmls: string[]): PageInput[] {
   const budget = newCellBudget();
   const pages = htmls.map((html, index) => {
     const doc = parseHtmlTables(html, budget);
-    return { page: index + 1, url: `https://tee.example/seite-${index + 1}.html`, doc, lists: findItemLists(html) };
+    return { page: index + 1, url: `https://tee.example/seite-${index + 1}.html`, doc, lists: findItemLists(html, { skipTables: doc.tables.some(isDataTable) }) };
   });
   listTablesForPages(pages, budget);
   return pages;
@@ -55,10 +55,26 @@ describe("a grid of product cards", () => {
     expect(cheap.split("\n").slice(0, 2)).toEqual(["where column 4 \"p.price\" < 6 → 3 of 8 rows kept", "count = 3"]);
   });
 
-  it("is not read where the page has a data table of its own", () => {
-    const withTable = PAGE_1.replace("<h1>Tee</h1>", "<h1>Tee</h1><table><tr><th>Sorte</th><th>Preis</th></tr><tr><td>Bergminze</td><td>7,90 €</td></tr></table>");
-    const [page] = read([withTable]);
-    expect(page!.doc.tables.map((table) => [table.columns, table.listItem])).toEqual([[["Sorte", "Preis"], undefined]]);
+  describe("on a page with a data table of its own", () => {
+    const withTable = PAGE_1.replace("<h1>Tee</h1>", "<h1>Tee</h1><table><tr><th>Sorte</th><th>Preis</th></tr><tr><td>Bergminze</td><td>7,90 €</td></tr><tr><td>Melisse</td><td>5,10 €</td></tr></table>");
+
+    it("is read beside the table, and the table's rows are not read again as a list", () => {
+      const [page] = read([withTable]);
+      expect(page!.doc.tables.map((table) => [table.number, table.listItem ?? "<table>"])).toEqual([[1, "<table>"], [2, "div.row > div.col"]]);
+    });
+
+    it("a call naming no table takes the page's own table first and names the list it passed over", () => {
+      const counted = output([withTable], { aggregates: ["count"] });
+      expect(counted).toContain("count = 2");
+      expect(counted).toContain("the page also has lists of repeated items, read as tables: table 2 (a list of repeated \"div.row > div.col\" elements, not a <table>) with 6 rows; name one with table to read it instead");
+    });
+
+    it("the list is taken by its number, or by a column no <table> of the page has", () => {
+      expect(output([withTable], { table: "2", aggregates: ["count"] })).toContain("count = 6");
+      const byColumn = output([withTable], { column: "price", aggregates: ["count"] });
+      expect(byColumn).toContain("count = 6");
+      expect(byColumn).not.toContain("the page also has lists");
+    });
   });
 });
 
@@ -78,6 +94,22 @@ describe("what is not a list of records", () => {
     expect(lists.map((list) => [list.item, list.items.length])).toEqual([["ul.products > li.product", 3]]);
     expect(lists[0]!.items[1]!.get("dl.specs>div>dd")).toBe("250 g");
   });
+
+  it("the page's chrome: a menu in nav, header or footer, or under a navigation role, beside the real list", () => {
+    const menu = (cls: string) => `<ul class="${cls}"><li><a href="/a" title="Alle Sorten">Sorten</a><span>12</span></li><li><a href="/b" title="Unser Kontor">Kontor</a><span>3</span></li></ul>`;
+    const sorte = (name: string, price: string) => `<li class="sorte"><b>${name}</b><i>${price}</i></li>`;
+    const html = `<header>${menu("top")}</header><div role="navigation">${menu("side")}</div><nav>${menu("main")}</nav>`
+      + `<main><ul class="sorten">${sorte("Bergminze", "7,90 €")}${sorte("Melisse", "5,10 €")}</ul></main><footer>${menu("foot")}</footer>`;
+    expect(findItemLists(html).map((list) => [list.item, list.items.length])).toEqual([["ul.sorten > li.sorte", 2]]);
+  });
+
+  it("running text: paragraphs and what they hold, and the document's sections, while a list in a section is read", () => {
+    const paragraph = (word: string) => `<p>Die <a href="/x" title="${word} im Kontor">${word}</a> wächst in <a href="/m" title="Ort">Moosgrund</a>, sagt <sup class="ref"><a href="#n">[1]</a></sup> das Kontor.</p>`;
+    const section = (heading: string, body: string) => `<section class="teil"><h2>${heading}</h2><span class="edit">bearbeiten</span>${body}</section>`;
+    const html = `<article>${section("Anbau", paragraph("Minze") + paragraph("Melisse") + paragraph("Salbei"))}`
+      + `${section("Sorten", "<ul class='sorten'><li><b>Bergminze</b><i>7,90 €</i></li><li><b>Melisse</b><i>5,10 €</i></li></ul>")}</article>`;
+    expect(findItemLists(html).map((list) => [list.item, list.items.length])).toEqual([["ul.sorten > li", 2]]);
+  });
 });
 
 describe("groups of records", () => {
@@ -86,11 +118,11 @@ describe("groups of records", () => {
 
   it("a day's heading over its articles: the days stay a list, the articles are read as one beside them", () => {
     const html = "<main>"
-      + `<section class="day"><h2>Heute</h2><span class="sr">Meldungen des Tages</span>${teaser("08:40", "Kräutermarkt öffnet", "Moosgrund-Bote")}${teaser("08:00", "Teepreise stabil", "Kontor-Blatt")}${teaser("07:15", "Neue Lindenernte", "Moosgrund-Bote")}</section>`
-      + `<section class="day"><h2>Gestern</h2><span class="sr">Meldungen des Tages</span>${teaser("22:10", "Hagebutten knapp", "Kontor-Blatt")}${teaser("19:30", "Minze im Angebot", "Moosgrund-Bote")}</section>`
+      + `<div class="day"><h2>Heute</h2><span class="sr">Meldungen des Tages</span>${teaser("08:40", "Kräutermarkt öffnet", "Moosgrund-Bote")}${teaser("08:00", "Teepreise stabil", "Kontor-Blatt")}${teaser("07:15", "Neue Lindenernte", "Moosgrund-Bote")}</div>`
+      + `<div class="day"><h2>Gestern</h2><span class="sr">Meldungen des Tages</span>${teaser("22:10", "Hagebutten knapp", "Kontor-Blatt")}${teaser("19:30", "Minze im Angebot", "Moosgrund-Bote")}</div>`
       + "</main>";
     const lists = findItemLists(html);
-    expect(lists.map((list) => [list.item, list.items.length])).toEqual([["main > section.day", 2], ["section.day > article.teaser", 5]]);
+    expect(lists.map((list) => [list.item, list.items.length])).toEqual([["main > div.day", 2], ["div.day > article.teaser", 5]]);
     expect(lists[1]!.items[3]!.get("h3")).toBe("Hagebutten knapp");
     // web_table counts the articles, not the days, once the caller names the articles' table.
     expect(output([html], { table: "2", column: "h3", aggregates: ["count"] })).toContain("count = 5");

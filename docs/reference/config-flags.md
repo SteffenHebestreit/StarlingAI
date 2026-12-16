@@ -456,8 +456,8 @@ Every public schema field, where it is declared, and how many production files r
 | `retrievalTopK` | packages/core/src/config/schemas/retrieval.ts:103 | 3 |
 | `reuseSessionEvidenceOnRefinement` | packages/core/src/config/schemas/orchestration.ts:632 | 1 |
 | `riskGatedQA` | packages/core/src/config/schemas/effort.ts:47 | 7 |
-| `role` | packages/core/src/config/schema.ts:1061 | 233 |
-| `roles` | packages/core/src/config/schema.ts:1652 | 33 |
+| `role` | packages/core/src/config/schema.ts:1061 | 234 |
+| `roles` | packages/core/src/config/schema.ts:1652 | 34 |
 | `rolesClaim` | packages/core/src/config/schema.ts:532 | 1 |
 | `routedTimeoutMs` | packages/core/src/config/schema.ts:1501 | 1 |
 | `routing` | packages/core/src/config/schema.ts:298 | 135 |

@@ -1,6 +1,6 @@
 /**
  * Lists of repeated elements as tables, for web_table: a shop's product cards, a list of search
- * results, a catalogue grid, where a page has no <table>.
+ * results, a catalogue grid, read beside a page's own <table>s.
  *
  * Harness lab 2026-12-14 (browser_agent, a three-page shop category of 48 product cards): web_table
  * was called in 10 of 10 runs, once at the second step with all three page URLs, and failed every
@@ -24,7 +24,13 @@
  *    records are read as a list of their own beside the groups. Outermost-wins alone read a news
  *    ticker's two day sections as two rows with every article a column, and a download page's 277
  *    releases as cells of one page block (probe 2026-12-16 over eleven sites built differently
- *    from the shop); which reading answers the question is the caller's choice, by table.
+ *    from the shop); which reading answers the question is the caller's choice, by table;
+ *  - no list is read from the page's chrome (nav, header, footer and their ARIA roles: menus,
+ *    breadcrumbs, footer links), from running text (a paragraph and what it holds) or from the
+ *    document's sections, and a page with data tables of its own does not have them read again as
+ *    lists. Lists used to be read only where a page had no data table: an archive page's date
+ *    picker (three small calendar tables) hid its list of articles, and every menu came back as a
+ *    list of its own.
  * The columns are the fields that at least two items and a quarter of all items have, taken over
  * every page of one call (listTablesForPages), so a last page with fewer cards gets the same
  * columns as the first and the pages add up as the pages of one <table> do.
@@ -40,7 +46,6 @@ import {
   cellText,
   displayText,
   hiddenBy,
-  isDataTable,
   scanHtml,
   TABLE_LIMITS,
   type CellBudget,
@@ -90,6 +95,20 @@ const CLOSES_P = new Set([
 /** Attributes whose text is a field: a link's or a card's full title, an image's description. */
 const TEXT_ATTRIBUTES = ["title", "alt"] as const;
 
+/**
+ * The page's own chrome, by its HTML and ARIA landmarks: navigation, the site header and footer.
+ * A list inside them is a menu, a breadcrumb or footer links, never the page's records.
+ */
+const CHROME_TAGS: ReadonlySet<string> = new Set(["nav", "header", "footer"]);
+const CHROME_ROLES: ReadonlySet<string> = new Set(["navigation", "menu", "menubar", "banner", "contentinfo"]);
+
+/**
+ * Elements that are no record however many fields they hold: a paragraph is running text, a section
+ * is the document's outline. Repeated, they are prose, not rows. What a paragraph holds (its links,
+ * its footnote marks) are words of it and no record either; a list inside a section is still read.
+ */
+const NEVER_ITEMS: ReadonlySet<string> = new Set(["p", "section"]);
+
 interface Element {
   tag: string;
   /** Tag and first class: "li.product". The grouping key of a list and one step of a field's position. */
@@ -104,6 +123,10 @@ interface Element {
   attrs: Array<[string, string]> | null;
   id: string;
   hidden: boolean;
+  /** Inside the page's chrome (CHROME_TAGS, CHROME_ROLES): no list of it is the page's records. */
+  chrome: boolean;
+  /** A paragraph or inside one (NEVER_ITEMS): running text, never a list's item. */
+  prose: boolean;
   /** Text fields in this element and below it (own text, attributes), hidden ones left out. */
   fields: number;
   /** The largest share of `fields` that one row of records directly inside an element here holds. */
@@ -141,11 +164,12 @@ function stepOf(tag: string, attrs: Map<string, string>): string {
 }
 
 /**
- * The lists of repeated records on one HTML page. Pure; the caller decides whether a page needs
- * them (listTablesForPages adds them only to a page without a data table).
+ * The lists of repeated records on one HTML page. Pure. `skipTables`: the page's <table>s are read
+ * as tables, so nothing inside one is a list or a field of one (the caller sets it where the page has
+ * a data table; a page laid out in a table keeps its lists).
  */
-export function findItemLists(html: string, options: { cut?: boolean } = {}): ItemList[] {
-  const root: Element = { tag: "#root", step: "", path: 0, parent: null, children: [], text: "", attrs: null, id: "", hidden: false, fields: 0, rowMass: 0, groupMass: 0 };
+export function findItemLists(html: string, options: { cut?: boolean; skipTables?: boolean } = {}): ItemList[] {
+  const root: Element = { tag: "#root", step: "", path: 0, parent: null, children: [], text: "", attrs: null, id: "", hidden: false, chrome: false, prose: false, fields: 0, rowMass: 0, groupMass: 0 };
   const pathIds = new Map<string, number>();
   const pathSteps: string[] = [""];
   const pathParents: number[] = [-1];
@@ -215,7 +239,10 @@ export function findItemLists(html: string, options: { cut?: boolean } = {}): It
       text: "",
       attrs: attrTexts.length > 0 ? attrTexts : null,
       id: displayText(attrs.get("id") ?? ""),
-      hidden: top.hidden || hiddenBy(attrs),
+      // A page whose tables are read as tables (skipTables) does not have them read again as lists.
+      hidden: top.hidden || hiddenBy(attrs) || (options.skipTables === true && name === "table"),
+      chrome: top.chrome || CHROME_TAGS.has(name) || CHROME_ROLES.has((attrs.get("role") ?? "").trim().toLowerCase()),
+      prose: top.prose || name === "p",
       fields: 0,
       rowMass: 0,
       groupMass: 0,
@@ -253,7 +280,7 @@ export function findItemLists(html: string, options: { cut?: boolean } = {}): It
   // Path ids are handed out in the order paths first appear, so a list is judged before any list
   // inside its items: the outermost list of records is found first and keeps its records' insides.
   for (let path = 1; path < pathSteps.length && lists.length < LIST_LIMITS.lists; path++) {
-    const items = (members.get(path) ?? []).filter((element) => !element.hidden);
+    const items = (members.get(path) ?? []).filter((element) => !element.hidden && !element.chrome && !element.prose && !NEVER_ITEMS.has(element.tag));
     if (items.length < 2) continue;
     // A record needs two fields; most repeated elements (paragraphs, links, icons) have fewer.
     if (items.filter((item) => item.fields >= 2).length < 2) continue;
@@ -414,13 +441,13 @@ function columnNames(positions: readonly string[]): string[] {
 }
 
 /**
- * Adds the lists of repeated records to every page of one call that has no data table, as tables
- * after its own. A list found on several pages (the same path from the root) gets one set of
+ * Adds the lists of repeated records to every page of one call, as tables after its own <table>s
+ * (chooseTable in html-tables.ts takes a page's own tables first when the call names none). A list found on several pages (the same path from the root) gets one set of
  * columns, chosen over the items of all of them, so the pages add up as one table's pages do.
  * `lists` holds findItemLists' answer for each page, in the order of `pages`.
  */
 export function listTablesForPages(pages: ReadonlyArray<{ doc: ParsedDocument; lists: readonly ItemList[] }>, budget: CellBudget): void {
-  const eligible = pages.filter((page) => !page.doc.tables.some(isDataTable) && page.lists.length > 0);
+  const eligible = pages.filter((page) => page.lists.length > 0);
   const byKey = new Map<string, ItemList[]>();
   for (const page of eligible) {
     for (const list of page.lists) {
