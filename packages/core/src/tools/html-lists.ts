@@ -17,7 +17,14 @@
  *    own text, or its title or alt attribute, at one position inside the item;
  *  - an item that is itself a row of records (a grid row of four cards) is a container: its records
  *    are the rows, not it;
- *  - a record's own lists stay inside it: the outermost list of records wins.
+ *  - a record's own lists stay inside it: the outermost list of records wins;
+ *  - except where most of a list's fields lie in rows of records of three fields or more inside its
+ *    items: those items group records (a day's heading over its articles, a page block holding a
+ *    release list; a card's label-value pairs and a link's title are two-field details), and the
+ *    records are read as a list of their own beside the groups. Outermost-wins alone read a news
+ *    ticker's two day sections as two rows with every article a column, and a download page's 277
+ *    releases as cells of one page block (probe 2026-12-16 over eleven sites built differently
+ *    from the shop); which reading answers the question is the caller's choice, by table.
  * The columns are the fields that at least two items and a quarter of all items have, taken over
  * every page of one call (listTablesForPages), so a last page with fewer cards gets the same
  * columns as the first and the pages add up as the pages of one <table> do.
@@ -101,7 +108,15 @@ interface Element {
   fields: number;
   /** The largest share of `fields` that one row of records directly inside an element here holds. */
   rowMass: number;
+  /** As rowMass, counting only records of GROUP_RECORD_FIELDS fields or more. */
+  groupMass: number;
 }
+
+/**
+ * Fields a record needs to make its row a list read beside the items holding it. Two fields are a
+ * link and its title, a label and its value: a record's details, never a list of their own.
+ */
+const GROUP_RECORD_FIELDS = 3;
 
 /** One list found on one page: its items' fields by position, before columns are chosen. */
 export interface ItemList {
@@ -130,7 +145,7 @@ function stepOf(tag: string, attrs: Map<string, string>): string {
  * them (listTablesForPages adds them only to a page without a data table).
  */
 export function findItemLists(html: string, options: { cut?: boolean } = {}): ItemList[] {
-  const root: Element = { tag: "#root", step: "", path: 0, parent: null, children: [], text: "", attrs: null, id: "", hidden: false, fields: 0, rowMass: 0 };
+  const root: Element = { tag: "#root", step: "", path: 0, parent: null, children: [], text: "", attrs: null, id: "", hidden: false, fields: 0, rowMass: 0, groupMass: 0 };
   const pathIds = new Map<string, number>();
   const pathSteps: string[] = [""];
   const pathParents: number[] = [-1];
@@ -203,6 +218,7 @@ export function findItemLists(html: string, options: { cut?: boolean } = {}): It
       hidden: top.hidden || hiddenBy(attrs),
       fields: 0,
       rowMass: 0,
+      groupMass: 0,
     };
     // A tag between two text runs separates them: "Preis<br>12 €" is "Preis 12 €".
     if (top !== root && top.text) top.text = appendDecoded(top.text, " ");
@@ -219,8 +235,11 @@ export function findItemLists(html: string, options: { cut?: boolean } = {}): It
   countFields(root);
 
   const accepted = new Set<number>();
+  // Accepted lists whose items are groups of records: a day's heading over its articles, a page
+  // block holding a release list. Their records are a list of their own, read beside them.
+  const groups = new Set<number>();
   const insideAccepted = (path: number): boolean => {
-    for (let at = pathParents[path]!; at > 0; at = pathParents[at]!) if (accepted.has(at)) return true;
+    for (let at = pathParents[path]!; at > 0; at = pathParents[at]!) if (accepted.has(at) && !groups.has(at)) return true;
     return false;
   };
   const pathText = (path: number): string[] => {
@@ -251,6 +270,10 @@ export function findItemLists(html: string, options: { cut?: boolean } = {}): It
     if (common < 2) continue;
 
     accepted.add(path);
+    // Most of the list's fields lie in rows of records inside its items: the items group records
+    // (see the header), and both readings are offered; the outer list keeps its place.
+    const groupFields = items.reduce((sum, item) => sum + item.groupMass, 0);
+    if (groupFields * 2 > items.reduce((sum, item) => sum + item.fields, 0)) groups.add(path);
     const steps = pathText(path);
     const parents = new Set(items.map((item) => item.parent));
     const parent = parents.size === 1 ? items[0]!.parent : null;
@@ -266,7 +289,7 @@ export function findItemLists(html: string, options: { cut?: boolean } = {}): It
   return lists;
 }
 
-/** Fills `fields` and `rowMass` bottom-up, without recursion: a page can nest 200 deep. */
+/** Fills `fields`, `rowMass` and `groupMass` bottom-up, without recursion: a page can nest 200 deep. */
 function countFields(root: Element): void {
   const order: Element[] = [];
   const pending: Element[] = [root];
@@ -280,22 +303,33 @@ function countFields(root: Element): void {
     if (element.hidden) {
       element.fields = 0;
       element.rowMass = 0;
+      element.groupMass = 0;
       continue;
     }
     let fields = (cellText(element.text) ? 1 : 0) + (element.attrs?.length ?? 0);
     let rowMass = 0;
-    const recordsByStep = new Map<string, { records: number; mass: number }>();
+    let groupMass = 0;
+    const recordsByStep = new Map<string, { records: number; mass: number; rich: number; richMass: number }>();
     for (const child of element.children) {
       fields += child.fields;
       rowMass = Math.max(rowMass, child.rowMass);
+      groupMass = Math.max(groupMass, child.groupMass);
       if (child.fields >= 2) {
-        const entry = recordsByStep.get(child.step) ?? { records: 0, mass: 0 };
+        const entry = recordsByStep.get(child.step) ?? { records: 0, mass: 0, rich: 0, richMass: 0 };
         entry.records++;
         entry.mass += child.fields;
+        if (child.fields >= GROUP_RECORD_FIELDS) {
+          entry.rich++;
+          entry.richMass += child.fields;
+        }
         recordsByStep.set(child.step, entry);
       }
     }
-    for (const entry of recordsByStep.values()) if (entry.records >= 2) rowMass = Math.max(rowMass, entry.mass);
+    for (const entry of recordsByStep.values()) {
+      if (entry.records >= 2) rowMass = Math.max(rowMass, entry.mass);
+      if (entry.rich >= 2) groupMass = Math.max(groupMass, entry.richMass);
+    }
+    element.groupMass = groupMass;
     element.fields = fields;
     element.rowMass = rowMass;
   }
