@@ -107,4 +107,100 @@ describe("distillFindingForSharedFacts", () => {
     expect(out).toBeNull();
     expect(Date.now() - started).toBeLessThan(4_000);
   });
+
+  describe("streamed, so that a call given up frees its slot on the server", () => {
+    const finding = { objective: "opening hours", toolName: "web_fetch", rawEvidence: "Open from 9 to 17. ".repeat(20) };
+    const usage = { promptTokens: 1, completionTokens: 1, totalTokens: 2 };
+
+    it("asks over the streaming call where the provider has one, with the signal that ends it", async () => {
+      const complete = vi.fn();
+      let signal: AbortSignal | undefined;
+      const completeViaStream = vi.fn(async (_messages: LLMMessage[], _tools: unknown, given?: AbortSignal) => {
+        signal = given;
+        return new Promise((_resolve, reject) => given?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+      });
+      const stop = new AbortController();
+      const run = distillFindingForSharedFacts({ ...finding, provider: { complete, completeViaStream } as unknown as ChatProvider, signal: stop.signal });
+      await vi.waitFor(() => expect(completeViaStream).toHaveBeenCalledTimes(1));
+      stop.abort();
+      expect(await run).toBeNull();
+      expect(signal?.aborted).toBe(true);
+      expect(complete).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["nothing but reasoning", null],
+      ["half a list", "- Open 9 to"],
+    ])("keeps the heuristic extract when the stream was cut after %s", async (_name, content) => {
+      const completeViaStream = vi.fn(async () => ({ content, tool_calls: [], usage, finishReason: "length", truncatedBy: "transport" }));
+      expect(await distillFindingForSharedFacts({ ...finding, provider: { complete: vi.fn(), completeViaStream } as unknown as ChatProvider })).toBeNull();
+    });
+  });
+
+  describe("distillations in flight at once", () => {
+    const finding = { objective: "opening hours", toolName: "web_fetch", rawEvidence: "Open from 9 to 17. ".repeat(20) };
+    const answer = { content: "- Open 9 to 17", tool_calls: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } };
+    /** A provider whose calls are answered by hand, in the order they came, and fail when aborted. */
+    function byHand() {
+      const calls: Array<() => void> = [];
+      const provider = {
+        complete: (_messages: LLMMessage[], _tools: unknown, signal?: AbortSignal) => new Promise((resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          calls.push(() => resolve(answer));
+        }),
+      } as unknown as ChatProvider;
+      return { provider, calls };
+    }
+    const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    it("starts no more than the limit, and the next one when one is done", async () => {
+      const { provider, calls } = byHand();
+      const runs = Array.from({ length: 3 }, () => distillFindingForSharedFacts({ ...finding, provider, maxConcurrent: 2 }));
+      await tick();
+      expect(calls).toHaveLength(2);
+      calls[0]!();
+      await tick();
+      expect(calls).toHaveLength(3);
+      calls[1]!();
+      calls[2]!();
+      expect(await Promise.all(runs)).toEqual([answer.content, answer.content, answer.content]);
+    });
+
+    it("starts a call's clock with the call, not with its place in the queue", async () => {
+      // The first takes 250 ms of its 400, the second waits those and then takes 250 itself.
+      const { provider, calls } = byHand();
+      const runs = Array.from({ length: 2 }, () => distillFindingForSharedFacts({ ...finding, provider, maxConcurrent: 1, deadlineMs: 400 }));
+      await tick(250);
+      calls[0]!();
+      await tick(250);
+      expect(calls).toHaveLength(2);
+      calls[1]!();
+      expect(await Promise.all(runs)).toEqual([answer.content, answer.content]);
+    });
+
+    it("gives up a call whose turn does not come within the deadline, without making it", async () => {
+      const { provider, calls } = byHand();
+      const hung = distillFindingForSharedFacts({ ...finding, provider, maxConcurrent: 1, deadlineMs: 2_000 });
+      await tick();
+      expect(await distillFindingForSharedFacts({ ...finding, provider, maxConcurrent: 1, deadlineMs: 50 })).toBeNull();
+      calls[0]!();
+      expect(await hung).toBe(answer.content);
+      await tick();
+      expect(calls).toHaveLength(1);
+    });
+
+    it("lets a stopped run's queued calls go at once", async () => {
+      const { provider, calls } = byHand();
+      const stop = new AbortController();
+      const running = distillFindingForSharedFacts({ ...finding, provider, maxConcurrent: 1 });
+      const queued = distillFindingForSharedFacts({ ...finding, provider, maxConcurrent: 1, signal: stop.signal });
+      await tick();
+      stop.abort();
+      expect(await Promise.race([queued, tick(1_000).then(() => "still queued")])).toBeNull();
+      calls[0]!();
+      expect(await running).toBe(answer.content);
+      await tick();
+      expect(calls).toHaveLength(1);
+    });
+  });
 });
