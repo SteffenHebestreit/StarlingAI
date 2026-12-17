@@ -752,6 +752,11 @@ export const OrchestrationSchema = z.object({
    *  curate every eligible web finding). Set high enough to cover a research-heavy run;
    *  beyond it, extra findings fall back to the heuristic extract. Built-in default: 100. */
   distillSharedFactsMaxPerRun: z.number().int().min(1).max(500).default(100),
+  /** Distillation calls in flight at once, over all runs of this process. Set it to the slots the
+   *  distillation model's server has (llama.cpp --parallel): a call beyond them waited on the server
+   *  with its own 60 s clock running, and was given up before its turn came. Here it waits its turn
+   *  first, and the clock starts with the call. Built-in default: 4. */
+  distillSharedFactsMaxConcurrent: z.number().int().min(1).max(64).default(4),
   /** When true, a source-sensitive turn whose ORIGINAL request asked to create a concrete
    *  artifact (file/website/presentation/document/report) and that gathered curated
    *  findings but never produced the artifact (research alone consumed the turn on a slow

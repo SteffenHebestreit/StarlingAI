@@ -377,7 +377,8 @@ describe("sub-agent synthesis and distillation run thinking-off", () => {
     const distill = distillCall();
     expect(worker).toBeDefined();
     expect(distill).toBeDefined();
-    expect(distill!.method).toBe("complete");
+    // Streamed: a call given up at its deadline frees its slot on the server.
+    expect(distill!.method).toBe("completeViaStream");
     expect(distill!.toolNames).toEqual([]);
     expect(distill!.modelConfig["primary"]).toBe(worker!.modelConfig["primary"]);
     expect(distill!.modelConfig["baseUrl"]).toBe(worker!.modelConfig["baseUrl"]);

@@ -157,10 +157,11 @@ function searchResultFor(topic: string): string {
 }
 const SEARCH_RESULT = searchResultFor("IM73A135V01 datasheet");
 
-function writeTempConfig(turnTimeoutMs?: number, tools: string[] = ["web_search"]): void {
+function writeTempConfig(turnTimeoutMs?: number, tools: string[] = ["web_search"], orchestration?: Record<string, unknown>): void {
   writeFileSync(configPath, JSON.stringify({
     workspacePath: tempDir,
     agents: { defaultContainerized: false },
+    ...(orchestration ? { orchestration } : {}),
     subAgents: {
       [AGENT]: {
         description: "Probe specialist that exercises asynchronous per-finding distillation.",
@@ -193,9 +194,9 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  *  final text; `responses` / `body` override the worker script and the search bodies. */
 function startProbe(
   tag: string,
-  options: { responses?: unknown[]; body?: (query: string) => string; turnTimeoutMs?: number; tools?: string[] } = {},
+  options: { responses?: unknown[]; body?: (query: string) => string; turnTimeoutMs?: number; tools?: string[]; orchestration?: Record<string, unknown> } = {},
 ) {
-  writeTempConfig(options.turnTimeoutMs, options.tools);
+  writeTempConfig(options.turnTimeoutMs, options.tools, options.orchestration);
   const queue: unknown[] = options.responses ?? [
     toolCall("s1", "web_search", { query: "IM73A135V01 datasheet" }),
     text("Final answer written from the search result."),
@@ -450,6 +451,29 @@ describe("per-finding distillation runs off the tool loop's critical path", () =
       // The run still hands back no result before every finding is stored.
       expect(auditEvents.filter((e) => e.payload["phase"] === "shared_finding_auto")).toHaveLength(9);
       expect(events.lastIndexOf("fact_stored")).toBeLessThan(events.indexOf("run_resolved"));
+    });
+
+    it("has no more distillations in flight than orchestration.distillSharedFactsMaxConcurrent", async () => {
+      distillAnswers = topics(1, 7).map(() => DISTILLED);
+      distillDelayMs = 30;
+      const probe = startProbe("in-flight", {
+        orchestration: { distillSharedFactsMaxConcurrent: 2 },
+        responses: [searches(topics(1, 7)), text("Final answer written from the search results.")],
+        body: (query) => searchResultFor(query),
+      });
+      try {
+        await probe.run;
+      } finally {
+        probe.cleanup();
+      }
+      let inFlight = 0;
+      let most = 0;
+      for (const event of events) {
+        if (event === "distill_call_started") most = Math.max(most, ++inFlight);
+        if (event === "distill_resolved") inFlight -= 1;
+      }
+      expect(most).toBe(2);
+      expect(events.filter((e) => e === "distill_resolved")).toHaveLength(7);
     });
 
     it("waits on while what has settled does not decide it", async () => {

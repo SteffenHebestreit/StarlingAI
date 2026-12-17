@@ -37,7 +37,11 @@ export interface ConcurrencyGateStats {
 }
 
 export interface ConcurrencyGate {
-  withSlot<T>(work: () => Promise<T>): Promise<T>;
+  /**
+   * `waitSignal` bounds the wait, not the work: aborted while the call is still queued, the call leaves
+   * the queue and rejects with the signal's reason, its work never started.
+   */
+  withSlot<T>(work: () => Promise<T>, waitSignal?: AbortSignal): Promise<T>;
   setLimit(limit: number): void;
   stats(): ConcurrencyGateStats;
   /** Test-only: drop the counters and the queue. */
@@ -63,15 +67,30 @@ export function createConcurrencyGate(defaultLimit: number): ConcurrencyGate {
   }
 
   return {
-    async withSlot<T>(work: () => Promise<T>): Promise<T> {
+    async withSlot<T>(work: () => Promise<T>, waitSignal?: AbortSignal): Promise<T> {
       if (inFlight < limit) {
         inFlight += 1;
         if (inFlight > peakInFlight) peakInFlight = inFlight;
       } else {
+        waitSignal?.throwIfAborted();
         queuedCount += 1;
         const waitStarted = Date.now();
-        await new Promise<void>((resolve) => { queue.push(resolve); });
-        totalWaitMs += Date.now() - waitStarted;
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const enter = (): void => {
+              waitSignal?.removeEventListener("abort", leave);
+              resolve();
+            };
+            const leave = (): void => {
+              queue.splice(queue.indexOf(enter), 1);
+              reject(waitSignal!.reason);
+            };
+            queue.push(enter);
+            waitSignal?.addEventListener("abort", leave, { once: true });
+          });
+        } finally {
+          totalWaitMs += Date.now() - waitStarted;
+        }
       }
       try {
         return await work();

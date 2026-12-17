@@ -36,6 +36,7 @@ import { CALLER_NOTE_PREFIX, abandonPausedFanOuts, type CallerNotes } from "./st
 import { rootSessionOf } from "./session-ids.js";
 import { STEERING_PREFIX } from "./turn-boundary.js";
 import { failedWriteTarget } from "./unwritten-file-claims.js";
+import { createConcurrencyGate } from "../runtime/concurrency-gate.js";
 import { currentEffortProfile, effectiveOrchestration, effectiveSubAgentTurnSloMs } from "../runtime/effort-context.js";
 import { getToolsAsLLMDefs, executeTool, normalizeToolCall, toolCallIdentity, type ToolContext, type SwarmState, type ToolResult } from "../tools/registry.js";
 import type { Identity } from "../runtime/accounts.js";
@@ -1071,8 +1072,18 @@ export function buildFactsFirstSynthesisMessages(task: string, curatedFindings: 
  * empty content, which the caller reads as "nothing relevant" and DELETES the finding. A time
  * bound degrades to the heuristic extract instead — evidence is never lost. Generous on purpose:
  * on the (non-thinking) routing tier the call takes about a second.
+ *
+ * It measures the call, not its place in a queue: the call waits for one of distillGate's slots
+ * first, at most this long again.
  */
 export const DISTILL_CALL_DEADLINE_MS = 60_000;
+
+/**
+ * The distillations in flight in this process (orchestration.distillSharedFactsMaxConcurrent). The
+ * model behind them has few slots; eight calls at once on four of them left the second half waiting on
+ * the server until their clock ran out (lab 2026-12-17: 35 of 36 calls past the fourth waited there).
+ */
+const distillGate = createConcurrencyGate(4);
 
 /**
  * Whether the extraction thinks: agents.defaults.model.tierReasoningEffort.distillation set to an effort
@@ -1177,8 +1188,24 @@ export async function distillFindingForSharedFacts(params: {
   signal?: AbortSignal;
   /** Per-call bound; see DISTILL_CALL_DEADLINE_MS. */
   deadlineMs?: number;
+  /** See distillGate; unset, the gate keeps the limit it has. */
+  maxConcurrent?: number;
   sessionId?: string;
 }): Promise<string | null> {
+  if (params.maxConcurrent !== undefined) distillGate.setLimit(params.maxConcurrent);
+  const waitedOut = AbortSignal.timeout(params.deadlineMs ?? DISTILL_CALL_DEADLINE_MS);
+  try {
+    return await distillGate.withSlot(
+      () => distillFindingNow(params),
+      params.signal ? AbortSignal.any([params.signal, waitedOut]) : waitedOut,
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** The distillation itself, its clock starting here. */
+async function distillFindingNow(params: Parameters<typeof distillFindingForSharedFacts>[0]): Promise<string | null> {
   const objective = params.objective.replace(/\s+/g, " ").trim().slice(0, 600);
   const raw = params.rawEvidence.slice(0, 6000);
   const messages: LLMMessage[] = [
@@ -1227,8 +1254,17 @@ export async function distillFindingForSharedFacts(params: {
         // Labelled like the other routing-tier verdicts: unlabelled, its provider row read as the
         // researcher's own call. Not a DECISION_POINT_BY_AGENT entry in the latency report: the
         // distillation runs beside the work and no turn waits for it (E1).
+        //
+        // Streamed, though nobody reads along: the server notices that a streamed call was given up
+        // and frees its slot. A plain one it went on generating, and the next call waited 50 to 74 s
+        // behind four such calls instead of about one (measured 2026-12-17, three rounds each).
+        const asked = AbortSignal.any([signal, decisionSignal]);
         const response = await runWithCallAttribution({ callSite: "routing_tier", agentName: "finding_distill" }, () =>
-          params.provider.complete(messages, [], AbortSignal.any([signal, decisionSignal])));
+          params.provider.completeViaStream
+            ? params.provider.completeViaStream(messages, [], asked)
+            : params.provider.complete(messages, [], asked));
+        // What a cut answer holds is not the extraction, and an empty one does not say "nothing relevant".
+        if (response.truncatedBy) throw new Error(`distillation cut short (${response.truncatedBy})`);
         const distilled = (response.content ?? "").trim();
         return !distilled || /^NONE\b/i.test(distilled) ? "" : distilled;
       },
@@ -1266,7 +1302,7 @@ function autoShareUsefulFinding(params: {
   objective: string;
   provider: ChatProvider;
   signal?: AbortSignal;
-  distill?: { enabled: boolean; minChars: number; budget: { remaining: number }; provider?: ChatProvider };
+  distill?: { enabled: boolean; minChars: number; budget: { remaining: number }; maxConcurrent?: number; provider?: ChatProvider };
 }): { extracted: string; distilling: boolean; stored: Promise<string | null> } | null {
   // A browser answer as its page's text (readableBrowserAnswer): the yaml tree's markers and the
   // browser's own run notes are not evidence, and its log-file names made every visit of one page
@@ -1329,6 +1365,7 @@ function autoShareUsefulFinding(params: {
         // distill cost stays low on a single GPU. Falls back to the agent's own
         // provider when no routing tier is set (no behavior change).
         provider: distill!.provider ?? params.provider,
+        maxConcurrent: distill!.maxConcurrent,
         signal: params.signal,
         sessionId: params.sessionId,
       });
@@ -4819,6 +4856,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       enabled: config.orchestration.distillSharedFacts,
       minChars: config.orchestration.distillSharedFactsMinChars,
       budget: { remaining: config.orchestration.distillSharedFactsMaxPerRun },
+      maxConcurrent: config.orchestration.distillSharedFactsMaxConcurrent,
       // ONE routing-tier provider per RUN, not one per call. Both consumers are repeat
       // callers — per-finding distillation here, and the interval-gated progress judge in
       // the loop below — and every construction walks resolveProviderChain and returns a
