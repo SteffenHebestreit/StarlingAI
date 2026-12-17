@@ -32,12 +32,15 @@ const auditEvents: Array<{ event: string; payload: Record<string, unknown> }> = 
 let distillGate: Promise<string> = Promise.resolve("");
 /** Set per test when the distill calls must answer DIFFERENTLY, in call order. Consumed
  *  before `distillGate`; the calls reach the provider in order because each one is issued
- *  synchronously from the tool-result loop that produced its finding. */
-let distillAnswers: string[] | null = null;
+ *  synchronously from the tool-result loop that produced its finding. A promise stays in flight
+ *  until the test resolves it. */
+let distillAnswers: Array<string | Promise<string>> | null = null;
 /** How long a queued answer stays in flight. Anything above 0 keeps the distillations
  *  PENDING across the awaits between the tool-result loop and the end-of-iteration ladder —
  *  which is the state the provisional byte count exists in on a real run. */
 let distillDelayMs = 0;
+/** How long the shared-facts store takes to write one fact. */
+let storeDelayMs = 0;
 let secondWorkerCallStarted: () => void = () => {};
 
 function isDistillPrompt(messages: RecordedCall["messages"]): boolean {
@@ -70,7 +73,7 @@ function record(messages: unknown, tools: unknown) {
     const queued = distillAnswers?.shift();
     const gate = queued === undefined
       ? distillGate
-      : new Promise<string>((resolve) => setTimeout(() => resolve(queued), distillDelayMs));
+      : new Promise<string>((resolve) => setTimeout(() => resolve(queued), typeof queued === "string" ? distillDelayMs : 0));
     return gate.then((answer) => {
       events.push("distill_resolved");
       return text(answer);
@@ -111,6 +114,7 @@ vi.mock("../tools/memory.js", async (importActual) => {
   return {
     ...actual,
     shareFinding: async (sessionId: string, key: string, value: string) => {
+      if (storeDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, storeDelayMs));
       await actual.shareFinding(sessionId, key, value);
       events.push("fact_stored");
     },
@@ -225,6 +229,7 @@ describe("per-finding distillation runs off the tool loop's critical path", () =
     distillGate = Promise.resolve("");
     distillAnswers = null;
     distillDelayMs = 0;
+    storeDelayMs = 0;
     secondWorkerCallStarted = () => {};
     resetConfigForTests();
     await resetSharedMemoryForTests();
@@ -395,6 +400,108 @@ describe("per-finding distillation runs off the tool loop's critical path", () =
       .map((e) => e.payload["reason"]);
     expect(forcedReasons).not.toContain("sufficient_evidence");
     expect(forcedReasons).not.toContain("sufficient_evidence_tools_stripped");
+  });
+
+  describe("waits for a distillation only while its answer is open", () => {
+    /** A distilled finding of about 1,500 characters, the size the deployed distiller stores. */
+    const longFinding = (n: number) => Array.from({ length: 12 }, (_, i) =>
+      `- Sorte ${n}.${i + 1} aus dem Moosgrund: ${n + i},90 € je 100 g, Ernte ${2_000 + i}, Lager ${n * 10 + i} Beutel (Source: https://tee.example/sorte-${n}-${i + 1})`).join("\n");
+    const searches = (topics: string[]) => ({
+      content: "",
+      tool_calls: topics.map((topic) => ({ id: topic.replace(/\s+/g, "-"), name: "web_search", arguments: { query: topic } })),
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      finishReason: "tool_calls",
+    });
+    const topics = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `distinct topic number ${from + i}`);
+    const forced = () => auditEvents.filter((e) => e.event === "sub_agent_synthesis_forced").map((e) => e.payload);
+    const workerCalls = () => recordedCalls.filter((c) => !isDistillPrompt(c.messages)).length;
+    /** Waits until the worker has been called `count` times, or gives up. */
+    const reached = async (count: number) => {
+      const until = Date.now() + 3_000;
+      while (workerCalls() < count && Date.now() < until) await sleep(10);
+      return workerCalls() >= count;
+    };
+
+    it("nudges once the settled findings alone reach the threshold, and later boundaries wait for none", async () => {
+      let release: (answer: string) => void = () => {};
+      const slow = new Promise<string>((resolve) => { release = resolve; });
+      // Seven searches: four settle (about 6,000 bytes, past the 4,000), three stay in flight. The
+      // next round's two stay in flight as well.
+      distillAnswers = [longFinding(1), longFinding(2), longFinding(3), longFinding(4), slow, slow, slow, slow, slow];
+      distillDelayMs = 40;
+      const probe = startProbe("open-answer", {
+        responses: [searches(topics(1, 7)), searches(topics(8, 9)), text("Final answer written from the search results.")],
+        body: (query) => searchResultFor(query),
+      });
+      try {
+        expect(await reached(2), "the call after the nudge waited for the open distillations").toBe(true);
+        expect(forced().map((row) => row["reason"])).toEqual(["sufficient_evidence"]);
+        // What the nudge names is what had settled, without the open ones' provisional extracts.
+        const settled = auditEvents.filter((e) => e.payload["phase"] === "shared_finding_auto").map((e) => Number(e.payload["extractedChars"]));
+        expect(settled.length).toBeGreaterThanOrEqual(3);
+        expect(forced()[0]!["usefulEvidenceBytes"]).toBe(settled.slice(0, 3).reduce((sum, bytes) => sum + bytes, 0));
+        expect(await reached(3), "the boundary after the nudge waited").toBe(true);
+        release(DISTILLED);
+        await probe.run;
+      } finally {
+        release(DISTILLED);
+        probe.cleanup();
+      }
+      // The run still hands back no result before every finding is stored.
+      expect(auditEvents.filter((e) => e.payload["phase"] === "shared_finding_auto")).toHaveLength(9);
+      expect(events.lastIndexOf("fact_stored")).toBeLessThan(events.indexOf("run_resolved"));
+    });
+
+    it("waits on while what has settled does not decide it", async () => {
+      let release: (answer: string) => void = () => {};
+      const slow = new Promise<string>((resolve) => { release = resolve; });
+      // Two settle (about 3,000 bytes), four find nothing, and the last one decides.
+      distillAnswers = [longFinding(1), longFinding(2), "NONE", "NONE", "NONE", "NONE", slow];
+      const probe = startProbe("undecided", {
+        responses: [searches(topics(1, 7)), text("Final answer written from the search results.")],
+        body: (query) => searchResultFor(query),
+      });
+      try {
+        await sleep(400);
+        expect(workerCalls()).toBe(1);
+        release(longFinding(7));
+        await probe.run;
+      } finally {
+        release(DISTILLED);
+        probe.cleanup();
+      }
+      expect(forced().map((row) => row["reason"])).toEqual(["sufficient_evidence"]);
+    });
+
+    it("waits for findings that are only being stored, so the tool strip counts all of them", async () => {
+      // No distillation: 21 results of one iteration, each provisional extract at its cap, past 12,000.
+      storeDelayMs = 60;
+      const previous = getTool("url_inspect");
+      registerTool({
+        name: "url_inspect",
+        description: "Inspect an address.",
+        parameters: { type: "object", properties: { query: { type: "string" } } },
+        async execute(args) {
+          return { success: true, output: searchResultFor(String(args.query)) } as never;
+        },
+      });
+      const probe = startProbe("stored-only", {
+        tools: ["web_search", "url_inspect"],
+        responses: [
+          { ...searches([]), tool_calls: topics(1, 21).map((topic, i) => ({ id: `i${i}`, name: "url_inspect", arguments: { query: topic } })) },
+          text("Final answer written from the addresses."),
+        ],
+      });
+      try {
+        await probe.run;
+      } finally {
+        probe.cleanup();
+        if (previous) registerTool(previous);
+        else unregisterTool("url_inspect");
+      }
+      expect(recordedCalls.filter((c) => isDistillPrompt(c.messages))).toHaveLength(0);
+      expect(forced().map((row) => row["reason"])).toEqual(["sufficient_evidence_tools_stripped"]);
+    });
   });
 
   it("hands the distiller a browser page's text, and a second visit of the page is no new finding", async () => {
