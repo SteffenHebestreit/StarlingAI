@@ -1267,7 +1267,7 @@ function autoShareUsefulFinding(params: {
   provider: ChatProvider;
   signal?: AbortSignal;
   distill?: { enabled: boolean; minChars: number; budget: { remaining: number }; provider?: ChatProvider };
-}): { extracted: string; stored: Promise<string | null> } | null {
+}): { extracted: string; distilling: boolean; stored: Promise<string | null> } | null {
   // A browser answer as its page's text (readableBrowserAnswer): the yaml tree's markers and the
   // browser's own run notes are not evidence, and its log-file names made every visit of one page
   // a new finding (harness lab 2026-12-14: one page stored up to 8 times in one run).
@@ -1365,7 +1365,7 @@ function autoShareUsefulFinding(params: {
     return cleaned;
   })();
 
-  return { extracted, stored };
+  return { extracted, distilling: distillThis, stored };
 }
 
 // Per-tool call caps enforced inside sub-agent runs.
@@ -3484,10 +3484,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
   // run itself READS shared facts (oversight check, facts-first synthesis, the outcome rule).
   // Abort semantics are the distill call's own 60 s deadline (DISTILL_CALL_DEADLINE_MS) — no
   // new timeout here.
-  const pendingShares: Promise<void>[] = [];
+  // Each takes itself out once it has settled and the run's byte counter holds its stored length.
+  const pendingShares = new Set<{ provisionalChars: number; distilling: boolean; settled: Promise<void> }>();
   const joinPendingShares = async (): Promise<void> => {
-    if (pendingShares.length === 0) return;
-    await Promise.allSettled(pendingShares.splice(0));
+    await Promise.allSettled([...pendingShares].map((share) => share.settled));
   };
 
   // Open a checkpoint for this run. The resume side of this system was complete —
@@ -4800,6 +4800,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     //     missing. Both flags fire at most once per run.
     let cumulativeTimeoutSignalCount = 0;
     let cumulativeUsefulEvidenceBytes = 0;
+    // The same count without the provisional extracts of findings still in flight. It only grows.
+    const settledEvidenceBytes = (): number =>
+      [...pendingShares].reduce((bytes, share) => bytes - share.provisionalChars, cumulativeUsefulEvidenceBytes);
     let recentEvidenceSnippets: string[] = [];
     let autoSharedFindingCount = 0;
     const autoSharedFindingKeys = new Set<string>();
@@ -8918,7 +8921,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
                 const provisionalChars = share.extracted.length;
                 cumulativeUsefulEvidenceBytes += provisionalChars;
                 const toolName = tc.name;
-                pendingShares.push(share.stored.then((storedFinding) => {
+                const pending = { provisionalChars, distilling: share.distilling, settled: Promise.resolve() };
+                pendingShares.add(pending);
+                pending.settled = share.stored.then((storedFinding) => {
                   if (storedFinding === null) {
                     cumulativeUsefulEvidenceBytes -= provisionalChars;
                     return;
@@ -8938,7 +8943,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
                   // `stored` never rejects by construction; a rejection here keeps the
                   // provisional count — the heuristic extract, as the inline path did.
                   log.debug({ err, agentName: opts.agentName, tool: toolName }, "Failed to auto-share useful tool evidence");
-                }));
+                }).finally(() => { pendingShares.delete(pending); });
               }
             } catch (err) {
               log.debug({ err, agentName: opts.agentName, tool: tc.name }, "Failed to auto-share useful tool evidence");
@@ -9369,13 +9374,21 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // at the cap is +4,200 provisional; if the distiller answers NONE for five of them the
       // settled total is 1,200, but `sufficiencySynthesisNudged` has already latched (it never
       // un-fires) and NUDGE_IGNORED_STRIP_ITERATIONS then hard-strips the gather tools on a run
-      // holding 1.2 KB of evidence. Joining here — at the boundary, once, in front of the whole
-      // ladder (oversight gate, tool strip, nudge) — makes all three read the same settled
-      // number. Guarded by the same threshold the first rung uses, so below it (the common case,
-      // and the one where waiting would cost the most iterations) the join never runs.
-      if (pendingShares.length > 0 && cumulativeUsefulEvidenceBytes >= SUFFICIENT_EVIDENCE_NUDGE_BYTES) {
-        await joinPendingShares();
+      // holding 1.2 KB of evidence. So all three rungs (oversight gate, tool strip, nudge) read one
+      // settled number, taken here. Below the first rung's threshold nothing is waited for.
+      //
+      // At it, a distillation is waited for only while the answer is open: settled bytes only grow,
+      // so once they reach the threshold on their own, no finding still in flight can undo it. Waiting
+      // for every one of them, at every boundary from there on, cost 626 s in 37 waits over 78
+      // researcher runs, and not one changed what the ladder did. Findings without a distillation are
+      // only being stored, so those are always waited for.
+      if (cumulativeUsefulEvidenceBytes >= SUFFICIENT_EVIDENCE_NUDGE_BYTES) {
+        await Promise.allSettled([...pendingShares].filter((share) => !share.distilling).map((share) => share.settled));
+        while (pendingShares.size > 0 && settledEvidenceBytes() < SUFFICIENT_EVIDENCE_NUDGE_BYTES) {
+          await Promise.race([...pendingShares].map((share) => share.settled));
+        }
       }
+      const evidenceBytes = settledEvidenceBytes();
 
       // I13: In-loop sufficiency / cascade-failure guard. Runs after tool
       // results have been collected for this iteration but before they are
@@ -9404,14 +9417,14 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         && !sufficiencyToolsStripped
         && !cascadeSynthesisForced
         && oversightChecksUsed < OVERSIGHT_MAX_GOAL_CHECKS
-        && cumulativeUsefulEvidenceBytes >= SUFFICIENT_EVIDENCE_NUDGE_BYTES
+        && evidenceBytes >= SUFFICIENT_EVIDENCE_NUDGE_BYTES
         && toolResults.length > 0
         && tools.some((tool) => EVIDENCE_GATHERING_TOOL_NAMES.has(tool.name))
         && !signal?.aborted
       ) {
         oversightChecksUsed += 1;
-        // The check judges the STORED findings — the boundary join above this whole ladder
-        // already settled them (it fires on the same byte threshold this condition uses).
+        // The check judges the STORED findings: the settled bytes this condition counts. It reads
+        // the first 3,000 characters of them, fewer than its threshold.
         const sharedForOversight = await formatSharedFactsContext(subSessionId).catch(() => ({ content: "" }));
         const oversightEvidence = sharedForOversight.content
           || toolResults.map((tr) => tr.content).join("\n");
@@ -9422,7 +9435,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             {
               agentName: opts.agentName,
               reason: "oversight_goal_met",
-              usefulEvidenceBytes: cumulativeUsefulEvidenceBytes,
+              usefulEvidenceBytes: evidenceBytes,
               acceptanceCriteria: oversightCriteria.length,
               iterations,
             },
@@ -9491,7 +9504,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             agentName: opts.agentName,
             reason: "cascade_timeout",
             timeoutSignals: cumulativeTimeoutSignalCount,
-            usefulEvidenceBytes: cumulativeUsefulEvidenceBytes,
+            usefulEvidenceBytes: evidenceBytes,
             delegationToolsRemoved: cascadeBlockedNames.length,
             fallbackToolsInjected: fallbackToolNames,
             iterations,
@@ -9506,7 +9519,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         !sufficiencyToolsStripped
         && !cascadeSynthesisForced
         && (
-          cumulativeUsefulEvidenceBytes >= SUFFICIENT_EVIDENCE_TOOL_STRIP_BYTES
+          evidenceBytes >= SUFFICIENT_EVIDENCE_TOOL_STRIP_BYTES
           // Nudge-ignored escalation (audit a438ef4a): the researcher got the
           // soft "answer now" nudge at iteration 5 and kept gathering for 8
           // more iterations (5.5 min) without ever reaching the 12K emergency
@@ -9554,7 +9567,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         const lastTR = toolResults[toolResults.length - 1]!;
         lastTR.content +=
           "\n\n[✓ EVIDENCE COMPLETE] You now have approximately " +
-          cumulativeUsefulEvidenceBytes + " characters of useful tool output. " +
+          evidenceBytes + " characters of useful tool output. " +
           "Evidence-gathering tools are disabled for the rest of this run. " +
           "Write the final answer now from the collected evidence. Do not call search, fetch, browser, or delegation tools again.";
         logAudit(
@@ -9562,11 +9575,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           {
             agentName: opts.agentName,
             reason: "sufficient_evidence_tools_stripped",
-            usefulEvidenceBytes: cumulativeUsefulEvidenceBytes,
+            usefulEvidenceBytes: evidenceBytes,
             strippedToolNames,
             shareFindinCallCount,
             iterations,
-            nudgeIgnoredEscalation: cumulativeUsefulEvidenceBytes < SUFFICIENT_EVIDENCE_TOOL_STRIP_BYTES,
+            nudgeIgnoredEscalation: evidenceBytes < SUFFICIENT_EVIDENCE_TOOL_STRIP_BYTES,
             evidenceIterationsSinceNudge,
           },
           { sessionId: subSessionId, severity: "info" },
@@ -9601,7 +9614,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       } else if (
         !sufficiencySynthesisNudged
         && !cascadeSynthesisForced
-        && cumulativeUsefulEvidenceBytes >= SUFFICIENT_EVIDENCE_NUDGE_BYTES
+        && evidenceBytes >= SUFFICIENT_EVIDENCE_NUDGE_BYTES
         && toolResults.length > 0
         && toolNames.some((name) => EVIDENCE_GATHERING_TOOL_NAMES.has(name))
       ) {
@@ -9609,7 +9622,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         const lastTR = toolResults[toolResults.length - 1]!;
         lastTR.content +=
           "\n\n[✓ EVIDENCE SUFFICIENT] You have gathered approximately " +
-          cumulativeUsefulEvidenceBytes + " characters of useful tool output. " +
+          evidenceBytes + " characters of useful tool output. " +
           "Before calling any more tools, ask yourself: do I really need MORE data, " +
           "or can I answer the user's question NOW from what I already have? " +
           "Default to answering. Only call another tool if a SPECIFIC, NAMED fact is still missing.";
@@ -9618,7 +9631,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           {
             agentName: opts.agentName,
             reason: "sufficient_evidence",
-            usefulEvidenceBytes: cumulativeUsefulEvidenceBytes,
+            usefulEvidenceBytes: evidenceBytes,
             iterations,
           },
           { sessionId: subSessionId, severity: "info" },
