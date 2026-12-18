@@ -4,7 +4,8 @@
  *
  * The server marks the arguments that name files with `x-file` in its input schema: "input" (a file
  * it reads; a path or a list of paths), "output" (a file it writes) or "output-dir" (a folder it
- * writes into). Each input is read from the workspace and sent in the request's `_meta` under
+ * writes into). Each input is read from the workspace (an upload from the upload store, where it
+ * lives under the s3 backend) and sent in the request's `_meta` under
  * FILES_META (path -> base64). Each output comes back as an embedded resource `workspace:<path>`
  * and is written here, under generated/ as every tool's writes are. The output arguments are set to
  * the path the file will really have before the call, so the server's answer names that path; a
@@ -57,8 +58,8 @@ const readableSize = (bytes: number): string =>
 
 /**
  * The call as the server gets it: inputs read, outputs placed. Refused, before anything is sent,
- * when an input is missing, the inputs are too large together, a path leaves the workspace, or an
- * output exists and the call does not say `overwrite: true`.
+ * when an input is missing or names protected data, the inputs are too large together, a path
+ * leaves the workspace, or an output exists and the call does not say `overwrite: true`.
  */
 export async function prepareCarriedCall(
   args: Record<string, unknown>,
@@ -72,6 +73,7 @@ export async function prepareCarriedCall(
   const workspace = ctx?.workspacePath;
   if (!workspace) return fail("This tool works on workspace files, and this call has no workspace.");
   let total = 0;
+  const tooLarge = `The files of this call are larger than ${readableSize(maxBytes)} together.`;
   try {
     for (const [name, role] of roles) {
       const value = args[name];
@@ -82,12 +84,26 @@ export async function prepareCarriedCall(
         for (const path of paths) {
           if (typeof path !== "string" || !path.trim()) return fail(`${name}: expected a workspace path, got ${JSON.stringify(path)}.`);
           const { resolved, relativePath } = resolvePathWithinWorkspace(path.trim(), workspace);
-          const info = await stat(resolved).catch(() => undefined);
-          if (!info?.isFile()) return fail(`${name}: there is no file ${relativePath} in the workspace.`);
           if (!(relativePath in call.files)) {
-            total += info.size;
-            if (total > maxBytes) return fail(`The files of this call are larger than ${readableSize(maxBytes)} together.`);
-            call.files[relativePath] = (await readFile(resolved)).toString("base64");
+            // The file tools' denylist (secrets, runtime state, a link to either): what read_file
+            // may not read is not sent to a service either. Loaded on use, as the upload store does.
+            const { guardPath } = await import("../tools/filesystem.js");
+            if (!guardPath(path.trim(), workspace).safe) return fail(`${name}: ${relativePath} is protected workspace data.`);
+            const info = await stat(resolved).catch(() => undefined);
+            let bytes: Uint8Array | null = null;
+            if (info?.isFile()) {
+              if (total + info.size > maxBytes) return fail(tooLarge);
+              bytes = await readFile(resolved);
+            } else {
+              // Under `storage.backend: "s3"` (the compose default) an upload lives only in the
+              // object store, never on the workspace disk; it is read from the caller's own root.
+              const { getUpload } = await import("../storage/object-store.js");
+              bytes = await getUpload(relativePath);
+            }
+            if (!bytes) return fail(`${name}: there is no file ${relativePath} in the workspace.`);
+            total += bytes.byteLength;
+            if (total > maxBytes) return fail(tooLarge);
+            call.files[relativePath] = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
           }
           placed.push(relativePath);
         }
