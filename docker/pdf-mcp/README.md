@@ -10,7 +10,7 @@ PDF tools as an MCP server: create, fill forms, edit pages, stamp, protect, sign
 | `pdf_pages` / `pdf_merge` / `pdf_split` | keep, reorder, delete, turn pages; join; split |
 | `pdf_stamp` | text or a picture: stamps, watermarks, page numbers, notes beside a word |
 | `pdf_protect` / `pdf_unprotect` | AES-256 password and restrictions |
-| `pdf_sign` | visible signature (picture, name, time) plus a PAdES signature; keeps earlier signatures valid |
+| `pdf_sign` | visible signature (picture, name, time) plus a PAdES signature; keeps earlier signatures valid; refuses a box that would cover something on the page, upright on turned pages |
 | `pdf_verify_signatures` | intact, valid, trusted, coverage, changes after signing (offline) |
 | `pdf_redact` | remove texts, patterns or areas for good; checks the result again |
 | `pdf_render_page` | a page as a picture |
