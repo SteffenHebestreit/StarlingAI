@@ -453,7 +453,9 @@ registerTool({
     log.info({ path: target.relativePath, bytes: bytes.length }, "mail_save_attachment wrote the attachment");
     return ok(
       `Saved attachment ${index} of message ${uid}, ${filename} (${contentType}, ${formatBytes(bytes.length)}), to ${target.relativePath}. Read it with extract_file_content and that path.`,
-      { path: target.relativePath, filename, contentType, size: bytes.length },
+      // savedPath: a file this call wrote, which the run counts as written; no outputPath, as the
+      // attachment is no deliverable of the turn to attach to its reply or to probe.
+      { path: target.relativePath, savedPath: target.relativePath, filename, contentType, size: bytes.length },
     );
   },
 });

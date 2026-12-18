@@ -14,8 +14,8 @@
  *
  * Requires per-call approval because it modifies existing documents.
  */
-import { existsSync, statSync } from "node:fs";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { writeFile, mkdir } from "node:fs/promises";
 import { dirname, extname } from "node:path";
 import {
   PDFDocument,
@@ -28,6 +28,7 @@ import {
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import { overwriteRefusal, resolvePathWithinWorkspace } from "./workspace-path.js";
+import { readWorkspaceFileOrUpload } from "./workspace-or-upload.js";
 
 const log = childLogger("tool:pdf-forms");
 
@@ -111,14 +112,16 @@ registerTool({
       return fail("input_path must be within the workspace");
     }
 
-    if (!existsSync(resolvedInput)) return fail(`Input file not found: ${inputPathArg}`);
-    const stat = statSync(resolvedInput);
-    if (stat.isDirectory()) return fail("input_path is a directory, not a PDF file");
-    if (stat.size > MAX_PDF_BYTES) {
-      return fail(`Input PDF is too large (${stat.size} bytes > ${MAX_PDF_BYTES} byte limit)`);
-    }
     if (extname(resolvedInput).toLowerCase() !== ".pdf") {
       return fail("input_path must be a .pdf file");
+    }
+    // A form the person sent in the chat is an upload, on no disk under the object store.
+    const input = await readWorkspaceFileOrUpload(inputPathArg, ctx.workspacePath, { maxBytes: MAX_PDF_BYTES });
+    if (!input.ok) {
+      if (input.reason === "directory") return fail("input_path is a directory, not a PDF file");
+      if (input.reason === "too_large") return fail(`Input PDF is too large (${input.size} bytes > ${MAX_PDF_BYTES} byte limit)`);
+      if (input.reason === "protected") return fail("input_path must be a non-protected file within the workspace");
+      return fail(`Input file not found: ${inputPathArg}`);
     }
 
     // Derive output path
@@ -150,8 +153,7 @@ registerTool({
     // Load PDF
     let pdfDoc: PDFDocument;
     try {
-      const pdfBytes = await readFile(resolvedInput);
-      pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: false });
+      pdfDoc = await PDFDocument.load(input.bytes, { ignoreEncryption: false });
     } catch (err) {
       log.error({ err, relativeInput }, "pdf_fill: failed to load PDF");
       return fail(`Failed to load PDF: ${String(err)}`);
@@ -305,20 +307,21 @@ registerTool({
       return fail("path must be within the workspace");
     }
 
-    if (!existsSync(resolvedInput)) return fail(`File not found: ${inputPathArg}`);
-    const stat = statSync(resolvedInput);
-    if (stat.isDirectory()) return fail("path is a directory");
-    if (stat.size > MAX_PDF_BYTES) {
-      return fail(`File too large (${stat.size} bytes > ${MAX_PDF_BYTES} byte limit)`);
-    }
     if (extname(resolvedInput).toLowerCase() !== ".pdf") {
       return fail("path must be a .pdf file");
+    }
+    // A form the person sent in the chat is an upload, on no disk under the object store.
+    const input = await readWorkspaceFileOrUpload(inputPathArg, ctx.workspacePath, { maxBytes: MAX_PDF_BYTES });
+    if (!input.ok) {
+      if (input.reason === "directory") return fail("path is a directory");
+      if (input.reason === "too_large") return fail(`File too large (${input.size} bytes > ${MAX_PDF_BYTES} byte limit)`);
+      if (input.reason === "protected") return fail("path must be a non-protected file within the workspace");
+      return fail(`File not found: ${inputPathArg}`);
     }
 
     let pdfDoc: PDFDocument;
     try {
-      const pdfBytes = await readFile(resolvedInput);
-      pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: false });
+      pdfDoc = await PDFDocument.load(input.bytes, { ignoreEncryption: false });
     } catch (err) {
       return fail(`Failed to load PDF: ${String(err)}`);
     }

@@ -1254,4 +1254,21 @@ RESULTS:
     expect(classifyPostOrchestrationDisposition(planResult({ failed: 0, manual: 1, pending: 1 })))
       .toBe("continue");
   });
+
+  it("counts a failed step once, in the call that ran it, not in the orchestrator's own bookkeeping", () => {
+    // Session 305ed021 (2026-12-18): the plan's signing step failed; the orchestrator then marked
+    // its own step done with execute_plan({completed}), which ran nothing. Its report still listed
+    // the failed step, read as a second consecutive delegation failure, and the warden ended the turn.
+    const failedStep = { outstandingSteps: [{ id: "s2", status: "failed" }] };
+    expect(classifyPostOrchestrationDisposition(planResult({ failed: 1, executed: ["s1", "s2"], nestedCalls: [{ tool: "delegate_to_agent" }], ...failedStep })))
+      .toBe("failure");
+    expect(classifyPostOrchestrationDisposition(planResult({ failed: 1, executed: [], nestedCalls: [], ...failedStep })))
+      .toBe("none");
+    // A later call that ran another step, which succeeded, is that step's result.
+    expect(classifyPostOrchestrationDisposition(planResult({ failed: 1, executed: ["s4"], nestedCalls: [{ tool: "delegate_to_agent" }], ...failedStep })))
+      .toBe("synthesize");
+    // The step retried and failed again is a failure again.
+    expect(classifyPostOrchestrationDisposition(planResult({ failed: 1, executed: ["s2"], nestedCalls: [{ tool: "delegate_to_agent" }], ...failedStep })))
+      .toBe("failure");
+  });
 });

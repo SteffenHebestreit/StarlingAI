@@ -9,10 +9,9 @@
  * it is never written to the workspace and never shown.
  */
 import { randomBytes } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
 import { createSecureContext } from "node:tls";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
-import { resolvePathWithinWorkspace } from "./workspace-path.js";
+import { readWorkspaceFileOrUpload } from "./workspace-or-upload.js";
 import { getConfig } from "../config/loader.js";
 import { deleteCredential, getCredential, setCredential } from "../credentials/store.js";
 import { personalCredentialName } from "../mcp/personal-meta.js";
@@ -47,17 +46,16 @@ function signingService(): { server: string; credential: string } | undefined {
 async function readWorkspaceFile(path: unknown, what: string, maxBytes: number, ctx: ToolContext | undefined): Promise<Buffer | string> {
   if (typeof path !== "string" || !path.trim()) return `${what}: a workspace path is needed.`;
   if (!ctx?.workspacePath) return "This call has no workspace to read from.";
-  let resolved: string;
-  let relativePath: string;
-  try {
-    ({ resolved, relativePath } = resolvePathWithinWorkspace(path.trim(), ctx.workspacePath));
-  } catch (err) {
-    return `${what}: ${err instanceof Error ? err.message : String(err)}`;
+  // A picture or certificate the person sent in the chat is an upload: under the object store it is
+  // on no disk, and read from the disk alone it was "no file" (session 305ed021, 2026-12-18).
+  const read = await readWorkspaceFileOrUpload(path, ctx.workspacePath, { maxBytes });
+  if (read.ok) return read.bytes;
+  switch (read.reason) {
+    case "escapes": return `${what}: ${path.trim()} is not a path within the workspace.`;
+    case "protected": return `${what}: ${read.relativePath} is protected workspace data.`;
+    case "too_large": return `${what}: ${read.relativePath} is larger than ${Math.floor(maxBytes / 1024)} KB.`;
+    default: return `${what}: there is no file ${read.relativePath} in the workspace.`;
   }
-  const info = await stat(resolved).catch(() => undefined);
-  if (!info?.isFile()) return `${what}: there is no file ${relativePath} in the workspace.`;
-  if (info.size > maxBytes) return `${what}: ${relativePath} is larger than ${Math.floor(maxBytes / 1024)} KB.`;
-  return readFile(resolved);
 }
 
 /** A PNG or JPEG, base64; or why not. */

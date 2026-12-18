@@ -13,10 +13,11 @@
  * time zone goes along too (TIME_ZONE_META), where their browser reported one: such a server's
  * own clock is UTC, and a time it writes into a document is read by the person.
  */
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import type { ToolContext } from "../tools/registry.js";
 import { overwriteGuard, resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "../tools/workspace-path.js";
+import { readWorkspaceFileOrUpload } from "../tools/workspace-or-upload.js";
 
 export const FILES_META = "starlingai/files";
 export const TIME_ZONE_META = "starlingai/time_zone";
@@ -83,27 +84,19 @@ export async function prepareCarriedCall(
         const placed: string[] = [];
         for (const path of paths) {
           if (typeof path !== "string" || !path.trim()) return fail(`${name}: expected a workspace path, got ${JSON.stringify(path)}.`);
-          const { resolved, relativePath } = resolvePathWithinWorkspace(path.trim(), workspace);
+          const { relativePath } = resolvePathWithinWorkspace(path.trim(), workspace);
           if (!(relativePath in call.files)) {
-            // The file tools' denylist (secrets, runtime state, a link to either): what read_file
-            // may not read is not sent to a service either. Loaded on use, as the upload store does.
-            const { guardPath } = await import("../tools/filesystem.js");
-            if (!guardPath(path.trim(), workspace).safe) return fail(`${name}: ${relativePath} is protected workspace data.`);
-            const info = await stat(resolved).catch(() => undefined);
-            let bytes: Uint8Array | null = null;
-            if (info?.isFile()) {
-              if (total + info.size > maxBytes) return fail(tooLarge);
-              bytes = await readFile(resolved);
-            } else {
-              // Under `storage.backend: "s3"` (the compose default) an upload lives only in the
-              // object store, never on the workspace disk; it is read from the caller's own root.
-              const { getUpload } = await import("../storage/object-store.js");
-              bytes = await getUpload(relativePath);
+            // The file tools' denylist (secrets, runtime state, a link to either) holds: what read_file
+            // may not read is not sent to a service either. Under `storage.backend: "s3"` (the
+            // compose default) an upload lives only in the object store, read from there.
+            const read = await readWorkspaceFileOrUpload(path, workspace, { maxBytes: maxBytes - total });
+            if (!read.ok) {
+              if (read.reason === "protected") return fail(`${name}: ${relativePath} is protected workspace data.`);
+              if (read.reason === "too_large") return fail(tooLarge);
+              return fail(`${name}: there is no file ${relativePath} in the workspace.`);
             }
-            if (!bytes) return fail(`${name}: there is no file ${relativePath} in the workspace.`);
-            total += bytes.byteLength;
-            if (total > maxBytes) return fail(tooLarge);
-            call.files[relativePath] = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+            total += read.bytes.byteLength;
+            call.files[relativePath] = read.bytes.toString("base64");
           }
           placed.push(relativePath);
         }

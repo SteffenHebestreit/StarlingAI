@@ -173,12 +173,19 @@ export function lastAssistantReplyText(history: readonly { role: string; content
  * Synchronous on purpose: it runs at the start of every turn, and a turn must not wait for a
  * module to load. The gateway loads the detector at boot; before that has happened (a CLI's first
  * turn) this is undefined and fixed text uses the configured default.
+ *
+ * Where what the person typed is known (`userWords`, RunTurnOptions.userWords), only that is read.
+ * The web chat puts an attachment's analysis, written in English by a model, in front of the typed
+ * words, and read as a whole a request typed in German under an image analysis made every
+ * status line of the turn English (session 0184a3fc, 2026-12-18). Typed words with no language of
+ * their own, or none (a picture sent alone), go by the previous reply, as a bare "ok" does.
  */
 export function detectTurnUserLanguage(
   userMessage: string,
   history: readonly { role: string; content: string | null }[],
+  userWords?: string,
 ): string | undefined {
-  return detectTextLanguage(userMessage)?.name ?? detectTextLanguage(lastAssistantReplyText(history))?.name;
+  return detectTextLanguage(userWords ?? userMessage)?.name ?? detectTextLanguage(lastAssistantReplyText(history))?.name;
 }
 
 /**
