@@ -62,6 +62,10 @@ def stamp(
     else:
         targets = sorted(set(parse_pages(pages, count)))
 
+    # A box is the picture's room: given no size of its own, the picture fills it (proportions kept)
+    # above any text the box carries, resting on its lower edge. Sized 40 mm as without a box, a
+    # signature put into a 47 x 22 mm box over its line hung 5 mm above that line (2026-12-18).
+    fills_box = picture is not None and box is not None and width_mm is None and height_mm is None
     today = now_in(time_zone).strftime("%d.%m.%Y")
     writer = pypdf.PdfWriter(clone_from=reader)
     for index in targets:
@@ -101,9 +105,15 @@ def stamp(
         overlay.setStrokeColorRGB(*rgb)
         top = h / 2
         if picture is not None:
-            img_h = (height_mm or 0) * MM
-            img_w = min(w, (width_mm or 0) * MM)
-            overlay.drawImage(picture, -img_w / 2, top - img_h, img_w, img_h, mask="auto", preserveAspectRatio=True, anchor="c")
+            if fills_box:
+                img_w, img_h = w, h - text_h - 2 * pad
+                if img_h <= 0:
+                    raise PdfToolError("the box leaves no room for the picture above its text: make it taller")
+            else:
+                img_h = (height_mm or 0) * MM
+                img_w = min(w, (width_mm or 0) * MM)
+            overlay.drawImage(picture, -img_w / 2, top - img_h, img_w, img_h, mask="auto", preserveAspectRatio=True,
+                              anchor="s" if fills_box else "c")
             top -= img_h
         if lines:
             overlay.setFont(font, font_size)

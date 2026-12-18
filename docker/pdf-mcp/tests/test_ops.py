@@ -129,6 +129,44 @@ def test_image_stamp(letter_pdf, signature_png):
     assert "/XObject" in page["/Resources"]
 
 
+@pytest.mark.parametrize("rotation", [0, 90, 270])
+def test_image_fills_its_box_on_any_turned_page(rotation):
+    """A scanner stores a page landscape and turns it to be read portrait. A picture put into a box
+    on such a page fills that box as the reader sees it, resting on its lower edge (a signature on
+    its line), whatever the turn."""
+    import pypdfium2 as pdfium
+    from PIL import Image, ImageOps
+    from reportlab.lib.pagesizes import A4
+
+    width, height = A4 if rotation in (0, 180) else (A4[1], A4[0])
+    writer = pypdf.PdfWriter()
+    page = writer.add_blank_page(width=width, height=height)
+    if rotation:
+        page.rotate(rotation)
+    scan = io.BytesIO()
+    writer.write(scan)
+    picture = io.BytesIO()
+    Image.new("RGB", (600, 200), (20, 30, 120)).save(picture, format="PNG")  # 3:1, wider than the box
+
+    data, _ = stamp.stamp(scan.getvalue(), image=picture.getvalue(), pages="1", box=[140, 261, 47, 22])
+
+    scale = 4
+    shown = pdfium.PdfDocument(data)[0].render(scale=scale).to_pil().convert("L")
+    mm = 72 / 25.4 * scale
+    assert (round(shown.width / mm), round(shown.height / mm)) == (210, 297)
+    left, top, right, bottom = (edge / mm for edge in ImageOps.invert(shown).point(lambda v: 255 if v > 60 else 0).getbbox())
+    # The box's whole width; 47 / 3 mm tall, so on the box's lower edge it starts 22 - 15.7 mm down.
+    assert left == pytest.approx(140, abs=0.5) and right == pytest.approx(187, abs=0.5)
+    assert bottom == pytest.approx(283, abs=0.5) and top == pytest.approx(283 - 47 / 3, abs=0.5)
+
+
+def test_image_and_text_share_a_box(letter_pdf, signature_png):
+    data, _ = stamp.stamp(letter_pdf, image=signature_png, text="Mira Lindqvist", pages="1", box=[20, 20, 60, 30])
+    assert "Mira Lindqvist" in text_of(data, 0)
+    with pytest.raises(PdfToolError, match="no room for the picture"):
+        stamp.stamp(letter_pdf, image=signature_png, text="Eins\nZwei\nDrei", font_size=24, pages="1", box=[20, 20, 60, 25])
+
+
 def test_protect_and_unprotect(letter_pdf):
     data, note = security.protect(letter_pdf, open_password="geheim-42", owner_password="owner-42")
     assert "asks for a password" in note
