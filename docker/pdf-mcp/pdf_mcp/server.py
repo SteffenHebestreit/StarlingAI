@@ -274,7 +274,7 @@ async def pdf_stamp(
     image_path: Annotated[str | None, _in("A PNG or JPEG to place, e.g. a logo or a stamp picture.")] = None,
     pages: PageSpec = None, position: Position = None, box: Box = None,
     anchor_text: AnchorText = None, anchor_place: AnchorPlace = None,
-    width_mm: Annotated[float | None, Field(description="Width of the picture in mm (default 40).")] = None,
+    width_mm: Annotated[float | None, Field(description="Width of the picture in mm (default 40; given a box and no size, the picture fills the box).")] = None,
     height_mm: Annotated[float | None, Field(description="Height of the picture in mm (default from its aspect ratio).")] = None,
     font_size: Annotated[float, Field(description="Text size in points.")] = 12,
     color: Annotated[str | None, Field(description="Text colour: a name (red, gray, blue ...) or #rrggbb.")] = None,
