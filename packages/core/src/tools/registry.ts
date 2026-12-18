@@ -40,6 +40,14 @@ export interface ToolHandler {
    */
   refuse?: (args: Record<string, unknown>, context: ToolContext) => string | undefined | Promise<string | undefined>;
   /**
+   * What a person deciding this call is shown beside its arguments, read when they are asked: what
+   * the arguments only point to. mail_send_draft's one argument is a draft id, and the approval card
+   * showed that id, not who the mail goes to or which files go with it. The consent check under
+   * --auto reads the same. Its keys never replace an argument's; nothing, or a throw, leaves the
+   * arguments alone. The call itself still runs with its arguments.
+   */
+  approvalView?: (args: Record<string, unknown>, context: ToolContext) => Promise<Record<string, unknown> | undefined>;
+  /**
    * E20: Free-form description used only for embedding-based rerank.
    * When unset the reranker falls back to `description`.  Use this to add
    * paraphrases, synonyms, and example tasks that help route
@@ -1153,6 +1161,22 @@ function requesterCardApproval(
   return { approval: { via: "requester", ...(sender.identity ? { approvedBy: sender.identity } : {}), approverRole: sender.role } };
 }
 
+/**
+ * A call's arguments as the person deciding it sees them: with what the tool's approvalView adds
+ * under keys the arguments do not use. Only the arguments when the tool has no view, the view
+ * gives nothing or it fails: the person is still asked, about the call as it stands.
+ */
+async function approvalShownArgs(handler: ToolHandler, args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
+  if (!handler.approvalView) return args;
+  try {
+    const view = await handler.approvalView(args, context);
+    return view ? { ...view, ...args } : args;
+  } catch (err) {
+    registryLog.warn({ err, tool: handler.name }, "approvalView failed: the person is shown the arguments alone");
+    return args;
+  }
+}
+
 export async function executeTool(
   name: string,
   args: Record<string, unknown>,
@@ -1285,9 +1309,11 @@ export async function executeTool(
   // person, marked as a humanInLoopStep so auto-approval passes it on instead of answering it.
   const personApproves = requiresApproval && (def.approval !== undefined
     || (context.approvalCallback !== undefined && !isAutoApprovingCallback(context.approvalCallback)));
+  // The call as the person and the consent check see it (ToolHandler.approvalView).
+  const shownArgs = requiresApproval || isExternalMutation ? await approvalShownArgs(handler, args, context) : args;
   const consent = requiresApproval && !def.approval && !context.approvalCallback
     ? { kind: "proceed" as const } // refused below: nobody could be asked anyway
-    : await consentGate(name, args, {
+    : await consentGate(name, shownArgs, {
       externalMutation: isExternalMutation,
       requiresApproval,
       personApproves,
@@ -1321,7 +1347,7 @@ export async function executeTool(
     if (context.approvalCallback) {
       let approved: boolean;
       try {
-        approved = await context.approvalCallback(name, args, {
+        approved = await context.approvalCallback(name, shownArgs, {
           humanInLoopStep: sceneRequiresApproval || consentAsks,
           ...(consent.kind === "ask_person" ? { reason: consent.question } : {}),
         });

@@ -442,6 +442,22 @@ export class MailAccountClient {
     }
   }
 
+  /**
+   * Files a sent mail into the account's Sent folder, marked read. Null when the account has no
+   * Sent folder: none is made up, the caller reports the copy as not filed.
+   */
+  async appendToSent(message: Buffer): Promise<{ mailbox: string } | null> {
+    await this.connect();
+    try {
+      const mailbox = this.findMailboxByRole("sent");
+      if (!mailbox) return null;
+      await this.client!.append(mailbox, message, ["\\Seen"]);
+      return { mailbox };
+    } finally {
+      await this.disconnect();
+    }
+  }
+
   async deleteMailbox(path: string): Promise<MailboxDeleteResult> {
     await this.connect();
     try {

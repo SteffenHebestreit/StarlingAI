@@ -14,6 +14,11 @@ export interface MailSmtpConfig extends MailAccountAuthConfig {
   port: number;
   secure: boolean;
   from?: string;
+  /**
+   * File a copy of each sent mail into the account's Sent folder (default on). Off for a provider
+   * that files mail sent over its SMTP server itself (Gmail, Outlook.com), else it lands there twice.
+   */
+  saveToSent?: boolean;
 }
 
 export interface DavCredentials {
@@ -154,6 +159,18 @@ export interface MailSummary extends MessageRef {
   textPreview: string;
 }
 
+/**
+ * A file a draft carries. Its content is kept until the draft is sent and dropped then: a sent
+ * draft keeps the name and the size, not a second copy of every file it sent.
+ */
+export interface DraftAttachment {
+  filename: string;
+  contentType: string;
+  /** Bytes, decoded. */
+  size: number;
+  contentBase64?: string;
+}
+
 export interface DraftRecord {
   id: string;
   accountId: string;
@@ -163,7 +180,13 @@ export interface DraftRecord {
   subject: string;
   textBody: string;
   htmlBody?: string;
+  /** The message this draft answers. */
   replyTo?: MessageRef;
+  /** That message's Message-ID, read when replyTo was set: the reply's In-Reply-To. */
+  inReplyTo?: string;
+  /** Its thread's References, its own Message-ID last: the reply's References. */
+  references?: string[];
+  attachments?: DraftAttachment[];
   status: "draft" | "sent";
   createdAt: string;
   updatedAt: string;
