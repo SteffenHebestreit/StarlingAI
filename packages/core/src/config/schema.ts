@@ -810,12 +810,36 @@ export type A2AConfig = z.infer<typeof A2ASchema>;
 
 // ─── MCP Server configuration ────────────────────────────────────────────────
 
+/** How the gateway bridges a server's tools, whatever its transport (mcp/registry.ts). */
+const McpBridgeOptions = {
+  /**
+   * The server does not see the workspace (a service in its own container): the files its tools
+   * name are sent with each call and the files it writes come back in the answer
+   * (mcp/carry-files.ts). Its input schema marks those arguments with `x-file`.
+   */
+  carryFiles: z.union([z.boolean(), z.object({ maxBytes: z.number().int().min(1024).max(512 * 1024 * 1024) })]).optional(),
+  /** How long one call may take, for a server whose jobs outlast the SDK's 60 s. */
+  callTimeoutMs: z.number().int().min(1000).max(900_000).optional(),
+  /**
+   * Credentials sent with a call in its `_meta`, by key: the calling person's own, stored as
+   * `<credential>:<their segment>` (or `<credential>` with one user), only for the listed tools
+   * (mcp/personal-meta.ts). Nobody else's is ever sent.
+   */
+  personalMeta: z.record(z.string(), z.object({
+    credential: z.string().min(1),
+    tools: z.array(z.string()).min(1),
+  })).optional(),
+  /** Tools the server offers that are not bridged (the gateway may still call them itself). */
+  excludeTools: z.array(z.string()).optional(),
+};
+
 export const McpStdioServerSchema = z.object({
   transport: z.literal("stdio"),
   command: z.string().min(1),
   args: z.array(z.string()).default([]),
   env: z.record(z.string(), z.string()).optional(),
   autoStart: z.boolean().default(true),
+  ...McpBridgeOptions,
 });
 
 export const McpDockerRunServerSchema = z.object({
@@ -828,6 +852,7 @@ export const McpDockerRunServerSchema = z.object({
   /** Extra host mappings injected as --add-host=host:ip (e.g. ["myhost.internal:192.168.1.50"]) */
   addHosts: z.array(z.string()).default([]),
   autoStart: z.boolean().default(true),
+  ...McpBridgeOptions,
 });
 
 export const McpDockerExecServerSchema = z.object({
@@ -835,6 +860,7 @@ export const McpDockerExecServerSchema = z.object({
   container: z.string().min(1),   // name or ID of a running container
   args: z.array(z.string()).default([]),
   autoStart: z.boolean().default(true),
+  ...McpBridgeOptions,
 });
 
 export const McpHttpServerSchema = z.object({
@@ -843,6 +869,7 @@ export const McpHttpServerSchema = z.object({
   protocol: z.enum(["streamable", "legacy-jsonrpc"]).default("streamable"),
   headers: z.record(z.string(), z.string()).optional(),
   autoStart: z.boolean().default(true),
+  ...McpBridgeOptions,
 });
 
 export const McpTcpServerSchema = z.object({
@@ -850,6 +877,7 @@ export const McpTcpServerSchema = z.object({
   host: z.string().default("host.docker.internal"),
   port: z.number().int().min(1).max(65535),
   autoStart: z.boolean().default(true),
+  ...McpBridgeOptions,
 });
 
 export const McpServerConfigSchema = z.discriminatedUnion("transport", [

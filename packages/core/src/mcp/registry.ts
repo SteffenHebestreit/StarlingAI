@@ -11,10 +11,14 @@ import Jimp from "jimp";
 import { cleanupConfiguredDockerMcpContainers, connectMcpServer, type McpClientConnection } from "./client.js";
 import { drainBrowserContextPool, leasePooledPlaywrightConnection, type PooledPlaywrightLease } from "./browser-pool.js";
 import { BLENDER_NOT_DRAWING, BLENDER_PIXEL_TOOLS, blenderWindowDraws } from "./blender-window.js";
+import { FILES_META, TIME_ZONE_META, fileArguments, keepCarriedOutputs, prepareCarriedCall, type CarriedCall } from "./carry-files.js";
+import { personalMetaFor } from "./personal-meta.js";
 import { registerTool, unregisterTool, warmToolEmbeddings, type ToolContext, type ToolResult } from "../tools/registry.js";
 import { resolveWorkspaceWritePath } from "../tools/workspace-path.js";
 import { decodesWithinDeclaredSize, readImageHeaderSize } from "../multimodal/image-generation.js";
 import { getConfig } from "../config/loader.js";
+import { currentRequestContext } from "../runtime/request-context.js";
+import { validTimeZone } from "../runtime/user-time.js";
 import { childLogger } from "../logger.js";
 import { logAudit } from "../audit/logger.js";
 import { markRuntimeComponentAttempt, markRuntimeComponentFailure, markRuntimeComponentSuccess } from "../runtime/status.js";
@@ -248,10 +252,32 @@ function _registerBridgedTool(
 ): string {
   // Sanitize: only allow alphanumeric + underscore in the compound name
   const safeName = `mcp__${serverName.replace(/[^a-z0-9_]/gi, "_")}__${mcpToolName.replace(/[^a-z0-9_]/gi, "_")}`;
+  const fileRoles = fileArguments(inputSchema);
 
   try {
     const bridged = {
       async execute(args: Record<string, unknown>, ctx?: ToolContext): Promise<ToolResult> {
+        // A server that does not see the workspace gets the files the call names with it, and
+        // sends back the files it writes (mcp/carry-files.ts); one that is given a person's
+        // credentials gets that person's own (mcp/personal-meta.ts).
+        const cfg = getConfig().mcp?.servers?.[serverName];
+        const sentMeta: Record<string, unknown> = {};
+        let carried: CarriedCall | undefined;
+        if (cfg?.carryFiles) {
+          const prepared = await prepareCarriedCall(args, fileRoles, ctx, typeof cfg.carryFiles === "object" ? cfg.carryFiles.maxBytes : undefined);
+          if (!prepared.ok) return { success: false, output: "", error: prepared.error, rejectedBeforeEffect: true };
+          carried = prepared.value;
+          sentMeta[FILES_META] = carried.files;
+          const timeZone = validTimeZone(currentRequestContext()?.userTimeZone);
+          if (timeZone) sentMeta[TIME_ZONE_META] = timeZone;
+        }
+        try {
+          Object.assign(sentMeta, personalMetaFor(cfg?.personalMeta, serverName, mcpToolName));
+        } catch (err) {
+          return { success: false, output: "", error: `The caller's credentials for ${serverName} could not be read: ${err instanceof Error ? err.message : String(err)}`, rejectedBeforeEffect: true };
+        }
+        const callArgs = carried?.args ?? args;
+        const callOptions = cfg?.callTimeoutMs ? { timeout: cfg.callTimeoutMs } : undefined;
         const runCall = async (connection: McpClientConnection) =>
           // Wrap the remote call in its own span so an external MCP server's
           // latency is visible in the trace even if it ignores `_meta`, and
@@ -267,12 +293,12 @@ function _registerBridgedTool(
               ...genAi.toolAttributes(mcpToolName),
             },
             async () => {
-              const meta = traceContextCarrier();
+              const meta = { ...traceContextCarrier(), ...sentMeta };
               const result = await connection.client.callTool({
                 name: mcpToolName,
-                arguments: args,
-                ...(meta ? { _meta: meta } : {}),
-              });
+                arguments: callArgs,
+                ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
+              }, undefined, callOptions);
               const parts = (result.content ?? []) as McpContentPart[];
               // Playwright's pictures stay in the answer: its guard reads the page a screenshot
               // shows only after the call, and a file kept before that check would hold an
@@ -281,11 +307,28 @@ function _registerBridgedTool(
                 const output = parts.map(c => (c.type === "text" ? (c.text ?? "") : JSON.stringify(c))).join("\n");
                 return { success: true as const, output, metadata: { mcpServer: serverName, mcpTool: mcpToolName } };
               }
-              const { output, artifacts } = await readMcpAnswer(parts, serverName, mcpToolName, ctx);
+              // The server said the call failed: the agent reads its reason as a failure, not as an
+              // answer to work from.
+              if (result.isError) {
+                const reason = parts.map((part) => (part.type === "text" ? part.text ?? "" : "")).join("\n").trim();
+                return { success: false as const, output: "", error: reason || `${mcpToolName} failed without saying why.`, metadata: { mcpServer: serverName, mcpTool: mcpToolName } };
+              }
+              let rest = parts;
+              const notes: string[] = [];
+              const kept: Array<Record<string, unknown>> = [];
+              if (carried) {
+                const outputs = await keepCarriedOutputs(parts, carried, ctx);
+                if (!outputs.ok) return { success: false as const, output: "", error: outputs.error, metadata: { mcpServer: serverName, mcpTool: mcpToolName } };
+                rest = outputs.value.rest;
+                notes.push(...outputs.value.notes);
+                kept.push(...outputs.value.artifacts);
+              }
+              const { output, artifacts } = await readMcpAnswer(rest, serverName, mcpToolName, ctx);
+              const all = [...kept, ...artifacts];
               return {
                 success: true as const,
-                output,
-                metadata: { mcpServer: serverName, mcpTool: mcpToolName, ...(artifacts.length > 0 ? { artifacts } : {}) },
+                output: [output, ...notes].filter(Boolean).join("\n"),
+                metadata: { mcpServer: serverName, mcpTool: mcpToolName, ...(all.length > 0 ? { artifacts: all } : {}) },
               };
             },
             SpanKind.CLIENT,
@@ -532,9 +575,14 @@ async function _bridgeServer(name: string, conn: McpClientConnection): Promise<v
   }
   _connections.set(name, conn);
   const toolNames: string[] = [];
+  const excluded = new Set(getConfig().mcp?.servers?.[name]?.excludeTools ?? []);
   for (const tool of conn.tools) {
     if (SESSION_STATE_TOOL_RE.test(tool.name)) {
       log.info({ server: name, tool: tool.name }, "Not bridged: it hands out the browser's session state");
+      continue;
+    }
+    if (excluded.has(tool.name)) {
+      log.info({ server: name, tool: tool.name }, "Not bridged: the server's config excludes it");
       continue;
     }
     toolNames.push(_registerBridgedTool(name, tool.name, tool.description, tool.inputSchema, conn));

@@ -85,4 +85,5 @@ import "./model-switch.js";
 import "./sql.js";
 import "./spreadsheet.js";
 import "./pdf-forms.js";
+import "./pdf-signature.js";
 import "./data-feeds/index.js";

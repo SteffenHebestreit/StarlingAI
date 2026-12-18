@@ -252,6 +252,10 @@ export const ARTIFACT_PRODUCING_TOOLS = new Set([
   "synthesize_speech",
   "generate_chart_html", "generate_mermaid_diagram",
   "spreadsheet_write", "pdf_fill", "pentest_report", "export_evidence_ledger",
+  // The PDF service's tools that write a new PDF (or several) into the workspace.
+  "mcp__pdf__pdf_form_fill", "mcp__pdf__pdf_flatten", "mcp__pdf__pdf_pages", "mcp__pdf__pdf_merge",
+  "mcp__pdf__pdf_split", "mcp__pdf__pdf_stamp", "mcp__pdf__pdf_protect", "mcp__pdf__pdf_unprotect",
+  "mcp__pdf__pdf_redact", "mcp__pdf__pdf_create", "mcp__pdf__pdf_sign",
 ]);
 
 /** The ARTIFACT_PRODUCING_TOOLS that change the workspace without being a deliverable of their own. */

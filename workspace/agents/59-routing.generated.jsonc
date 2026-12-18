@@ -358,6 +358,32 @@
         "labeledAt": "2026-09-19"
       }
     },
+    "document_editor": {
+      "routingGenerated": {
+        "mode": "PRODUCE",
+        "domain": [
+          "authoring"
+        ],
+        "deliverable": [
+          "prose_doc"
+        ],
+        "completes": [
+          "prose_doc"
+        ],
+        "inputModality": [
+          "file_upload"
+        ],
+        "riskTier": "reversible_write",
+        "executionShape": "single_agent",
+        "surface": [
+          "workspace"
+        ],
+        "oneLiner": "Changes PDFs: fills forms, signs, stamps, merges/splits, redacts, protects; renders HTML to PDF. Distinct from document_intake (reads) and content_writer (writes the text).",
+        "sourceHash": "c1c4b3b197bc39ce",
+        "labeledBy": "single label at creation (no second taxonomy); input_modality file_upload keeps it apart from content_writer on plain writing requests",
+        "labeledAt": "2026-12-18"
+      }
+    },
     "document_intake": {
       "routingGenerated": {
         "mode": "GATHER",
@@ -378,10 +404,10 @@
         "surface": [
           "workspace"
         ],
-        "oneLiner": "Extracts exact text/tables/metadata from binary attachments (PDF/DOCX/XLSX/audio/video/eml/ics); first step for uploads.",
-        "sourceHash": "8318f8f3e126e2ce",
-        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
-        "labeledAt": "2026-09-19"
+        "oneLiner": "Extracts exact text/tables/metadata from binary attachments (PDF/DOCX/XLSX/audio/video/eml/ics); first step for uploads. Changes no PDF (document_editor does).",
+        "sourceHash": "3b331c60a983d98a",
+        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated); re-labelled 2026-12-18 when PDF form filling moved to document_editor, verdict unchanged",
+        "labeledAt": "2026-12-18"
       }
     },
     "evidence_analyst": {

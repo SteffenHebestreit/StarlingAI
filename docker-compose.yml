@@ -364,6 +364,29 @@ services:
       retries: 3
       start_period: 20s
 
+  pdf-mcp:
+    # The PDF service (docker/pdf-mcp) behind the gateway's mcp__pdf__* tools: fills forms, signs
+    # (a visible box plus PAdES), checks signatures, stamps, merges, splits, redacts, protects and
+    # typesets PDFs. It sees no workspace and keeps nothing: the gateway sends the files a call
+    # names and writes the files it returns (mcp/carry-files.ts), and a signing call carries the
+    # caller's own signing profile from the credential store. Read-only, internal network only, and
+    # it refuses to start without its token (`pnpm sai setup` or `sai start` generates it).
+    build:
+      context: ./docker/pdf-mcp
+    image: starlingai/pdf-mcp:dev
+    restart: unless-stopped
+    environment:
+      - PDF_MCP_TOKEN=${SAI_PDF_MCP_TOKEN:-}
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+    networks:
+      - starlingai-internal
+
   # ── Document RAG: engram graph-RAG + its Neo4j (GDS) + a TEI reranker ───────
   # Attached/uploaded files are extracted to Markdown by fastapi-mcp-template,
   # then ingested into engram; the gateway retrieves relevant chunks per turn.

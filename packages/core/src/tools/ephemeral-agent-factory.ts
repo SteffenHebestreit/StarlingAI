@@ -62,6 +62,12 @@ const GRANTABLE_TOOLS = new Set([
   "comfyui_catalog", "comfyui_workflow", "comfyui_run",
   // 3D models after they are made: report, repair, size for printing, export.
   "model3d_check", "model3d_process",
+  // The PDF service: read, fill, rearrange, stamp, protect, black out, typeset. Each writes a new
+  // file. Signing stays with document_editor, which asks the person first.
+  "mcp__pdf__pdf_info", "mcp__pdf__pdf_form_fields", "mcp__pdf__pdf_verify_signatures", "mcp__pdf__pdf_render_page",
+  "mcp__pdf__pdf_form_fill", "mcp__pdf__pdf_flatten", "mcp__pdf__pdf_pages", "mcp__pdf__pdf_merge",
+  "mcp__pdf__pdf_split", "mcp__pdf__pdf_stamp", "mcp__pdf__pdf_protect", "mcp__pdf__pdf_unprotect",
+  "mcp__pdf__pdf_redact", "mcp__pdf__pdf_create",
   // Native live-site inspection + read-only web audits, so a temporary agent
   // spun up for an ad-hoc "evaluate site X (optionally against knowledge base Y)"
   // task can actually inspect the running page — not just fetch its HTML. All

@@ -101,6 +101,10 @@ Always allowed; no side effects.
 | `mcp__blender__get_screenshot_of_window_as_json` | — | — | The layout of the user's Blender window (Blender MCP; owner only, guardrails/desktop-blender.ts) |
 | `mcp__blender__search_api_docs` | — | — | Search Blender's Python API documentation (Blender MCP; owner only, guardrails/desktop-blender.ts) |
 | `mcp__blender__search_manual_docs` | — | — | Search Blender's user manual (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__pdf__pdf_form_fields` | — | — | List a PDF form's fields, values, options and positions (PDF service) |
+| `mcp__pdf__pdf_info` | — | — | Report what a PDF holds: pages, text layer, properties, form, signatures, attachments (PDF service) |
+| `mcp__pdf__pdf_render_page` | — | — | Render one PDF page as a picture saved in the workspace (PDF service) |
+| `mcp__pdf__pdf_verify_signatures` | — | — | Check the signatures in a PDF: intact, valid, trusted, changed since (PDF service) |
 | `memory_search` | — | — | Search RAG memory store |
 | `metric_list_tables` | — | — | List available QuestDB time-series tables |
 | `metric_query` | — | — | Run read-only SQL queries against QuestDB time-series data |
@@ -199,6 +203,16 @@ Write operations inside the workspace; session-level consent once.
 | `mcp__blender__jump_to_tab_by_space_type` | — | — | Switch the user's Blender to an editor type (Blender MCP; owner only, guardrails/desktop-blender.ts) |
 | `mcp__blender__jump_to_view3d_object_by_name` | — | — | Frame an object in the user's Blender viewport (Blender MCP; owner only, guardrails/desktop-blender.ts) |
 | `mcp__blender__jump_to_view3d_object_data_by_name` | — | — | Frame an object's data in the user's Blender viewport (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__pdf__pdf_create` | — | — | Typeset Markdown or HTML into a new PDF (PDF service) |
+| `mcp__pdf__pdf_flatten` | — | — | Make a PDF's form fields and comments part of its pages, as a new PDF (PDF service) |
+| `mcp__pdf__pdf_form_fill` | — | — | Fill a PDF form's fields into a new PDF in the workspace (PDF service) |
+| `mcp__pdf__pdf_merge` | — | — | Join PDFs into one new PDF (PDF service) |
+| `mcp__pdf__pdf_pages` | — | — | Reorder, delete or rotate pages into a new PDF (PDF service) |
+| `mcp__pdf__pdf_protect` | — | — | Write a password-protected copy of a PDF (PDF service) |
+| `mcp__pdf__pdf_redact` | — | — | Black out text in a new PDF, removing it from the file (PDF service) |
+| `mcp__pdf__pdf_split` | — | — | Split a PDF into several new PDFs (PDF service) |
+| `mcp__pdf__pdf_stamp` | — | — | Put text, a page number, a watermark or a picture onto pages of a new PDF (PDF service) |
+| `mcp__pdf__pdf_unprotect` | — | — | Write an unprotected copy of a PDF whose password is given (PDF service) |
 | `memory_compact` | — | — | Compact and deduplicate durable workspace memory |
 | `memory_export` | — | — | Mirror durable memory into an Obsidian-style Markdown vault for review |
 | `memory_import` | — | — | Re-ingest edited memory-vault notes back into the durable store |
@@ -269,8 +283,10 @@ Code/command execution; per-invocation approval; always sandboxed.
 | `grafana_alert_apply` | per-call | — | Create or update a Grafana unified-alerting rule via the provisioning API |
 | `grafana_dashboard_apply` | per-call | — | Create or update a Grafana dashboard via /api/dashboards/db |
 | `http_request` | per-call | — | Make an HTTP request to a URL (GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS) |
+| `mcp__pdf__pdf_sign` | per-call | — | Sign a PDF with the person's own signature (visible box and PAdES), as a new PDF (PDF service) — asks every time |
 | `parallel_delegate` | — | — | Run multiple independent sub-agent tasks in parallel |
 | `pdf_fill` | per-call | — | Fill AcroForm fields in an existing PDF file and save the result to the workspace |
+| `pdf_signature_setup` | per-call | — | Set up, show or remove the caller's own PDF signing certificate and signature picture in the credential store |
 | `run_script` | per-call | required | Run script file in Docker sandbox |
 | `run_task_graph` | — | — | Execute a dependency-aware swarm task graph with parallel ready nodes and fallback delegation |
 | `run_test_suite` | per-call | required | Run a named test suite inside a Docker sandbox and return the output |
