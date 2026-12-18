@@ -1798,16 +1798,23 @@ describe("runtime delegated-loop regressions", () => {
     }
   });
 
-  it("reformats the raw shared-facts dump into a readable answer when synthesis is bypassed with shared-facts evidence", async () => {
+  it("reformats the raw shared-facts dump into a readable answer when the warden stop's synthesis comes back empty", async () => {
     // Regression: when a delegation timed out and only auto-shared findings
     // (e.g. multiple `auto_researcher_web_search_xxx` shared facts) survive,
-    // the bypass-with-evidence path used to surface the raw bullet dump
+    // the evidence path used to surface the raw bullet dump
     // verbatim — `- auto_researcher_web_search_<hash>: [researcher/web_search]
     // ...` lines truncated mid-word at "...". The user saw what looked like
     // debug output instead of an answer. The runtime now strips the
     // `auto_xxx:` keys and the `[agent/tool]` tags, finishes truncated text
     // at sentence/word boundaries, and adds a clear preamble explaining the
-    // research was interrupted.
+    // run stopped. After the warden stop the model is asked first (session fe2d1c29);
+    // here its reply is empty, so the findings are the answer.
+    completeMock.mockResolvedValueOnce({
+      content: "",
+      tool_calls: [],
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      finishReason: "stop",
+    });
     const sessionId = "sess-shared-facts-readability-regression";
     const {
       AgentSession: FreshAgentSession,
@@ -1893,11 +1900,84 @@ describe("runtime delegated-loop regressions", () => {
       expect(result.response).toContain("ESP32");
       expect(result.response).toContain("microphone array");
       // And it must be wrapped with a clear preamble explaining the situation.
-      expect(result.response).toMatch(/Recherche.*unterbrochen|Dossier/i);
-      // Two consecutive failed delegations trip the warden hard-stop; the shared-facts
-      // evidence backstop still reformats the dump (delegation_failures_terminal is in
-      // EVIDENCE_BACKSTOP_GIVE_UP_REASONS).
+      expect(result.response).toContain("Der Lauf wurde abgebrochen, bevor die Aufgabe fertig war.");
+      // A bullet's dash split from its key was its own empty "- -" bullet (session fe2d1c29).
+      expect(result.response).not.toMatch(/^-\s*-?\s*$/m);
+      expect(result.response).not.toMatch(/^- -/m);
+      // Two consecutive failed delegations trip the warden hard-stop; the model is asked for the
+      // answer, and with its reply empty the shared-facts backstop reformats the dump.
       expect(result.performance?.finishReason).toBe("delegation_failures_terminal");
+      expect(completeMock).toHaveBeenCalledTimes(1);
+    } finally {
+      await resetSharedMemoryForTests();
+    }
+  });
+
+  it("lets the model answer after the warden stop instead of shipping the shared findings (fe2d1c29)", async () => {
+    // A mail task: mail_agent read the mails and saved the attachment, the signing step never ran,
+    // and two failed delegations tripped the warden stop. The bypass shipped the read mails, under
+    // a "research was interrupted" preamble, as the answer to a signing request. The model has
+    // the failed delegations' results; the shared findings do not. Its reply ships, short as it is.
+    const answer = "Die Mail von Mira Lindqvist habe ich gefunden und den Anhang gespeichert. Unterschrieben ist das Dokument noch nicht: dieser Schritt ist fehlgeschlagen.";
+    completeMock.mockResolvedValueOnce({
+      content: answer,
+      tool_calls: [],
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      finishReason: "stop",
+    });
+    const sessionId = "sess-warden-stop-model-answers";
+    const {
+      AgentSession: FreshAgentSession,
+      runTurn: freshRunTurn,
+      registerTool: freshRegisterTool,
+    } = await loadFreshRuntimeForToolMode("orchestration_only");
+    const { writeSharedFact, resetSharedMemoryForTests } = await import("../swarm/memory.js");
+    await resetSharedMemoryForTests();
+    const session = new FreshAgentSession({
+      sessionId,
+      channel: "test",
+      workspacePath,
+      systemPrompt: "You are a test agent.",
+    });
+    for (const [key, mail] of [
+      ["auto_mail_agent_mail_read_aaa", "From: Mira Lindqvist <mira@kontor.example.test> Subject: Liefervereinbarung zur Unterschrift. Hallo, anbei die Liefervereinbarung für das Kräuterkontor Moosgrund, bitte unterschrieben zurück. Viele Grüße, Mira"],
+      ["auto_mail_agent_mail_read_bbb", "From: Mira Lindqvist <mira@kontor.example.test> Subject: Re: Liefertermine. Die neuen Liefertermine stehen fest, die Tabelle hängt an. Bitte bis Freitag prüfen, ob die Mengen für das Lager in Moosgrund passen."],
+      ["auto_mail_agent_mail_search_ccc", "3 mails from Mira Lindqvist in INBOX: Liefervereinbarung zur Unterschrift; Re: Liefertermine; Rechnung März. The newest carries one PDF attachment, Liefervereinbarung.pdf, 2 pages."],
+      ["auto_mail_agent_mail_read_ddd", "From: Mira Lindqvist <mira@kontor.example.test> Subject: Rechnung März. Anbei die Rechnung für März. Zahlbar innerhalb von 14 Tagen ohne Abzug auf das bekannte Konto des Kräuterkontors."],
+    ] as const) {
+      await writeSharedFact(sessionId, key, `[mail_agent/${key.includes("search") ? "mail_search" : "mail_read"}] ${mail}`);
+    }
+
+    let llmCallCount = 0;
+    streamMock.mockImplementation(() => {
+      llmCallCount += 1;
+      return createDelegateToolCallStream(`mail_attempt_${llmCallCount}`, {
+        agentName: "mail_agent",
+        task: "Find the newest mail from Mira Lindqvist and sign its attachment.",
+      });
+    });
+    freshRegisterTool({
+      name: "delegate_to_agent",
+      description: "Delegate to a specialist.",
+      parameters: { type: "object", properties: {} },
+      execute: vi.fn(async () => ({
+        success: false,
+        output: "",
+        error: "Delegated agent 'mail_agent' produced a narrative-only result (never executed any work tool).",
+        metadata: { agentName: "mail_agent", attemptedAgents: ["mail_agent"], delegationSucceeded: false },
+      })),
+    });
+
+    try {
+      const result = await freshRunTurn({
+        session,
+        userMessage: "Such die neueste Mail von Mira Lindqvist und unterschreib den Anhang.",
+      });
+
+      expect(result.performance?.finishReason).toBe("delegation_failures_terminal");
+      expect(completeMock).toHaveBeenCalledTimes(1);
+      expect(result.response).toBe(answer);
+      expect(result.response).not.toContain("Liefertermine");
     } finally {
       await resetSharedMemoryForTests();
     }
@@ -1987,7 +2067,7 @@ describe("runtime delegated-loop regressions", () => {
     expect(result.response).toContain("IM73A135V01");
     expect(result.response).toContain("USB");
     // And it must be wrapped with a clear preamble explaining the situation.
-    expect(result.response).toMatch(/Recherche.*unterbrochen|Dossier/i);
+    expect(result.response).toContain("Der Lauf wurde abgebrochen, bevor die Aufgabe fertig war.");
     expect(result.performance?.finishReason).toBe("synthesis_required_tool_call_rejected");
   });
 
@@ -2043,7 +2123,7 @@ describe("runtime delegated-loop regressions", () => {
     });
 
     expect(result.blocked).toBe(false);
-    expect(result.response).toContain("Die Recherche wurde unterbrochen");
+    expect(result.response).toContain("Der Lauf wurde abgebrochen, bevor die Aufgabe fertig war.");
     expect(result.response).toContain("IM73A135V01 Datasheet(PDF) - Infineon Technologies AG");
     expect(result.response).toContain("I2S Audio Interface of ESP32");
     expect(result.response).not.toContain("read_shared_facts:");

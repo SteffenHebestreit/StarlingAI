@@ -30,6 +30,7 @@ import { buildAgentIndex } from "../providers/embeddings.js";
 import { applyActiveModelPreset, createChatProvider, getEmbeddingProvider } from "../providers/index.js";
 import { runWithCallAttribution } from "../runtime/request-context.js";
 import { formatSharedContextForPrompt } from "../swarm/memory.js";
+import { turnStartMs } from "./turn-start.js";
 import { isWebReachingToolName, looksLikeFailureResult, looksLikeArtifactDeliverableMiss } from "./sub-agent.js";
 import {
   deliverableParameterSchema,
@@ -546,7 +547,7 @@ export async function runArchitectFallback(task: string, ctx: ToolContext): Prom
 
   // Gather shared context from prior attempts so the ephemeral agent knows
   // about URLs, facts, and partial results already discovered.
-  const sharedCtx = await formatSharedContextForPrompt(ctx.sessionId, { agentName: "architect" });
+  const sharedCtx = await formatSharedContextForPrompt(ctx.sessionId, { agentName: "architect", resultsSince: turnStartMs(ctx) });
   const spec = await requestArchitectSpec(task, ctx, sharedCtx ?? undefined);
   if (!spec) {
     return null;
@@ -622,7 +623,7 @@ export async function runArchitectFallback(task: string, ctx: ToolContext): Prom
   try {
     // Inject shared facts into the ephemeral agent's context so it can use
     // URLs, partial results, and evidence discovered by earlier agents.
-    const ephemeralSharedCtx = await formatSharedContextForPrompt(ctx.sessionId, { agentName: ephemeralName });
+    const ephemeralSharedCtx = await formatSharedContextForPrompt(ctx.sessionId, { agentName: ephemeralName, resultsSince: turnStartMs(ctx) });
     const runResult = await runSubAgentWithStats({
       agentName: ephemeralName,
       task,
@@ -977,8 +978,8 @@ registerTool({
     const ephemeralFailedTools = (runResult.toolFailures ?? [])
       .filter((failure) => !failure.declinedByUser && (failure.agent ?? ephemeralName) === ephemeralName)
       .map((failure) => failure.tool);
-    const narrativeOnly = looksLikeArtifactDeliverableMiss(task, ephemeralStats, ephemeralCfg as never, ephemeralDeliverable)
-      || looksLikeClaimedWriteMiss(result, ephemeralStats, runResult.artifacts ?? [], ephemeralFailedTools);
+    const narrativeOnly = looksLikeArtifactDeliverableMiss(task, ephemeralStats, ephemeralCfg as never, ephemeralDeliverable, runResult.savedFiles)
+      || looksLikeClaimedWriteMiss(result, ephemeralStats, runResult.artifacts ?? [], ephemeralFailedTools, runResult.savedFiles);
     if (narrativeOnly) {
       const expectedTools = tools.filter((name) =>
         /^(?:write_file|edit_file|generate_|bundle_artifact|shell_exec|send_|post_|browser_)/.test(name)

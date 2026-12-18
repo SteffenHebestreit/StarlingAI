@@ -25,6 +25,7 @@ import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { isQuestDbAvailable, questWrite, questQuery, buildLine, escapeLineTag, escapeSqlString } from "../db/questdb.js";
 import { ephemeralPut as _ephemeralPut, ephemeralQuery as _ephemeralQuery, ephemeralDelete as _ephemeralDelete } from "../runtime/ephemeral-store/index.js";
 import { deriveSharedSessionId } from "./memory.js";
+import { turnStartMs } from "./turn-start.js";
 
 const RESEARCH_NAMESPACE = "research-notes";
 const MAX_NOTE_LENGTH = 4000;
@@ -69,17 +70,6 @@ function errorMessage(err: unknown): string {
  *  sub-agent) — so two parallel slices of the same agent are still two writers. */
 function noteWriter(ctx: ToolContext): string {
   return ctx.sessionId;
-}
-
-/**
- * When the current turn began, if the context says. The orchestrator's context carries
- * turnStartedAt; a sub-agent's carries the turn's swarmState, created fresh each turn. Notes are
- * keyed by the chat's root session, so without this a read in turn 5 returned turn 1's notes first.
- */
-function turnStartMs(ctx: ToolContext): number | undefined {
-  if (typeof ctx.turnStartedAt === "number" && Number.isFinite(ctx.turnStartedAt)) return ctx.turnStartedAt;
-  const fromSwarm = Date.parse(ctx.swarmState?.startedAt ?? "");
-  return Number.isFinite(fromSwarm) ? fromSwarm : undefined;
 }
 
 // ── research_note ─────────────────────────────────────────────────────────────

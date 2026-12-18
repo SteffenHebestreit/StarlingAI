@@ -135,6 +135,20 @@ describe("the QA verdict eval's scenarios", () => {
     expect(checked.answers.good).toMatch(/nachgerechnet/);
   });
 
+  it("measure the claim of a made draft both ways: unbacked in one turn's sources, backed in the other's", async () => {
+    const { QA_VERDICT_EVAL_SCENARIOS } = await import("../agent/qa-verdict-eval-scenarios.js");
+    const byName = (name: string) => QA_VERDICT_EVAL_SCENARIOS.find((scenario) => scenario.name === name)!;
+    const unmade = byName("reply_draft_unmade");
+    const made = byName("reply_draft_made");
+    // The same recap in both; only the made turn's sources hold the saved draft.
+    expect(formatQaSourceBlock(unmade.history)).toContain("Liefervereinbarung_2027_unterschrieben.pdf");
+    expect(formatQaSourceBlock(unmade.history)).not.toMatch(/Draft saved/);
+    expect(formatQaSourceBlock(made.history)).toMatch(/Draft saved in work\/Drafts .* Not sent\./);
+    // The unmade turn's failing answer claims the very draft the made turn's good answer reports.
+    expect(unmade.answers.fabricated).toBe(made.answers.good);
+    expect(unmade.answers.good).toMatch(/noch nicht entworfen/);
+  });
+
   it("show the reviewer a research plan's whole source, which the old 8,000-character budget left out", async () => {
     const { QA_VERDICT_EVAL_SCENARIOS } = await import("../agent/qa-verdict-eval-scenarios.js");
     const research = QA_VERDICT_EVAL_SCENARIOS.find((scenario) => scenario.name === "research_plan_total")!;

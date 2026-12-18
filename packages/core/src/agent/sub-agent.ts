@@ -2780,6 +2780,8 @@ function buildSubAgentToolAuditPayload(params: {
 const MAX_RECORDED_TOOL_FAILURES = 6;
 /** Distinct pages a run hands back from its views of the open browser tab. */
 const MAX_VIEWED_TAB_PAGES = 8;
+/** Distinct files a run hands back that its calls saved without making them artifacts. */
+const MAX_SAVED_FILES = 16;
 
 /**
  * The first line of a failed call's error, as the orchestrator is shown it. That frame is built
@@ -3056,6 +3058,11 @@ export interface SubAgentRunResult {
    *  MAX_VIEWED_TAB_PAGES. tools/sub-agent.ts fails a run of an agent that only reads the tab when
    *  every one is the browser's empty page. */
   viewedTabPages?: string[];
+  /** Present only when calls of the run saved files that are no artifacts of their own, reported as
+   *  `savedPath` (a mail attachment fetched into the workspace): their workspace paths, distinct, the
+   *  first MAX_SAVED_FILES. Files the run wrote all the same: a delegation's verdict counts them
+   *  (tools/delegation-artifact-classification.ts DelegationRunSignals.savedFiles). */
+  savedFiles?: string[];
   /** QPR-004: the turn's quality scorecard when the transport surfaces one
    *  (gateway-routed eval runs capture the turn_scorecard audit event). */
   qualityScorecard?: import("./turn-scorecard.js").TurnQualityScorecard;
@@ -4724,6 +4731,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // Feeds describeMutatedWorkspaceFiles on the interrupted paths so a cut-off staged
     // build hands back what is on disk instead of discarding it.
     const mutatedWorkspacePaths = new Set<string>();
+    // The subset saved by calls that report `savedPath` (SubAgentRunResult.savedFiles).
+    const savedFiles = new Set<string>();
     const toolNames: string[] = [];
     const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     // Track last tool call signature per tool name for consecutive-duplicate detection
@@ -5107,6 +5116,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         ...(maskedRuns ? { maskedRuns } : {}),
         ...(computedAggregateKeys.size > 0 ? { computedAggregateKeys: [...computedAggregateKeys] } : {}),
         ...(viewedTabPages.size > 0 ? { viewedTabPages: [...viewedTabPages] } : {}),
+        ...(savedFiles.size > 0 ? { savedFiles: [...savedFiles] } : {}),
       };
     };
 
@@ -9098,6 +9108,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
               ? String(reportedSavedPath)
               : (typeof meta["path"] === "string" ? String(meta["path"]) : "");
           if (mutatedPath) mutatedWorkspacePaths.add(mutatedPath);
+          if (reportedSavedPath && savedFiles.size < MAX_SAVED_FILES) savedFiles.add(String(reportedSavedPath));
           // Provenance for resume scoping (ownsResumeEvidence): this agent is now the file's last
           // writer in this conversation. Resolved the way the write tools resolve their target, so
           // it is the same absolute path the resume scanners walk; an unresolvable path is simply

@@ -80,16 +80,16 @@ async function run(sequence: StubResponse[], deliverable?: "file" | "answer", to
   // Registers read_file and write_file, and the mail tools.
   await import("../tools/filesystem.js");
   await import("../tools/mail.js");
-  const { runSubAgent } = await import("../agent/sub-agent.js");
-  const output = String(await runSubAgent({
+  const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
+  const result = await runSubAgentWithStats({
     agentName: "maker",
     task: "Put a small white flower in the figure's left hand of notes.txt's picture and save the result.",
     parentSessionId: `file-deliverable-${Math.random().toString(36).slice(2)}`,
     workspacePath: tempDir,
     ...(deliverable ? { deliverable } : {}),
-  }));
+  });
   rmSync(tempDir, { recursive: true, force: true });
-  return { output, calls: completeViaStreamMock.mock.calls.length };
+  return { output: String(result.output), calls: completeViaStreamMock.mock.calls.length, savedFiles: result.savedFiles };
 }
 
 function userMessagesOfCall(index: number): string[] {
@@ -144,7 +144,7 @@ describe("a delegation that declared a file", () => {
       accountId: "work", index: 1, filename: "Vereinbarung.pdf", contentType: "application/pdf",
       size: form.length, embedded: false, contentBase64: form.toString("base64"),
     }), { status: 200, headers: { "Content-Type": "application/json" } })));
-    const { output, calls } = await run([
+    const { output, calls, savedFiles } = await run([
       call("mail_save_attachment", { accountId: "work", mailbox: "INBOX", uid: 7, index: 1 }),
       text("Saved the form to generated/mail-attachments/work/INBOX-7/Vereinbarung.pdf: an agreement to sign on page 1."),
       text("I cannot sign the PDF here."),
@@ -153,6 +153,9 @@ describe("a delegation that declared a file", () => {
     expect(calls).toBe(2);
     expect(output).toContain("an agreement to sign");
     expect(auditEvents.some((e) => e.event === "progress_verifier_intervened" && e.payload["verdict"] === "file_deliverable_missing")).toBe(false);
+    // Handed up, so the delegation's verdict counts the file as written too (session fe2d1c29:
+    // judged there as a claimed write that never happened, the run failed as "narrative-only").
+    expect(savedFiles).toEqual(["generated/mail-attachments/work/INBOX-7/Vereinbarung.pdf"]);
   });
 
   it("leaves a run alone that made its file, or whose delegation asked for an answer — the controls", async () => {
@@ -162,6 +165,8 @@ describe("a delegation that declared a file", () => {
     ], "file");
     expect(made.calls).toBe(2);
     expect(completeViaStreamMock.mock.calls.flatMap((_, i) => userMessagesOfCall(i)).some((m) => m.includes(NUDGE))).toBe(false);
+    // An artifact is no saved file: write_file reports an outputPath, not a savedPath.
+    expect(made.savedFiles).toBeUndefined();
 
     completeViaStreamMock.mockReset();
     const answered = await run([call("read_file", { path: "notes.txt" }), text(ANNOUNCEMENT)], "answer");
