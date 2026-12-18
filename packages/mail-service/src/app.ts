@@ -5,11 +5,11 @@ import { EmailParser } from "./email-parser.js";
 import { MailAccountClient, type MailboxSearchCount } from "./imap-client.js";
 import { log } from "./logger.js";
 import { sendDraft } from "./smtp-client.js";
-import type { MailAccountConfig, MailSummary } from "./types.js";
+import type { DraftAttachment, DraftRecord, MailAccountConfig, MailSummary, MessageRef } from "./types.js";
 import { DraftStore } from "./draft-store.js";
 import { calendarRoutes } from "./calendar-routes.js";
 import { contactsRoutes } from "./contacts-routes.js";
-import { accountAllowsUser, getAccount, mailCaller } from "./account-access.js";
+import { accountAllowsUser, getAccount, mailCaller, type MailCaller } from "./account-access.js";
 
 const SearchRequestSchema = z.object({
   accountIds: z.array(z.string()).optional(),
@@ -61,6 +61,10 @@ const MessageDeleteSchema = z.object({
   permanent: z.boolean().default(false),
 });
 
+/** Most files one draft carries, and their size together: mail servers take about 25 MB a message, and base64 makes a file a third larger. */
+export const DRAFT_ATTACHMENTS_MAX = 10;
+export const DRAFT_ATTACHMENTS_MAX_BYTES = 15 * 1024 * 1024;
+
 const DraftCreateSchema = z.object({
   accountId: z.string().min(1),
   to: z.array(z.string().email()).min(1),
@@ -74,6 +78,15 @@ const DraftCreateSchema = z.object({
     mailbox: z.string().min(1),
     uid: z.number().int().positive(),
   }).optional(),
+  attachments: z.array(z.object({
+    // A name, not a path, and nothing that could end a MIME header line.
+    filename: z.string().min(1).max(255).refine(
+      (name) => !/[\\/]/.test(name) && ![...name].some((char) => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f),
+      "a file name, not a path",
+    ),
+    contentType: z.string().max(255).regex(/^[\w.+-]+\/[\w.+-]+(?:; ?[\w.+-]+=[\w.+-]+)*$/, "a MIME type"),
+    contentBase64: z.string().min(1).regex(/^[A-Za-z0-9+/]+={0,2}$/, "base64"),
+  })).max(DRAFT_ATTACHMENTS_MAX).optional(),
 });
 
 // A PATCH names only what it changes. cc and bcc lose their default here: zod 4 runs a default inside
@@ -82,6 +95,56 @@ const DraftUpdateSchema = DraftCreateSchema.extend({
   cc: z.array(z.string().email()),
   bcc: z.array(z.string().email()),
 }).partial().omit({ accountId: true });
+
+/** The files as a draft keeps them, each sized; a 413 when together they are more than one mail carries. */
+function draftAttachments(input: ReadonlyArray<{ filename: string; contentType: string; contentBase64: string }>): DraftAttachment[] {
+  const attachments = input.map((attachment) => ({ ...attachment, size: Buffer.byteLength(attachment.contentBase64, "base64") }));
+  const total = attachments.reduce((sum, attachment) => sum + attachment.size, 0);
+  if (total > DRAFT_ATTACHMENTS_MAX_BYTES) {
+    const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    throw new HTTPException(413, { message: `The attachments come to ${mb(total)}; a draft carries at most ${mb(DRAFT_ATTACHMENTS_MAX_BYTES)}.` });
+  }
+  return attachments;
+}
+
+/** Where the account's copy of a sent mail went, or why it went nowhere. */
+type SentCopy = { saved: true; mailbox: string } | { saved: false; reason: string };
+
+/**
+ * Files the copy of a sent mail into the account's Sent folder. Never throws: the mail is out
+ * either way, and a send answered as failed would be sent again.
+ */
+async function fileSentCopy(account: MailAccountConfig, copy: Buffer): Promise<SentCopy> {
+  if (account.smtp.saveToSent === false) return { saved: false, reason: "the account's provider files sent mail itself (smtp.saveToSent is off)" };
+  try {
+    const filed = await new MailAccountClient(account).appendToSent(copy);
+    return filed ? { saved: true, mailbox: filed.mailbox } : { saved: false, reason: "the account has no Sent folder" };
+  } catch (err) {
+    log.warn({ err, accountId: account.id }, "a sent mail was not filed into the Sent folder");
+    return { saved: false, reason: (err instanceof Error ? err.message : String(err)).slice(0, 200) };
+  }
+}
+
+/** A draft as the API answers it: its files by name, type and size, never their content. */
+function publicDraft(draft: DraftRecord): DraftRecord {
+  if (!draft.attachments) return draft;
+  return { ...draft, attachments: draft.attachments.map(({ contentBase64: _content, ...kept }) => kept) };
+}
+
+/**
+ * The In-Reply-To and References of a reply to `ref`, read from that message, so the recipient's
+ * client files the reply under it. A 404 when the message is not there: a draft that names a
+ * message to answer and cannot find it is a wrong reference, not a new mail.
+ */
+async function replyThread(accounts: MailAccountConfig[], ref: MessageRef, caller: MailCaller): Promise<Pick<DraftRecord, "inReplyTo" | "references">> {
+  const account = getAccount(accounts, ref.accountId, caller);
+  const message = await new MailAccountClient(account).readMessage(ref.mailbox, ref.uid);
+  if (!message) throw new HTTPException(404, { message: `Message ${ref.mailbox}#${ref.uid} was not found: there is nothing to reply to.` });
+  const parsed = await EmailParser.parse(message);
+  const messageId = parsed.messageId.trim();
+  if (!messageId) return {};
+  return { inReplyTo: messageId, references: [...parsed.references.filter((id) => id !== messageId), messageId] };
+}
 
 const CategorizeRequestSchema = z.object({
   items: z.array(z.object({
@@ -310,27 +373,34 @@ export function createApp(opts: { accounts: MailAccountConfig[]; store: DraftSto
   });
 
   app.post("/api/drafts", async (c) => {
-    const body = DraftCreateSchema.parse(await c.req.json());
-    getAccount(opts.accounts, body.accountId, mailCaller((name) => c.req.header(name)));
-    const draft = await opts.store.createDraft(body);
-    return c.json(draft, 201);
+    const { attachments, ...body } = DraftCreateSchema.parse(await c.req.json());
+    const caller = mailCaller((name) => c.req.header(name));
+    getAccount(opts.accounts, body.accountId, caller);
+    const files = attachments ? { attachments: draftAttachments(attachments) } : {};
+    const thread = body.replyTo ? await replyThread(opts.accounts, body.replyTo, caller) : {};
+    const draft = await opts.store.createDraft({ ...body, ...thread, ...files });
+    return c.json(publicDraft(draft), 201);
   });
 
   app.get("/api/drafts/:draftId", async (c) => {
     const draft = await opts.store.getDraft(c.req.param("draftId"));
     if (!draft) return c.json({ error: "Draft not found" }, 404);
     getAccount(opts.accounts, draft.accountId, mailCaller((name) => c.req.header(name))); // 403 if not owned
-    return c.json(draft);
+    return c.json(publicDraft(draft));
   });
 
   app.patch("/api/drafts/:draftId", async (c) => {
     const existing = await opts.store.getDraft(c.req.param("draftId"));
     if (!existing) return c.json({ error: "Draft not found" }, 404);
-    getAccount(opts.accounts, existing.accountId, mailCaller((name) => c.req.header(name))); // 403 if not owned
-    const patch = DraftUpdateSchema.parse(await c.req.json());
-    const draft = await opts.store.updateDraft(c.req.param("draftId"), patch);
+    const caller = mailCaller((name) => c.req.header(name));
+    getAccount(opts.accounts, existing.accountId, caller); // 403 if not owned
+    const { attachments, ...patch } = DraftUpdateSchema.parse(await c.req.json());
+    // A list given replaces the draft's files; [] removes them.
+    const files = attachments ? { attachments: draftAttachments(attachments) } : {};
+    const thread = patch.replyTo ? await replyThread(opts.accounts, patch.replyTo, caller) : {};
+    const draft = await opts.store.updateDraft(c.req.param("draftId"), { ...patch, ...thread, ...files });
     if (!draft) return c.json({ error: "Draft not found" }, 404);
-    return c.json(draft);
+    return c.json(publicDraft(draft));
   });
 
   app.post("/api/drafts/:draftId/send", async (c) => {
@@ -338,9 +408,11 @@ export function createApp(opts: { accounts: MailAccountConfig[]; store: DraftSto
     if (!draft) return c.json({ error: "Draft not found" }, 404);
     if (draft.status === "sent") return c.json({ error: "Draft already sent" }, 409);
     const account = getAccount(opts.accounts, draft.accountId, mailCaller((name) => c.req.header(name)));
-    await sendDraft(account, draft);
+    const sent = await sendDraft(account, draft);
+    // Marked sent before the copy is filed: a copy that fails must not leave a draft that sends again.
     const updated = await opts.store.markDraftSent(draft.id);
-    return c.json(updated);
+    const sentCopy = await fileSentCopy(account, sent.copy);
+    return c.json(updated ? { ...publicDraft(updated), sentCopy } : updated);
   });
 
   app.route("", calendarRoutes(opts.accounts));
@@ -352,6 +424,11 @@ export function createApp(opts: { accounts: MailAccountConfig[]; store: DraftSto
       // JSON, like every other error here: the gateway reads `error` from a JSON body, and the
       // plain-text body getResponse() sends reached the agent as a bare "HTTP 404".
       return c.json({ error: err.message }, err.status);
+    }
+    // A request that fails its schema is the caller's to fix, and the agent reads which field and why;
+    // as a 500 it got the schema's whole issue list as one JSON string.
+    if (err instanceof z.ZodError) {
+      return c.json({ error: err.issues.map((issue) => `${issue.path.join(".") || "request"}: ${issue.message}`).join("; ") }, 400);
     }
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
   });

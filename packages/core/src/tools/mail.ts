@@ -15,6 +15,7 @@ import {
   type EmailForCheck,
 } from "./mail-access-check.js";
 import { resolveWorkspaceWritePath } from "./workspace-path.js";
+import { readWorkspaceFileOrUpload } from "./workspace-or-upload.js";
 import { currentRequestContext } from "../runtime/request-context.js";
 import { rootSessionOf } from "../agent/session-ids.js";
 
@@ -460,10 +461,90 @@ registerTool({
   },
 });
 
+// ── A draft's files and the message it answers ───────────────────────────────
+//
+// Asked to send a signed agreement back to its sender (session 0d8f2d93), the mail agent could
+// write the reply and not attach the file: a draft carried text only, and a reply named its message
+// by a made-up "account:mailbox:uid" In-Reply-To no mail client could thread. Now a draft carries
+// workspace files and chat uploads, and a reply the answered message's own Message-ID.
+
+/** Most files one draft carries, and their size together: the mail service's own limits (packages/mail-service app.ts). */
+export const DRAFT_ATTACHMENTS_MAX = 10;
+export const DRAFT_ATTACHMENTS_MAX_BYTES = 15 * 1024 * 1024;
+
+const ATTACHMENTS_PARAMETER = {
+  type: "array",
+  items: { type: "string" },
+  description: "Files to send with the mail: workspace paths or chat uploads (uploads/...), e.g. a signed PDF. "
+    + `Each is attached as it is when the draft is saved; at most ${DRAFT_ATTACHMENTS_MAX} files, ${formatBytes(DRAFT_ATTACHMENTS_MAX_BYTES)} together.`,
+};
+const REPLY_TO_PARAMETER = {
+  type: "object",
+  properties: { mailbox: { type: "string" }, uid: { type: "integer" } },
+  required: ["mailbox", "uid"],
+  description: "The message this draft answers, by the mailbox and uid mail_search and mail_read list (INBOX#123 is mailbox INBOX, uid 123): "
+    + "the reply goes into that message's thread.",
+};
+
+interface DraftFile { filename: string; contentType: string; contentBase64: string }
+
+/** The files `paths` name, read as the other file tools read them; the reason the first that cannot be attached cannot. */
+async function readDraftFiles(paths: readonly string[], ctx: ToolContext): Promise<{ files: DraftFile[] } | { error: string }> {
+  if (paths.length > DRAFT_ATTACHMENTS_MAX) return { error: `A draft carries at most ${DRAFT_ATTACHMENTS_MAX} files; ${paths.length} were given.` };
+  const { inferArtifactContentType } = await import("./filesystem.js");
+  const files: DraftFile[] = [];
+  let total = 0;
+  for (const path of paths) {
+    const read = await readWorkspaceFileOrUpload(path, ctx.workspacePath, { maxBytes: DRAFT_ATTACHMENTS_MAX_BYTES - total });
+    if (!read.ok) {
+      const named = read.relativePath ?? path;
+      const why = read.reason === "missing" ? `there is no file ${named} in the workspace or the chat's uploads`
+        : read.reason === "directory" ? `${named} is a folder; attach the files in it`
+          : read.reason === "too_large" ? `with ${named} the files come to more than ${formatBytes(DRAFT_ATTACHMENTS_MAX_BYTES)}, the most one mail carries`
+            : `${named} cannot be attached: it is outside the workspace or a protected file`;
+      return { error: `Not saved: ${why}.` };
+    }
+    total += read.bytes.length;
+    files.push({ filename: basename(read.relativePath), contentType: inferArtifactContentType(read.relativePath), contentBase64: read.bytes.toString("base64") });
+  }
+  return { files };
+}
+
+/** The message a draft answers, from the call's replyTo; undefined when none is given, a reason when it is malformed. */
+function replyToArg(value: unknown, accountId: string): { mailbox: string; uid: number; accountId: string } | undefined | { error: string } {
+  if (value === undefined || value === null) return undefined;
+  const record = typeof value === "object" ? value as Record<string, unknown> : {};
+  const mailbox = String(record["mailbox"] ?? "").trim();
+  const uid = Number(record["uid"]);
+  if (!mailbox || !Number.isInteger(uid) || uid <= 0) return { error: "replyTo needs the answered message's mailbox and uid, as mail_search lists them (INBOX#123: mailbox INBOX, uid 123)." };
+  return { accountId, mailbox, uid };
+}
+
+/** What a draft carries and answers, for a tool result: ", attaching a.pdf (25 KB), in reply to INBOX#2210". */
+function draftExtras(draft: Record<string, unknown>): string {
+  const files = Array.isArray(draft["attachments"]) ? draft["attachments"] as Array<Record<string, unknown>> : [];
+  const reply = draft["replyTo"] as Record<string, unknown> | undefined;
+  return [
+    files.length > 0 ? `, attaching ${files.map((file) => `${String(file["filename"])} (${formatBytes(Number(file["size"] ?? 0))})`).join(", ")}` : "",
+    reply ? `, in reply to ${String(reply["mailbox"])}#${String(reply["uid"])}` : "",
+  ].join("");
+}
+
+/**
+ * Where the sender's copy of a sent mail went, for the send's tool result: a person looks for a sent
+ * mail in their Sent folder, so the answer can say whether it is there.
+ */
+function sentCopyNote(sent: Record<string, unknown>): string {
+  const copy = sent["sentCopy"] as Record<string, unknown> | undefined;
+  if (!copy) return "";
+  if (copy["saved"] === true) return ` A copy is in the account's "${String(copy["mailbox"])}" folder.`;
+  return ` No copy was filed in the account's Sent folder: ${String(copy["reason"] ?? "unknown reason")}.`;
+}
+
 registerTool({
   name: "mail_prepare_draft",
-  description: "Create a draft email for a specific configured mail account.",
-  embeddingDescription: "Compose, write, draft, create a new email or reply. E-Mail verfassen, Entwurf erstellen, Antwort schreiben. Draft outbound mail with subject and body.",
+  description: "Create a draft email for a specific configured mail account: a new mail, or a reply (replyTo), with files attached (attachments).",
+  embeddingDescription: "Compose, write, draft, create a new email or reply. E-Mail verfassen, Entwurf erstellen, Antwort schreiben, Datei anhängen. Draft outbound mail with subject, body and attachments.",
   parameters: {
     type: "object",
     properties: {
@@ -474,6 +555,8 @@ registerTool({
       subject: { type: "string" },
       textBody: { type: "string" },
       htmlBody: { type: "string" },
+      attachments: ATTACHMENTS_PARAMETER,
+      replyTo: REPLY_TO_PARAMETER,
     },
     required: ["accountId", "to", "subject", "textBody"],
   },
@@ -490,22 +573,27 @@ registerTool({
     if (!payload.accountId || payload.to.length === 0 || !payload.subject || !payload.textBody) {
       return fail("accountId, to, subject, and textBody are required");
     }
-    log.info({ sessionId: ctx.sessionId, accountId: payload.accountId, to: payload.to }, "mail_prepare_draft executing");
+    const replyTo = replyToArg(args["replyTo"], payload.accountId);
+    if (replyTo && "error" in replyTo) return fail(replyTo.error);
+    const paths = parseStringArray(args["attachments"]) ?? [];
+    const read = paths.length > 0 ? await readDraftFiles(paths, ctx) : { files: [] };
+    if ("error" in read) return fail(read.error);
+    log.info({ sessionId: ctx.sessionId, accountId: payload.accountId, to: payload.to, files: read.files.length, reply: replyTo !== undefined }, "mail_prepare_draft executing");
     const response = await callMailService<Record<string, unknown>>("/api/drafts", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, ...(replyTo ? { replyTo } : {}), ...(read.files.length > 0 ? { attachments: read.files } : {}) }),
     });
     if (response.status >= 400) {
       return fail(formatMailServiceError(response));
     }
     const draft = response.body;
-    return ok(`Draft ${String(draft["id"])} prepared for ${payload.to.join(", ")} with subject "${payload.subject}"`, { draft });
+    return ok(`Draft ${String(draft["id"])} prepared for ${payload.to.join(", ")} with subject "${payload.subject}"${draftExtras(draft)}`, { draft });
   },
 });
 
 registerTool({
   name: "mail_update_draft",
-  description: "Update an existing mail draft.",
+  description: "Update an existing mail draft. attachments, when given, replaces the draft's files ([] removes them).",
   parameters: {
     type: "object",
     properties: {
@@ -516,13 +604,27 @@ registerTool({
       subject: { type: "string" },
       textBody: { type: "string" },
       htmlBody: { type: "string" },
+      attachments: ATTACHMENTS_PARAMETER,
+      replyTo: REPLY_TO_PARAMETER,
     },
     required: ["draftId"],
   },
-  async execute(args: Record<string, unknown>): Promise<ToolResult> {
+  async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const draftId = String(args["draftId"] ?? "").trim();
     if (!draftId) return fail("draftId is required");
-    const response = await callMailService<Record<string, unknown>>(`/api/drafts/${encodeURIComponent(draftId)}`, {
+    const draftPath = `/api/drafts/${encodeURIComponent(draftId)}`;
+    let replyTo: ReturnType<typeof replyToArg>;
+    if (args["replyTo"] !== undefined && args["replyTo"] !== null) {
+      // The answered message is looked up in the draft's own account.
+      const current = await callMailService<Record<string, unknown>>(draftPath);
+      if (current.status >= 400) return fail(formatMailServiceError(current));
+      replyTo = replyToArg(args["replyTo"], String(current.body["accountId"] ?? ""));
+      if (replyTo && "error" in replyTo) return fail(replyTo.error);
+    }
+    const paths = args["attachments"] !== undefined ? parseStringArray(args["attachments"]) ?? [] : undefined;
+    const read = paths && paths.length > 0 ? await readDraftFiles(paths, ctx) : { files: [] };
+    if ("error" in read) return fail(read.error);
+    const response = await callMailService<Record<string, unknown>>(draftPath, {
       method: "PATCH",
       body: JSON.stringify({
         ...(args["to"] !== undefined ? { to: parseStringArray(args["to"]) ?? [] } : {}),
@@ -531,12 +633,14 @@ registerTool({
         ...(args["subject"] !== undefined ? { subject: String(args["subject"]) } : {}),
         ...(args["textBody"] !== undefined ? { textBody: String(args["textBody"]) } : {}),
         ...(args["htmlBody"] !== undefined ? { htmlBody: String(args["htmlBody"]) } : {}),
+        ...(paths !== undefined ? { attachments: read.files } : {}),
+        ...(replyTo ? { replyTo } : {}),
       }),
     });
     if (response.status >= 400) {
       return fail(formatMailServiceError(response));
     }
-    return ok(`Draft ${draftId} updated.`, { draft: response.body });
+    return ok(`Draft ${draftId} updated${draftExtras(response.body)}.`, { draft: response.body });
   },
 });
 
@@ -558,11 +662,15 @@ registerTool({
       return fail(formatMailServiceError(response));
     }
     const draft = response.body;
+    const files = Array.isArray(draft["attachments"]) ? draft["attachments"] as Array<Record<string, unknown>> : [];
+    const reply = draft["replyTo"] as Record<string, unknown> | undefined;
     return ok([
       `Draft ID: ${String(draft["id"] ?? draftId)}`,
       `Account: ${String(draft["accountId"] ?? "")}`,
       `To: ${Array.isArray(draft["to"]) ? (draft["to"] as string[]).join(", ") : ""}`,
       `Subject: ${String(draft["subject"] ?? "")}`,
+      `Attachments: ${files.length > 0 ? files.map((file) => `${String(file["filename"])} (${formatBytes(Number(file["size"] ?? 0))})`).join(", ") : "none"}`,
+      ...(reply ? [`In reply to: ${String(reply["mailbox"])}#${String(reply["uid"])}`] : []),
       "",
       String(draft["textBody"] ?? ""),
     ].join("\n"), { draft });
@@ -716,14 +824,28 @@ function subjectKey(subject: unknown): string {
 
 registerTool({
   name: "mail_send_draft",
-  description: "Send a prepared mail draft through the configured mail account. This tool always requires user approval.",
-  embeddingDescription: "Send, dispatch, deliver, transmit an email or message. E-Mail senden, verschicken, abschicken, verschicken. Requires approval. Final step after drafting.",
+  // "This tool always requires user approval" read as a send no agent may make: in session 0d8f2d93
+  // the mail agent, told by the user to send the draft, never called it and reported the send as
+  // impossible. The approval is the call's own: it asks the user before anything goes out.
+  description: "Send a prepared mail draft through the configured mail account. The call itself asks the user to approve this send before anything goes out, "
+    + "so call it once the user has asked for the mail to be sent; there is no approval to obtain first.",
+  embeddingDescription: "Send, dispatch, deliver, transmit an email or message. E-Mail senden, verschicken, abschicken, verschicken. Asks the user to approve the send. Final step after drafting.",
   parameters: {
     type: "object",
     properties: {
       draftId: { type: "string" },
     },
     required: ["draftId"],
+  },
+  // The card asks about the mail, not the id: who it goes to, what it says, which files go with it.
+  // A mail that read an instruction in another mail could otherwise send a workspace file to anyone
+  // under an approval that named only "draftId".
+  async approvalView(args: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
+    const draftId = String(args["draftId"] ?? "").trim();
+    if (!draftId) return undefined;
+    const response = await callMailService<Record<string, unknown>>(`/api/drafts/${encodeURIComponent(draftId)}`);
+    if (response.status >= 400) return undefined;
+    return { mail: draftForApproval(response.body) };
   },
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const draftId = String(args["draftId"] ?? "").trim();
@@ -750,6 +872,27 @@ registerTool({
       if (!sentByTurn.has(turn) && sentByTurn.size >= SENT_TURNS_KEPT) sentByTurn.delete(sentByTurn.keys().next().value!);
       sentByTurn.set(turn, [...(sentByTurn.get(turn) ?? []), { recipients, subject, draftId, at: new Date().toISOString() }]);
     }
-    return ok(`Draft ${draftId} sent successfully.`, { draft: response.body });
+    return ok(`Draft ${draftId} sent successfully${draftExtras(response.body)}.${sentCopyNote(response.body)}`, { draft: response.body });
   },
 });
+
+/** Characters of a draft's text the approval card shows; the rest is marked as cut. */
+const APPROVAL_TEXT_MAX_CHARS = 1_500;
+
+/** A draft as the person approving its send sees it. No times or ids that change: the same mail reads the same. */
+export function draftForApproval(draft: Record<string, unknown>): Record<string, unknown> {
+  const list = (value: unknown) => Array.isArray(value) ? value.map(String) : [];
+  const files = Array.isArray(draft["attachments"]) ? draft["attachments"] as Array<Record<string, unknown>> : [];
+  const reply = draft["replyTo"] as Record<string, unknown> | undefined;
+  const text = String(draft["textBody"] ?? "");
+  return {
+    from: String(draft["accountId"] ?? ""),
+    to: list(draft["to"]),
+    ...(list(draft["cc"]).length > 0 ? { cc: list(draft["cc"]) } : {}),
+    ...(list(draft["bcc"]).length > 0 ? { bcc: list(draft["bcc"]) } : {}),
+    subject: String(draft["subject"] ?? ""),
+    attachments: files.map((file) => `${String(file["filename"])} (${formatBytes(Number(file["size"] ?? 0))})`),
+    ...(reply ? { inReplyTo: `${String(reply["mailbox"])}#${String(reply["uid"])}` } : {}),
+    text: text.length > APPROVAL_TEXT_MAX_CHARS ? `${text.slice(0, APPROVAL_TEXT_MAX_CHARS)} [… ${text.length - APPROVAL_TEXT_MAX_CHARS} more characters]` : text,
+  };
+}

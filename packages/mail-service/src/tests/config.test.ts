@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadMailServiceConfig } from "../config.js";
+import { loadMailServiceConfig, parseAccountsDocument } from "../config.js";
 
 describe("loadMailServiceConfig", () => {
   const previousEnv = {
@@ -152,5 +152,17 @@ describe("loadMailServiceConfig", () => {
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("an account's copy of the mail it sends", () => {
+  const account = (smtp: string) => parseAccountsDocument(
+    `{ accounts: [{ id: "work", address: "user@example.com", imap: { host: "h", user: "u", pass: "p" }, smtp: { host: "h", user: "u", pass: "p"${smtp} } }] }`,
+  ).accounts[0]!;
+
+  it("is filed into Sent unless the account turns that off", () => {
+    expect(account("").smtp.saveToSent).toBe(true);
+    expect(account(", saveToSent: false").smtp.saveToSent).toBe(false);
+    expect(account(', saveToSent: "off"').smtp.saveToSent).toBe(false);
   });
 });
