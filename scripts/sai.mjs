@@ -990,7 +990,7 @@ function ensureInternalSecrets() {
   if (!existsSync(".env")) return; // first-run setup owns creation
   let env = readFileSync(".env", "utf-8");
   const added = [];
-  for (const key of ["SAI_MAIL_SERVICE_TOKEN", "SAI_COMPUTER_REMOTE_TOKEN"]) {
+  for (const key of ["SAI_MAIL_SERVICE_TOKEN", "SAI_COMPUTER_REMOTE_TOKEN", "SAI_PDF_MCP_TOKEN"]) {
     if (new RegExp(`^${key}=.+`, "m").test(env)) continue; // already has a value
     const value = randomBytes(32).toString("base64url");
     if (new RegExp(`^${key}=\\s*$`, "m").test(env)) {
