@@ -6,10 +6,17 @@ import { join } from "node:path";
 // The credential store in memory, and the PDF service's connection as a fake that answers
 // pdf_make_certificate with `certificate` (or with `failure`).
 type CallInput = { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> };
-const { calls, state, store } = vi.hoisted(() => ({
+const { calls, state, store, uploads } = vi.hoisted(() => ({
   calls: [] as CallInput[],
   state: { connected: true, failure: undefined as string | undefined },
   store: new Map<string, string>(),
+  // The upload store: under `storage.backend: "s3"` a chat upload is there and on no disk.
+  uploads: new Map<string, Uint8Array>(),
+}));
+
+vi.mock("../storage/object-store.js", async (importActual) => ({
+  ...(await importActual<typeof import("../storage/object-store.js")>()),
+  getUpload: async (relativePath: string) => uploads.get(relativePath) ?? null,
 }));
 
 vi.mock("../credentials/store.js", () => ({
@@ -90,6 +97,7 @@ describe("pdf_signature_setup keeps the caller's own signing profile in the cred
   afterEach(() => {
     calls.length = 0;
     store.clear();
+    uploads.clear();
     state.connected = true;
     state.failure = undefined;
   });
@@ -149,6 +157,19 @@ describe("pdf_signature_setup keeps the caller's own signing profile in the cred
     const set = await run({ action: "picture", picture_path: "uploads/signature.png" });
     expect(set.success).toBe(true);
     expect(profile()).toMatchObject({ p12: CERTIFICATE, image: PNG.toString("base64") });
+  });
+
+  it("takes the picture the person sent in the chat, which under the object store is on no disk", async () => {
+    // Session 305ed021 (2026-12-18): the signature came as a chat upload, and the tool read the disk
+    // alone, so it answered "there is no file" for the picture the person had just sent.
+    const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from("a handwritten signature")]);
+    uploads.set("uploads/chat-1/1797000000000-sign.jpg", JPEG);
+    const made = await run({ action: "create", name: "Mira Lindqvist", picture_path: "uploads/chat-1/1797000000000-sign.jpg" });
+    expect(made.success).toBe(true);
+    expect(profile()).toMatchObject({ name: "Mira Lindqvist", image: JPEG.toString("base64") });
+
+    const missing = await run({ action: "picture", picture_path: "uploads/chat-1/none.jpg" });
+    expect(missing.error).toBe("picture_path: there is no file uploads/chat-1/none.jpg in the workspace.");
   });
 
   it("removes the signature", async () => {

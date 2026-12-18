@@ -71,7 +71,11 @@ async function loadRuntime() {
   const requestContext = await import("../runtime/request-context.js");
   readContext.current = () => requestContext.currentRequestContext()?.onApprovalPending;
   readContext.sender = () => requestContext.currentRequestContext()?.sender;
-  readContext.zone = () => ({ sessionId: requestContext.currentRequestContext()?.sessionId, zone: requestContext.currentRequestContext()?.userTimeZone });
+  readContext.zone = () => ({
+    sessionId: requestContext.currentRequestContext()?.sessionId,
+    zone: requestContext.currentRequestContext()?.userTimeZone,
+    language: requestContext.currentRequestContext()?.userMessageLanguage,
+  });
   streamMock.mockImplementation(() => {
     seen.push(readContext.current());
     seenSenders.push(readContext.sender());
@@ -164,7 +168,7 @@ describe("the person who sent a turn's message (RunTurnOptions.sender)", () => {
   });
 });
 
-describe("the zone of the person's browser (chat.send's timeZone)", () => {
+describe("what chat.send gives a turn: the zone of the person's browser, the words they typed", () => {
   afterEach(async () => {
     delete process.env["SAI_CONFIG_PATH"];
     streamMock.mockReset();
@@ -192,5 +196,21 @@ describe("the zone of the person's browser (chat.send's timeZone)", () => {
     await runTurn({ session: none, userMessage: "Sign the offer." });
     expect(zonesOf(none.id).length).toBeGreaterThan(0);
     expect(new Set(zonesOf(none.id))).toEqual(new Set([undefined]));
+  });
+
+  it("takes the person's language for its status lines from what they typed, not from a picture's analysis", async () => {
+    // The web chat puts an attachment's English analysis in front of the typed words; read whole,
+    // a German request made every status line of the turn English (session 0184a3fc).
+    const { session, runTurn } = await loadRuntime();
+    await (await import("../agent/text-language.js")).warmTextLanguageDetector();
+    const languagesOf = (sessionId: string) => (seenZones as Array<{ sessionId?: string; language?: string }>)
+      .filter((seenCall) => seenCall.sessionId === sessionId).map((seenCall) => seenCall.language);
+    const typed = "Dann setz die Unterschrift bitte auf die Linie und zeig mir das Ergebnis.";
+    const analysis = "Image analysis (sign.jpg):\n\nThe image contains a single handwritten signature in dark blue ink on a "
+      + "plain white background. There are no other graphical or textual elements, no buttons, menus or input fields.";
+    const chat = session();
+    await runTurn({ session: chat, userMessage: `${analysis}\n\n${typed}`, userWords: typed });
+    expect(languagesOf(chat.id).length).toBeGreaterThan(0);
+    expect(new Set(languagesOf(chat.id))).toEqual(new Set(["German"]));
   });
 });

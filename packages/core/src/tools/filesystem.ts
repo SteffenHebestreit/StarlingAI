@@ -417,21 +417,34 @@ registerTool({
     if (!safe) {
       return { success: false, output: "", error: "Path escapes workspace boundary" };
     }
+    const tooLarge = (size: number | undefined): ToolResult => ({
+      success: false,
+      output: "",
+      error: `File too large to read (${size} bytes > ${MAX_TEXT_FILE_BYTES} limit). Find the lines you need with grep_files, passing this file as path.`,
+    });
+    // A file the person sent in the chat is an upload: under `storage.backend: "s3"` (the compose
+    // default) it is on no disk, and read from the disk alone it was "not found".
+    let uploaded: Buffer | undefined;
+    let size: number;
     if (!existsSync(resolved)) {
-      noteMissingFile(ctx, resolved);
-      return { success: false, output: "", error: `File not found: ${path}\n${MISSING_FILE_IS_NOT_A_CHANGE}` };
-    }
-
-    const stat = statSync(resolved);
-    if (stat.isDirectory()) {
-      return { success: false, output: "", error: "Path is a directory, use list_files instead" };
-    }
-    if (stat.size > MAX_TEXT_FILE_BYTES) {
-      return {
-        success: false,
-        output: "",
-        error: `File too large to read (${stat.size} bytes > ${MAX_TEXT_FILE_BYTES} limit). Find the lines you need with grep_files, passing this file as path.`,
-      };
+      const { readWorkspaceFileOrUpload } = await import("./workspace-or-upload.js");
+      const read = await readWorkspaceFileOrUpload(path, ctx.workspacePath, { maxBytes: MAX_TEXT_FILE_BYTES });
+      if (read.ok) {
+        uploaded = read.bytes;
+        size = read.bytes.byteLength;
+      } else if (read.reason === "too_large") {
+        return tooLarge(read.size);
+      } else {
+        noteMissingFile(ctx, resolved);
+        return { success: false, output: "", error: `File not found: ${path}\n${MISSING_FILE_IS_NOT_A_CHANGE}` };
+      }
+    } else {
+      const stat = statSync(resolved);
+      if (stat.isDirectory()) {
+        return { success: false, output: "", error: "Path is a directory, use list_files instead" };
+      }
+      if (stat.size > MAX_TEXT_FILE_BYTES) return tooLarge(stat.size);
+      size = stat.size;
     }
 
     const ext = extname(resolved).toLowerCase();
@@ -445,7 +458,7 @@ registerTool({
     try {
       // Through the open descriptor, held to its zone as it is opened: guardPath judged the path when
       // it was resolved, and a sandbox can swap a directory on the way for a link in between.
-      const bytes = withContainedWorkspaceFile(
+      const bytes = uploaded ?? withContainedWorkspaceFile(
         resolved,
         ctx.workspacePath,
         { mode: "read", refuse: isSensitiveWorkspacePath },
@@ -474,7 +487,7 @@ registerTool({
           success: true,
           output: shown,
           metadata: {
-            path, size: stat.size, ext,
+            path, size, ext,
             totalLines: lines.length,
             firstLine: start + 1,
             lastLine: Math.min(end, lines.length),
@@ -497,7 +510,7 @@ registerTool({
             + `showing lines 1-${lastHeadLine} and ${firstTailLine}-${totalLines}. `
             + `Call read_file again with offset/limit to see the elided middle.]\n\n${tail}`,
           metadata: {
-            path, size: stat.size, ext, totalLines,
+            path, size, ext, totalLines,
             firstLine: 1,
             lastLine: totalLines,
             truncated: true,
@@ -508,7 +521,7 @@ registerTool({
       return {
         success: true,
         output: content,
-        metadata: { path, size: stat.size, ext, totalLines },
+        metadata: { path, size, ext, totalLines },
       };
     } catch (err) {
       if (isWorkspaceContainmentError(err)) return { success: false, output: "", error: err.message };

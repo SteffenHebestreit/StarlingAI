@@ -9084,11 +9084,19 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // same bytes and report it the same way, through an outputPath in metadata.
         const wroteMeta = (result.metadata ?? {}) as Record<string, unknown>;
         const reportedOutputPath = typeof wroteMeta["outputPath"] === "string" && wroteMeta["outputPath"];
-        if (result.success && ((STAGED_BUILD_REQUIRED_TOOLS as readonly string[]).includes(tc.name) || reportedOutputPath)) {
+        // A file a call saved that is no deliverable of its own — a mail attachment fetched into the
+        // workspace — comes as `savedPath`: written, so tracked here, but not an artifact pinned on the
+        // reply and probed as the turn's output. Untracked, the file-deliverable check below took
+        // a run that had saved the attachment it was sent for as one that made nothing, and its
+        // answer to the hand-back replaced its report (session 305ed021, 2026-12-18).
+        const reportedSavedPath = typeof wroteMeta["savedPath"] === "string" && wroteMeta["savedPath"];
+        if (result.success && ((STAGED_BUILD_REQUIRED_TOOLS as readonly string[]).includes(tc.name) || reportedOutputPath || reportedSavedPath)) {
           const meta = wroteMeta;
-          const mutatedPath = typeof meta["outputPath"] === "string" && meta["outputPath"]
-            ? String(meta["outputPath"])
-            : (typeof meta["path"] === "string" ? String(meta["path"]) : "");
+          const mutatedPath = reportedOutputPath
+            ? String(reportedOutputPath)
+            : reportedSavedPath
+              ? String(reportedSavedPath)
+              : (typeof meta["path"] === "string" ? String(meta["path"]) : "");
           if (mutatedPath) mutatedWorkspacePaths.add(mutatedPath);
           // Provenance for resume scoping (ownsResumeEvidence): this agent is now the file's last
           // writer in this conversation. Resolved the way the write tools resolve their target, so

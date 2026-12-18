@@ -1010,6 +1010,34 @@ export function failureIsOnlyMaskedRuns(metadata: Record<string, unknown>): bool
     && readMaskedRuns(metadata["maskedRuns"]).every((run) => run.agentName === agentName);
 }
 
+/**
+ * An execute_plan call that ran no step — the orchestrator marking its own steps done — is no
+ * orchestration: nothing was delegated, so there is nothing to synthesize, retry or count. Its report
+ * still lists a step that failed in an earlier call, and read as a failure again it was the second
+ * "consecutive delegation failure" that stopped the turn (session 305ed021, 2026-12-18: a plan's
+ * signing step failed, the orchestrator marked its own step done, and the warden ended the turn with
+ * no answer written). Known by the steps the call ran (`executed`); a report without that list is
+ * read as before.
+ */
+function planCallRanNoStep(metadata: Record<string, unknown>): boolean {
+  const executed = metadata["executed"];
+  const nested = metadata["nestedCalls"];
+  return Array.isArray(executed) && executed.length === 0 && !(Array.isArray(nested) && nested.length > 0);
+}
+
+/** The plan's failed steps this call ran; every failed step where the report does not say which ran. */
+function planStepsFailedThisCall(metadata: Record<string, unknown>): number {
+  const failed = typeof metadata["failed"] === "number" ? metadata["failed"] : 0;
+  const executed = metadata["executed"];
+  const outstanding = metadata["outstandingSteps"];
+  if (!Array.isArray(executed) || !Array.isArray(outstanding)) return failed;
+  const ran = new Set(executed.filter((id): id is string => typeof id === "string"));
+  return outstanding.filter((step) => {
+    const entry = step as { id?: unknown; status?: unknown } | null;
+    return entry?.status === "failed" && typeof entry.id === "string" && ran.has(entry.id);
+  }).length;
+}
+
 export function classifyPostOrchestrationDisposition(
   toolResultMessages: Array<LLMMessage & { metadata?: Record<string, unknown> }>,
 ): PostOrchestrationDisposition {
@@ -1029,7 +1057,7 @@ export function classifyPostOrchestrationDisposition(
     // was execute_plan therefore classified as "none" — which skips the entire post-orchestration
     // block, including the plan-driven continuation written for exactly this path and the failure
     // branch that arms the failed-research honesty backstop. Same defect class as the D2 note above.
-    if ((message.metadata ?? {})["planExecution"] === true) return true;
+    if ((message.metadata ?? {})["planExecution"] === true) return !planCallRanNoStep(message.metadata ?? {});
     const isWorkflowExecutionResult = /^Workflow\s+.+\s+\[[^\]]+\]\s+(blocked|completed)\./i.test(text);
     const isIncompleteTaskGraph = taskGraphFailureDisposition && text.includes("Task graph finished with incomplete status");
     return text.includes("Observed evidence:")
@@ -1076,8 +1104,9 @@ export function classifyPostOrchestrationDisposition(
     if (metadata["planExecution"] === true) {
       const count = (key: string): number => (typeof metadata[key] === "number" ? metadata[key] as number : 0);
       // A plan with a failed step did not deliver its objective — classified as a delegation
-      // failure so the failed-research honesty backstop arms, exactly as a failed graph is.
-      if (count("failed") > 0) return "failure";
+      // failure so the failed-research honesty backstop arms, exactly as a failed graph is. A step
+      // this call ran, though: one that failed in an earlier call was counted there.
+      if (planStepsFailedThisCall(metadata) > 0) return "failure";
       // Steps the orchestrator still owes (its own, or blocked behind them) are not a failure: the
       // tool has said what remains, so continue the plan rather than synthesize over the gap.
       if (count("manual") + count("pending") > 0) sawContinuationCue = true;
@@ -1224,7 +1253,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnOutput> {
     // The person's language, for fixed text only (status lines, backstop messages). Inherited by a
     // nested turn, whose "message" is a workflow step written by the swarm, not by the person.
     const userMessageLanguage = currentRequestContext()?.userMessageLanguage
-      ?? detectTurnUserLanguage(opts.userMessage, opts.session.getHistory());
+      ?? detectTurnUserLanguage(opts.userMessage, opts.session.getHistory(), opts.userWords);
     // The role of the person the turn answers to, as it stands now (agent/turn-role.ts): the sender's
     // in a chat of their own, else the session owner's, else the enclosing work's (a workflow step's
     // nested turn runs on a session of its own, which no sign-in created). Every delegation the turn

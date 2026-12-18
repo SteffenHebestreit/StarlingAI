@@ -362,6 +362,18 @@ describe("the person's language for fixed text", () => {
     expect(detectTurnUserLanguage("ok", [])).toBeUndefined();
   });
 
+  it("reads only what the person typed, not the English analysis the web chat puts in front of it", () => {
+    const typed = "Dann setz die Unterschrift bitte auf die Linie und zeig mir das Ergebnis.";
+    const message = "Image analysis (sign.jpg, workspace path uploads/s1/17-sign.jpg):\n\n# Image Analysis\n\n## Overview\n"
+      + "The image contains a single handwritten signature rendered in dark blue ink against a plain white background. "
+      + "There are no other graphical or textual elements present, no buttons, menus or input fields.\n\n" + typed;
+    expect(detectTurnUserLanguage(message, [])).toBe("English");
+    expect(detectTurnUserLanguage(message, [], typed)).toBe("German");
+    // A picture sent alone: nothing typed, so the conversation's language, and none known before it.
+    expect(detectTurnUserLanguage(message, history, "")).toBe("German");
+    expect(detectTurnUserLanguage(message, [], "")).toBeUndefined();
+  });
+
   it("picks the German or the English form by the turn's language, the default when unknown", () => {
     const forms = { de: "Fortschritts-Check", en: "Progress check" };
     expect(runWithRequestContext({ userMessageLanguage: "German" }, () => localizedFixedText(forms))).toBe("Fortschritts-Check");
