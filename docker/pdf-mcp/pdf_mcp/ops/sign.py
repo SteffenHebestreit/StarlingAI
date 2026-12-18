@@ -34,7 +34,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas as rl_canvas
 
-from ..common import MM, PdfToolError, now_in, parse_pages, place_box, overlay_font
+from ..common import MM, Frame, PdfToolError, now_in, parse_pages, place_box, overlay_font
 from .anchors import PageInk, anchor_box
 from .loading import frame_of, read_pdf
 
@@ -72,10 +72,22 @@ def time_line(when: _dt.datetime) -> str:
     return f"{when:%d.%m.%Y %H:%M} {when.tzname() or ''}".rstrip()
 
 
-def _appearance(path: str, w: float, h: float, name: str, when: _dt.datetime, image: bytes | None, reason: str | None) -> None:
-    """The visible part: the picture on top, a fine line, then the name and the time."""
+def _appearance(path: str, w: float, h: float, name: str, when: _dt.datetime, image: bytes | None, reason: str | None,
+                rotation: int = 0) -> None:
+    """The visible part: the picture on top, a fine line, then the name and the time.
+
+    `w` and `h` are the box in user space, where the appearance lives. On a page turned by `rotation`
+    the reader sees that box turned with it: drawn as is, the signature lay on its side, squeezed into
+    the box's short edge (a scan stored landscape and shown portrait). It is laid out for the box as the
+    reader sees it and turned back into user space, as stamps are (common.Frame.visible_matrix).
+    """
     font = overlay_font()
     c = rl_canvas.Canvas(path, pagesize=(w, h))
+    turn = int(rotation or 0) % 360
+    if turn:
+        c.transform(*Frame.of((0.0, 0.0, w, h), turn).visible_matrix())
+        if turn in (90, 270):
+            w, h = h, w
     pad = min(w, h) * 0.05
     lines = [name, time_line(when)]
     if reason:
@@ -125,6 +137,7 @@ def sign(
     certify: bool = False,
     timestamp_url: str | None = None,
     time_zone: str | None = None,
+    allow_covering: bool = False,
 ) -> tuple[bytes, str]:
     reader = read_pdf(data)
     if reader.is_encrypted:
@@ -166,6 +179,21 @@ def sign(
                     if not ink.covered(at) and at[0] >= 0 and at[1] >= 0
                     and at[0] + at[2] <= frame.width + 1 and at[1] + at[3] <= frame.height + 1]
             side, (u, v, w, h) = free[0] if free else placed[0]
+            covering = not free and ink.covered((u, v, w, h))
+            # Signed over something, the box hides it and is itself hard to read, and the signature
+            # cannot be moved afterwards. A note beside a finished signature was passed over and the
+            # placement reported as checked: nothing is signed then, unless covering is the point.
+            if covering and not allow_covering and (side or "").lower() != "over":
+                at = ", ".join(f"{value / MM:.0f}" for value in (u, v, w, h))
+                tried = ""
+                if anchor is not None and box is None:
+                    tried = (f" next to '{anchor_text}' (above, below and right of it are all taken)" if len(sides) > 1
+                             else f" {side or 'above'} '{anchor_text}'")
+                raise PdfToolError(
+                    f"nothing was signed: the box{tried} at [{at}] mm on page {index + 1} covers something on the page "
+                    "(text, a line or a picture). Put it on an empty place: an empty signature field, anchor_text "
+                    "with another side, or a box [x, y, width, height] in mm measured on pdf_render_page. Set "
+                    "allow_covering only when the box is meant to lie over what is there.")
             rect = frame.box_to_user(u, v, w, h)
             spec = fields.SigFieldSpec(sig_field_name=name, on_page=index, box=tuple(round(x) for x in rect))
             where = f" on page {index + 1}"
@@ -173,8 +201,10 @@ def sign(
                 where += f", {side or 'above'} '{anchor_text}'"
                 if len(sides) > 1 and side != "above":
                     where += " (the space above it is not empty)"
-            if not free:
-                where += " (the box covers something on the page: move it with anchor_place, position or box)"
+            if covering:
+                where += " (over what is on the page there, as asked)"
+            elif not free:
+                where += " (the box reaches past the page's edge: move it with anchor_place, position or box)"
         else:
             spec = fields.SigFieldSpec(sig_field_name=name, on_page=index)
             where = " (invisible)"
@@ -190,13 +220,15 @@ def sign(
     try:
         if visible:
             if use_existing:
-                rect = [float(v) for v in _field_rect(reader, field_name)]
+                rect, turn = _field_rect(reader, field_name)
                 w, h = abs(rect[2] - rect[0]), abs(rect[3] - rect[1])
             else:
                 w, h = spec.box[2] - spec.box[0], spec.box[3] - spec.box[1]  # type: ignore[union-attr,index]
+                turn = frame.rotation
             handle, temp_path = tempfile.mkstemp(suffix=".pdf")
             os.close(handle)
-            _appearance(temp_path, max(w, 20), max(h, 10), _cert_name(signer.signing_cert), when, material.image, reason)
+            _appearance(temp_path, max(w, 20), max(h, 10), _cert_name(signer.signing_cert), when, material.image, reason,
+                        rotation=turn)
             style = hk_stamp.StaticStampStyle.from_pdf_file(temp_path, border_width=0)
         writer = IncrementalPdfFileWriter(io.BytesIO(data), strict=False)
         out = io.BytesIO()
@@ -229,7 +261,8 @@ def _free_field_name(existing: dict[str, Any]) -> str:
     return f"Signature{n}"
 
 
-def _field_rect(reader, field_name: str) -> list[float]:
+def _field_rect(reader, field_name: str) -> tuple[list[float], int]:
+    """The field's box in user space and how far its page is turned."""
     for page in reader.pages:
         for ref in page.get("/Annots") or []:
             annot = ref.get_object()
@@ -242,7 +275,7 @@ def _field_rect(reader, field_name: str) -> list[float]:
                 parent = node.get("/Parent")
                 node = parent.get_object() if parent is not None else None
             if ".".join(reversed(names)) == field_name:
-                return [float(v) for v in annot.get("/Rect")]
+                return [float(v) for v in annot.get("/Rect")], int(page.rotation or 0) % 360
     raise PdfToolError(f"'{field_name}' has no place on a page")
 
 

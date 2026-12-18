@@ -83,17 +83,107 @@ def test_a_blacked_out_bar_above_the_line_counts_as_taken(material):
     assert _sig_rect(data)[3] < 500
 
 
-def test_a_stated_side_is_kept_and_a_box_over_text_is_reported(material):
-    data, note = sign.sign(_crowded_pdf(), material, anchor_text="Unterschrift", anchor_place="above")
-    assert "above 'Unterschrift'" in note
-    assert "the box covers something on the page" in note
+def test_a_box_over_text_is_refused_unless_covering_is_meant(material):
+    """A note beside a finished signature over text was passed over, and the placement reported as
+    checked: a signature cannot be moved afterwards, so nothing is signed."""
+    crowded = _crowded_pdf()
+    with pytest.raises(PdfToolError, match=r"nothing was signed: the box above 'Unterschrift' at \[.*\] mm on page 1 covers something"):
+        sign.sign(crowded, material, anchor_text="Unterschrift", anchor_place="above")
+    with pytest.raises(PdfToolError, match="nothing was signed"):
+        sign.sign(crowded, material, page="1", box=[20, 98, 80, 18])  # over the lines 102-114 mm down
+    data, note = sign.sign(crowded, material, anchor_text="Unterschrift", anchor_place="above", allow_covering=True)
+    assert "above 'Unterschrift'" in note and "over what is on the page there, as asked" in note
     assert _sig_rect(data)[1] > 500
+    # Over a placeholder is what "over" asks for.
+    _, note = sign.sign(crowded, material, anchor_text="Unterschrift", anchor_place="over")
+    assert "as asked" in note
+
+
+def test_on_a_scan_a_box_over_the_picture_is_refused_and_an_empty_place_signed(scan_pdf, material):
+    """A scan has no text layer to find a place by: the page is checked as shown. Its dark bar lies
+    25-152 mm across, 68-75 mm down."""
+    with pytest.raises(PdfToolError, match="covers something"):
+        sign.sign(scan_pdf, material, page="1", box=[30, 60, 80, 20])
+    data, note = sign.sign(scan_pdf, material, page="1", box=[120, 240, 60, 25])
+    assert "page 1" in note and "covers something" not in note and "as asked" not in note
+    assert sign.verify(data, trust=_own(material))[0]["valid"]
+
+
+def _turned_page(rotation: int) -> bytes:
+    """An empty A4 page as a scanner stores it: landscape, turned to be read portrait (or upside down)."""
+    from reportlab.lib.pagesizes import A4
+
+    width, height = A4 if rotation in (0, 180) else (A4[1], A4[0])
+    writer = pypdf.PdfWriter()
+    page = writer.add_blank_page(width=width, height=height)
+    if rotation:
+        page.rotate(rotation)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def _shown_parts(data: bytes):
+    """The signed page as a reader sees it, in mm from the top-left: where the blue picture lies and
+    where the dark writing (name and time) lies."""
+    import pypdfium2 as pdfium
+    from PIL import ImageChops, ImageFilter
+
+    scale = 4
+    doc = pdfium.PdfDocument(data)
+    doc.init_forms()  # a signature box is a form field: drawn as pdf_render_page draws it
+    shown = doc[0].render(scale=scale, may_draw_forms=True).to_pil().convert("RGB")
+    mm = 72 / 25.4 * scale
+    assert (round(shown.width / mm), round(shown.height / mm)) == (210, 297)
+    r, g, b = shown.split()
+    # Shrunk by a pixel all round: the text's edges come out coloured, blue among them, one pixel
+    # wide; the picture's strokes are some six.
+    blue = ImageChops.subtract(b, r).point(lambda v: 255 if v > 60 else 0).filter(ImageFilter.MinFilter(3))
+    dark = ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v < 90 else 0)
+    assert blue.getbbox() and dark.getbbox()
+    return tuple(e / mm for e in blue.getbbox()), tuple(e / mm for e in dark.getbbox())
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_the_signature_stands_upright_on_a_turned_page(material, rotation):
+    """A scan stored landscape and turned to be read portrait: the signature lay on its side, squeezed
+    into the box's short edge, because its picture was drawn for the page as stored."""
+    data, note = sign.sign(_turned_page(rotation), material, page="1", box=[130, 240, 60, 25])
+    assert "covers something" not in note
+    (left, top, right, bottom), (_, text_top, _, text_bottom) = _shown_parts(data)
+    # Upright: the zigzag is about four times as wide as it is tall, and on its side it would be tall.
+    assert right - left > 2 * (bottom - top)
+    # Inside the box as the reader sees it, picture above the name and the time.
+    assert 130 - 0.5 <= left and right <= 190 + 0.5 and 240 - 0.5 <= top and bottom <= 265 + 0.5
+    assert right - left > 25  # the zigzag spans most of the picture, some 37 mm of the box's 60
+    assert text_top > bottom - 0.5 and text_bottom <= 265 + 0.5
+
+
+def test_an_existing_field_on_a_turned_page_is_signed_upright(material):
+    from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+    from pyhanko.sign import fields
+
+    from pdf_mcp.ops.loading import frame_of
+
+    blank = _turned_page(270)
+    frame = frame_of(pypdf.PdfReader(io.BytesIO(blank)).pages[0])
+    mm = 72 / 25.4
+    rect = tuple(round(v) for v in frame.box_to_user(130 * mm, 240 * mm, 60 * mm, 25 * mm))
+    writer = IncrementalPdfFileWriter(io.BytesIO(blank), strict=False)
+    fields.append_signature_field(writer, fields.SigFieldSpec(sig_field_name="unterschrift", on_page=0, box=rect))
+    out = io.BytesIO()
+    writer.write(out)
+
+    data, _ = sign.sign(out.getvalue(), material, field_name="unterschrift")
+    (left, top, right, bottom), _ = _shown_parts(data)
+    assert right - left > 2 * (bottom - top)
+    assert 130 - 0.5 <= left and right <= 190 + 0.5
 
 
 def test_the_box_shows_the_time_in_the_signers_zone_and_names_it(letter_pdf, material, monkeypatch):
     seen = []
     real = sign._appearance
-    monkeypatch.setattr(sign, "_appearance", lambda path, w, h, name, when, image, reason: (seen.append(when), real(path, w, h, name, when, image, reason)))
+    monkeypatch.setattr(sign, "_appearance", lambda path, w, h, name, when, image, reason, **kw: (seen.append(when), real(path, w, h, name, when, image, reason, **kw)))
     sign.sign(letter_pdf, material, time_zone="Europe/Berlin")
     sign.sign(letter_pdf, material, time_zone="Not/AZone")
     assert seen[0].tzinfo.key == "Europe/Berlin"

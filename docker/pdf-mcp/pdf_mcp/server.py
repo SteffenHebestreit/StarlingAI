@@ -337,8 +337,8 @@ async def pdf_unprotect(
     "Signs a PDF with the configured signature: a visible box with the handwritten-signature picture, the "
     "signer's name and the time, plus a PAdES digital signature that makes later changes detectable. Goes "
     "into an empty signature field (field_name), next to a text (anchor_text, e.g. 'Unterschrift'), at a "
-    "position or box, or by default bottom-right on the last page. Sign as the LAST step. Writes a new PDF "
-    "and checks the signature."))
+    "position or box, or by default bottom-right on the last page; a box that would cover something on the "
+    "page is refused. Sign as the LAST step. Writes a new PDF and checks the signature."))
 async def pdf_sign(
     input_path: InputPath, output_path: OutputPath, ctx: Context,
     page: Annotated[str | None, Field(description="Page for the signature (default: last page, or where anchor_text is).")] = None,
@@ -348,8 +348,9 @@ async def pdf_sign(
     height_mm: Annotated[float, Field(description="Height of the signature box.")] = 25.0,
     visible: Annotated[bool, Field(description="false: digital signature only, nothing shown on the page.")] = True,
     reason: Annotated[str | None, Field(description="Why it is signed, e.g. 'Approved'; shown in the box.")] = None,
-    location: Annotated[str | None, Field(description="Where it is signed, e.g. a city.")] = None,
+    location: Annotated[str | None, Field(description="Where it is signed, e.g. a city: only a place the user named, never one read off the document.")] = None,
     certify: Annotated[bool, Field(description="Certify the document as its author: afterwards only form filling keeps the signature valid.")] = False,
+    allow_covering: Annotated[bool, Field(description="Sign even where the box lies over text, lines or a picture. Only when that is meant (a box over a placeholder); a box that covers something is otherwise refused.")] = False,
     overwrite: Overwrite = False,
 ) -> CallToolResult:
     def work(f: FileAccess, m: dict[str, Any]) -> str:
@@ -359,7 +360,8 @@ async def pdf_sign(
             f.read(input_path), material, page=page, position=position, box=box, anchor_text=anchor_text,
             anchor_place=anchor_place, field_name=field_name, width_mm=width_mm, height_mm=height_mm,
             visible=visible, reason=reason, location=location, certify=certify,
-            timestamp_url=os.environ.get("PDF_MCP_TSA_URL") or None, time_zone=m.get(TIME_ZONE_META))
+            timestamp_url=os.environ.get("PDF_MCP_TSA_URL") or None, time_zone=m.get(TIME_ZONE_META),
+            allow_covering=allow_covering)
         f.write(out, data)
         return f"{note} Saved to {out}."
     return await _run(ctx, work)
