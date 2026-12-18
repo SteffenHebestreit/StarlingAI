@@ -1220,6 +1220,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnOutput> {
     const turnId = userInput?.turnId ?? currentRequestContext()?.turnId ?? randomUUID();
     const onApprovalPending = opts.onApprovalPending ?? currentRequestContext()?.onApprovalPending;
     const sender = opts.sender ?? currentRequestContext()?.sender;
+    const userTimeZone = currentRequestContext()?.userTimeZone;
     // The person's language, for fixed text only (status lines, backstop messages). Inherited by a
     // nested turn, whose "message" is a workflow step written by the swarm, not by the person.
     const userMessageLanguage = currentRequestContext()?.userMessageLanguage
@@ -1273,6 +1274,9 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnOutput> {
         // sent that chat's message (tools/registry.ts approveUnderPolicy).
         ...(onApprovalPending ? { onApprovalPending } : {}),
         ...(sender ? { sender } : {}),
+        // Inherited: the zone of the person's browser (chat.send), in which their tools read and
+        // write a time of day: a schedule's "at nine", the time in a signature box.
+        ...(userTimeZone ? { userTimeZone } : {}),
       },
       () => runWithPhaseTimings(async () => {
         // Progress messages (agent/turn-progress.ts): only for a surface that shows them live, and

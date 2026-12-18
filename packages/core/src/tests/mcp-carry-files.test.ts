@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,10 +7,12 @@ import { join } from "node:path";
 // does. Each call is recorded; `answer` decides what the server sends back.
 type CallInput = { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> };
 type Answer = { content: Array<Record<string, unknown>>; isError?: boolean };
-const { calls, state, store } = vi.hoisted(() => ({
+const { calls, state, store, uploads } = vi.hoisted(() => ({
   calls: [] as Array<{ server: string; input: CallInput; options?: { timeout?: number } }>,
   state: { answer: (_input: CallInput): Answer => ({ content: [] }) },
   store: new Map<string, string>(),
+  // The upload store: under `storage.backend: "s3"` an upload is there and not on the disk.
+  uploads: new Map<string, Uint8Array>(),
 }));
 
 const file = (role: string, type: "string" | "array" = "string") =>
@@ -36,6 +38,11 @@ vi.mock("../mcp/client.js", () => ({
     disconnect: vi.fn(async () => {}),
   })),
   cleanupConfiguredDockerMcpContainers: vi.fn(async () => {}),
+}));
+
+vi.mock("../storage/object-store.js", async (importActual) => ({
+  ...(await importActual<typeof import("../storage/object-store.js")>()),
+  getUpload: async (relativePath: string) => uploads.get(relativePath) ?? null,
 }));
 
 vi.mock("../credentials/store.js", () => ({
@@ -94,6 +101,7 @@ describe("a bridged MCP server that does not see the workspace gets its files ca
   afterEach(() => {
     calls.length = 0;
     store.clear();
+    uploads.clear();
     state.answer = () => ({ content: [] });
   });
 
@@ -151,6 +159,38 @@ describe("a bridged MCP server that does not see the workspace gets its files ca
 
     const outside = await getTool("mcp__pdf__pdf_stamp")!.execute({ input_path: "../outside.pdf", output_path: "y.pdf" }, ctx);
     expect(outside.success).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it("reads an upload from the upload store when it is not on the disk, the size cap counting it too", async () => {
+    const stored = Buffer.concat([PDF, Buffer.from("only in the store")]);
+    uploads.set("uploads/session-mcp-carry/1797000000000-form.pdf", new Uint8Array(stored));
+    const out = writePath("form-stamped.pdf");
+    state.answer = () => ({ content: [text("Stamped 1 page."), resource(out, PDF)] });
+
+    const r = await getTool("mcp__pdf__pdf_stamp")!.execute({ input_path: "uploads/session-mcp-carry/1797000000000-form.pdf", output_path: "form-stamped.pdf", text: "KOPIE" }, ctx);
+
+    expect(r.success).toBe(true);
+    expect(calls[0]!.input._meta?.["starlingai/files"]).toEqual({ "uploads/session-mcp-carry/1797000000000-form.pdf": stored.toString("base64") });
+
+    uploads.set("uploads/session-mcp-carry/1797000000001-big.pdf", new Uint8Array(5000));
+    const large = await getTool("mcp__pdf__pdf_stamp")!.execute({ input_path: "uploads/session-mcp-carry/1797000000001-big.pdf", output_path: "big-out.pdf" }, ctx);
+    expect(large.error).toBe("The files of this call are larger than 4 KB together.");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("does not send protected workspace data, on the disk or behind a link", async () => {
+    writeFileSync(join(workspace, ".env"), "SAI_SECRET=do-not-send\n");
+    const secret = await getTool("mcp__pdf__pdf_stamp")!.execute({ input_path: ".env", output_path: "env.pdf" }, ctx);
+    expect(secret).toMatchObject({ success: false, rejectedBeforeEffect: true });
+    expect(secret.error).toBe("input_path: .env is protected workspace data.");
+
+    let linked = false;
+    try { symlinkSync(join(workspace, ".env"), join(workspace, "uploads", "innocent.pdf")); linked = true; } catch { /* no symlinks for this user (Windows) */ }
+    if (linked) {
+      const alias = await getTool("mcp__pdf__pdf_stamp")!.execute({ input_path: "uploads/innocent.pdf", output_path: "alias.pdf" }, ctx);
+      expect(alias.error).toBe("input_path: uploads/innocent.pdf is protected workspace data.");
+    }
     expect(calls).toEqual([]);
   });
 

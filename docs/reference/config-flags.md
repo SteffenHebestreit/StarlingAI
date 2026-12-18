@@ -58,7 +58,7 @@ Every public schema field, where it is declared, and how many production files r
 | `autoReconnect` | packages/core/src/config/schema.ts:941 | 3 |
 | `autoResearchOnRefusal` | packages/core/src/config/schemas/effort.ts:50 | 3 |
 | `autoStart` | packages/core/src/config/schema.ts:841 | 5 |
-| `backend` | packages/core/src/config/schema.ts:624 | 99 |
+| `backend` | packages/core/src/config/schema.ts:624 | 100 |
 | `balancedDefaults` | packages/core/src/config/schemas/multimodal.ts:113 | 1 |
 | `balancedModel` | packages/core/src/config/schemas/multimodal.ts:109 | 1 |
 | `balancedTimeoutMs` | packages/core/src/config/schemas/multimodal.ts:111 | 1 |
@@ -123,7 +123,7 @@ Every public schema field, where it is declared, and how many production files r
 | `currency` | packages/core/src/config/schema.ts:655 | 13 |
 | `customInstructions` | packages/core/src/config/schema.ts:360 | 5 |
 | `dailyUsd` | packages/core/src/config/schema.ts:658 | 2 |
-| `default` | packages/core/src/config/schema.ts:1462 | 334 |
+| `default` | packages/core/src/config/schema.ts:1462 | 335 |
 | `defaultAlertmanager` | packages/core/src/config/schema.ts:1312 | 1 |
 | `defaultContainerized` | packages/core/src/config/schema.ts:2065 | 6 |
 | `defaultGithub` | packages/core/src/config/schema.ts:1334 | 1 |
@@ -520,7 +520,7 @@ Every public schema field, where it is declared, and how many production files r
 | `steeringCheckpoints` | packages/core/src/config/schemas/orchestration.ts:955 | 1 |
 | `steps` | packages/core/src/config/schema.ts:1605 | 125 |
 | `stopPhrases` | packages/core/src/config/schemas/multimodal.ts:276 | 3 |
-| `store` | packages/core/src/config/schema.ts:1933 | 200 |
+| `store` | packages/core/src/config/schema.ts:1933 | 201 |
 | `stub` | packages/core/src/config/schema.ts:1692 | 35 |
 | `subAgentArithmeticCheck` | packages/core/src/config/schemas/orchestration.ts:448 | 1 |
 | `subAgentDisagreementVerify` | packages/core/src/config/schemas/orchestration.ts:690 | 2 |
