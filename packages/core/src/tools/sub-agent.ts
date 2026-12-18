@@ -138,6 +138,7 @@ import { appendEvidenceClaim } from "../swarm/evidence-ledger.js";
 import { getMissionStore } from "../swarm/mission-store.js";
 import { admitToProvider, releaseProviderPermit, renewProviderPermit, type CapacityPermit } from "../swarm/capacity-broker.js";
 import { formatSharedContextForPrompt, appendPartialResult, claimAgentMessages, extractFactsFromOutput, writeSharedFact, searchSharedFacts, searchPartialResults, readAllFacts, currentTurnFactKeys, writeTaskGraphDefinition, deleteTaskGraphDefinition, writeTaskGraphNodeStarted, deleteTaskGraphStartedMarkers } from "../swarm/memory.js";
+import { turnStartMs } from "./turn-start.js";
 import { computeTaskGraphNodeKey, readTaskGraphLedger, recordCompletedTaskGraphNode } from "../swarm/task-graph-ledger.js";
 import { deriveSharedSessionId } from "./memory.js";
 import { graphPromoteFact } from "../memory/graph-service.js";
@@ -2709,7 +2710,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
           ? Math.max(120_000, Math.min(2 * claimVisibilityBudgetMs, 1_800_000))
           : 1_800_000,
       });
-      const sharedCtx = await formatSharedContextForPrompt(ctx.sessionId, { agentName: candidate, directMessages: messageClaim.messages });
+      const sharedCtx = await formatSharedContextForPrompt(ctx.sessionId, { agentName: candidate, directMessages: messageClaim.messages, resultsSince: turnStartMs(ctx) });
       const enrichedContext = sharedCtx
         ? `${sharedCtx}\n\n---\n\n${request.context ?? ""}`.trim()
         : request.context;
@@ -2869,6 +2870,8 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       let runComputedAggregateKeys: string[] = [];
       // The pages the run's views of the open browser tab reported (agent/sub-agent.ts viewedTabPages).
       let runViewedTabPages: string[] = [];
+      // Files the run saved without making them artifacts (agent/sub-agent.ts savedFiles).
+      let runSavedFiles: string[] = [];
 
       if (typeof runSubAgentWithStats === "function") {
         // Best of two for a deliverable at max effort (agent/best-of-two.ts): the orchestrator's own
@@ -2923,6 +2926,9 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
             : [];
           runViewedTabPages = Array.isArray(maybeResult.viewedTabPages)
             ? maybeResult.viewedTabPages.filter((page): page is string => typeof page === "string")
+            : [];
+          runSavedFiles = Array.isArray(maybeResult.savedFiles)
+            ? maybeResult.savedFiles.filter((path): path is string => typeof path === "string" && path.length > 0)
             : [];
           runLoopEnforced = maybeResult.loopEnforced;
           runWardenStop = maybeResult.wardenStop;
@@ -3021,6 +3027,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
           explicitVerdict: Boolean(parsedOutcome?.status),
           ...(runOwnFailedToolNames !== undefined ? { failedToolNames: runOwnFailedToolNames } : {}),
           ...(request.deliverable ? { deliverable: request.deliverable } : {}),
+          ...(runSavedFiles.length > 0 ? { savedFiles: runSavedFiles } : {}),
         },
       );
       // AN AGENT THAT ONLY READS THE OPEN TAB, WHICH SHOWED NO PAGE. In 71d42257 (E2E 2026-10-10)
@@ -3065,7 +3072,11 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
         // can adjust its next move.
         const narrativeOnly = isNarrativeOnlyDeliverableFailure(
           classification, output, request.task, stats, agentCfg, request.deliverable,
-          { artifacts, ...(runOwnFailedToolNames ? { failedToolNames: runOwnFailedToolNames } : {}) },
+          {
+            artifacts,
+            ...(runOwnFailedToolNames ? { failedToolNames: runOwnFailedToolNames } : {}),
+            ...(runSavedFiles.length > 0 ? { savedFiles: runSavedFiles } : {}),
+          },
         );
         if (sawOnlyBlankTab) {
           taskState.error = `Sub-agent '${candidate}' saw only an empty browser tab (about:blank): no page was open for it to read, and it cannot open one.`;
@@ -3839,7 +3850,10 @@ registerTool({
           taskId: node.id,
           agentName: node.agentName ?? hit.nodeId,
           content: summarizeText(hit.output, 1200),
-          ts: hit.completedAt,
+          // When it re-entered the channel, not when it first ran: the injected window holds this
+          // turn's results only (formatSharedContextForPrompt's resultsSince), and a node reused
+          // from an earlier run is as much this turn's as one it executes.
+          ts: new Date().toISOString(),
         });
         for (const [k, v] of Object.entries(extractFactsFromOutput(hit.output))) {
           await writeSharedFact(ctx.sessionId, k, v);
@@ -4993,6 +5007,66 @@ async function normalizeDelegatedTask(task: string, ctx: ToolContext): Promise<s
 
 // ─── delegate_to_agent ────────────────────────────────────────────────────────
 
+/**
+ * The tools a delegation's text names by their identifier that `agentName` does not hold and some
+ * other configured agent does, by their full names. A bridged tool is named by its own name as
+ * well: "pdf_stamp" names mcp__pdf__pdf_stamp. Empty for an agent that is not configured (an
+ * ephemeral agent's grant is made for its task) and for words no agent holds as a tool. `ignore`
+ * holds the swarm's own tools (delegating, discovery, memory, asking the user): "do not call
+ * delegate_to_agent" names no capability another agent would bring to the step.
+ */
+export function toolsNamedButNotHeld(
+  text: string,
+  agentName: string,
+  agents: Record<string, { tools?: string[] }>,
+  ignore: ReadonlySet<string> = new Set(),
+): string[] {
+  const own = agents[agentName];
+  if (!own) return [];
+  const held = new Set(own.tools ?? []);
+  const catalog = [...new Set(Object.values(agents).flatMap((cfg) => cfg.tools ?? []))].filter((tool) => !ignore.has(tool));
+  // snake_case identifiers standing on their own: not inside a file name, a path or a longer word.
+  const named = new Set(text.match(/(?<![\w./\\-])[a-z][a-z0-9]*(?:_{1,2}[a-z0-9]+)+(?![\w/\\-]|\.\w)/g) ?? []);
+  const missing = new Set<string>();
+  for (const name of named) {
+    const tools = catalog.filter((tool) => tool === name || tool.endsWith(`__${name}`));
+    if (tools.length === 0 || tools.some((tool) => held.has(tool))) continue;
+    for (const tool of tools) missing.add(tool);
+  }
+  return [...missing];
+}
+
+/**
+ * Hands a delegation back, before anything runs, when its text tells the agent to use tools that
+ * agent does not hold and another agent does. In session 2e243cb6 the orchestrator gave mail_agent
+ * "put the signature on the PDF with pdf_stamp, then send": mail_agent holds no PDF tool, attached
+ * the unsigned original, sent it, and reported the PDF signed. A tool's name reads the same in
+ * every language. Nothing ran, so this is no failed delegation: the caller gives the step that
+ * needs the tool to an agent that holds it. A tool no reachable agent holds hands nothing back.
+ */
+async function namedToolsHandBack(agentName: string, text: string, ctx: ToolContext): Promise<ToolResult | null> {
+  // Lazy: default-tools reads the tool registry this module registers into.
+  const { ALWAYS_AVAILABLE_MAIN_TOOL_NAMES } = await import("../agent/default-tools.js");
+  const { ORCHESTRATION_DISCOVERY_TOOL_NAMES } = await import("../agent/sub-agent-prompt-guidance.js");
+  const swarmOwn = new Set([...ORCHESTRATION_DISCOVERY_TOOL_NAMES, ...ALWAYS_AVAILABLE_MAIN_TOOL_NAMES]);
+  const missing = toolsNamedButNotHeld(text, agentName, getConfig().subAgents, swarmOwn);
+  if (missing.length === 0) return null;
+  const holders = await rankedToolHolders(missing, text, ctx);
+  const reachable = missing.filter((tool) => (holders.get(tool) ?? []).length > 0);
+  if (reachable.length === 0) return null;
+  const lines = reachable.map((tool) => `${tool} (held by ${holders.get(tool)!.join(", ")})`);
+  logAudit("guardrail_flagged", { type: "delegation_names_tools_not_held", agentName, tools: reachable }, { sessionId: ctx.sessionId, severity: "info" });
+  return {
+    success: false,
+    output: "",
+    error: `Not delegated, nothing ran: the task tells ${agentName} to use tools it does not hold: ${lines.join("; ")}. `
+      + `Give the step that needs them to an agent that holds them, and ${agentName} only what its own tools can do.`,
+    rejectedBeforeEffect: true,
+    // No agentName: no agent ran, and the frames read one as the agent whose attempt failed.
+    metadata: { delegationHandedBack: true, toolsNotHeld: reachable },
+  };
+}
+
 registerTool({
   name: "delegate_to_agent",
   description: "Delegate a task to a specialized sub-agent. When agentName is omitted the swarm's autonomous bidding system selects the best specialist — prefer this for tasks where the right specialist is not obvious. Provide agentName only when you already know from prior context exactly which specialist to use.",
@@ -5032,6 +5106,8 @@ registerTool({
     // agentName is now optional — omitting it triggers undirected swarm bidding
     const requestedAgentName = args["agentName"] ? String(args["agentName"]).trim() : "";
     let task = deriveDelegationTask(args);
+    // The task as the caller wrote it, for the tools it names (the English rewrite below may drop one).
+    const namingText = task;
     // The excerpts of this turn's attachments, when this call is the runtime's own dispatch on a
     // turn directed to an agent: handed over beside the arguments, which are kept long after the
     // excerpts' own note is pruned (ToolContext.delegationDocuments). They go before the call's own
@@ -5080,6 +5156,11 @@ registerTool({
     const fallbackAgents = fallbackValidation.valid.length > 0
       ? fallbackValidation.valid
       : undefined;
+
+    if (agentName) {
+      const handBack = await namedToolsHandBack(agentName, [namingText, ownContext ?? ""].join("\n"), ctx);
+      if (handBack) return handBack;
+    }
 
     const enrichedContext = agentName
       ? maybeEnrichServerDelegationContext(agentName, task, context)

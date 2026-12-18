@@ -110,6 +110,18 @@ describe("the checker's answer", () => {
     expect(checker.calls).toHaveLength(0);
   });
 
+  it("judges no step that acts by what it is as one that changes nothing, and does not offer it (2e243cb6)", async () => {
+    // Offered "read" for every step, the check judged mail_send_draft one that sends nothing.
+    const evidence = { messages: ["Draft the reply; I want to look at it before it goes out"] };
+    const send = { tool: "mail_send_draft", args: { draftId: "d1" } };
+    expect(consent.consentCheckMessages(send, evidence)[0]!.content).not.toMatch(/- read:/);
+    expect(consent.consentCheckMessages({ tool: "browser_click", args: click }, evidence)[0]!.content).toMatch(/- read:/);
+    checker.answer = "read";
+    expect(await consent.checkConsent(send, evidence)).toEqual({ run: false, why: "check_failed" });
+    // A click can still be one that only opens or filters.
+    expect(await consent.checkConsent({ tool: "browser_click", args: click }, evidence)).toEqual({ run: true, because: "read" });
+  });
+
   it("shows the checker the person's words and the step, never what the model read", () => {
     const [system, user] = consent.consentCheckMessages(
       { tool: "browser_click", args: click, control: page.control as never },

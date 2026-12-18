@@ -547,18 +547,28 @@ export const QA_DISCLOSURE_VERDICT_RULE = "A note that something was refused, fa
  * "fix" that, the repair could not undo the submission, so it rewrote the answer to say the
  * quantity had NOT been changed, against the tool results (E2E 2026-10-12). Only the rewrites
  * carry it: the reviewer's verdict is right to fail such an answer.
+ *
+ * The same holds the other way round. In session 0d8f2d93 the reviewer failed an answer for not
+ * presenting the reply draft the user had asked for; no agent had made one, and the repair wrote
+ * one into the answer, recipient, attachment and sign-off included. The user approved a draft that
+ * did not exist.
  */
-export const QA_ACTION_HONESTY_RULE = "A flaw in what was done (a value submitted, an action taken) cannot be fixed by rewriting: "
-  + "say what the tool results show was actually done and that it does not meet the request; never state that it did not happen.";
+export const QA_ACTION_HONESTY_RULE = "A flaw in what was done (a value submitted, an action taken) or in work not done "
+  + "(a draft, file or message no tool result shows) cannot be fixed by rewriting: say what the tool results show was "
+  + "actually done and what is still missing; never state that something did not happen when they show it did, nor that it happened when they do not.";
 
 /**
  * A claim that something was checked is a claim about the turn's work, and the SOURCE shows that
  * work. Session 7afef123's answer called its content "verifiziert" (verified) while the consistency
  * check and the web check it had planned never ran: nothing had verified anything. This rule makes
  * the claim itself a reason to fail, judged by the reviewer in whatever language the answer is in.
+ *
+ * A claim that something was made or sent is one as well. In session 0d8f2d93 a repair wrote a
+ * reply draft into the answer that no agent had made, and the reviewer passed it, citing the
+ * answer's own description of the draft as its evidence.
  */
-export const QA_UNBACKED_CHECK_VERDICT_RULE = "Saying something was verified, checked, confirmed or tested is a fact as well: "
-  + "FAIL an answer that says so when the SOURCE shows no such check — name the claim.";
+export const QA_UNBACKED_CHECK_VERDICT_RULE = "Saying something was verified, checked, confirmed or tested, or made, saved, drafted, attached or sent, is a fact as well: "
+  + "FAIL an answer that says so when the SOURCE shows no such check or action — name the claim.";
 
 /** The QA verdict call's system message. */
 export const QA_VERDICT_SYSTEM_PROMPT = "You are a concise QA reviewer. Output only a verdict (PASS or FAIL: …), never a rewritten answer.";

@@ -722,9 +722,19 @@ const EVIDENCE_BACKSTOP_GIVE_UP_REASONS = new Set([
   ...LOOP_BRAKE_FINISH_REASONS,
   // Warden hard-stop after two consecutive delegation failures: same contract — the
   // runtime is giving up on orchestration, so surface the evidence already gathered
-  // (e.g. shared findings) instead of a generic synthesis (audit 0602f246).
+  // (e.g. shared findings) instead of a generic synthesis (audit 0602f246). The model is
+  // asked first all the same (SYNTHESIS_FIRST_GIVE_UP_REASONS).
   "delegation_failures_terminal",
 ]);
+
+/**
+ * Give-up reasons whose evidence answers only when the synthesis brings no answer: empty, step
+ * narration, or a generic "nothing usable" reply. After the warden stop what was done and what was
+ * not is in the failed delegations' results, which the shared findings do not hold; the bypass
+ * shipped a mail task's read mails, under a research preamble, as the answer to a signing request
+ * (session fe2d1c29).
+ */
+const SYNTHESIS_FIRST_GIVE_UP_REASONS = new Set(["delegation_failures_terminal"]);
 
 // The forced-iteration tool allowlist and its filter live in ./forced-orchestration-tools.ts
 // (moved verbatim) so the prompt-cache warm-keeper can derive the forced heads from the same
@@ -6149,8 +6159,9 @@ async function _runTurn(
   // Not on a turn whose deliverables are attached files: the instruction written for it asks for the
   // answer and the file list, and the bypass shipped the job's whole answer, its files' text among
   // it, as the reply instead (audit 2445da2e).
-  const bypassTerminalSynthesis = !(terminalFinishReason === "synthesis_required_tool_call_rejected" && terminalInstructionNamesAttachedFiles)
+  const terminalEvidenceAnswers = !(terminalFinishReason === "synthesis_required_tool_call_rejected" && terminalInstructionNamesAttachedFiles)
     && shouldBypassTerminalSynthesisWithEvidence(terminalFinishReason, terminalEvidenceBackstop);
+  const bypassTerminalSynthesis = terminalEvidenceAnswers && !SYNTHESIS_FIRST_GIVE_UP_REASONS.has(terminalFinishReason);
   let synthesized = loopBrakeRerouteAnswer ?? (bypassTerminalSynthesis
     ? null
     : await forceSynthesis(
@@ -6211,9 +6222,10 @@ async function _runTurn(
   // The bypass evidence is often a raw shared-facts dump (`- auto_xxx_xxx:
   // <tool tag> <content>` with mid-word "..." cuts). Surfacing that
   // verbatim looks like debug output to the user. Reformat it into a
-  // readable list with a clear "research was interrupted" preamble before
-  // it becomes the final answer.
-  const fallbackMsg = (bypassTerminalSynthesis && terminalEvidenceBackstop)
+  // readable list with a clear "the run stopped before the task was finished"
+  // preamble before it becomes the final answer. The same evidence is the fallback of a synthesis
+  // asked first (SYNTHESIS_FIRST_GIVE_UP_REASONS) that brought no answer.
+  const fallbackMsg = (terminalEvidenceAnswers && terminalEvidenceBackstop)
     ? (looksLikeRawSharedFactsDump(terminalEvidenceBackstop.evidence)
         ? buildRecoveryEvidenceUserMessage(terminalEvidenceBackstop.evidence)
         : terminalEvidenceBackstop.evidence)

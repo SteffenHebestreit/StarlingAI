@@ -650,6 +650,11 @@ function frameToolResult(
   // tell the model to answer from work that is still running, and the fallback would cut the ways on.
   if (metadata?.["steeringCheckpoint"] === true) return truncatePlainText(resultText, STEERING_PAUSE_REPORT_MAX_CHARS);
 
+  // A delegation handed back before anything ran (tools/sub-agent.ts namedToolsHandBack) is no
+  // delegated result. Framed as one, "This delegated attempt failed. Report the failure" would keep
+  // the caller from giving the step to the agent its text names.
+  if (toolName === "delegate_to_agent" && metadata?.["delegationHandedBack"] === true) return truncatePlainText(resultText, 1200);
+
   if (toolName === "delegate_to_agent" || toolName === "swarm_delegate") {
     const agentName = typeof metadata?.["agentName"] === "string" ? String(metadata["agentName"]) : "delegated agent";
     const attemptedAgents = Array.isArray(metadata?.["attemptedAgents"])

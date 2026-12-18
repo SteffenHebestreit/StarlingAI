@@ -41,7 +41,8 @@ registerTool({
         type: "array",
         items: { type: "string" },
         description:
-          "Optional list of predefined answer choices. The user may pick one or type a custom answer.",
+          "Optional list of predefined answer choices. The user may pick one or type a custom answer. "
+          + "Each choice keeps the conditions the user already set: when they want to see a result before a step that cannot be undone (sending, paying, deleting), no choice also takes that step.",
       },
       timeoutMs: {
         type: "number",

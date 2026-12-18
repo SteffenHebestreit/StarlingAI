@@ -97,7 +97,7 @@ Every public schema field, where it is declared, and how many production files r
 | `command` | packages/core/src/config/schema.ts:838 | 76 |
 | `completes` | packages/core/src/config/schema.ts:1059 | 17 |
 | `completionPer1m` | packages/core/src/config/schema.ts:649 | 1 |
-| `composer` | packages/core/src/config/schema.ts:1682 | 22 |
+| `composer` | packages/core/src/config/schema.ts:1682 | 23 |
 | `computerUse` | packages/core/src/config/schema.ts:2288 | 14 |
 | `concurrency` | packages/core/src/config/schemas/retrieval.ts:198 | 25 |
 | `concurrentSessions` | packages/core/src/config/schema.ts:354 | 1 |
@@ -123,7 +123,7 @@ Every public schema field, where it is declared, and how many production files r
 | `currency` | packages/core/src/config/schema.ts:655 | 13 |
 | `customInstructions` | packages/core/src/config/schema.ts:360 | 5 |
 | `dailyUsd` | packages/core/src/config/schema.ts:658 | 2 |
-| `default` | packages/core/src/config/schema.ts:1462 | 337 |
+| `default` | packages/core/src/config/schema.ts:1462 | 338 |
 | `defaultAlertmanager` | packages/core/src/config/schema.ts:1312 | 1 |
 | `defaultContainerized` | packages/core/src/config/schema.ts:2065 | 6 |
 | `defaultGithub` | packages/core/src/config/schema.ts:1334 | 1 |
@@ -152,7 +152,7 @@ Every public schema field, where it is declared, and how many production files r
 | `deliverableConsistencyQa` | packages/core/src/config/schemas/orchestration.ts:438 | 2 |
 | `deliverableConsistencyQaMaxRounds` | packages/core/src/config/schemas/orchestration.ts:441 | 1 |
 | `deny` | packages/core/src/config/schema.ts:1693 | 22 |
-| `description` | packages/core/src/config/schema.ts:703 | 213 |
+| `description` | packages/core/src/config/schema.ts:703 | 214 |
 | `detectWriteChurnOverwrite` | packages/core/src/config/schemas/orchestration.ts:469 | 2 |
 | `deviceGroups` | packages/core/src/config/schemas/multimodal.ts:130 | 1 |
 | `digest` | packages/core/src/config/schema.ts:2316 | 76 |
@@ -325,7 +325,7 @@ Every public schema field, where it is declared, and how many production files r
 | `mcpServer` | packages/core/src/config/schemas/multimodal.ts:16 | 3 |
 | `mechanism` | packages/core/src/config/schemas/models.ts:37 | 21 |
 | `memoryMb` | packages/core/src/config/schema.ts:982 | 5 |
-| `message` | packages/core/src/config/schema.ts:1735 | 431 |
+| `message` | packages/core/src/config/schema.ts:1735 | 432 |
 | `messages` | packages/core/src/config/schemas/models.ts:98 | 128 |
 | `method` | packages/core/src/config/schema.ts:1203 | 111 |
 | `midTurnSteering` | packages/core/src/config/schemas/orchestration.ts:943 | 4 |
@@ -347,13 +347,13 @@ Every public schema field, where it is declared, and how many production files r
 | `moderateToolOutputs` | packages/core/src/config/schema.ts:1435 | 1 |
 | `monthlyUsd` | packages/core/src/config/schema.ts:659 | 2 |
 | `mounts` | packages/core/src/config/schema.ts:850 | 19 |
-| `name` | packages/core/src/config/schema.ts:2315 | 519 |
+| `name` | packages/core/src/config/schema.ts:2315 | 520 |
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:116 | 8 |
 | `network` | packages/core/src/config/schema.ts:851 | 65 |
 | `node` | packages/core/src/config/schema.ts:1222 | 320 |
 | `normalizeDelegationToEnglish` | packages/core/src/config/schemas/orchestration.ts:619 | 3 |
-| `notes` | packages/core/src/config/schema.ts:961 | 80 |
+| `notes` | packages/core/src/config/schema.ts:961 | 81 |
 | `oneLiner` | packages/core/src/config/schema.ts:1070 | 3 |
 | `openaiCompatible` | packages/core/src/config/schema.ts:128 | 4 |
 | `operator` | packages/core/src/config/schema.ts:508 | 162 |
@@ -376,7 +376,7 @@ Every public schema field, where it is declared, and how many production files r
 | `path` | packages/core/src/config/schemas/decisions.ts:130 | 377 |
 | `pattern` | packages/core/src/config/schema.ts:1579 | 77 |
 | `patterns` | packages/core/src/config/schema.ts:1489 | 33 |
-| `pdf` | packages/core/src/config/schemas/render.ts:18 | 37 |
+| `pdf` | packages/core/src/config/schemas/render.ts:18 | 38 |
 | `peers` | packages/core/src/config/schema.ts:723 | 16 |
 | `performance` | packages/core/src/config/schema.ts:2086 | 50 |
 | `permitTtlMs` | packages/core/src/config/schema.ts:1996 | 2 |
@@ -416,7 +416,7 @@ Every public schema field, where it is declared, and how many production files r
 | `promptInjectionBlock` | packages/core/src/config/schema.ts:1407 | 6 |
 | `promptPer1m` | packages/core/src/config/schema.ts:648 | 1 |
 | `protocol` | packages/core/src/config/schema.ts:869 | 60 |
-| `provider` | packages/core/src/config/schema.ts:569 | 179 |
+| `provider` | packages/core/src/config/schema.ts:569 | 182 |
 | `providers` | packages/core/src/config/schema.ts:1399 | 133 |
 | `publicUrl` | packages/core/src/config/schema.ts:418 | 7 |
 | `qaContest` | packages/core/src/config/schemas/orchestration.ts:373 | 4 |
@@ -485,7 +485,7 @@ Every public schema field, where it is declared, and how many production files r
 | `selector` | packages/core/src/config/schema.ts:1683 | 29 |
 | `semanticUngroundedFactualGuard` | packages/core/src/config/schemas/orchestration.ts:182 | 1 |
 | `sendOff` | packages/core/src/config/schemas/models.ts:41 | 3 |
-| `servers` | packages/core/src/config/schema.ts:933 | 31 |
+| `servers` | packages/core/src/config/schema.ts:933 | 32 |
 | `serverSideScopeFilter` | packages/core/src/config/schemas/retrieval.ts:162 | 1 |
 | `serviceName` | packages/core/src/config/schema.ts:691 | 3 |
 | `serviceUrl` | packages/core/src/config/schema.ts:1346 | 2 |
@@ -580,7 +580,7 @@ Every public schema field, where it is declared, and how many production files r
 | `trustModelRouting` | packages/core/src/config/schema.ts:373 | 2 |
 | `trustProxyHeader` | packages/core/src/config/schema.ts:579 | 1 |
 | `turnTimeoutMs` | packages/core/src/config/schema.ts:414 | 23 |
-| `type` | packages/core/src/config/schema.ts:1144 | 623 |
+| `type` | packages/core/src/config/schema.ts:1144 | 624 |
 | `unbackedActionClaims` | packages/core/src/config/schemas/orchestration.ts:997 | 1 |
 | `ungroundedFactualAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:166 | 2 |
 | `untrustedContentFrame` | packages/core/src/config/schema.ts:1427 | 1 |
