@@ -88,6 +88,7 @@ registerTool({
       const gate = await profileNoteGate(update.reset ? `Reset the user model. ${asserted.join("; ")}` : asserted.join("; "), {
         key: "user_model_update",
         sessionId: ctx.sessionId,
+        ...(ctx.turnUserWords ? { turnWords: ctx.turnUserWords } : {}),
       });
       if (!gate.toProfile) {
         if (update.reset) {
