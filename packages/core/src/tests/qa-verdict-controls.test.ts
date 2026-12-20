@@ -280,8 +280,9 @@ describe("the deliverable-consistency verdict", () => {
     await runDeliverableTurn({ plan: false });
 
     expect(calls.filter((c) => c.kind === "synthesis" && c.attribution["agentName"] === "consistency_repair")).toHaveLength(0);
+    // It ships under the contradiction the verdict named (prependQaFailedCaveat), not silently.
     expect(auditRows("deliverable_consistency_failed")).toEqual([
-      expect.objectContaining({ repaired: false, repairSkipped: "answer_exceeds_repair_budget" }),
+      expect.objectContaining({ repaired: false, repairSkipped: "answer_exceeds_repair_budget", failedAnswerCaveated: true }),
     ]);
   });
 

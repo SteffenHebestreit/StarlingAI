@@ -6735,7 +6735,7 @@ async function runQaDeliveryGate(
   requireEvidence = false,
   turnUserWords?: TurnUserWords,
   plannedWorkNotRun = false,
-): Promise<{ answer: string; changed: boolean; rounds: number; passed: boolean; status: QaVerdictStatus; evidence?: string; artifactProbeStatus: ArtifactProbeStatus; artifactProbeCount: number; escalated: boolean; unverified: boolean; noVerdict?: boolean; flaws?: string[]; repairSkipped?: "answer_exceeds_repair_budget" | "plan_steps_not_run"; repairWithheld?: boolean; contests?: QaContestOutcome[] }> {
+): Promise<{ answer: string; changed: boolean; rounds: number; passed: boolean; status: QaVerdictStatus; evidence?: string; artifactProbeStatus: ArtifactProbeStatus; artifactProbeCount: number; escalated: boolean; unverified: boolean; noVerdict?: boolean; flaws?: string[]; repairSkipped?: "answer_exceeds_repair_budget" | "plan_steps_not_run"; repairWithheld?: boolean; shippedFlaws?: string; contests?: QaContestOutcome[] }> {
   const verdictProvider = getChatProviderForTier("synthesis") ?? provider;
 
   // Tool-equipped clean-context judge (orchestration.qaToolJudge): when this turn produced
@@ -7012,6 +7012,7 @@ async function runQaDeliveryGate(
     ...(result.flaws ? { flaws: result.flaws } : {}),
     ...(skippedRepair ? { repairSkipped: skippedRepair } : {}),
     ...(result.repairWithheld ? { repairWithheld: true } : {}),
+    ...(result.shippedFlaws ? { shippedFlaws: result.shippedFlaws } : {}),
     ...(result.contests ? { contests: result.contests } : {}),
   };
 }
@@ -7030,7 +7031,7 @@ async function runDeliverableConsistencyGate(
   answer: string,
   userStatements: string,
   maxRounds: number,
-): Promise<{ answer: string; changed: boolean; rounds: number; passed: boolean; status: QaVerdictStatus; noVerdict?: boolean; flaws?: string[]; repairSkipped?: "answer_exceeds_repair_budget" }> {
+): Promise<{ answer: string; changed: boolean; rounds: number; passed: boolean; status: QaVerdictStatus; noVerdict?: boolean; flaws?: string[]; shippedFlaws?: string; repairSkipped?: "answer_exceeds_repair_budget" }> {
   const verdictProvider = getChatProviderForTier("synthesis") ?? provider;
 
   const check = async (current: string): Promise<QaVerdict> => {
@@ -7083,6 +7084,7 @@ async function runDeliverableConsistencyGate(
     status: result.passed && !result.noVerdict ? "pass" : result.status,
     ...(result.noVerdict ? { noVerdict: true } : {}),
     ...(result.flaws ? { flaws: result.flaws } : {}),
+    ...(result.shippedFlaws ? { shippedFlaws: result.shippedFlaws } : {}),
     ...(repairSkipped ? { repairSkipped } : {}),
   };
 }

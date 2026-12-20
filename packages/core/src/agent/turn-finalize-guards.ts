@@ -67,6 +67,7 @@ import {
   prependUnverifiedSourceCaveat,
   prependUnverifiedQaCaveat,
   prependPlanStepsNotRunCaveat,
+  prependQaFailedCaveat,
 } from "./citation-honesty.js";
 import { applyCitationHonestyGuard } from "./turn-terminal-guards.js";
 import { findRecentDelegateEvidence } from "./interrupted-delegation-evidence.js";
@@ -106,6 +107,8 @@ interface QaDeliveryGateResult {
   repairSkipped?: "answer_exceeds_repair_budget" | "plan_steps_not_run";
   /** A rewrite was made, no verdict passed it, and the original answer shipped. */
   repairWithheld?: boolean;
+  /** What a failing verdict named about the very text that ships (no verdict passed it). */
+  shippedFlaws?: string;
   /** What became of each contested verdict (orchestration.qaContest), in round order. */
   contests?: Array<"withdrawn" | "upheld" | "conceded" | "unquotable" | "no_source" | "no_reply">;
 }
@@ -122,6 +125,8 @@ interface DeliverableConsistencyGateResult {
   flaws?: string[];
   /** The repair did not run: the answer was too long to hand it whole (answerFitsRepair). */
   repairSkipped?: "answer_exceeds_repair_budget";
+  /** What a failing verdict named about the very text that ships (no verdict passed it). */
+  shippedFlaws?: string;
 }
 
 /**
@@ -729,16 +734,24 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
         }
         guardrailEvents.push({ type: "guardrail_flagged", details: gate.escalated ? "qa_delivery_loop_escalated" : "qa_delivery_loop_improved" });
       }
-      // No-PASS-without-evidence (orchestration.qaEvidenceRequired): the answer PASSED but the
-      // reviewer cited no verifiable ground — ship it (fail-open preserved) with an honesty
-      // caveat rather than presenting it as QA-confirmed. Runs after any improve()/redaction.
-      if (gate.unverified) {
+      // Failed, unrepaired, and planned work missing: the answer says which steps did not run and
+      // that its "checked" is not backed by them, instead of shipping silently.
+      const planStepsCaveated = stepsNotRun.length > 0 && gate.status === "fail" && !gate.changed;
+      // A verdict failed the very text that ships and nothing repaired it: the user reads what the
+      // check found before the claims it found wrong (2e243cb6 shipped "signed" over an unsigned
+      // file, its rewrite withheld, without a word). The steps caveat already says it on its own.
+      const failedAnswerCaveated = Boolean(gate.shippedFlaws) && !planStepsCaveated;
+      if (failedAnswerCaveated) {
+        finalResponse = prependQaFailedCaveat(finalResponse, gate.shippedFlaws!);
+        guardrailEvents.push({ type: "guardrail_flagged", details: "qa_delivery_loop_failed_answer" });
+      } else if (gate.unverified) {
+        // No-PASS-without-evidence (orchestration.qaEvidenceRequired): the answer PASSED but the
+        // reviewer cited no verifiable ground — ship it (fail-open preserved) with an honesty
+        // caveat rather than presenting it as QA-confirmed. Runs after any improve()/redaction.
         finalResponse = prependUnverifiedQaCaveat(finalResponse);
         guardrailEvents.push({ type: "guardrail_flagged", details: "qa_delivery_loop_unverified" });
       }
-      // Failed, unrepaired, and planned work missing: the answer says which steps did not run and
-      // that its "checked" is not backed by them, instead of shipping silently.
-      if (stepsNotRun.length > 0 && gate.status === "fail" && !gate.changed) {
+      if (planStepsCaveated) {
         finalResponse = prependPlanStepsNotRunCaveat(finalResponse, stepsNotRun.map((step) => step.description));
         guardrailEvents.push({ type: "guardrail_flagged", details: "qa_plan_steps_not_run" });
       }
@@ -765,9 +778,10 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
         ...qaFlawsForAudit(gate.flaws),
         ...(gate.repairSkipped ? { repairSkipped: gate.repairSkipped } : {}),
         ...(gate.repairWithheld ? { repairWithheld: true } : {}),
+        ...(failedAnswerCaveated ? { failedAnswerCaveated: true } : {}),
         ...(gate.contests ? { qaContest: gate.contests } : {}),
         ...(stepsNotRun.length > 0 ? { planStepsNotRun: stepsNotRun.map((step) => step.id) } : {}),
-      }, { sessionId: session.id, severity: gate.changed || gate.unverified || stepsNotRun.length > 0 ? "warn" : "info" });
+      }, { sessionId: session.id, severity: gate.changed || gate.unverified || failedAnswerCaveated || stepsNotRun.length > 0 ? "warn" : "info" });
     }
   }
 
@@ -820,6 +834,11 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
       }
       guardrailEvents.push({ type: "guardrail_flagged", details: "deliverable_consistency_repaired" });
     }
+    // A contradiction the check named in the very text that ships, unrepaired: said, not shipped silently.
+    if (gate.shippedFlaws) {
+      finalResponse = prependQaFailedCaveat(finalResponse, gate.shippedFlaws);
+      guardrailEvents.push({ type: "guardrail_flagged", details: "deliverable_consistency_failed_answer" });
+    }
     // An empty or unparseable verdict is no verdict: it used to log as
     // deliverable_consistency_passed with passed:true, a pass nobody gave. A FAIL whose repair
     // returned nothing logged as "passed" too, with passed:false in its own row (review of the
@@ -829,8 +848,8 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
         ? "deliverable_consistency_repaired"
         : gate.noVerdict ? "deliverable_consistency_unverified"
           : gate.passed ? "deliverable_consistency_passed" : "deliverable_consistency_failed",
-      { rounds: gate.rounds, passed: gate.passed, status: gate.status, repaired: gate.changed, ...(gate.noVerdict ? { noVerdict: true } : {}), ...qaFlawsForAudit(gate.flaws), ...(gate.repairSkipped ? { repairSkipped: gate.repairSkipped } : {}) },
-      { sessionId: session.id, severity: gate.changed ? "warn" : "info" });
+      { rounds: gate.rounds, passed: gate.passed, status: gate.status, repaired: gate.changed, ...(gate.noVerdict ? { noVerdict: true } : {}), ...qaFlawsForAudit(gate.flaws), ...(gate.repairSkipped ? { repairSkipped: gate.repairSkipped } : {}), ...(gate.shippedFlaws ? { failedAnswerCaveated: true } : {}) },
+      { sessionId: session.id, severity: gate.changed || gate.shippedFlaws ? "warn" : "info" });
   }
 
   // Completion QA gate (normal-stop path): the user asked to BUILD an interactive/served
