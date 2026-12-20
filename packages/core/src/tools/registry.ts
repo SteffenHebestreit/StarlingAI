@@ -1318,6 +1318,7 @@ export async function executeTool(
       requiresApproval,
       personApproves,
       sessionId: context.sessionId,
+      ...(context.turnUserWords ? { turnWords: context.turnUserWords } : {}),
     });
   const consentAsks = consent.kind === "ask_person";
 

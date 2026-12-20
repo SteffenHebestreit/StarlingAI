@@ -59,6 +59,8 @@ vi.mock("../audit/logger.js", async (importOriginal) => ({
 const { registerTool, executeTool, autoApprovingCallback } = await import("../tools/registry.js");
 const { runWithRequestContext } = await import("../runtime/request-context.js");
 const consent = await import("../guardrails/consent-check.js");
+const { createSession, resetSessionsForTests } = await import("../agent/session.js");
+const boundary = await import("../agent/turn-boundary.js");
 
 let ran = 0;
 // Registered before every test: the built-in browser tools register lazily and would replace it.
@@ -203,6 +205,22 @@ describe("executeTool with the consent check", () => {
     expect(audits.find((entry) => entry.type === "consent_check")?.data).toMatchObject({ mode: "shadow", verdict: "not_covered" });
   });
 
+  it("runs a step the person approved by answering our question, under --auto too, and quotes the answer", async () => {
+    // An ask_user answer reaches the turn's record of the person's words (tools/ask-user.ts), not
+    // the history the check read: a "yes" given there counted for nothing.
+    checker.answer = "message:1";
+    const askPerson = vi.fn(async () => true);
+    const answer = '(asked "The kettle is 39 EUR. Shall I pay now?") yes, pay';
+    const turnUserWords = { opening: words, midTurn: [answer] };
+
+    const result = await inTurn(() => executeTool("browser_click", click, context({ approvalCallback: autoApprovingCallback(askPerson), turnUserWords })));
+
+    expect(result.success).toBe(true);
+    expect(ran).toBe(1);
+    expect(askPerson).not.toHaveBeenCalled();
+    expect(audits.find((entry) => entry.type === "consent_check")?.data).toMatchObject({ verdict: "covered", source: "message:1", quote: answer });
+  });
+
   it("does not ask the checker about a link, and asks nothing when the check is off", async () => {
     page.control = { page: "https://shop.example.com/", tag: "a", href: "https://shop.example.com/kettles", label: "Kettles" };
     await inTurn(() => executeTool("browser_click", click, context()));
@@ -213,5 +231,60 @@ describe("executeTool with the consent check", () => {
     expect(ran).toBe(2);
     expect(checker.calls).toHaveLength(0);
     expect(page.evaluations).toBe(1);
+  });
+});
+
+describe("the person's words after the opening (2e243cb6)", () => {
+  afterEach(() => resetSessionsForTests());
+
+  const steering = (text: string) => ({
+    role: "user" as const,
+    content: `${boundary.STEERING_PREFIX} The user added the following while you were working.\n- ${text}`,
+    metadata: {
+      [boundary.MID_TURN_USER_MESSAGE_METADATA]: true,
+      [boundary.MID_TURN_SOURCE_METADATA]: "user",
+      [boundary.STEERING_METADATA]: [{ id: `st-${text.length}`, text }],
+    },
+  });
+
+  it("are their mid-turn messages and their answers to our questions, in the order they came", async () => {
+    const opening = "Reply to Mira Lindqvist with the signed order form; I want to see it before it goes out";
+    const chat = createSession({ channel: "test", workspacePath: "/workspace", systemPrompt: "test" });
+    chat.addMessage({ role: "user", content: opening });
+    chat.addMessage(steering("and cc the Moosgrund office") as never);
+    chat.addMessage(steering("use her work address") as never);
+    const answer = '(asked "How shall I go on?") sign it first';
+    // The record holds the first steering and the answer; the second steering only the history.
+    const turnUserWords = { opening, midTurn: ["and cc the Moosgrund office", answer] };
+
+    const evidence = await runWithRequestContext({ userWords: opening, sessionId: chat.id }, () => consent.personEvidence(turnUserWords));
+
+    expect(evidence.messages).toEqual([opening, "and cc the Moosgrund office", answer, "use her work address"]);
+  });
+
+  it("start from the record's opening where no request carries one", async () => {
+    const evidence = await consent.personEvidence({ opening: "Send the invoice to Mira", midTurn: ['(asked "The 12 March one?") yes'] });
+
+    expect(evidence.messages).toEqual(["Send the invoice to Mira", '(asked "The 12 March one?") yes']);
+  });
+
+  it("are read by the profile check too", async () => {
+    settings.mode = "enforce";
+    checker.answer = "message:1";
+    const turnUserWords = { opening: "Plan my week", midTurn: ['(asked "Which days do you work from home?") Tuesdays and Thursdays'] };
+    const gate = (withWords: boolean) => runWithRequestContext({ userWords: "Plan my week", sessionId: "s-profile" }, () =>
+      consent.profileNoteGate("works from home on Tuesdays and Thursdays", { key: "routine", ...(withWords ? { turnWords: turnUserWords } : {}) }));
+
+    expect(await gate(true)).toEqual({ toProfile: true });
+    expect(await gate(false)).toEqual({ toProfile: false });
+  });
+
+  it("tell the checker what an answer is, and that a condition the person set holds", () => {
+    const evidence = { messages: ["Send the signed form to Mira; show it to me first"] };
+    for (const tool of ["mail_send_draft", "browser_click"]) {
+      const system = consent.consentCheckMessages({ tool, args: {} }, evidence)[0]!.content;
+      expect(system).toMatch(/begins \(asked "…"\) is the person's answer to that question of ours/);
+      expect(system).toMatch(/A condition the person set for this action \(to see, check or approve something first\) holds: a message covers the action only if it shows the condition was met\. When you cannot tell, answer ask\./);
+    }
   });
 });
