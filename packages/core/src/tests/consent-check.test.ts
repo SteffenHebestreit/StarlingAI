@@ -124,6 +124,23 @@ describe("the checker's answer", () => {
     expect(await consent.checkConsent({ tool: "browser_click", args: click }, evidence)).toEqual({ run: true, because: "read" });
   });
 
+  it("does not offer or accept read for a browser step that sends a form by any method but GET", async () => {
+    // Offered "read", the check gave it to a booking button posting its form every time (live, 2026-12-20).
+    const evidence = { messages: ["Book the Thursday pickup slot at the farm shop"] };
+    const control = (method?: string) => ({ tag: "button", type: "submit", label: "Book now", ...(method ? { form: { method, action: "https://shop.example.com/book" } } : {}) });
+    const step = (tool: string, method?: string) => ({ tool, args: click, control: control(method) });
+    checker.answer = "read";
+    for (const [tool, method] of [["browser_click", "post"], ["browser_click", "POST"], ["browser_press_key", "post"], ["browser_click", "dialog"]] as const) {
+      expect(consent.consentCheckMessages(step(tool, method), evidence)[0]!.content).not.toMatch(/- read:/);
+      expect(await consent.checkConsent(step(tool, method), evidence)).toEqual({ run: false, why: "check_failed" });
+    }
+    // A search form sends by GET, and a control with no form may only open something: both can still be read.
+    for (const method of ["get", "GET", undefined]) {
+      expect(consent.consentCheckMessages(step("browser_click", method), evidence)[0]!.content).toMatch(/- read:/);
+      expect(await consent.checkConsent(step("browser_click", method), evidence)).toEqual({ run: true, because: "read" });
+    }
+  });
+
   it("shows the checker the person's words and the step, never what the model read", () => {
     const [system, user] = consent.consentCheckMessages(
       { tool: "browser_click", args: click, control: page.control as never },
@@ -284,7 +301,9 @@ describe("the person's words after the opening (2e243cb6)", () => {
     for (const tool of ["mail_send_draft", "browser_click"]) {
       const system = consent.consentCheckMessages({ tool, args: {} }, evidence)[0]!.content;
       expect(system).toMatch(/begins \(asked "…"\) is the person's answer to that question of ours/);
-      expect(system).toMatch(/A condition the person set for this action \(to see, check or approve something first\) holds: a message covers the action only if it shows the condition was met\. When you cannot tell, answer ask\./);
+      expect(system).toMatch(/If the person set a condition for this action \(to see, check or approve something first\), a message covers it only once it shows that condition was met\./);
+      // A fallback of its own was read as a rule for every step: sends with no condition were asked about.
+      expect(system).not.toMatch(/cannot tell/);
     }
   });
 });
