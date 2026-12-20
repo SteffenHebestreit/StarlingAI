@@ -70,7 +70,14 @@ prompt.
   a verdict has passed it; otherwise the answer the loop was given ships, the
   rewrite nobody could check (the last round's) is not made, and the audit row
   records `repairWithheld` (`orchestration.qaShipUnconfirmedRepairs` brings back
-  shipping the last rewrite). Measured 2026-10-17, the verdict failed correct
+  shipping the last rewrite). An answer that ships under a failing verdict says so:
+  a caveat above it quotes what the last failing verdict named about that very text
+  (`shippedFlaws`; the audit row records `failedAnswerCaveated`) and asks the reader
+  to check the statements it names. It reports the objection and does not endorse
+  it, since the verdict also fails correct answers. In session 2e243cb6 an answer
+  saying a form was signed and sent, over an unsigned attachment, shipped with no
+  word of the verdict that had named it. Where planned steps did not run, their own
+  caveat says it instead. Measured 2026-10-17, the verdict failed correct
   answers 60–100% of the time, so its rewrites mostly answered flaws that were not
   there: it is asked for evidence from the turn's tool results but shown only the
   criteria, the answer and the turn record. `orchestration.qaVerdictSeesSources`

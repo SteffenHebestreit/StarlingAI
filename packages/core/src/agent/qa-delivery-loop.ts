@@ -80,8 +80,11 @@ export function parseQaVerdict(text: string): QaVerdict {
   if (!failMatch) return { status: "unverified", pass: true, ...(/\bPASS\b/i.test(trimmed) ? {} : { noVerdict: true }) };
   // Emphasis hugging the word and any dash after it go too: `**FAIL**: no chart` kept "**: no chart".
   const flaws = trimmed.slice(failMatch.index).replace(/^FAIL[*_`]*[:\s\-–—]*/i, "").trim();
-  return { status: "fail", pass: false, flaws: flaws || "One or more acceptance criteria are unmet." };
+  return { status: "fail", pass: false, flaws: flaws || UNMET_CRITERIA_FLAWS };
 }
+
+/** What a FAIL that names nothing is taken to say. */
+const UNMET_CRITERIA_FLAWS = "One or more acceptance criteria are unmet.";
 
 /**
  * The verdict as written, without what a reviewer puts around it: leading marks and emoji, one
@@ -330,6 +333,11 @@ export interface QaDeliveryResult {
   /** A rewrite was made but no verdict passed it, so the original answer ships instead
    *  (shipOnlyConfirmedRepairs). */
   repairWithheld?: boolean;
+  /** What the last failing verdict named about the very text that ships, when no verdict passed
+   *  it. Absent when that text passed, or no verdict judged it (a rewrite never re-checked). The
+   *  caller says it to the user (prependQaFailedCaveat): an answer the check found wrong must not
+   *  ship as if nothing had been found (session 2e243cb6). */
+  shippedFlaws?: string;
   /** No repair ran on a failing verdict: planned work did not run and there is no escalation that
    *  could do it (plannedWorkNotRun). */
   repairSkipped?: "plan_steps_not_run";
@@ -373,11 +381,20 @@ export async function runQaDeliveryLoop(
     ...(failedVerdictFlaws.length > 0 ? { flaws: [...failedVerdictFlaws] } : {}),
     ...(contestOutcomes.length > 0 ? { contests: [...contestOutcomes] } : {}),
   });
+  // The last failing verdict on each text it judged: with shipOnlyConfirmedRepairs the text that
+  // ships is the original, and the verdicts after the first judged rewrites that do not ship.
+  const flawsByJudgedText = new Map<string, string>();
+  const recordFailure = (judged: string, failed: QaVerdict): void => {
+    flawsByJudgedText.set(judged, failed.flaws?.trim() || UNMET_CRITERIA_FLAWS);
+  };
   // What ships when no verdict passed: the latest rewrite, or (shipOnlyConfirmedRepairs) the
-  // answer the loop was given.
-  const unconfirmed = (): { answer: string; repairWithheld?: true } => (deps.shipOnlyConfirmedRepairs === true && current !== answer
-    ? { answer, repairWithheld: true }
-    : { answer: current });
+  // answer the loop was given, with what a verdict found wrong in that very text.
+  const unconfirmed = (): { answer: string; repairWithheld?: true; shippedFlaws?: string } => {
+    const withheld = deps.shipOnlyConfirmedRepairs === true && current !== answer;
+    const shipped = withheld ? answer : current;
+    const shippedFlaws = flawsByJudgedText.get(shipped);
+    return { answer: shipped, ...(withheld ? { repairWithheld: true as const } : {}), ...(shippedFlaws ? { shippedFlaws } : {}) };
+  };
   // A passing verdict ships the answer it judged.
   const passedWith = (verdict: QaVerdict, round: number): QaDeliveryResult => {
     // An empty or unparseable reply keeps pass:true so delivery fails open, but nobody judged
@@ -415,6 +432,7 @@ export async function runQaDeliveryLoop(
     if (verdict.pass) return passedWith(verdict, round);
 
     if (verdict.flaws?.trim()) failedVerdictFlaws.push(verdict.flaws.trim());
+    recordFailure(current, verdict);
     // Disputed before any repair: a verdict withdrawn on a quote ships the answer as it is.
     if (deps.contest && verdict.flaws?.trim()) {
       let contested: QaContestResult;
@@ -428,6 +446,7 @@ export async function runQaDeliveryLoop(
       if (contested.verdict && !contested.verdict.pass) {
         verdict = contested.verdict;
         if (verdict.flaws?.trim()) failedVerdictFlaws.push(verdict.flaws.trim());
+        recordFailure(current, verdict);
       }
     }
     // Planned work did not run, and nothing here can run it: a rewrite would re-word what it was to check.
