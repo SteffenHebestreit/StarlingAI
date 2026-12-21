@@ -43,6 +43,7 @@ import "./personality/service.js";
 import "./tools/workspace-search.js";
 import "./tools/web.js";
 import "./tools/multimodal.js";
+import "./tools/video.js";
 import "./tools/document-output.js";
 import "./tools/website.js";
 import "./tools/extractors.js";

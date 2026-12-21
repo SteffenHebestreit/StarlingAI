@@ -61,3 +61,19 @@ describe("turn steps — a folded record_plan", () => {
     expect(stepOutcome(reloaded!)).toBe("3/3 done");
   });
 });
+
+describe("a generate_video row", () => {
+  const video = (overrides: Partial<TurnStep>): TurnStep => ({
+    id: "call_video", kind: "tool", name: "generate_video", depth: 0, status: "done", args: { prompt: "a fox" }, ...overrides,
+  } as TurnStep);
+
+  it("says whether it made a clip or animated a picture", () => {
+    expect(stepTitle(video({}), "de")).toBe("Video erzeugt");
+    expect(stepTitle(video({ args: { prompt: "x", startImage: "fox.png" } }), "en")).toBe("Animated the image");
+  });
+
+  it("names the file, the length, the engine and the sound once it is done", () => {
+    const done = video({ result: "Video generated", metadata: { outputPath: "generated/video-1.mp4", seconds: 5, tier: "quality", hasAudio: true } });
+    expect(stepOutcome(done, "de")).toBe("video-1.mp4 · 5 s · Stufe quality · mit Ton");
+  });
+});

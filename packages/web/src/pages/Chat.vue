@@ -404,6 +404,14 @@
                 controls
                 class="panel-artifact-audio"
               />
+              <video
+                v-else-if="panelArtifactPreview.kind === 'video'"
+                :src="panelArtifactPreview.url"
+                :poster="selectedPanelArtifact?.posterDataUrl"
+                controls
+                playsinline
+                class="panel-artifact-video"
+              />
               <ModelViewer
                 v-else-if="panelArtifactPreview.kind === 'model' && panelArtifactPreview.url"
                 :src="panelArtifactPreview.url"
@@ -2581,7 +2589,7 @@ const panelArtifactLoading = ref(false);
 const panelArtifactError = ref<string | null>(null);
 
 interface PanelArtifactPreview {
-  kind: "html" | "pdf" | "audio" | "website" | "text" | "model" | "download";
+  kind: "html" | "pdf" | "audio" | "video" | "website" | "text" | "model" | "download";
   url?: string;
   text?: string;
 }
@@ -2602,6 +2610,7 @@ function panelArtifactIcon(att: ChatAttachment): string {
     case "html":     return "⟨/⟩";
     case "pdf":      return "⊞";
     case "audio":    return "♪";
+    case "video":    return "▶";
     case "model":    return "◈";
     case "website":  return "⊕";
     case "markdown": return "✎";
@@ -2655,8 +2664,8 @@ async function selectPanelArtifact(att: ChatAttachment): Promise<void> {
     }
 
     const { blob } = await gateway.fetchWorkspaceArtifactBlob(att.relativePath, { disposition: "inline" });
-    if (att.previewMode === "html" || att.previewMode === "pdf" || att.previewMode === "audio" || att.previewMode === "model") {
-      const url = URL.createObjectURL(blob);
+    if (att.previewMode === "html" || att.previewMode === "pdf" || att.previewMode === "audio" || att.previewMode === "video" || att.previewMode === "model") {
+      const url = URL.createObjectURL(att.previewMode === "video" && !blob.type.startsWith("video/") ? new Blob([blob], { type: "video/mp4" }) : blob);
       currentPanelObjectUrl = url;
       panelArtifactPreview.value = { kind: att.previewMode, url };
       return;
@@ -5601,6 +5610,12 @@ onUnmounted(() => {
   display: block;
 }
 
+.panel-artifact-video {
+  display: block;
+  width: 100%;
+  max-height: 100%;
+  background: #000;
+}
 .panel-artifact-audio {
   width: 100%;
   padding: 1rem;

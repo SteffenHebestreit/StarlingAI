@@ -603,6 +603,12 @@ const TOOL_TIER_MAP: Readonly<Record<string, ToolTierDef>> = Object.freeze({
     requiresPerCallApproval: false,
     requiresSandbox: false,
   },
+  generate_video: {
+    tier: ToolTier.ONE_WRITE,
+    description: "Generate a short video clip from text or a picture and save it inside the workspace",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
   transform_image: {
     tier: ToolTier.ONE_WRITE,
     description: "Apply local raster edits (sharpen, soften, resize, crop, rotate) to a workspace image",

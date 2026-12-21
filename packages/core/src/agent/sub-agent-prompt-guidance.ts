@@ -213,7 +213,7 @@ export function isStagedArtifactBuildRun(toolNames: string[] | undefined, task: 
 export const ARTIFACT_BUILDER_TOOLS: ReadonlySet<string> = new Set([
   "generate_document", "generate_website", "generate_presentation", "generate_docx", "generate_pptx", "generate_pdf",
   "render_pdf", "bundle_artifact_zip",
-  "generate_image", "transform_image", "generate_svg", "generate_qr_code",
+  "generate_image", "generate_video", "transform_image", "generate_svg", "generate_qr_code",
   "generate_chart_html", "generate_mermaid_diagram",
   "spreadsheet_write", "pdf_fill",
   "verify_page", "verify_app", "serve_app",
@@ -245,6 +245,7 @@ export function holdsArtifactBuilderTool(toolNames: readonly string[] | undefine
  *   write_file and edit_file beside it, as chart_designer does.
  * - generate_image: a prompt in, the finished picture out, and no text skeleton can build it. A
  *   long brief to image_creator is the picture's prompt, and its own prompt makes this the first call.
+ * - generate_video: the same for a clip: a prompt (and a picture to animate) in, the MP4 out.
  *
  * The rest of ARTIFACT_BUILDER_TOOLS stays out: holding one does not make a long brief a brief for
  * that tool's single artifact.
@@ -263,7 +264,7 @@ export function holdsArtifactBuilderTool(toolNames: readonly string[] | undefine
  */
 export const ONE_SHOT_ASSEMBLER_TOOLS: ReadonlySet<string> = new Set([
   "generate_presentation", "generate_docx", "generate_pptx", "render_pdf",
-  "generate_chart_html", "generate_mermaid_diagram", "generate_image",
+  "generate_chart_html", "generate_mermaid_diagram", "generate_image", "generate_video",
 ]);
 
 export function holdsOneShotAssembler(toolNames: readonly string[] | undefined): boolean {

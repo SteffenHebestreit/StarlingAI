@@ -43,6 +43,7 @@ import "./workspace-search.js";
 import "./web.js";
 import "./web-table.js";
 import "./multimodal.js";
+import "./video.js";
 import "./comfyui.js";
 import "./model3d.js";
 import "./document-output.js";

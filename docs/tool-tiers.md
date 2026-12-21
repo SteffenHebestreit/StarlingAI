@@ -110,6 +110,7 @@ All writes are confined to the configured `workspacePath`. The agent cannot writ
 | `generate_qr_code` | Encode text/URL/Wi-Fi/vCard data as a QR-code SVG | None |
 | `generate_ics` | Emit an iCalendar `.ics` file from a structured event list | None |
 | `generate_image` | Generate a raster image via the configured image-generation backend | None |
+| `generate_video` | Generate a short MP4 clip (text-to-video or an animated picture) via the configured video service | None |
 | `synthesize_speech` | Generate a WAV audio artifact via the configured TTS backend | None |
 | `bundle_artifact_zip` | Package workspace files / directories / inline content into a single `.zip` | None |
 | `pdf_fill` | Fill form fields in an existing PDF and write the result to the workspace | None |

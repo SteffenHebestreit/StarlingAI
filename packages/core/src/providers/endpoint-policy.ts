@@ -11,7 +11,7 @@
  * - "embedding": the endpoint getEmbeddingProvider() builds.
  * - "vision": the image analysis requests (the file-upload fallback, /api/multimodal/analyze-image, analyze_image).
  * - "rerank" and "moderation": the reranker and the model moderation requests.
- * - "speech" (speech recognition and synthesis), "image" (image generation), "decision" (the decision service),
+ * - "speech" (speech recognition and synthesis), "image" (image generation), "video" (video generation), "decision" (the decision service),
  *   "retrieval" (the RAG service), "conversion" (the file converter) and "other" (an extension's own model service).
  * A model preset whose chain a policy refuses is not offered (listModelPresets), so neither the dashboard switch nor
  * the chat tool can select it.
@@ -55,6 +55,7 @@ export type ModelEndpointPurpose =
   | "moderation"
   | "speech"
   | "image"
+  | "video"
   | "decision"
   | "retrieval"
   | "conversion"

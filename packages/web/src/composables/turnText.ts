@@ -169,6 +169,9 @@ export const turnText = {
   editedImage: (lang: TurnLanguage) => lang === "de" ? "Bild bearbeitet" : "Edited the image",
   generatedImage: (lang: TurnLanguage) => lang === "de" ? "Bild erzeugt" : "Generated an image",
   transformedImage: (lang: TurnLanguage) => lang === "de" ? "Bild umgewandelt" : "Transformed the image",
+  generatedVideo: (lang: TurnLanguage) => lang === "de" ? "Video erzeugt" : "Generated a video",
+  animatedImage: (lang: TurnLanguage) => lang === "de" ? "Bild animiert" : "Animated the image",
+  withSound: (lang: TurnLanguage) => lang === "de" ? "mit Ton" : "with sound",
   askedYou: (lang: TurnLanguage) => lang === "de" ? "Dir eine Frage gestellt" : "Asked you a question",
   specialistWorked: (lang: TurnLanguage, agent?: string) => agent
     ? (lang === "de" ? `${agentLabel(agent)} hat daran gearbeitet` : `${agentLabel(agent)} worked on it`)

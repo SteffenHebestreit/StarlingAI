@@ -161,7 +161,7 @@ export function isQuietStep(step: Pick<TurnStep, "kind" | "name" | "status">): b
 /** Tools whose row has a worded title of its own; any other tool is named by turnText toolLabel. */
 const WORDED_TITLES = new Set([
   "delegate_to_agent", "swarm_delegate", "parallel_delegate", "run_task_graph", "run_workflow", "record_plan", "execute_plan",
-  "search_agents", "generate_image", "transform_image", "ask_user", "specialist_run",
+  "search_agents", "generate_image", "generate_video", "transform_image", "ask_user", "specialist_run",
 ]);
 
 /** The row's main text: what this step IS, in words rather than a function name, in `lang`. */
@@ -193,6 +193,7 @@ export function stepTitle(step: TurnStep, lang: TurnLanguage = "en"): string {
         ? (str(args["mask"]) ? turnText.editedRegion(lang) : turnText.editedImage(lang))
         : turnText.generatedImage(lang);
     case "transform_image": return turnText.transformedImage(lang);
+    case "generate_video": return str(args["startImage"]) ? turnText.animatedImage(lang) : turnText.generatedVideo(lang);
     case "ask_user": return turnText.askedYou(lang);
     // A specialist a coordinator brought in, reconstructed from the swarm record on reload.
     case "specialist_run": return turnText.specialistWorked(lang, step.agent);
@@ -237,6 +238,13 @@ export function stepOutcome(step: TurnStep, lang: TurnLanguage = "en"): string |
   }
 
   switch (step.name) {
+    case "generate_video": {
+      const path = str(meta["outputPath"]) ?? str(meta["filename"]);
+      const tier = str(meta["tier"]);
+      const seconds = typeof meta["seconds"] === "number" ? `${meta["seconds"]} s` : undefined;
+      return [path ? basename(path) : undefined, seconds, tier ? turnText.tier(lang, tier) : undefined, meta["hasAudio"] === true ? turnText.withSound(lang) : undefined]
+        .filter(Boolean).join(" · ") || turnText.done(lang);
+    }
     case "generate_image":
     case "transform_image": {
       const path = str(meta["outputPath"]) ?? str(meta["filename"]);
@@ -307,6 +315,14 @@ export function stepOutcome(step: TurnStep, lang: TurnLanguage = "en"): string |
  */
 export function stepHint(step: TurnStep, now = Date.now(), lang: TurnLanguage = "en"): string | undefined {
   if (step.status !== "running") return undefined;
+  if (step.name === "generate_video") {
+    // Measured on the cluster (2026-12-21): the fast engine ~2 min for 5 s; the quality engine ~5 min at
+    // its default 768x512 and ~13 min at 1280x704 and above. A wait for the GPU comes on top.
+    const size = /^(\d+)\s*x\s*(\d+)$/i.exec(str(step.args?.["size"]) ?? "");
+    const large = size ? Number(size[1]) * Number(size[2]) > 600_000 : false;
+    const quality = step.args?.["tier"] === "quality";
+    return turnText.usually(lang, quality ? (large ? "13 min" : "5 min") : "2 min");
+  }
   if (step.name === "generate_image") {
     const expected = step.userInput?.expectedSeconds;
     // The engine first finishing a render abandoned at its timeout — minutes that are not the

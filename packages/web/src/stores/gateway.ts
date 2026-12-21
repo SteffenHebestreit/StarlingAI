@@ -90,11 +90,13 @@ export interface ChatMessage {
     relativePath?: string;
     externalUrl?: string;
     contentType?: string;
-    previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "mermaid" | "website" | "model" | "download";
+    previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "video" | "mermaid" | "website" | "model" | "download";
     size?: number;
     isDirectory?: boolean;
     title?: string;
     sourceTool?: string;
+    /** A video's first frame (data:image/jpeg), shown until the clip is played. */
+    posterDataUrl?: string;
   }>;
   toolCalls?: Array<{ id?: string; name: string; args: Record<string, unknown>; result?: string; metadata?: Record<string, unknown> }>;
   guardrailEvents?: Array<{ type: string; details: string }>;
@@ -359,11 +361,13 @@ export interface ChatAttachment {
   relativePath?: string;
   externalUrl?: string;
   contentType?: string;
-  previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "mermaid" | "website" | "model" | "download";
+  previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "video" | "mermaid" | "website" | "model" | "download";
   size?: number;
   isDirectory?: boolean;
   title?: string;
   sourceTool?: string;
+  /** A video's first frame (data:image/jpeg), shown until the clip is played. */
+  posterDataUrl?: string;
 }
 
 function cloneToolCalls(toolCalls: ChatMessage["toolCalls"]): ChatMessage["toolCalls"] {
@@ -384,7 +388,7 @@ function cloneAttachments(attachments: ChatMessage["attachments"]): ChatMessage[
 
 function attachmentsForRpc(attachments: ChatMessage["attachments"]): ChatMessage["attachments"] {
   if (!attachments?.length) return undefined;
-  return attachments.map(({ dataUrl: _dataUrl, ...attachment }) => ({ ...attachment }));
+  return attachments.map(({ dataUrl: _dataUrl, posterDataUrl: _posterDataUrl, ...attachment }) => ({ ...attachment }));
 }
 
 function cloneGuardrailEvents(events: ChatMessage["guardrailEvents"]): ChatMessage["guardrailEvents"] {
@@ -426,6 +430,7 @@ function inferContentTypeFromPath(path: string): string {
   if (normalized.endsWith(".m4a")) return "audio/mp4";
   if (normalized.endsWith(".ogg")) return "audio/ogg";
   if (normalized.endsWith(".webm")) return "audio/webm";
+  if (normalized.endsWith(".mp4")) return "video/mp4";
   if (normalized.endsWith(".glb")) return "model/gltf-binary";
   if (normalized.endsWith(".gltf")) return "model/gltf+json";
   if (normalized.endsWith(".stl")) return "model/stl";
@@ -436,6 +441,7 @@ function inferContentTypeFromPath(path: string): string {
 function inferPreviewMode(contentType: string): ChatAttachment["previewMode"] {
   if (contentType.startsWith("image/")) return "image";
   if (contentType.startsWith("audio/")) return "audio";
+  if (contentType.startsWith("video/")) return "video";
   if (/^model\/(gltf|stl|3mf)/.test(contentType)) return "model";
   if (contentType.startsWith("text/html")) return "html";
   if (contentType.startsWith("application/pdf")) return "pdf";
@@ -524,6 +530,9 @@ export function buildToolAttachment(name: string, value: Record<string, unknown>
     isDirectory: value["isDirectory"] === true,
     title: typeof value["title"] === "string" ? value["title"] : undefined,
     sourceTool: typeof value["sourceTool"] === "string" ? value["sourceTool"] : name,
+    ...(previewMode === "video" && typeof value["posterDataUrl"] === "string" && value["posterDataUrl"].startsWith("data:image/")
+      ? { posterDataUrl: value["posterDataUrl"] }
+      : {}),
   };
 }
 
