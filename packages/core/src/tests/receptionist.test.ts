@@ -19,6 +19,8 @@ import {
   previousQuestion,
   languageIsUndetermined,
   classifyFrontDesk,
+  parseReceptionistConfidence,
+  receptionistEscalated,
   runReceptionist,
 } from "../agent/receptionist.js";
 import {
@@ -199,6 +201,22 @@ describe("receptionist — micro-call", () => {
     const control = await runReceptionist("write me a short poem", { complete: async () => ESCALATE_SENTINEL });
     expect(control.handled).toBe(false);
     expect(control.escalateReason).toBe("model-escalated");
+  });
+
+  it("hands on when the model writes the hand-on word without its brackets, and never sends it as the reply", async () => {
+    // Harness lab 2026-12-21: "ESCALATE" alone came back for three of thirteen confirmations and reached the person.
+    for (const reply of ["ESCALATE", " ESCALATE\n", "[ESCALATE]", "**ESCALATE**", "ESCALATE.", "<ESCALATE/>", "ESCALATED"]) {
+      const r = await runReceptionist("ja, passt so, leg sie bitte an", { complete: async () => reply });
+      expect(r, JSON.stringify(reply)).toEqual({ handled: false, escalateReason: "model-escalated" });
+      expect(receptionistEscalated(reply, false), JSON.stringify(reply)).toBe(true);
+      expect(parseReceptionistConfidence(`${reply}\nCONFIDENCE: high`).confident, JSON.stringify(reply)).toBe(false);
+    }
+    // Control: the word in lower case, or inside another word, is an ordinary answer.
+    for (const reply of ["No need to escalate anything, happy to chat!", "Kein Grund zur DEESCALATE-Übung, alles gut!"]) {
+      expect(await runReceptionist("hi", { complete: async () => reply }), JSON.stringify(reply)).toEqual({ handled: true, response: reply });
+      expect(receptionistEscalated(reply, false), JSON.stringify(reply)).toBe(false);
+    }
+    expect(parseReceptionistConfidence("Hallo! Schön, dass du da bist.\nCONFIDENCE: high")).toEqual({ confident: true, answer: "Hallo! Schön, dass du da bist." });
   });
 
   it("escalates a fast-lane answer that asserts external-world specifics (structural belt)", async () => {
