@@ -83,6 +83,38 @@ describe("the receptionist", () => {
     expect(result).toEqual({ handled: true, response: "Hallo! Wie kann ich helfen?" });
   });
 
+  // Harness lab 2026-12-21: a confirmation of a draft that ended in an offer got "I'll set it up" from the desk,
+  // with nothing done; Laya had called it a task at 0.72, which the gate does not let it decide alone.
+  const CONFIRMATION = "Ja, passt so, leg sie bitte an.";
+  const CLAIM = "Gern, ich lege es an.";
+
+  it("hands on a message Laya calls a task even where the gate leaves the decision to the model", async () => {
+    await writeConfig({ baseUrl: "http://laya:8080", points: { fast_lane: { mode: "adaptive" } } });
+    laya("task", 0.72);
+    const { runReceptionist } = await import("../agent/receptionist.js");
+    const complete = vi.fn(async () => CLAIM);
+    expect(await runReceptionist(CONFIRMATION, { complete })).toEqual({ handled: false, escalateReason: "laya-task-disagrees" });
+    // The model was asked: its answer is still Laya's teacher (decide.ts settle).
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
+  it("still answers when Laya agrees it is small talk, or gives no answer", async () => {
+    await writeConfig({ baseUrl: "http://laya:8080", points: { fast_lane: { mode: "adaptive" } } });
+    laya("small_talk", 0.72);
+    const { runReceptionist } = await import("../agent/receptionist.js");
+    expect(await runReceptionist("danke dir!", { complete: async () => "Gern geschehen!" })).toEqual({ handled: true, response: "Gern geschehen!" });
+
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("laya down"); }));
+    expect(await runReceptionist("danke dir!", { complete: async () => "Gern geschehen!" })).toEqual({ handled: true, response: "Gern geschehen!" });
+  });
+
+  it("changes nothing while Laya only shadows the point", async () => {
+    await writeConfig({ baseUrl: "http://laya:8080", points: { fast_lane: { mode: "shadow" } } });
+    laya("task", 0.99);
+    const { runReceptionist } = await import("../agent/receptionist.js");
+    expect(await runReceptionist(CONFIRMATION, { complete: async () => CLAIM })).toEqual({ handled: true, response: CLAIM });
+  });
+
   it("behaves as before with the layer off: the micro-call decides", async () => {
     await writeConfig({ baseUrl: "http://laya:8080", points: { fast_lane: { mode: "off" } } });
     const fetchMock = laya("task", 0.99);

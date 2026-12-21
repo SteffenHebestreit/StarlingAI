@@ -43,6 +43,19 @@ const log = childLogger("agent:receptionist");
 
 export const ESCALATE_SENTINEL = "<ESCALATE>";
 
+/**
+ * The hand-on word, however the model wrapped it: "<ESCALATE>", the bare word, "[ESCALATE]",
+ * "**ESCALATE**". Upper case only, as the prompt writes it; a reply never uses it otherwise.
+ * Harness lab 2026-12-21: three of thirteen confirmations of a shown draft came back as the bare
+ * word, which was read as an answer and sent to the person as the reply.
+ */
+const ESCALATE_WORD = /(?<![A-Za-z])ESCALATE/;
+
+/** Does a reply of the desk's model hand the message on? */
+function namesEscalation(text: string): boolean {
+  return ESCALATE_WORD.test(text);
+}
+
 const SHORT_MESSAGE_MAX_CHARS = 120;
 const SHORT_MESSAGE_MAX_WORDS = 12;
 
@@ -164,12 +177,15 @@ export async function runReceptionist(
     ...(deps.previousReply ? { previousReply: deps.previousReply } : {}),
   });
   let raw: string;
+  let layaReadTask: boolean;
   try {
     // Laya may call a message a task on its own: then it goes straight to the full assistant and
     // the micro-call — about two seconds on the shared GPU for a message that escalates anyway —
     // is never waited for. "Small talk" it may not decide alone: only the model can write the reply.
     // The same holds for the logit readout when it decides (decisions.readout "on"): its "task"
     // escalates without the micro-call, its "small talk" still needs the micro-call's reply.
+    // A "task" Laya may not yet decide alone still counts against the model's own answer: see
+    // layaReadTask below.
     const outcome = await decideWithReadout<string>({
       point: FAST_LANE,
       state: { message: userMessage },
@@ -187,6 +203,7 @@ export async function runReceptionist(
     });
     if (outcome.decidedBy === "laya") return { handled: false, escalateReason: "laya-task" };
     raw = outcome.value ?? "";
+    layaReadTask = outcome.laya?.choice === "task";
   } catch (err) {
     log.debug({ err }, "Receptionist micro-call failed — escalating");
     return { handled: false, escalateReason: "micro-call-error" };
@@ -203,9 +220,19 @@ export async function runReceptionist(
     text = verdict.answer;
   } else {
     text = raw.trim();
-    if (!text || text.includes(ESCALATE_SENTINEL)) {
+    if (!text || namesEscalation(text)) {
       return { handled: false, escalateReason: "model-escalated" };
     }
+  }
+  // Laya read the message as a task and the model answered it anyway: the full assistant takes it.
+  // Handing on costs a slower answer, answering costs the request: harness lab 2026-12-21, a draft
+  // that ended in an offer, not a question ("give me a yes and I'll set it up"), was confirmed and
+  // the desk replied that it would set it up, with nothing done. Laya had read the confirmation as
+  // a task, short of what the gate lets it decide alone. The live ledger (311 front-desk decisions
+  // since 2026-10-05) had the model answer a message Laya called a task 5 times, all one test
+  // question. Only where Laya's answer may count: its shadow mode changes nothing (decide.ts).
+  if (layaReadTask) {
+    return { handled: false, escalateReason: "laya-task-disagrees" };
   }
   const maxChars = deps.maxResponseChars ?? 400;
   if (text.length > maxChars) {
@@ -242,7 +269,7 @@ export async function runReceptionist(
 export function receptionistEscalated(raw: string, confidenceAttempt: boolean): boolean {
   if (confidenceAttempt) return !parseReceptionistConfidence(raw).confident;
   const text = raw.trim();
-  return !text || text.includes(ESCALATE_SENTINEL);
+  return !text || namesEscalation(text);
 }
 
 /** A character of a script that puts no spaces between words. */
@@ -412,7 +439,7 @@ export function buildReceptionistMessages(
  */
 export function parseReceptionistConfidence(raw: string): { confident: boolean; answer: string } {
   const text = raw.trim();
-  if (!text || text.includes(ESCALATE_SENTINEL)) return { confident: false, answer: "" };
+  if (!text || namesEscalation(text)) return { confident: false, answer: "" };
   const marker = text.match(/CONFIDENCE\s*:\s*(high|low|medium|unsure|none)/i);
   const answer = text.replace(/\n?\s*CONFIDENCE\s*:\s*\w+.*$/is, "").trim();
   if (!marker) return { confident: false, answer }; // no self-report → do not trust
