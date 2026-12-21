@@ -164,6 +164,7 @@ import {
   buildSubAgentToolInventory,
   buildSubAgentAgentDiscoveryGuidance,
   sanitizeSubAgentTask,
+  dropUnaskedComfyUiRouteFromVideoTask,
   isStagedArtifactBuildRun,
   STAGED_BUILD_MIN_ITERATIONS,
   stagedBuildTaskChars,
@@ -3327,7 +3328,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     ? clampSubAgentTimeoutToRemaining(resolvedTurnTimeoutMs, opts._turnDeadlineMs, Date.now())
     : resolvedTurnTimeoutMs;
   const turnTimeoutMs = effectiveTurnTimeoutMs && effectiveTurnTimeoutMs > 0 ? effectiveTurnTimeoutMs : undefined;
-  const sanitizedTask = sanitizeSubAgentTask(agentCfg.tools, opts.task);
+  const shortcutSafeTask = sanitizeSubAgentTask(agentCfg.tools, opts.task);
+  const sanitizedTask = dropUnaskedComfyUiRouteFromVideoTask(agentCfg.tools, shortcutSafeTask, opts.turnUserWords);
+  if (sanitizedTask !== shortcutSafeTask) {
+    log.info({ agentName: opts.agentName }, "Video task: dropped a ComfyUI route the user did not ask for");
+  }
   const userWordsBlock = userWordsBlockForRun(agentCfg.domain, opts.turnUserWords, sanitizedTask, opts.context)
     // The paths of the person's attachments: the task names a picture, the path is only on the
     // message (agent/conversation-attachments.ts). Kept off an A2A bridge, like the words.

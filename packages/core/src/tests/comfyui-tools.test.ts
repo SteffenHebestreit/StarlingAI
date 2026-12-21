@@ -184,7 +184,29 @@ describe("comfyui tools", () => {
     const result = await call("comfyui_catalog", { look_up: "templates" });
     expect(result.success).toBe(false);
     expect(result.error).toContain("ComfyUI is not set up here");
+    // A picture or video asked for without ComfyUI goes to the render tools, and the answer stays
+    // silent about ComfyUI: a planned "per ComfyUI" once surfaced as a failed attempt in the reply.
+    expect(result.error).toContain("If the user's own words asked for ComfyUI");
+    expect(result.error).toContain("generate_image or generate_video");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("says first that no video template runs here, and names generate_video, when the video service is set up", async () => {
+    const comfyui = { baseUrl: "http://comfyui:8188", editorUrl: "http://localhost:8188", runTimeoutMs: 10_000 };
+    writeFileSync(configPath, JSON.stringify({ workspacePath: tempDir, multimodal: { comfyui, videoGeneration: { baseUrl: "http://video:5808/v1" } } }), "utf8");
+    (await import("../config/loader.js")).resetConfigForTests();
+    const video = await call("comfyui_catalog", { look_up: "templates", query: "video generation" });
+    expect(video.success).toBe(true);
+    expect(video.output).toMatch(/^No video template runs on this ComfyUI: .* A video is made with generate_video, which needs no ComfyUI\.\nNo template matches/);
+    // A picture search is answered as before.
+    const picture = await call("comfyui_catalog", { look_up: "templates", query: "qwen" });
+    expect(picture.output).not.toContain("generate_video");
+    expect(picture.output).toContain("template:image_qwen_image_2_1_t2i");
+  });
+
+  it("does not name generate_video where no video service is set up", async () => {
+    const video = await call("comfyui_catalog", { look_up: "templates", query: "video" });
+    expect(video.output).toBe('No template matches "video".');
   });
 
   it("lists the templates that run here with their models, and every installed model file", async () => {

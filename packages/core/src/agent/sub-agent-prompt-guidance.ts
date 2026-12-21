@@ -12,6 +12,7 @@
 import { getConfig } from "../config/loader.js";
 import { resolveModelProfile } from "../providers/model-profiles.js";
 import { withoutPlanStepTurnContext } from "./plan-step-task.js";
+import type { TurnUserWords } from "./delegation-user-words.js";
 
 export const ORCHESTRATION_DISCOVERY_TOOL_NAMES = new Set<string>([
   "list_agents",
@@ -799,4 +800,42 @@ export function sanitizeSubAgentTask(configuredTools: string[] | undefined, task
       .replace(/(?:keyboard\s+shortcut|shortcut|key\s*(?:combo|combination))\s+(?:to\s+)?(?:open|toggle|show|launch)/gi, "mouse click to open");
   }
   return sanitizedTask;
+}
+
+/** The user's words ask for moving pictures: a video, a clip, an animation. */
+const VIDEO_REQUEST = /\b(?:videos?|video\w+|\w+video|clips?|videoclips?|animation(?:en)?|animier\w*|animate[ds]?|animating|bewegtbild\w*)\b/i;
+/** A way through ComfyUI as a coordinator words it: "per ComfyUI", "via ComfyUI", "with a ComfyUI workflow". */
+const COMFYUI_ROUTE_WORDS =
+  String.raw`\b(?:per|via|mit|über|ueber|in|using|with|through|on)\s+(?:(?:dem|den|der|einem|einen|einer|the|a|an)\s+)?(?:lokalen?\s+|local\s+)?ComfyUI(?:[- ]?(?:workflows?|server|pipelines?|vorlagen?|templates?))?\b`;
+/** At the start of a line the route takes the space after it ("Per ComfyUI ein Video erzeugen"). */
+const COMFYUI_ROUTE_LEADING = new RegExp(String.raw`^([ \t]*)${COMFYUI_ROUTE_WORDS}[ \t]*`, "gim");
+/** Elsewhere the space before it ("das Video via ComfyUI erzeugen"). */
+const COMFYUI_ROUTE = new RegExp(String.raw`[ \t]*${COMFYUI_ROUTE_WORDS}`, "gi");
+
+/**
+ * Drops the way through ComfyUI a coordinator wrote into a video task the user never asked to go
+ * through ComfyUI. The agent then makes the clip with generate_video, its first call for a video.
+ *
+ * Live, 2026-12-21: the orchestrator planned "Video per ComfyUI generieren" and "Generate the
+ * video via ComfyUI" in all 3 planned video turns, though image_creator's description says its own
+ * tool makes videos. image_creator followed the task over its prompt, which says the same: it
+ * looked up ComfyUI one to four times, once started a Wan template that could not run, then made
+ * the clip with generate_video, and the reply told the user about a failed ComfyUI attempt.
+ *
+ * Only for a run that holds generate_video, only when the user's own words this turn ask for a
+ * video and name neither ComfyUI nor a workflow, and only the route: a task that still names
+ * ComfyUI after that gets a note behind it. Without the user's words (a scene, a job) the task is
+ * left as it is.
+ */
+export function dropUnaskedComfyUiRouteFromVideoTask(
+  configuredTools: readonly string[] | undefined,
+  task: string,
+  userWords: TurnUserWords | undefined,
+): string {
+  if (!configuredTools?.includes("generate_video") || !/comfy/i.test(task)) return task;
+  const words = [userWords?.opening ?? "", ...(userWords?.midTurn ?? [])].join("\n");
+  if (!words.trim() || /comfy|workflow/i.test(words) || !VIDEO_REQUEST.test(words)) return task;
+  const dropped = task.replace(COMFYUI_ROUTE_LEADING, "$1").replace(COMFYUI_ROUTE, "");
+  if (!/comfy/i.test(dropped)) return dropped;
+  return `${dropped}\n\n(The user's own words do not ask for ComfyUI: make the video with generate_video, without a ComfyUI step.)`;
 }
