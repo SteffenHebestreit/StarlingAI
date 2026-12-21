@@ -185,6 +185,7 @@ Write operations inside the workspace; session-level consent once.
 | `generate_presentation` | — | — | Generate a self-contained reveal.js HTML slide deck in the workspace from a structured slide list |
 | `generate_qr_code` | — | — | Encode text or URL into a QR code SVG and write it to the workspace |
 | `generate_svg` | — | — | Write a raw SVG illustration or data visualization to the workspace |
+| `generate_video` | — | — | Generate a short video clip from text or a picture and save it inside the workspace |
 | `generate_website` | — | — | Generate a complete multi-page static website in the workspace (HTML + CSS + optional assets) |
 | `graph_delete_node` | — | — | Delete a node and its relationships from the MemGraph knowledge graph |
 | `graph_relate` | — | — | Create or update a relationship between graph entities |

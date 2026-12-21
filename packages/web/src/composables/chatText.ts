@@ -61,6 +61,8 @@ export const chatText = {
   enlarge: (l: TurnLanguage, name: string) => pick(l, `Enlarge ${name}`, `${name} vergrößern`),
   clickToEnlarge: (l: TurnLanguage) => pick(l, "Click to enlarge", "Zum Vergrößern klicken"),
   download: (l: TurnLanguage) => pick(l, "Download", "Herunterladen"),
+  playVideo: (l: TurnLanguage, name: string) => pick(l, `Play ${name}`, `${name} abspielen`),
+  videoLoadFailed: (l: TurnLanguage, reason: string) => pick(l, `Could not load the video: ${reason}`, `Video konnte nicht geladen werden: ${reason}`),
   renderingDiagram: (l: TurnLanguage) => pick(l, "Rendering diagram…", "Diagramm wird gezeichnet…"),
 
   // ── What a scheduled task posted ──────────────────────────────────────────────────────────

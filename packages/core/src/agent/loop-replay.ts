@@ -56,7 +56,7 @@ import { answerStaleAfterFileChange, UNREPORTED_FILE_CHANGE_TOOLS } from "./unre
 function neverReplayed(tool: string): boolean {
   const own = tool.replace(/^mcp__[a-z0-9_]+?__/i, "");
   return own.startsWith("browser_") || own.startsWith("computer_") || tool.startsWith("mcp__blender__")
-    || tool === "generate_image" || tool === "comfyui_run" || tool === "model3d_process";
+    || tool === "generate_image" || tool === "generate_video" || tool === "comfyui_run" || tool === "model3d_process";
 }
 
 /** agent/sub-agent.ts IDEMPOTENT_TOOLS: the tools the A→B→A cache answers. A copy, because this module

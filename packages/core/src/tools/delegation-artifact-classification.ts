@@ -246,7 +246,7 @@ export const ARTIFACT_PRODUCING_TOOLS = new Set([
   // The list is now derived from the question this set actually asks — "does calling this
   // tool put a deliverable on disk?" — rather than from which generators happened to exist
   // when it was written.
-  "generate_image", "transform_image", "generate_svg", "generate_qr_code",
+  "generate_image", "generate_video", "transform_image", "generate_svg", "generate_qr_code",
   "comfyui_run", "comfyui_workflow",
   "model3d_process",
   "synthesize_speech",

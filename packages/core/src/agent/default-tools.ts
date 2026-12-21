@@ -104,6 +104,7 @@ export const DIRECT_MAIN_TOOL_NAMES = [
   "list_tts_voices",
   "analyze_image",
   "generate_image",
+  "generate_video",
   "generate_document",
   "generate_mermaid_diagram",
   "generate_chart_html",

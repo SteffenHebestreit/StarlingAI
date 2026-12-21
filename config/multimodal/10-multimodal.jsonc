@@ -244,6 +244,42 @@
         "maxBaseCandidates": 6
       }
     },
+    // Video clips (generate_video), live on the Halo cluster since 2026-12-21: an ASYNCHRONOUS job API in
+    // the shape of OpenAI's Videos API (POST {baseUrl}/videos, poll GET {baseUrl}/videos/{id}, download
+    // .../content), because a clip takes minutes and one long request would sit behind every proxy timeout.
+    // Measured on corsair's iGPU, one clip at a time:
+    //   video-fast  FastWan 2.2 TI2V 5B, 3 steps, NO sound   5 s at 1280x704 ~2 min
+    //   video-ltx   LTX-2.5 distilled 22B, 8 steps, sound     5 s at 768x512 ~4.5-5 min, 1280x704 ~13 min,
+    //               and speech (a German line came out word for word); it also keeps close to a start image,
+    //               where FastWan drifts away from it after the first second.
+    // A render takes the worker's GPU: Kolibri and the balanced/quality image engines unload before it starts
+    // and wait until it is done, so generate_video renders one clip per request and cancels the job on the
+    // service when the turn is stopped. Licences: FastWan Apache-2.0; LTX-2 Community License (free below
+    // US$10M revenue, keep its watermark/provenance).
+    "videoGeneration": {
+      // Left EMPTY here: the address and the key are machine-specific and live in 10-multimodal.local.jsonc
+      // (https://s4.933k2.com/upstream/video/v1 — the router has no /v1/videos route of its own, hence
+      // /upstream/video/). Empty keeps generate_video off.
+      "baseUrl": "",
+      "model": "video-fast",
+      "qualityModel": "video-ltx",
+      "tierLabels": { "fast": "FastWan 2.2", "quality": "LTX-2.5" },
+      "soundModels": ["video-ltx"],
+      // The service renders 1-5 s at 24 fps.
+      "maxSeconds": 5,
+      // FastWan's measured default is 1280x704; LTX defaults to 768x512, the size measured at ~5 min
+      // (1280x704 is ~13 min, which an agent may still ask for with `size`). Each side is rounded down to a
+      // multiple of 32 by the service; the square sizes stay inside the measured pixel counts.
+      "sizes": {
+        "fast": { "landscape": "1280x704", "portrait": "704x1280", "square": "896x896" },
+        "quality": { "landscape": "768x512", "portrait": "512x768", "square": "640x640" }
+      },
+      "maxPixels": 1056768,
+      "pollIntervalMs": 5000,
+      // Creation to download, queue included. The service itself gives up on the GPU after 30 min of waiting
+      // and on a render after 60; 45 min covers a 16-minute LTX clip behind one other clip.
+      "jobTimeoutMs": 2700000
+    },
     "wakeWord": {
       "enabled": false,
       "language": "en-US",

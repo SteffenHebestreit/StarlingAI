@@ -141,6 +141,7 @@ const TOOL_ACTIONS: ReadonlyArray<readonly [RegExp, { de: string; en: string }]>
   [/^(?:generate_website)$/, { de: "baut eine Website", en: "building a website" }],
   [/^(?:generate_chart_html|generate_mermaid_diagram)$/, { de: "zeichnet ein Diagramm", en: "drawing a chart" }],
   [/^(?:generate_image|transform_image|generate_svg|comfyui_run)$/, { de: "erstellt ein Bild", en: "creating an image" }],
+  [/^(?:generate_video)$/, { de: "erstellt ein Video", en: "creating a video" }],
   [/^(?:comfyui_workflow)$/, { de: "baut einen ComfyUI-Workflow", en: "building a ComfyUI workflow" }],
   [/^(?:model3d_process|model3d_check)$/, { de: "bereitet das 3D-Modell auf", en: "preparing the 3D model" }],
   [/^(?:shell_exec|run_script|run_test_suite|ssh_exec)$/, { de: "führt Befehle aus", en: "running commands" }],
