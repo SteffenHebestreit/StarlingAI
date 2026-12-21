@@ -27,6 +27,7 @@ import { logAudit } from "../audit/logger.js";
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
 import { currentRequestContext } from "../runtime/request-context.js";
+import { requiresApproval } from "./tool-tiers.js";
 import type { TurnUserWords } from "../agent/delegation-user-words.js";
 
 const log = childLogger("guardrails:consent-check");
@@ -103,6 +104,17 @@ export function consentCovers(
   if (/^webhook__/i.test(name) || OUTSIDE_ACTING_TOOLS.has(name)) return true;
   // A gated tool that approves itself (--auto, an auto-approving surface) and any external mutation.
   return opts.externalMutation || opts.requiresApproval;
+}
+
+/**
+ * Whether a tool, by its name alone, is one whose call can change something outside: a person
+ * approves it per call, or this check reads it (a browser step that can send, a webhook, a
+ * scheduled run). The built-in tools with an external effect contract (send_email, webhooks) are
+ * among them. A plan reports its steps by name and outcome only, without the arguments that tell a
+ * browser step that sends from one that types, so every acting browser tool counts.
+ */
+export function toolActsOutside(name: string): boolean {
+  return BROWSER_ACTING_TOOLS.has(name) || OUTSIDE_ACTING_TOOLS.has(name) || /^webhook__/i.test(name) || requiresApproval(name);
 }
 
 /**

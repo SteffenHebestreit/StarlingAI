@@ -39,6 +39,7 @@ import {
 } from "./deliverable-consistency.js";
 import { scanOutput } from "../guardrails/output.js";
 import { checkRateLimit } from "../guardrails/rate-limiter.js";
+import { toolActsOutside } from "../guardrails/consent-check.js";
 import { logAudit } from "../audit/logger.js";
 import { addFigureKeys, figuresNotIn } from "./figure-provenance.js";
 import { getConfig } from "../config/loader.js";
@@ -2572,6 +2573,14 @@ async function _runTurn(
   // F29: Turn-level scorecard accumulators
   let _turnDelegationCount = 0;
   let _turnShareFindingCount = 0;
+  // A step that changes something outside (toolActsOutside) ran this turn and succeeded, called
+  // here or run as a plan step. Such a turn is not a tool-free one: its answer reports what the
+  // step did. Counted apart from the delegation tally, which also stands for "specialists gathered
+  // findings" (the synthesis backstops read it that way). Session 2c2b9e2c (2026-12-21): a plan
+  // step made the weekly reminder, the tally stayed 0, so the turn was forced to call a tool again,
+  // its confirmation was judged ungrounded, and the auto research handed "Ja, passt so, leg sie
+  // bitte an." to mission_coordinator, which made the reminder a second time as a scene and a job.
+  let _turnActedOutside = false;
   // A knowledge-base read this turn brought content back (retrievedKnowledgeBaseContent), and the
   // tool-output screen let it through to the model. It grounds a source-sensitive answer the way a
   // research delegation does, so it releases the turn's research requirement; see where
@@ -3385,9 +3394,12 @@ async function _runTurn(
       // The research requirement is also released by a knowledge-base read that brought content
       // back: that is the retrieval it asks for. Kept forced, a turn that had just searched the
       // knowledge base the user named could only go on searching it or delegate the same question.
+      // So is it by a step that acted outside: forced on, the turn could only act again or hand the
+      // request to a specialist that does it again (_turnActedOutside).
       const mustOrchestrateBeforeAnswering =
         ((((requiresDelegatedResearch && !_turnRetrievedKnowledgeBaseContent) || requiresArtifactDelegation || workflowCatalogRequired || requiresMaintenanceDelegation || autonomousArtifactBuild)
-          && _turnDelegationCount === 0)
+          && _turnDelegationCount === 0
+          && !_turnActedOutside)
           || directiveAgentPending)
         && !inWorkflowStep
         && !delegatedResearchRetryUsed
@@ -4412,6 +4424,10 @@ async function _runTurn(
       // SUCCEEDED (workflowRunCompletedThisTurn, set on result.success).
       const currentTurnHasExecutableOrchestration = _turnDelegationCount > 0
         || workflowRunCompletedThisTurn;
+      // The guards on a tool-free answer below (the research requirement, the ungrounded-claim judge,
+      // the regurgitation check) also stand down once a step acted outside: the answer reports that
+      // step, and their remedy, a delegation of the person's request, would do it again.
+      const turnIsToolFree = !currentTurnHasExecutableOrchestration && !_turnActedOutside;
 
       if (!releasedAfterRoutingNudge && requiresArtifactDelegation && !currentTurnHasExecutableOrchestration) {
         if (!delegatedResearchRetryUsed) {
@@ -4484,7 +4500,7 @@ async function _runTurn(
       if (!requiresUngroundedFactualResearch
         && getConfig().orchestration?.semanticUngroundedFactualGuard === true
         && ungroundedDraftIsUnretrieved
-        && !currentTurnHasExecutableOrchestration
+        && turnIsToolFree
         && !releasedAfterRoutingNudge
         && rawResponse.trim().length >= UNGROUNDED_JUDGE_MIN_CHARS) {
         const judgeProvider = getChatProviderForTier("routing");
@@ -4524,7 +4540,7 @@ async function _runTurn(
       // A knowledge-base read that brought content back satisfies the research requirement, as it
       // does for mustOrchestrateBeforeAnswering. It does not satisfy requiresUrlFetch: the page the
       // user linked is still unread.
-      if (!releasedAfterRoutingNudge && ((requiresDelegatedResearch && !_turnRetrievedKnowledgeBaseContent) || requiresUrlFetch || requiresUngroundedFactualResearch) && !currentTurnHasExecutableOrchestration) {
+      if (!releasedAfterRoutingNudge && ((requiresDelegatedResearch && !_turnRetrievedKnowledgeBaseContent) || requiresUrlFetch || requiresUngroundedFactualResearch) && turnIsToolFree) {
         if (!delegatedResearchRetryUsed) {
           delegatedResearchRetryUsed = true;
           // Only the ungrounded-claim check fired: the draft states specifics no tool returned, and
@@ -4651,7 +4667,7 @@ async function _runTurn(
       // "no orchestration this turn" gate keep this off legitimate direct answers.
       if (
         !autoResearchAnswer
-        && !currentTurnHasExecutableOrchestration
+        && turnIsToolFree
         && looksLikeRegurgitatedPriorAnswer(rawResponse, session.getHistory())
       ) {
         logAudit("guardrail_flagged", {
@@ -5336,6 +5352,7 @@ async function _runTurn(
         for (const agent of workflowStepPipeline) {
           if (delegationRanAgent(tc.name, result.metadata, agent)) workflowStepAgentsReturned.add(agent);
         }
+        if (toolActsOutside(tc.name)) _turnActedOutside = true;
       }
 
       // execute_plan delegates from INSIDE one tool call, so the loop above never sees those
@@ -5360,6 +5377,7 @@ async function _runTurn(
           for (const agent of workflowStepPipeline) {
             if (nestedCallRanAgent(nested, agent)) workflowStepAgentsReturned.add(agent);
           }
+          if (toolActsOutside(nested.tool)) _turnActedOutside = true;
         }
       }
 

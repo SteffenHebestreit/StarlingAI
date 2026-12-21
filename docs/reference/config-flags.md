@@ -553,7 +553,7 @@ Every public schema field, where it is declared, and how many production files r
 | `threshold` | packages/core/src/config/schemas/decisions.ts:24 | 49 |
 | `tierLabels` | packages/core/src/config/schemas/multimodal.ts:253 | 1 |
 | `tierReasoningEffort` | packages/core/src/config/schema.ts:324 | 2 |
-| `tiers` | packages/core/src/config/schema.ts:297 | 47 |
+| `tiers` | packages/core/src/config/schema.ts:297 | 48 |
 | `timeoutMs` | packages/core/src/config/schema.ts:92 | 121 |
 | `timeZone` | packages/core/src/config/schema.ts:1569 | 17 |
 | `toggleKey` | packages/core/src/config/schemas/models.ts:39 | 3 |
