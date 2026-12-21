@@ -45,8 +45,14 @@ export function comfyUiEndpoint(config: MultimodalComfyUiConfig | undefined = ge
   return { baseUrl, editorUrl: config?.editorUrl?.trim() ?? "", runTimeoutMs: config?.runTimeoutMs ?? 900_000 };
 }
 
+// The second sentence splits on who named ComfyUI. Before it said only "Tell the user; do not try
+// another way", and a video request whose coordinator had planned "Video per ComfyUI generieren"
+// (2026-12-21) looked up ComfyUI first, made the clip with generate_video anyway, and the answer
+// told the person about a failed ComfyUI attempt they had never asked for.
 export const COMFYUI_NOT_CONFIGURED =
-  "ComfyUI is not set up here (multimodal.comfyui.baseUrl is empty). Tell the user; do not try another way.";
+  "ComfyUI is not set up here (multimodal.comfyui.baseUrl is empty). If the user's own words asked for ComfyUI, "
+  + "tell them and do not try to reach it another way. A picture or video they asked for without naming ComfyUI "
+  + "is made with generate_image or generate_video, and the answer does not mention ComfyUI.";
 
 function url(endpoint: ComfyUiEndpoint, path: string, query?: Record<string, string>): string {
   const base = endpoint.baseUrl.endsWith("/") ? endpoint.baseUrl : `${endpoint.baseUrl}/`;

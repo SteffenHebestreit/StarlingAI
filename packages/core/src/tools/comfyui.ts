@@ -11,6 +11,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, extname } from "node:path";
 import { glbTriangleCount } from "../agent/artifact-validators.js";
+import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
 import {
   COMFYUI_NOT_CONFIGURED,
@@ -280,7 +281,14 @@ async function lookUp(endpoint: ComfyUiEndpoint, what: (typeof LOOKUPS)[number],
       // Without a query, only what runs here: the whole list is several hundred, and the first
       // thirty of it held no template for any installed model.
       const hits = (query ? matching : matching.filter((t) => ready(t.name))).sort((a, b) => Number(ready(b.name)) - Number(ready(a.name)));
-      if (hits.length === 0) return query ? `No template matches "${query}".` : "No template runs here with the installed models.";
+      // A video searched for here when none of the hits can run: said first, with the tool that makes
+      // one. Without it the lab's image_creator searched templates, models and nodes seven times
+      // (2026-12-21) before it made the clip with generate_video after all.
+      const videoNote = query && /video|i2v|t2v|clip|animat/i.test(query) && !hits.some((t) => ready(t.name))
+        && getConfig().multimodal?.videoGeneration?.baseUrl?.trim()
+        ? "No video template runs on this ComfyUI: the models they need are not installed. A video is made with generate_video, which needs no ComfyUI.\n"
+        : "";
+      if (hits.length === 0) return videoNote + (query ? `No template matches "${query}".` : "No template runs here with the installed models.");
       // The category says what a template takes: the lab's image_creator, upscaling a picture, started
       // from utility-gan_upscaler, a template of "Video Tools" that loads a video.
       const line = (t: (typeof templates)[number]): string => {
@@ -294,7 +302,7 @@ async function lookUp(endpoint: ComfyUiEndpoint, what: (typeof LOOKUPS)[number],
       };
       const more = hits.length > 30 ? `\n… ${hits.length - 30} more; narrow the query.` : "";
       const others = query ? "" : `\n(${templates.length - hits.length} more templates need models that are not installed; search with query to see them.)`;
-      return hits.slice(0, 30).map(line).join("\n") + more + others;
+      return videoNote + hits.slice(0, 30).map(line).join("\n") + more + others;
     }
     case "workflows": {
       const files = await listLibrary(endpoint);
