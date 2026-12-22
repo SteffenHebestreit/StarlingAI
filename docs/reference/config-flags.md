@@ -152,7 +152,7 @@ Every public schema field, where it is declared, and how many production files r
 | `deliverableConsistencyQa` | packages/core/src/config/schemas/orchestration.ts:438 | 2 |
 | `deliverableConsistencyQaMaxRounds` | packages/core/src/config/schemas/orchestration.ts:441 | 1 |
 | `deny` | packages/core/src/config/schema.ts:1693 | 22 |
-| `description` | packages/core/src/config/schema.ts:703 | 215 |
+| `description` | packages/core/src/config/schema.ts:703 | 216 |
 | `detectWriteChurnOverwrite` | packages/core/src/config/schemas/orchestration.ts:469 | 2 |
 | `deviceGroups` | packages/core/src/config/schemas/multimodal.ts:130 | 1 |
 | `digest` | packages/core/src/config/schema.ts:2316 | 76 |
@@ -482,7 +482,7 @@ Every public schema field, where it is declared, and how many production files r
 | `sampleRate` | packages/core/src/config/schema.ts:689 | 4 |
 | `sampling` | packages/core/src/config/schemas/models.ts:94 | 23 |
 | `sandboxShellExec` | packages/core/src/config/schema.ts:1410 | 2 |
-| `scene` | packages/core/src/config/schema.ts:1540 | 119 |
+| `scene` | packages/core/src/config/schema.ts:1540 | 120 |
 | `scopes` | packages/core/src/config/schema.ts:528 | 25 |
 | `searchTimeoutMs` | packages/core/src/config/schemas/retrieval.ts:97 | 2 |
 | `searxngBaseUrl` | packages/core/src/config/schemas/retrieval.ts:77 | 1 |
@@ -553,7 +553,7 @@ Every public schema field, where it is declared, and how many production files r
 | `systemPrompt` | packages/core/src/config/schema.ts:1091 | 23 |
 | `tags` | packages/core/src/config/schema.ts:705 | 85 |
 | `targetAgreement` | packages/core/src/config/schemas/decisions.ts:78 | 5 |
-| `task` | packages/core/src/config/schema.ts:1497 | 202 |
+| `task` | packages/core/src/config/schema.ts:1497 | 203 |
 | `taskConditionalPrompt` | packages/core/src/config/schema.ts:2134 | 1 |
 | `taskGraphFailureDisposition` | packages/core/src/config/schemas/orchestration.ts:534 | 1 |
 | `taskTimeoutMs` | packages/core/src/config/schema.ts:790 | 1 |
@@ -578,7 +578,7 @@ Every public schema field, where it is declared, and how many production files r
 | `toolName` | packages/core/src/config/schemas/multimodal.ts:17 | 77 |
 | `toolPolicy` | packages/core/src/config/schema.ts:1691 | 1 |
 | `toolRerankMinTools` | packages/core/src/config/schemas/orchestration.ts:703 | 2 |
-| `tools` | packages/core/src/config/schema.ts:830 | 317 |
+| `tools` | packages/core/src/config/schema.ts:830 | 318 |
 | `topK` | packages/core/src/config/schema.ts:193 | 7 |
 | `topLogprobs` | packages/core/src/config/schemas/decisions.ts:164 | 7 |
 | `topP` | packages/core/src/config/schema.ts:192 | 5 |
