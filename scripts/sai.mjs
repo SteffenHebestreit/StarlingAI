@@ -16,7 +16,6 @@
  */
 import { execFileSync, execSync, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -24,6 +23,7 @@ import { stampBuildRevision } from "./build-provenance.mjs";
 import { PRODUCT } from "./product.mjs";
 import { COMPANIONS_FILE, companionCompose, readCompanionStacks, servicesToKeepRunning } from "./companion-stacks.mjs";
 import { BASE_COMPOSE_FILE, OVERRIDE_COMPOSE_FILE, composeFileArgs } from "./compose-files.mjs";
+import { backfillInternalTokens } from "./internal-tokens.mjs";
 
 // The environment `sai` was started with, before loadDotEnv adds this stack's .env to it. A companion
 // stack's compose reads its own .env, and a variable of ours of the same name would override it.
@@ -987,24 +987,9 @@ function loadDotEnv() {
 // bearer tokens the gateway and each sidecar both read from the same .env, so a
 // freshly generated value stays in sync across containers on the next start.
 function ensureInternalSecrets() {
-  if (!existsSync(".env")) return; // first-run setup owns creation
-  let env = readFileSync(".env", "utf-8");
-  const added = [];
-  for (const key of ["SAI_MAIL_SERVICE_TOKEN", "SAI_COMPUTER_REMOTE_TOKEN", "SAI_PDF_MCP_TOKEN"]) {
-    if (new RegExp(`^${key}=.+`, "m").test(env)) continue; // already has a value
-    const value = randomBytes(32).toString("base64url");
-    if (new RegExp(`^${key}=\\s*$`, "m").test(env)) {
-      env = env.replace(new RegExp(`^${key}=.*$`, "m"), `${key}=${value}`);
-    } else {
-      env += (env === "" || env.endsWith("\n") ? "" : "\n") + `${key}=${value}\n`;
-    }
-    process.env[key] = value;
-    added.push(key);
-  }
-  if (added.length) {
-    writeFileSync(".env", env);
-    ok(`Generated missing internal service token(s): ${added.join(", ")}`);
-  }
+  const added = backfillInternalTokens(".env");
+  for (const { key, value } of added) process.env[key] = value;
+  if (added.length) ok(`Generated missing internal service token(s): ${added.map(({ key }) => key).join(", ")}`);
 }
 
 function resolveWorkspaceMount() {

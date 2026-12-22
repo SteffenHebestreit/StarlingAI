@@ -26,6 +26,7 @@ import { buildSourceSensitiveOriginalRequestTask, deriveSourceSensitiveDelegatio
 import { chooseConfiguredAgent } from "./research-fallback-routing.js";
 import { stripUntrustedDelegationContext } from "./delegation-response-collapse.js";
 import { agentIsAuthoritativeSource } from "./authoritative-source.js";
+import { CALCULATOR_AGENT } from "./calculator.js";
 
 function defaultResearchFallbackAgentsFor(agentName: string | undefined, guidance: DynamicTurnGuidance | null | undefined): string[] {
   // A fresh fact goes to the researcher first, as in research-fallback-routing.ts.
@@ -73,6 +74,8 @@ export function hasRecentSourceSensitivePartialDelegation(
     const content = String(message.content ?? "");
     const meta = message.metadata ?? {};
     if (!DELEGATE_TOOL_RESULT_RE.test(content) && !looksLikeDelegateMetadata(meta)) continue;
+    // A calculation that could not be finished is no research left half done.
+    if (meta["agentName"] === CALCULATOR_AGENT) continue;
 
     const delegationOutcome = typeof meta["delegationOutcome"] === "string"
       ? String(meta["delegationOutcome"]).toLowerCase()

@@ -56,6 +56,8 @@ if [ ! -f .env ] || [ ! -f starlingai.json ]; then
   fi
 else
   ok "Already configured (.env present) — skipping setup"
+  # A service added since the setup needs its token, or it restarts without end.
+  docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/internal-tokens.mjs
 fi
 
 # ── 4. Compose file stack (Ollama overlay + opt-in RAG/GPU) ───────────────────

@@ -79,7 +79,10 @@ import {
   isRetrievalEvidenceResult,
   STATE_DEPENDENT_TOOL_NAMES,
 } from "./turn-tool-contribution.js";
-import { buildDirectiveDelegationContext, delegationRanAgent, isDelegationToAgent, nameDirectedAgentOnDelegation, nestedCallRanAgent } from "./directive-agent.js";
+import { mayDelegateTo } from "../tools/delegation-limits.js";
+import { CALCULATION_RETURNED_DIRECTIVE } from "./calculator.js";
+import { buildCalculationDelegation, calculationServiceConnected, CALCULATOR_AGENT, figuresOfUnknownOrigin, judgeCalculatedDraft, withMissingCalculationNote, withUncalculatedNote } from "./calculation-guard.js";
+import { buildDirectiveDelegationContext, delegationRanAgent, delegationRanOnlyAgent, isDelegationToAgent, nameDirectedAgentOnDelegation, nestedCallRanAgent } from "./directive-agent.js";
 import { remainingWorkflowStepAgents, renderWorkflowStepContinuationDirective, renderWorkflowStepStartDirective, WORKFLOW_STEP_DISCOVERY_TOOL_NAMES } from "./workflow-step-pipeline.js";
 import { longRunningGenerationManager } from "./long-running-generation.js";
 import { turnDocumentEvidence } from "./turn-document-evidence.js";
@@ -168,7 +171,7 @@ import {
 // from runtime.js (runtime-delegation-loop.test.ts, runtime-guidance.test.ts) keep working.
 export { buildModelVisibleToolResult } from "./tool-result-format.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
-import { executionRecordLine, readExecutionRecord, readMaskedRuns, stripDelegatedRunRecord, unbackedFiguresMasked } from "./delegated-run-record.js";
+import { executionRecordLine, noExecutionCompleted, readExecutionRecord, readMaskedRuns, stripDelegatedRunRecord, unbackedFiguresMasked } from "./delegated-run-record.js";
 import { spokenTurnGuidance } from "./spoken-turn.js";
 import { IN_REPLY_LANGUAGE, buildReplyLanguageRule, buildTurnReplyLanguageInstruction, defaultReplyLanguage, detectTurnUserLanguage, isFirstUserTurn, localizedFixedText } from "./reply-language.js";
 import { createTurnProgressReporter, modelPhraser, progressBridgeTargets, type TurnProgressFacts, type TurnProgressReporter } from "./turn-progress.js";
@@ -236,6 +239,7 @@ import {
   looksLikeRawSharedFactsDump,
   looksLikeRawWorkspaceToolDump,
   looksLikeRawToolEvidenceDump,
+  stripDelegateRelayFrame,
 } from "./runtime-evidence-dump.js";
 
 // Re-export the originally-exported detectors so existing imports from runtime.js
@@ -767,8 +771,8 @@ function shouldBypassTerminalSynthesisWithEvidence(
  */
 function looksLikeUnderpoweredSynthesis(
   synthesized: string | null,
-  /** The turn's deliverables are attached files: a reply that lists them is short by design. */
-  opts: { filesAttached?: boolean } = {},
+  /** The reply lists the turn's attached files, or names the values of a calculation that could not run. */
+  opts: { shortByDesign?: boolean } = {},
 ): boolean {
   if (synthesized === null) return true;
   const trimmed = synthesized.trim();
@@ -776,7 +780,7 @@ function looksLikeUnderpoweredSynthesis(
   // 300 chars is roughly two paragraphs of substantive text — anything
   // shorter for a turn that did real tool work is almost certainly an
   // apology, an empty acknowledgement, or a refusal.
-  if (trimmed.length < 300 && !opts.filesAttached) return true;
+  if (trimmed.length < 300 && !opts.shortByDesign) return true;
   if (looksLikeGenericNoUsableReply(trimmed)) return true;
   // Refusal / apology shapes that don't carry information.
   if (/^(?:i\s+(?:am\s+)?(?:sorry|unable|can(?:not|'?t)|wasn'?t\s+able)|sorry,\s+i)\b/i.test(trimmed)
@@ -2741,7 +2745,23 @@ async function _runTurn(
   const workflowStepAgentsReturned = new Set<string>();
   // This turn's document excerpts for the delegation the runtime dispatched itself, keyed by that
   // call's id: handed to it beside its arguments when it runs (ToolContext.delegationDocuments).
-  let directiveDispatchDocuments: { toolCallId: string; documents: string } | undefined;
+  let runtimeDispatchDocuments: { toolCallId: string; documents: string } | undefined;
+  // The delegation to the calculator that replaced a draft (agent/calculation-guard.ts), by its
+  // call's id. Once a turn: an answer that still calculates after it stands.
+  let calculationDispatchId: string | undefined;
+  // That draft: the answer after all when the calculation fails or nothing can be written from it any
+  // more, with a note that says so. Given up once the model has answered again, or was told more.
+  let calculationHeldDraft: string | undefined;
+  // What the calculator returned for it.
+  let calculationReturned: string | undefined;
+  // Delegations to the calculator, the model's own among them. They bring no fact into the turn, so
+  // they are not the research or the build it owes (delegatedBeyondCalculation).
+  let _turnCalculatorDelegations = 0;
+  const delegatedBeyondCalculation = (): boolean => _turnDelegationCount > _turnCalculatorDelegations;
+  /** Whether a delegation to the calculator would still run: one call past a limit ends the turn with a stop
+   *  message in place of an answer. */
+  const calculatorMayRun = (): boolean => mayDelegateTo(toolContext, CALCULATOR_AGENT)
+    && (_turnToolCallCounts.get("delegate_to_agent") ?? 0) < (getPerTurnToolCallLimit("delegate_to_agent") ?? Number.POSITIVE_INFINITY);
   let maintenanceDelegationRetryUsed = false;
   let maintenanceMisrouteRetryUsed = false;
   let maintenanceDelegationEnforcementPrompt = "";
@@ -2874,6 +2894,9 @@ async function _runTurn(
   // The terminal instruction in force is the one for a turn whose deliverables are attached files
   // (set where a tool call after [SYNTHESIS REQUIRED] is turned away). Read by the evidence backstop.
   let terminalInstructionNamesAttachedFiles = false;
+  // The turn ended at a calculation that could not run any more. Its results stand in the history and
+  // answer nothing yet: the model writes the answer, however short, and says what is missing.
+  let endedWithoutCalculation = false;
   // Which loop brake ended the loop, when one did: the one-tool streak or every call blocked. Read by
   // the loop-brake reroute after the loop.
   let loopBrakeExit: "tool_streak_across_iterations" | "all_tool_calls_blocked" | undefined;
@@ -2922,8 +2945,35 @@ async function _runTurn(
   // and a specialist does not see the conversation. Once a turn, and not for a brake on the plan
   // tools themselves.
   let planContinuationAtBrakeUsed = false;
-  let pendingPlanContinuationCall: { id: string; name: string; arguments: Record<string, unknown> } | undefined;
+  let pendingRuntimeCall: { id: string; name: string; arguments: Record<string, unknown> } | undefined;
+  // ...and an answer the runtime already holds is the next iteration's response the same way.
+  let pendingRuntimeAnswer: string | undefined;
   let planContinuationDocuments: { toolCallId: string; documents: string } | undefined;
+  /** The held draft as the turn's answer, where the model call that was to replace it cannot be made. */
+  const releaseHeldDraft = (draft: string, finishReason: string, error?: unknown): TurnOutput => {
+    const finalResponse = withUncalculatedNote(sanitizeUserFacingAssistantResponse(draft, iterationCount) || draft, calculationReturned);
+    persistAssistantTurnState(session, finalResponse, getTurnSwarmState());
+    if (opts.onChunk) opts.onChunk(finalResponse);
+    logAudit("guardrail_flagged", {
+      type: "calculation_held_draft_released",
+      finishReason,
+      calculated: calculationReturned !== undefined,
+      ...(error === undefined ? {} : { error: String(error).slice(0, 300) }),
+    }, { sessionId: session.id, channel: session.channel, severity: "warn" });
+    const performance = buildTurnPerformanceMetrics({
+      turnStartedAt, firstModelResponseMs, llmCalls, llmTimeMs, toolCallsRequested,
+      toolExecutionTimeMs, lastPromptMetrics, completionChars: finalResponse.length,
+      finishReason, blocked: false, toolIterations: iterationCount,
+    });
+    logAudit("turn_performance", { ...performance, usage: totalUsage }, { sessionId: session.id, channel: session.channel, severity: "info" });
+    logAudit("message_sent", { length: finalResponse.length, toolCalls: iterationCount, usage: totalUsage, performance }, { sessionId: session.id, channel: session.channel, severity: "info" });
+    return earlyReturnLearning({
+      response: finalResponse, toolCallsExecuted: iterationCount,
+      guardrailEvents, usage: totalUsage, blocked: false,
+      swarmState: getTurnSwarmState(), performance,
+      qualityScorecard: buildCurrentTurnScorecard(finalResponse.length, finishReason),
+    });
+  };
   const planContinuationAtBrake = async (exit: string, loopedTools: readonly string[]): Promise<boolean> => {
     if (
       planContinuationAtBrakeUsed
@@ -2941,7 +2991,7 @@ async function _runTurn(
     if (!continuation) return false;
     planContinuationAtBrakeUsed = true;
     const id = `plan_continuation_${randomUUID()}`;
-    pendingPlanContinuationCall = {
+    pendingRuntimeCall = {
       id,
       name: "execute_plan",
       arguments: continuation.completed.length > 0 ? { completed: continuation.completed } : {},
@@ -2986,6 +3036,7 @@ async function _runTurn(
       // Only synthesize when the INTERNAL timeout fired — not when the caller (WS) disconnected.
       // Synthesising after a WS close wastes LLM budget: the result can never be delivered.
       const wasInternalTimeout = timeoutSignal.aborted;
+      if (wasInternalTimeout && calculationHeldDraft !== undefined) return releaseHeldDraft(calculationHeldDraft, "aborted_held_draft");
       if (wasInternalTimeout && iterationCount > 0) {
         const synthesized = await forceSynthesis(
           session, provider, signal,
@@ -3045,6 +3096,13 @@ async function _runTurn(
     if (getConfig().orchestration?.midTurnSteering ?? true) {
       const steering = turnSteeringManager.drain(session.id, opts.steeringToken).map(({ id, text }) => ({ id, text }));
       if (steering.length > 0) {
+        // The answer the runtime was about to give does not know of this message. It stays in the
+        // transcript as the part before it, as after a polish cut short, and the model goes on from there.
+        if (pendingRuntimeAnswer !== undefined) {
+          session.addMessage({ role: "assistant", content: pendingRuntimeAnswer });
+          pendingRuntimeAnswer = undefined;
+        }
+        calculationHeldDraft = undefined;
         const texts = steering.map((entry) => entry.text);
         const joined = texts.map((s) => `- ${s}`).join("\n");
         session.addMessage({
@@ -3309,11 +3367,15 @@ async function _runTurn(
 
     let llmResponse: LLMResponse;
     const llmStartedAt = Date.now();
-    // The plan's continuation at a loop brake is this iteration's call, made by the runtime: no
-    // model call is spent on it (planContinuationAtBrake).
-    const planContinuationCall = pendingPlanContinuationCall;
-    pendingPlanContinuationCall = undefined;
-    if (!planContinuationCall) llmCalls += 1;
+    // A call the runtime makes itself is this iteration's call, and no model call is spent on it:
+    // the plan's continuation at a loop brake (planContinuationAtBrake) or the calculation a draft
+    // did in its head (agent/calculation-guard.ts).
+    const runtimeCall = pendingRuntimeCall;
+    const runtimeAnswer = pendingRuntimeAnswer;
+    pendingRuntimeCall = undefined;
+    pendingRuntimeAnswer = undefined;
+    const answeredByRuntime = runtimeCall !== undefined || runtimeAnswer !== undefined;
+    if (!answeredByRuntime) llmCalls += 1;
     try {
       const suppressInitialInlineStreaming = iterationCount === 0 && (
         requiresDelegatedResearch
@@ -3418,7 +3480,7 @@ async function _runTurn(
       });
       // The runtime's own call is not the model's choice, and no restriction on the model's choices
       // applies to it.
-      iterationToolRestriction = planContinuationCall ? undefined : restriction;
+      iterationToolRestriction = answeredByRuntime ? undefined : restriction;
       // WHICH FORCED CALLS START INSIDE THEIR TOOL CALL (ModelConfig.toolCallPrefill). "required" does
       // not make the call come first on the deployed llama.cpp: it only keeps the turn from ending
       // until a call is complete, so a model that wants to answer itself writes prose up to the
@@ -3453,11 +3515,11 @@ async function _runTurn(
         : (requiresArtifactDelegation || autonomousArtifactBuild) && forcedPlanState?.planRecorded === false
           ? {}
           : undefined;
-      llmResponse = planContinuationCall ? {
-        content: null,
-        tool_calls: [{ ...planContinuationCall }],
+      llmResponse = answeredByRuntime ? {
+        content: runtimeAnswer ?? null,
+        tool_calls: runtimeCall ? [{ ...runtimeCall }] : [],
         usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-        finishReason: "tool_calls",
+        finishReason: runtimeCall ? "tool_calls" : "stop",
       } : await collectStream(
         provider.stream(
           messages,
@@ -3623,6 +3685,8 @@ async function _runTurn(
       // shipping over the evidence path, and reasoning alone is never shown — it is the model's
       // scratchpad, not its answer. The caveat is mandatory: this text did not finish.
       const partial = (err as { partialResponse?: LLMResponse } | null)?.partialResponse;
+      // This call was made only because a finished draft was held back for the calculator.
+      if (calculationHeldDraft !== undefined) return releaseHeldDraft(calculationHeldDraft, "llm_error_held_draft", err);
       if (directiveAgentPending && !timeoutSignal.aborted) {
         // A pending --agent turn's call broke off: a stall, a socket error. Its one right answer
         // was the delegation to the named agent, and the directive block below dispatches it in
@@ -3756,6 +3820,7 @@ async function _runTurn(
     totalUsage.promptTokens += llmResponse.usage.promptTokens;
     totalUsage.completionTokens += llmResponse.usage.completionTokens;
     totalUsage.totalTokens += llmResponse.usage.totalTokens;
+    if (!answeredByRuntime && (llmResponse.tool_calls.length > 0 || llmResponse.content?.trim())) calculationHeldDraft = undefined;
 
     // The user named the agent (`--agent`): a response that calls nothing is replaced by the
     // delegation itself, the user's request as its task. The forced tool choice alone did not hold:
@@ -3768,7 +3833,7 @@ async function _runTurn(
       // pruned the excerpts' own note; the call is handed them when it runs.
       const { context, documents } = buildDirectiveDelegationContext(session.getHistory(), { priorUserRequest, priorAssistantAnswer });
       const dispatchId = `directive_${randomUUID()}`;
-      directiveDispatchDocuments = documents ? { toolCallId: dispatchId, documents } : undefined;
+      runtimeDispatchDocuments = documents ? { toolCallId: dispatchId, documents } : undefined;
       // Built afresh: the prose call's truncation marker must not mark the dispatch incomplete.
       llmResponse = {
         content: null,
@@ -3820,11 +3885,16 @@ async function _runTurn(
     );
     if (sourceSensitiveOriginalRequestEnforcementActive) {
       for (const tc of llmResponse.tool_calls) {
+        if (tc.id === calculationDispatchId) continue;
         enforceSourceSensitiveOriginalRequestOnToolCall(tc, researchSubject, initialDynamicGuidance, session.id, guardrailEvents, stashDiscardedBuilderTask);
       }
     }
     if (requiredResearchFallbackRoute) {
       for (const tc of llmResponse.tool_calls) {
+        // The route stays set for the whole turn. Once the research has run, a calculation with what
+        // it found is the next step, not a way around it: rewritten, it asked the same researcher
+        // the same question again and was served the cached result.
+        if (tc.id === calculationDispatchId || (delegatedBeyondCalculation() && isDelegationToAgent(tc, CALCULATOR_AGENT))) continue;
         enforceRequiredResearchFallbackRouteOnToolCall(tc, requiredResearchFallbackRoute, session.id, guardrailEvents);
       }
     }
@@ -3838,6 +3908,18 @@ async function _runTurn(
       && directiveAgentPending
       && llmResponse.tool_calls.length > 0
       && llmResponse.tool_calls.every((toolCall) => isDelegationToAgent(toolCall, directiveAgent));
+    // Neither does a check on what the MODEL chose to call turn away the runtime's own calculation.
+    const calculationRequested = calculationDispatchId !== undefined
+      && llmResponse.tool_calls.some((toolCall) => toolCall.id === calculationDispatchId);
+    // The model hands a calculation over itself, as its instructions say: the total of what the
+    // research returned is the next step and not the same research once more. Turned away by the
+    // synthesis-required guard, the turn ended in a "research incomplete" answer with a total from
+    // the model's head. As often as the calculator may still run this turn; after that the answer is
+    // written from what there is.
+    const callsOnlyCalculator = llmResponse.tool_calls.length > 0
+      && llmResponse.tool_calls.every((toolCall) => isDelegationToAgent(toolCall, CALCULATOR_AGENT));
+    const calculatorCalled = callsOnlyCalculator && calculatorMayRun();
+    const calculatorSpent = callsOnlyCalculator && !calculatorCalled && _turnDelegationCount > 0;
 
     if (llmResponse.tool_calls.length > 0 && llmResponse.content?.trim()) {
       logAudit("assistant_text_with_tool_calls_suppressed", {
@@ -4061,6 +4143,7 @@ async function _runTurn(
       && !workflowRunCompletedThisTurn
       && !runWorkflowRequested
       && directiveAgent === undefined
+      && !calculationRequested
       && (nonWorkflowOrchestrationRequested || nonWorkflowDiscoveryRequested || repeatedWorkflowSearchRequested)
     ) {
       if (!workflowExecutionRetryUsed) {
@@ -4133,7 +4216,7 @@ async function _runTurn(
     // The directed delegation is not held to the catalog check either: dropped, it was followed by
     // a correction to run the matched workflow instead, beside the line that names the agent, and a
     // model that obeyed ran the workflow before the agent (review of 6955e34, 2026-10-08).
-    if (workflowCatalogRequired && !workflowCatalogAttemptedThisTurn && llmResponse.tool_calls.length > 0 && !directiveDelegationRequested) {
+    if (workflowCatalogRequired && !workflowCatalogAttemptedThisTurn && llmResponse.tool_calls.length > 0 && !directiveDelegationRequested && !calculationRequested) {
       if (!workflowCatalogRetryUsed) {
         workflowCatalogRetryUsed = true;
         workflowCatalogEnforcementPrompt = [
@@ -4177,7 +4260,7 @@ async function _runTurn(
       && message.content.startsWith("[USER RESPONSE REQUIRED]"),
     );
 
-    if (synthesisRequiredInHistory && llmResponse.tool_calls.length > 0 && !forcedWorkflowRunThisIteration && !directiveDelegationRequested) {
+    if ((synthesisRequiredInHistory || calculatorSpent) && llmResponse.tool_calls.length > 0 && !forcedWorkflowRunThisIteration && !directiveDelegationRequested && !calculationRequested && !calculatorCalled) {
       // Fix 3: If the prior delegation was a partial/timeout whose surfaced
       // substance is below the usability floor (e.g. 900-char truncation
       // stub), the model's recovery delegation is the correct response —
@@ -4185,7 +4268,7 @@ async function _runTurn(
       // turn so the swarm can recover the lost work instead of being locked
       // into "answer from a stub" mode. Subsequent tool calls in the same
       // turn still fall through to the original block-and-synthesize path.
-      const junkPriorDelegation = synthesisRequiredRecoveryRetryUsed
+      const junkPriorDelegation = synthesisRequiredRecoveryRetryUsed || calculatorSpent
         ? null
         : findRecentJunkDelegationResult(collapsedHistory);
       // Builder-build exception (audit a438ef4a): right after research, the model itself
@@ -4258,10 +4341,13 @@ async function _runTurn(
         // listed and not pasted (agent/citation-honesty.ts buildSynthesisRequiredDirective).
         const rejectedTurnArtifacts = collectTurnArtifactAttachments(session);
         terminalInstructionNamesAttachedFiles = rejectedTurnArtifacts.length > 0;
+        endedWithoutCalculation = calculatorSpent && !terminalInstructionNamesAttachedFiles;
         terminalSynthesisInstruction = rejectedTurnArtifacts.length > 0
           ? `THE WORK IS COMPLETE — WRITE THE FINAL ANSWER NOW. The deliverables were already built and are ATTACHED to this message as files. Do NOT call any more tools. Write the final answer ${IN_REPLY_LANGUAGE}: answer any question the request asked, with the specific facts from the evidence above; list each attached file with a one-line description (`
             + rejectedTurnArtifacts.map((artifact) => String(artifact["relativePath"] ?? artifact["filename"] ?? "artifact")).slice(0, 12).join(", ")
             + "); when the files themselves are what was asked for, keep the reply to that list; note anything marked incomplete. Do NOT paste the files' contents into the chat. Nothing more."
+          : calculatorSpent
+          ? `NO FURTHER CALCULATION CAN RUN IN THIS TURN — WRITE THE FINAL ANSWER NOW. Do NOT call any more tools. Write the answer ${IN_REPLY_LANGUAGE} from the tool results above, with the figures as they stand there. Do NOT work out a figure yourself: where one the request asks for is still to be calculated, give the values it would be worked out from and say plainly that this result is missing.`
           : `RESEARCH INCOMPLETE — WRITE A PARTIAL ANSWER NOW. The delegated research ran out of time before covering all topics. Do NOT call any more tools. Do NOT write raw search snippets or tool-trace text. Instead write a proper user-facing answer ${IN_REPLY_LANGUAGE} that: (1) clearly states the research was incomplete and which topics still need verification, (2) presents every concrete verified fact that IS in the tool results and shared findings above as a structured answer (component names, specs, prices, sources — whatever was found), (3) explicitly marks sections as [unverified — research incomplete], worded in that same language, when no evidence was found for them, and (4) asks the user whether to retry the missing sections. Never dump raw 'Web Search Results for:' blocks. Convert all search snippet evidence into readable prose or a structured list.`;
         opts.onStatus?.({ phase: "synthesizing", message: localizedFixedText(TURN_STATUS.loopStop), iteration: iterationCount });
         log.warn({ sessionId: session.id, toolCalls: llmResponse.tool_calls.map((toolCall) => toolCall.name) }, "Model attempted more tool calls after synthesis was required — forcing synthesis");
@@ -4291,6 +4377,16 @@ async function _runTurn(
     // are literally zero tool calls to process.
     if (llmResponse.tool_calls.length === 0) {
       let rawResponse = llmResponse.content ?? "";
+      // An empty reply where the answer was to be written from the calculation: asked for once more, and
+      // when that is empty as well the held draft is the answer, not "no usable reply".
+      if (calculationHeldDraft !== undefined && !rawResponse.trim()) {
+        const written = signal.aborted
+          ? null
+          : await forceSynthesis(session, provider, signal, `The calculator's result is above. Write the complete final answer to the request now ${IN_REPLY_LANGUAGE}, with the figures of that result. Do NOT call tools and do NOT work out further figures yourself.`);
+        if (!written?.trim()) return releaseHeldDraft(calculationHeldDraft, "empty_reply_held_draft");
+        calculationHeldDraft = undefined;
+        rawResponse = written;
+      }
       // Trust-the-LLM never-empty guarantee. The routing guardrails below each
       // nudge the model ONCE to use an orchestration/workflow tool. If it still
       // answers tool-free after that nudge, we no longer dead-end the turn into
@@ -4425,7 +4521,7 @@ async function _runTurn(
       // sources" claim ship with ZERO web/research execution (audit 1303e254). Use only the
       // honest "real execution" signals: a real delegation, or a run_workflow that actually
       // SUCCEEDED (workflowRunCompletedThisTurn, set on result.success).
-      const currentTurnHasExecutableOrchestration = _turnDelegationCount > 0
+      const currentTurnHasExecutableOrchestration = delegatedBeyondCalculation()
         || workflowRunCompletedThisTurn;
       // The guards on a tool-free answer below (the research requirement, the ungrounded-claim judge,
       // the regurgitation check) also stand down once a step acted outside: the answer reports that
@@ -4490,55 +4586,137 @@ async function _runTurn(
         && (_turnToolCallCounts.get("recall_context") ?? 0) === 0
         && !_turnRetrievedKnowledgeBaseContent
         && _turnShareFindingCount === 0;
-      let requiresUngroundedFactualResearch = getConfig().orchestration?.ungroundedFactualAnswerGuard === true
+      // Asked at most once a draft, by the calculation check or by the guard after it, whichever needs
+      // the answer first. Undefined when it does not apply to the draft or could not be answered.
+      let recitedFactsOutcome: Promise<Awaited<ReturnType<typeof decideWithReadout<boolean>>> | undefined> | undefined;
+      const judgeRecitedFacts = () => recitedFactsOutcome ??= (async () => {
+        const judgeProvider = getChatProviderForTier("routing");
+        if (
+          getConfig().orchestration?.semanticUngroundedFactualGuard !== true
+          || !ungroundedDraftIsUnretrieved
+          || !turnIsToolFree
+          || releasedAfterRoutingNudge
+          || rawResponse.trim().length < UNGROUNDED_JUDGE_MIN_CHARS
+          || (!judgeProvider && !layaConfigured())
+        ) return undefined;
+        try {
+          // Laya reads the question and the draft clipped to its window; decisions/decide.ts says
+          // when its answer replaces the routing-tier judge's.
+          return await decideWithReadout<boolean>({
+            point: UNGROUNDED_DRAFT,
+            state: { question: userMessage.slice(0, 800), draft: rawResponse.slice(0, 2_400) },
+            languageOf: userMessage,
+            sessionId: session.id,
+            signal,
+            incumbent: async (decisionSignal) => {
+              if (!judgeProvider) return undefined;
+              // Labelled like the up-front judge (review of the thinking-off verdicts, D4).
+              const verdictRaw = (await runWithCallAttribution({ callSite: "routing_tier", agentName: "ungrounded_claim_judge" }, () =>
+                judgeProvider.complete(buildUngroundedClaimJudgeMessages(userMessage, rawResponse), [], AbortSignal.any([signal, decisionSignal])))).content ?? "";
+              return JUDGE_ANSWER_TOKEN_RE.test(verdictRaw) ? parseUngroundedClaimVerdict(verdictRaw) : undefined;
+            },
+            toKey: (ungrounded) => (ungrounded ? "yes" : "no"),
+            fromKey: (key) => key === "yes",
+            readout: { provider: judgeProvider, agentName: "ungrounded_claim_judge" },
+          });
+        } catch (err) {
+          log.debug({ err, sessionId: session.id }, "Semantic ungrounded-claim judge failed — relying on structural tier");
+          return undefined;
+        }
+      })();
+
+      // THE MODEL DOES NOT CALCULATE (orchestration.calculationGuard, agent/calculation-guard.ts). A
+      // draft with a figure nothing in the turn contains is read by a judge; when the figure was
+      // worked out, the calculator gets the request in place of the draft, and the answer is written
+      // from what its function returned. Asked before the check for unsourced specifics below, whose
+      // counter took the results of a calculation for facts recited from memory and sent the person's
+      // own arithmetic to the web researcher (session of 2026-12-22, a heat calculation). A turn that
+      // has to research does that first, and so does a draft that calculates with prices it recited:
+      // the calculator cannot look one up. The figures of the researched answer are read here again.
+      // The draft is given up only for a run that can still happen (calculatorMayRun). A turn narrowed
+      // to certain agents may still use the calculator (tools/delegation-limits.ts agentPermitted).
+      if (
+        calculationDispatchId === undefined
+        && getConfig().orchestration?.calculationGuard === true
+        && !(requiresUrlFetch && turnIsToolFree)
+        && !(requiresDelegatedResearch && !_turnRetrievedKnowledgeBaseContent && turnIsToolFree)
+        && !signal.aborted
+        && allowedToolNameSet.has("delegate_to_agent")
+        && getConfig().subAgents[CALCULATOR_AGENT] !== undefined
+        && !userResponseRequiredInHistory
+        && calculatorMayRun()
+      ) {
+        const figures = figuresOfUnknownOrigin(rawResponse, [
+          { role: "user", content: userMessage },
+          ...session.getHistory(),
+          ...messages.slice(1),
+        ]);
+        const connected = calculationServiceConnected();
+        const calculated = figures.length > 0 && connected
+          ? await judgeCalculatedDraft(
+              getChatProviderForTier("routing"),
+              { request: userMessage, draft: rawResponse, figures },
+              { sessionId: session.id, signal },
+            ).catch((err: unknown) => {
+              log.debug({ err, sessionId: session.id }, "Calculated-draft judge failed — the draft stands");
+              return undefined;
+            })
+          : undefined;
+        if (figures.length > 0 && !connected) {
+          log.warn({ sessionId: session.id, figures: figures.length }, "Calculation service not connected — the figures of this answer were not checked");
+        }
+        if (calculated === true && (await judgeRecitedFacts())?.value !== true) {
+          const dispatch = buildCalculationDelegation(userMessage, session.getHistory(), { priorUserRequest, priorAssistantAnswer });
+          calculationDispatchId = `calculation_${randomUUID()}`;
+          calculationHeldDraft = rawResponse;
+          calculationReturned = undefined;
+          runtimeDispatchDocuments = dispatch.documents ? { toolCallId: calculationDispatchId, documents: dispatch.documents } : undefined;
+          pendingRuntimeCall = { id: calculationDispatchId, name: "delegate_to_agent", arguments: dispatch.arguments };
+          // One iteration for the delegation and one for the answer from it, even at the cap.
+          iterationCeiling = Math.max(iterationCeiling, iterationCount + 2);
+          logAudit("guardrail_flagged", {
+            type: "calculated_draft_delegated",
+            figures: figures.length,
+            draftChars: rawResponse.length,
+            toolFree: turnIsToolFree,
+            iteration: iterationCount,
+          }, { sessionId: session.id, channel: session.channel, severity: "info" });
+          guardrailEvents.push({ type: "delegation_required", details: "calculated_draft_delegated" });
+          opts.onStatus?.({ phase: "guardrail", message: localizedFixedText(TURN_STATUS.calculation), iteration: iterationCount });
+          continue;
+        }
+      }
+
+      const structuralTierFired = getConfig().orchestration?.ungroundedFactualAnswerGuard === true
         && ungroundedDraftIsUnretrieved
+        // The figures of a calculation look like a recited data sheet to a counter.
+        && _turnCalculatorDelegations === 0
         && looksLikeUnsourcedSpecificClaims(rawResponse);
+      let requiresUngroundedFactualResearch = structuralTierFired;
       // SEMANTIC tier (orchestration.semanticUngroundedFactualGuard, default off): the structural
       // counter is blind to prose/named-entity fabrication (a wrong operator or "how a particular real
       // system works" claim carries zero fact-shape tokens — audit 57c99128, the DK-deposit answer).
-      // When the cheap counter did NOT fire, a routing-tier judge reads the question + tool-free draft
-      // and decides whether it asserts specific unverified external facts. Same reject → autoResearch
-      // path below, so it never dead-ends. Bounded: only a substantial tool-free ungrounded draft the
-      // structural tier already passed; fail-SAFE to structural-only on any judge error/parse miss.
-      if (!requiresUngroundedFactualResearch
-        && getConfig().orchestration?.semanticUngroundedFactualGuard === true
-        && ungroundedDraftIsUnretrieved
-        && turnIsToolFree
-        && !releasedAfterRoutingNudge
-        && rawResponse.trim().length >= UNGROUNDED_JUDGE_MIN_CHARS) {
-        const judgeProvider = getChatProviderForTier("routing");
-        if (judgeProvider || layaConfigured()) {
-          try {
-            // Laya reads the question and the draft clipped to its window; decisions/decide.ts says
-            // when its answer replaces the routing-tier judge's.
-            const outcome = await decideWithReadout<boolean>({
-              point: UNGROUNDED_DRAFT,
-              state: { question: userMessage.slice(0, 800), draft: rawResponse.slice(0, 2_400) },
-              languageOf: userMessage,
-              sessionId: session.id,
-              signal,
-              incumbent: async (decisionSignal) => {
-                if (!judgeProvider) return undefined;
-                // Labelled like the up-front judge (review of the thinking-off verdicts, D4).
-                const verdictRaw = (await runWithCallAttribution({ callSite: "routing_tier", agentName: "ungrounded_claim_judge" }, () =>
-                  judgeProvider.complete(buildUngroundedClaimJudgeMessages(userMessage, rawResponse), [], AbortSignal.any([signal, decisionSignal])))).content ?? "";
-                return JUDGE_ANSWER_TOKEN_RE.test(verdictRaw) ? parseUngroundedClaimVerdict(verdictRaw) : undefined;
-              },
-              toKey: (ungrounded) => (ungrounded ? "yes" : "no"),
-              fromKey: (key) => key === "yes",
-              readout: { provider: judgeProvider, agentName: "ungrounded_claim_judge" },
-            });
-            if (outcome.value === true) {
-              requiresUngroundedFactualResearch = true;
-              logAudit("guardrail_flagged", {
-                type: "semantic_ungrounded_factual_detected",
-                ...(outcome.decidedBy === "laya" ? { decidedBy: "laya" } : {}),
-              }, { sessionId: session.id, severity: "info" });
-            }
-          } catch (err) {
-            log.debug({ err, sessionId: session.id }, "Semantic ungrounded-claim judge failed — relying on structural tier");
-          }
-        }
+      // So a routing-tier judge reads the question + tool-free draft and decides whether it asserts
+      // specific unverified external facts. Same reject → autoResearch path below, so it never
+      // dead-ends. It is asked when the counter fired too, and its answer stands: a count of numbers
+      // cannot tell a recited price from the person's own values, a recipe or a worked example, and
+      // on 20 drafts (2026-12-22) it fired on 7 of the 14 that needed no source while the judge was
+      // wrong on 3, and every recited fact the count caught, the judge caught too. Bounded: only a substantial tool-free
+      // ungrounded draft; fail-SAFE to the counter's answer on any judge error or parse miss.
+      const recitedFacts = await judgeRecitedFacts();
+      if (recitedFacts?.value === false && structuralTierFired) {
+        requiresUngroundedFactualResearch = false;
+        logAudit("guardrail_flagged", {
+          type: "ungrounded_counter_overruled",
+          ...(recitedFacts.decidedBy === "laya" ? { decidedBy: "laya" } : {}),
+        }, { sessionId: session.id, severity: "info" });
+      }
+      if (recitedFacts?.value === true) {
+        requiresUngroundedFactualResearch = true;
+        logAudit("guardrail_flagged", {
+          type: "semantic_ungrounded_factual_detected",
+          ...(recitedFacts.decidedBy === "laya" ? { decidedBy: "laya" } : {}),
+        }, { sessionId: session.id, severity: "info" });
       }
       // A knowledge-base read that brought content back satisfies the research requirement, as it
       // does for mustOrchestrateBeforeAnswering. It does not satisfy requiresUrlFetch: the page the
@@ -4671,6 +4849,7 @@ async function _runTurn(
       if (
         !autoResearchAnswer
         && turnIsToolFree
+        && _turnCalculatorDelegations === 0
         && looksLikeRegurgitatedPriorAnswer(rawResponse, session.getHistory())
       ) {
         logAudit("guardrail_flagged", {
@@ -4733,6 +4912,7 @@ async function _runTurn(
         upfrontSourceSensitive,
         outputScan,
         getTurnDelegationCount: () => _turnDelegationCount,
+        getTurnCalculatorDelegationCount: () => _turnCalculatorDelegations,
         getQaCorrectiveBuildUsed: () => qaCorrectiveBuildUsed,
         incrementDelegationCount: () => { _turnDelegationCount += 1; },
         guardrailEvents,
@@ -4875,6 +5055,8 @@ async function _runTurn(
     }
 
     const toolResultMessages: Array<LLMMessage & { metadata?: Record<string, unknown> }> = [];
+    const calculatedBefore = _turnCalculatorDelegations;
+    const delegatedElsewhereBefore = _turnDelegationCount - _turnCalculatorDelegations;
     let workflowExecutionCorrectionPending = false;
     let workflowExecutionCorrectionExhausted = false;
     // What else this response asked for, for a tool that acts on the response's behalf: record_plan
@@ -4917,8 +5099,10 @@ async function _runTurn(
       // the tail (agent/turn-tool-contribution.ts) — shared with the plan executor, so a step it
       // dispatches counts exactly as the same call would here.
       const contribution = toolCallContribution(tc.name);
+      const countedAsCalculator = contribution.delegations > 0 && isDelegationToAgent(tc, CALCULATOR_AGENT);
       if (contribution.delegations > 0) {
         _turnDelegationCount += contribution.delegations;
+        if (countedAsCalculator) _turnCalculatorDelegations += contribution.delegations;
       } else if (tc.name === "share_finding") {
         _turnShareFindingCount += 1;
         // G33: Collect finding text for trajectory cache
@@ -5267,16 +5451,20 @@ async function _runTurn(
       const humanWaitCreditedBefore = turnBudget?.humanWaitCreditedMs?.() ?? 0;
       // The runtime's own dispatch on a turn directed to an agent carries this turn's document
       // excerpts for this call alone, beside its arguments (ToolContext.delegationDocuments).
-      if (tc.name === "delegate_to_agent" && directiveDispatchDocuments?.toolCallId === tc.id) {
-        toolContext.delegationDocuments = directiveDispatchDocuments.documents;
+      if (tc.name === "delegate_to_agent" && runtimeDispatchDocuments?.toolCallId === tc.id) {
+        toolContext.delegationDocuments = runtimeDispatchDocuments.documents;
       }
+      if (tc.id === calculationDispatchId) toolContext.delegationQuotesRequest = true;
       // ...and so does the plan's continuation at a loop brake: what the turn read from the
       // documents, for every step it dispatches (planContinuationAtBrake).
       if (tc.name === "execute_plan" && planContinuationDocuments?.toolCallId === tc.id) {
         toolContext.delegationDocuments = planContinuationDocuments.documents;
       }
       const result = await executeTool(tc.name, tc.arguments, toolContext, { toolCallId: tc.id })
-        .finally(() => { delete toolContext.delegationDocuments; });
+        .finally(() => {
+          delete toolContext.delegationDocuments;
+          delete toolContext.delegationQuotesRequest;
+        });
       const toolDurationMs = Date.now() - toolStartedAt;
       // The part of this call spent waiting on the person was credited to the deadline as it ended.
       const humanWaitMs = (turnBudget?.humanWaitCreditedMs?.() ?? 0) - humanWaitCreditedBefore;
@@ -5352,6 +5540,15 @@ async function _runTurn(
       if (directiveAgent !== undefined && delegationRanAgent(tc.name, result.metadata, directiveAgent)) {
         directiveAgentRan = true;
       }
+      // Counted above by the agent the call asked for. A call that names none is routed, and one that
+      // names the calculator can end at a fallback agent: the result says who ran.
+      const ranOnlyCalculator = delegationRanOnlyAgent(tc.name, result.metadata, CALCULATOR_AGENT);
+      if (ranOnlyCalculator !== undefined && ranOnlyCalculator !== countedAsCalculator) {
+        _turnCalculatorDelegations += ranOnlyCalculator ? contribution.delegations : -contribution.delegations;
+      }
+      if (tc.id === calculationDispatchId && result.success) {
+        calculationReturned = stripDelegateRelayFrame(stripDelegatedRunRecord(result.output)) || undefined;
+      }
       if (result.success) {
         for (const agent of workflowStepPipeline) {
           if (delegationRanAgent(tc.name, result.metadata, agent)) workflowStepAgentsReturned.add(agent);
@@ -5371,6 +5568,7 @@ async function _runTurn(
       for (const nested of readNestedToolCalls(tc.name, result.metadata)) {
         const nestedContribution = nestedCallContribution(nested);
         _turnDelegationCount += nestedContribution.delegations;
+        if (nestedCallRanAgent(nested, CALCULATOR_AGENT)) _turnCalculatorDelegations += nestedContribution.delegations;
         if (nestedContribution.workflowCompleted) workflowRunCompletedThisTurn = true;
         _turnToolCallCounts.set(nested.tool, (_turnToolCallCounts.get(nested.tool) ?? 0) + 1);
         // A plan step or a fan-out slice reports the agents its own result named. The grant does
@@ -5736,21 +5934,50 @@ async function _runTurn(
         ) !== "failure"
         ? "synthesize"
         : classifiedDisposition;
-      if (disposition === "synthesize") {
-        _consecutiveDelegationFailures = 0;
+      // A round that only calculated says nothing about the research: its success does not make up for
+      // a run that found nothing, and its failure is not one. Cleared by it, the counter let figures
+      // recited after failed research pass as answered.
+      const onlyCalculated = _turnCalculatorDelegations > calculatedBefore
+        && _turnDelegationCount - _turnCalculatorDelegations === delegatedElsewhereBefore
+        && !llmResponse.tool_calls.some((toolCall) => toolCall.name === "run_workflow");
+      // Nothing looked up or built yet: after the calculation that may be the next step, so the turn is not
+      // closed as it is after research (CALCULATION_RETURNED_MARKER).
+      const calculatedFirst = onlyCalculated && !delegatedBeyondCalculation() && !workflowRunCompletedThisTurn
+        && collectTurnArtifactAttachments(session).length === 0;
+      // The calculator's own account of runs that all failed ("no result, and why") is a finished answer
+      // to its caller, so it is read from what the run executed. A call turned away before it ran returned
+      // nothing at all.
+      const calculationFailed = calculationRequested && (
+        disposition === "failure"
+        || calculationReturned === undefined
+        || toolResultMessages.some((message) => noExecutionCompleted(readExecutionRecord(message.metadata?.["specialistExecutions"])))
+      );
+      if (calculationFailed && calculationHeldDraft !== undefined) {
+        // Nobody asked for the calculation but the runtime, so its failure is not the turn's: counted as
+        // one, it armed the failed-research backstop, which replaced the answer by "Research did not
+        // complete". The draft it held back is the answer after all, and says what was not checked.
+        pendingRuntimeAnswer = withUncalculatedNote(calculationHeldDraft);
+        logAudit("guardrail_flagged", { type: "calculation_failed_draft_released" }, { sessionId: session.id, channel: session.channel, severity: "warn" });
+      } else if (disposition === "synthesize" || (calculatedFirst && disposition === "ask_user")) {
+        if (!onlyCalculated) _consecutiveDelegationFailures = 0;
         // #1 (audit 763394da): before synthesizing/relaying after a successful
         // delegation, honor a recorded MULTI-step plan — a 3-deliverable request
         // (paper → slides → notes) must not ship only the paper. Bounded by the
         // per-turn delegate cap and only extends on success, so it cannot loop.
-        if (getConfig().orchestration?.planDrivenContinuation ?? false) {
+        if (disposition === "synthesize" && (getConfig().orchestration?.planDrivenContinuation ?? false)) {
           const continuationPlan = await loadTurnPlan(session.id);
-          const delegateCap = getConfig().orchestration?.perTurnCaps?.["delegate_to_agent"] ?? 5;
+          // A calculation no step of the plan asked for is not one of its steps done. Counted, a total
+          // worked out between two steps left the last of them undone. It still used up a delegation,
+          // so the cap shrinks with the count.
+          const plannedCalculations = continuationPlan?.steps.filter((step) => step.agent === CALCULATOR_AGENT).length ?? 0;
+          const unplannedCalculations = Math.max(0, _turnCalculatorDelegations - plannedCalculations);
+          const delegateCap = (getConfig().orchestration?.perTurnCaps?.["delegate_to_agent"] ?? 5) - unplannedCalculations;
           // A `reuse` step that ran is progress against the plan, but the delegation counter
           // deliberately does not count run_workflow at call time (a workflow that never ran
           // must not read as executed orchestration — audit 1303e254). The success-gated flag is
           // the honest half of that pair, so it is added HERE, where the question is only
           // "has the plan progressed", and not to the signal the honesty chain reads.
-          const executedDelegations = _turnDelegationCount + (workflowRunCompletedThisTurn ? 1 : 0);
+          const executedDelegations = _turnDelegationCount - unplannedCalculations + (workflowRunCompletedThisTurn ? 1 : 0);
           // A step whose figures were made up is not a step the next one may build on.
           const lastDelegationSucceeded = maskedDelegatedRuns.length === 0;
           const planDecision = decidePlanContinuation({
@@ -5829,7 +6056,9 @@ async function _runTurn(
             builderAgent: deliverableIntent.builder,
           }, { sessionId: session.id, channel: session.channel, severity: "warn" });
         }
-        const relayCandidate = (getConfig().orchestration?.relaySingleDeliverable ?? true) && !turnNeedsUnbuiltAppArtifact
+        // Nor the calculator's table: it returns figures, and the request may be more than those (an
+        // explanation, advice, the rest of a draft it was asked to check).
+        const relayCandidate = (getConfig().orchestration?.relaySingleDeliverable ?? true) && !turnNeedsUnbuiltAppArtifact && !onlyCalculated
           ? extractSingleRelayableDeliverable(toolResultMessages, _turnDelegationCount)
           : null;
         // A turn the user directed to an agent (`--agent`) is not answered by another agent's
@@ -5934,14 +6163,14 @@ async function _runTurn(
         }
         session.addMessage({
           role: "system",
-          content: buildSynthesisRequiredDirective({
+          content: calculatedFirst && maskedDelegatedRuns.length === 0 ? CALCULATION_RETURNED_DIRECTIVE : buildSynthesisRequiredDirective({
             artifactPaths: synthesisArtifacts.map((artifact) => String(artifact["relativePath"] ?? artifact["filename"] ?? "artifact")),
             partialEvidence: partialEvidenceSynthesis,
             unobservedRuns: maskedDelegatedRuns,
           }),
         });
       } else if (disposition === "continue") {
-        _consecutiveDelegationFailures = 0;
+        if (!onlyCalculated) _consecutiveDelegationFailures = 0;
         session.addMessage({
           role: "system",
           content:
@@ -5951,7 +6180,7 @@ async function _runTurn(
             "Treat delegated phrases like 'I will now attempt...' or 'the next step...' as proposed follow-up work, not proof that it already happened. Do NOT tell the user a next step 'has been executed' unless this turn includes the completed tool result for that action.",
         });
       } else if (disposition === "ask_user") {
-        _consecutiveDelegationFailures = 0;
+        if (!onlyCalculated) _consecutiveDelegationFailures = 0;
         session.addMessage({
           role: "system",
           content:
@@ -5959,7 +6188,7 @@ async function _runTurn(
             "Ask the user yourself in one concise message and do NOT call more tools until they respond.",
         });
       } else if (disposition === "failure") {
-        _consecutiveDelegationFailures += 1;
+        if (!onlyCalculated) _consecutiveDelegationFailures += 1;
         const maskedRunsNote = maskedDelegatedRuns.length > 0 ? ` ${buildUnobservedRunsNote(maskedDelegatedRuns)}` : "";
         if (_consecutiveDelegationFailures >= 2) {
           // D16: Warden escalation. The system message alone relied on the model to obey
@@ -6183,7 +6412,7 @@ async function _runTurn(
   // it, as the reply instead (audit 2445da2e).
   const terminalEvidenceAnswers = !(terminalFinishReason === "synthesis_required_tool_call_rejected" && terminalInstructionNamesAttachedFiles)
     && shouldBypassTerminalSynthesisWithEvidence(terminalFinishReason, terminalEvidenceBackstop);
-  const bypassTerminalSynthesis = terminalEvidenceAnswers && !SYNTHESIS_FIRST_GIVE_UP_REASONS.has(terminalFinishReason);
+  const bypassTerminalSynthesis = terminalEvidenceAnswers && !endedWithoutCalculation && !SYNTHESIS_FIRST_GIVE_UP_REASONS.has(terminalFinishReason);
   let synthesized = loopBrakeRerouteAnswer ?? (bypassTerminalSynthesis
     ? null
     : await forceSynthesis(
@@ -6295,9 +6524,10 @@ async function _runTurn(
     }, { sessionId: session.id, severity: "warn" });
   }
   // A short reply on a turn whose deliverables are attached files is what it was asked for, the
-  // files listed: replaced by the evidence it shipped the files' text instead.
+  // files listed: replaced by the evidence it shipped the files' text instead. So is one that gives the
+  // values and says that their total could not be calculated.
   const synthesisUnderpowered = looksLikeUnderpoweredSynthesis(synthesized, {
-    filesAttached: collectTurnArtifactAttachments(session).length > 0,
+    shortByDesign: endedWithoutCalculation || collectTurnArtifactAttachments(session).length > 0,
   });
   const useEvidenceOverSynthesis = !bypassTerminalSynthesis
     && !rerouteAnswered
@@ -6414,7 +6644,10 @@ async function _runTurn(
   // Dresden_Castle Wikipedia nav menu verbatim). Replace it with the curated, sourced
   // findings under an honest could-not-finish preamble, or an honest status when nothing
   // clean was gathered. Structural detection only — topic- and site-agnostic.
-  let presentableFinalMsg: string = autoBuildFinalMsg ?? evidenceBackstopMsg;
+  let presentableFinalMsg: string = autoBuildFinalMsg
+    ?? (endedWithoutCalculation && (synthesisUnderpowered || normalizedFinalMsg === fallbackMsg)
+      ? withMissingCalculationNote(evidenceBackstopMsg)
+      : evidenceBackstopMsg);
   if (!autoBuildFinalMsg && looksLikeRawToolEvidenceDump(presentableFinalMsg)) {
     const curated = terminalSharedFactsEvidence
       && !looksLikeRawToolEvidenceDump(terminalSharedFactsEvidence.evidence)
@@ -6494,7 +6727,7 @@ async function _runTurn(
     effectiveToolIterations: iterationCount,
     terminalFinishReason,
     toolCallsRequested,
-    currentTurnHasExecutableOrchestration: _turnDelegationCount > 0 || workflowRunCompletedThisTurn,
+    currentTurnHasExecutableOrchestration: delegatedBeyondCalculation() || workflowRunCompletedThisTurn,
     forcedSynthesisFired: _forcedSynthesisFired,
     consecutiveDelegationFailures: _consecutiveDelegationFailures,
     turnToolCallCounts: _turnToolCallCounts,
@@ -6506,6 +6739,7 @@ async function _runTurn(
     outputScan: backstopOutputScan,
     skipDraftRecovery: true,
     getTurnDelegationCount: () => _turnDelegationCount,
+    getTurnCalculatorDelegationCount: () => _turnCalculatorDelegations,
     getQaCorrectiveBuildUsed: () => qaCorrectiveBuildUsed,
     incrementDelegationCount: () => { _turnDelegationCount += 1; },
     guardrailEvents,

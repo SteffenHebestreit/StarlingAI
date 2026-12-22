@@ -44,7 +44,8 @@
         "memory_promote",
         "datetime_arithmetic",
         "read_shared_facts",
-        "share_finding"
+        "share_finding",
+        "mcp__calc__run_calculation"
       ]
     },
     "web_task_coordinator": {
@@ -96,7 +97,8 @@
         "search_agents",
         "search_workflows",
         "read_shared_facts",
-        "share_finding"
+        "share_finding",
+        "mcp__calc__run_calculation"
       ]
     },
     "researcher": {
@@ -123,6 +125,7 @@
         "web_search",
         "web_fetch",
         "web_table",
+        "mcp__calc__run_calculation",
         "url_inspect",
         "list_knowledge_bases",
         "search_knowledge_base",
@@ -163,6 +166,7 @@
         "json_query",
         "regex_test",
         "datetime_arithmetic",
+        "mcp__calc__run_calculation",
         "url_inspect",
         "hash_compute",
         "share_finding",
@@ -187,7 +191,8 @@
         "delegate_to_agent",
         "read_shared_facts",
         "read_file",
-        "write_file", "edit_file"
+        "write_file", "edit_file",
+        "mcp__calc__run_calculation"
       ]
     },
     "content_writer": {
@@ -248,13 +253,14 @@
         "render_pdf",
         "bundle_artifact_zip",
         "read_shared_facts",
-        "share_finding"
+        "share_finding",
+        "mcp__calc__run_calculation"
       ]
     },
     "coder": {
-      "description": "Writes and EXECUTES short JavaScript or TypeScript scripts in an isolated sandbox to produce a computed answer: calculations, algorithmic logic, format/data transforms (JSON↔XML, parsing, encoding), and quick utility prototypes. Use when the goal is to RUN code and return its result, not to deliver web files (web_coder), stand up a server (backend_coder), or analyze a data file's contents for insights (data_analyst). Example queries: 'write a TypeScript function that parses ISO dates and run it', 'run a JS script to compute the factorial of 20', 'sandbox: transform this JSON to XML', 'prototype a small utility function in JS', 'berechne die Fibonacci-Zahlen bis 1000 in TS'.",
-      "capabilities": ["javascript execution", "typescript execution", "sandboxed scripting", "calculation and algorithmic logic", "format and data transformation", "utility prototyping"],
-      "tags": ["code", "sandbox", "javascript", "typescript", "script", "execute", "calculation", "transform"],
+      "description": "Writes and EXECUTES short JavaScript or TypeScript scripts in an isolated sandbox to return what they produce: algorithmic logic, format/data transforms (JSON↔XML, parsing, encoding), and quick utility prototypes. Use when the goal is to WRITE and RUN code, not to work out a number (calculator), deliver web files (web_coder), stand up a server (backend_coder), or analyze a data file's contents for insights (data_analyst). Example queries: 'write a TypeScript function that parses ISO dates and run it', 'run a JS script to compute the factorial of 20', 'sandbox: transform this JSON to XML', 'prototype a small utility function in JS', 'berechne die Fibonacci-Zahlen bis 1000 in TS'.",
+      "capabilities": ["javascript execution", "typescript execution", "sandboxed scripting", "algorithmic logic", "format and data transformation", "utility prototyping"],
+      "tags": ["code", "sandbox", "javascript", "typescript", "script", "execute", "transform"],
       "model": {
         // Execution specialist: light reasoning is enough — the deliberation rung
         // ("medium") is for planning/analysis roles. Measured low→1.3k reasoning

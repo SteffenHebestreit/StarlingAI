@@ -42,6 +42,16 @@ import { getToolsAsLLMDefs, executeTool, normalizeToolCall, toolCallIdentity, ty
 import type { Identity } from "../runtime/accounts.js";
 import { getToolTier, isToolAllowed, requiresApproval, requiresSandbox } from "../guardrails/tool-tiers.js";
 import {
+  CALCULATION_NUDGE,
+  CALCULATION_TOOL,
+  CALCULATOR_AGENT,
+  calculationServiceConnected,
+  judgeCalculatedDraft,
+} from "./calculation-guard.js";
+import { WEB_TABLE_FIRST } from "./calculator.js";
+import { delegationRanOnlyAgent } from "./directive-agent.js";
+import { FigureLedger } from "./figure-ledger.js";
+import {
   addFigureKeys,
   addArgumentFigureKeys,
   addArgumentIdentifierKeys,
@@ -3076,7 +3086,8 @@ export interface SubAgentRunResult {
 
 /**
  * The first answer of a run the arithmetic check sent back for one corrective iteration
- * (orchestration.subAgentArithmeticCheck "nudge"). It is created by runSubAgentWithStats because
+ * (orchestration.subAgentArithmeticCheck "nudge"), or the calculation check did
+ * (orchestration.calculationGuard). It is created by runSubAgentWithStats because
  * several exits of the loop never pass through withArtifacts (a suspicious answer, a rescue, the
  * timeout synthesis), so the wrapper is the one point every exit passes. `settled` is set when the
  * corrective answer is a real one; until then any exit returns the held answer instead.
@@ -3865,7 +3876,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     setupLookups.catch(() => {});
     const taskModeGuidance = buildTaskModeGuidance(opts.agentName, sanitizedTask);
     const modelExecutionGuidance = buildModelExecutionGuidance(modelConfig.primary, modelConfig.enableThinking);
-    const toolInventoryGuidance = buildSubAgentToolInventory(effectiveToolNames);
+    const toolInventoryGuidance = buildSubAgentToolInventory(effectiveToolNames, opts.agentName, {
+      calculatorAvailable: calculationServiceConnected() && getConfig().subAgents[CALCULATOR_AGENT] !== undefined,
+    });
     const agentDiscoveryGuidance = isOrchestrationCapableRun(effectiveToolNames)
       ? buildSubAgentAgentDiscoveryGuidance(opts.agentName, opts.allowedAgents)
       : "";
@@ -4482,6 +4495,13 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // The prompt's "Today's date" in the numeric forms an answer writes it in.
       addReceivedFigureKeys(observedFigureKeys, numericDateForms(todayDate));
     }
+    // For a run that holds the calculation service, the same by value (agent/figure-ledger.ts): what the
+    // calculation check at the final answer reads, and the forms of a received figure the mask leaves
+    // alone. Without the standing prompt, whose examples would explain a small result by accident.
+    const ledger = tracksFigures && (effectiveToolNames ?? tools.map((tool) => tool.name)).includes(CALCULATION_TOOL)
+      ? new FigureLedger()
+      : undefined;
+    ledger?.receive(`${numericDateForms(todayDate)}\n${taskDerivedContext.join("\n")}`);
     if (checksActionClaims) addReceivedIdentifierKeys(receivedIdentifierKeys, systemPrompt);
     // A RUN'S OWN CLAIM HANDED BACK TO IT IS STILL ITS OWN CLAIM. Keys of the figures the run put
     // into the arguments of its own calls before any input had contained them: the files it
@@ -4515,6 +4535,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         if (message.role === "assistant") continue;
         const content = typeof message.content === "string" ? message.content : "";
         if (tracksFigures) addReceivedFigureKeys(observedFigureKeys, content, message.role === "user" ? undefined : ownClaimFigureKeys);
+        ledger?.receive(content, message.role !== "user");
         // An identifier any non-assistant message holds (the task, a git_log tool result, a system
         // message) is one the run RECEIVED, so an answer that states it is backed — unless it is one
         // of the run's OWN claims a tool echoed back (ownClaimIdentifierKeys), which the user's own
@@ -4547,6 +4568,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           if (!observedFigureKeys.has(key)) ownClaimFigureKeys.add(key);
         }
       }
+      ledger?.claim(args);
       // The same for action identifiers: a hash or URL this call introduces that no input had yet
       // contained is the run's own, so a failed tool that echoes the argument back cannot back it.
       if (checksActionClaims) {
@@ -4641,7 +4663,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       absorbNewHistory();
       const quoted = [...quotedCodeSpans(text), ...writtenFileNameSpans(text)];
       if (noExecutionCompleted(executionRecord)) {
-        const { text: maskedText, masked } = maskUnobservedFigures(text, observedFigureKeys, quoted);
+        const { text: maskedText, masked } = maskUnobservedFigures(text, observedFigureKeys, [...quoted, ...(ledger?.accountedSpans(text) ?? [])]);
         if (masked > 0) {
           executionRecord.unobservedFigures = (executionRecord.unobservedFigures ?? 0) + masked;
           logAudit("guardrail_flagged", {
@@ -4804,6 +4826,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     const canRelayDelegation = (effectiveToolNames ?? []).includes("delegate_to_agent");
     let relayableDelegation: RelayableDelegation | null = null;
     let relayCorrected = false;
+    // One round to run a calculation the run did in its head (agent/calculation-guard.ts).
+    let calculationNudged = false;
     // Observability: per-tool byte totals for context-budget runaway detection
     const bytesByTool = new Map<string, number>();
     // E21: Source-diversity — detect when research plateaus on repeated domains
@@ -5533,6 +5557,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // teammate's figure that reached it only here was masked as made up (review of E2E
       // 2026-10-07). What the run shared itself is in them too, and stays its own claim.
       if (tracksFigures) addReceivedFigureKeys(observedFigureKeys, curated, ownClaimFigureKeys);
+      ledger?.receive(curated, true);
       return buildFactsFirstSynthesisMessages(`${opts.task}${userWordsBlock}`, curated, opts.context);
     };
     /** Run a forced-synthesis completion, preferring the streaming accumulator so
@@ -7741,6 +7766,52 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           }
         }
 
+        // THE MODEL DOES NOT CALCULATE (orchestration.calculationGuard, agent/calculation-guard.ts). A
+        // run that holds the calculation service answers with figures it received nowhere: sent back
+        // once to run them when the judge reads a worked-out one among them, under the guards of the
+        // arithmetic nudge above, whose hold it shares: a run that then ends without a real answer
+        // returns this one. The calculator is not judged; every figure of its answer has to come from
+        // a run. A run whose code never completed is the provenance mask's.
+        if (
+          getConfig().orchestration?.calculationGuard === true
+          && !calculationNudged
+          && !correctiveAnswer
+          && iterations + 2 < maxIterations
+          && callToolChoice === "auto"
+          && !timeBudgetCritical
+          && !lrgOperatorStop && !supervisorStop && !signal?.aborted && !longRunningGenerationManager.isStopRequested(subSessionId)
+          && !recovered.forcedOutcome && !truncationRecovered.forcedOutcome
+          && result !== "Sub-agent produced no final response."
+          && !noExecutionCompleted(executionRecord)
+          && calculationServiceConnected()
+          && !blockedToolReasons.has(CALCULATION_TOOL) && !sufficiencyToolsStripped
+          && ledger
+        ) {
+          absorbNewHistory();
+          const figures = ledger.unaccounted(result, [...quotedCodeSpans(result), ...writtenFileNameSpans(result)]);
+          const calculated = figures.length > 0 && (opts.agentName === CALCULATOR_AGENT
+            || await judgeCalculatedDraft(
+              getChatProviderForTier("routing"),
+              { request: sanitizedTask, draft: result, figures },
+              { sessionId: subSessionId, ...(signal ? { signal } : {}) },
+            ).catch(() => undefined) === true);
+          if (calculated) {
+            calculationNudged = true;
+            logAudit("guardrail_flagged", {
+              type: "sub_agent_calculated_in_head",
+              agentName: opts.agentName,
+              figures: figures.length,
+              executions: executionRecord.attempted,
+            }, { sessionId: subSessionId, severity: "info" });
+            arithmeticHold.answer = withArtifacts({ output: result, stats });
+            history.push({ role: "assistant", content: result });
+            const holdsWebTable = (effectiveToolNames ?? tools.map((tool) => tool.name)).includes("web_table");
+            history.push({ role: "user", content: holdsWebTable ? `${CALCULATION_NUDGE} ${WEB_TABLE_FIRST}` : CALCULATION_NUDGE });
+            iterations++;
+            continue;
+          }
+        }
+
         history.push({ role: "assistant", content: result });
         browserDecider?.noteFinalAnswer();
 
@@ -8518,7 +8589,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
               ? value
               : (typeof value === "number" || Array.isArray(value) ? String(value) : undefined);
             if (stored === undefined) continue;
-            const { text, masked } = maskUnobservedFigures(stored, observedFigureKeys);
+            const { text, masked } = maskUnobservedFigures(stored, observedFigureKeys, ledger?.accountedSpans(stored));
             if (masked === 0) continue;
             maskedArgs[field] = text;
             maskedInShare += masked;
@@ -8544,7 +8615,19 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // git_* call never does either, so its output cannot stand in for a computation.
         {
           const printed = result.metadata?.["programOutputChars"];
-          if (requiresSandbox(tc.name) && typeof printed === "number") {
+          // A calculation that failed is the calculator's own failure and nobody else's: a researcher
+          // whose only function broke still answers from the pages it read, and counted as a run that
+          // executed nothing, every date and price it had rounded came back "[not observed]". What
+          // such an answer works out in its head is the calculation check's (at the final answer).
+          const failedAside = tc.name === CALCULATION_TOOL && !result.success && opts.agentName !== CALCULATOR_AGENT;
+          if (tc.name === CALCULATION_TOOL && !result.success && tracksFigures) {
+            // The error names the value the check refuted. Read as an input, it would be the one
+            // figure of the answer that counts as backed.
+            absorbNewHistory();
+            addReceivedFigureKeys(ownClaimFigureKeys, result.error, observedFigureKeys);
+            ledger?.claim(result.error);
+          }
+          if (requiresSandbox(tc.name) && typeof printed === "number" && !failedAside) {
             for (const record of [executionRecord, ownExecutionRecord]) {
               record.attempted += 1;
               if (!result.success) record.failed += 1;
@@ -8556,6 +8639,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
               if (typeof command === "string") ranCommands.push(command);
               const invocation = scriptInvocation(tc.arguments);
               if (invocation) ranScriptInvocations.push(invocation);
+              // What it returned, and what the run put into it: a constant the function takes (the density
+              // of water) is one the answer may name, though the run received it nowhere.
+              if (tc.name === CALCULATION_TOOL && result.success) ledger?.calculated([tc.arguments, result.output]);
             }
           }
         }
@@ -8639,6 +8725,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // And what they executed: a coordinator whose specialist masked figures did not succeed either.
         if (receivesExecutionRecords(tc.name)) {
           delegatedToAnotherAgent = true;
+          if (result.success && delegationRanOnlyAgent(tc.name, result.metadata, CALCULATOR_AGENT)) ledger?.calculated(result.output);
           const delegatedAgent = tc.arguments?.["agentName"];
           addExecutionRecord(executionRecord, delegatedRuns.add(result.metadata, typeof delegatedAgent === "string" ? delegatedAgent : undefined));
         }

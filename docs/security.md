@@ -311,6 +311,8 @@ This is a last-resort layer — it catches anything that slipped through Layer 3
 
 This means an agent that attempts to exfiltrate data, install software, or escalate privileges via shell commands is contained to the sandbox. It cannot reach the host filesystem, the Docker daemon, or the gateway process.
 
+**The calculation service** (`calc-mcp`, tool `mcp__calc__run_calculation`) runs Python functions a model has written, without an approval, because such a function can do nothing but compute. Each one runs in a process of its own that locks itself before it reads the code: no sockets, no child process, no program start, no file opened for writing, no signal to another process and no change to its limits (seccomp), 20 s and 768 MB. Nor can it read the server, whose environment holds the token, or a calculation beside it. The service checks that lock when it starts and does not start without it. The container has a read-only file system, no capabilities, and a network of its own (`starlingai-calc`, internal) that only the gateway joins, so a function that broke out of its process would reach neither the databases nor the Docker proxy nor the internet. Every HTTP request needs `SAI_CALC_MCP_TOKEN`.
+
 ---
 
 ## Audit Log

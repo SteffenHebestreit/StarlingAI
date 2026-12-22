@@ -101,6 +101,7 @@ Always allowed; no side effects.
 | `mcp__blender__get_screenshot_of_window_as_json` | — | — | The layout of the user's Blender window (Blender MCP; owner only, guardrails/desktop-blender.ts) |
 | `mcp__blender__search_api_docs` | — | — | Search Blender's Python API documentation (Blender MCP; owner only, guardrails/desktop-blender.ts) |
 | `mcp__blender__search_manual_docs` | — | — | Search Blender's user manual (Blender MCP; owner only, guardrails/desktop-blender.ts) |
+| `mcp__calc__run_calculation` | — | required | Run a calculation written as a Python function in an isolated process and return its result (calculation service) |
 | `mcp__pdf__pdf_form_fields` | — | — | List a PDF form's fields, values, options and positions (PDF service) |
 | `mcp__pdf__pdf_info` | — | — | Report what a PDF holds: pages, text layer, properties, form, signatures, attachments (PDF service) |
 | `mcp__pdf__pdf_render_page` | — | — | Render one PDF page as a picture saved in the workspace (PDF service) |
