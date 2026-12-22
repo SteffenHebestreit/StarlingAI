@@ -33,6 +33,8 @@ import type { TurnProgressFacts } from "./turn-progress.js";
 
 /** How long the attached files may take to read in before the person is told (prepareDocumentRag). */
 export const READING_MESSAGE_DELAY_MS = 4_000;
+import { earlierUserWords } from "./delegation-user-words.js";
+import { parseOverrideFlags } from "../gateway/override-flags.js";
 import { lastAssistantReplyText } from "./reply-language.js";
 import { segmentFor } from "../runtime/user-scope.js";
 
@@ -250,6 +252,8 @@ export async function prepareReceptionistFastLane(args: {
   const fastLane = await timedPhase("receptionistFastLane", () =>
     tryReceptionistFastLaneDetailed(userMessage, signal, {
       ...(previousReply ? { previousReply } : {}),
+      // Only in a turn a person opened: a scene's or workflow's earlier messages are templates.
+      ...(opts.userWords !== undefined ? { earlierUserWords: earlierUserWords(session.getHistory(), (typed) => parseOverrideFlags(typed).clean) } : {}),
       sessionId: session.id,
       workspacePath: session.getWorkspacePath(),
     }).catch(
