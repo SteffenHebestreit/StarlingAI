@@ -35,13 +35,18 @@ function pathOf(url: string): string {
  * A timed request to a configured service (speech, vision, file conversion, the endpoint probes). It follows no
  * redirect unless the caller asks: the body goes only to the host the model-endpoint policies judged
  * (providers/endpoint-policy.ts), and a 3xx comes back as a response the caller reads as a failure.
+ *
+ * `init.signal` ends the request too, from its start until its body has been read: a caller that nobody waits for
+ * any more passes one (the speech routes pass the browser's hang-up). The timeout covers the time to the headers.
  */
 export async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { redirect: "manual", ...init, signal: controller.signal });
+    const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+    return await fetch(url, { redirect: "manual", ...init, signal });
   } catch (error) {
+    if (init.signal?.aborted) throw new Error(`Request to ${pathOf(url)} was cancelled: nobody waits for the answer any more`);
     // The timer's abort read "This operation was aborted", with the internal URL in front of it.
     if (controller.signal.aborted) {
       throw new Error(`Request to ${pathOf(url)} timed out after ${Math.round(timeoutMs / 1000)} s`);

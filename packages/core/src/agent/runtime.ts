@@ -169,6 +169,7 @@ import {
 export { buildModelVisibleToolResult } from "./tool-result-format.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { executionRecordLine, readExecutionRecord, readMaskedRuns, stripDelegatedRunRecord, unbackedFiguresMasked } from "./delegated-run-record.js";
+import { spokenTurnGuidance } from "./spoken-turn.js";
 import { IN_REPLY_LANGUAGE, buildReplyLanguageRule, buildTurnReplyLanguageInstruction, defaultReplyLanguage, detectTurnUserLanguage, isFirstUserTurn, localizedFixedText } from "./reply-language.js";
 import { createTurnProgressReporter, modelPhraser, progressBridgeTargets, type TurnProgressFacts, type TurnProgressReporter } from "./turn-progress.js";
 import { agentNameIsCoordinator } from "./coordinator-agents.js";
@@ -1307,6 +1308,8 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnOutput> {
         ...(userMessageLanguage ? { userMessageLanguage } : {}),
         // Not inherited either: a nested turn's message is a workflow step, not the person's words.
         ...(opts.userWords !== undefined ? { userWords: opts.userWords } : {}),
+        // Nor this: nobody hears what a workflow step writes.
+        ...(opts.spoken ? { spoken: opts.spoken } : {}),
         // Inherited: a turn nested in an eval turn is eval traffic too.
         ...(opts.session.channel === "eval" || currentRequestContext()?.evalTraffic ? { evalTraffic: true as const } : {}),
         // Inherited too: a specialist's or a workflow step's call that waits for an approver is
@@ -6630,13 +6633,16 @@ export async function forceSynthesis(
         userWords: currentRequestContext()?.userWords,
       })}`
       : "";
+    // The person hears how this answer opens, as they would hear the loop's own.
+    const spokenGuidance = spokenTurnGuidance(currentRequestContext()?.spoken);
+    const spokenLine = spokenGuidance ? ` ${spokenGuidance}` : "";
     // Inject a synthesize-now user message (not stored in permanent history)
     const messages: LLMMessage[] = [
       { role: "system", content: synthSystemPrompt },
       { role: "system", content: buildTemporalContextPrompt() },
       ...(sharedFindingsPrompt ? [{ role: "system" as const, content: sharedFindingsPrompt }] : []),
       ...(options.history ?? session.getCollapsedHistory()),
-      { role: "user", content: `[SYSTEM INSTRUCTION — RESPOND NOW]: ${instruction} Before drafting, verify every assumption against the tool results and shared findings in this conversation. If a claim is not supported there, omit it or mark it unverified.${languageLine}` },
+      { role: "user", content: `[SYSTEM INSTRUCTION — RESPOND NOW]: ${instruction} Before drafting, verify every assumption against the tool results and shared findings in this conversation. If a claim is not supported there, omit it or mark it unverified.${languageLine}${spokenLine}` },
     ];
 
     // No hard timeout on the synthesis call — the provider (LMStudio / API)

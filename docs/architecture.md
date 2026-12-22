@@ -480,6 +480,17 @@ In a conversation under way a third, short call starts together with the first (
 
 ---
 
+## Talking and Listening (voice conversation)
+
+The browser holds the conversation: it records, decides when the person has finished, speaks and stops speaking. Recognition and synthesis run on the speech service behind `/api/multimodal/transcribe` and `/api/multimodal/tts`. The gateway adds what the browser cannot know:
+
+- **A spoken turn is worked on like any other.** `chat.send` `spoken` becomes `RunTurnOptions.spoken`, which adds one short text (`agent/spoken-turn.ts`) to the tail of every call the orchestrator makes in the turn and to a forced synthesis: the opening is read aloud, so it is a few sentences with the result first, and what is worth keeping follows below. The text says nothing about tools or agents, and it is never part of the cached head, because a chat changes between typing and talking. A workflow step and a sub-agent do not inherit it: what they write is material for the answer. Two answers therefore do not open for the ear: the front desk's, which is given before the orchestrator is asked, and a specialist's result relayed as it is.
+- **What was said over the assistant.** People hum along, talk to someone else, call a halt, correct. `agent/spoken-interjection.ts` asks the routing tier which it was, in any language and without a list of words; whatever is unsure is a message. Over work it also asks whether only the talking is meant: "be quiet and go on" silences the progress lines and leaves the work alone.
+- **A hang-up is handed on.** The speech service makes one piece at a time, so a piece the person talked over holds up the next answer. The bridge between Node and Hono (`gateway/index.ts`) aborts the Request's signal when the client hangs up. Only the two speech routes and the interjection judge read it: they end their own request and send no further one. What has begun at the speech service ends there only if the service watches for it. The TTS-STT gateway does for engine voices, not for saved voices and transcriptions (see [api.md](api.md)).
+- **What can be measured.** `voice_turn` rows in the audit log hold how long each step of an exchange took, as the browser saw it: numbers, two flags and the kind of browser, never words (`gateway/voice-routes.ts`).
+
+---
+
 ## Hybrid Agent Routing
 
 The `search_agents` tool scores every registered agent against the query using four signals:

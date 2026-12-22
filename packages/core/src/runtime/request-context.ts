@@ -11,6 +11,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { UserInputChannel } from "../agent/user-input.js";
+import type { SpokenTurn } from "../agent/spoken-turn.js";
 import type { OutcomeRun } from "../agent/outcomes.js";
 import type { Identity } from "./accounts.js";
 import type { ApprovalPendingListener } from "../approval/routed.js";
@@ -104,6 +105,12 @@ export interface RequestContext {
    * conversation's first turn it names a language from these words only (reply-language.ts).
    */
   userWords?: string;
+  /**
+   * The person spoke this turn's message and hears the opening of its answer (RunTurnOptions.spoken),
+   * set by runTurn and never inherited: what a workflow step or a sub-agent writes is not read aloud.
+   * The turn's prompt and a forced synthesis read it (agent/spoken-turn.ts).
+   */
+  spoken?: SpokenTurn;
   /**
    * The IANA time zone of the person's browser, sent with the message (chat.send `timeZone`). A
    * time of day they name is wall-clock time in it (runtime/user-time.ts). Absent on a channel, a

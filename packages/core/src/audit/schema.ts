@@ -102,6 +102,9 @@ export type CoreAuditEventType =
   | "parallel_delegate_deduplicated"
   | "delegated_deliverable_relayed"
   | "turn_performance"
+  /** How long each step of one spoken exchange took, as the browser measured it (gateway/voice-routes.ts).
+   *  Numbers, two flags, the kind of browser and the turn's id, never what was said. */
+  | "voice_turn"
   | "event_loop_lag"
   | "provider_stall"
   | "provider_model_call"

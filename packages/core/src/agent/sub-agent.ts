@@ -3144,6 +3144,8 @@ export async function runSubAgentWithStats(opts: SubAgentRunOptions): Promise<Su
           // This run mints its own session id (attachRequestSessionId, below); inheriting
           // the parent's would attribute every sub-agent call to the parent turn.
           sessionId: undefined,
+          // The person hears the turn's answer, not what this run writes for it.
+          spoken: undefined,
         },
         async () => {
           const hold: ArithmeticHold = { settled: false };

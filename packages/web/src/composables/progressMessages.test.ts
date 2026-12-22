@@ -112,7 +112,7 @@ describe("progress messages are no answer", () => {
 
 describe("the narrator after a progress message was spoken", () => {
   it("does not announce the same kind of work again, and counts the silence from it", () => {
-    const narrator = new TurnNarrator(0, { firstAfterMs: 0, minGapMs: 1_000, stillWorkingAfterMs: 5_000 });
+    const narrator = new TurnNarrator(0, { firstAfterMs: 0, youngGapMs: 1_000, stillWorkingAfterMs: 5_000 });
     narrator.noteSpoken(100, "planning");
     // A plan step shows up: the plan was already told in the turn's own words.
     expect(narrator.observe({ now: 2_000, steps: [{ id: "t1", kind: "tool", name: "record_plan" }] })).toBeNull();

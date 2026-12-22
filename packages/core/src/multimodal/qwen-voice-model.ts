@@ -125,9 +125,13 @@ export function modelToRestore(
  * saved with (a voice plays only on that model's size: one saved with 0.6B Base is refused by 1.7B
  * Base), else the loaded one if it speaks saved voices, else the first Base. True when asking again
  * can succeed: this loaded a model, or another switch (a design's) came since `switchesSeen`.
+ *
+ * `signal` is the hang-up of whoever wants to hear the voice. It keeps a switch still waiting in the
+ * queue from being made for nobody. A switch under way is finished: the model is the whole service's.
  */
-export function loadSavedVoiceModel(connection: HubConnection, voiceId: string, switchesSeen: number): Promise<boolean> {
+export function loadSavedVoiceModel(connection: HubConnection, voiceId: string, switchesSeen: number, signal?: AbortSignal): Promise<boolean> {
   return withQwenModel(async () => {
+    if (signal?.aborted) return false;
     const { models, current } = await qwenModels(connection);
     const made = (await savedVoiceModels(connection)).find((voice) => voice.id === voiceId)?.modelUsed;
     const target = speaksSavedVoices(models, made)
