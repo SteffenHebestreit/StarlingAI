@@ -103,30 +103,44 @@ function rememberClipTier(sessionId: string | undefined, tier: VideoGenerationTi
   }
 }
 
-/** An answer that turns down what the question offered, or asks for silence: the question's words are not the person's. */
-const ANSWERS_NO = /^\s*(?:nein|nee|no|nope|nicht)\b|\b(?:ohne|keine?[nmrs]?|without|silent|stumm\w*|lautlos|tonlos)\b/i;
+/** An ask_user exchange about sound, by its question. */
+const ABOUT_SOUND = /\b(?:ohne|without|stumm\w*|lautlos|tonlos|silent|mute|ton|sound|audio)\b/i;
+/** A question that offers a choice, or asks for silence: a bare "ja" to it does not ask for sound. */
+const OFFERS_SILENCE = /\b(?:oder|or|ohne|without|keine?\w*|no|stumm\w*|lautlos|tonlos|silent|mute)\b/i;
+const SAYS_YES = /^\s*(?:ja|jo|jep|yes|yep|yeah|sure|ok|okay|gern|gerne|klar|bitte)\b/i;
 
 /**
  * What the person said this turn about the clip; empty where nobody's words are known. An answer to
- * ask_user comes as `(asked "<question>") <answer>`: "Ja" to "Soll das Video Ton haben?" asks for sound,
- * "Nein" does not, and the quotes around the question are no spoken line. What they set in the picture
- * settings says nothing about a clip.
+ * ask_user comes as `(asked "<question>") <answer>`. "Ja" to "Soll das Video Ton haben?" asks for sound.
+ * Any other exchange about sound ("die schnelle Version", "Ja, aber ...", "1") has settled the tier between
+ * the agent and the person, and no word list reads it better than the agent does: `settled`. What they set
+ * in the picture settings says nothing about a clip.
  */
-function turnWords(ctx: ToolContext): string {
+function turnWords(ctx: ToolContext): { words: string; settled: boolean } {
+  let settled = false;
   const midTurn = (ctx.turnUserWords?.midTurn ?? []).flatMap((words) => {
     if (words.startsWith("(image settings)")) return [];
     const [, question, answer] = /^\(asked "([\s\S]*)"\) ([\s\S]*)$/.exec(words) ?? [];
     if (question === undefined || answer === undefined) return [words];
-    return ANSWERS_NO.test(answer) ? [answer] : [question.replace(/["„“”«»]/g, " "), answer];
+    if ((ABOUT_SOUND.test(question) || videoSoundAskedFor(question)) && !(SAYS_YES.test(answer) && !OFFERS_SILENCE.test(question))) {
+      settled = true;
+      return [];
+    }
+    // The quotes around the question, and those in it, are no spoken line.
+    return [question.replace(/["„“”«»]/g, " "), answer];
   });
-  return [ctx.turnUserWords?.opening ?? "", ...midTurn].join("\n");
+  return { words: [ctx.turnUserWords?.opening ?? "", ...midTurn].join("\n"), settled };
 }
 
-/** The runs whose tier was questioned (tierQuestion), by the turn's own words object. */
-const tierQuestioned = new WeakMap<object, Set<string>>();
+/** The runs whose tier was questioned (tierQuestion), by the turn's own words object, each with the response the question answered. */
+const tierQuestioned = new WeakMap<object, Map<string, object | undefined>>();
 
+/** Whether this call was made after the agent read the question: a second call of the same response was not. */
 function tierWasQuestioned(ctx: ToolContext): boolean {
-  return Boolean(ctx.turnUserWords && tierQuestioned.get(ctx.turnUserWords)?.has(ctx.sessionId));
+  const runs = ctx.turnUserWords && tierQuestioned.get(ctx.turnUserWords);
+  if (!runs?.has(ctx.sessionId)) return false;
+  const askedIn = runs.get(ctx.sessionId);
+  return askedIn === undefined || askedIn !== ctx.modelResponse;
 }
 
 /**
@@ -140,6 +154,8 @@ function tierWasQuestioned(ctx: ToolContext): boolean {
  *   "mux in a synthesized track", so image_creator rendered a silent clip, wrote a script that makes thunder
  *   out of noise, and only then rendered the clip with sound.
  *
+ * Two clips called for in one response are both asked about: neither call had read the question.
+ *
  * Asked and not switched: words alone do not settle it. A version that rendered every unasked 'quality' on
  * 'fast' made "Das Video hat keinen Ton" and "mit einem Weihnachtslied" silent again, whatever the agent
  * chose. A question put for nothing costs one step; a wrong switch cost the person their clip.
@@ -151,13 +167,14 @@ function tierQuestion(
   animatesPicture: boolean,
 ): { code: string; error: string } | undefined {
   if (!ctx.turnUserWords || tierWasQuestioned(ctx)) return undefined;
-  const words = turnWords(ctx);
+  const { words, settled } = turnWords(ctx);
+  if (settled) return undefined;
   const question = tier === "quality"
     ? unaskedQualityQuestion(config, words, ctx, animatesPicture)
     : silentClipQuestion(config, tier, words);
   if (!question) return undefined;
-  const runs = tierQuestioned.get(ctx.turnUserWords) ?? new Set<string>();
-  runs.add(ctx.sessionId);
+  const runs = tierQuestioned.get(ctx.turnUserWords) ?? new Map<string, object | undefined>();
+  runs.set(ctx.sessionId, ctx.modelResponse);
   tierQuestioned.set(ctx.turnUserWords, runs);
   return question;
 }
@@ -172,11 +189,12 @@ function silentClipQuestion(config: VideoGenerationConfig, tier: VideoGeneration
   const engine = videoEngineLabel(config, "quality");
   return {
     code: "sound_asked_for",
-    error: `Not rendered, nothing has run yet: the user's own words ask for something to hear (${heard}), and tier '${tier}' renders a SILENT clip.`
-      + ` Call again with tier 'quality'${engine ? ` (${engine})` : ""}: it renders the sound into the clip, so describe the sound in the`
-      + " prompt. Render no silent clip first and make no audio track yourself (no script, no ffmpeg), also when your task"
-      + " describes that way. If that is not about sound (text shown in the picture, a title, a colour, a figure of speech),"
-      + ` or the user wants this clip without sound, call again with tier '${tier}'.`,
+    error: `Not rendered, nothing has run yet: tier '${tier}' renders a SILENT clip, and the user's words may ask for something to hear (${heard}).`
+      + ` Read them again and decide. If they want to hear something, call again with tier 'quality'${engine ? ` (${engine})` : ""}: it renders the`
+      + " sound into the clip, so describe the sound in the prompt. Render no silent clip first and make no audio track yourself"
+      + " (no script, no ffmpeg), also when your task describes that way. If they want this clip without sound, or those words are"
+      + " about something else (text shown in the picture, a title, a prompt given in quotes, a colour, a figure of speech), call"
+      + ` again with tier '${tier}'.`,
   };
 }
 

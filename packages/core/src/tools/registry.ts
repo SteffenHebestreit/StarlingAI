@@ -322,6 +322,9 @@ export interface ToolContext {
    * call. Undefined (a sub-agent, a direct invocation) means "unknown" and such a tool does not act.
    */
   responseToolCalls?: readonly string[];
+  /** The model response this call came in, one object per response: calls of the same response were all
+   *  made before the agent could read any of their results (generate_video's tierQuestion). */
+  modelResponse?: object;
   /**
    * Set by the orchestrator's turn loop once per response: the tail asked for a plan before acting
    * (the multi-domain plan-first nudge, with no correction pending), and the turn, this response

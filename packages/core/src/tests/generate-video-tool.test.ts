@@ -71,7 +71,7 @@ describe("generate_video", () => {
   };
 
   type Words = { opening: string; midTurn: string[] };
-  async function run(args: Record<string, unknown>, context: { sessionId?: string; userWords?: string; turn?: Words } = {}) {
+  async function run(args: Record<string, unknown>, context: { sessionId?: string; userWords?: string; turn?: Words; response?: object } = {}) {
     const { getTool } = await import("../tools/registry.js");
     const tool = getTool("generate_video");
     expect(tool).toBeDefined();
@@ -82,6 +82,7 @@ describe("generate_video", () => {
       // A turn is one object, however many calls it makes: `turn` hands the same one to several.
       ...(context.turn ? { turnUserWords: context.turn }
         : context.userWords !== undefined ? { turnUserWords: { opening: context.userWords, midTurn: [] } } : {}),
+      ...(context.response ? { modelResponse: context.response } : {}),
     });
   }
 
@@ -253,8 +254,8 @@ describe("generate_video", () => {
     // The live call of 2026-12-22: no tier, and a file name that says a track is to follow.
     const held = await run({ prompt: "A lighthouse in a storm.", seconds: 2, outputPath: "generated/lighthouse_storm_silent.mp4" }, context);
     expect(held.success).toBe(false);
-    expect(held.error).toContain("ask for something to hear (Sturmdonner), and tier 'fast' renders a SILENT clip");
-    expect(held.error).toContain("Call again with tier 'quality' (LTX-2.5)");
+    expect(held.error).toContain("tier 'fast' renders a SILENT clip, and the user's words may ask for something to hear (Sturmdonner)");
+    expect(held.error).toContain("call again with tier 'quality' (LTX-2.5)");
     expect(held.error).toContain("no script, no ffmpeg");
     expect(held.metadata).toMatchObject({ code: "sound_asked_for", tier: "fast", heldBack: true });
     expect(fetchMock).not.toHaveBeenCalled();
@@ -285,6 +286,29 @@ describe("generate_video", () => {
     expect(posts.map((post) => post["model"])).toEqual(["video-ltx", "video-ltx"]);
   });
 
+  it("asks about every clip called for in one response, because no call had read the question yet", async () => {
+    const { posts } = service();
+    const turn = { opening: "Zwei kurze Videos mit Musik: ein Fuchs und eine Katze", midTurn: [] };
+    const context = { sessionId: "sub:session-batch:image_creator:1", turn };
+    const [first, second] = [{}, {}];
+    expect((await run({ prompt: "A fox.", seconds: 1 }, { ...context, response: first })).success).toBe(false);
+    expect((await run({ prompt: "A cat.", seconds: 1 }, { ...context, response: first })).metadata).toMatchObject({ code: "sound_asked_for" });
+    expect(posts).toHaveLength(0);
+    // The next response knows the question: its calls decide, also for a silent clip.
+    expect((await run({ prompt: "A fox. Music: piano.", tier: "quality", seconds: 1 }, { ...context, response: second })).success).toBe(true);
+    expect((await run({ prompt: "A cat.", tier: "fast", seconds: 1 }, { ...context, response: second })).success).toBe(true);
+    expect(posts.map((post) => post["model"])).toEqual(["video-ltx", "video-fast"]);
+  });
+
+  it("puts no question in either direction once the agent and the user have settled the sound", async () => {
+    const opening = "Ein Video von einem Fuchs im Schnee";
+    for (const [index, midTurn] of ['(asked "Mit oder ohne Ton?") mit', '(asked "Soll das Video ohne Ton sein?") Nein'].entries()) {
+      const { posts } = service();
+      await run({ prompt: "A fox. Sound: wind.", tier: "quality", seconds: 1 }, { sessionId: `session-settled-${index}`, turn: { opening, midTurn: [midTurn] } });
+      expect(posts[0]?.["model"], midTurn).toBe("video-ltx");
+    }
+  });
+
   it("reads an answer to ask_user by what was answered, not by the quotes around the question", async () => {
     const opening = "Ein Video von einem Fuchs im Schnee";
     for (const [index, [midTurn, held]] of ([
@@ -292,6 +316,10 @@ describe("generate_video", () => {
       ['(asked "Soll das Video Ton haben?") Nein, danke', false],
       ['(asked "Mit Musik oder ohne?") ohne', false],
       ['(asked "Soll das Video Ton haben?") Ja', true],
+      ['(asked "Soll das Video Ton haben?") Ja, aber ohne Musik', true],
+      ['(asked "Soll das Video ohne Ton sein?") Ja', false],
+      ['(asked "Die schnelle Version (stumm) oder die langsame mit Ton?") Die schnelle Version', false],
+      ['(asked "Welche Version? 1) schnell, ohne Ton 2) langsamer, mit Ton") 1', false],
       ['(asked "Was soll zu sehen sein?") Ein Fuchs, dazu leise Musik', true],
       ["(image settings) style: music poster", false],
     ] as const).entries()) {

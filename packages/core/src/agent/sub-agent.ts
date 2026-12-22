@@ -7889,6 +7889,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         (call) => executeTool(call.name, call.arguments, toolContext, { toolCallId: call.id }),
       );
 
+      toolContext.modelResponse = response;
       for (const [toolCallIndex, tc] of response.tool_calls.entries()) {
         if (signal?.aborted) break;
         if (requiredResearchFallbackRoute && enforceSubAgentRequiredResearchFallbackRouteOnToolCall(tc, requiredResearchFallbackRoute, subSessionId, opts.agentName)) {
@@ -8580,7 +8581,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             const pc = perWritePathCount.get(refundKey) ?? 0;
             if (pc > 0) perWritePathCount.set(refundKey, pc - 1);
           }
-          perToolFailureCount.set(tc.name, (perToolFailureCount.get(tc.name) ?? 0) + 1);
+          // A question the tool put back is no failed attempt: four clips asked about in one response would
+          // use up PER_TOOL_FAILURE_CAP before one had rendered.
+          if (result.metadata?.["heldBack"] !== true) perToolFailureCount.set(tc.name, (perToolFailureCount.get(tc.name) ?? 0) + 1);
           if (ARTIFACT_PERSIST_TOOLS.has(tc.name)) {
             failedArtifactPersistTools.add(tc.name);
             artifactPersistFailureCount += 1;
@@ -8616,7 +8619,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         if (result.success) {
           for (let index = toolFailures.length - 1; index >= 0; index -= 1) {
             const failure = toolFailures[index];
-            if (failure?.heldBack && failure.tool === tc.name && failure.agent === opts.agentName) toolFailures.splice(index, 1);
+            if (failure?.heldBack && failure.tool === tc.name && failure.agent === opts.agentName) {
+              // One answer for one question: of two clips asked about, the one never called again stays listed.
+              toolFailures.splice(index, 1);
+              break;
+            }
           }
         }
         // A delegation brings its own specialists' failures along, so one two levels down reaches

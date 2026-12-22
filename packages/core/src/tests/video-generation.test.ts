@@ -155,10 +155,19 @@ describe("engines and sizes", () => {
       "ein Wald mit Wolfsgeheul", "mit Hundegebell", "with a lovesong", "Lagerfeuer, dazu leises Prasseln",
       "a dog that should bark", "vertone den Clip", "nicht ohne Ton bitte", "not without sound", "bitte nicht stumm",
       "Das Video hat keinen Ton", "warum ist der Clip stumm", "why is there no sound", "ich höre nichts",
+      "Das Video ist leider stumm", "Da ist kein Ton", "there's no audio", "Das Video hat ja gar keinen Ton",
+      "Bitte kein Video ohne Ton: ein Fuchs", "The clip should not be silent.", "I don't want a silent video",
+      "ohne Musik, nur Meeresrauschen", "ein Fuchs ohne Schnee mit Musik", "ohne Musik, Geräusche vom Meer bitte",
     ]) expect(videoSoundAskedFor(words), words).toBeDefined();
     for (const words of [
       "ein Mitglied der Feuerwehr", "a filter applied to the clip", "die Farben sollen übereinstimmen", "eine Wasserlache auf der Straße",
       "ein knallrotes Auto", "the bark of an old oak", "ohne Ton und Musik", "ohne Musik und ohne Ton", "no music or voices",
+      // Asking for silence, not complaining about it.
+      "Das Video ist für unsere Webseite, also bitte ohne Ton: ein Fuchs im Schnee", "Das Video war gut, mach es nochmal ohne Ton",
+      "The video is for our website, so no sound please: a fox", "Wichtig ist, dass das Video stumm ist",
+      "ohne Musik, Sprache oder Geräusche", "no sound, music or speech", "without any background music", "no talking, no dialogue",
+      "Ein Video ohne Dialog", "ohne Ton/Musik", "ohne störende Musik",
+      'Erstelle ein Video: "Ein roter Fuchs trabt durch den Schnee"', 'Make a video from this prompt: "a red fox in the snow"',
     ]) expect(videoSoundAskedFor(words), words).toBeUndefined();
     expect(videoQualityAskedFor(CONFIG, "Ein Fuchs, mit dem LTX-Modell")).toBe("engine");
     expect(videoQualityAskedFor(CONFIG, "Ein Fuchs, nimm die langsame Engine")).toBe("engine");
