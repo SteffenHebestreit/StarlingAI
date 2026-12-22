@@ -2737,8 +2737,13 @@ const voice = useVoice({
   recordSilenceMs: wakeSilenceTimeoutMs,
   appendToComposer,
   submit: async (text) => {
-    appendToComposer(text);
-    await sendMessage();
+    // What was said goes out by itself; a message being typed meanwhile stays in the composer.
+    const draft = inputText.value;
+    inputText.value = text;
+    const sending = sendMessage();
+    // sendMessage has taken the text, or refused it, by the time it first waits.
+    if (draft.trim()) inputText.value = inputText.value.trim() ? `${draft.trim()}\n\n${text}` : draft;
+    return await sending;
   },
 });
 const {
@@ -3108,7 +3113,10 @@ watch(showVoiceBar, (showing) => { if (showing) composerOpen.value = true; });
 /** What the voice bar says is happening. */
 const voiceBarLabel = computed(() => {
   const speaking = speechActivity.value;
-  if (speaking?.priority === "reply") return speaking.label === "summary" ? chatText.speakingSummary(uiLanguage) : chatText.speakingAnswer(uiLanguage);
+  if (speaking?.priority === "reply") {
+    if (speaking.label === "question") return chatText.askingAloud(uiLanguage);
+    return speaking.label === "summary" ? chatText.speakingSummary(uiLanguage) : chatText.speakingAnswer(uiLanguage);
+  }
   if (speaking) return speaking.label ? `“${speaking.label}”` : chatText.speaking(uiLanguage);
   if (preparingReply.value) return chatText.preparingSummary(uiLanguage);
   if (voiceConversationMode.value) {
@@ -3264,11 +3272,12 @@ function onComposerKeydown(event: KeyboardEvent) {
   void sendMessage();
 }
 
-async function sendMessage() {
+/** Sends what the composer holds. False when it did not go out, or did not reach the running turn: then the page says why. */
+async function sendMessage(): Promise<boolean> {
   const trimmedText = inputText.value.trim();
   const hasImages = pendingImageContexts.value.length > 0;
   const hasDocs = pendingDocumentContexts.value.length > 0;
-  if (!trimmedText && !hasImages && !hasDocs) return;
+  if (!trimmedText && !hasImages && !hasDocs) return false;
   // Whoever sends wants to see it land: scrolled up, both the message and its answer used to
   // arrive out of view.
   jumpToBottom();
@@ -3279,14 +3288,14 @@ async function sendMessage() {
     if (hasImages || hasDocs) {
       // Text-only — attachments cannot join a running turn. Say so rather than ignore Enter.
       showSteeringNote(chatText.attachmentsCannotJoin(uiLanguage), "error");
-      return;
+      return false;
     }
     inputText.value = "";
-    const state = await gateway.steerRunningTurn(trimmedText);
+    const state = await gateway.steerRunningTurn(trimmedText, { spoken: voice.spokenMark(trimmedText) });
     if (state === null) {
       // Nothing went out. Whatever was typed while it was tried stays.
       if (!inputText.value.trim()) inputText.value = trimmedText;
-      return;
+      return false;
     }
     showSteeringNote(state === "undelivered"
       ? chatText.steerUndelivered(uiLanguage)
@@ -3299,13 +3308,13 @@ async function sendMessage() {
           : gateway.hasOpenUserInput
             ? chatText.steerQueuedBehindCard(uiLanguage)
             : chatText.steerQueued(uiLanguage), state === "undelivered" ? "error" : "ok");
-    return;
+    return state !== "undelivered";
   }
   // The previous message's attachments are still being read, and its turn has not started. Sent
   // now, this one would start first — and the analysed one would then replace it. It waits.
   if (analysing.value) {
     showSteeringNote(chatText.stillReadingAttachments(uiLanguage), "error");
-    return;
+    return false;
   }
   const jobCommand = !hasImages && !hasDocs ? parseJobCommand(trimmedText) : null;
   if (jobCommand) {
@@ -3313,8 +3322,8 @@ async function sendMessage() {
     // Queued over REST, not as a turn: a job that was not queued (unknown, or a parameter the
     // input guardrail refused) says why here and hands the command back (composables/jobCommand.ts).
     const outcome = await submitJobCommand(trimmedText, jobCommand, scenesStore.runJob, () => scenesStore.runError);
-    if (!outcome.queued) giveBackUnsentText(outcome.text, new Error(outcome.reason));
-    return;
+    if (!outcome.queued) giveBackUnsentText(outcome.text, new Error(outcome.reason), false);
+    return outcome.queued;
   }
 
   const pendingImages = pendingImageContexts.value;
@@ -3332,11 +3341,13 @@ async function sendMessage() {
 
   if (pendingImages.length === 0 && pendingDocs.length === 0) {
     try {
-      await gateway.sendMessage(trimmedText, thinkingMode.value);
+      await gateway.sendMessage(trimmedText, thinkingMode.value, undefined, undefined, { spoken: voice.spokenMark(trimmedText) });
+      return true;
     } catch (error) {
-      giveBackUnsentText(trimmedText, error);
+      // The message opens the turn, so it is in the chat once there is a session.
+      giveBackUnsentText(trimmedText, error, gateway.currentSessionId !== null);
+      return false;
     }
-    return;
   }
 
   analysing.value = true;
@@ -3407,7 +3418,8 @@ async function sendMessage() {
       : "";
     const fullText = [imageContext, trimmedText, docNote].filter(Boolean).join("\n\n");
     wakeStatus.value = "";
-    await gateway.sendMessage(fullText, thinkingMode.value, displayContent, attachments, { userMessageId: pendingUserMessageId });
+    await gateway.sendMessage(fullText, thinkingMode.value, displayContent, attachments, { userMessageId: pendingUserMessageId, spoken: voice.spokenMark(trimmedText) });
+    return true;
   } catch (error) {
     // Said once, as an error, under the field (giveBackUnsentText) — it stood in the status
     // line above it as well, in a label's capitals.
@@ -3419,7 +3431,8 @@ async function sendMessage() {
       pendingDocumentContexts.value = [...pendingDocs, ...pendingDocumentContexts.value];
       attachmentsGivenBack = true;
     }
-    giveBackUnsentText(trimmedText, error);
+    giveBackUnsentText(trimmedText, error, pendingUserMessageId !== undefined);
+    return false;
   } finally {
     analysing.value = false;
     if (!attachmentsGivenBack) for (const p of pendingImages) URL.revokeObjectURL(p.previewUrl);
@@ -3428,11 +3441,12 @@ async function sendMessage() {
 
 /**
  * A send that failed must not take the words with it: the composer was cleared as the send
- * began. They go back unless something new was typed meanwhile. A failure after the message
- * reached the chat is also shown there, as an error under it.
+ * began. They go back unless something new was typed meanwhile, and below that when they are
+ * nowhere else. A failure after the message reached the chat is also shown there, as an error
+ * under it.
  */
-function giveBackUnsentText(text: string, error: unknown): void {
-  if (text && !inputText.value.trim()) inputText.value = text;
+function giveBackUnsentText(text: string, error: unknown, inChat: boolean): void {
+  if (text && !(inChat && inputText.value.trim())) appendToComposer(text);
   showSteeringNote(failureNote(chatText.notSent, error), "error");
 }
 

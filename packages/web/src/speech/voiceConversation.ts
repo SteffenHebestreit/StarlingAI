@@ -1,0 +1,581 @@
+/**
+ * The hands-free conversation: what becomes of each thing the person says. The microphone stays open
+ * from its start to its end, so they can finish a sentence that was taken for finished, answer a
+ * question, add to a request while it is worked on, and talk over the assistant.
+ *
+ * - What they say is transcribed at their first pause, while it is still being waited whether they go
+ *   on. The transcript says how long to wait (endpointing.ts), and is there when the wait is over.
+ * - Speaking while the assistant speaks holds its voice. What was said then decides: a listener's
+ *   "mhm", a cough or its own voice from the loudspeaker lets it go on where it was, "stop" ends it,
+ *   anything else is the next message, sent with what they had heard of the answer.
+ * - Speaking while a turn runs answers its question, stops it, silences it, or is added to it.
+ *
+ * Utterances are taken one after the other: the next one waits for the one before it. By the time one
+ * is understood the turn may have ended, asked something or been followed by more words, so each is
+ * taken for what it was when the person began to say it.
+ *
+ * Free of Vue, the store and the browser's audio: they are passed in.
+ */
+
+import { endSilenceFor } from "./endpointing";
+import type { SpeechSnapshot, Utterance } from "./voiceCapture";
+
+export type ConversationPhase = "off" | "listening" | "hearing" | "transcribing" | "thinking" | "speaking";
+
+/** What something said over the assistant's voice or its work amounts to (core agent/spoken-interjection.ts). */
+export type Interjection = "backchannel" | "stop" | "quiet" | "message";
+
+export interface Transcript {
+  text: string;
+  /** Two-letter code. */
+  language?: string;
+  /** 0..1, how sure the recogniser was; absent when it does not say. */
+  confidence?: number;
+}
+
+/** The microphone as the conversation uses it (voiceCapture.ts VoiceCapture). */
+export interface ConversationMicrophone {
+  open(): Promise<void>;
+  listen(): void;
+  setBargeIn(on: boolean): void;
+  setEndSilence(ms: number): void;
+  close(): void;
+}
+
+/** What the microphone reports to the conversation. */
+export interface MicrophoneEvents {
+  onSpeechStart(): void;
+  /** Told after PAUSE_MS of silence. */
+  onPause(snapshot: SpeechSnapshot): void;
+  onResume(): void;
+  onUtterance(utterance: Utterance | null): void;
+}
+
+/** How the message came about in time, by ConversationPorts.now(). */
+export interface UtteranceTiming {
+  /** When their voice ended, before the pause that ended the utterance. */
+  speechEndedAt: number;
+  /** That pause. */
+  endSilenceMs: number;
+  /** From the end of the utterance to its transcript: nothing when the early one was ready. */
+  transcribeMs: number;
+}
+
+export interface SubmitContext {
+  language?: string;
+  /**
+   * What the person had heard of an answer that was cut off, or never begun, because they spoke; empty
+   * when that was not a word. Absent when the last answer was read to its end.
+   */
+  heardReply?: string;
+  timing: UtteranceTiming;
+}
+
+/** Words said over the assistant's voice or its work, for the judge of what they amount to. */
+export interface WordsOver {
+  text: string;
+  during: "work" | "reply";
+  /** What the assistant had been heard saying. */
+  saying: string;
+  /** What the person had said a moment before, which this may be the rest of. */
+  before: string;
+}
+
+export interface ConversationPorts {
+  openMicrophone(events: MicrophoneEvents): ConversationMicrophone;
+  transcribe(audio: Blob, signal: AbortSignal): Promise<Transcript>;
+  /** Never rejects: when it cannot tell, it says "message". */
+  interpret(words: WordsOver, signal: AbortSignal): Promise<Interjection>;
+  /** The assistant's voice (speechPlayer.ts). */
+  voice: {
+    /** What is being said now, held or not: an answer (or the question of a turn), a line of a running turn, or nothing. */
+    speaking(): "reply" | "line" | null;
+    hold(): void;
+    goOn(): void;
+    /** Ends what is being said, and what is being prepared or waits to be said. */
+    stop(): void;
+    /** Ends the answer being read, and leaves the one that waits. */
+    stopReading(): void;
+    heard(): string;
+    /** An answer is there and waits for the person to have finished: nothing of it has been said. */
+    waiting(): boolean;
+  };
+  turn: {
+    running(): boolean;
+    /**
+     * The question the turn waits on; "screen" for one that is only answered on the page (an approval, a
+     * settings card). It is known once something of it was heard, or when questions are not read out.
+     */
+    question(): { id: string; kind: "spoken" | "screen"; known: boolean } | null;
+  };
+  /** Sends a message that opens a turn. False when it did not go out, for which the page says why. */
+  submit(text: string, context: SubmitContext): Promise<boolean>;
+  /** Hands a message to the running turn. False when the turn did not get it. */
+  addToTurn(text: string): Promise<boolean>;
+  /** False when the answer came too late. */
+  answer(questionId: string, text: string): Promise<boolean>;
+  stopTurn(): Promise<void>;
+  /** The turn works on without saying how far it is. */
+  quietTurn(): void;
+  /** Marks something on the page or in sound: heard, taken into the running turn, only on the screen, failed. */
+  signal(kind: "heard" | "added" | "onScreen" | "failed", detail?: string): void;
+  onPhase(phase: ConversationPhase): void;
+  now(): number;
+}
+
+/** The silence after which what was said so far is transcribed: longer than the gaps within a sentence. */
+export const PAUSE_MS = 350;
+/** Below this the recogniser made words of a noise. A real "Ja" has been seen at 0.39. */
+export const MIN_CONFIDENCE = 0.35;
+/** A transcript less sure than this is held against the time it took to say. */
+const DOUBTFUL_CONFIDENCE = 0.6;
+/** Nobody speaks faster than this: a cough of 0.3 s comes back as "Vielen Dank.". */
+const MAX_LETTERS_PER_SECOND = 20;
+/** Shorter words are said within a moment, and are the ones the measured time is least exact for. */
+const MIN_LETTERS_TO_TIME = 8;
+/**
+ * Speech this soon after a message may be the rest of it, its pause having been taken for the end: the
+ * judge is told what the message was. Measured on 48 endings and 16 halts right after a request: without
+ * it 12 endings were taken for something else and 5 halts missed, with it 6, five of them a thank-you or
+ * the like, and none.
+ */
+export const BEFORE_MS = 5_000;
+
+/**
+ * The assistant's voice coming back through the loudspeaker falls silent with it: so soon after the
+ * voice was held. Nobody who meant to say something has finished by then, but for a word or two.
+ */
+const ECHO_FADES_MS = 400;
+
+/**
+ * How long the transcript of an utterance is waited for, from its end: whatever is said meanwhile, a halt
+ * included, and any answer wait for it too. Long enough for a recogniser that has to be loaded first.
+ */
+export const TRANSCRIBE_LIMIT_MS = 20_000;
+
+/** What `work` comes to. Rejects, and aborts it, when it takes longer than `ms`; `signal` aborts it as well. */
+async function within<T>(ms: number, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const abort = new AbortController();
+  const onAbort = () => abort.abort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`The speech service did not answer within ${ms / 1_000} s`));
+      abort.abort();
+    }, ms);
+  });
+  try {
+    return await Promise.race([work(abort.signal), late]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+const wordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/**
+ * Whether what was picked up over the voice was the voice itself: it ended when the voice was held, and
+ * half of its words or more are the ones the voice had just said. The recogniser mishears the rest,
+ * which is cut off on both sides.
+ */
+function isEcho(text: string, overlap: Overlap, speechEndedAt: number): boolean {
+  if (speechEndedAt - overlap.at > ECHO_FADES_MS) return false;
+  const words = wordsOf(text);
+  const said = new Set(wordsOf(overlap.heard).slice(-words.length - 3));
+  const own = words.filter((word) => said.has(word)).length;
+  return own > 0 && own * 2 >= words.length;
+}
+
+/** Whether a transcript is what somebody said, and not what the recogniser made of a noise. */
+function wasSaid({ text, confidence }: Transcript, speechMs: number): boolean {
+  const letters = text.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
+  if (letters === 0) return false;
+  // "*Husten*", "[laughter]", "(Applaus)": the recogniser names the noise itself.
+  if (/^(?:\*[^*]*\*|\[[^\]]*\]|\([^)]*\))[.!]?$/.test(text)) return false;
+  if (confidence === undefined) return true;
+  if (confidence < MIN_CONFIDENCE) return false;
+  return confidence >= DOUBTFUL_CONFIDENCE || letters < MIN_LETTERS_TO_TIME || letters / (speechMs / 1_000) <= MAX_LETTERS_PER_SECOND;
+}
+
+interface EarlyTranscript {
+  result: Promise<Transcript | null>;
+  abort: AbortController;
+}
+
+/** The voice that was held when the person began to speak over it. */
+interface Overlap {
+  /** What had been heard of it by then. */
+  heard: string;
+  at: number;
+}
+
+/** What was going on when the person began to speak. */
+interface Begun {
+  at: number;
+  overlap: Overlap | null;
+  /** What they speak over: an answer or a question being read, the work on their request, or nothing. */
+  during: "reply" | "work" | null;
+  /** The turn's question, when they knew it: only then can what they say answer it. */
+  question: string | null;
+  /** The turn had a question to be read: what was heard over then was that, and no answer. */
+  asked: boolean;
+}
+
+/** An utterance that has ended. */
+interface Said extends Begun {
+  utterance: Utterance;
+  early: EarlyTranscript | null;
+  endedAt: number;
+  speechEndedAt: number;
+}
+
+export class VoiceConversation {
+  private microphone: ConversationMicrophone | null = null;
+  private current: ConversationPhase = "off";
+  private early: EarlyTranscript | null = null;
+  /** The utterance under way. */
+  private begun: Begun | null = null;
+  /** The voice was held for the person, and nothing they said has ended it yet. */
+  private held = false;
+  /** When the voice of the utterance under way last fell silent. */
+  private silentSince: number | null = null;
+  /** Utterances ended and not dealt with yet. */
+  private pending = 0;
+  private queue: Promise<void> = Promise.resolve();
+  /** What had been heard of an answer the person silenced, until they say what they want instead. */
+  private silencedAt: string | null = null;
+  /** The last thing they said that went to the assistant, and when it did: from then on the voice is silent. */
+  private lastMessage: { text: string; endedAt: number; takenAt: number } | null = null;
+  /** From start() to stop(): what the microphone of an earlier one still reports is nobody's. */
+  private session = {};
+  /** Ends the understanding of what was said to the chat that was open. */
+  private chat = new AbortController();
+  private waiters: Array<() => void> = [];
+
+  constructor(private readonly ports: ConversationPorts) {}
+
+  get active(): boolean {
+    return this.microphone !== null;
+  }
+
+  get phase(): ConversationPhase {
+    return this.current;
+  }
+
+  private get hearing(): boolean {
+    return this.begun !== null;
+  }
+
+  /** The person is speaking, or something they said is still being understood: nothing is to be said now. */
+  get userHasFloor(): boolean {
+    return this.hearing || this.pending > 0;
+  }
+
+  /** They are at their next words while what they said before is dealt with: not even that is to be told now. */
+  get userGoesOn(): boolean {
+    return this.hearing || this.pending > 1;
+  }
+
+  /** Resolves once the person has nothing under way (at once when they have not), or the conversation ended. */
+  whenQuiet(): Promise<void> {
+    if (!this.active || !this.userHasFloor) return Promise.resolve();
+    return new Promise((resolve) => { this.waiters.push(resolve); });
+  }
+
+  /** Opens the microphone, and resolves with whether the conversation has begun. Rejects when it cannot be had. */
+  async start(): Promise<boolean> {
+    if (this.microphone) return false;
+    const session = {};
+    this.session = session;
+    const microphone = this.ports.openMicrophone({
+      onSpeechStart: () => { if (this.session === session) this.speechStarted(); },
+      onPause: (snapshot) => { if (this.session === session) this.speechPaused(snapshot); },
+      onResume: () => { if (this.session === session) this.speechResumed(); },
+      onUtterance: (utterance) => { if (this.session === session) this.speechEnded(utterance); },
+    });
+    this.microphone = microphone;
+    try {
+      await microphone.open();
+    } catch (error) {
+      if (this.microphone === microphone) this.stop();
+      throw error;
+    }
+    // Ended while the browser was still asking for permission.
+    if (this.session !== session) {
+      microphone.close();
+      return false;
+    }
+    microphone.listen();
+    this.sync();
+    return true;
+  }
+
+  stop(): void {
+    this.session = {};
+    this.dropEarly();
+    this.microphone?.close();
+    this.microphone = null;
+    this.begun = null;
+    this.held = false;
+    this.forget();
+    this.setPhase("off");
+    this.wake();
+  }
+
+  /**
+   * Another chat is open: what was said to the one before is not for this one, nor what was heard there.
+   * The microphone stays open, and a sentence the person is in the middle of is said to this chat.
+   */
+  changeChat(): void {
+    if (!this.microphone) return;
+    if (this.begun) this.begun = { at: this.begun.at, overlap: null, during: null, question: null, asked: false };
+    this.held = false;
+    this.forget();
+    this.settle();
+  }
+
+  private forget(): void {
+    this.chat.abort();
+    this.chat = new AbortController();
+    this.pending = 0;
+    this.queue = Promise.resolve();
+    this.silencedAt = null;
+    this.lastMessage = null;
+  }
+
+  /** The last answer has been heard to its end after all: read again, say. */
+  answerHeard(): void {
+    this.silencedAt = null;
+  }
+
+  /** Puts the phase and the microphone's thresholds in line with the turn and the voice. Call it when either changes. */
+  sync(): void {
+    if (!this.microphone) return;
+    // Another turn, by whatever way it was opened: its answer is the last one from now on.
+    if (this.ports.turn.running()) this.silencedAt = null;
+    const speaking = this.ports.voice.speaking();
+    // The assistant's own voice comes back through the loudspeaker, whatever it says.
+    this.microphone.setBargeIn(speaking !== null && !this.hearing);
+    if (this.hearing) this.setPhase("hearing");
+    else if (this.pending > 0) this.setPhase("transcribing");
+    else if (speaking === "reply") this.setPhase("speaking");
+    else this.setPhase(this.ports.turn.running() && !this.ports.turn.question() ? "thinking" : "listening");
+  }
+
+  private setPhase(phase: ConversationPhase): void {
+    if (phase === this.current) return;
+    this.current = phase;
+    this.ports.onPhase(phase);
+  }
+
+  /**
+   * What the person said has been dealt with, or they fell silent: the voice held for them goes on once
+   * they have nothing more under way. Something said after a "mhm" decides over the voice itself.
+   */
+  private settle(): void {
+    if (this.held && !this.userHasFloor) {
+      this.held = false;
+      this.ports.voice.goOn();
+    }
+    this.sync();
+    this.wake();
+  }
+
+  private silence(): void {
+    this.held = false;
+    this.ports.voice.stop();
+  }
+
+  private wake(): void {
+    if (this.active && this.userHasFloor) return;
+    const waiters = this.waiters;
+    this.waiters = [];
+    for (const resolve of waiters) resolve();
+  }
+
+  // ── What the microphone hears ───────────────────────────────────────────
+
+  private speechStarted(): void {
+    const { voice, turn } = this.ports;
+    this.silentSince = null;
+    const speaking = voice.speaking();
+    if (speaking !== null) {
+      voice.hold();
+      this.held = true;
+    }
+    const at = this.ports.now();
+    const question = turn.question();
+    const working = turn.running() || voice.waiting();
+    this.begun = {
+      at,
+      overlap: speaking === null ? null : { heard: voice.heard(), at },
+      during: speaking === "reply" ? "reply" : working ? "work" : null,
+      question: question?.kind === "spoken" && question.known ? question.id : null,
+      asked: question?.kind === "spoken",
+    };
+    this.sync();
+  }
+
+  private speechPaused(snapshot: SpeechSnapshot): void {
+    this.dropEarly();
+    this.silentSince = this.ports.now() - PAUSE_MS;
+    const abort = new AbortController();
+    // Failing is no matter: the whole utterance is transcribed when it ends.
+    const result = this.ports.transcribe(snapshot.audio, abort.signal).catch(() => null);
+    const early = { result, abort };
+    this.early = early;
+    void result.then((transcript) => {
+      if (transcript && this.early === early) this.microphone?.setEndSilence(endSilenceFor(transcript.text));
+    });
+  }
+
+  private speechResumed(): void {
+    this.silentSince = null;
+    this.dropEarly();
+  }
+
+  private dropEarly(): void {
+    this.early?.abort.abort();
+    this.early = null;
+  }
+
+  private speechEnded(utterance: Utterance | null): void {
+    const { begun, early } = this;
+    this.begun = null;
+    this.early = null;
+    if (!begun) return;
+    if (!utterance) {
+      // A cough, a click.
+      early?.abort.abort();
+      this.settle();
+      return;
+    }
+    if (!begun.overlap) this.ports.signal("heard");
+    this.pending += 1;
+    this.sync();
+    const { signal } = this.chat;
+    const endedAt = this.ports.now();
+    const said: Said = { ...begun, utterance, early, endedAt, speechEndedAt: this.silentSince ?? endedAt };
+    this.queue = this.queue.then(() => this.takeUtterance(said, signal)).then(() => {
+      if (signal.aborted) return;
+      this.pending -= 1;
+      this.settle();
+    });
+  }
+
+  // ── What it amounts to ──────────────────────────────────────────────────
+
+  private async takeUtterance(said: Said, signal: AbortSignal): Promise<void> {
+    const { overlap } = said;
+    try {
+      const transcript = await this.transcriptOf(said, signal);
+      if (signal.aborted) return;
+      if (!transcript || (overlap && isEcho(transcript.text, overlap, said.speechEndedAt))) return;
+      await this.act(transcript, said, signal);
+    } catch (error) {
+      if (!signal.aborted) this.ports.signal("failed", error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** What was said, or null when it was nothing anybody said. */
+  private async transcriptOf({ utterance, early }: Said, chat: AbortSignal): Promise<Transcript | null> {
+    const transcript = await within(TRANSCRIBE_LIMIT_MS, chat, async (signal) => {
+      signal.addEventListener("abort", () => early?.abort.abort(), { once: true });
+      const ready = early && !utterance.sinceSnapshot ? await early.result : null;
+      if (ready) return ready;
+      early?.abort.abort();
+      signal.throwIfAborted();
+      return await this.ports.transcribe(utterance.audio, signal);
+    });
+    const said = { ...transcript, text: transcript.text.trim() };
+    return wasSaid(said, utterance.speechMs) ? said : null;
+  }
+
+  /** Does what the words ask for. Whatever does not silence the held voice lets it go on afterwards. */
+  private async act({ text, language }: Transcript, said: Said, signal: AbortSignal): Promise<void> {
+    const { voice, turn } = this.ports;
+    const { overlap, endedAt, speechEndedAt } = said;
+    const heard = overlap?.heard ?? "";
+    const context: SubmitContext = {
+      ...(language ? { language } : {}),
+      timing: { speechEndedAt, endSilenceMs: endedAt - speechEndedAt, transcribeMs: this.ports.now() - endedAt },
+    };
+    const note = () => { this.lastMessage = { text, endedAt, takenAt: this.ports.now() }; };
+    const question = turn.question();
+    if (question?.kind === "spoken" && question.id === said.question) {
+      // Over the question itself a hum is no answer, and a halt ends only the reading. Once it has been
+      // read, anything is the answer, and at once.
+      const meaning = said.during === "reply" ? await this.ports.interpret({ text, during: "reply", saying: heard, before: "" }, signal) : "message";
+      if (signal.aborted || meaning === "backchannel") return;
+      this.silence();
+      if (meaning !== "message") return;
+      note();
+      if (!await this.ports.answer(question.id, text) && !signal.aborted) await this.send(text, context, signal);
+      return;
+    }
+    if (!said.during && !turn.running() && !voice.waiting()) {
+      // Nothing was under way: an ordinary message. A line still being said belonged to the turn before.
+      const heardReply = this.silencedAt;
+      if (overlap) this.silence();
+      note();
+      await this.send(text, { ...context, ...(heardReply !== null ? { heardReply } : {}) }, signal);
+      return;
+    }
+
+    // A question of the turn's they had not heard a word of was not what they spoke over. It is still to be read.
+    const unheardQuestion = question?.kind === "spoken" && said.during === "reply" && !heard;
+    // Nor was a voice that a message of theirs had already ended: they speak to what came of that message.
+    const ended = this.lastMessage !== null && said.at < this.lastMessage.takenAt;
+    const during = said.during === "reply" && !unheardQuestion && !ended ? "reply" : "work";
+    const before = during === "work" && this.lastMessage && said.at - this.lastMessage.endedAt < BEFORE_MS ? this.lastMessage.text : "";
+    const meaning = await this.ports.interpret({ text, during, saying: ended ? "" : heard, before }, signal);
+    if (signal.aborted || meaning === "backchannel") return;
+    if (meaning === "quiet") {
+      // The turn may have ended meanwhile: its answer is not the talking they are tired of.
+      if (!turn.running()) return;
+      if (!unheardQuestion) this.silence();
+      this.ports.quietTurn();
+      return;
+    }
+    const unread = voice.waiting();
+    // What they had heard of the answer that ends here, if one does.
+    const heardReply = unread ? "" : during === "reply" && !said.asked ? heard : null;
+    if (meaning === "stop") {
+      if (unread && during === "reply" && heard) {
+        // An older answer read again: the new one that came meanwhile is not what they have heard enough of.
+        this.held = false;
+        voice.stopReading();
+        return;
+      }
+      this.silence();
+      // Over an answer, one read again while the next is worked on included, they have heard enough of it.
+      if (turn.running()) {
+        if (during === "work") await this.ports.stopTurn();
+      } else if (heardReply !== null) this.silencedAt = heardReply;
+      return;
+    }
+    if (!unheardQuestion || unread) this.silence();
+    note();
+    const cutAt = heardReply ?? this.silencedAt;
+    // What only the screen can answer is not answered by voice, but what was said is not lost either.
+    await this.send(
+      text,
+      { ...context, ...(cutAt !== null ? { heardReply: cutAt } : {}) },
+      signal,
+      question?.kind === "screen" ? "onScreen" : "added",
+    );
+  }
+
+  /** To the running turn when there is one by now, else as a message of its own. */
+  private async send(text: string, context: SubmitContext, chat: AbortSignal, taken: "added" | "onScreen" = "added"): Promise<void> {
+    const toTurn = this.ports.turn.running();
+    const sent = toTurn ? await this.ports.addToTurn(text) : await this.ports.submit(text, context);
+    if (!sent) {
+      // The next message to this chat tells of the answer that was cut off instead.
+      if (!chat.aborted && !this.ports.turn.running()) this.silencedAt = context.heardReply ?? null;
+      this.ports.signal("failed");
+    } else if (toTurn) this.ports.signal(taken);
+  }
+}

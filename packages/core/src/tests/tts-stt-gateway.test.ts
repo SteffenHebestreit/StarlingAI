@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fetchHubVoiceCatalog,
   formatHubVoice,
@@ -8,6 +8,7 @@ import {
   parseHubVoice,
   requestHubSpeech,
 } from "../multimodal/tts-stt-gateway.js";
+import { withQwenModel } from "../multimodal/qwen-voice-model.js";
 
 /**
  * A TTS-STT GATEWAY'S VOICES (2026-10-14).
@@ -162,6 +163,22 @@ describe("requestHubSpeech", () => {
     const response = await requestHubSpeech({ ...connection(), text: "Hallo.", language: "de", voice: { kind: "saved", id: "anna" } });
     expect(response.status).toBe(200);
     expect(selected()).toEqual([BIG_BASE]);
+  });
+
+  it("loads no model for a listener who hung up while an earlier switch was being made", async () => {
+    current = CUSTOM;
+    const listener = new AbortController();
+    let finishEarlier: () => void = () => undefined;
+    const earlier = withQwenModel(() => new Promise<void>((resolve) => { finishEarlier = resolve; }));
+    const speech = requestHubSpeech({ ...connection(), text: "Hallo.", language: "de", voice: { kind: "saved", id: "luna" }, signal: listener.signal });
+    await vi.waitFor(() => expect(paths()).toEqual(["/api/providers/qwen3/saved-voices/luna/tts"]));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    listener.abort();
+    finishEarlier();
+    await earlier;
+    await speech.catch(() => undefined);
+    expect(selected()).toEqual([]);
+    expect(paths()).toHaveLength(1);
   });
 
   it("a refusal no model fixes (an unknown voice) comes back as the service sent it, nothing switched", async () => {

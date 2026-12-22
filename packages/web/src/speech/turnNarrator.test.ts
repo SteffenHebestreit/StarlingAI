@@ -40,17 +40,21 @@ describe("TurnNarrator", () => {
     expect(said).toEqual([{ at: 6, cue: { kind: "milestone", milestone: "searching" } }]);
   });
 
-  it("keeps twenty seconds between lines and names a kind of work once", () => {
+  it("keeps ten seconds between lines in the first minute, twenty after it, and names a kind of work once", () => {
     const narrator = new TurnNarrator(0);
     const steps = (second: number) => [
       ...(second >= 2 ? [tool("a", "web_search")] : []),
       ...(second >= 10 ? [tool("b", "delegate_to_agent")] : []),
       ...(second >= 12 ? [tool("c", "web_search")] : []),
+      ...(second >= 55 ? [tool("d", "write_file")] : []),
+      ...(second >= 57 ? [tool("e", "run_script")] : []),
     ];
-    const said = run(narrator, 0, 40, steps);
+    const said = run(narrator, 0, 80, steps).filter(({ cue }) => (cue as { kind: string }).kind === "milestone");
     expect(said).toEqual([
       { at: 6, cue: { kind: "milestone", milestone: "searching" } },
-      { at: 26, cue: { kind: "milestone", milestone: "delegating" } },
+      { at: 16, cue: { kind: "milestone", milestone: "delegating" } },
+      { at: 56, cue: { kind: "milestone", milestone: "writing" } },
+      { at: 76, cue: { kind: "milestone", milestone: "running" } },
     ]);
   });
 
@@ -60,9 +64,9 @@ describe("TurnNarrator", () => {
       ...(second >= 2 ? [tool("a", "web_search")] : []),
       ...(second >= 7 ? [tool("b", "web_fetch")] : []),
     ];
-    // "reading" is noticed at 7 s, the gap opens at 26 s: 19 s later, still news.
-    expect(run(narrator, 0, 26, steps).map((entry) => entry.at)).toEqual([6, 26]);
-    const late = new TurnNarrator(0, { minGapMs: 25_000 });
+    // "reading" is noticed at 7 s, the gap opens at 16 s: still news.
+    expect(run(narrator, 0, 26, steps).map((entry) => entry.at)).toEqual([6, 16]);
+    const late = new TurnNarrator(0, { youngGapMs: 25_000 });
     // With a 25 s gap it would come at 31 s, 24 s after it was noticed: dropped.
     expect(run(late, 0, 31, steps).map((entry) => entry.at)).toEqual([6]);
   });

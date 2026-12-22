@@ -1,8 +1,9 @@
 /**
  * When a running turn speaks up, and what about. A turn that answers within a few seconds says
  * nothing until its answer; a longer one names each new kind of work it reaches — at most one line
- * every twenty seconds — and, when it has had nothing new to say for a while, that it is still at
- * it. A question or an approval it waits on is announced at once.
+ * every ten seconds in its first minute and every twenty after that — and, when it has had nothing
+ * new to say for a while, that it is still at it. A question or an approval it waits on is announced
+ * at once.
  *
  * Driven by snapshots of the turn's steps and a clock, so it decides without timers of its own.
  */
@@ -53,8 +54,11 @@ export type NarratorCue =
 export interface NarratorOptions {
   /** Nothing is said before this — a quick turn goes straight to its answer. */
   firstAfterMs: number;
-  /** Two lines are at least this far apart. */
+  /** Two lines are at least this far apart… */
   minGapMs: number;
+  /** …and this far while the turn is young: somebody has just asked, and listens for a sign of work. */
+  youngGapMs: number;
+  youngForMs: number;
   /** After this much silence, a reminder that the turn is still working; later ones wait twice as long. */
   stillWorkingAfterMs: number;
   /** A turn running this long says so in its reminder. */
@@ -67,6 +71,8 @@ export interface NarratorOptions {
 export const DEFAULT_NARRATOR_OPTIONS: NarratorOptions = {
   firstAfterMs: 6_000,
   minGapMs: 20_000,
+  youngGapMs: 10_000,
+  youngForMs: 60_000,
   stillWorkingAfterMs: 30_000,
   longAfterMs: 120_000,
   maxReminders: 4,
@@ -133,7 +139,8 @@ export class TurnNarrator {
     if (now - this.startedAt < this.options.firstAfterMs) return null;
 
     const sinceSpoken = this.lastSpokenAt === null ? Number.POSITIVE_INFINITY : now - this.lastSpokenAt;
-    if (this.pending && sinceSpoken >= this.options.minGapMs) {
+    const gap = now - this.startedAt < this.options.youngForMs ? this.options.youngGapMs : this.options.minGapMs;
+    if (this.pending && sinceSpoken >= gap) {
       const { milestone } = this.pending;
       this.pending = null;
       this.announced.add(milestone);
