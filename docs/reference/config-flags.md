@@ -94,7 +94,7 @@ Every public schema field, where it is declared, and how many production files r
 | `clientId` | packages/core/src/config/schema.ts:522 | 6 |
 | `clientSecret` | packages/core/src/config/schema.ts:524 | 5 |
 | `cloudFallback` | packages/core/src/config/schema.ts:137 | 7 |
-| `command` | packages/core/src/config/schema.ts:838 | 76 |
+| `command` | packages/core/src/config/schema.ts:838 | 77 |
 | `completes` | packages/core/src/config/schema.ts:1059 | 17 |
 | `completionPer1m` | packages/core/src/config/schema.ts:649 | 1 |
 | `composer` | packages/core/src/config/schema.ts:1682 | 23 |
@@ -156,7 +156,7 @@ Every public schema field, where it is declared, and how many production files r
 | `detectWriteChurnOverwrite` | packages/core/src/config/schemas/orchestration.ts:469 | 2 |
 | `deviceGroups` | packages/core/src/config/schemas/multimodal.ts:130 | 1 |
 | `digest` | packages/core/src/config/schema.ts:2316 | 76 |
-| `dir` | packages/core/src/config/schema.ts:2305 | 75 |
+| `dir` | packages/core/src/config/schema.ts:2305 | 76 |
 | `disabled` | packages/core/src/config/schema.ts:980 | 125 |
 | `disabledGroups` | packages/core/src/config/schema.ts:2334 | 3 |
 | `disabledTools` | packages/core/src/config/schema.ts:2336 | 3 |
@@ -330,7 +330,7 @@ Every public schema field, where it is declared, and how many production files r
 | `mechanism` | packages/core/src/config/schemas/models.ts:37 | 21 |
 | `memoryMb` | packages/core/src/config/schema.ts:982 | 5 |
 | `message` | packages/core/src/config/schema.ts:1735 | 435 |
-| `messages` | packages/core/src/config/schemas/models.ts:98 | 129 |
+| `messages` | packages/core/src/config/schemas/models.ts:98 | 130 |
 | `method` | packages/core/src/config/schema.ts:1203 | 112 |
 | `midTurnSteering` | packages/core/src/config/schemas/orchestration.ts:943 | 4 |
 | `minConsolidatedFactChars` | packages/core/src/config/schema.ts:1829 | 1 |
@@ -469,7 +469,7 @@ Every public schema field, where it is declared, and how many production files r
 | `retrievalTopK` | packages/core/src/config/schemas/retrieval.ts:103 | 3 |
 | `reuseSessionEvidenceOnRefinement` | packages/core/src/config/schemas/orchestration.ts:632 | 1 |
 | `riskGatedQA` | packages/core/src/config/schemas/effort.ts:47 | 7 |
-| `role` | packages/core/src/config/schema.ts:1089 | 235 |
+| `role` | packages/core/src/config/schema.ts:1089 | 236 |
 | `roles` | packages/core/src/config/schema.ts:1680 | 35 |
 | `rolesClaim` | packages/core/src/config/schema.ts:532 | 1 |
 | `routedTimeoutMs` | packages/core/src/config/schema.ts:1529 | 1 |
@@ -482,7 +482,7 @@ Every public schema field, where it is declared, and how many production files r
 | `sampleRate` | packages/core/src/config/schema.ts:689 | 4 |
 | `sampling` | packages/core/src/config/schemas/models.ts:94 | 23 |
 | `sandboxShellExec` | packages/core/src/config/schema.ts:1410 | 2 |
-| `scene` | packages/core/src/config/schema.ts:1540 | 120 |
+| `scene` | packages/core/src/config/schema.ts:1540 | 121 |
 | `scopes` | packages/core/src/config/schema.ts:528 | 25 |
 | `searchTimeoutMs` | packages/core/src/config/schemas/retrieval.ts:97 | 2 |
 | `searxngBaseUrl` | packages/core/src/config/schemas/retrieval.ts:77 | 1 |
@@ -590,7 +590,7 @@ Every public schema field, where it is declared, and how many production files r
 | `trustModelRouting` | packages/core/src/config/schema.ts:373 | 2 |
 | `trustProxyHeader` | packages/core/src/config/schema.ts:579 | 1 |
 | `turnTimeoutMs` | packages/core/src/config/schema.ts:414 | 23 |
-| `type` | packages/core/src/config/schema.ts:1144 | 629 |
+| `type` | packages/core/src/config/schema.ts:1144 | 630 |
 | `unbackedActionClaims` | packages/core/src/config/schemas/orchestration.ts:997 | 1 |
 | `ungroundedFactualAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:166 | 2 |
 | `untrustedContentFrame` | packages/core/src/config/schema.ts:1427 | 1 |

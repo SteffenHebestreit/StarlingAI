@@ -144,6 +144,9 @@ export interface RunReceptionistDeps {
   /** The assistant's previous reply: the desk is shown the question it ends on, if any
    *  (buildReceptionistMessages). */
   previousReply?: string;
+  /** What the user wrote earlier in the conversation (delegation-user-words.ts earlierUserWords):
+   *  read for the form of address they use, and shown to no other prompt of the desk. */
+  earlierUserWords?: readonly string[];
   /**
    * The model `complete` runs on, for the logit readout of the same question (decisions.readout):
    * "small talk or task?" answered as one letter. Without it the readout is never asked.
@@ -191,7 +194,10 @@ export async function runReceptionist(
       point: FAST_LANE,
       state: { message: userMessage },
       languageOf: userMessage,
-      incumbent: (signal) => askFrontDesk(userMessage, { complete: deps.complete, promptOptions, maxChars, signal }),
+      incumbent: (signal) => askFrontDesk(userMessage, {
+        complete: deps.complete, promptOptions, maxChars, signal,
+        ...(deps.earlierUserWords ? { earlierUserWords: deps.earlierUserWords } : {}),
+      }),
       toKey: (reply) => (receptionistEscalated(reply, confidenceAttempt) ? "task" : "small_talk"),
       fromKey: () => ESCALATE_SENTINEL,
       ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
@@ -275,26 +281,83 @@ export async function runReceptionist(
  * out as the reply. Measured on the desk's whole path, one call against two: requests handed on
  * 72 of 90 against 88, a message that says du or shows no form answered informally 31 of 60 against
  * 60, for about 0.8 s more on a small-talk turn. A message that is handed on costs no second call.
+ *
+ * In a conversation under way a third, shorter call reads the form of address (askFormOfAddress).
+ * It starts together with the first, so the reply waits about 0.1 s longer for it, not 0.9 s, and a
+ * message that is handed on has cost it for nothing.
  */
 export async function askFrontDesk(userMessage: string, ask: {
   complete: CompleteFn;
   promptOptions: ReceptionistPromptOptions;
   maxChars: number;
   signal?: AbortSignal;
+  earlierUserWords?: readonly string[];
 }): Promise<string> {
   const confidenceAttempt = ask.promptOptions.confidenceAttempt === true;
-  const decided = await ask.complete(buildReceptionistMessages(userMessage, ask.promptOptions), ask.signal);
+  const deciding = ask.complete(buildReceptionistMessages(userMessage, ask.promptOptions), ask.signal);
+  const form = confidenceAttempt ? undefined : askFormOfAddress(userMessage, ask.earlierUserWords ?? [], ask.complete, ask.signal);
+  const decided = await deciding;
   // A confidence attempt also answers definitions and sums, which are not the wording prompt's to
   // write. An answer the checks in runReceptionist refuse is left for them to refuse.
   if (confidenceAttempt || receptionistEscalated(decided, false)
     || decided.trim().length > ask.maxChars || answerAssertsSpecifics(decided)) return decided;
   try {
-    return await ask.complete(buildReceptionistWordingMessages(userMessage, ask.promptOptions), ask.signal);
+    const address = await form;
+    return await ask.complete(buildReceptionistWordingMessages(userMessage, { ...ask.promptOptions, ...(address ? { address } : {}) }), ask.signal);
   } catch (err) {
     // The first call's reply is a good one in the wrong form of address at worst.
     log.debug({ err }, "Receptionist wording call failed — keeping the first reply");
     return decided;
   }
+}
+
+export type FormOfAddress = "formal" | "informal";
+
+/**
+ * How the user addresses the assistant: in this message when it shows a form, else in their earlier
+ * ones. "Schönen Abend noch!" shows none, and someone who had said Sie all along got "Dir auch!".
+ * Undefined, so that the wording prompt goes by the message alone, when there are no earlier words
+ * (then nothing is asked) or no answer that can be read. Never rejects.
+ *
+ * Measured on the desk's whole path (harness lab 2026-12-22, 133 conversations under way in German,
+ * French, Italian and Spanish): a user who says Sie was answered with du 52 times in 160 by the
+ * message alone and 3 times with this call, one who says du with Sie 6 times in 164 and 3 times.
+ * Shown the earlier messages itself, the wording prompt reported on the tasks in them ("Licht ist
+ * aus"); asked about earlier and last message in two calls, the model took a casual tone for du.
+ */
+async function askFormOfAddress(userMessage: string, earlier: readonly string[], complete: CompleteFn, signal?: AbortSignal): Promise<FormOfAddress | undefined> {
+  if (earlier.length === 0) return undefined;
+  try {
+    return parseFormOfAddress(await complete(buildFormOfAddressMessages(userMessage, earlier), signal));
+  } catch (err) {
+    log.debug({ err }, "Receptionist form-of-address call failed: the message alone decides");
+    return undefined;
+  }
+}
+
+export function parseFormOfAddress(answer: string): FormOfAddress | undefined {
+  // The two words in the order asked for: the model leaves the labels out now and then.
+  const words = answer.toUpperCase().match(/\b(?:FORMAL|INFORMAL|NONE)\b/g) ?? [];
+  if (words.length !== 2) return undefined;
+  const [earlier, last] = words;
+  return (last === "NONE" ? earlier : last) === "FORMAL" ? "formal" : "informal";
+}
+
+export function buildFormOfAddressMessages(userMessage: string, earlier: readonly string[]): LLMMessage[] {
+  return [
+    {
+      role: "system",
+      content: "A user wrote these messages to you, an AI assistant. Do they address you formally (Sie, Ihnen, Ihr; vous; Lei; usted; a verb form such as \"prüfen Sie\", \"pourriez-vous\", \"può\", \"puede\") or informally (du, dir, dein; tu; a verb form such as \"schau mal\", \"peux-tu\", \"puoi\", \"puedes\")? "
+        + "Only such a word or verb form counts, never a casual or polite tone. "
+        + "What they write to or about someone else (a letter, a card, a quote) does not count. "
+        + "Judge the earlier messages and the last message apart. If the earlier ones changed from one form to the other, the newest of them counts. "
+        + "Reply with two lines, each with one word, FORMAL, INFORMAL or, when nothing there shows either, NONE:\nEARLIER: <word>\nLAST: <word>",
+    },
+    {
+      role: "user",
+      content: `EARLIER MESSAGES:\n${earlier.map((text, i) => `${i + 1}. ${text}`).join("\n")}\n\nLAST MESSAGE:\n${userMessage}`,
+    },
+  ];
 }
 
 /** Did the front desk's model hand the message on, rather than answer it? */
@@ -367,6 +430,8 @@ export interface ReceptionistPromptOptions {
    * front of the message, so the system text stays the same for every call.
    */
   previousReply?: string;
+  /** How to address the user, where askFormOfAddress could tell. Goes into the wording prompt only. */
+  address?: FormOfAddress;
 }
 
 /**
@@ -452,13 +517,17 @@ export function buildReceptionistWordingMessages(userMessage: string, opts: Rece
   return deskMessages([
     "You are an AI assistant. The user's message is a greeting, thanks, a goodbye, small talk or a question about you (your name, how you are). Reply to it in ONE short, friendly sentence, without saying what you can do.",
     deskLanguageLine(userMessage, opts),
-    // Formal first and the words on the wish belong together: with only one of the two, a wish
-    // returned to someone who says Sie still slipped into du ("Dir auch einen schönen Feierabend!").
-    // "The way their message addresses you, informally or formally" answered 27 formal messages
-    // informally in 29 of 325 replies, this line in 3 of 325, all three to one Italian message.
-    // Dutch "u" is answered with "je" by either. The example words stay: a sentence without them,
-    // tried in the deciding prompt, answered a message that shows no form formally 9 times in 12.
-    "If the user's message addresses you formally (Sie, Ihnen, vous), address them formally too, also when you return a wish. Otherwise use the informal form (du, tu).",
+    // One form, named, wherever askFormOfAddress could tell it. Otherwise (the first message of a
+    // conversation, above all) the model goes by the message, and there formal first and the words
+    // on the wish belong together: with only one of the two, a wish returned to someone who says Sie
+    // still slipped into du ("Dir auch einen schönen Feierabend!"). "The way their message addresses
+    // you, informally or formally" answered 27 formal messages informally in 29 of 325 replies, the
+    // line below in 3 of 325, all three to one Italian message. Dutch "u" is answered with "je" by
+    // either. The example words stay: a sentence without them, tried in the deciding prompt,
+    // answered a message that shows no form formally 9 times in 12.
+    opts.address === "formal" ? "Address the user formally (Sie, Ihnen, vous), also when you return a wish."
+      : opts.address === "informal" ? "Address the user informally (du, dir, tu), also when you return a wish."
+      : "If the user's message addresses you formally (Sie, Ihnen, vous), address them formally too, also when you return a wish. Otherwise use the informal form (du, tu).",
     `If the message is anything else, such as a request or a question about what you can do or help with, reply with exactly ${ESCALATE_SENTINEL} and nothing else.`,
     ...deskIdentityLines(opts),
   ], userMessage, opts);
@@ -598,6 +667,8 @@ export interface FastLaneConversationContext {
   /** The assistant's previous reply in this session, if any: the language anchor for a message
    *  that carries none of its own, and what a short message may be an answer to. */
   previousReply?: string;
+  /** What the user wrote before this message (RunReceptionistDeps.earlierUserWords). */
+  earlierUserWords?: readonly string[];
   /** For the decision ledger. */
   sessionId?: string;
   /** The session's workspace root: under multi-user auth the user's own root, where their workspace
@@ -659,6 +730,7 @@ export async function tryReceptionistFastLaneDetailed(
   const result = await runReceptionist(userMessage, {
     ...(conversationLanguage ? { conversationLanguage } : {}),
     ...(context.previousReply?.trim() ? { previousReply: context.previousReply } : {}),
+    ...(context.earlierUserWords?.length ? { earlierUserWords: context.earlierUserWords } : {}),
     defaultLanguage: defaultReplyLanguage(),
     // A routing-tier call like the triage and the source-sensitivity judge, labelled like them.
     // Unlabelled it inherited the turn's own context, so its provider row read agentName main,
