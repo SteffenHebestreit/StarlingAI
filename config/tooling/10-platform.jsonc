@@ -265,6 +265,17 @@
         },
         "excludeTools": ["pdf_make_certificate"],
         "autoStart": true
+      },
+      // The calculation service (docker-compose.yml calc-mcp, docker/calc-mcp): runs a Python function
+      // the calculator agent, or another holder of the tool, has written, and returns what it computes.
+      // It gets the function and its inputs, no files and no credentials.
+      "calc": {
+        "transport": "http",
+        "url": "http://calc-mcp:8097/mcp",
+        "headers": { "Authorization": "Bearer $SAI_CALC_MCP_TOKEN" },
+        // One calculation may take 20 s and wait behind others for a free slot.
+        "callTimeoutMs": 90000,
+        "autoStart": true
       }
     },
     "expose": {

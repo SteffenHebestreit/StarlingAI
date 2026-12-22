@@ -344,6 +344,13 @@ export interface ToolContext {
    */
   delegationDocuments?: string;
   /**
+   * Set by the turn loop for the one delegation to the calculator it dispatches itself
+   * (agent/calculation-guard.ts): the task quotes the person's request. A tool named in there ("search
+   * with web_search for the price, then …") is no instruction to the calculator, so the call is not
+   * handed back for it.
+   */
+  delegationQuotesRequest?: boolean;
+  /**
    * The agent the user directed this turn to (`--agent`, RunTurnOptions.directiveAgent), set by the
    * runtime on such a turn only. A delegation naming that agent is served by signature reuse only
    * from that agent's own earlier run (tools/sub-agent.ts): served another agent's result for the
@@ -539,7 +546,8 @@ const _registry = new Map<string, ToolHandler>();
 
 /**
  * The ONLY tools permitted to carry `requiresSandbox` — the built-ins that
- * genuinely spawn a locked-down `docker run` for the untrusted work. executeTool
+ * genuinely spawn a locked-down `docker run` for the untrusted work, and the
+ * calculation service, whose container does nothing else. executeTool
  * fail-closes any other tool that declares requiresSandbox (a plugin/extension
  * that would run in-process while claiming isolation). Kept in lockstep with the
  * requiresSandbox:true entries in guardrails/tool-tiers.ts TOOL_TIER_MAP.
@@ -548,6 +556,8 @@ export const SELF_SANDBOXING_TOOLS: ReadonlySet<string> = new Set([
   "shell_exec", "run_script", "run_test_suite",
   "git_commit", "git_checkout", "git_tag", "git_push", "git_clone",
   "tool_dev_start", "tool_dev_test",
+  // Runs in the calc-mcp container, in a locked process per call (docker/calc-mcp).
+  "mcp__calc__run_calculation",
 ]);
 
 export function registerTool(handler: ToolHandler): void {

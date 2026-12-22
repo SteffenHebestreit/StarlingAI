@@ -195,6 +195,8 @@ export interface TerminalGuardContext {
 
   // --- live reads of mutable / latched turn state ---
   getTurnDelegationCount: () => number;
+  /** How many of them went to the calculator (agent/calculator.ts), whose runs bring no source along. */
+  getTurnCalculatorDelegationCount?: () => number;
   getQaCorrectiveBuildUsed: () => boolean;
   /** Mutable terminal-quality facts consumed by the centralized turn scorecard. */
   scorecardSignals?: TurnQualitySignals;
@@ -495,7 +497,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     userMessage,
     sessionId: session.id,
     turnToolCallCounts: ctx.turnToolCallCounts,
-    turnDelegationCount: ctx.getTurnDelegationCount(),
+    turnDelegationCount: ctx.getTurnDelegationCount() - (ctx.getTurnCalculatorDelegationCount?.() ?? 0),
     workflowRunCompletedThisTurn: ctx.workflowRunCompletedThisTurn,
     turnShareFindingCount: ctx.turnShareFindingCount,
     turnKnowledgeBaseSourceUrls: ctx.turnKnowledgeBaseSourceUrls,
@@ -567,7 +569,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     // token overlap; no keyword table, no sourceSensitive read). Runs independent of the plan-derived
     // risk tier so a plan-less research turn is covered; when off, control falls through to the
     // acceptance-criteria arm exactly as before.
-    const realOrchestrationRan = ctx.getTurnDelegationCount() > 0 || ctx.workflowRunCompletedThisTurn;
+    const realOrchestrationRan = ctx.getTurnDelegationCount() > (ctx.getTurnCalculatorDelegationCount?.() ?? 0) || ctx.workflowRunCompletedThisTurn;
     const anchorEvidence = (
       getConfig().orchestration?.evidenceAnchoringOnGatheredEvidence === true
       && effectiveOrchestration().qaEvidenceAnchoring

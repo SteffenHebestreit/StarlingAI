@@ -17,6 +17,7 @@ import { sanitizeFinalAnswerContent, isExecutionChatterOnly, NARRATED_TOOL_TEXT_
 import { looksLikeDegenerateRepetition, collapseRepeatedMarkdownSections } from "./text-dedup.js";
 import { DELEGATE_TOOL_RESULT_RE, looksLikeDelegateMetadata } from "./runtime-utils.js";
 import { stripDelegatedRunRecord } from "./delegated-run-record.js";
+import { CALCULATION_RETURNED_MARKER, CALCULATOR_AGENT } from "./calculator.js";
 
 /**
  * Whether the turn ran tools no longer decides whether a paragraph of its FINAL answer is deleted
@@ -144,6 +145,8 @@ export function findRecentJunkDelegationResult(
     const meta = message.metadata ?? {};
     const isDelegate = DELEGATE_TOOL_RESULT_RE.test(content) || looksLikeDelegateMetadata(meta);
     if (!isDelegate) continue;
+    // A short answer is what a calculation has, and it is no evidence to make up for.
+    if (meta["agentName"] === CALCULATOR_AGENT) continue;
 
     const terminalState = typeof meta["terminalState"] === "string" ? String(meta["terminalState"]) : null;
     const delegationOutcome = typeof meta["delegationOutcome"] === "string" ? String(meta["delegationOutcome"]) : null;
@@ -175,11 +178,13 @@ export function findRecentJunkDelegationResult(
   return null;
 }
 
+/** Whether the turn was last told to write its answer from what came back, a calculation's result among it. */
 export function hasRecentForcedSynthesisNudge(
   history: readonly { role: string; content?: string | null }[],
 ): boolean {
   const recent = [...history].reverse().slice(0, 16);
-  return recent.some((message) => isForcedSynthesisSystemMessage(message));
+  return recent.some((message) => isForcedSynthesisSystemMessage(message)
+    || (message.role === "system" && message.content?.startsWith(CALCULATION_RETURNED_MARKER)));
 }
 
 /**

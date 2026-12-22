@@ -121,7 +121,8 @@
         "generate_pdf",
         "write_file",
         "edit_file",
-        "read_file"
+        "read_file",
+        "mcp__calc__run_calculation"
       ]
     },
     "pentest_qa_validator": {
@@ -179,6 +180,7 @@
         "request_human_assist",
         "read_shared_facts",
         "share_finding",
+        "mcp__calc__run_calculation",
         "write_file", "edit_file"
       ]
     },
@@ -297,7 +299,8 @@
         "write_file",
         "edit_file",
         "read_shared_facts",
-        "share_finding"
+        "share_finding",
+        "mcp__calc__run_calculation"
       ]
     },
     "ops_triage": {
@@ -331,7 +334,8 @@
         "write_file",
         "edit_file",
         "curate_memory",
-        "search_sessions"
+        "search_sessions",
+        "mcp__calc__run_calculation"
       ]
     },
     "devops_coordinator": {
@@ -358,7 +362,8 @@
         "delegate_to_agent",
         "parallel_delegate",
         "read_shared_facts",
-        "share_finding"
+        "share_finding",
+        "mcp__calc__run_calculation"
       ]
     },
     "mail_agent": {
@@ -397,7 +402,8 @@
         "read_file",
         "list_files",
         "read_shared_facts",
-        "share_finding"
+        "share_finding",
+        "mcp__calc__run_calculation"
       ]
     },
     "calendar_agent": {
@@ -430,7 +436,8 @@
         "list_files",
         "datetime_arithmetic",
         "read_shared_facts",
-        "share_finding"
+        "share_finding",
+        "mcp__calc__run_calculation"
       ]
     },
     "notification_agent": {

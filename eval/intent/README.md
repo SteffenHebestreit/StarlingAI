@@ -49,7 +49,9 @@ label measures the labeller, not the model.
   questions answered from stable general knowledge with no tool. That covers a concept, a definition, a
   calculation on the numbers given, a joke, and general advice that depends on no current product. A
   converse request always has domain `other`, deliverable `none`, source_sensitive `no` and decision
-  `answer_direct`, and `other` is used for nothing else.
+  `answer_direct`, and `other` is used for nothing else. A calculation stays here because the readout
+  asks what a request is, not who works it out: that is the calculator, by the main prompt and
+  `orchestration.calculationGuard`.
 - `GATHER`: find, look up, read, diagnose or analyse. When the content must first be found, the mode is
   GATHER even if the user wants it as a table ("a table of the opening hours of …" is GATHER,
   data_table). Reading the user's own mail, calendar, files, logs or systems is GATHER too.

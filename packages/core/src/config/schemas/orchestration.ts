@@ -169,17 +169,27 @@ export const OrchestrationSchema = z.object({
    *  institution, a mis-stated law, or a confidently-wrong account of how a PARTICULAR real system
    *  works carries zero fact-shape tokens (audit 57c99128: a tool-free "how does the Danish deposit
    *  system work" answer named the wrong operator with no numbers the counter could see, so the guard
-   *  never fired). When true, on a substantial tool-free ungrounded draft that the structural tier did
-   *  NOT already flag, a cheap routing-tier LLM judge (ungrounded-claim-judge.ts) reads the question +
+   *  never fired). When true, on a substantial tool-free ungrounded draft, a cheap routing-tier LLM judge (ungrounded-claim-judge.ts) reads the question +
    *  draft and decides whether it asserts SPECIFIC unverified external-world facts; if so it reuses the
-   *  same reject → autoResearchOnRefusal → grounded-synthesis path (never dead-ends). Bounded: fires
-   *  ONLY when the structural tier passed AND the draft clears the same 400-char floor, uses the routing
-   *  (cheap) tier, and fail-SAFE falls back to structural-only on any judge error/parse miss. This is
+   *  same reject → autoResearchOnRefusal → grounded-synthesis path (never dead-ends). The
+   *  judge is asked when the counter fired as well, and its "no" overrules it: a count of numbers takes
+   *  a recipe or the person's own arithmetic for recited facts. Bounded: fires ONLY when the draft
+   *  clears the same 400-char floor, uses the routing (cheap) tier, and fail-SAFE falls back to the
+   *  counter's answer on any judge error/parse miss. This is
    *  the semantic "validate the assumptions" signal the de-lex removed with the sourceSensitive flag —
    *  reasons about the draft in ANY language, no keyword table. Default OFF — adds one routing-tier call
    *  per risky tool-free draft AND can convert a legitimate direct answer into a delegation (latency), so
    *  pass^k-gated alongside ungroundedFactualAnswerGuard. */
   semanticUngroundedFactualGuard: z.boolean().default(false),
+  /** THE MODEL DOES NOT CALCULATE (agent/calculation-guard.ts). The prompts send every calculation to
+   *  the `calculator` agent, which writes a function and runs it in the calculation service
+   *  (docker/calc-mcp, MCP server `calc`). When true, an answer that skipped it is caught: a figure
+   *  nothing in the run contains is read by a routing-tier judge (decision point calculated_draft),
+   *  and when it was worked out, the main assistant's draft is replaced by a delegation to the
+   *  calculator, once a turn, and a specialist that holds the service is sent back to it, once a run.
+   *  An answer without such figures costs nothing. Without the agent, or while the service is not
+   *  connected, the draft stands. Default OFF: a deployment needs the service first. */
+  calculationGuard: z.boolean().default(false),
   /** UP-FRONT source-sensitivity classifier. The two ungrounded guards above are POST-DRAFT: the
    *  model drafts a tool-free answer, it streams to the user, and only THEN is it rejected and
    *  research forced — so the user sees "answer, then research" (audit a75e1c26 follow-up). When

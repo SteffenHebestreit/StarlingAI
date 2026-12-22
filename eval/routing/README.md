@@ -287,15 +287,15 @@ pnpm --filter @starlingai/core routing:prerouter -- --cases eval/routing/live-ca
 ```
 
 `--cases` may be given more than once: the files are read in order and scored as one corpus, and an
-id used in two of them is refused. The last line adds `none-cases.example.jsonl` to the live cases: 79
-synthetic messages (40 German, 39 English) whose right answer is no specialist. They fall into three kinds,
+id used in two of them is refused. The last line adds `none-cases.example.jsonl` to the live cases: 75
+synthetic messages (38 German, 37 English) whose right answer is no specialist. They fall into three kinds,
 tagged:
 
-- `direct-answer`: small talk, the assistant itself, a concept, a calculation, a short rewrite;
+- `direct-answer`: small talk, the assistant itself, a concept, a short rewrite;
 - `clarify`: the goal or the input is missing;
 - `multi-step-chain`: two short steps for two different specialists.
 
-Without them the "none" rows below are empty. Why 79: a flawless answerer on n none cases reaches a
+Without them the "none" rows below are empty. Why 75: a flawless answerer on n none cases reaches a
 Wilson lower bound of n / (n + 1.96²). Stage 1 waits for 0.95, which takes 73 cases, so with the 47 of
 the first draft (at most 0.924) the stage would have failed on the count alone.
 

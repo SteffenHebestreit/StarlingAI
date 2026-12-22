@@ -161,6 +161,8 @@ services:
       - starlingai-app
       # The automation browser's network (browser-vnc, the Playwright MCP server, this gateway).
       - starlingai-browser
+      # The calculation service's network: calc-mcp and this gateway, nothing else.
+      - starlingai-calc
     extra_hosts:
       - "host.docker.internal:host-gateway"  # Access LM Studio on host
     # The gateway waits on its datastores (Postgres + Redis + the graph/telemetry
@@ -386,6 +388,33 @@ services:
           memory: 2g
     networks:
       - starlingai-internal
+
+  calc-mcp:
+    # The calculation service (docker/calc-mcp) behind mcp__calc__run_calculation: runs a Python
+    # function the model has written and returns what it computes. Model-written code, so it is
+    # kept apart further than the other sidecars: a network of its own that only the gateway joins
+    # (starlingai-internal holds the databases and the Docker proxy), no capabilities, nothing
+    # writable, and each function in a process that has no sockets, files or child processes
+    # (calc_mcp/child.py). It refuses to start when that lock does not hold, and without its
+    # token (`pnpm sai setup` or `sai start` generates it).
+    build:
+      context: ./docker/calc-mcp
+    image: starlingai/calc-mcp:dev
+    restart: unless-stopped
+    environment:
+      - CALC_MCP_TOKEN=${SAI_CALC_MCP_TOKEN:-}
+      - TZ=${TZ:-Europe/Berlin}
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    # A share, not a limit: it gives way when the processor is busy and is not held back when it is idle.
+    cpu_shares: 512
+    mem_limit: 2560m
+    networks:
+      - starlingai-calc
 
   # ── Document RAG: engram graph-RAG + its Neo4j (GDS) + a TEI reranker ───────
   # Attached/uploaded files are extracted to Markdown by fastapi-mcp-template,
@@ -1122,6 +1151,10 @@ networks:
     driver: bridge
   starlingai-pentest:
     driver: bridge    # External internet access allowed for active scanning
+  # calc-mcp runs functions the model has written: only the gateway shares its network.
+  starlingai-calc:
+    driver: bridge
+    internal: true
   # The automation browser's network: browser-vnc, the Playwright MCP server the gateway starts
   # on it, the gateway and browser-egress — no datastore, sidecar or control plane. Internal: the
   # browser's only way out is browser-egress. Named (no project prefix) because the MCP server is

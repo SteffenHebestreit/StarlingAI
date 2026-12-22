@@ -15,6 +15,7 @@ import { FILES_META, TIME_ZONE_META, fileArguments, keepCarriedOutputs, prepareC
 import { personalMetaFor } from "./personal-meta.js";
 import { registerTool, unregisterTool, warmToolEmbeddings, type ToolContext, type ToolResult } from "../tools/registry.js";
 import { resolveWorkspaceWritePath } from "../tools/workspace-path.js";
+import { requiresSandbox } from "../guardrails/tool-tiers.js";
 import { decodesWithinDeclaredSize, readImageHeaderSize } from "../multimodal/image-generation.js";
 import { getConfig } from "../config/loader.js";
 import { currentRequestContext } from "../runtime/request-context.js";
@@ -43,6 +44,7 @@ export async function initMcpServers(): Promise<void> {
 
 export async function syncMcpServers(): Promise<void> {
   cancelFailedServerRetry();
+  _connectedAlone = undefined;
   markRuntimeComponentAttempt("mcp");
   try {
     const config = getConfig();
@@ -131,6 +133,7 @@ export async function syncMcpServers(): Promise<void> {
 
 export async function shutdownMcpServers(): Promise<void> {
   cancelFailedServerRetry();
+  _connectedAlone = new Set();
   // The per-person browser contexts first: each saves its logins as it closes, the part a
   // shutdown cut short would lose.
   await drainBrowserContextPool();
@@ -239,6 +242,15 @@ async function screenshotOfDrawnWindow(
 // ─── Tool bridge ─────────────────────────────────────────────────────────────
 
 /**
+ * What a tool that runs a program reports about the run, as the built-in ones do (tools/shell.ts):
+ * the answer of a server whose tool is marked `requiresSandbox` means the program ran, and a run
+ * that answered with an error produced nothing. Empty for every other tool.
+ */
+function ranProgram(toolName: string, outputChars: number): { programOutputChars?: number } {
+  return requiresSandbox(toolName) ? { programOutputChars: outputChars } : {};
+}
+
+/**
  * Registers a bridged MCP tool as a native StarlingAI tool.
  * Tool name format: mcp__<serverName>__<toolName>
  * e.g.  mcp__playwright__browser_navigate, mcp__docker_gateway__node_code_sandbox
@@ -311,7 +323,7 @@ function _registerBridgedTool(
               // answer to work from.
               if (result.isError) {
                 const reason = parts.map((part) => (part.type === "text" ? part.text ?? "" : "")).join("\n").trim();
-                return { success: false as const, output: "", error: reason || `${mcpToolName} failed without saying why.`, metadata: { mcpServer: serverName, mcpTool: mcpToolName } };
+                return { success: false as const, output: "", error: reason || `${mcpToolName} failed without saying why.`, metadata: { mcpServer: serverName, mcpTool: mcpToolName, ...ranProgram(safeName, 0) } };
               }
               let rest = parts;
               const notes: string[] = [];
@@ -328,7 +340,7 @@ function _registerBridgedTool(
               return {
                 success: true as const,
                 output: [output, ...notes].filter(Boolean).join("\n"),
-                metadata: { mcpServer: serverName, mcpTool: mcpToolName, ...(all.length > 0 ? { artifacts: all } : {}) },
+                metadata: { mcpServer: serverName, mcpTool: mcpToolName, ...ranProgram(safeName, output.trim().length), ...(all.length > 0 ? { artifacts: all } : {}) },
               };
             },
             SpanKind.CLIENT,
@@ -436,13 +448,44 @@ const MCP_RECONNECT_THROTTLE_MS = 10_000;
  * caller of a server goes through here, the bridged mcp__<server>__* tools and the gateway's own
  * browser tools alike (tools/multimodal.ts callPlaywrightTool). A person's own browser context
  * (browser.isolation "per-user") is reconnected by its pool instead (mcp/browser-pool.ts).
+ *
+ * A server that does not answer now is torn down with its tools, so no later call can bring it back:
+ * it goes to the retry a server gets that was missing at boot. One call that met the calculation
+ * service during its restart would have left every calculation without it until the next gateway start.
  */
 export async function reconnectAfterFailedCall(serverName: string): Promise<McpClientConnection | null> {
   if (!getConfig().mcp?.autoReconnect) return null;
   const last = _reconnectThrottle.get(serverName) ?? 0;
   if (Date.now() - last < MCP_RECONNECT_THROTTLE_MS) return null;
   _reconnectThrottle.set(serverName, Date.now());
-  return reconnectServer(serverName);
+  const conn = await reconnectServer(serverName);
+  if (!conn && unconnectedServers().includes(serverName)) {
+    markRuntimeComponentSuccess(
+      "mcp",
+      { connected: _connections.size, failed: unconnectedServers().length, servers: [..._connections.keys()] },
+      { healthy: false, error: `${serverName} did not reconnect after a failed tool call` },
+    );
+    // From the start, also when the retry for another server is pending: that one may have been waiting
+    // for hours and be at five minutes, and a service that restarts is back within seconds.
+    _retryRound = 0;
+    scheduleFailedServerRetry();
+  }
+  return conn;
+}
+
+/**
+ * Connect one configured server and leave the others alone, for a process that runs turns without the
+ * gateway's fleet (the harness lab): a sync there would first remove the live gateway's own browser
+ * container (cleanupConfiguredDockerMcpContainers). Whether it is connected afterwards. Tried and
+ * failed is recorded as such, so an agent that works only with its tools is not offered.
+ */
+export async function connectConfiguredMcpServer(name: string, why: string): Promise<boolean> {
+  _connectedAlone?.add(name);
+  markRuntimeComponentAttempt("mcp");
+  const connected = await reconnectServer(name, why) !== null;
+  const state = { connected: _connections.size, failed: connected ? 0 : 1, servers: [..._connections.keys()] };
+  markRuntimeComponentSuccess("mcp", state, connected ? undefined : { healthy: false, error: `${name} did not connect` });
+  return connected;
 }
 
 /**
@@ -514,10 +557,18 @@ function scheduleFailedServerRetry(): void {
   _retryTimer.unref?.();
 }
 
-/** The configured autoStart servers that have no connection. */
+/**
+ * The servers connected one by one (connectConfiguredMcpServer) in a process that has not synced the
+ * fleet; undefined once it has. The retry keeps to them: without it, one call of the harness lab that
+ * met the calculation service during its restart had the lab start every server of the gateway, the
+ * browser containers among them.
+ */
+let _connectedAlone: Set<string> | undefined = new Set();
+
+/** The configured autoStart servers this process is to have and has no connection to. */
 function unconnectedServers(): string[] {
   return Object.entries(getConfig().mcp?.servers ?? {})
-    .filter(([name, cfg]) => cfg.autoStart && !_connections.has(name))
+    .filter(([name, cfg]) => cfg.autoStart && !_connections.has(name) && (_connectedAlone?.has(name) ?? true))
     .map(([name]) => name);
 }
 

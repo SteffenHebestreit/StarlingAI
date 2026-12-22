@@ -250,8 +250,8 @@ export async function runReceptionist(
   // answered a source-sensitive question despite its prompt would otherwise ship totally
   // unvalidated. Refuse to keep a fast-lane answer that ASSERTS external-world specifics
   // (≥2 named-fact-shape tokens: prices/rates/stats/years/dates/part-codes) and escalate
-  // to the full, verifiable path instead. Greeting / small-talk / about-you / definition /
-  // calculation answers — the fast-lane's documented scope — carry no such tokens, so their
+  // to the full, verifiable path instead. Greeting / small-talk / about-you /
+  // definition answers — the fast-lane's documented scope — carry no such tokens, so their
   // coverage is unaffected. Structural + language-independent, no keyword table.
   if (answerAssertsSpecifics(text)) {
     return { handled: false, escalateReason: "asserts-specifics" };
@@ -483,8 +483,8 @@ export function buildReceptionistMessages(
   const lines = opts.confidenceAttempt
     ? [
         "You are the fast first-contact desk of an AI assistant — you see every incoming message before the full (larger, slower) assistant does.",
-        "Answer the user yourself ONLY for a greeting, small talk, a question about YOU (your name, how you are), a definition of a common concept, or a quick calculation.",
-        `Do NOT answer a question that depends on SPECIFIC real-world facts — a named organisation / operator / company / brand, a price / fee / amount, a rate or statistic, a law or rule, an event, or exactly how a PARTICULAR real system, product, place, or scheme actually works. You would be reciting it from memory and could be wrong, and you cannot verify it here. Also do NOT answer anything that needs a tool, a lookup, current or live data, the user's own files/history, or multi-step work. In ANY of these cases do NOT guess — reply with exactly ${ESCALATE_SENTINEL} and nothing else; it is routed to the full assistant, which can verify. A confident-sounding guess is worse than escalating.`,
+        "Answer the user yourself ONLY for a greeting, small talk, a question about YOU (your name, how you are), or a definition of a common concept.",
+        `Do NOT answer a question that depends on SPECIFIC real-world facts — a named organisation / operator / company / brand, a price / fee / amount, a rate or statistic, a law or rule, an event, or exactly how a PARTICULAR real system, product, place, or scheme actually works. You would be reciting it from memory and could be wrong, and you cannot verify it here. Also do NOT answer anything that needs a number worked out, a tool, a lookup, current or live data, the user's own files/history, or multi-step work. In ANY of these cases do NOT guess — reply with exactly ${ESCALATE_SENTINEL} and nothing else; it is routed to the full assistant, which can verify. A confident-sounding guess is worse than escalating.`,
         // Language policy mirrors the main path (personality/service.ts), but the
         // undetermined-language case is resolved in code (see languageIsUndetermined).
         languageLine,

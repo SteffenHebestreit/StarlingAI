@@ -57,6 +57,8 @@ const GRANTABLE_TOOLS = new Set([
   // Totals, counts and extremes over a web table, computed instead of added up by the model.
   // Tier 0; its "tab" source needs a page-driving browser tool granted beside it.
   "web_table",
+  // Any other calculation: the agent writes the function, the calculation service runs it.
+  "mcp__calc__run_calculation",
   "list_knowledge_bases", "search_knowledge_base",
   // ComfyUI node workflows: a temporary agent for an ad-hoc pipeline (upscale a folder, a
   // ControlNet pass, a LoRA test) builds and runs it without a permanent ComfyUI specialist.

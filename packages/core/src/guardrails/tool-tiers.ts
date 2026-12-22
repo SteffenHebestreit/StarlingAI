@@ -1125,6 +1125,16 @@ const TOOL_TIER_MAP: Readonly<Record<string, ToolTierDef>> = Object.freeze({
     requiresPerCallApproval: false,
     requiresSandbox: false,
   },
+  // The calculation service (docker/calc-mcp): model-written code, but in a process without network,
+  // files or child processes, so it can change nothing and needs nobody's consent. requiresSandbox
+  // makes its calls count as executions (agent/delegated-run-record.ts): a run whose calculations all
+  // failed has the figures it states anyway masked.
+  mcp__calc__run_calculation: {
+    tier: ToolTier.ZERO_READ_ONLY,
+    description: "Run a calculation written as a Python function in an isolated process and return its result (calculation service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: true,
+  },
   // The PDF service (docker/pdf-mcp), its files carried with each call (mcp/carry-files.ts). Every
   // tool that changes a document writes a new file under generated/ and leaves its input as it was,
   // so they are workspace writes. Signing is the person's signature on a document: each one asks.
