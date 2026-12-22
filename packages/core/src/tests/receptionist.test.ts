@@ -285,9 +285,9 @@ describe("receptionist — micro-call", () => {
       // In the deciding prompt this line cost up to a third of the hand-ons (askFrontDesk).
       const text = (messages: Array<{ content: unknown }>) => String(messages[0]!.content);
       for (const confidenceAttempt of [false, true]) {
-        expect(text(buildReceptionistMessages("hi", { confidenceAttempt }))).not.toMatch(/Address the user|informal/);
+        expect(text(buildReceptionistMessages("hi", { confidenceAttempt }))).not.toMatch(/address them|informal/);
       }
-      expect(text(buildReceptionistWordingMessages("hi"))).toContain("Address the user the way their message addresses you, informally or formally (du or Sie, tu or vous). If it shows neither, use the informal form (du, tu).");
+      expect(text(buildReceptionistWordingMessages("hi"))).toContain("If the user's message addresses you formally (Sie, Ihnen, vous), address them formally too, also when you return a wish. Otherwise use the informal form (du, tu).");
     });
 
     it("gives the wording prompt the language, framing, name, context and question the desk has", () => {

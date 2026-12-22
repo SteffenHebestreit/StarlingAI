@@ -273,9 +273,8 @@ export async function runReceptionist(
  * address the user, it answered requests it had handed on before (harness lab 2026-12-22: 55 of 64
  * handed on without the line, 37 to 45 with it, wherever it stood), and at times wrote its reasoning
  * out as the reply. Measured on the desk's whole path, one call against two: requests handed on
- * 72 of 90 against 88, the user's own form of address (or the informal one where the message shows
- * none) 31 of 60 against 60, for about 0.8 s more on a small-talk turn. A message that is handed on
- * costs no second call.
+ * 72 of 90 against 88, a message that says du or shows no form answered informally 31 of 60 against
+ * 60, for about 0.8 s more on a small-talk turn. A message that is handed on costs no second call.
  */
 export async function askFrontDesk(userMessage: string, ask: {
   complete: CompleteFn;
@@ -453,9 +452,13 @@ export function buildReceptionistWordingMessages(userMessage: string, opts: Rece
   return deskMessages([
     "You are an AI assistant. The user's message is a greeting, thanks, a goodbye, small talk or a question about you (your name, how you are). Reply to it in ONE short, friendly sentence, without saying what you can do.",
     deskLanguageLine(userMessage, opts),
-    // The example words are what makes the last clause hold: without them a message that shows no
-    // form was answered formally 9 times in 12.
-    "Address the user the way their message addresses you, informally or formally (du or Sie, tu or vous). If it shows neither, use the informal form (du, tu).",
+    // Formal first and the words on the wish belong together: with only one of the two, a wish
+    // returned to someone who says Sie still slipped into du ("Dir auch einen schönen Feierabend!").
+    // "The way their message addresses you, informally or formally" answered 27 formal messages
+    // informally in 29 of 325 replies, this line in 3 of 325, all three to one Italian message.
+    // Dutch "u" is answered with "je" by either. The example words stay: a sentence without them,
+    // tried in the deciding prompt, answered a message that shows no form formally 9 times in 12.
+    "If the user's message addresses you formally (Sie, Ihnen, vous), address them formally too, also when you return a wish. Otherwise use the informal form (du, tu).",
     `If the message is anything else, such as a request or a question about what you can do or help with, reply with exactly ${ESCALATE_SENTINEL} and nothing else.`,
     ...deskIdentityLines(opts),
   ], userMessage, opts);
