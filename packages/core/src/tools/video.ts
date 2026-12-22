@@ -24,6 +24,7 @@ import {
   describeVideoDuration,
   describeVideoTierChoices,
   expectedVideoRenderSeconds,
+  ordersVideoByItself,
   orientationOfSize,
   parseVideoSize,
   requestVideoGeneration,
@@ -33,6 +34,7 @@ import {
   videoGenerationConfigured,
   videoModelForTier,
   videoModelHasSound,
+  videoQualityAskedFor,
   videoSizeBoundsError,
   videoTierChoices,
   type VideoGenerationConfig,
@@ -43,7 +45,7 @@ import {
 import { writeSharedFact } from "../swarm/memory.js";
 import { deriveSharedSessionId } from "./memory.js";
 import { readWorkspaceBinaryFile, type WorkspaceBinaryFile } from "./multimodal.js";
-import { registerTool, type ToolResult } from "./registry.js";
+import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "./workspace-path.js";
 
 const log = childLogger("tool:video");
@@ -78,6 +80,40 @@ async function publishVideoArtifact(sessionId: string | undefined, relativePath:
   } catch {
     // Nothing here is worth failing a finished clip for.
   }
+}
+
+/**
+ * The tier of the last clip of each conversation (root session), so "again, but longer" after a clip
+ * the person asked to have sound keeps its sound although this turn's words do not say it again.
+ * In-process only: after a restart "the video again, but longer" goes by its own words. Kept out of the shared
+ * facts, which every agent's prompt and the final answer see.
+ */
+const lastClipTier = new Map<string, VideoGenerationTier>();
+const LAST_CLIP_TIER_MAX = 500;
+
+function rememberClipTier(sessionId: string | undefined, tier: VideoGenerationTier): void {
+  if (!sessionId) return;
+  const conversation = deriveSharedSessionId(sessionId);
+  lastClipTier.delete(conversation);
+  lastClipTier.set(conversation, tier);
+  if (lastClipTier.size > LAST_CLIP_TIER_MAX) {
+    const oldest = lastClipTier.keys().next().value;
+    if (oldest !== undefined) lastClipTier.delete(oldest);
+  }
+}
+
+/**
+ * Whether the quality tier this call asked for is the agent's own idea: the person's own words this
+ * turn order a video (ordersVideoByItself) and ask for nothing that tier is for (videoQualityAskedFor),
+ * no picture is animated, and the last clip of the conversation was not a quality clip either. For a
+ * reply ("ja, bitte"), and without the person's words (a scene, a workflow, the API), the agent's
+ * choice stands.
+ */
+function qualityNotAskedFor(config: VideoGenerationConfig, ctx: ToolContext, animatesPicture: boolean): boolean {
+  if (animatesPicture) return false;
+  const words = [ctx.turnUserWords?.opening ?? "", ...(ctx.turnUserWords?.midTurn ?? [])].join("\n");
+  if (!ordersVideoByItself(words) || videoQualityAskedFor(config, words)) return false;
+  return lastClipTier.get(deriveSharedSessionId(ctx.sessionId)) !== "quality";
 }
 
 const GENERATE_VIDEO_DESCRIPTION =
@@ -186,7 +222,9 @@ registerTool({
           + " renders sound and speech, and keeps much closer to a `startImage` (the fast engine drifts away from"
           + " the picture after the first second). Choose 'quality' when the user wants sound, music, speech or"
           + " dialogue, when they want a picture animated, or when they name that engine or ask for the best"
-          + " quality; otherwise 'fast'. A user who names an engine gets exactly that one; if it fails, say so —"
+          + " quality; otherwise 'fast'. These two are all a video has: generate_image's 'balanced' is not one."
+          + " 'quality' that the user's own words do not ask for renders on 'fast' (the output says so)."
+          + " A user who names an engine gets exactly that one; if it fails, say so —"
           + " never render on the other one and present it as what they asked for.",
       },
       model: {
@@ -245,7 +283,14 @@ registerTool({
       const known = (VIDEO_GENERATION_TIERS as readonly string[]).includes(statedTier)
         && Boolean(videoModelForTier(config, statedTier as VideoGenerationTier));
       if (!known) {
-        return fail(`Unknown tier "${statedTier}". This deployment has: ${describeVideoTierChoices(config)}. Nothing was rendered.`);
+        // Live, 2026-12-21: "balanced" (a picture tier) was refused, and the retry took "quality", the
+        // slow tier with sound, for a clip that asked for neither. Say which tier the retry is.
+        const pictureTier = statedTier === "balanced" ? " - that is a picture tier of generate_image, not a video tier" : "";
+        const retry = videoModelForTier(config, "quality")
+          ? " Call again without `tier` for the fast default; 'quality' only when the user's own words ask for sound,"
+            + " music, speech, the best quality or that engine, or a picture is animated."
+          : " Call again without `tier`.";
+        return fail(`Unknown tier "${statedTier}"${pictureTier}. This deployment has: ${describeVideoTierChoices(config)}. Nothing was rendered.${retry}`);
       }
       tier = statedTier as VideoGenerationTier;
     }
@@ -283,6 +328,16 @@ registerTool({
         return fail(`startImage is ${(startImage.bytes.byteLength / 1048576).toFixed(1)} MB; the video service takes at most 20 MB. Make it smaller first (transform_image resize). Nothing was rendered.`);
       }
       startImageSize = readImageHeaderSize(startImage.bytes);
+    }
+
+    // THE PERSON'S WORDS DECIDE THE SLOW TIER. 'quality' takes several times as long, holds the shared
+    // GPU for it, and adds sound; a call that takes it for a clip whose person asked for none of that
+    // (live 2026-12-21, see videoQualityAskedFor) renders on the fast default instead.
+    let tierChangedFrom: VideoGenerationTier | undefined;
+    if (tier === "quality" && qualityNotAskedFor(config, ctx, Boolean(startImage))) {
+      log.info({ sessionId: ctx.sessionId }, "Video tier: quality was not asked for in the user's own words, rendering on fast");
+      tierChangedFrom = tier;
+      tier = "fast";
     }
 
     const sized = resolveVideoSize(config, tier, args, startImageSize);
@@ -337,18 +392,26 @@ registerTool({
       return fail(`The clip was rendered but could not be saved to ${resolved.relativePath}: ${error instanceof Error ? error.message : String(error)}`);
     }
     await publishVideoArtifact(ctx.sessionId, resolved.relativePath);
+    rememberClipTier(ctx.sessionId, tier);
 
     const sound = result.hasAudio ? "with sound" : "no sound";
     const tookSeconds = Math.round(result.elapsedMs / 1000);
     const renderedBy = `on the ${tier} tier${engine ? ` (${engine})` : ""} in ${describeVideoDuration(tookSeconds)}`;
     const notes: string[] = [];
+    if (tierChangedFrom) {
+      notes.push(`this call asked for tier '${tierChangedFrom}', but the user's own words ask for nothing it is for`
+        + " (sound, music, speech, the best quality, that engine or a picture animated), so the clip rendered on"
+        + " the fast default and is silent. This is the clip they asked for: report it, and do not render it again.");
+    }
     if (requestedExtension && requestedExtension !== ".mp4") {
       notes.push(`${requestedExtension} cannot be produced here, so the file is .mp4: use this path, the one you asked for does not exist.`);
     }
     if (!result.hasAudio && videoModelHasSound(config, result.model)) {
       notes.push("the engine renders sound, but this clip came back without a sound track.");
     }
-    if (result.hasAudio === false && /\b(sound|music|speaks?|says|voice|dialog|ton|musik|sprich|sagt|stimme)\b/i.test(prompt) && !videoModelHasSound(config, result.model)) {
+    // Not after the tier was changed above: the person asked for no sound, and "tier 'quality' renders
+    // sound" would only send the agent to render the clip a second time.
+    if (!tierChangedFrom && result.hasAudio === false && /\b(sound|music|speaks?|says|voice|dialog|ton|musik|sprich|sagt|stimme)\b/i.test(prompt) && !videoModelHasSound(config, result.model)) {
       notes.push(`the prompt asks for sound, but ${engine ?? "this engine"} renders none: the clip is silent. Say so; tier 'quality' renders sound.`);
     }
     if (startImage && tier === "fast") {
@@ -378,6 +441,7 @@ registerTool({
         ...(result.seed !== undefined ? { seed: result.seed } : {}),
         model: result.model,
         tier,
+        ...(tierChangedFrom ? { tierChangedFrom } : {}),
         ...(engine ? { engine } : {}),
         elapsedMs: result.elapsedMs,
         expectedSeconds,
