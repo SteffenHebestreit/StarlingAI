@@ -189,23 +189,38 @@ export function describeVideoTierChoices(config: VideoGenerationConfig): string 
  * noises, a voice), the best quality, or the slower engine by name. A picture to animate is the fourth
  * reason; the tool sees that from its startImage, not from words.
  *
- * Generous on purpose. A word matched by mistake only leaves the tier to the agent, as before this check
- * existed; a word missed renders a clip the person wanted with sound on the silent engine. "Ohne Ton",
- * "no sound" and the like are taken out first: they ask for the opposite.
+ * NO WORD LIST HAS THE LAST WORD HERE. It decides only whether generate_video asks the agent back before a
+ * render (tools/video.ts, tierQuestion); the agent, which reads the conversation, answers. A word matched
+ * or missed by mistake costs one step. "Ohne Ton", "no sound" and the like are taken out first: they ask
+ * for the opposite. "Das Video hat keinen Ton" does not: it says that sound is missing.
  *
  * Live, 2026-12-21: for "Erstelle einen kurzen Clip (2 Sekunden) von Wellen, die bei Sturm an einen Felsen
  * schlagen" image_creator first asked for tier "balanced" (a picture tier), and after that was refused
  * chose "quality": a clip with sound nobody asked for, 2.3 minutes instead of about 47 seconds.
  */
-const NEGATED_SOUND =
-  /\b(?:ohne|keine?[nmrs]?|no|without|sans|sin|senza|nicht\s+mit)\s+(?:\w+\s+)?\w*(?:ton|t[öo]ne|sound\w*|audio|musik|music|ger[äa]usch\w*|stimmen?|voice\w*|sprache|sonido|son)\b/gi;
+const NEGATABLE_SOUND = String.raw`\w*(?:ton|t[öo]ne|sound\w*|audio|musik|music|ger[äa]usch\w*|stimmen?|voice\w*|sprache|sonido|son)\b`;
+const NEGATED_SOUND = new RegExp(
+  // "Nicht ohne Ton" and "not without sound" ask for it.
+  String.raw`\b(?:(?<!\b(?:nicht|not|never|nie)\s+)(?:ohne|without)|keine?[nmrs]?|no|sans|sin|senza|nicht\s+mit)\s+(?:\w+\s+)?`
+    + String.raw`${NEGATABLE_SOUND}(?:\s+(?:und|oder|noch|and|or|nor)\s+${NEGATABLE_SOUND})*`,
+  "gi",
+);
+/** "Das Video hat keinen Ton", "why is it silent?", "man hört nichts": a clip without sound is the complaint. */
+const SOUND_IS_MISSING = new RegExp(
+  String.raw`\b(?:hat|hatte|ist|war|warum|wieso|has|had|is|was|why|there.s)\b[^.!?\n]{0,80}?`
+    + String.raw`\b(?:(?:keine?[nr]?|ohne|no|without)\s+(?:\w+\s+)?\w*(?:ton|sound|audio|musik|music|ger[äa]usche?)|stumm|lautlos|tonlos|silent|mute)\b`
+    + String.raw`|\b(?:h[öo]re?t?|hear)\b[^.!?\n]{0,80}?\b(?:nichts|nix|nothing)\b`,
+  "i",
+);
 /** Whole words. */
 const SOUND_WORDS_WHOLE = [
   "ton", "t[öo]ne", "t[öo]nen", String.raw`music\w*`, String.raw`song\w*`, "lied", "lieder", String.raw`melodi\w*`,
-  String.raw`vertont\w*`, String.raw`voice\w*`, String.raw`stimme\w*`, String.raw`sprech\w*`, String.raw`sprich\w*`,
-  "spricht", String.raw`sprache\w*`, String.raw`gesprochen\w*`, "sagt", "sagen", "says", "saying", String.raw`speak\w*`,
+  String.raw`verton(?:e|en|t\w*)`, String.raw`nicht\s+(?:mehr\s+)?stumm\w*`, String.raw`not\s+silent`, String.raw`voice\w*`, String.raw`stimme\w*`, String.raw`sprech\w*`, String.raw`sprich\w*`,
+  "spricht", String.raw`sprache\w*`, String.raw`gesprochen\w*`, "sagt", "sagen", "say(?!,)", "says", "saying", String.raw`speak\w*`,
   "spoken", String.raw`talk\w*`, "sing", "singt", String.raw`singen\w*`, "singing", "sings", String.raw`s[äa]nger\w*`,
   String.raw`singer\w*`, String.raw`narrat\w*`, String.raw`erz[äa]hler\w*`, "bellt", String.raw`bellend\w*`, "barking",
+  // Not the bark of a tree.
+  String.raw`(?:to|should|must|can|will|dogs?|him|it|her)\s+bark`,
   "laut", "laute[mnrs]?", "lauter", "h[öo]ren", "h[öo]rt", String.raw`h[öo]rbar\w*`, "hear", "hears", "hearing",
   String.raw`noise\w*`, String.raw`ambien\w*`, "atmo", String.raw`lippensync\w*`, String.raw`lip[- ]?sync\w*`, "vocals?",
   "beats?", String.raw`rhythm\w*`, String.raw`instrument\w*`, String.raw`orchest\w*`, "sonore?", String.raw`sonido\w*`,
@@ -214,7 +229,8 @@ const SOUND_WORDS_WHOLE = [
   "ruft", String.raw`rufen\w*`, "fragt", "antwortet", "begr[üu](?:ß|ss)t", "erz[äa]hlt", "redet", "reden",
   String.raw`fl[üu]ster\w*`, "schreit", String.raw`schreien\w*`, String.raw`br[üu]ll\w*`, "lacht", "lachen",
   String.raw`miau\w*`, String.raw`wieher\w*`, String.raw`heul\w*`, String.raw`prassel\w*`, String.raw`pl[äa]tscher\w*`,
-  String.raw`knall\w*`, String.raw`pfeif\w*`, String.raw`klingel\w*`, String.raw`jubel\w*`, "loud", "loudly",
+  // Not "knallrot".
+  String.raw`knall(?!rot|gelb|bunt|blau|gr[üu]n|pink|orange)\w*`, String.raw`pfeif\w*`, String.raw`klingel\w*`, String.raw`jubel\w*`, "loud", "loudly",
   "asks", "tells", "greets", String.raw`shout\w*`, String.raw`scream\w*`, String.raw`whisper\w*`, String.raw`yell(?:s|ing)?`,
   String.raw`laugh\w*`, String.raw`meow\w*`, "barks", String.raw`howl\w*`, String.raw`chirp\w*`, "roars?", "roaring",
   // Not "thunderstorm": that is a picture as much as a sound.
@@ -226,6 +242,10 @@ const SOUND_WORDS_TAIL = [
   String.raw`kl[äa]nge\w*`, String.raw`musik\w*`, String.raw`dialog\w*`, String.raw`gesang\w*`, String.raw`rausch\w*`,
   String.raw`knister\w*`, String.raw`zwitscher\w*`, String.raw`l[äa]rm\w*`, "erz[äa]hlstimme", "sprecherstimme",
   String.raw`donner(?!stag)\w*`, String.raw`applaus\w*`,
+  // Weihnachtslied, Kinderstimmen, Kinderlachen, but not Mitglied, applied, bestimmen or a Wasserlache.
+  "(?<!g|p|al|re|be)lied(?:er|chen)?", "(?<!be|zu|ab|ein|um)stimmen?", "songs?", String.raw`melodi\w*`,
+  "(?<!f|wasser|regen|blut|[öo]l)lachen", "gel[äa]chter", String.raw`geheul\w*`, String.raw`gebell\w*`,
+  String.raw`gebr[üu]ll\w*`, String.raw`geschrei\w*`, "prasseln", "pl[äa]tschern?", "jubel", "l[äa]uten", "zirpen",
 ];
 /** A quoted line is something to be said: Ein Mann ruft "Hallo!". */
 const QUOTED_LINE = /["„“”«»][^"„“”«»]{2,}["„“”«»]/;
@@ -236,15 +256,32 @@ const SOUND_WORDS = new RegExp([
 const QUALITY_WORDS =
   /\b(?:qualit\w*|calidad|hochwertig\w*|bestm[öo]glich\w*|best|beste[nrsm]?|feinste[nrsm]?|premium|highest|h[öo]chste[nrsm]?|so\s+gut\s+wie\s+m[öo]glich|as\s+good\s+as\s+(?:possible|it\s+gets))\b/i;
 const NOT_FAST_WORDS =
-  /\b(?:nicht\s+(?:mit\s+)?(?:die|das|den|der|dem)\s+schnell\w*|not\s+(?:with\s+)?(?:the\s+)?fast\w*|langsamere[nrsm]?\s+(?:engine|modell|stufe|variante|version)|slower\s+(?:engine|model|tier|version))\b/i;
+  /\b(?:nicht\s+(?:mit\s+)?(?:die|das|den|der|dem)\s+schnell\w*|not\s+(?:with\s+)?(?:the\s+)?fast\w*|(?:langsame(?:re)?|andere)[nrsm]?\s+(?:engine|modell|stufe)|langsamere[nrsm]?\s+(?:variante|version)|slower\s+(?:engine|model|tier|version))\b/i;
+
+/**
+ * What in the person's own words asks for something to hear, as they wrote it ("Sturmdonner", the line
+ * somebody says, or "hat keinen Ton"); undefined when nothing does, or when they ask for a clip without
+ * sound.
+ */
+export function videoSoundAskedFor(words: string): string | undefined {
+  const missing = SOUND_IS_MISSING.exec(words);
+  if (missing) return missing[0];
+  const text = words.replace(NEGATED_SOUND, " ");
+  const match = SOUND_WORDS.exec(text);
+  if (!match) return QUOTED_LINE.exec(text)?.[0];
+  // The list holds the end of a compound; quote the whole word.
+  const before = /[\p{L}\p{N}-]*$/u.exec(text.slice(0, match.index))?.[0] ?? "";
+  const after = /^[\p{L}\p{N}-]*/u.exec(text.slice(match.index + match[0].length))?.[0] ?? "";
+  return `${before}${match[0]}${after}`;
+}
 
 /**
  * Why the person's own words ask for the quality tier: "sound", "quality" or "engine" (they name the
  * slower engine or say "not the fast one"); undefined when nothing in them does.
  */
 export function videoQualityAskedFor(config: VideoGenerationConfig, words: string): "sound" | "quality" | "engine" | undefined {
+  if (videoSoundAskedFor(words)) return "sound";
   const text = words.replace(NEGATED_SOUND, " ");
-  if (SOUND_WORDS.test(text) || QUOTED_LINE.test(text)) return "sound";
   if (QUALITY_WORDS.test(text)) return "quality";
   if (NOT_FAST_WORDS.test(text)) return "engine";
   const quality = videoTierChoices(config).find((choice) => choice.tier === "quality");
@@ -256,12 +293,13 @@ export function videoQualityAskedFor(config: VideoGenerationConfig, words: strin
     if (firstWord.length >= 3) names.add(firstWord);
   }
   names.delete("");
-  return text.split(/\s+/).some((word) => names.has(normalizeName(word))) ? "engine" : undefined;
+  // "LTX-Modell" names it as "LTX" does.
+  return text.split(/\s+/).some((word) => [word, ...word.split("-")].some((part) => names.has(normalizeName(part)))) ? "engine" : undefined;
 }
 
 const NAMES_A_VIDEO = /video|clip|animation|animier|animate|film|bewegtbild/i;
 const OPENS_AS_A_REPLY =
-  /^\s*(?:ja|jo|jep|jawohl|yes|yep|yeah|sure|ok|okay|gern|gerne|klar|genau|passt|perfekt|super|nein|nee|no|bitte\s+mit)\b/i;
+  /^\s*(?:(?:oh|ah|na|au|sehr)\s+)?(?:ja|jo|jep|jawohl|yes|yep|yeah|sure|ok|okay|gern|gerne|klar|genau|passt|perfekt|super|nein|nee|no|bitte\s+mit|gute\s+idee|good\s+idea|go\s+ahead)\b/i;
 
 /**
  * Whether the message orders a video by itself, so its words alone say which tier it needs. "Ja, bitte"

@@ -36,6 +36,7 @@ import {
   videoModelHasSound,
   videoQualityAskedFor,
   videoSizeBoundsError,
+  videoSoundAskedFor,
   videoTierChoices,
   type VideoGenerationConfig,
   type VideoGenerationTier,
@@ -102,18 +103,105 @@ function rememberClipTier(sessionId: string | undefined, tier: VideoGenerationTi
   }
 }
 
+/** An answer that turns down what the question offered, or asks for silence: the question's words are not the person's. */
+const ANSWERS_NO = /^\s*(?:nein|nee|no|nope|nicht)\b|\b(?:ohne|keine?[nmrs]?|without|silent|stumm\w*|lautlos|tonlos)\b/i;
+
 /**
- * Whether the quality tier this call asked for is the agent's own idea: the person's own words this
- * turn order a video (ordersVideoByItself) and ask for nothing that tier is for (videoQualityAskedFor),
- * no picture is animated, and the last clip of the conversation was not a quality clip either. For a
- * reply ("ja, bitte"), and without the person's words (a scene, a workflow, the API), the agent's
- * choice stands.
+ * What the person said this turn about the clip; empty where nobody's words are known. An answer to
+ * ask_user comes as `(asked "<question>") <answer>`: "Ja" to "Soll das Video Ton haben?" asks for sound,
+ * "Nein" does not, and the quotes around the question are no spoken line. What they set in the picture
+ * settings says nothing about a clip.
  */
-function qualityNotAskedFor(config: VideoGenerationConfig, ctx: ToolContext, animatesPicture: boolean): boolean {
-  if (animatesPicture) return false;
-  const words = [ctx.turnUserWords?.opening ?? "", ...(ctx.turnUserWords?.midTurn ?? [])].join("\n");
-  if (!ordersVideoByItself(words) || videoQualityAskedFor(config, words)) return false;
-  return lastClipTier.get(deriveSharedSessionId(ctx.sessionId)) !== "quality";
+function turnWords(ctx: ToolContext): string {
+  const midTurn = (ctx.turnUserWords?.midTurn ?? []).flatMap((words) => {
+    if (words.startsWith("(image settings)")) return [];
+    const [, question, answer] = /^\(asked "([\s\S]*)"\) ([\s\S]*)$/.exec(words) ?? [];
+    if (question === undefined || answer === undefined) return [words];
+    return ANSWERS_NO.test(answer) ? [answer] : [question.replace(/["„“”«»]/g, " "), answer];
+  });
+  return [ctx.turnUserWords?.opening ?? "", ...midTurn].join("\n");
+}
+
+/** The runs whose tier was questioned (tierQuestion), by the turn's own words object. */
+const tierQuestioned = new WeakMap<object, Set<string>>();
+
+function tierWasQuestioned(ctx: ToolContext): boolean {
+  return Boolean(ctx.turnUserWords && tierQuestioned.get(ctx.turnUserWords)?.has(ctx.sessionId));
+}
+
+/**
+ * A tier that does not fit the person's own words comes back to the agent as a question BEFORE anything
+ * renders, once per run. Its next call decides.
+ *
+ * Both directions happened live:
+ * - 2026-12-21: 'quality' (minutes on the shared GPU, with sound) for "ein kurzer Clip von Wellen, die bei
+ *   Sturm an einen Felsen schlagen", which asks for nothing that tier is for.
+ * - 2026-12-22: a silent clip for "Ja, bitte, die Version mit Sturmdonner". The coordinator had planned to
+ *   "mux in a synthesized track", so image_creator rendered a silent clip, wrote a script that makes thunder
+ *   out of noise, and only then rendered the clip with sound.
+ *
+ * Asked and not switched: words alone do not settle it. A version that rendered every unasked 'quality' on
+ * 'fast' made "Das Video hat keinen Ton" and "mit einem Weihnachtslied" silent again, whatever the agent
+ * chose. A question put for nothing costs one step; a wrong switch cost the person their clip.
+ */
+function tierQuestion(
+  config: VideoGenerationConfig,
+  tier: VideoGenerationTier,
+  ctx: ToolContext,
+  animatesPicture: boolean,
+): { code: string; error: string } | undefined {
+  if (!ctx.turnUserWords || tierWasQuestioned(ctx)) return undefined;
+  const words = turnWords(ctx);
+  const question = tier === "quality"
+    ? unaskedQualityQuestion(config, words, ctx, animatesPicture)
+    : silentClipQuestion(config, tier, words);
+  if (!question) return undefined;
+  const runs = tierQuestioned.get(ctx.turnUserWords) ?? new Set<string>();
+  runs.add(ctx.sessionId);
+  tierQuestioned.set(ctx.turnUserWords, runs);
+  return question;
+}
+
+/** A silent clip for a person whose words ask for something to hear. */
+function silentClipQuestion(config: VideoGenerationConfig, tier: VideoGenerationTier, words: string): { code: string; error: string } | undefined {
+  const chosen = videoModelForTier(config, tier);
+  const quality = videoModelForTier(config, "quality");
+  if (!chosen || !quality || videoModelHasSound(config, chosen) || !videoModelHasSound(config, quality)) return undefined;
+  const heard = videoSoundAskedFor(words);
+  if (!heard) return undefined;
+  const engine = videoEngineLabel(config, "quality");
+  return {
+    code: "sound_asked_for",
+    error: `Not rendered, nothing has run yet: the user's own words ask for something to hear (${heard}), and tier '${tier}' renders a SILENT clip.`
+      + ` Call again with tier 'quality'${engine ? ` (${engine})` : ""}: it renders the sound into the clip, so describe the sound in the`
+      + " prompt. Render no silent clip first and make no audio track yourself (no script, no ffmpeg), also when your task"
+      + " describes that way. If that is not about sound (text shown in the picture, a title, a colour, a figure of speech),"
+      + ` or the user wants this clip without sound, call again with tier '${tier}'.`,
+  };
+}
+
+/**
+ * The slow tier as the agent's own idea: the person's words this turn order a video (ordersVideoByItself)
+ * and ask for nothing that tier is for (videoQualityAskedFor), no picture is animated, and the last clip of
+ * the conversation was not a quality clip either. A reply ("ja, bitte") is the agent's to read.
+ */
+function unaskedQualityQuestion(
+  config: VideoGenerationConfig,
+  words: string,
+  ctx: ToolContext,
+  animatesPicture: boolean,
+): { code: string; error: string } | undefined {
+  if (animatesPicture || !ordersVideoByItself(words) || videoQualityAskedFor(config, words)) return undefined;
+  if (lastClipTier.get(deriveSharedSessionId(ctx.sessionId)) === "quality") return undefined;
+  const engine = videoEngineLabel(config, "quality");
+  return {
+    code: "quality_not_asked_for",
+    error: "Not rendered, nothing has run yet: tier 'quality' takes several times as long on a GPU others wait for, and the"
+      + ` user's message names nothing it is for: sound, music, speech, the best quality${engine ? ` or ${engine}` : ""}. A`
+      + " beautiful or cinematic look is no reason: 'fast' renders that too. Call again with tier 'fast', the default, and"
+      + " leave sound out of the prompt. Only if the user does want one of these, in other words or earlier in the"
+      + " conversation, call again with tier 'quality'.",
+  };
 }
 
 const GENERATE_VIDEO_DESCRIPTION =
@@ -223,7 +311,8 @@ registerTool({
           + " the picture after the first second). Choose 'quality' when the user wants sound, music, speech or"
           + " dialogue, when they want a picture animated, or when they name that engine or ask for the best"
           + " quality; otherwise 'fast'. These two are all a video has: generate_image's 'balanced' is not one."
-          + " 'quality' that the user's own words do not ask for renders on 'fast' (the output says so)."
+          + " A tier that does not fit the user's own words comes back once as a question, before anything renders."
+          + " 'quality' renders the sound INTO the clip: never render a silent clip first to add a track to it."
           + " A user who names an engine gets exactly that one; if it fails, say so —"
           + " never render on the other one and present it as what they asked for.",
       },
@@ -330,14 +419,10 @@ registerTool({
       startImageSize = readImageHeaderSize(startImage.bytes);
     }
 
-    // THE PERSON'S WORDS DECIDE THE SLOW TIER. 'quality' takes several times as long, holds the shared
-    // GPU for it, and adds sound; a call that takes it for a clip whose person asked for none of that
-    // (live 2026-12-21, see videoQualityAskedFor) renders on the fast default instead.
-    let tierChangedFrom: VideoGenerationTier | undefined;
-    if (tier === "quality" && qualityNotAskedFor(config, ctx, Boolean(startImage))) {
-      log.info({ sessionId: ctx.sessionId }, "Video tier: quality was not asked for in the user's own words, rendering on fast");
-      tierChangedFrom = tier;
-      tier = "fast";
+    const question = tierQuestion(config, tier, ctx, Boolean(startImage));
+    if (question) {
+      log.info({ sessionId: ctx.sessionId, tier, code: question.code }, "Video tier does not fit the user's own words: asked back once, nothing rendered");
+      return { ...fail(question.error), metadata: { code: question.code, tier, heldBack: true } };
     }
 
     const sized = resolveVideoSize(config, tier, args, startImageSize);
@@ -398,20 +483,15 @@ registerTool({
     const tookSeconds = Math.round(result.elapsedMs / 1000);
     const renderedBy = `on the ${tier} tier${engine ? ` (${engine})` : ""} in ${describeVideoDuration(tookSeconds)}`;
     const notes: string[] = [];
-    if (tierChangedFrom) {
-      notes.push(`this call asked for tier '${tierChangedFrom}', but the user's own words ask for nothing it is for`
-        + " (sound, music, speech, the best quality, that engine or a picture animated), so the clip rendered on"
-        + " the fast default and is silent. This is the clip they asked for: report it, and do not render it again.");
-    }
     if (requestedExtension && requestedExtension !== ".mp4") {
       notes.push(`${requestedExtension} cannot be produced here, so the file is .mp4: use this path, the one you asked for does not exist.`);
     }
     if (!result.hasAudio && videoModelHasSound(config, result.model)) {
       notes.push("the engine renders sound, but this clip came back without a sound track.");
     }
-    // Not after the tier was changed above: the person asked for no sound, and "tier 'quality' renders
-    // sound" would only send the agent to render the clip a second time.
-    if (!tierChangedFrom && result.hasAudio === false && /\b(sound|music|speaks?|says|voice|dialog|ton|musik|sprich|sagt|stimme)\b/i.test(prompt) && !videoModelHasSound(config, result.model)) {
+    // Not after the tier was questioned: the agent chose the silent engine knowing that, and "tier 'quality'
+    // renders sound" would only send it to render the clip a second time.
+    if (!tierWasQuestioned(ctx) && result.hasAudio === false && /\b(sound|music|speaks?|says|voice|dialog|ton|musik|sprich|sagt|stimme)\b/i.test(prompt) && !videoModelHasSound(config, result.model)) {
       notes.push(`the prompt asks for sound, but ${engine ?? "this engine"} renders none: the clip is silent. Say so; tier 'quality' renders sound.`);
     }
     if (startImage && tier === "fast") {
@@ -441,7 +521,6 @@ registerTool({
         ...(result.seed !== undefined ? { seed: result.seed } : {}),
         model: result.model,
         tier,
-        ...(tierChangedFrom ? { tierChangedFrom } : {}),
         ...(engine ? { engine } : {}),
         elapsedMs: result.elapsedMs,
         expectedSeconds,

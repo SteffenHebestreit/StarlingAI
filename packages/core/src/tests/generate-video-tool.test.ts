@@ -70,7 +70,8 @@ describe("generate_video", () => {
     pollIntervalMs: 1000,
   };
 
-  async function run(args: Record<string, unknown>, context: { sessionId?: string; userWords?: string } = {}) {
+  type Words = { opening: string; midTurn: string[] };
+  async function run(args: Record<string, unknown>, context: { sessionId?: string; userWords?: string; turn?: Words } = {}) {
     const { getTool } = await import("../tools/registry.js");
     const tool = getTool("generate_video");
     expect(tool).toBeDefined();
@@ -78,7 +79,9 @@ describe("generate_video", () => {
     return tool!.execute(args, {
       sessionId: context.sessionId ?? "session-video",
       workspacePath: workspace,
-      ...(context.userWords !== undefined ? { turnUserWords: { opening: context.userWords, midTurn: [] } } : {}),
+      // A turn is one object, however many calls it makes: `turn` hands the same one to several.
+      ...(context.turn ? { turnUserWords: context.turn }
+        : context.userWords !== undefined ? { turnUserWords: { opening: context.userWords, midTurn: [] } } : {}),
     });
   }
 
@@ -155,22 +158,46 @@ describe("generate_video", () => {
     expect(posts[0]!["model"]).toBe("video-ltx");
   });
 
-  it("renders a quality clip the user's own words did not ask for on the fast engine, and says so", async () => {
-    const { posts } = service();
+  it("asks back once when the user's own words name nothing the slow tier is for, before anything is sent", async () => {
+    const { posts, fetchMock } = service();
     // The live case of 2026-12-21: after "balanced" was refused the retry took "quality", with sound.
-    const result = await run(
-      { prompt: "Storm waves crash against a rock, spray flies high. Sound: roaring surf and wind.", tier: "quality", seconds: 2 },
-      { sessionId: "session-storm", userWords: "Erstelle einen kurzen Clip (2 Sekunden) von Wellen, die bei Sturm an einen Felsen schlagen." },
-    );
-    expect(result.success).toBe(true);
+    const turn = { opening: "Erstelle einen kurzen Clip (2 Sekunden) von Wellen, die bei Sturm an einen Felsen schlagen.", midTurn: [] };
+    const context = { sessionId: "session-storm", turn };
+    const prompt = "Storm waves crash against a rock, spray flies high. Sound: roaring surf and wind.";
+    const held = await run({ prompt, tier: "quality", seconds: 2 }, context);
+    expect(held.success).toBe(false);
+    expect(held.error).toContain("names nothing it is for: sound, music, speech, the best quality or LTX-2.5");
+    expect(held.error).toContain("Call again with tier 'fast', the default");
+    expect(held.metadata).toMatchObject({ code: "quality_not_asked_for", tier: "quality", heldBack: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const result = await run({ prompt, tier: "fast", seconds: 2 }, context);
     expect(posts).toHaveLength(1);
     expect(posts[0]).toMatchObject({ model: "video-fast", size: "1280x704", seconds: 2 });
     expect(result.output).toMatch(/^Video generated on the fast tier \(FastWan 2\.2\)/);
-    expect(result.output).toContain("this call asked for tier 'quality', but the user's own words ask for nothing it is for");
-    expect(result.output).toContain("do not render it again");
     // The note that would send the agent to render it a second time on 'quality' stays out.
     expect(result.output).not.toContain("tier 'quality' renders sound");
-    expect(result.metadata).toMatchObject({ tier: "fast", tierChangedFrom: "quality", engine: "FastWan 2.2" });
+  });
+
+  it("renders the quality clip the agent insists on: the words it was judged by are not the conversation", async () => {
+    const { posts } = service();
+    const turn = { opening: "Ein Video von einem Fuchs, und man soll den Schnee knirschen", midTurn: [] };
+    const context = { sessionId: "session-insist", turn };
+    expect((await run({ prompt: "A fox. Sound: snow crunches.", tier: "quality", seconds: 1 }, context)).success).toBe(false);
+    const result = await run({ prompt: "A fox. Sound: snow crunches.", tier: "quality", seconds: 1 }, context);
+    expect(result.output).toContain("with sound");
+    expect(posts.map((post) => post["model"])).toEqual(["video-ltx"]);
+  });
+
+  it("never asks about quality when the user complains that the sound is missing", async () => {
+    for (const [index, words] of [
+      "Das Video hat keinen Ton", "Warum ist das Video stumm?", "Ich höre nichts im Video", "The video has no sound",
+      "Mach das Video bitte nicht ohne Ton",
+    ].entries()) {
+      const { posts } = service();
+      await run({ prompt: "A fox barks.", tier: "quality", seconds: 1 }, { sessionId: `session-missing-${index}`, userWords: words });
+      expect(posts[0]?.["model"], words).toBe("video-ltx");
+    }
   });
 
   it("keeps quality when the user's own words ask for sound, the best quality or that engine", async () => {
@@ -181,9 +208,8 @@ describe("generate_video", () => {
       "Ein Fuchs im Schnee, nicht die schnelle Engine",
     ].entries()) {
       const { posts } = service();
-      const result = await run({ prompt: "A fox in the snow.", tier: "quality", seconds: 2 }, { sessionId: `session-keep-${index}`, userWords: words });
-      expect(posts[0]!["model"], words).toBe("video-ltx");
-      expect(result.metadata!["tierChangedFrom"], words).toBeUndefined();
+      await run({ prompt: "A fox in the snow.", tier: "quality", seconds: 2 }, { sessionId: `session-keep-${index}`, userWords: words });
+      expect(posts[0]?.["model"], words).toBe("video-ltx");
     }
   });
 
@@ -195,8 +221,9 @@ describe("generate_video", () => {
     expect(posts[0]!["model"]).toBe("video-ltx");
     // The same words in a conversation without a quality clip before.
     ({ posts } = service());
-    await run({ prompt: "A fox barks in the snow.", tier: "quality", seconds: 4 }, { sessionId: "session-fresh", userWords: "Mach das Video nochmal, aber 4 Sekunden" });
-    expect(posts[0]!["model"]).toBe("video-fast");
+    const fresh = await run({ prompt: "A fox barks in the snow.", tier: "quality", seconds: 4 }, { sessionId: "session-fresh", userWords: "Mach das Video nochmal, aber 4 Sekunden" });
+    expect(fresh.metadata).toMatchObject({ code: "quality_not_asked_for" });
+    expect(posts).toHaveLength(0);
 
     writeFileSync(join(workspace, "fox.png"), await png(160, 90));
     ({ posts } = service());
@@ -206,9 +233,9 @@ describe("generate_video", () => {
 
   it("leaves the tier to the agent when the user only replies, as to an offered version with sound", async () => {
     let { posts } = service();
-    await run({ prompt: "A lighthouse in a storm.", tier: "quality", seconds: 2 }, { sessionId: "session-offer", userWords: "Mach ein 2-Sekunden-Video: ein Leuchtturm im Gewitter" });
+    await run({ prompt: "A lighthouse in a storm.", seconds: 2 }, { sessionId: "session-offer", userWords: "Mach ein 2-Sekunden-Video: ein Leuchtturm im Gewitter" });
     expect(posts[0]!["model"]).toBe("video-fast");
-    for (const words of ["ja, bitte", "Ja, mach das Video so", "mit Sturmdonner"]) {
+    for (const words of ["ja, bitte", "Ja, mach das Video so", "Sehr gerne, so ein Video", "mit Sturmdonner"]) {
       ({ posts } = service());
       const result = await run({ prompt: "A lighthouse in a storm. Sound: thunder.", tier: "quality", seconds: 2 }, { sessionId: `sub:session-offer:image_creator:${words.length}`, userWords: words });
       expect(posts[0]!["model"], words).toBe("video-ltx");
@@ -217,6 +244,71 @@ describe("generate_video", () => {
       service();
       await run({ prompt: "A lighthouse.", seconds: 1 }, { sessionId: "session-offer", userWords: "Ein Video ohne Ton" });
     }
+  });
+
+  it("holds a silent render back once when the user asked for sound, before anything is sent", async () => {
+    const { posts, fetchMock } = service();
+    const turn = { opening: "Ja, bitte, die Version mit Sturmdonner.", midTurn: [] };
+    const context = { sessionId: "session-thunder", turn };
+    // The live call of 2026-12-22: no tier, and a file name that says a track is to follow.
+    const held = await run({ prompt: "A lighthouse in a storm.", seconds: 2, outputPath: "generated/lighthouse_storm_silent.mp4" }, context);
+    expect(held.success).toBe(false);
+    expect(held.error).toContain("ask for something to hear (Sturmdonner), and tier 'fast' renders a SILENT clip");
+    expect(held.error).toContain("Call again with tier 'quality' (LTX-2.5)");
+    expect(held.error).toContain("no script, no ffmpeg");
+    expect(held.metadata).toMatchObject({ code: "sound_asked_for", tier: "fast", heldBack: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const result = await run({ prompt: "A lighthouse in a storm. Sound: thunder.", seconds: 2, tier: "quality" }, context);
+    expect(result.success).toBe(true);
+    expect(posts.map((post) => post["model"])).toEqual(["video-ltx"]);
+  });
+
+  it("renders the silent clip the agent insists on, and asks again in the next turn", async () => {
+    const { posts } = service();
+    const turn = { opening: "Zwei Videos von einem Fuchs, eins mit Musik und eins still", midTurn: [] };
+    const context = { sessionId: "session-two", turn };
+    expect((await run({ prompt: "A fox.", tier: "fast", seconds: 1 }, context)).success).toBe(false);
+    expect((await run({ prompt: "A fox.", tier: "fast", seconds: 1 }, context)).success).toBe(true);
+    expect((await run({ prompt: "A fox. Music: a slow piano.", tier: "quality", seconds: 1 }, context)).success).toBe(true);
+    expect(posts.map((post) => post["model"])).toEqual(["video-fast", "video-ltx"]);
+    expect((await run({ prompt: "A fox.", seconds: 1 }, { sessionId: "session-two", userWords: "Noch ein Video, mit Musik" })).success).toBe(false);
+  });
+
+  it("asks each run of a turn, not only the first", async () => {
+    const { posts } = service();
+    const turn = { opening: "Zwei Videos mit Musik: ein Fuchs und eine Katze", midTurn: [] };
+    for (const run2 of ["sub:session-runs:image_creator:1", "sub:session-runs:image_creator:2"]) {
+      expect((await run({ prompt: "A fox.", seconds: 1 }, { sessionId: run2, turn })).metadata).toMatchObject({ code: "sound_asked_for" });
+      expect((await run({ prompt: "A fox. Music: piano.", tier: "quality", seconds: 1 }, { sessionId: run2, turn })).success).toBe(true);
+    }
+    expect(posts.map((post) => post["model"])).toEqual(["video-ltx", "video-ltx"]);
+  });
+
+  it("reads an answer to ask_user by what was answered, not by the quotes around the question", async () => {
+    const opening = "Ein Video von einem Fuchs im Schnee";
+    for (const [index, [midTurn, held]] of ([
+      ['(asked "Soll der Fuchs laufen oder springen?") laufen', false],
+      ['(asked "Soll das Video Ton haben?") Nein, danke', false],
+      ['(asked "Mit Musik oder ohne?") ohne', false],
+      ['(asked "Soll das Video Ton haben?") Ja', true],
+      ['(asked "Was soll zu sehen sein?") Ein Fuchs, dazu leise Musik', true],
+      ["(image settings) style: music poster", false],
+    ] as const).entries()) {
+      service();
+      const result = await run({ prompt: "A fox.", seconds: 1 }, { sessionId: `session-asked-${index}`, turn: { opening, midTurn: [midTurn] } });
+      expect(result.success, midTurn).toBe(!held);
+    }
+  });
+
+  it("holds nothing back without a sound wish, without the user's words, or without an engine that has sound", async () => {
+    const { posts } = service();
+    await run({ prompt: "A fox.", seconds: 1 }, { sessionId: "session-none", userWords: "Ein Video von einem Fuchs, ohne Ton" });
+    await run({ prompt: "A fox. Music: piano.", seconds: 1 }, { sessionId: "session-none" });
+    writeConfig({ ...CONFIGURED, soundModels: [] });
+    (await import("../config/loader.js")).resetConfigForTests();
+    await run({ prompt: "A fox.", seconds: 1 }, { sessionId: "session-none", userWords: "Ein Video von einem Fuchs, mit Musik" });
+    expect(posts.map((post) => post["model"])).toEqual(["video-fast", "video-fast", "video-fast"]);
   });
 
   it("leaves the tier to the agent where nobody's own words are known", async () => {
