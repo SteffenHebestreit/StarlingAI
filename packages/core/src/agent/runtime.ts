@@ -4878,6 +4878,7 @@ async function _runTurn(
     // folds the plan's execution into its own call only when it was the response's one call
     // (orchestration.planRoundFold, ToolContext.responseToolCalls).
     toolContext.responseToolCalls = llmResponse.tool_calls.map((call) => call.name);
+    toolContext.modelResponse = llmResponse;
     // The tail asked for a plan before acting, and with this response's calls the turn has still only
     // searched: a strong routing match names the agent for the plan's delegate steps instead of
     // saying to delegate now (ToolContext.planFirstPending). Counted as the next iteration's nudge

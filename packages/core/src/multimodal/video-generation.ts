@@ -198,24 +198,33 @@ export function describeVideoTierChoices(config: VideoGenerationConfig): string 
  * schlagen" image_creator first asked for tier "balanced" (a picture tier), and after that was refused
  * chose "quality": a clip with sound nobody asked for, 2.3 minutes instead of about 47 seconds.
  */
-const NEGATABLE_SOUND = String.raw`\w*(?:ton|t[öo]ne|sound\w*|audio|musik|music|ger[äa]usch\w*|stimmen?|voice\w*|sprache|sonido|son)\b`;
+const NEGATABLE_SOUND = String.raw`\w*(?:ton|t[öo]ne|sound\w*|audio|musik|music|ger[äa]usch\w*|stimmen?|voice\w*|sprache|speech|dialog\w*|gesang|talking|speaking|singing|lied(?:er)?|songs?|noises?|sonido|son)\b`;
 const NEGATED_SOUND = new RegExp(
   // "Nicht ohne Ton" and "not without sound" ask for it.
-  String.raw`\b(?:(?<!\b(?:nicht|not|never|nie)\s+)(?:ohne|without)|keine?[nmrs]?|no|sans|sin|senza|nicht\s+mit)\s+(?:\w+\s+)?`
-    + String.raw`${NEGATABLE_SOUND}(?:\s+(?:und|oder|noch|and|or|nor)\s+${NEGATABLE_SOUND})*`,
+  String.raw`\b(?:(?<!\b(?:nicht|not|never|nie)\s+)(?:ohne|without)|keine?[nmrs]?|no|sans|sin|senza|nicht\s+mit)\s+(?:(?:any|jegliche\w*|irgend\w*|the|die|den)\s+)?(?:[\wäöüß]+\s+)?`
+    // "ohne Musik, Sprache oder Geräusche". A comma alone ends it: "ohne Musik, Geräusche vom Meer bitte" wants the sea.
+    + String.raw`${NEGATABLE_SOUND}(?:\/${NEGATABLE_SOUND})*(?:(?:\s*,\s*${NEGATABLE_SOUND})*\s*,?\s+(?:und|oder|noch|and|or|nor)\s+(?:\w+\s+)?${NEGATABLE_SOUND})*`,
   "gi",
 );
-/** "Das Video hat keinen Ton", "why is it silent?", "man hört nichts": a clip without sound is the complaint. */
-const SOUND_IS_MISSING = new RegExp(
-  String.raw`\b(?:hat|hatte|ist|war|warum|wieso|has|had|is|was|why|there.s)\b[^.!?\n]{0,80}?`
-    + String.raw`\b(?:(?:keine?[nr]?|ohne|no|without)\s+(?:\w+\s+)?\w*(?:ton|sound|audio|musik|music|ger[äa]usche?)|stumm|lautlos|tonlos|silent|mute)\b`
-    + String.raw`|\b(?:h[öo]re?t?|hear)\b[^.!?\n]{0,80}?\b(?:nichts|nix|nothing)\b`,
-  "i",
-);
+const MISSED_SOUND = String.raw`\w*(?:ton|sound|audio|musik|music|ger[äa]usche?)`;
+/**
+ * "Das Video hat keinen Ton", "why is it silent?", "man hört nichts": a clip without sound is the complaint.
+ * Not "das Video ist für unsere Webseite, also bitte ohne Ton", which asks for one.
+ */
+const SOUND_IS_MISSING = new RegExp([
+  String.raw`\b(?:hat|hatte|has|had)\s+(?:[\wäöüß]+\s+){0,2}?(?:keine?[nr]?|no)\s+(?:\w+\s+)?${MISSED_SOUND}\b`,
+  String.raw`\b(?:(?:da|es|there)\s+(?:ist|war|gibt|kommt|is|was)|there.s)\s+(?:\w+\s+)?(?:keine?[nr]?|no)\s+(?:\w+\s+)?${MISSED_SOUND}\b`,
+  String.raw`\b(?:warum|wieso|why)\b[^.!?\n]{0,80}?\b(?:stumm|lautlos|tonlos|silent|mute|(?:keine?[nr]?|ohne|no|without)\s+(?:\w+\s+)?${MISSED_SOUND})\b`,
+  String.raw`\b(?:video|clip|film|es|it)\s+(?:ist|war|is|was)\s+(?:\w+\s+)?(?:stumm|lautlos|tonlos|silent|mute|(?:ohne|without)\s+${MISSED_SOUND})\b`,
+  String.raw`\b(?:h[öo]re?t?|hear)\b[^.!?\n]{0,80}?\b(?:nichts|nix|nothing)\b`,
+].join("|"), "i");
+/** "Bitte kein Video ohne Ton", "it should not be silent". */
+const NOT_SILENT =
+  /(?:\b(?:nicht|kein\w*|not|no|never)|n['’]t)\s+(?:\w+\s+){0,2}?(?:stumm\w*|lautlos\w*|tonlos\w*|silent|mute|(?:ohne|without)\s+(?:ton|sound|audio|musik|music))\b/i;
 /** Whole words. */
 const SOUND_WORDS_WHOLE = [
   "ton", "t[öo]ne", "t[öo]nen", String.raw`music\w*`, String.raw`song\w*`, "lied", "lieder", String.raw`melodi\w*`,
-  String.raw`verton(?:e|en|t\w*)`, String.raw`nicht\s+(?:mehr\s+)?stumm\w*`, String.raw`not\s+silent`, String.raw`voice\w*`, String.raw`stimme\w*`, String.raw`sprech\w*`, String.raw`sprich\w*`,
+  String.raw`verton(?:e|en|t\w*)`, String.raw`voice\w*`, String.raw`stimme\w*`, String.raw`sprech\w*`, String.raw`sprich\w*`,
   "spricht", String.raw`sprache\w*`, String.raw`gesprochen\w*`, "sagt", "sagen", "say(?!,)", "says", "saying", String.raw`speak\w*`,
   "spoken", String.raw`talk\w*`, "sing", "singt", String.raw`singen\w*`, "singing", "sings", String.raw`s[äa]nger\w*`,
   String.raw`singer\w*`, String.raw`narrat\w*`, String.raw`erz[äa]hler\w*`, "bellt", String.raw`bellend\w*`, "barking",
@@ -249,6 +258,8 @@ const SOUND_WORDS_TAIL = [
 ];
 /** A quoted line is something to be said: Ein Mann ruft "Hallo!". */
 const QUOTED_LINE = /["„“”«»][^"„“”«»]{2,}["„“”«»]/;
+/** "Mach ein Video: "Ein Fuchs im Schnee"" puts the whole prompt in quotes; nobody says it. */
+const QUOTES_A_PROMPT = /(?:video|clip|film|animation|prompt|text|beschreibung|description|szene|scene)\s*:\s*$/i;
 const SOUND_WORDS = new RegExp([
   ...SOUND_WORDS_WHOLE.map((word) => String.raw`\b${word}\b`),
   ...SOUND_WORDS_TAIL.map((word) => String.raw`${word}\b`),
@@ -264,13 +275,17 @@ const NOT_FAST_WORDS =
  * sound.
  */
 export function videoSoundAskedFor(words: string): string | undefined {
-  const missing = SOUND_IS_MISSING.exec(words);
+  const missing = SOUND_IS_MISSING.exec(words) ?? NOT_SILENT.exec(words);
   if (missing) return missing[0];
   const text = words.replace(NEGATED_SOUND, " ");
   const match = SOUND_WORDS.exec(text);
-  if (!match) return QUOTED_LINE.exec(text)?.[0];
-  // The list holds the end of a compound; quote the whole word.
-  const before = /[\p{L}\p{N}-]*$/u.exec(text.slice(0, match.index))?.[0] ?? "";
+  if (!match) {
+    const line = QUOTED_LINE.exec(text);
+    if (!line || QUOTES_A_PROMPT.test(text.slice(Math.max(0, line.index - 40), line.index))) return undefined;
+    return line[0].length > 80 ? `${line[0].slice(0, 80)}…` : line[0];
+  }
+  // The list holds the end of a compound; quote the whole word (looked for no further back than one is long).
+  const before = /[\p{L}\p{N}-]*$/u.exec(text.slice(Math.max(0, match.index - 60), match.index))?.[0] ?? "";
   const after = /^[\p{L}\p{N}-]*/u.exec(text.slice(match.index + match[0].length))?.[0] ?? "";
   return `${before}${match[0]}${after}`;
 }

@@ -187,6 +187,9 @@ describe("failed tool calls inside a delegated run", () => {
     expect(await runWith([{ model: "asks-back" }, { tier: "quality" }], "parent-asked-answered")).toBeUndefined();
     // A real failure beside it stays, and so does a question nobody answered.
     expect(await runWith([{ model: "asks-back" }, { model: "Qwen" }, { tier: "fast" }], "parent-asked-and-failed")).toEqual([DRAW_FAILURE]);
+    expect(await runWith([{ model: "asks-back" }, { model: "asks-back", prompt: "b" }, { tier: "fast" }], "parent-asked-twice")).toEqual([
+      { agent: "image_creator", tool: "generate_image", error: "Not rendered, nothing has run yet: which tier?", heldBack: true },
+    ]);
     expect(await runWith([{ model: "asks-back" }], "parent-asked-open")).toEqual([
       { agent: "image_creator", tool: "generate_image", error: "Not rendered, nothing has run yet: which tier?", heldBack: true },
     ]);
