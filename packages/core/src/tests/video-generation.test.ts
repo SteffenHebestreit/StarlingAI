@@ -19,6 +19,7 @@ import {
   roundVideoSize,
   videoQualityAskedFor,
   videoSizeBoundsError,
+  videoSoundAskedFor,
   videoTierChoices,
 } from "../multimodal/video-generation.js";
 
@@ -139,6 +140,37 @@ describe("engines and sizes", () => {
     }
   });
 
+  it("quotes what the person wants to hear, the whole word of a compound", () => {
+    expect(videoSoundAskedFor("Ja, bitte, die Version mit Sturmdonner.")).toBe("Sturmdonner");
+    expect(videoSoundAskedFor("Wellen mit Meeresrauschen, 2 Sekunden")).toBe("Meeresrauschen");
+    expect(videoSoundAskedFor("a fox in the snow, with music")).toBe("music");
+    expect(videoSoundAskedFor("Ein Ladenschild: „Heute offen“")).toBe("„Heute offen“");
+    expect(videoSoundAskedFor("Ein Fuchs im Schnee, ohne Ton")).toBeUndefined();
+    expect(videoSoundAskedFor("Ein Fuchs im Schnee, in bester Qualität")).toBeUndefined();
+  });
+
+  it("knows songs, voices and animals by their German compounds, and no look-alikes", () => {
+    for (const words of [
+      "ein Schneemann, im Hintergrund ein Weihnachtslied", "spielende Kinder, man hört Kinderlachen", "mit Kinderstimmen",
+      "ein Wald mit Wolfsgeheul", "mit Hundegebell", "with a lovesong", "Lagerfeuer, dazu leises Prasseln",
+      "a dog that should bark", "vertone den Clip", "nicht ohne Ton bitte", "not without sound", "bitte nicht stumm",
+      "Das Video hat keinen Ton", "warum ist der Clip stumm", "why is there no sound", "ich höre nichts",
+    ]) expect(videoSoundAskedFor(words), words).toBeDefined();
+    for (const words of [
+      "ein Mitglied der Feuerwehr", "a filter applied to the clip", "die Farben sollen übereinstimmen", "eine Wasserlache auf der Straße",
+      "ein knallrotes Auto", "the bark of an old oak", "ohne Ton und Musik", "ohne Musik und ohne Ton", "no music or voices",
+    ]) expect(videoSoundAskedFor(words), words).toBeUndefined();
+    expect(videoQualityAskedFor(CONFIG, "Ein Fuchs, mit dem LTX-Modell")).toBe("engine");
+    expect(videoQualityAskedFor(CONFIG, "Ein Fuchs, nimm die langsame Engine")).toBe("engine");
+  });
+
+  it("stays quick on a long pasted text", () => {
+    const started = performance.now();
+    videoSoundAskedFor("is it was ohne a no b ".repeat(20_000));
+    videoSoundAskedFor("ohne ton und ton und ".repeat(20_000));
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   it("tells a message that orders a video from a reply to something said before", () => {
     for (const words of [
       "Erstelle einen kurzen Clip (2 Sekunden) von Wellen.", "Make a 2-second video of a paper boat.",
@@ -146,7 +178,7 @@ describe("engines and sizes", () => {
       "Mach das Video nochmal, aber länger",
     ]) expect(ordersVideoByItself(words), words).toBe(true);
     for (const words of [
-      "ja, bitte", "Ja, gerne ein Video davon", "ok mach den Clip so", "yes please, that video", "mit Sturmdonner", "Nochmal, aber 4 Sekunden", "",
+      "ja, bitte", "Ja, gerne ein Video davon", "ok mach den Clip so", "yes please, that video", "Sehr gerne, mach das Video", "Oh ja, so ein Video", "Na klar, das Video bitte", "Gute Idee, mach das Video", "Go ahead with the video", "mit Sturmdonner", "Nochmal, aber 4 Sekunden", "",
     ]) expect(ordersVideoByItself(words), words).toBe(false);
   });
 

@@ -2993,6 +2993,10 @@ export interface SubAgentToolFailure {
   /** The call did nothing because the person said no (a Skip): listed as their choice, not as a
    *  failure. Set from the result's own flag (isDeclinedByUser), never from its text. */
   declinedByUser?: true;
+  /** The tool asked the agent back before doing anything (`heldBack` in the result's metadata, as
+   *  generate_video does about its tier). Taken off the list when a later call of the tool succeeds:
+   *  that call was the answer, and nothing failed. */
+  heldBack?: true;
 }
 
 /**
@@ -8603,7 +8607,17 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             error: firstToolErrorLine(result),
             ...(target ? { target } : {}),
             ...(isDeclinedByUser(result.metadata) ? { declinedByUser: true as const } : {}),
+            ...(result.metadata?.["heldBack"] === true ? { heldBack: true as const } : {}),
           });
+        }
+        // A question the tool put before doing anything is answered by the call that then succeeds. Left
+        // on the list, the orchestrator told the person that "a first silent render was discarded"
+        // (live, 2026-12-22): there was none.
+        if (result.success) {
+          for (let index = toolFailures.length - 1; index >= 0; index -= 1) {
+            const failure = toolFailures[index];
+            if (failure?.heldBack && failure.tool === tc.name && failure.agent === opts.agentName) toolFailures.splice(index, 1);
+          }
         }
         // A delegation brings its own specialists' failures along, so one two levels down reaches
         // the orchestrator too.
