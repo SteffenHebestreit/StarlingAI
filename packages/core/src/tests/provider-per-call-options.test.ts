@@ -78,12 +78,14 @@ function mockProvider(
   stub: { cut?: (body: Record<string, unknown>) => boolean; maxRetries?: number } = {},
 ) {
   const bodies: Array<Record<string, unknown>> = [];
+  const headers: Array<Record<string, string> | undefined> = [];
   const provider = new LMStudioProvider("http://localhost:1234/v1", "test", { ...base, ...cfg }, { maxRetries: stub.maxRetries ?? 0 });
   (provider as unknown as { client: unknown }).client = {
     chat: {
       completions: {
-        create: async (body: Record<string, unknown>) => {
+        create: async (body: Record<string, unknown>, options?: { headers?: Record<string, string> }) => {
           bodies.push(body);
+          headers.push(options?.headers);
           const refusal = refuse?.(body);
           if (refusal) throw refusal;
           if (body["stream"]) {
@@ -108,7 +110,7 @@ function mockProvider(
       },
     },
   };
-  return { provider, bodies };
+  return { provider, bodies, headers };
 }
 
 const modelCalls = () => rows.filter((r) => r.type === "provider_model_call").map((r) => r.data);
@@ -123,6 +125,19 @@ afterEach(() => {
 });
 
 const THINKING_OFF: StreamCallOptions = { controls: { enableThinking: false, reasoningEffort: "none" } };
+
+describe("conversation affinity header", () => {
+  it("names the same conversation on both paths and for every later call of it", async () => {
+    const { provider, headers } = mockProvider();
+    await provider.complete(messages, tools);
+    for await (const _ of provider.stream([...messages, { role: "assistant", content: "YES" }, { role: "user", content: "Why?" }], tools)) { /* drain */ }
+    await provider.complete([messages[0]!, { role: "user", content: "Is fire cold?" }], tools);
+    const keys = headers.map((h) => h?.["x-affinity"]);
+    expect(keys[0]).toMatch(/^[0-9a-f]{16}$/);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+});
 
 describe("per-call thinking controls", () => {
   it("complete(): one call turns thinking off — both mechanisms and the non-thinking sampling — and the next call is untouched", async () => {
