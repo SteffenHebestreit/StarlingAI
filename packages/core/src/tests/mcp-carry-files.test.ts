@@ -185,12 +185,19 @@ describe("a bridged MCP server that does not see the workspace gets its files ca
     expect(secret).toMatchObject({ success: false, rejectedBeforeEffect: true });
     expect(secret.error).toBe("input_path: .env is protected workspace data.");
 
-    let linked = false;
-    try { symlinkSync(join(workspace, ".env"), join(workspace, "uploads", "innocent.pdf")); linked = true; } catch { /* no symlinks for this user (Windows) */ }
-    if (linked) {
-      const alias = await getTool("mcp__pdf__pdf_stamp")!.execute({ input_path: "uploads/innocent.pdf", output_path: "alias.pdf" }, ctx);
-      expect(alias.error).toBe("input_path: uploads/innocent.pdf is protected workspace data.");
-    }
+    // Links to directories: Windows makes those (junctions) for every user, so this runs there too.
+    const linkInUploads = (name: string, target: string) => {
+      mkdirSync(join(workspace, target), { recursive: true });
+      writeFileSync(join(workspace, target, "plan.pdf"), PDF);
+      symlinkSync(join(workspace, target), join(workspace, "uploads", name), "junction");
+    };
+    linkInUploads("papers", "uploads/.starlingai");
+    const alias = await getTool("mcp__pdf__pdf_stamp")!.execute({ input_path: "uploads/papers/plan.pdf", output_path: "alias.pdf" }, ctx);
+    expect(alias.error).toBe("input_path: uploads/papers/plan.pdf is protected workspace data.");
+    // A link that leaves uploads/ is refused before that, wherever it leads.
+    linkInUploads("elsewhere", "agents");
+    const outside = await getTool("mcp__pdf__pdf_stamp")!.execute({ input_path: "uploads/elsewhere/plan.pdf", output_path: "outside.pdf" }, ctx);
+    expect(outside).toMatchObject({ success: false, error: "Path escapes workspace boundary" });
     expect(calls).toEqual([]);
   });
 
