@@ -11,11 +11,13 @@ import {
   describeVideoTierChoices,
   expectedVideoRenderSeconds,
   looksLikeMp4,
+  ordersVideoByItself,
   orientationOfSize,
   parseVideoSize,
   requestVideoGeneration,
   resolveNamedVideoEngine,
   roundVideoSize,
+  videoQualityAskedFor,
   videoSizeBoundsError,
   videoTierChoices,
 } from "../multimodal/video-generation.js";
@@ -88,6 +90,64 @@ describe("engines and sizes", () => {
     expect(resolveNamedVideoEngine(CONFIG, "video-ltx")).toBe("quality");
     expect(resolveNamedVideoEngine(CONFIG, "FastWan")).toBe("fast");
     expect(resolveNamedVideoEngine(CONFIG, "Sora")).toBeUndefined();
+  });
+
+  it("hears in the person's own words what only the quality tier gives", () => {
+    for (const [words, reason] of [
+      ["Mach ein Video von Wellen mit Meeresrauschen", "sound"],
+      ["Ein Clip mit Ton, bitte", "sound"],
+      ["Video mit Hintergrundmusik: ein Tanzpaar im Regen", "sound"],
+      ["Eine Frau sagt auf Deutsch: Guten Morgen", "sound"],
+      ["Make a clip of a dog barking", "sound"],
+      ["no problem, but with background music", "sound"],
+      ["Vogelgezwitscher im Wald, 3 Sekunden", "sound"],
+      ["Video: ein Mann ruft \"Hallo!\"", "sound"],
+      ["Ein Clip mit einem Ladenschild, darauf steht „Heute offen“", "sound"],
+      ["Ein Clip, in dem eine Frau jemandem etwas ins Ohr flüstert", "sound"],
+      ["Video von einem Gewitter mit Donnergrollen", "sound"],
+      ["Clip mit Applaus", "sound"],
+      ["A video of a man shouting across a valley", "sound"],
+      ["Bitte in bester Qualität", "quality"],
+      ["best quality please, a red fox", "quality"],
+      ["Mach es mit LTX", "engine"],
+      ["nimm LTX-2.5 dafür", "engine"],
+      ["nicht die schnelle Engine diesmal", "engine"],
+    ] as const) {
+      expect(videoQualityAskedFor(CONFIG, words), words).toBe(reason);
+    }
+  });
+
+  it("finds nothing of it in the requests of the live runs, in 'ohne Ton', or in everyday video words", () => {
+    for (const words of [
+      // The user messages of the 2026-12-21 live runs, none of which asked for sound or quality.
+      "Mach mir ein kurzes Video (2 Sekunden): ein Fuchs läuft durch frischen Schnee bei Sonnenaufgang, die Kamera fährt seitlich mit.",
+      "Erstelle einen kurzen Clip (2 Sekunden) von Wellen, die bei Sturm an einen Felsen schlagen.",
+      "Make a 2-second video of a paper boat drifting down a rain gutter.",
+      "Ich brauche eine kleine Animation, 2 Sekunden: eine Kerze flackert im Dunkeln.",
+      "Erzeuge ein Video, 2 Sekunden: Regentropfen fallen in eine Pfütze, Nahaufnahme.",
+      "Kannst du mir einen 2 Sekunden langen Clip machen, in dem ein Heißluftballon über grüne Hügel schwebt?",
+      "Video bitte: eine Katze springt auf ein Fensterbrett, 2 Sekunden.",
+      "Bau mir einen ComfyUI-Workflow, der ein kurzes Video erzeugt.",
+      "Mach mir ein richtig schönes, filmisches 2-Sekunden-Video: ein Leuchtturm im Gewitter, Blitze zucken über dem Meer.",
+      "A video of a thunderstorm over a lighthouse",
+      "Bis Donnerstag brauche ich ein Video von einem Fuchs",
+      "Ein Video ohne Ton bitte, eine Möwe am Strand",
+      "no sound, just the waves",
+      "langsame Kamerafahrt über den Horizont, warmer Farbton, höchstens 3 Sekunden",
+    ]) {
+      expect(videoQualityAskedFor(CONFIG, words), words).toBeUndefined();
+    }
+  });
+
+  it("tells a message that orders a video from a reply to something said before", () => {
+    for (const words of [
+      "Erstelle einen kurzen Clip (2 Sekunden) von Wellen.", "Make a 2-second video of a paper boat.",
+      "Video bitte: eine Katze springt auf ein Fensterbrett.", "Bitte eine kleine Animation von einer Kerze",
+      "Mach das Video nochmal, aber länger",
+    ]) expect(ordersVideoByItself(words), words).toBe(true);
+    for (const words of [
+      "ja, bitte", "Ja, gerne ein Video davon", "ok mach den Clip so", "yes please, that video", "mit Sturmdonner", "Nochmal, aber 4 Sekunden", "",
+    ]) expect(ordersVideoByItself(words), words).toBe(false);
   });
 
   it("has only the fast engine when no quality model is configured", () => {

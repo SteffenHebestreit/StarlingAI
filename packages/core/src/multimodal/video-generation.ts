@@ -184,6 +184,95 @@ export function describeVideoTierChoices(config: VideoGenerationConfig): string 
     .join(", ");
 }
 
+/**
+ * WHAT THE QUALITY TIER IS FOR, in a person's own words: sound of any kind (music, speech, dialogue,
+ * noises, a voice), the best quality, or the slower engine by name. A picture to animate is the fourth
+ * reason; the tool sees that from its startImage, not from words.
+ *
+ * Generous on purpose. A word matched by mistake only leaves the tier to the agent, as before this check
+ * existed; a word missed renders a clip the person wanted with sound on the silent engine. "Ohne Ton",
+ * "no sound" and the like are taken out first: they ask for the opposite.
+ *
+ * Live, 2026-12-21: for "Erstelle einen kurzen Clip (2 Sekunden) von Wellen, die bei Sturm an einen Felsen
+ * schlagen" image_creator first asked for tier "balanced" (a picture tier), and after that was refused
+ * chose "quality": a clip with sound nobody asked for, 2.3 minutes instead of about 47 seconds.
+ */
+const NEGATED_SOUND =
+  /\b(?:ohne|keine?[nmrs]?|no|without|sans|sin|senza|nicht\s+mit)\s+(?:\w+\s+)?\w*(?:ton|t[öo]ne|sound\w*|audio|musik|music|ger[äa]usch\w*|stimmen?|voice\w*|sprache|sonido|son)\b/gi;
+/** Whole words. */
+const SOUND_WORDS_WHOLE = [
+  "ton", "t[öo]ne", "t[öo]nen", String.raw`music\w*`, String.raw`song\w*`, "lied", "lieder", String.raw`melodi\w*`,
+  String.raw`vertont\w*`, String.raw`voice\w*`, String.raw`stimme\w*`, String.raw`sprech\w*`, String.raw`sprich\w*`,
+  "spricht", String.raw`sprache\w*`, String.raw`gesprochen\w*`, "sagt", "sagen", "says", "saying", String.raw`speak\w*`,
+  "spoken", String.raw`talk\w*`, "sing", "singt", String.raw`singen\w*`, "singing", "sings", String.raw`s[äa]nger\w*`,
+  String.raw`singer\w*`, String.raw`narrat\w*`, String.raw`erz[äa]hler\w*`, "bellt", String.raw`bellend\w*`, "barking",
+  "laut", "laute[mnrs]?", "lauter", "h[öo]ren", "h[öo]rt", String.raw`h[öo]rbar\w*`, "hear", "hears", "hearing",
+  String.raw`noise\w*`, String.raw`ambien\w*`, "atmo", String.raw`lippensync\w*`, String.raw`lip[- ]?sync\w*`, "vocals?",
+  "beats?", String.raw`rhythm\w*`, String.raw`instrument\w*`, String.raw`orchest\w*`, "sonore?", String.raw`sonido\w*`,
+  "musique", "m[úu]sica", "voix", "voz", "voce", "parle", "parlent", "parlant", String.raw`habla\w*`,
+  // Someone speaks, calls or laughs, or something is heard, without the word "sound".
+  "ruft", String.raw`rufen\w*`, "fragt", "antwortet", "begr[üu](?:ß|ss)t", "erz[äa]hlt", "redet", "reden",
+  String.raw`fl[üu]ster\w*`, "schreit", String.raw`schreien\w*`, String.raw`br[üu]ll\w*`, "lacht", "lachen",
+  String.raw`miau\w*`, String.raw`wieher\w*`, String.raw`heul\w*`, String.raw`prassel\w*`, String.raw`pl[äa]tscher\w*`,
+  String.raw`knall\w*`, String.raw`pfeif\w*`, String.raw`klingel\w*`, String.raw`jubel\w*`, "loud", "loudly",
+  "asks", "tells", "greets", String.raw`shout\w*`, String.raw`scream\w*`, String.raw`whisper\w*`, String.raw`yell(?:s|ing)?`,
+  String.raw`laugh\w*`, String.raw`meow\w*`, "barks", String.raw`howl\w*`, String.raw`chirp\w*`, "roars?", "roaring",
+  // Not "thunderstorm": that is a picture as much as a sound.
+  "thunder(?:s|ing|claps?)?", "applause",
+];
+/** Also the end of a German compound: Meeresrauschen, Hintergrundmusik, Vogelgezwitscher, Erzählerstimme. */
+const SOUND_WORDS_TAIL = [
+  String.raw`sound\w*`, String.raw`audio\w*`, "tonspur", "vertonung", String.raw`ger[äa]usch\w*`, String.raw`klang\w*`,
+  String.raw`kl[äa]nge\w*`, String.raw`musik\w*`, String.raw`dialog\w*`, String.raw`gesang\w*`, String.raw`rausch\w*`,
+  String.raw`knister\w*`, String.raw`zwitscher\w*`, String.raw`l[äa]rm\w*`, "erz[äa]hlstimme", "sprecherstimme",
+  String.raw`donner(?!stag)\w*`, String.raw`applaus\w*`,
+];
+/** A quoted line is something to be said: Ein Mann ruft "Hallo!". */
+const QUOTED_LINE = /["„“”«»][^"„“”«»]{2,}["„“”«»]/;
+const SOUND_WORDS = new RegExp([
+  ...SOUND_WORDS_WHOLE.map((word) => String.raw`\b${word}\b`),
+  ...SOUND_WORDS_TAIL.map((word) => String.raw`${word}\b`),
+].join("|"), "i");
+const QUALITY_WORDS =
+  /\b(?:qualit\w*|calidad|hochwertig\w*|bestm[öo]glich\w*|best|beste[nrsm]?|feinste[nrsm]?|premium|highest|h[öo]chste[nrsm]?|so\s+gut\s+wie\s+m[öo]glich|as\s+good\s+as\s+(?:possible|it\s+gets))\b/i;
+const NOT_FAST_WORDS =
+  /\b(?:nicht\s+(?:mit\s+)?(?:die|das|den|der|dem)\s+schnell\w*|not\s+(?:with\s+)?(?:the\s+)?fast\w*|langsamere[nrsm]?\s+(?:engine|modell|stufe|variante|version)|slower\s+(?:engine|model|tier|version))\b/i;
+
+/**
+ * Why the person's own words ask for the quality tier: "sound", "quality" or "engine" (they name the
+ * slower engine or say "not the fast one"); undefined when nothing in them does.
+ */
+export function videoQualityAskedFor(config: VideoGenerationConfig, words: string): "sound" | "quality" | "engine" | undefined {
+  const text = words.replace(NEGATED_SOUND, " ");
+  if (SOUND_WORDS.test(text) || QUOTED_LINE.test(text)) return "sound";
+  if (QUALITY_WORDS.test(text)) return "quality";
+  if (NOT_FAST_WORDS.test(text)) return "engine";
+  const quality = videoTierChoices(config).find((choice) => choice.tier === "quality");
+  if (!quality) return undefined;
+  const names = new Set([normalizeName(quality.model)]);
+  if (quality.label) {
+    names.add(normalizeName(quality.label));
+    const firstWord = normalizeName(quality.label.split(/[\s-]+/)[0] ?? "");
+    if (firstWord.length >= 3) names.add(firstWord);
+  }
+  names.delete("");
+  return text.split(/\s+/).some((word) => names.has(normalizeName(word))) ? "engine" : undefined;
+}
+
+const NAMES_A_VIDEO = /video|clip|animation|animier|animate|film|bewegtbild/i;
+const OPENS_AS_A_REPLY =
+  /^\s*(?:ja|jo|jep|jawohl|yes|yep|yeah|sure|ok|okay|gern|gerne|klar|genau|passt|perfekt|super|nein|nee|no|bitte\s+mit)\b/i;
+
+/**
+ * Whether the message orders a video by itself, so its words alone say which tier it needs. "Ja, bitte"
+ * or "mit Donner" answers something said before: after a silent clip the assistant offered "a version
+ * with sound" (live, 2026-12-21), and the yes to that names no sound. Only the agent, which sees the
+ * conversation, can tell what such a message asks for.
+ */
+export function ordersVideoByItself(words: string): boolean {
+  return NAMES_A_VIDEO.test(words) && !OPENS_AS_A_REPLY.test(words);
+}
+
 export function parseVideoSize(value: string): VideoSize | undefined {
   const match = /^\s*(\d{2,5})\s*[xX×]\s*(\d{2,5})\s*$/.exec(value);
   if (!match) return undefined;
