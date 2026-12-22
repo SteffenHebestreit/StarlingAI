@@ -8,7 +8,7 @@
  * that call "the same head, evicted".
  */
 import { describe, expect, it } from "vitest";
-import { hashText, hashToolBlock, promptHeadSignature, wireHeadSignature, type HeadTool } from "../providers/prompt-head.js";
+import { conversationAffinityKey, hashText, hashToolBlock, promptHeadSignature, wireHeadSignature, type HeadTool } from "../providers/prompt-head.js";
 
 const tool = (name: string, description = `${name} does one thing`): HeadTool => ({
   name,
@@ -83,5 +83,29 @@ describe("prompt head signature", () => {
     expect(gptOss("You are agent A.").systemChars).toBe("Reasoning: low\n\nYou are agent A.".length);
     // One leading system message hashes exactly as before, so the other rows still join.
     expect(wireHeadSignature([{ role: "system", content: SYSTEM }], TOOLS).systemHash).toBe(hashText(SYSTEM));
+  });
+});
+
+describe("conversation affinity key", () => {
+  const system = `You are agent A.${" Rules.".repeat(200)}`;
+  const run = (task: string, ...rest: Array<{ role: string; content: unknown }>) =>
+    conversationAffinityKey([{ role: "system", content: system }, { role: "user", content: task }, ...rest]);
+
+  it("stays the same while a run grows and while only the tail of its system text changes", () => {
+    const first = run("Find the harbour.");
+    expect(first).toMatch(/^[0-9a-f]{16}$/);
+    expect(run("Find the harbour.", { role: "assistant", content: "ok" }, { role: "user", content: "go on" })).toBe(first);
+    expect(conversationAffinityKey([{ role: "system", content: `${system} It is 12:30.` }, { role: "user", content: "Find the harbour." }])).toBe(first);
+  });
+
+  it("separates two runs of one agent type and two agents with one task", () => {
+    expect(run("Find the harbour.")).not.toBe(run("Find the lighthouse."));
+    expect(conversationAffinityKey([{ role: "system", content: "You are agent B." }, { role: "user", content: "Find the harbour." }])).not.toBe(run("Find the harbour."));
+  });
+
+  it("reads messages made of parts, and takes a request without system or user text", () => {
+    const parts = (url: string) => conversationAffinityKey([{ role: "user", content: [{ type: "image_url", image_url: { url } }] }]);
+    expect(parts("a")).not.toBe(parts("b"));
+    expect(conversationAffinityKey([])).toMatch(/^[0-9a-f]{16}$/);
   });
 });
