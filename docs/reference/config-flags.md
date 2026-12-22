@@ -21,7 +21,7 @@ Every public schema field, where it is declared, and how many production files r
 | `after` | packages/core/src/config/schema.ts:1727 | 371 |
 | `agents` | packages/core/src/config/schema.ts:1715 | 223 |
 | `alertmanager` | packages/core/src/config/schema.ts:1315 | 1 |
-| `all` | packages/core/src/config/schema.ts:1486 | 377 |
+| `all` | packages/core/src/config/schema.ts:1486 | 378 |
 | `allowedAgents` | packages/core/src/config/schema.ts:1506 | 31 |
 | `allowedPrivateHosts` | packages/core/src/config/schema.ts:1449 | 5 |
 | `allowedUserIds` | packages/core/src/config/schemas/channels.ts:11 | 5 |
@@ -282,7 +282,7 @@ Every public schema field, where it is declared, and how many production files r
 | `maxBaseCandidates` | packages/core/src/config/schemas/multimodal.ts:268 | 1 |
 | `maxBodyBytes` | packages/core/src/config/schema.ts:416 | 3 |
 | `maxCalls` | packages/core/src/config/schema.ts:1734 | 5 |
-| `maxChars` | packages/core/src/config/schema.ts:1436 | 33 |
+| `maxChars` | packages/core/src/config/schema.ts:1436 | 34 |
 | `maxConcurrent` | packages/core/src/config/schema.ts:1099 | 3 |
 | `maxConcurrentCrawls` | packages/core/src/config/schemas/retrieval.ts:208 | 1 |
 | `maxConcurrentPerModel` | packages/core/src/config/schemas/multimodal.ts:161 | 1 |
@@ -310,7 +310,7 @@ Every public schema field, where it is declared, and how many production files r
 | `maxParallelSlices` | packages/core/src/config/schemas/effort.ts:29 | 5 |
 | `maxPixels` | packages/core/src/config/schemas/multimodal.ts:341 | 1 |
 | `maxRenderMs` | packages/core/src/config/schemas/multimodal.ts:143 | 3 |
-| `maxResponseChars` | packages/core/src/config/schema.ts:1893 | 1 |
+| `maxResponseChars` | packages/core/src/config/schema.ts:1893 | 2 |
 | `maxRetries` | packages/core/src/config/schema.ts:93 | 5 |
 | `maxScanBytes` | packages/core/src/config/schema.ts:616 | 3 |
 | `maxSeconds` | packages/core/src/config/schemas/multimodal.ts:326 | 1 |
@@ -508,7 +508,7 @@ Every public schema field, where it is declared, and how many production files r
 | `signalCliPath` | packages/core/src/config/schemas/channels.ts:73 | 4 |
 | `signingSecret` | packages/core/src/config/schemas/channels.ts:35 | 6 |
 | `silenceTimeoutMs` | packages/core/src/config/schemas/multimodal.ts:277 | 3 |
-| `silent` | packages/core/src/config/schema.ts:1583 | 43 |
+| `silent` | packages/core/src/config/schema.ts:1583 | 44 |
 | `sizes` | packages/core/src/config/schemas/multimodal.ts:328 | 20 |
 | `skillMatchThreshold` | packages/core/src/config/schema.ts:378 | 2 |
 | `sleepTimeConsolidation` | packages/core/src/config/schema.ts:1836 | 2 |
@@ -563,7 +563,7 @@ Every public schema field, where it is declared, and how many production files r
 | `threshold` | packages/core/src/config/schemas/decisions.ts:24 | 49 |
 | `tierLabels` | packages/core/src/config/schemas/multimodal.ts:253 | 2 |
 | `tierReasoningEffort` | packages/core/src/config/schema.ts:324 | 2 |
-| `tiers` | packages/core/src/config/schema.ts:297 | 48 |
+| `tiers` | packages/core/src/config/schema.ts:297 | 49 |
 | `timeoutMs` | packages/core/src/config/schema.ts:92 | 122 |
 | `timeZone` | packages/core/src/config/schema.ts:1569 | 17 |
 | `toggleKey` | packages/core/src/config/schemas/models.ts:39 | 3 |
@@ -590,7 +590,7 @@ Every public schema field, where it is declared, and how many production files r
 | `trustModelRouting` | packages/core/src/config/schema.ts:373 | 2 |
 | `trustProxyHeader` | packages/core/src/config/schema.ts:579 | 1 |
 | `turnTimeoutMs` | packages/core/src/config/schema.ts:414 | 23 |
-| `type` | packages/core/src/config/schema.ts:1144 | 627 |
+| `type` | packages/core/src/config/schema.ts:1144 | 628 |
 | `unbackedActionClaims` | packages/core/src/config/schemas/orchestration.ts:997 | 1 |
 | `ungroundedFactualAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:166 | 2 |
 | `untrustedContentFrame` | packages/core/src/config/schema.ts:1427 | 1 |

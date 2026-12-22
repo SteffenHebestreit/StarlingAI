@@ -94,8 +94,23 @@ describe("the receptionist", () => {
     const { runReceptionist } = await import("../agent/receptionist.js");
     const complete = vi.fn(async () => CLAIM);
     expect(await runReceptionist(CONFIRMATION, { complete })).toEqual({ handled: false, escalateReason: "laya-task-disagrees" });
-    // The model was asked: its answer is still Laya's teacher (decide.ts settle).
-    expect(complete).toHaveBeenCalledTimes(1);
+    // The model was asked, for its decision and then its wording: that is still Laya's teacher (decide.ts settle).
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
+  it("teaches Laya 'task' when the call that words the reply hands the message on", async () => {
+    await writeConfig({ baseUrl: "http://laya:8080", points: { fast_lane: { mode: "adaptive" } } });
+    laya("small_talk", 0.72);
+    const { runReceptionist } = await import("../agent/receptionist.js");
+    const message = "Womit kannst du mir helfen?";
+    const replies = ["Bei vielem!", "<ESCALATE>"];
+    expect(await runReceptionist(message, { complete: async () => replies.shift()! })).toEqual({ handled: false, escalateReason: "model-escalated" });
+    const { flushLedgerForTests, readLedgerRows } = await import("../decisions/ledger.js");
+    await vi.waitFor(async () => {
+      await flushLedgerForTests();
+      const row = (await readLedgerRows()).find((r) => r.point === "fast_lane" && JSON.stringify(r.state).includes(message));
+      expect(row).toMatchObject({ laya: { choice: "small_talk" }, incumbent: { choice: "task" } });
+    });
   });
 
   it("still answers when Laya agrees it is small talk, or gives no answer", async () => {

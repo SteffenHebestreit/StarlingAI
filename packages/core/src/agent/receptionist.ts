@@ -167,7 +167,7 @@ export async function runReceptionist(
   });
   if (!gate.fastLane) return { handled: false, escalateReason: gate.reason };
 
-  const messages = buildReceptionistMessages(userMessage, {
+  const promptOptions: ReceptionistPromptOptions = {
     memoryCapsule: deps.memoryCapsule,
     assistantName: deps.assistantName,
     personaLines: deps.personaLines ?? getReceptionistPersonaLines(),
@@ -175,7 +175,8 @@ export async function runReceptionist(
     ...(deps.conversationLanguage ? { conversationLanguage: deps.conversationLanguage } : {}),
     ...(deps.defaultLanguage ? { defaultLanguage: deps.defaultLanguage } : {}),
     ...(deps.previousReply ? { previousReply: deps.previousReply } : {}),
-  });
+  };
+  const maxChars = deps.maxResponseChars ?? 400;
   let raw: string;
   let layaReadTask: boolean;
   try {
@@ -190,7 +191,7 @@ export async function runReceptionist(
       point: FAST_LANE,
       state: { message: userMessage },
       languageOf: userMessage,
-      incumbent: (signal) => deps.complete(messages, signal),
+      incumbent: (signal) => askFrontDesk(userMessage, { complete: deps.complete, promptOptions, maxChars, signal }),
       toKey: (reply) => (receptionistEscalated(reply, confidenceAttempt) ? "task" : "small_talk"),
       fromKey: () => ESCALATE_SENTINEL,
       ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
@@ -234,7 +235,6 @@ export async function runReceptionist(
   if (layaReadTask) {
     return { handled: false, escalateReason: "laya-task-disagrees" };
   }
-  const maxChars = deps.maxResponseChars ?? 400;
   if (text.length > maxChars) {
     return { handled: false, escalateReason: "response-too-long" };
   }
@@ -263,6 +263,39 @@ export async function runReceptionist(
     return { handled: true, response: redacted };
   }
   return { handled: true, response: text };
+}
+
+/**
+ * The desk model's answer to a message: the hand-on word, or the reply. One call decides, and only
+ * when it answers does a second, short prompt word the reply; that one may still hand on.
+ *
+ * Two calls because every instruction about wording cost the first one its decision. Told how to
+ * address the user, it answered requests it had handed on before (harness lab 2026-12-22: 55 of 64
+ * handed on without the line, 37 to 45 with it, wherever it stood), and at times wrote its reasoning
+ * out as the reply. Measured on the desk's whole path, one call against two: requests handed on
+ * 72 of 90 against 88, the user's own form of address (or the informal one where the message shows
+ * none) 31 of 60 against 60, for about 0.8 s more on a small-talk turn. A message that is handed on
+ * costs no second call.
+ */
+export async function askFrontDesk(userMessage: string, ask: {
+  complete: CompleteFn;
+  promptOptions: ReceptionistPromptOptions;
+  maxChars: number;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const confidenceAttempt = ask.promptOptions.confidenceAttempt === true;
+  const decided = await ask.complete(buildReceptionistMessages(userMessage, ask.promptOptions), ask.signal);
+  // A confidence attempt also answers definitions and sums, which are not the wording prompt's to
+  // write. An answer the checks in runReceptionist refuse is left for them to refuse.
+  if (confidenceAttempt || receptionistEscalated(decided, false)
+    || decided.trim().length > ask.maxChars || answerAssertsSpecifics(decided)) return decided;
+  try {
+    return await ask.complete(buildReceptionistWordingMessages(userMessage, ask.promptOptions), ask.signal);
+  } catch (err) {
+    // The first call's reply is a good one in the wrong form of address at worst.
+    log.debug({ err }, "Receptionist wording call failed — keeping the first reply");
+    return decided;
+  }
 }
 
 /** Did the front desk's model hand the message on, rather than answer it? */
@@ -317,6 +350,26 @@ const PREVIOUS_QUESTION_MAX_CHARS = 240;
 const QUESTION_MARK = /[?？؟]/;
 const SENTENCE_END = /[.!?？؟…]/;
 
+/** What the desk's two prompts are built from. */
+export interface ReceptionistPromptOptions {
+  memoryCapsule?: string;
+  assistantName?: string;
+  personaLines?: readonly string[];
+  confidenceAttempt?: boolean;
+  /** The language this conversation has been using (read off the previous reply), if any. */
+  conversationLanguage?: string;
+  /** agents.mainAssistant.defaultLanguage — used only when the conversation has none yet. */
+  defaultLanguage?: string;
+  /**
+   * The assistant's previous reply. The desk saw the message alone, so "ja bitte" after "shall I
+   * keep watching this for you?" was small talk to it: it answered "Gerne!" and what the user had
+   * just agreed to was never done (session af72b76e: "machen wir so" got "Alles klar!"). The
+   * question that reply ends on, when it does (previousQuestion), goes into the user turn, in
+   * front of the message, so the system text stays the same for every call.
+   */
+  previousReply?: string;
+}
+
 /**
  * The question the assistant's previous reply ends on, if it asks one near its end: the sentence up
  * to its last question mark. Structural (a question mark, a sentence break), no word list.
@@ -350,43 +403,9 @@ export function previousQuestion(previousReply: string | undefined): string | un
 
 export function buildReceptionistMessages(
   userMessage: string,
-  opts: {
-    memoryCapsule?: string;
-    assistantName?: string;
-    personaLines?: readonly string[];
-    confidenceAttempt?: boolean;
-    /** The language this conversation has been using (read off the previous reply), if any. */
-    conversationLanguage?: string;
-    /** agents.mainAssistant.defaultLanguage — used only when the conversation has none yet. */
-    defaultLanguage?: string;
-    /**
-     * The assistant's previous reply. The desk saw the message alone, so "ja bitte" after "shall I
-     * keep watching this for you?" was small talk to it: it answered "Gerne!" and what the user had
-     * just agreed to was never done (session af72b76e: "machen wir so" got "Alles klar!"). The
-     * question that reply ends on, when it does (previousQuestion), goes into the user turn, in
-     * front of the message, so the system text stays the same for every call.
-     */
-    previousReply?: string;
-  } = {},
+  opts: ReceptionistPromptOptions = {},
 ): LLMMessage[] {
-  // ONE unconditional directive when the message carries no language of its own — a conditional
-  // ("...if ambiguous, default to German") is not reliably followed by the fast-lane model. The
-  // language it names is the conversation's when there is one: hard-coding German answered an
-  // English speaker's "thanks" in German.
-  const fallbackLanguage = opts.conversationLanguage ?? opts.defaultLanguage ?? defaultReplyLanguage();
-  const fallbackReason = opts.conversationLanguage
-    ? "it is the language this conversation has been using"
-    : `${fallbackLanguage} is this assistant's default language`;
-  const languageLine = languageIsUndetermined(userMessage)
-    ? `Reply in ${fallbackLanguage.toUpperCase()}. This message is a bare greeting/acknowledgement that carries no language of its own, and ${fallbackReason}. Do NOT answer in any other language.`
-    // KEEP THIS LINE AS IT IS, although it reads as if it forbade "answer in English" written in
-    // German. Measured on the routing model (2026-09-25, 5 such requests x 3, 4 wordings): with it,
-    // the model answered in the requested language or ESCALATED — the full assistant then applies
-    // the whole reply-language rule — and answered in the wrong language once in 15. Every
-    // "if the user asks for a language …" wording, whether a clause after this line, an entry in
-    // the escalation list, or a rule stated first, was answered in the wrong language 3-5 times in
-    // 15: the model took the mirror clause and dropped the exception.
-    : "ALWAYS reply in the SAME language as the user's message (German → German, English → English). Never switch the language.";
+  const languageLine = deskLanguageLine(userMessage, opts);
   const common = [
     // The desk sees none of the assistant's tools, so what it declines is its guess: "switch to
     // Claude" was answered "I cannot switch models" by a swarm that can. What it says it CAN do is
@@ -395,9 +414,7 @@ export function buildReceptionistMessages(
     // An answer to the assistant's question is the assistant's to act on: the desk cannot do what was
     // offered. KEEP THE WORDING AND THE ORDER (question first, message last): see previousQuestion.
     `If the user's message comes with a QUESTION the assistant asked just before it: a message that says yes to it, answers it or picks one of its options is the full assistant's to act on, so reply with exactly ${ESCALATE_SENTINEL} and nothing else. A message that says no to it, or is only thanks, a greeting or a goodbye, you answer yourself as usual.`,
-    ...(opts.personaLines ?? []),
-    opts.assistantName ? `If asked your name, you are "${opts.assistantName}".` : "Do not invent a name for yourself.",
-    opts.memoryCapsule ? `Known context (use only if directly relevant):\n${opts.memoryCapsule}` : "",
+    ...deskIdentityLines(opts),
   ];
   const lines = opts.confidenceAttempt
     ? [
@@ -423,6 +440,58 @@ export function buildReceptionistMessages(
         "When you do answer, keep it to ONE short, polite sentence. Do not introduce yourself unless explicitly asked.",
         ...common,
       ];
+  return deskMessages(lines, userMessage, opts);
+}
+
+/**
+ * The prompt that words the desk's reply, once buildReceptionistMessages' call has decided to answer
+ * (askFrontDesk). Kept short on purpose: the same lines added to the long prompt made the model
+ * write out its reasoning. It may still hand on, and does for most of the questions about what the
+ * assistant can do that the first call answered.
+ */
+export function buildReceptionistWordingMessages(userMessage: string, opts: ReceptionistPromptOptions = {}): LLMMessage[] {
+  return deskMessages([
+    "You are an AI assistant. The user's message is a greeting, thanks, a goodbye, small talk or a question about you (your name, how you are). Reply to it in ONE short, friendly sentence, without saying what you can do.",
+    deskLanguageLine(userMessage, opts),
+    // The example words are what makes the last clause hold: without them a message that shows no
+    // form was answered formally 9 times in 12.
+    "Address the user the way their message addresses you, informally or formally (du or Sie, tu or vous). If it shows neither, use the informal form (du, tu).",
+    `If the message is anything else, such as a request or a question about what you can do or help with, reply with exactly ${ESCALATE_SENTINEL} and nothing else.`,
+    ...deskIdentityLines(opts),
+  ], userMessage, opts);
+}
+
+function deskLanguageLine(userMessage: string, opts: ReceptionistPromptOptions): string {
+  // ONE unconditional directive when the message carries no language of its own — a conditional
+  // ("...if ambiguous, default to German") is not reliably followed by the fast-lane model. The
+  // language it names is the conversation's when there is one: hard-coding German answered an
+  // English speaker's "thanks" in German.
+  const fallbackLanguage = opts.conversationLanguage ?? opts.defaultLanguage ?? defaultReplyLanguage();
+  const fallbackReason = opts.conversationLanguage
+    ? "it is the language this conversation has been using"
+    : `${fallbackLanguage} is this assistant's default language`;
+  return languageIsUndetermined(userMessage)
+    ? `Reply in ${fallbackLanguage.toUpperCase()}. This message is a bare greeting/acknowledgement that carries no language of its own, and ${fallbackReason}. Do NOT answer in any other language.`
+    // KEEP THIS LINE AS IT IS, although it reads as if it forbade "answer in English" written in
+    // German. Measured on the routing model (2026-09-25, 5 such requests x 3, 4 wordings): with it,
+    // the model answered in the requested language or ESCALATED — the full assistant then applies
+    // the whole reply-language rule — and answered in the wrong language once in 15. Every
+    // "if the user asks for a language …" wording, whether a clause after this line, an entry in
+    // the escalation list, or a rule stated first, was answered in the wrong language 3-5 times in
+    // 15: the model took the mirror clause and dropped the exception.
+    : "ALWAYS reply in the SAME language as the user's message (German → German, English → English). Never switch the language.";
+}
+
+/** Domain framing, the assistant's name and what is known of the user: the same in both prompts. */
+function deskIdentityLines(opts: ReceptionistPromptOptions): string[] {
+  return [
+    ...(opts.personaLines ?? []),
+    opts.assistantName ? `If asked your name, you are "${opts.assistantName}".` : "Do not invent a name for yourself.",
+    opts.memoryCapsule ? `Known context (use only if directly relevant):\n${opts.memoryCapsule}` : "",
+  ];
+}
+
+function deskMessages(lines: readonly string[], userMessage: string, opts: ReceptionistPromptOptions): LLMMessage[] {
   const asked = previousQuestion(opts.previousReply);
   return [
     { role: "system", content: lines.filter(Boolean).join("\n") },

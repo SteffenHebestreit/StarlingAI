@@ -19,6 +19,8 @@ import {
   previousQuestion,
   languageIsUndetermined,
   classifyFrontDesk,
+  askFrontDesk,
+  buildReceptionistWordingMessages,
   parseReceptionistConfidence,
   receptionistEscalated,
   runReceptionist,
@@ -217,6 +219,86 @@ describe("receptionist — micro-call", () => {
       expect(receptionistEscalated(reply, false), JSON.stringify(reply)).toBe(false);
     }
     expect(parseReceptionistConfidence("Hallo! Schön, dass du da bist.\nCONFIDENCE: high")).toEqual({ confident: true, answer: "Hallo! Schön, dass du da bist." });
+  });
+
+  describe("the reply is worded by a call of its own", () => {
+    const FIRST = "Mir geht es gut. Wie kann ich Ihnen helfen?";
+    const WORDED = "Mir geht's gut, danke! Und dir?";
+    /** A desk model: `first` to the deciding prompt, `second` to the wording prompt (an Error is thrown). */
+    function desk(first: string, second: string | Error) {
+      const asked: string[] = [];
+      const complete = async (messages: Array<{ content: unknown }>) => {
+        const wording = messages[0]!.content === buildReceptionistWordingMessages("Hallo, wie geht's dir?")[0]!.content;
+        asked.push(wording ? "wording" : "decision");
+        const reply = wording ? second : first;
+        if (reply instanceof Error) throw reply;
+        return reply;
+      };
+      return { asked, complete };
+    }
+    const run = (d: ReturnType<typeof desk>, more = {}) => runReceptionist("Hallo, wie geht's dir?", { complete: d.complete, personaLines: [], ...more });
+
+    it("sends the second call's reply, not the first one's", async () => {
+      const d = desk(FIRST, WORDED);
+      expect(await run(d)).toEqual({ handled: true, response: WORDED });
+      expect(d.asked).toEqual(["decision", "wording"]);
+    });
+
+    it("spends no second call on a message the first hands on", async () => {
+      const d = desk(ESCALATE_SENTINEL, WORDED);
+      expect(await run(d)).toEqual({ handled: false, escalateReason: "model-escalated" });
+      expect(d.asked).toEqual(["decision"]);
+    });
+
+    it("lets the second call hand on what the first would have answered", async () => {
+      for (const second of [ESCALATE_SENTINEL, "ESCALATE", ""]) {
+        expect(await run(desk(FIRST, second)), JSON.stringify(second)).toEqual({ handled: false, escalateReason: "model-escalated" });
+      }
+    });
+
+    it("keeps the first reply when the second call fails", async () => {
+      expect(await run(desk(FIRST, new Error("model server gone")))).toEqual({ handled: true, response: FIRST });
+    });
+
+    it("does not reword an answer the checks refuse, so a harmless second reply cannot hide it", async () => {
+      const long = desk("Ich kann dir bei vielem helfen. ".repeat(20), WORDED);
+      expect(await run(long)).toEqual({ handled: false, escalateReason: "response-too-long" });
+      const specifics = desk("The Acme Pro plan costs 90 EUR per year and was last updated in 2026.", WORDED);
+      expect(await run(specifics)).toEqual({ handled: false, escalateReason: "asserts-specifics" });
+      expect([...long.asked, ...specifics.asked]).toEqual(["decision", "decision"]);
+    });
+
+    it("leaves a confidence attempt at one call: it also answers what the wording prompt may not", async () => {
+      const d = desk("Zwölf.\nCONFIDENCE: high", WORDED);
+      expect(await run(d, { confidenceAttempt: true })).toEqual({ handled: true, response: "Zwölf." });
+      expect(d.asked).toEqual(["decision"]);
+    });
+
+    it("passes the signal of a decision that may be called off to both calls", async () => {
+      const signals: Array<AbortSignal | undefined> = [];
+      const { signal } = new AbortController();
+      await askFrontDesk("hi", { complete: async (_m, s) => { signals.push(s); return "Hallo!"; }, promptOptions: {}, maxChars: 400, signal });
+      expect(signals).toEqual([signal, signal]);
+    });
+
+    it("tells only the wording prompt how to address the user", () => {
+      // In the deciding prompt this line cost up to a third of the hand-ons (askFrontDesk).
+      const text = (messages: Array<{ content: unknown }>) => String(messages[0]!.content);
+      for (const confidenceAttempt of [false, true]) {
+        expect(text(buildReceptionistMessages("hi", { confidenceAttempt }))).not.toMatch(/Address the user|informal/);
+      }
+      expect(text(buildReceptionistWordingMessages("hi"))).toContain("Address the user the way their message addresses you, informally or formally (du or Sie, tu or vous). If it shows neither, use the informal form (du, tu).");
+    });
+
+    it("gives the wording prompt the language, framing, name, context and question the desk has", () => {
+      const messages = buildReceptionistWordingMessages("ok", {
+        conversationLanguage: "English", personaLines: ["You greet for a herb shop."], assistantName: "Mira",
+        memoryCapsule: "- likes sage tea", previousReply: "Done. Shall I also water them?",
+      });
+      const system = String(messages[0]!.content);
+      for (const part of ["Reply in ENGLISH", "You greet for a herb shop.", 'you are "Mira"', "- likes sage tea", ESCALATE_SENTINEL]) expect(system).toContain(part);
+      expect(messages[1]!.content).toBe('[The assistant had just asked: "Shall I also water them?"]\n\nok');
+    });
   });
 
   it("escalates a fast-lane answer that asserts external-world specifics (structural belt)", async () => {

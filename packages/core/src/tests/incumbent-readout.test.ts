@@ -316,7 +316,7 @@ describe("where each point asks it (decisions.readout on everywhere)", () => {
     expect(task.readouts()).toHaveLength(1);
     const smallTalk = recordedModel("A");
     expect(await runReceptionist("hi", { complete, readout: { provider: smallTalk.provider } })).toEqual({ handled: true, response: "Hallo! Wie kann ich helfen?" });
-    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete, "one call to decide, one to word the reply").toHaveBeenCalledTimes(2);
   });
 
   it("the receptionist as a turn reaches it: the fast lane hands its routing tier to the readout, labelled as its own call", async () => {

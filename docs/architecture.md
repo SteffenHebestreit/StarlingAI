@@ -474,6 +474,8 @@ A turn ends with its answer; nothing runs for a conversation until its user writ
 
 The front desk is part of this: it used to see a message alone, so "yes please" after "shall I set that up?" was small talk to it and what the user had agreed to was never done. It is now shown the question the assistant's previous reply ends on (`agent/receptionist.ts` `previousQuestion`) and hands a message that takes it up to the full assistant.
 
+The desk answers in two calls (`askFrontDesk`): the first decides and hands on everything but small talk, and only when it answers does a second, short prompt word the reply, addressing the user the way they address it (du or Sie, tu or vous; informally when the message shows neither). The second may still hand on. The two are apart because every wording instruction added to the first made it answer requests it had handed on before. A message that is handed on costs one call, a small-talk turn two (about 0.8 s more on the routing model).
+
 ---
 
 ## Hybrid Agent Routing
