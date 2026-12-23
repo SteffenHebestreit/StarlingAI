@@ -160,6 +160,11 @@ schema runs, so a section emptied this way falls back to its default, and a path
 that matches nothing is a warning rather than a failed boot (upstream may rename
 or drop it later without breaking your fork).
 
+Keep every removal of your fork in this one list. Shards merge objects key by
+key, but a list (like a string) from a later shard replaces the earlier one
+whole: a second `configRemovals` in another shard of yours replaces the first,
+and everything the first removed is back, without a word.
+
 ### 3. Add your domain backend as a core extension
 
 Copy `packages/core/src/extensions/_example/` to `extensions/<name>/` and
@@ -495,6 +500,78 @@ mistake: it loads *before* upstream's own higher-numbered overlays, so any
 entry it means to override is silently overridden right back and the
 customisation appears to do nothing.
 
+**Main-assistant instructions.** Don't set `agents.mainAssistant.customInstructions`
+in your fork: it is one string, so your shard's string replaces upstream's whole
+text, and your fork misses every later change upstream makes to it. Add a
+section to `agents.mainAssistant.customInstructionSections` instead, an object
+keyed by section id that shards merge key by key:
+
+```jsonc
+// workspace/agents/60-<slug>-instructions.jsonc, or a shard of yours under config/
+{
+  "agents": {
+    "mainAssistant": {
+      "customInstructionSections": {
+        "60-<slug>-citations": { "text": "Name the file and the page of every figure you report." }
+      }
+    }
+  }
+}
+```
+
+- The orchestrator's prompt shows them under its "## Main Assistant Custom
+  Instructions" heading: `customInstructions` first, then every section, a blank
+  line between, sorted by id in code point order (`-` before `_`, digits before
+  letters). With no section, the prompt is byte for byte what it was.
+- An id is 1 to 64 lowercase letters, digits, `-` and `_`, the first a letter or
+  digit. Upstream names its sections `<NN>-<topic>` with `NN` from `00` to `59`;
+  name yours `<NN>-<slug>-<topic>` with `NN` from `60` to `99`, so they sort
+  after upstream's and no future upstream id is ever one of yours. Nothing
+  enforces the ranges.
+- A later shard that gives an id a text replaces that section's text, and an
+  empty text (`{ "text": "" }`) turns the section off.
+- Every `config/` shard merges before every `workspace/` shard, whatever its
+  number. A shard of yours under `config/` can add a section, but a section
+  upstream ships under `workspace/` keeps its text against it. To replace an
+  upstream section, remove it and add one of your own: the removal goes into
+  your fork's one `configRemovals` list (see step 2), never into a second one.
+
+  ```jsonc
+  // config/tooling/60-<slug>.jsonc: the shard that holds your configRemovals
+  {
+    "configRemovals": [
+      "subAgents.pentest_coordinator",
+      "agents.mainAssistant.customInstructionSections.10-<topic>"
+    ],
+    "agents": { "mainAssistant": { "customInstructionSections": {
+      "60-<slug>-<topic>": { "text": "Your version of that rule." }
+    } } }
+  }
+  ```
+
+- The config is refused (the gateway does not boot, a reload keeps the config
+  it has, `swarm_validate` reports it) when an id is outside the pattern,
+  when a text has more than 8000 characters, more than 32 sections are on, or
+  the sections that are on have more than 24000 characters together
+  (`customInstructions` keeps its own limit of 16000), and when a text holds a
+  Markdown heading line (one that starts with `#` and then a space, a tab or
+  another `#`) or `## Swarm Rules` or `## Proactive Memory` anywhere: the
+  prompt is cut at its headings. A section that is off counts toward no limit.
+  Each message names the section.
+- They reach what `customInstructions` reaches: the orchestrator's prompt (and
+  a forced final answer unless `orchestration.leanSynthesisPrompt` is on), not
+  sub-agents, temporary agents, the receptionist or a session started with a
+  prompt of its own. A session's debug export carries them with that prompt.
+- The harness lab proposes edits to `customInstructions` only. Every arm keeps
+  your sections as they are, and its editors are not shown them.
+- The config assistant does not change a section whose id ends in a credential
+  word (`secret`, `password`, `token`, `apikey`, `credential`, …): it treats
+  that path as protected.
+- A core without this setting (StarlingAI v0.54.0 and older) drops the key
+  without a warning.
+- Sections only add. Dropping one rule from upstream's `customInstructions`
+  still means replacing the whole string.
+
 ### 6. Heavy capabilities: run them as services, not code
 
 If your specialization needs a model server or heavyweight service (e.g.
@@ -550,4 +627,7 @@ cron-friendly (schedule it as a job and alert on a non-zero exit).
    convention), audit events (enforced: `mfa.*`), routes (`/api/mfa/*`),
    web paths (`/mfa/*`).
 4. **Workspace overlays over prompt edits** — override agent prompts with a
-   higher-numbered JSONC file, don't edit upstream's.
+   higher-numbered JSONC file, don't edit upstream's. For the main assistant,
+   add an instruction section (`agents.mainAssistant.customInstructionSections`)
+   instead of setting `customInstructions`, a string that would replace
+   upstream's whole text.

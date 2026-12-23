@@ -22,7 +22,7 @@ export interface LabSkill {
 export interface LabArm {
   /** "base", or a candidate's id. */
   name: string;
-  /** Replaces agents.mainAssistant.customInstructions in this arm. */
+  /** Replaces agents.mainAssistant.customInstructions in this arm; the instruction sections stay as they are. */
   mainAssistantInstructions?: string;
   /** Replaces these sub-agents' systemPrompt in this arm. */
   subAgentPrompts?: Record<string, string>;

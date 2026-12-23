@@ -52,6 +52,7 @@ The report is written to `report.md` / `report.json` under `--out` (default `.st
 The lab runs in a process of its own: on the host, or as a second process inside the gateway container (`node packages/core/dist/scripts/harness-lab.js run …`). It never runs inside the gateway.
 
 - **Candidate prompts are in memory only.** A candidate's prompts are laid over the loaded config in memory (`applyLabPromptOverlay`). That process can write neither the compiled config nor the runtime overlay.
+- **A candidate replaces the main assistant's `customInstructions` only.** Its instruction sections (`agents.mainAssistant.customInstructionSections`) stay as they are in every arm, and the editors are not shown them.
 - **Shared stores are unset.** Redis, Postgres, Memgraph and QuestDB are switched off for the lab process. Its audit log and session store live under `--out`.
 - **Each attempt is sandboxed in its own workspace.** Every attempt runs in a fresh scratch workspace, on the `eval` channel, as a synthetic principal. Eval traffic stays out of skill statistics, distillation, the outcome ledger and retrieval credit.
   - The scratch workspaces live under `generated/.harness-lab/<run>/` while the run lasts, because the code sandbox may bind nothing under `.starlingai` (the socket proxy refuses it: state and secrets live there). When the run stops, finished, paused or failed, they move to `<out>/scratch/` and `generated/` is left as it was.
@@ -109,7 +110,7 @@ On a host without the service, `node scripts/harness-lab-nightly.mjs [--budget 4
 A night first harvests the last two days' failed turns into the inbox, then runs `harness-lab nightly`. That is `run` with three additions:
 - **It gives way to live use.** Before every new attempt it reads the end of the live audit log, and waits while someone sent a message within the quiet window. Lab turns and live turns share the model server.
 - **It has a time budget.** Once the budget is spent, the run stops before its next new attempt (exit code 4).
-- **The next night goes on with that run.** Every attempt and lab model call is recorded under the run's directory, keyed by what went in. Replayed in order, the records give the editors the same input, so they propose the same edits, and the run continues where it stopped. Nothing recorded against older prompts or another core version is served again.
+- **The next night goes on with that run.** Every attempt and lab model call is recorded under the run's directory, keyed by what went in. Replayed in order, the records give the editors the same input, so they propose the same edits, and the run continues where it stopped. Nothing recorded against older prompts (the main assistant's instruction sections included) or another core version is served again.
 
 Any `run` on an `--out` that holds an earlier run continues it the same way. The host timer's registration commands are in the wrapper's header. Nightly runs and their `state.json` live under `.starlingai/harness-lab/nightly/` in the deployment's workspace.
 

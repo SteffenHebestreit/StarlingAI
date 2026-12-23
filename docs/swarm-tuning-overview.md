@@ -105,6 +105,7 @@ There is **no `Workflow` type** — `run_workflow` is a uniform verb over `Workf
 | **Thinking toggle** (extended reasoning) | `enableThinking`=**false** | per-model-family `enableThinking`; `reasoningEffort`(low/med/high) for graded thinking; per-session toggle in composer |
 | **Tool mode** | `orchestration_only` | `agents.mainAssistant.toolMode` = `orchestration_only` / `hybrid` / `delegate_only` |
 | **Custom instructions** | a substantial one is set in the workspace shard | `agents.mainAssistant.customInstructions` (base-prompt behavioral override) |
+| **Custom instruction sections** | none | `agents.mainAssistant.customInstructionSections`: sections keyed by id, after `customInstructions` in id order; a shard adds one without replacing that string ([forking.md](forking.md#5-add-workspace-content)) |
 
 ### Orchestration behavior flags
 

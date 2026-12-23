@@ -243,9 +243,11 @@ async function main(): Promise<number> {
     const { commonVocabulary, harvestFailures, knownDigests, writeInboxTask } = await import("../harness-lab/harvest.js");
     const { openHarvestStores } = await import("../harness-lab/harvest-stores.js");
     const { createLabComplete, labModelConfig } = await import("../harness-lab/lab-config.js");
+    const { mainAssistantInstructionsBlock } = await import("../agent/custom-instruction-sections.js");
     const vocabularySources = [
       ...corpus.tasks.flatMap((task) => [task.title, ...task.turns.map((turn) => turn.message)]),
-      config.agents.mainAssistant.customInstructions ?? "",
+      // customInstructions and the instruction sections, as every turn's prompt carries them.
+      mainAssistantInstructionsBlock(config),
       ...Object.values(config.subAgents).map((agent) => `${agent.description ?? ""}\n${agent.systemPrompt ?? ""}`),
     ];
     const opened = await openHarvestStores({ databaseUrl: liveStores.databaseUrl, ...(liveStores.redisUrl ? { redisUrl: liveStores.redisUrl } : {}) });
@@ -329,7 +331,10 @@ async function main(): Promise<number> {
     return prompts;
   };
   const { harnessFingerprint, ReplayCache } = await import("../harness-lab/replay.js");
-  const replay = new ReplayCache(outDir, harnessFingerprint({ ...basePrompts(), "@core": coreVersion() }));
+  const { customInstructionSectionList } = await import("../agent/custom-instruction-sections.js");
+  // Every arm runs with the instruction sections as they are: a run going on after one changed
+  // serves nothing it recorded before.
+  const replay = new ReplayCache(outDir, harnessFingerprint({ ...basePrompts(), "@core": coreVersion() }, customInstructionSectionList(getConfig())));
   const pacer = createPacer({ ...(quietMs !== undefined ? { auditFile: liveAuditLog } : {}), quietWindowMs: quietMs ?? 0, ...(budgetMs !== undefined ? { budgetMs } : {}), log });
   // Recorded first, paced second: a step the run already took is served without waiting.
   const cycleAttempt: typeof runAttempt = (task, arm, attempt) => replay.through("attempt", { task, arm, attempt }, async () => {
