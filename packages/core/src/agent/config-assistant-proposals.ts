@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { isRuntimeSubAgent } from "../config/loader.js";
+import { isCredentialFieldName as isConfigCredentialFieldName } from "../config/credential-fields.js";
 import { childLogger } from "../logger.js";
 import { writeJsonStateFileSync } from "../runtime/state-file.js";
 import { workspaceStateDir } from "../tools/workspace-state.js";
@@ -326,11 +327,14 @@ export function peerAgentRefusal(names: Iterable<string | undefined>): string | 
 // enforcementHooks: one of three fixed actions per hook (tools/enforcement-hooks.ts), which the
 // harness lab proposes; nothing in it runs code.
 const MUTABLE_TOP_LEVEL_KEYS = new Set(["agents", "subagents", "scenes", "enforcementhooks"]);
-const CREDENTIAL_SEGMENT = /(?:secret|password|token|api_?key|private_?key|access_?key|credentials?)$/i;
 
-/** A field named as a credential: apiKey, botToken, jwtSecret, secretAccessKey — not maxTokens. */
+/**
+ * A field the assistant never sets or sees: one the core counts as a credential
+ * (config/credential-fields.ts: apiKey, botToken, jwtSecret, secretAccessKey, webhookKey — not
+ * maxTokens), and, as before, one named after the singular `credential`.
+ */
 export function isCredentialFieldName(name: string): boolean {
-  return CREDENTIAL_SEGMENT.test(name);
+  return isConfigCredentialFieldName(name) || /credential$/i.test(name);
 }
 
 export function isProtectedConfigPath(path: string): boolean {
