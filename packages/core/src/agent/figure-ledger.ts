@@ -209,12 +209,12 @@ export class FigureLedger {
     return [...new Set(this.openSpans(text, skip).map((figure) => text.slice(figure.start, figure.end)))];
   }
 
-  /** Where they stand. */
-  openSpans(text: string, skip: readonly FigureCheckSpan[] = []): FigureCheckSpan[] {
-    return this.check(text).open.filter((figure) => !inside(figure.start, skip));
+  /** Where they stand. `rates`: also those of one digit that are a price or a rate, "0,80 €" and "7 %". */
+  openSpans(text: string, skip: readonly FigureCheckSpan[] = [], rates = false): FigureCheckSpan[] {
+    return this.check(text, rates).open.filter((figure) => !inside(figure.start, skip));
   }
 
-  private check(text: string): { accounted: FigureCheckSpan[]; open: FigureCheckSpan[] } {
+  private check(text: string, rates = false): { accounted: FigureCheckSpan[]; open: FigureCheckSpan[] } {
     const accounted: FigureCheckSpan[] = [];
     const open: FigureCheckSpan[] = [];
     const read: FigureCheckSpan[] = [];
@@ -247,8 +247,10 @@ export class FigureLedger {
     }
     for (const match of text.matchAll(FIGURE_RE)) {
       const span = { start: match.index, end: match.index + match[0].length };
-      if (!counts(match[0]) || inside(span.start, read)) continue;
-      (this.accounts(valueOf(match[0]), followedByPercent(text, span.end)) ? accounted : open).push(span);
+      const percent = followedByPercent(text, span.end);
+      const looked = counts(match[0]) || (rates && valueOf(match[0]).digits !== "" && (percent || valueOf(match[0]).places > 0));
+      if (!looked || inside(span.start, read)) continue;
+      (this.accounts(valueOf(match[0]), percent) ? accounted : open).push(span);
     }
     return { accounted, open: open.sort((a, b) => a.start - b.start) };
   }

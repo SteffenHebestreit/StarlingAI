@@ -149,6 +149,16 @@ export function buildDirectiveAgentPrompt(agentName: string): string {
     + "Then answer the user from its result.";
 }
 
+/** The facts the person had the assistant remember, as a turn is shown them; "" where they cannot be read:
+ *  recall_context still covers them. */
+export function durableFactsOf(session: Pick<AgentSession, "getWorkspacePath">): string {
+  try {
+    return buildMemoryCapsule(session.getWorkspacePath(), 600);
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Place the per-turn guidance so the leading system run stays byte-identical across iterations.
  *
@@ -426,10 +436,7 @@ export async function assembleTurnSystemMessages(
     // skills still come on demand via recall_context.
     let contextRecallDigest = "";
     if (iterationCount === 0 && leanContextInjection) {
-      let durableCapsule = "";
-      try {
-        durableCapsule = buildMemoryCapsule(session.getWorkspacePath(), 600);
-      } catch { /* no capsule → recall_context still covers it */ }
+      const durableCapsule = durableFactsOf(session);
       const parts: string[] = [];
       if (durableCapsule.trim()) {
         parts.push(

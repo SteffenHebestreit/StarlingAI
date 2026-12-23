@@ -26,6 +26,22 @@ export const UNGROUNDED_JUDGE_MIN_CHARS = 400;
 /** How much of the draft the judge reads. A few thousand chars is plenty to see whether the
  *  answer leans on specific external facts; keeps the routing-tier prompt cheap. */
 const MAX_DRAFT_CHARS = 4_000;
+/** The calculator's results: a repayment plan of 180 rows, and the latest when there is more. */
+const MAX_CALCULATED_CHARS = 12_000;
+
+const clip = (text: string, maxChars: number): string => (text.length > maxChars ? `${text.slice(0, maxChars)}\n…[truncated]` : text);
+
+/** Where a draft without a lookup still has its specifics from (draft-sources.ts). */
+export interface DraftSources {
+  /** What was said and reported before this question. */
+  earlier?: string;
+  /** What the calculator returned for this answer. */
+  calculated?: string;
+  /** Figures the assistant put into that calculation and nothing it was given contains. */
+  ownInputs?: readonly string[];
+  /** What the person had it remember, where a figure of that calculation is from there. */
+  rememberedFacts?: readonly string[];
+}
 
 /**
  * Build the routing-tier judge prompt. The draft was produced WITHOUT any retrieval this turn,
@@ -33,19 +49,44 @@ const MAX_DRAFT_CHARS = 4_000;
  * be needed to trust. Deliberately conservative wording ("when genuinely unsure → no") so a
  * legitimate general-knowledge / reasoning / user-content answer is not force-delegated; the
  * failure mode this catches is the confidently-specific one, which is unambiguous. Pure.
+ *
+ * Shown the question and the draft alone, the judge took the loan of the question before for a recited
+ * amount: "and at 4.1 %?" was calculated, rejected, calculated again and sent to the web, 209 seconds
+ * (2026-12-23). So it also reads what already has a source. Measured on drafts of the deployed model: of 62
+ * follow-ups that only used what was there it rejected 36, now 6; all 63 drafts with recited facts are still
+ * found, 35 of them with a single such sentence. A price the assistant recalled for the calculation came back
+ * in the result and passed as worked out in 2 or 3 of 7 drafts, hence `ownInputs` and what is said of the
+ * calculator: now none. The person's own remembered tariff looks the same to the judge: without
+ * `rememberedFacts` it rejected 4 of 5 such answers. Without anything to show, the wording is the one it
+ * had: the new one flagged more first questions (22 of 50 against 20).
  */
-export function buildUngroundedClaimJudgeMessages(userMessage: string, draft: string): LLMMessage[] {
-  const clippedDraft = draft.length > MAX_DRAFT_CHARS ? `${draft.slice(0, MAX_DRAFT_CHARS)}\n…[truncated]` : draft;
+export function buildUngroundedClaimJudgeMessages(userMessage: string, draft: string, { earlier = "", calculated = "", ownInputs = [], rememberedFacts = [] }: DraftSources = {}): LLMMessage[] {
+  const sourced = earlier !== "" || calculated !== "";
   const system = [
-    "You are a source-honesty checker inside an AI assistant. You are shown the user's question and the assistant's DRAFT answer.",
-    "The draft was written WITHOUT any web search, document lookup, or other tool call this turn — it is purely from the model's memory.",
-    "Decide ONE thing: does the draft state SPECIFIC, CHECKABLE claims about the external world AS IF they were established fact — for example a named real organisation / operator / company / product / brand, a concrete price / fee / amount, a rate or statistic, a law or regulation, a date, or the specific mechanism of how a PARTICULAR real-world system, service, or place actually works — the kind of claim that would need a source to trust and could be wrong if recited from memory?",
-    "Answer 'yes' if the draft leans on such specific external facts. Answer 'no' if the draft is general knowledge, reasoning, a definition, an opinion, advice, a calculation, code, small talk, or is about content the user themselves provided.",
-    "Judge the SUBJECT, not the phrasing: describing how a general concept works in principle (a hash map, a network protocol, photosynthesis, a physical law) is 'no'; describing how a specific real-world scheme or institution works, or citing its operator / prices / rules, is 'yes'.",
+    sourced
+      ? "You are a source-honesty checker inside an AI assistant. You are shown the user's question and the assistant's DRAFT answer, and before them, where there are any, the exchange before this question and what a calculator returned for the answer."
+      : "You are a source-honesty checker inside an AI assistant. You are shown the user's question and the assistant's DRAFT answer.",
+    sourced
+      ? `The draft was written WITHOUT any web search or document lookup this turn: ${calculated
+        ? "what the calculator worked out has a source, but the calculator looks nothing up: a price, rate, rule or other real-world value it was given to calculate with, and that neither the user nor the earlier exchange gave, comes purely from the model's memory, like everything else the draft states that is not in the messages shown to you."
+        : "whatever it states that is not in the messages shown to you comes purely from the model's memory."}`
+      : "The draft was written WITHOUT any web search, document lookup, or other tool call this turn — it is purely from the model's memory.",
+    `Decide ONE thing: does the draft state${sourced ? ", from memory," : ""} SPECIFIC, CHECKABLE claims about the external world AS IF they were established fact — for example a named real organisation / operator / company / product / brand, a concrete price / fee / amount, a rate or statistic, a law or regulation, a date, or the specific mechanism of how a PARTICULAR real-world system, service, or place actually works — the kind of claim that would need a source to trust and could be wrong if recited from memory?`,
+    `Answer 'yes' if the draft leans on such specific external facts. Answer 'no' if the draft is general knowledge, reasoning, a definition, an opinion, advice, a calculation, code, small talk, or is about content the user themselves provided${sourced ? " or the earlier exchange already contains, also when it repeats, explains, shortens, translates, compares or calculates with it" : ""}.`,
+    `Judge the SUBJECT, not the phrasing: describing how a general concept works in principle (a hash map, a network protocol, photosynthesis, a physical law) is 'no'; describing how a specific real-world scheme or institution works, or citing its operator / prices / rules, is 'yes'${sourced ? " unless the user or the earlier exchange already said so" : ""}.`,
     "When you are genuinely unsure, answer 'no' — do not over-trigger on ordinary explanations.",
     "Reply with EXACTLY one line and nothing else: 'VERDICT: yes' or 'VERDICT: no'.",
   ].join("\n");
-  const user = `User question:\n${userMessage}\n\nAssistant draft answer:\n${clippedDraft}`;
+  const user = [
+    ...(earlier ? [`Earlier in this conversation:\n${earlier}`] : []),
+    ...(calculated ? [[
+      `Returned by a calculator for this answer (it only calculates and checked none of the values it was given):\n${calculated.length > MAX_CALCULATED_CHARS ? `…[truncated]\n${calculated.slice(-MAX_CALCULATED_CHARS)}` : calculated}`,
+      ...(ownInputs.length > 0 ? [`Given to the calculator by the assistant, not by the user: ${ownInputs.join("; ")}`] : []),
+      ...(rememberedFacts.length > 0 ? [`Taken from what the assistant has remembered about the user: ${rememberedFacts.join("; ")}`] : []),
+    ].join("\n")] : []),
+    `User question:\n${userMessage}`,
+    `Assistant draft answer:\n${clip(draft, MAX_DRAFT_CHARS)}`,
+  ].join("\n\n");
   return [
     { role: "system", content: system },
     { role: "user", content: user },

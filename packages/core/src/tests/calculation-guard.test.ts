@@ -4,9 +4,11 @@ import {
   buildCalculationDelegation,
   CALCULATION_NUDGE,
   CALCULATION_TOOL,
+  calculationsOfTurn,
   calculatorDelivered,
   figuresOfUnknownOrigin,
   judgeCalculatedDraft,
+  resultsOfTurn,
   withEstimatedNote,
   withUncalculatedNote,
 } from "../agent/calculation-guard.js";
@@ -47,6 +49,31 @@ describe("whether the calculator has calculated in this turn", () => {
     // the coder's code beside a calculator that had no interest rate
     expect(turn({ nestedCalls, specialistExecutions: ran })).toBe(false);
     expect(turn({ agentName: "calculator", specialistExecutions: ran }, "Error: timed out")).toBe(false);
+  });
+});
+
+describe("what the turn's tools returned", () => {
+  const calculator = { agentName: "calculator", specialistExecutions: { attempted: 1, failed: 0, succeededWithOutput: 1 } };
+  const history = [
+    { role: "user", content: "Rate bei 3,65 %?" },
+    { role: "tool", content: "1.153,54 €", metadata: calculator },
+    { role: "assistant", content: "1.153,54 €." },
+    { role: "user", content: "Und bei 4,1 %?" },
+    { role: "tool", content: "Delegated result from calculator — TASK COMPLETED.\nIMPORTANT: Relay ALL specific details.\nObserved evidence:\n[calculator]: 1.245,42 €", metadata: calculator },
+    { role: "tool", content: "Error: timed out", metadata: calculator },
+    { role: "tool", content: "Der Leitzins steht bei 2 %.", metadata: { agentName: "researcher" } },
+    { role: "tool", content: "91,88 € mehr", metadata: { nestedCalls: [calculator] } },
+  ];
+
+  it("the calculator's results alone and bare, or after everything else; those of earlier turns and failures not", () => {
+    expect(calculationsOfTurn(history)).toBe("1.245,42 €\n\n---\n\n91,88 € mehr");
+    expect(resultsOfTurn(history)).toMatch(/^Der Leitzins steht bei 2 %\.\n\n---\n\nDelegated result[^]+1\.245,42 €\n\n---\n\n91,88 € mehr$/);
+    expect(calculationsOfTurn(history.slice(0, 4))).toBe("");
+  });
+
+  it("a calculator that failed returned no result, however long its report is", () => {
+    const failed = { role: "tool", content: "Delegated task to calculator — TASK FAILED.\nObserved evidence:\n[calculator]: Timed out after 120 s, 1.245,42 € not confirmed.", metadata: { agentName: "calculator", specialistExecutions: { attempted: 1, failed: 1, succeededWithOutput: 0 } } };
+    expect(calculationsOfTurn([{ role: "user", content: "Und bei 4,1 %?" }, failed])).toBe("");
   });
 });
 

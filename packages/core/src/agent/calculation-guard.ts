@@ -31,6 +31,7 @@ import { readExecutionRecord, stripDelegatedRunRecord } from "./delegated-run-re
 import { buildDirectiveDelegationContext } from "./directive-agent.js";
 import { FigureLedger } from "./figure-ledger.js";
 import { numericDateForms } from "./figure-provenance.js";
+import { sourceText } from "./qa-source-block.js";
 import { localizedFixedText } from "./reply-language.js";
 import { currentTurnStartIndex } from "./turn-boundary.js";
 import { JUDGE_ANSWER_TOKEN_RE, parseUngroundedClaimVerdict } from "./ungrounded-claim-judge.js";
@@ -48,6 +49,9 @@ interface HistoryMessage {
   metadata?: Record<string, unknown> | undefined;
 }
 
+/** The id of a calculation the runtime orders itself, to tell it from the model's own call. */
+export const CALCULATION_CALL_ID_PREFIX = "calculation_";
+
 const textOf = (message: HistoryMessage): string => (typeof message.content === "string" ? message.content : "");
 
 /**
@@ -55,7 +59,7 @@ const textOf = (message: HistoryMessage): string => (typeof message.content === 
  * a fan-out or a task graph with it among the agents. Read by the first alone, the right "rund 4,8
  * Stunden" from a plan's report was a figure of unknown origin and was calculated a second time.
  */
-function holdsCalculation(metadata: Record<string, unknown> | undefined): boolean {
+export function holdsCalculation(metadata: Record<string, unknown> | undefined): boolean {
   const { agentName, nestedCalls, nodeRuns } = metadata ?? {};
   const runs = [
     { agentName },
@@ -76,14 +80,23 @@ export function calculatorDelivered(history: readonly HistoryMessage[]): boolean
       : metadata?.["calculatorRan"] === true && holdsCalculation(metadata)));
 }
 
+const resultMessages = (history: readonly HistoryMessage[], calculated: boolean): HistoryMessage[] => history
+  .slice(currentTurnStartIndex(history) + 1)
+  .filter((message) => message.role === "tool" && textOf(message).trim() && !/^Error:/i.test(textOf(message).trim())
+    && holdsCalculation(message.metadata) === calculated);
+
 /** What the turn's tools and specialists returned, what the calculator returned at the end. */
 export function resultsOfTurn(history: readonly HistoryMessage[]): string {
-  const results = history.slice(currentTurnStartIndex(history) + 1)
-    .filter((message) => message.role === "tool" && textOf(message).trim() && !/^Error:/i.test(textOf(message).trim()));
-  return [
-    ...results.filter((message) => !holdsCalculation(message.metadata)),
-    ...results.filter((message) => holdsCalculation(message.metadata)),
-  ].map((message) => stripDelegatedRunRecord(textOf(message)).trim()).join("\n\n---\n\n");
+  return [...resultMessages(history, false), ...resultMessages(history, true)]
+    .map((message) => stripDelegatedRunRecord(textOf(message)).trim()).join("\n\n---\n\n");
+}
+
+/** What the calculator returned in this turn, whoever sent it, without the frame that tells the assistant how
+ *  to relay it. Nothing when it calculated nothing: the report of a timeout is no result. */
+export function calculationsOfTurn(history: readonly HistoryMessage[]): string {
+  if (!calculatorDelivered(history)) return "";
+  return resultMessages(history, true)
+    .map((message) => sourceText(stripDelegatedRunRecord(textOf(message)), message.metadata ?? {})).join("\n\n---\n\n");
 }
 
 /**

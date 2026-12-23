@@ -98,7 +98,8 @@ export function formatQaSourceBlock(
   return [options.header ?? QA_SOURCE_HEADER, body, QA_SOURCE_FOOTER].join("\n");
 }
 
-function sourceText(content: string, metadata: Record<string, unknown>, name: string): string {
+/** What a tool result says, without what frames it for the orchestrator. `name`: the tool, where it is known. */
+export function sourceText(content: string, metadata: Record<string, unknown>, name = ""): string {
   // A plan's report: its steps' results, without the executor's instructions to the orchestrator.
   if (metadata["planExecution"] === true) return (planReportResultsForDisplay(content) ?? "").trim();
   // A plan with no results yet is what the orchestrator meant to do, not a finding.
