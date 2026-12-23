@@ -26,9 +26,13 @@ upload ──► ClamAV scan ──► [clean] ──► object store ──► 
 
 - **`seaweedfs`** — S3-compatible object storage on `:8333` (internal-only, never
   published). Credentials live in `docker/seaweedfs/s3-config.json`.
-- **`clamav`** — `clamd` on `:3310`. Its signature database (~1 GB) downloads on
+- **`clamav`** — `clamd` on `:3310`. Its signature database (~1 GB) loads on
   first start, so it's **~1–2 minutes before scans succeed** — uploads fail closed
-  (503) until then, then work. ClamAV holds the DB in RAM (~2 GB `mem_limit`).
+  (503) until then, then work. ClamAV holds the DB in RAM, twice while it loads a new
+  one (3 GB `mem_limit`, `SAI_CLAMAV_MEM_LIMIT`). It has no way to the internet, because
+  it opens files from strangers.
+- **`clamav-update`** — fetches new signatures at start and once a day, on a network of
+  its own (`starlingai-clamav`), into the volume `clamav` reads.
 
 ## Configuration
 
@@ -63,7 +67,11 @@ Then drop the bundled `seaweedfs` service — nothing else changes.
 
 - Change the SeaweedFS dev credentials (both `docker/seaweedfs/s3-config.json` and
   `SAI_S3_*`), or use real AWS S3.
-- ClamAV keeps its signatures fresh via the image's built-in `freshclam`; the DB
-  persists across restarts in the `gc-clamav-data` volume.
-- Large files skip the scan above `storage.scan.maxScanBytes` (default 100 MB);
-  keep it in step with clamd's `StreamMaxLength`.
+- `clamav-update` keeps the signatures fresh with the image's built-in `freshclam`, and
+  `clamav` loads them within a few minutes; the DB persists across restarts in the
+  `gc-clamav-data` volume. `clamav-update` turns **unhealthy when the signatures are a
+  week old** (no way to `database.clamav.net`, for instance); `clamav` itself stays
+  healthy and goes on scanning with the old ones.
+- Files above `storage.scan.maxScanBytes` (default 100 MB) are rejected (`422`); with
+  `storage.scan.rejectOverMaxBytes: false` they are stored unscanned. Keep the limit in
+  step with clamd's `StreamMaxLength`.

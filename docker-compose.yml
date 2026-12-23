@@ -1096,22 +1096,63 @@ services:
 
   # ── ClamAV (bundled malware scanner) ──────────────────────────────────────
   # clamd on :3310. Every upload is scanned before it is stored/ingested. The
-  # signature DB (~1 GB) loads on first start, so it's ~1-2 min before scans
-  # succeed — uploads fail CLOSED (503) until then, then work. Internal-only.
+  # signature DB (~1 GB in RAM) loads on first start, so it's ~1-2 min before scans
+  # succeed — uploads fail CLOSED (503) until then, then work. Internal-only: it opens
+  # files from strangers, so clamav-update fetches the signatures into the shared volume.
   clamav:
     image: clamav/clamav:1.4@sha256:86c2a50372da8522186cc8f68e23ebebe9782c7eac21439a6fece9e1a867d038
     restart: unless-stopped
+    # clamd is started here and not by the image's own start script, which insists on a file named
+    # main.cvd, tries to download it from in here and gives up; an update can leave main.cld instead.
+    # The loop has clamd load what clamav-update fetched. Its own check every ten minutes misses a
+    # file replaced while it starts, which is what happens when both containers start together: it
+    # then called the signatures of July up to date.
+    command:
+      - sh
+      - -c
+      - |
+        while sleep 120; do
+          loaded=$$(echo VERSION | nc -w 5 localhost 3310 | cut -d/ -f2)
+          stored=$$(sigtool --info "$$(ls -t /var/lib/clamav/daily.c?d | head -n 1)" | sed -n 's/^Version: //p')
+          if [ -n "$$loaded" ] && [ -n "$$stored" ] && [ "$$loaded" != "$$stored" ]; then
+            echo "signatures: $$loaded loaded, $$stored stored: reloading"
+            echo RELOAD | nc -w 5 localhost 3310
+          fi
+        done &
+        exec clamd --foreground
     volumes:
       - gc-clamav-data:/var/lib/clamav   # persist the signature DB across restarts
     networks:
       - starlingai-internal
-    mem_limit: ${SAI_CLAMAV_MEM_LIMIT:-2g}   # the signature DB is held in RAM
+    # The signature DB is held in RAM, twice while a new one is loaded (1.9 GB measured 2026-12).
+    mem_limit: ${SAI_CLAMAV_MEM_LIMIT:-3g}
     healthcheck:
       test: ["CMD-SHELL", "clamdcheck.sh || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 10
       start_period: 120s
+
+  # Fetches ClamAV's signatures at start and once a day (freshclam) into the volume clamd reads.
+  # It reaches the internet and nothing of this stack.
+  clamav-update:
+    image: clamav/clamav:1.4@sha256:86c2a50372da8522186cc8f68e23ebebe9782c7eac21439a6fece9e1a867d038
+    restart: unless-stopped
+    environment:
+      - CLAMAV_NO_CLAMD=true
+    volumes:
+      - gc-clamav-data:/var/lib/clamav
+    networks:
+      - starlingai-clamav
+    mem_limit: 1536m   # it loads a new DB once to test it (760 MB measured)
+    healthcheck:
+      # Unhealthy once the daily signatures are a week old. clamd stays healthy on old ones, which
+      # is how it scanned with those of July until December 2026.
+      test: ["CMD-SHELL", "find /var/lib/clamav -name 'daily.c?d' -mtime -7 | grep -q ."]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 10m
 
 volumes:
   gc-postgres-data:
@@ -1151,6 +1192,9 @@ networks:
     driver: bridge
   starlingai-pentest:
     driver: bridge    # External internet access allowed for active scanning
+  # clamav-update's way to the signature servers; nothing else joins it.
+  starlingai-clamav:
+    driver: bridge
   # calc-mcp runs functions the model has written: only the gateway shares its network.
   starlingai-calc:
     driver: bridge
