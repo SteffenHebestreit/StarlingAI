@@ -20,7 +20,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { relative, resolve } from "node:path";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
-import { resolveHostWorkspacePath } from "./workspace-mount.js";
+import { UnsafeBindSourceError, refuseSymlinkedBindSource, resolveHostWorkspacePath } from "./workspace-mount.js";
 import { containedWorkspaceRealPath } from "./workspace-containment.js";
 import { assertSafeDockerRunArgs } from "./docker-safety.js";
 import { logAudit } from "../audit/logger.js";
@@ -289,6 +289,13 @@ async function startApp(args: Record<string, unknown>, ctx: ToolContext): Promis
   const root = sanitizeAppRoot(String(args["root"] ?? ""));
   if (!root || !reachedThroughNoLink(root, ctx.workspacePath)) {
     return { success: false, output: "", error: "A workspace-relative 'root' directory (containing the app, e.g. 'generated/my-app') is required and must stay inside the workspace." };
+  }
+  // Nor on the way to the workspace root, from /workspace in a container (refuseSymlinkedBindSource).
+  try {
+    refuseSymlinkedBindSource(`${ctx.workspacePath}/${root}`, ctx.workspacePath);
+  } catch (err) {
+    if (!(err instanceof UnsafeBindSourceError)) throw err;
+    return { success: false, output: "", error: err.message };
   }
   const running = listServedApps().filter((a) => a.status === "running" || a.status === "starting");
   if (running.length >= serveAppMaxApps()) {

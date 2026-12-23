@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import { callerSandboxMounts, sandboxMappedRoot, toSandboxCommand, toSandboxPath } from "./workspace-mount.js";
-import { assertSafeDockerRunArgs } from "./docker-safety.js";
+import { assertSafeDockerRunArgs, ownImageFlags } from "./docker-safety.js";
 import { isSensitiveWorkspacePath } from "./filesystem.js";
 import { resolveLiteralWorkspacePath, resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "./workspace-path.js";
 import { producedSince, snapshotSandboxWritableFiles } from "./sandbox-produced-files.js";
@@ -91,7 +91,7 @@ registerTool({
     const wrappedCommand = buildSandboxCommand(command, workdir);
 
     const dockerArgs = [
-      "run", "--rm",
+      "run", "--rm", ...ownImageFlags(SANDBOX_IMAGE),
       "--network=none",                   // No network access
       "--memory=512m",                    // 512MB RAM limit
       "--cpus=0.5",                       // 50% CPU limit
@@ -331,7 +331,7 @@ registerTool({
     if ("error" in mounts) return { success: false, output: "", error: mounts.error };
 
     const dockerArgs = [
-      "run", "--rm",
+      "run", "--rm", ...ownImageFlags(SANDBOX_IMAGE),
       "--network=none",
       "--memory=512m",
       "--cpus=0.5",

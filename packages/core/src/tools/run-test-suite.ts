@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import { callerSandboxMounts, sandboxMappedRoot, toSandboxCommand, toSandboxPath } from "./workspace-mount.js";
-import { assertSafeDockerRunArgs } from "./docker-safety.js";
+import { assertSafeDockerRunArgs, ownImageFlags } from "./docker-safety.js";
 
 const log = childLogger("tool:run-test-suite");
 const execFileAsync = promisify(execFile);
@@ -125,7 +125,7 @@ registerTool({
     if ("error" in mounts) return { success: false, output: "", error: mounts.error };
 
     const dockerArgs = [
-      "run", "--rm",
+      "run", "--rm", ...ownImageFlags(SANDBOX_IMAGE),
       "--network=none",
       "--memory=1g",
       "--cpus=1.0",

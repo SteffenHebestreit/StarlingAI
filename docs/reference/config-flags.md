@@ -255,7 +255,7 @@ Every public schema field, where it is declared, and how many production files r
 | `instanceId` | packages/core/src/config/schema.ts:791 | 7 |
 | `intentReadout` | packages/core/src/config/schemas/orchestration.ts:855 | 5 |
 | `intervalMs` | packages/core/src/config/schema.ts:813 | 8 |
-| `isolation` | packages/core/src/config/schema.ts:2395 | 29 |
+| `isolation` | packages/core/src/config/schema.ts:2395 | 30 |
 | `issuer` | packages/core/src/config/schema.ts:593 | 12 |
 | `jobTimeoutMs` | packages/core/src/config/schemas/multimodal.ts:301 | 3 |
 | `jwtSecret` | packages/core/src/config/schema.ts:477 | 6 |
@@ -331,7 +331,7 @@ Every public schema field, where it is declared, and how many production files r
 | `mcpServer` | packages/core/src/config/schemas/multimodal.ts:16 | 3 |
 | `mechanism` | packages/core/src/config/schemas/models.ts:37 | 21 |
 | `memoryMb` | packages/core/src/config/schema.ts:1054 | 5 |
-| `message` | packages/core/src/config/schema.ts:1807 | 442 |
+| `message` | packages/core/src/config/schema.ts:1807 | 443 |
 | `messages` | packages/core/src/config/schemas/models.ts:98 | 134 |
 | `method` | packages/core/src/config/schema.ts:1275 | 112 |
 | `midTurnSteering` | packages/core/src/config/schemas/orchestration.ts:955 | 4 |
@@ -353,7 +353,7 @@ Every public schema field, where it is declared, and how many production files r
 | `moderateToolOutputs` | packages/core/src/config/schema.ts:1507 | 1 |
 | `monthlyUsd` | packages/core/src/config/schema.ts:731 | 2 |
 | `mounts` | packages/core/src/config/schema.ts:922 | 19 |
-| `name` | packages/core/src/config/schema.ts:2387 | 534 |
+| `name` | packages/core/src/config/schema.ts:2387 | 535 |
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:116 | 8 |
 | `network` | packages/core/src/config/schema.ts:923 | 65 |
@@ -362,7 +362,7 @@ Every public schema field, where it is declared, and how many production files r
 | `notes` | packages/core/src/config/schema.ts:1033 | 83 |
 | `oneLiner` | packages/core/src/config/schema.ts:1142 | 3 |
 | `openaiCompatible` | packages/core/src/config/schema.ts:128 | 5 |
-| `operator` | packages/core/src/config/schema.ts:580 | 164 |
+| `operator` | packages/core/src/config/schema.ts:580 | 165 |
 | `orchestratorMaxToolIterations` | packages/core/src/config/schemas/effort.ts:23 | 1 |
 | `orchestratorTurnSloMs` | packages/core/src/config/schema.ts:2160 | 2 |
 | `orgId` | packages/core/src/config/schema.ts:1377 | 1 |

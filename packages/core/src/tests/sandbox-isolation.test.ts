@@ -93,7 +93,15 @@ vi.mock("node:fs", async (importOriginal) => {
     }),
     { native: real.realpathSync.native },
   );
-  const spies = { statSync, existsSync, mkdirSync, realpathSync };
+  // The check of a bind source for a symlink (refuseSymlinkedBindSource) lstats each component: a
+  // zone the test gives is a directory, and every other compose-layout path is not there.
+  const lstatSync = vi.fn((path: Parameters<typeof real.lstatSync>[0], options?: Parameters<typeof real.lstatSync>[1]) => {
+    const compose = composePath(path);
+    if (compose === null) return real.lstatSync(path, options);
+    if (fakeExisting.has(compose)) return { isSymbolicLink: () => false, isDirectory: () => true } as ReturnType<typeof real.lstatSync>;
+    throw missing(path);
+  });
+  const spies = { statSync, existsSync, mkdirSync, realpathSync, lstatSync };
   return { ...real, ...spies, default: { ...real, ...spies } };
 });
 

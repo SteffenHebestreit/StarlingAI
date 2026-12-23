@@ -57,8 +57,9 @@ export function warnSkippedLink(path) {
  * Skipped like a link further down, it dropped everything behind it, config/gateway/ linked to a
  * directory kept elsewhere took the gateway's settings out, and the build still said "Built
  * starlingai.json" after a warning. No sandbox writes that depth: a link there is the operator's
- * layout, so the build stops and says how to fix it. A whole config/ or workspace/ that is a link
- * is the swept directory itself, which readdir reads through, and still works.
+ * layout, so the build stops and says how to fix it. A whole config/ that is a link is the swept
+ * directory itself, which readdir reads through, and still works. So is a linked workspace/ to the
+ * build, but no sandbox starts in one: the bind of it passes through a link, which is refused.
  */
 export function topLevelLinkHoldsConfig(path, name) {
   if (isShardName(name)) return true;
@@ -75,7 +76,8 @@ export class LinkedConfigEntryError extends Error {
     super(
       `${path} is a link at the top of the config tree, and the build reads no link: everything behind it would be left out. `
       + "Replace the link with what it points to (move or copy that directory or file into its place), "
-      + "or make the whole config/ or workspace/ directory the link instead, which is read through.",
+      + "or, for config/, make the whole directory the link instead, which is read through. "
+      + "The workspace/ directory must not be a link: no sandbox starts in one. A bind mount in its place works.",
     );
     this.name = "LinkedConfigEntryError";
     this.path = path;

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { getConfig } from "../config/loader.js";
 import { PRODUCT } from "../product/index.js";
@@ -134,14 +134,20 @@ export function callerSandboxMounts(
   input: { workspacePath: string; workspaceScope?: string },
   host: SandboxHostOverrides = {},
 ): CallerSandboxMounts {
-  if (input.workspaceScope === "full") {
-    const args = fullScopeZoneMounts(input.workspacePath, host);
-    return args === null ? { error: FULL_SCOPE_NO_ZONES_SANDBOX_ERROR } : { args };
+  try {
+    if (input.workspaceScope === "full") {
+      const args = fullScopeZoneMounts(input.workspacePath, host);
+      return args === null ? { error: FULL_SCOPE_NO_ZONES_SANDBOX_ERROR } : { args };
+    }
+    const bind = callerSandboxBind(input.workspacePath, host);
+    if (bind === null) return { error: UNNARROWED_ACCOUNT_SANDBOX_ERROR };
+    const isolation: SandboxIsolationInput = { workspacePath: input.workspacePath, workspaceScope: input.workspaceScope, bind: "caller" };
+    return { args: ["-v", sandboxBindSpec(bind, isolation, host), ...sandboxIsolationArgs(isolation, host)] };
+  } catch (err) {
+    // A bind source through a symlink (refuseSymlinkedBindSource): the tool returns the reason.
+    if (err instanceof UnsafeBindSourceError) return { error: err.message };
+    throw err;
   }
-  const bind = callerSandboxBind(input.workspacePath, host);
-  if (bind === null) return { error: UNNARROWED_ACCOUNT_SANDBOX_ERROR };
-  const isolation: SandboxIsolationInput = { workspacePath: input.workspacePath, workspaceScope: input.workspaceScope, bind: "caller" };
-  return { args: ["-v", sandboxBindSpec(bind, isolation, host), ...sandboxIsolationArgs(isolation, host)] };
 }
 
 /**
@@ -177,6 +183,9 @@ function fullScopeZoneMounts(workspacePath: string, host: SandboxHostOverrides):
     // Null for a named-volume source, which has no host path to bind a zone from.
     const hostZone = resolveHostWorkspacePath(workspacePath, zone);
     if (hostZone === null || !existsSync(join(workspacePath, zone))) continue;
+    // The shell has the zones writable, so a link where one was is the shell's own, and the daemon
+    // would follow it on the host.
+    refuseSymlinkedBindSource(join(workspacePath, zone), workspacePath);
     binds.push("-v", `${hostZone}:/workspace/${zone}${zone === READ_ONLY_FULL_SCOPE_ZONE ? ":ro" : ""}`);
   }
   return binds.length === 0 ? null : [...sandboxUserArgs(workspacePath, host.platform), ...binds];
@@ -241,6 +250,59 @@ export function sandboxUserArgs(gatewayPath: string, platform: NodeJS.Platform =
     return ["--user", `${uid}:${gid}`];
   } catch {
     return [];
+  }
+}
+
+/** Why the gateway refuses a bind source it built (refuseSymlinkedBindSource). */
+export class UnsafeBindSourceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsafeBindSourceError";
+  }
+}
+
+/**
+ * THE GATEWAY BINDS ONLY DIRECTORIES IT MADE ITSELF, NEVER A PATH THROUGH A SYMLINK. The daemon
+ * resolves a bind's source on the host when it mounts it and follows every symlink on the way, and
+ * the sandboxes write the workspace: a full-scope shell has the zones writable, an account's sandbox
+ * its root, so `ln -s / agents` there, and the next run that bound agents/ handed its container the
+ * host's /, or the Docker socket where the link pointed at it. So before a bind source built from
+ * the gateway path `gatewayPath` goes to docker, each component of that path below the root of its
+ * tree is lstat'ed on the gateway's side, and a symlink, wherever it points, refuses the run
+ * (UnsafeBindSourceError; the sandbox tools return its message). The root is /workspace in a
+ * container, the gateway's bind of the workspace mount source (the tree the docker-socket-proxy checks
+ * again, on its own view of it, docker/docker-socket-proxy/bind-policy.mjs workspaceBindRefusal), and
+ * the caller's workspace root `workspacePath` outside one. A component that is not there yet ends the
+ * check: the gateway or the daemon makes it, as a directory. Behind a named volume nothing is checked:
+ * it has no host path to follow. A component swapped for a link after the check, before the daemon
+ * mounts the source, is not seen.
+ */
+export function refuseSymlinkedBindSource(gatewayPath: string, workspacePath: string): void {
+  const inContainer = mountSourceMapsToWorkspaceRoot(workspacePath);
+  if (inContainer && resolveHostPathUnderWorkspace("/workspace", resolveDockerWorkspaceMountSource(workspacePath)) === null) return;
+  const root = normalizeRoot(inContainer ? "/workspace" : workspacePath);
+  const path = normalizeRoot(gatewayPath);
+  if (path !== root && !path.startsWith(`${root}/`)) {
+    throw new UnsafeBindSourceError(`Bind refused: the bind source ${path} is not under ${root}, the tree the gateway checks it in. Nothing was run.`);
+  }
+  const segments = path.slice(root.length).split("/").filter((segment) => segment !== "" && segment !== ".");
+  if (segments.includes("..")) throw new UnsafeBindSourceError(`Bind refused: the bind source ${path} has a ".." segment. Nothing was run.`);
+  let at = root;
+  for (const segment of segments) {
+    at = `${at}/${segment}`;
+    let link: boolean;
+    try {
+      link = lstatSync(at).isSymbolicLink();
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") return;
+      throw new UnsafeBindSourceError(`Bind refused: the gateway could not check the bind source ${path} for a symlink (${at}: ${code ?? String(err)}). Nothing was run.`);
+    }
+    if (link) {
+      throw new UnsafeBindSourceError(
+        `Bind refused: the bind source ${path} passes through a symlink (${at}), which the daemon would follow on the host, to any directory there; the gateway binds only directories it made itself. Nothing was run.`,
+      );
+    }
   }
 }
 
@@ -334,6 +396,9 @@ export function sandboxIsolationArgs(input: SandboxIsolationInput, host: Sandbox
   refuseFullScopeCallerBind(input);
   const at = input.at ?? "/workspace";
   const bound = boundGatewayPath(input.workspacePath, input.bind);
+  // The bound directory itself, before the gateway makes it or anything in it: a link on its way
+  // would have the daemon bind wherever it points (refuseSymlinkedBindSource).
+  refuseSymlinkedBindSource(bound, input.workspacePath);
   // A new account's root does not exist before its first run: the stat found nothing, no --user
   // went out, and docker created the bind source itself, as root 0755, which the image's user
   // cannot write. The gateway creates it first, as it creates everything else in the workspace.
@@ -368,6 +433,7 @@ export function sandboxIsolationArgs(input: SandboxIsolationInput, host: Sandbox
     // Null for a named-volume source, which has no host path to bind generated/ from.
     const hostGenerated = resolveHostWorkspacePath(sharedRoot, "generated");
     if (hostGenerated !== null) {
+      refuseSymlinkedBindSource(join(sharedRoot, "generated"), sharedRoot);
       ensureGatewayDir(join(sharedRoot, "generated"));
       args.push("-v", `${hostGenerated}:${sharedAt}/generated`);
     }
@@ -386,6 +452,7 @@ export function sandboxIsolationArgs(input: SandboxIsolationInput, host: Sandbox
       // Null for a named-volume source, which has no host path to bind a zone from.
       const hostZone = resolveHostWorkspacePath(sharedRoot, zone);
       if (sandboxZone === null || hostZone === null || !existsSync(gatewayZone)) continue;
+      refuseSymlinkedBindSource(gatewayZone, sharedRoot);
       // tools/ read-only, as for the full-scope shell (fullScopeZoneMounts): a tool bundle comes
       // through the tool pipeline, never from a sandbox.
       args.push("-v", `${hostZone}:${sandboxZone}${zone === READ_ONLY_FULL_SCOPE_ZONE ? ":ro" : ""}`);

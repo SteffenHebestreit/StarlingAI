@@ -17,7 +17,7 @@
  * which remains the recommended structural fix for a gateway-process RCE.
  */
 
-import { pathHasStateDirSegment } from "../product/index.js";
+import { pathHasStateDirSegment, PRODUCT } from "../product/index.js";
 
 // The state directory is matched by the product's name for it (pathHasStateDirSegment), not
 // by a pattern here: one that named `.starlingai` let a fork's own state directory be bound.
@@ -41,6 +41,22 @@ function isSensitiveMountSource(source: string): boolean {
   if (s === "/var/run" || s.startsWith("/var/run/")) return true;   // sockets (docker/podman)
   if (pathHasStateDirSegment(s)) return true;                      // the gateway's state directory
   return SENSITIVE_MOUNT_SOURCE.test(s);                          // docker.sock, .env, credential
+}
+
+/** The images this project builds itself (docker-compose.yml): no registry holds them for it. */
+const OWN_IMAGE = new RegExp(`^(?:starlingai|${PRODUCT.slug})/`);
+
+/**
+ * The flag that keeps docker from fetching `image` for a `docker run`, where the image is one this
+ * project builds, as the sandbox and an agent's worker are. docker fetches an image the host does not
+ * have, so one never built, or pruned, came from whoever holds its name in a registry and ran with
+ * the workspace mounted. With the flag the run fails and names the missing image. An image of the
+ * operator's own (SAI_SANDBOX_IMAGE, container.image) is fetched as docker does. One token on
+ * purpose: as a separate `never` it would be read below as the image, and the flags after it would
+ * go unchecked.
+ */
+export function ownImageFlags(image: string): string[] {
+  return OWN_IMAGE.test(image) ? ["--pull=never"] : [];
 }
 
 function hostNamespaceValue(v: string): boolean {

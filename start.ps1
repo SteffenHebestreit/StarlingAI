@@ -87,7 +87,9 @@ $env:SAI_WORKSPACE_MOUNT_SOURCE = $PSScriptRoot
 # ── 5. Build + start ─────────────────────────────────────────────────────────
 Section "Building and starting StarlingAI"
 Write-Host "First run builds the images and can take several minutes. Subsequent starts are fast." -ForegroundColor DarkGray
-& docker compose @composeFiles @profileArgs up -d --build
+# The gateway starts these two itself, on demand, so "up" builds neither.
+& docker compose @composeFiles --profile build-only build agent-worker sandbox
+if ($LASTEXITCODE -eq 0) { & docker compose @composeFiles @profileArgs up -d --build }
 if ($LASTEXITCODE -ne 0) {
   Warn "Startup failed. Scroll up for the error, fix it, then run the launcher again."
   Read-Host "Press Enter to close"; exit 1

@@ -37,7 +37,7 @@ pnpm sai start        # build config, build images, start core services, print l
 
 | Flag | Effect |
 |---|---|
-| _(none)_ | Build if needed, start core services |
+| _(none)_ | Build the images only when they are missing, start core services. After a `git pull`, use `--build` |
 | `--build` | Force rebuild images, then start |
 | `--no-cache` | Force rebuild with no Docker layer cache |
 | `--fresh` | Wipe all volumes + rebuild + start (clean slate) |
