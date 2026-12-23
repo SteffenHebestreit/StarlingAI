@@ -1,7 +1,7 @@
 /**
  * Which config fields hold a credential (config/credential-fields.ts): one predicate in the core,
- * for the config assistant's refusal and snapshot, the effective-config printout, and the lists the
- * gateway masks.
+ * for the config assistant's refusal and snapshot, the effective-config printout, the lists the
+ * gateway masks, the output scanner and the audit log.
  *
  * - A field holds one when its name ends in a credential word (apiKey, botToken, clientSecret,
  *   imapPassword, credentials), or is webhookKey; never for a name that only contains one
@@ -20,7 +20,7 @@ import { configChangeRefusal, isProtectedConfigChange } from "../agent/config-as
 const CREDENTIAL_NAMES = [
   "apiKey", "embeddingApiKey", "visionApiKey", "clientSecret", "sharedSecret", "imapPassword", "authToken",
   "accessToken", "bearerToken", "inboundBearerToken", "botToken", "appToken", "verifyToken", "token",
-  "webhookKey", "secretAccessKey", "credentials", "privateKey", "api_key",
+  "webhookKey", "secretAccessKey", "credentials", "privateKey", "api_key", "X-Api-Key",
 ];
 
 /** Field names that look like a credential and are none, each with the reason. */

@@ -60,6 +60,37 @@ describe("audit logger", () => {
     }
   });
 
+  it("withholds a text under any name the config counts as a credential, and keeps numbers and switches", async () => {
+    const { sanitizeAuditData } = await import("../audit/logger.js");
+    const written = sanitizeAuditData({
+      tool: "swarm_save_job",
+      args: {
+        name: "weekly",
+        triggers: [{ type: "api", webhookKey: "made-up-hook" }],
+        peer: { bearerToken: "made-up-peer", clientSecret: "made-up-client" },
+        headers: { "X-Api-Key": "made-up-header" },
+      },
+      promptTokens: 1200,
+      fencingToken: 7,
+      requiresApiKey: true,
+      botToken: "",
+    });
+    const withheld = "[REDACTED:sensitive-field]";
+    expect(written).toEqual({
+      tool: "swarm_save_job",
+      args: {
+        name: "weekly",
+        triggers: [{ type: "api", webhookKey: withheld }],
+        peer: { bearerToken: withheld, clientSecret: withheld },
+        headers: { "X-Api-Key": withheld },
+      },
+      promptTokens: 1200,
+      fencingToken: 7,
+      requiresApiKey: true,
+      botToken: "",
+    });
+  });
+
   // Session ffe08297 (2026-10-06): a routing loop logged ~12 events a second, and one mkdir + append
   // per line on the bind-mounted workspace fell hours behind — the file stopped at 08:08 while the
   // backlog grew in memory. A burst is written as a few appends, every line kept, in order.

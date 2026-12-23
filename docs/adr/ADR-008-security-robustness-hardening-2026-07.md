@@ -145,12 +145,16 @@ failure.
     remain verbatim — they are identity keys the audit trail exists to record,
     and redacting them would break per-user audit filtering (PII
     pseudonymization, where required, is a separate extension-hook concern).
-- **Follow-up (accepted debt):** the key-name pattern is now the 5th independent
+- **Follow-up (done 2026-12-23):** the key-name pattern was the 5th independent
   secret-key list in the codebase (alongside `guardrails/output.ts`,
   `config-assistant.ts`, `print-effective-config.ts`, `credentials/channels.ts`)
-  and misses camelCase compounds (`accessToken`, `imapPassword`). It should be
-  consolidated into one shared, camelCase-aware definition; until then the value
-  scanner is the backstop for those keys.
+  and missed camelCase compounds (`accessToken`, `imapPassword`). The shared
+  definition is `config/credential-fields.ts` (`isCredentialFieldName`,
+  `isCredentialConfigPath`): the config assistant, the effective-config printout,
+  the gateway's lists and the output scanner's reading of the config use it, and
+  the audit log withholds every **text** under such a name in addition to its own
+  pattern. `credentials/channels.ts` keeps the list of the fields its channels
+  have.
 - **Observability:** `getAuditWriteStatus` is now wired into
   `runSubsystemChecks` / `/api/health/subsystems` as an `audit` check (failed
   fire-and-forget writes were previously an unobservable silent-degradation).
