@@ -83,13 +83,11 @@ describe("SpeechPlayer", () => {
     const player = new SpeechPlayer({ synthesize: synth.synthesize, sink: out.sink, serviceAvailable: () => true, lookahead: 1 });
     const outcome = player.speak({ text: LONG, language: "de", priority: "reply" });
     await flush();
-    // The first piece and one ahead are requested before anything plays.
-    expect(synth.requests.map((request) => request.text)).toHaveLength(2);
-    expect(synth.requests[0]!.text).toBe("Der erste Satz ist hier.");
+    expect(synth.requests.map((request) => request.text)).toEqual(["Der erste Satz ist hier."]);
     synth.requests[0]!.resolve();
     await flush();
     expect(out.playing[0]?.text).toBe("Der erste Satz ist hier.");
-    // While the first plays, the second is ready to go and the third is asked for.
+    // While the first plays, the second is asked for; the third is not its turn yet.
     expect(synth.requests).toHaveLength(2);
     for (let index = 1; index < 10; index += 1) {
       synth.requests[index]?.resolve();
@@ -103,6 +101,31 @@ describe("SpeechPlayer", () => {
     await expect(outcome).resolves.toBe("done");
     expect(out.played.join(" ").replace(/\s+/g, "")).toBe(LONG.replace(/\s+/g, ""));
     expect(player.current).toBeNull();
+  });
+
+  it("asks for a piece once the one before it has begun to arrive: sent together, a later one may get there first", async () => {
+    const synth = manualSynth();
+    const out = recordingSink(false);
+    const player = new SpeechPlayer({ synthesize: synth.synthesize, sink: out.sink, serviceAvailable: () => true, lookahead: 2 });
+    const outcome = player.speak({ text: LONG, language: "de", priority: "reply" });
+    await flush();
+    expect(synth.requests).toHaveLength(1);
+    synth.requests[0]!.resolve();
+    await flush();
+    expect(synth.requests).toHaveLength(2);
+    // Not held up by the piece that plays, only by the one before it.
+    synth.requests[1]!.resolve();
+    await flush();
+    expect(synth.requests).toHaveLength(3);
+    synth.requests[2]!.resolve();
+    await flush();
+    expect(out.playing).toHaveLength(1);
+    expect(synth.requests).toHaveLength(3);
+    out.playing[0]!.end();
+    await flush();
+    expect(synth.requests).toHaveLength(4);
+    player.stop();
+    await expect(outcome).resolves.toBe("stopped");
   });
 
   it("drops a line while the answer plays, and the answer replaces a line", async () => {
@@ -284,11 +307,12 @@ describe("SpeechPlayer", () => {
       const player = new SpeechPlayer({ synthesize: synth.synthesize, sink: out.sink, serviceAvailable: () => true });
       const outcome = player.speak({ text: TWO, language: "de", priority: "reply" });
       player.pause();
-      synth.requests.forEach((request) => request.resolve());
+      synth.requests[0]!.resolve();
       await flush();
       expect(out.played).toEqual([]);
       // The pieces after it are made all the same.
       expect(synth.requests).toHaveLength(2);
+      synth.requests[1]!.resolve();
       player.resume();
       await expect(outcome).resolves.toBe("done");
       expect(out.played).toEqual(["Das ist der erste richtige Satz.", "Und hier kommt der zweite."]);
@@ -580,7 +604,8 @@ describe("SpeechPlayer", () => {
     it("does not count a pause as silence, and reports a reply that was stopped", async () => {
       const { synth, out, player, timings, after } = timedPlayer();
       const outcome = player.speak({ text: TWO, language: "de", priority: "reply" });
-      await after(1_000, () => synth.requests.forEach((request) => request.resolve()));
+      await after(1_000, () => synth.requests[0]!.resolve());
+      synth.requests[1]!.resolve();
       player.pause();
       await after(5_000, () => out.playing[0]!.end());
       await after(5_000, () => player.resume());
@@ -800,14 +825,29 @@ describe("SpeechPlayer", () => {
     it("ends the ones under way when the browser's voice takes over", async () => {
       const synth = manualSynth();
       const voice: FallbackVoice = { ...fallbackVoice().voice, speak: () => new Promise<void>(() => undefined) };
-      const player = new SpeechPlayer({ synthesize: synth.synthesize, sink: recordingSink().sink, fallback: voice, serviceAvailable: () => true });
+      let breakOff = () => {};
+      const sink: SpeechSink = { ...recordingSink().sink, play: () => new Promise((_resolve, reject) => { breakOff = () => reject(new Error("no sound")); }) };
+      const player = new SpeechPlayer({ synthesize: synth.synthesize, sink, fallback: voice, serviceAvailable: () => true });
       void player.speak({ text: LONG, language: "de", priority: "reply" });
+      synth.requests[0]!.resolve();
       await flush();
-      expect(synth.requests).toHaveLength(3);
-      synth.requests[0]!.reject(new Error("synthesis failed"));
+      expect(synth.requests.map((request) => request.signal.aborted)).toEqual([false, false]);
+      breakOff();
       await flush();
       expect(player.current?.voice).toBe("browser");
-      expect(synth.requests.slice(1).map((request) => request.signal.aborted)).toEqual([true, true]);
+      expect(synth.requests.map((request) => request.signal.aborted)).toEqual([true, true]);
+    });
+
+    it("asks for no further piece after one that could not be made", async () => {
+      const synth = manualSynth();
+      const { voice, spoken } = fallbackVoice();
+      const player = new SpeechPlayer({ synthesize: synth.synthesize, sink: recordingSink().sink, fallback: voice, serviceAvailable: () => true });
+      const outcome = player.speak({ text: LONG, language: "de", priority: "reply" });
+      synth.requests[0]!.reject(new Error("synthesis failed"));
+      await expect(outcome).resolves.toBe("done");
+      await flush();
+      expect(spoken).toEqual([LONG]);
+      expect(synth.requests).toHaveLength(1);
     });
 
     it("lets a speech go before a line made ahead of time, and makes that line afterwards", async () => {
