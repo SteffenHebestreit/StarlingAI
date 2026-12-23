@@ -9,6 +9,7 @@
  * `until` it is a watch, which stays silent until a run finds that the awaited thing has happened.
  */
 import { randomBytes } from "node:crypto";
+import type { SpokenApproval } from "../guardrails/spoken-approval.js";
 import { registerTool, toolCallIdentity, type ToolContext, type ToolResult } from "./registry.js";
 import type { ScheduledTaskRecord } from "../runtime/scheduled-tasks.js";
 import type { Identity } from "../runtime/accounts.js";
@@ -190,6 +191,14 @@ registerTool({
   async refuse(args: Record<string, unknown>): Promise<string | undefined> {
     const request = await readScheduleRequest(args, new Date(), currentRequestContext()?.userTimeZone);
     return "error" in request ? request.error : undefined;
+  },
+  // One run, which may itself do nothing that needs an approval: nobody is there to give it. What
+  // repeats goes on until somebody stops it, and a time in an unknown zone is not the one heard.
+  async spokenApproval(args: Record<string, unknown>): Promise<SpokenApproval | undefined> {
+    const request = await readScheduleRequest(args, new Date(), currentRequestContext()?.userTimeZone);
+    if ("error" in request || !request.at || request.assumedUtc) return undefined;
+    const inMinutes = args["at"] ? undefined : Math.round(Number(args["inMinutes"]));
+    return { kind: "once", task: request.task, at: request.at, ...(inMinutes !== undefined ? { inMinutes } : {}) };
   },
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     // Read again: the approval may have taken a while, and a time that was a minute off is due now.

@@ -9,7 +9,8 @@ const seen = vi.hoisted(() => ({ resolved: 0, tier: undefined as unknown }));
 vi.mock("../agent/routing-tier-provider.js", () => ({ resolveRoutingTierProvider: () => { seen.resolved += 1; return seen.tier; } }));
 
 const {
-  classifyInterjection, interjectionUser, INTERJECTION_SYSTEM, INTERJECTION_TIMEOUT_MS, parseVerdict, TALKING_SYSTEM,
+  APPROVAL_SYSTEM, approvalUser, classifyInterjection, interjectionUser, INTERJECTION_SYSTEM, INTERJECTION_TIMEOUT_MS, parseVerdict, SCOPE_SYSTEM,
+  TALKING_SYSTEM, WORK_INTERJECTION_SYSTEM,
 } = await import("../agent/spoken-interjection.js");
 const { currentRequestContext, runWithRequestContext } = await import("../runtime/request-context.js");
 
@@ -42,6 +43,31 @@ describe("the question", () => {
       'Picked up: "Mehr brauche ich nicht"',
     ].join("\n"));
     expect(interjectionUser({ text: "Ja", during: "work", before: `${"Und dann. ".repeat(100)}Such mir ein Zelt.` }).length).toBeLessThan(600);
+  });
+
+  it("names what they had asked for, without which leaving out a part of it sounds like a halt", () => {
+    const request = "Such mir einen Flug,\n ein Hotel und einen Mietwagen.";
+    expect(interjectionUser({ text: "Lass das mit dem Hotel weg", during: "work", request })).toBe([
+      "The assistant was working on their request, not speaking.",
+      'Their request: "Such mir einen Flug, ein Hotel und einen Mietwagen."',
+      'Picked up: "Lass das mit dem Hotel weg"',
+    ].join("\n"));
+    expect(interjectionUser({ text: "Ja", during: "work", request: "Lies das. ".repeat(500) }).length).toBeLessThan(800);
+    // What they added by voice since stands at its end.
+    const long = interjectionUser({ text: "Lass das Hotel weg", during: "work", request: `Plan die Reise. ${"Lies das. ".repeat(500)}Such auch ein Hotel.` });
+    expect(long).toContain('Their request: "Plan die Reise. ');
+    expect(long).toContain('Such auch ein Hotel."');
+    // Over an answer the work is done, and what is asked there was measured without it.
+    expect(interjectionUser({ text: "Ja", during: "reply", request })).not.toContain("request");
+  });
+
+  it("whether they answer an approval names what was read out, or that it stands on the screen", () => {
+    expect(approvalUser({ text: "ja\nmach", approval: "Ich möchte etwas einplanen. Darf ich?", before: "Warte kurz." })).toBe([
+      'The assistant asked: "Ich möchte etwas einplanen. Darf ich?"',
+      'A moment before, the person had said: "Warte kurz."',
+      'Picked up: "ja mach"',
+    ].join("\n"));
+    expect(approvalUser({ text: "nein", approval: "" })).toBe('The assistant asked on the screen, not aloud.\nPicked up: "nein"');
   });
 
   it("keeps the end of a long answer, where a question to the person stands", () => {
@@ -78,17 +104,21 @@ describe("words said over work", () => {
     const [system, user] = [messages[0]!.content, messages[1]!.content];
     asked.push(system);
     expect(user).toContain("Sei ruhig, mach weiter");
-    if (system === INTERJECTION_SYSTEM) return { content: kind };
+    if (system === INTERJECTION_SYSTEM || system === WORK_INTERJECTION_SYSTEM) return { content: kind };
     if (about instanceof Error) throw about;
     return { content: about };
   });
   const said = { text: "Sei ruhig, mach weiter", during: "work" } as const;
 
   it("that ask for silence are neither a halt to the work nor handed to it", async () => {
-    for (const kind of ["STOP", "MESSAGE", "BACKCHANNEL"]) {
+    for (const kind of ["STOP", "MESSAGE"]) {
       expect(await classifyInterjection(said, judging(kind, "TALK"))).toBe("quiet");
       expect(await classifyInterjection(said, judging(kind, "WORK"))).toBe(kind.toLowerCase());
     }
+  });
+
+  it("that ask for nothing ask for no silence: a listener's sound silences no one", async () => {
+    for (const about of ["TALK", "WORK"]) expect(await classifyInterjection(said, judging("BACKCHANNEL", about))).toBe("backchannel");
   });
 
   it("are what the first question says when the second gives no clear answer", async () => {
@@ -100,10 +130,61 @@ describe("words said over work", () => {
   it("get both questions, words over an answer only the first: there is no work to go on with", async () => {
     const asked: string[] = [];
     await classifyInterjection(said, judging("STOP", "TALK", asked));
-    expect(asked).toEqual([INTERJECTION_SYSTEM, TALKING_SYSTEM]);
+    expect(asked).toEqual([WORK_INTERJECTION_SYSTEM, TALKING_SYSTEM]);
     asked.length = 0;
     expect(await classifyInterjection({ ...said, during: "reply" }, judging("STOP", "TALK", asked))).toBe("stop");
     expect(asked).toEqual([INTERJECTION_SYSTEM]);
+  });
+});
+
+describe("words said while an approval is waited for", () => {
+  /** A judge that takes the words for `kind` and, asked about the approval, for `answer`. */
+  const judging = (kind: string, answer: string | Error, asked: string[] = [], scope = "STEP") => providerOf(async (messages) => {
+    asked.push(messages[0]!.content);
+    if (messages[0]!.content === SCOPE_SYSTEM) return { content: scope };
+    if (messages[0]!.content !== APPROVAL_SYSTEM) return { content: messages[0]!.content === TALKING_SYSTEM ? "WORK" : kind };
+    expect(messages[1]!.content).toContain("Darf ich?");
+    if (answer instanceof Error) throw answer;
+    return { content: answer };
+  });
+  const said = { text: "ja, mach", during: "work", approval: "Ich möchte etwas einplanen. Darf ich?" } as const;
+
+  it("answer it, whatever they would be without it", async () => {
+    for (const kind of ["STOP", "MESSAGE", "BACKCHANNEL"]) {
+      expect(await classifyInterjection(said, judging(kind, "APPROVE"))).toBe("approve");
+      expect(await classifyInterjection(said, judging(kind, "REFUSE"))).toBe("refuse");
+      expect(await classifyInterjection(said, judging(kind, "CHANGE"))).toBe("change");
+      expect(await classifyInterjection(said, judging(kind, "OTHER"))).toBe(kind.toLowerCase());
+    }
+  });
+
+  it("end the work when they are a halt that speaks of all of it, and no wait or yes", async () => {
+    const verdict = (kind: string, answer: string | Error, scope = "ALL") => classifyInterjection(said, judging(kind, answer, [], scope));
+    for (const answer of ["REFUSE", "CHANGE", "", new Error("connection refused")]) expect(await verdict("STOP", answer)).toBe("cancel");
+    expect(await verdict("STOP", "REFUSE", "STEP")).toBe("refuse");
+    expect(await verdict("MESSAGE", "REFUSE")).toBe("refuse");
+    // "Wait a moment" and "yes" end nothing.
+    expect(await verdict("STOP", "OTHER")).toBe("stop");
+    expect(await verdict("STOP", "APPROVE")).toBe("approve");
+  });
+
+  it("answer nothing when the judge is unsure, fails or names two", async () => {
+    for (const answer of ["", "Yes", "APPROVE or OTHER", "APPROVED", new Error("connection refused")]) {
+      expect(await classifyInterjection(said, judging("MESSAGE", answer))).toBe("message");
+    }
+  });
+
+  it("are not asked about without one, and are when it stands on the screen only", async () => {
+    const asked: string[] = [];
+    await classifyInterjection({ text: "ja, mach", during: "work" }, judging("MESSAGE", "APPROVE", asked));
+    expect(asked).not.toContain(APPROVAL_SYSTEM);
+    expect(asked).not.toContain(SCOPE_SYSTEM);
+    let read = "";
+    expect(await classifyInterjection({ ...said, approval: "" }, providerOf(async (messages) => {
+      if (messages[0]!.content === APPROVAL_SYSTEM) read = messages[1]!.content;
+      return { content: messages[0]!.content === APPROVAL_SYSTEM ? "REFUSE" : "MESSAGE" };
+    }))).toBe("refuse");
+    expect(read).toContain("on the screen, not aloud");
   });
 });
 

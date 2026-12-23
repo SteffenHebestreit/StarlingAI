@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { PhraseBook, phrasesFor, spokenPhraseLanguage, type PhraseKind } from "./speechPhrases";
 
 const KINDS: Record<PhraseKind, true> = {
-  ack: true, understood: true, onScreen: true, notTaken: true, searching: true, reading: true, browsing: true, running: true, writing: true,
+  ack: true, understood: true, approved: true, refused: true, onScreen: true, notTaken: true, searching: true, reading: true, browsing: true, running: true, writing: true,
   creating: true, delegating: true, planning: true, checking: true, composing: true, stillWorking: true, stillWorkingLong: true,
   needsInput: true, approval: true, failed: true, fullAnswerInChat: true,
 };

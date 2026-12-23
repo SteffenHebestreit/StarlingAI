@@ -83,6 +83,7 @@ import {
 // call re-emits the same text and is blocked again. Hence every carried or reported result is
 // defanged rather than left for checkToolOutput to block.
 import { defangFramingMarkers } from "../guardrails/framing-markers.js";
+import { isWantedDifferently } from "../guardrails/spoken-approval.js";
 // The report's results section and the leads of what follows it, shared with the reader that shows
 // the results to the user (agent/runtime-evidence-dump.ts planReportResultsForDisplay).
 import {
@@ -822,6 +823,15 @@ async function runStep(plan: TurnPlan, step: TurnPlanStep, results: ReadonlyMap<
       ...(Array.isArray(stepToolFailures) && stepToolFailures.length > 0 ? { toolFailures: stepToolFailures } : {}),
       ...(result.metadata ? { executionMetadata: result.metadata } : {}),
     };
+    // Refused as the plan has it, with how the person wants it instead: nothing failed, and a retry
+    // would ask for the old one again. The orchestrator has their words, so the call is its to make.
+    if (isWantedDifferently(result.metadata)) {
+      return {
+        status: "manual",
+        detail: "the user wants this differently, as they said in their message: make the call yourself the way they want it",
+        call: made(false),
+      };
+    }
     if (!result.success) {
       return {
         status: "failed",

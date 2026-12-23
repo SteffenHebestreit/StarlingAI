@@ -40,6 +40,7 @@ import {
 import { scanOutput } from "../guardrails/output.js";
 import { checkRateLimit } from "../guardrails/rate-limiter.js";
 import { toolActsOutside } from "../guardrails/consent-check.js";
+import { isWantedDifferently } from "../guardrails/spoken-approval.js";
 import { logAudit } from "../audit/logger.js";
 import { addFigureKeys, figuresNotIn } from "./figure-provenance.js";
 import { getConfig } from "../config/loader.js";
@@ -5556,6 +5557,7 @@ async function _runTurn(
         success: result.success,
         output: result.output,
         error: result.error,
+        heldBack: result.metadata?.["heldBack"] === true,
       });
 
       logAudit(
@@ -6319,6 +6321,16 @@ async function _runTurn(
     // the rest of the turn uses for "real orchestration ran".
     if (_turnDelegationCount > 0 || workflowRunCompletedThisTurn) {
       _sharedFindingsSystemMessage = await formatSharedFactsForFinalSynthesis(session.id);
+    }
+
+    // The person answered in this iteration, with how they want a call. That is no loop, however often
+    // they change their mind, and the next iteration is the one that reads what they said: ended here,
+    // the second "no, make it ten" was answered with "nothing was changed".
+    if (toolResultMessages.some((message) => isWantedDifferently(message.metadata))) {
+      _consecutiveFullyBlockedIterations = 0;
+      _toolIterationStreak.clear();
+      _iterationToolSets.length = 0;
+      continue;
     }
 
     // ── All-blocked iteration guard ────────────────────────────────────────

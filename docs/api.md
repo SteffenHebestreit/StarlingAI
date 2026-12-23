@@ -570,7 +570,7 @@ These authenticated routes provide the backend bridge for the multimodal stack u
 | `GET` | `/api/multimodal/voices` | proxy to the configured TTS voice list |
 | `POST` | `/api/multimodal/tts` | JSON request, returns `audio/wav` |
 | `POST` | `/api/multimodal/voice-timing` | how long the steps of a spoken exchange took, recorded as audit event `voice_turn` |
-| `POST` | `/api/voice/interjection` | what words picked up while the assistant speaks or works were: a listener's sound, a halt, or a message |
+| `POST` | `/api/voice/interjection` | what words picked up while the assistant speaks or works were: a listener's sound, a halt, a message, or the answer to an approval |
 
 `POST /api/multimodal/analyze-image` (multipart `file`, optional `prompt`) sends the picture to the vision model and returns `{ analysis, model, filename }`. It waits `multimodal.files.visionTimeoutMs` (120 s by default) for the model, the same as the `analyze_image` tool; `multimodal.files.timeoutMs` is the file converter's.
 
@@ -637,14 +637,16 @@ With `"stream": true` the reply may begin while the rest of the speech is still 
 
 A client that closes the connection of a `tts` or `transcribe` request before the reply is out makes the gateway end its own request to the speech service, and the pieces of a long text not asked for yet are never asked for. Whether the service stops what it has begun is up to the service. A TTS-STT gateway (`multimodal.tts.api: "tts-stt-gateway"`) passes the hang-up on to the engine for a piper or other engine voice, and for a saved voice (`saved:<id>`) from the version on that can stream one: the engine then stops within a fraction of a second where it makes the voice bit by bit, and otherwise after the part it is at: a sentence, or all the sentences it speaks at once. An older one finishes a saved voice, and every version finishes a transcription; the next request to that engine waits for them. A voice being saved and a speech model being loaded are never cut off. No other `/api/multimodal` route stops when its client hangs up.
 
-`POST /api/voice/interjection` takes `{ text, during, saying?, before?, sessionId? }`: the words the microphone picked up, whether the assistant was working (`"work"`) or speaking (`"reply"`), what it was saying, and what the person had said a moment before, which these words may be the rest of. It answers `{ "kind": "backchannel" | "stop" | "quiet" | "message" }`:
+`POST /api/voice/interjection` takes `{ text, during, saying?, before?, request?, approval?, sessionId? }`: the words the microphone picked up, whether the assistant was working (`"work"`) or speaking (`"reply"`), what it was saying, what the person had said a moment before, which these words may be the rest of, what they had asked for (read only with `"work"`: without it "leave the hotel" sounds like a halt), and, while an approval is waited for, what was read out of it (an empty string when it stands on the screen only). It answers `{ "kind": "backchannel" | "stop" | "quiet" | "message" | "approve" | "refuse" | "change" | "cancel" }`:
 
 - `backchannel`: it asks for nothing, a listener's "mhm", noise, somebody talking to someone else. Go on speaking.
 - `stop`: they have heard enough of the answer, or want the work to stop, and say nothing else.
 - `quiet`: only while it works: the assistant is to stop talking and go on with the work.
 - `message`: anything to act on or answer, a yes or no to the assistant's question included. It is also the answer when the judge is unsure, fails or takes longer than 2.5 s, and for a text of more than 600 characters, which is not judged at all, so nothing the person says is lost.
+- `approve`, `refuse`, `change`: only with `approval`: a clear yes, a clear no, or not like this but the way they say. Anything less clear, a question about it included, is one of the four above and leaves the approval open; a `stop` is then "wait a moment", and not the end of the work.
+- `cancel`: only with `approval`: a halt to everything, and not only to the call that waits. Stop the turn.
 
-One short call on the routing tier decides, two at the same time while the assistant works, and the route itself changes nothing: the client goes on speaking, falls silent, stops the turn, or sends the words with `/steer` or `chat.send`. A `sessionId` must be one the caller may use (`404` otherwise); one that is not 1 to 128 characters of `A-Za-z0-9_-` is left out. `text` passes the input guardrail (`400`), as for `/steer`.
+One short call on the routing tier decides, a second beside it while the assistant works and two more while an approval is waited for, and the route itself changes nothing: the client goes on speaking, falls silent, stops the turn, sends the words with `/steer` or `chat.send`, or answers the approval with `approval.respond`, where the gateway decides whether a spoken yes counts. A `sessionId` must be one the caller may use (`404` otherwise); one that is not 1 to 128 characters of `A-Za-z0-9_-` is left out. `text` passes the input guardrail (`400`), as for `/steer`.
 
 `POST /api/multimodal/voice-timing` takes what the browser measured of one spoken exchange, writes it to the audit log as `voice_turn` and answers `{ "recorded": true }`:
 
@@ -698,7 +700,7 @@ Supported RPC methods, with the lowest role that may call each under multi-user 
 | `session.updateSettings` | `{ sessionId?, effort?, turnTimeoutSec?, imageSettingsPrompt? }` | operator |
 | `scenes.list` | none | viewer |
 | `jobs.list` | none | viewer |
-| `approval.respond` | `{ approvalId, approved }` | operator |
+| `approval.respond` | `{ approvalId, approved, spoken?, differently? }` | operator |
 | `input.respond` | `{ inputId, answer }` | operator |
 | `userInput.respond` | `{ inputId, answer }` | operator |
 | `userInput.hold` | `{ inputId }` | operator |
@@ -731,6 +733,8 @@ A `/run` of a scene that names an `approvalChannel` sends the scene's `humanInLo
 `timeZone` is the IANA zone of the sender's clock (`Intl.DateTimeFormat().resolvedOptions().timeZone`, e.g. `Europe/Berlin`). The gateway runs in UTC and knows no other: a time of day the user names ("remind me tomorrow at nine") is taken as wall-clock time in this zone, and a repeating schedule made in the turn runs on its clock. Without it such a time is taken as UTC and the answer says so. A name the runtime does not know is ignored.
 
 `spoken: true` says that the person spoke the message and hears the opening of the answer: the assistant is then asked to open the answer with a few sentences that can be read aloud, and to put anything longer (a list, a table, sources) below an empty line. Two kinds of answer are written without knowing of it, and of `heardReply`: the front desk's quick reply to small talk (`receptionist.enabled`), and a specialist's result that is passed on unchanged. `heardReply` is what they had heard of the previous answer when they cut it off, empty when that was not a word of it; its last 240 characters are shown to the model. It counts only together with `spoken`, passes the input guardrail and is left out when that refuses it. A `/run` ignores both, as its message is the scene's text.
+
+`approval.respond` answers an `agent.approval_needed` event and returns `{ ok: true }`, also when that approval is no longer open. With `spoken: true`, for an answer that was said and not clicked, the server says more: `{ ok: false, errors: [{ field: "approvalId", message: "expired" }] }` when it is no longer open, and `{ ok: false, errors: [{ field: "spoken", message: "needs_click" }] }` for a yes to an approval that needs a click, which then stays open. A yes may be spoken only when the event carries `spokenApproval`, what the call would do for the page to read out: `{ kind: "once", task, at, inMinutes? }` for a single later run, `{ kind: "event", calendar, account?, title, start, end, allDay, location?, description? }` for a calendar entry that invites nobody (`calendar` is the calendar's name, `account` is there when the person has several). Which calls that are is decided in the gateway ([Tool Tiers](tool-tiers.md#which-approvals-a-spoken-yes-may-give)). A no may be spoken for every approval. `differently: true` beside `approved: false` says that a message to the turn holds what is to be different (`POST /api/sessions/:sessionId/steer`, sent before the answer): the assistant is then told to do it that way, not to leave it. A spoken answer is audited as `approval_resolved` with its `outcome` (`approved`, `denied`, `needs_click`).
 
 `chat.send` answers once the turn has started; the turn itself reports through the events below. The reply:
 
@@ -823,7 +827,7 @@ During `chat.send`, the gateway emits streamed events:
 | `agent.tool_start` | tool name and args |
 | `agent.tool_done` | tool name and truncated result |
 | `agent.swarm` | live swarm state snapshot |
-| `agent.approval_needed` | approval id, tool name, and args |
+| `agent.approval_needed` | approval id, tool name, and args; `reason` when a step is asked about that normally is not; `spokenApproval` when a spoken yes may give it |
 | `agent.approval_pending` | a call waits for someone else's approval (a tool's approval policy routed it): `{ requestId, approvalId, toolName, approverRoles, distinctApprover, expiresAt }`; nothing to answer here |
 | `agent.approval_resolved` | an approval card or a routed approval is settled: `{ requestId, approvalId, outcome }`, `outcome` being `approved`, `denied` or `timeout`, or for a routed approval also `cancelled` (its turn stopped) |
 | `agent.input_needed` | an `ask_user` question: `{ requestId, inputId, question, choices, timeoutMs, expiresAt }`, answered with `input.respond` |

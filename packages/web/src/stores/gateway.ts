@@ -26,6 +26,8 @@ import { dropRunningTail, markRunningTail, mergeHydrated, sameList, sameMessage 
 import { namesTurns, nextOpenerIndex, recoveryVerdict, savedEnding, type RecoveryVerdict } from "../composables/turnRecovery";
 import { needsOlderTranscript, rewindHistoryIndex, transcriptHistoryIndex } from "../composables/rewind";
 import { socketCloseOutcome } from "../composables/socketClose";
+import { readSpokenApproval, type SpokenApproval } from "../speech/approvalQuestion";
+import { INTERJECTIONS, type Interjection } from "../speech/voiceConversation";
 import {
   addUserInput, anchorStepFor, askUserExpiresAt, closesAskUser, dropTurnInputs, expiredInputIds, holdsStallRecovery,
   isExpiredAnswer, nextExpiryAt, openInputsFor, outcomeOfChoice, placeUserInputs, readFieldErrors, readUserInputList,
@@ -959,6 +961,8 @@ export const useGatewayStore = defineStore("gateway", () => {
     expiresAt?: string;
     /** Why a step that would not normally ask is asked: no message of the person's covers it. */
     reason?: string;
+    /** What it would do, when a spoken yes may give it (speech/approvalQuestion.ts). */
+    spokenApproval?: SpokenApproval;
   }
 
   interface PendingInputRequest {
@@ -999,6 +1003,8 @@ export const useGatewayStore = defineStore("gateway", () => {
   }
 
   const pendingApproval = ref<PendingApproval | null>(null);
+  /** The approval answered last with a click. */
+  const clickedApproval = ref<string | null>(null);
   // A banner closes in many places (answered, the turn ending, a Stop, a session switch); its sticky
   // notice closed in none, and "Approval required" stayed in the corner long after the turn.
   watch(pendingApproval, (next, previous) => {
@@ -3370,6 +3376,7 @@ export const useGatewayStore = defineStore("gateway", () => {
       if (isLiveTurnEvent(data)) {
         notePendingTurnActivity();
         const approvalId = String(data["approvalId"]);
+        const spokenApproval = readSpokenApproval(data["spokenApproval"]);
         pendingApproval.value = {
           approvalId,
           requestId: String(data["requestId"]),
@@ -3378,6 +3385,7 @@ export const useGatewayStore = defineStore("gateway", () => {
           timeoutMs: typeof data["timeoutMs"] === "number" ? data["timeoutMs"] : undefined,
           expiresAt: typeof data["expiresAt"] === "string" ? String(data["expiresAt"]) : undefined,
           ...(typeof data["reason"] === "string" && data["reason"] ? { reason: String(data["reason"]) } : {}),
+          ...(spokenApproval ? { spokenApproval } : {}),
         };
         notifications.pushLocalNotification({
           id: `approval:${approvalId}`,
@@ -3688,9 +3696,20 @@ export const useGatewayStore = defineStore("gateway", () => {
     }
   }
 
-  async function respondApproval(approvalId: string, approved: boolean): Promise<void> {
-    await rpc("approval.respond", { approvalId, approved });
-    pendingApproval.value = null;
+  /**
+   * Answers an approval. `spoken`: said, not clicked; `differently`: a no whose message says what is to
+   * be different. False when the server did not take it: it had run out, or needs a click.
+   */
+  async function respondApproval(approvalId: string, approved: boolean, how: { spoken?: boolean; differently?: boolean } = {}): Promise<boolean> {
+    if (!how.spoken) clickedApproval.value = approvalId;
+    const result = await rpc("approval.respond", { approvalId, approved, ...how }).catch((error: unknown) => {
+      if (clickedApproval.value === approvalId) clickedApproval.value = null;
+      throw error;
+    }) as { ok?: unknown } | undefined;
+    if (result?.ok === false) return false;
+    // The turn may have asked for the next one by now.
+    if (pendingApproval.value?.approvalId === approvalId) pendingApproval.value = null;
+    return true;
   }
 
   /**
@@ -4567,7 +4586,10 @@ export const useGatewayStore = defineStore("gateway", () => {
    * "mhm", a stop, a wish for silence while it works on, or a message. Whatever goes wrong makes it a
    * message, so nothing said is lost.
    */
-  async function interpretInterjection(input: { text: string; during: "work" | "reply"; saying?: string; before?: string }, options: { signal?: AbortSignal } = {}): Promise<"backchannel" | "stop" | "quiet" | "message"> {
+  async function interpretInterjection(
+    input: { text: string; during: "work" | "reply"; saying?: string; before?: string; request?: string; approval?: string },
+    options: { signal?: AbortSignal } = {},
+  ): Promise<Interjection> {
     try {
       const response = await authorizedFetch("/api/voice/interjection", {
         method: "POST",
@@ -4576,7 +4598,7 @@ export const useGatewayStore = defineStore("gateway", () => {
         ...(options.signal ? { signal: options.signal } : {}),
       });
       const { kind } = await response.json() as { kind?: unknown };
-      return kind === "backchannel" || kind === "stop" || kind === "quiet" ? kind : "message";
+      return INTERJECTIONS.find((known) => known === kind) ?? "message";
     } catch {
       return "message";
     }
@@ -4835,6 +4857,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     turnLikelyStalled,
     liveProgress,
     pendingApproval,
+    clickedApproval,
     pendingInputRequest,
     pendingIntervention,
     userInputs,

@@ -195,6 +195,45 @@ describe("failed tool calls inside a delegated run", () => {
     ]);
   }, 30_000);
 
+  it("lets a specialist ask again for what the person wanted differently, and takes a tool away that they refused", async () => {
+    // calendar_create_event is held by a specialist alone: locked after "rather at nine", the entry could not be made.
+    const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
+    const { WantedDifferently } = await import("../guardrails/spoken-approval.js");
+    const { registerTool } = await import("../tools/registry.js");
+    const made: unknown[] = [];
+    const runWith = async (refusal: Error, parentSessionId: string, paths = ["eight", "nine"]) => {
+      const steps = paths.map((path) => ({ path }));
+      await registerLeafTools();
+      registerTool({
+        name: "delete_file", description: "Delete a file.", parameters: { type: "object", properties: {} },
+        async execute(args) { made.push(args["path"]); return { success: true, output: "deleted" }; },
+      });
+      const asked: unknown[] = [], onPersonAsked = vi.fn();
+      completeMock.mockImplementation(async (messages: Message[]) => {
+        const args = steps[toolResultsIn(messages)];
+        return args ? call(`d${toolResultsIn(messages)}`, "delete_file", args) : answer("Done with the file.");
+      });
+      const { toolFailures } = await runSubAgentWithStats({
+        agentName: "researcher", task: "Delete the file.", parentSessionId, workspacePath: tempDir, onPersonAsked,
+        approvalCallback: async (_tool, args) => {
+          asked.push(args["path"]);
+          if (args["path"] !== paths.at(-1)) throw refusal;
+          return true;
+        },
+      });
+      return { asked, toolFailures, told: onPersonAsked.mock.calls.length };
+    };
+    expect(await runWith(new WantedDifferently(), "parent-wanted-differently")).toEqual({ asked: ["eight", "nine"], toolFailures: undefined, told: 2 });
+    expect(made).toEqual(["nine"]);
+    // However often they change their mind, and what came of it is what they get to hear.
+    made.length = 0;
+    expect(await runWith(new WantedDifferently(), "parent-changed-twice", ["eight", "nine", "ten"])).toEqual({ asked: ["eight", "nine", "ten"], toolFailures: undefined, told: 3 });
+    expect(made).toEqual(["ten"]);
+    made.length = 0;
+    expect(await runWith(new Error("Tool approval explicitly denied by user"), "parent-refused")).toMatchObject({ asked: ["eight"], told: 1 });
+    expect(made).toEqual([]);
+  }, 60_000);
+
   it("redacts a secret in the error before cutting the line, so no fragment of it survives", async () => {
     // The key starts 220 characters in and runs past the 240-character cut. Cut first, the 20
     // characters left are too short for the key pattern and would travel to the browser as-is.

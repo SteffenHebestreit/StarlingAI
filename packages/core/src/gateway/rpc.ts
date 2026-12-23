@@ -54,6 +54,8 @@ import { requesterApprovalCallback } from "../approval/routed.js";
 import { validTimeZone } from "../runtime/user-time.js";
 import { captureComputerSessionSnapshot } from "../agent/computer-adapters/runtime.js";
 import { resolveSessionWorkspaceOverride } from "./session-workspace.js";
+import { WantedDifferently } from "../guardrails/spoken-approval.js";
+import type { ApprovalRequest } from "../tools/registry.js";
 import { jobTaskParams, screenWorkflowParams, templateParamNames, workflowParamRefusalMessage } from "../guardrails/workflow-params.js";
 import { longRunningGenerationManager } from "../agent/long-running-generation.js";
 import { turnSteeringManager, unconsumedSteeringOf, type SteeringMessage } from "../agent/turn-steering.js";
@@ -260,6 +262,10 @@ interface GatewayEvent {
 interface PendingApproval {
   /** The turn (chat.send requestId) that armed this prompt, so a turn timeout can drain only its own. */
   requestId: string;
+  sessionId: string;
+  toolName: string;
+  /** A spoken yes may give it (guardrails/spoken-approval.ts). */
+  bySpeech: boolean;
   resolve: (approved: boolean) => void;
   reject: (err: Error) => void;
   timeout: ReturnType<typeof setTimeout>;
@@ -949,22 +955,30 @@ export class RpcConnection implements AccountConnection {
       case "approval.respond": {
         const approvalId = String(params["approvalId"] ?? "");
         const approved = Boolean(params["approved"]);
+        // `spoken`: said, not clicked. `differently`: a no that came with what is to be different,
+        // which the client hands to the turn as a message.
+        const spoken = params["spoken"] === true;
         const pending = this.pendingApprovals.get(approvalId);
-        if (pending) {
-          clearTimeout(pending.timeout);
-          this.pendingApprovals.delete(approvalId);
-          this.sendEvent({
-            type: "agent.approval_resolved",
-            data: { requestId: pending.requestId, approvalId, outcome: approved ? "approved" : "denied" },
+        // Said while it ran out: the page must not tell the person that it is done.
+        if (!pending) return spoken ? { ok: false, errors: [{ field: "approvalId", message: "expired" }] } : { ok: true };
+        if (spoken) {
+          const outcome = !approved ? "denied" : pending.bySpeech ? "approved" : "needs_click";
+          logAudit("approval_resolved", { approvalId, toolName: pending.toolName, outcome, spoken }, {
+            sessionId: pending.sessionId,
+            severity: outcome === "needs_click" ? "warn" : "info",
           });
-          // Use reject when the user explicitly denies so the error message
-          // says "denied by user"; use resolve(true) for explicit approval.
-          if (approved) {
-            pending.resolve(true);
-          } else {
-            pending.reject(new Error(`Tool approval explicitly denied by user`));
-          }
+          if (outcome === "needs_click") return { ok: false, errors: [{ field: "spoken", message: outcome }] };
         }
+        clearTimeout(pending.timeout);
+        this.pendingApprovals.delete(approvalId);
+        this.sendEvent({
+          type: "agent.approval_resolved",
+          data: { requestId: pending.requestId, approvalId, outcome: approved ? "approved" : "denied" },
+        });
+        // Use reject when the user explicitly denies so the error message
+        // says "denied by user"; use resolve(true) for explicit approval.
+        if (approved) pending.resolve(true);
+        else pending.reject(params["differently"] === true ? new WantedDifferently() : new Error("Tool approval explicitly denied by user"));
         return { ok: true };
       }
 
@@ -1707,14 +1721,19 @@ export class RpcConnection implements AccountConnection {
           // Only the card carries the requester mark, so inside such a /run a tool with an approval
           // policy is routed to its approvers (approval/routed.ts), never to the channel and not to
           // this card.
-          approvalCallback: routeSceneStepsToChannel(runScene, requesterApprovalCallback(async (toolName, args, request?: { reason?: string }) => {
+          approvalCallback: routeSceneStepsToChannel(runScene, requesterApprovalCallback(async (toolName, args, request?: ApprovalRequest) => {
             const approvalId = randomUUID();
             const approvalTimeoutMs = getConfig().gateway.approvalTimeoutMs;
             const expiresAt = new Date(Date.now() + approvalTimeoutMs).toISOString();
             this.sendEvent({
               type: "agent.approval_needed",
               // `reason`: why a step the tool alone would not ask about is asked (the consent check).
-              data: { requestId, toolName, args, approvalId, timeoutMs: approvalTimeoutMs, expiresAt, ...(request?.reason ? { reason: request.reason } : {}) },
+              // `spokenApproval`: what to read aloud, where a spoken yes may answer.
+              data: {
+                requestId, toolName, args, approvalId, timeoutMs: approvalTimeoutMs, expiresAt,
+                ...(request?.reason ? { reason: request.reason } : {}),
+                ...(request?.spokenApproval ? { spokenApproval: request.spokenApproval } : {}),
+              },
             });
 
             return new Promise<boolean>((resolve, reject) => {
@@ -1728,7 +1747,7 @@ export class RpcConnection implements AccountConnection {
                 log.warn({ approvalId, toolName }, "Approval timed out — denying");
                 reject(new Error(`Tool '${toolName}' approval timed out (no response within ${formatApprovalTimeout(approvalTimeoutMs)})`));
               }, approvalTimeoutMs);
-              this.pendingApprovals.set(approvalId, { requestId, resolve, reject, timeout });
+              this.pendingApprovals.set(approvalId, { requestId, sessionId, toolName, bySpeech: request?.spokenApproval !== undefined, resolve, reject, timeout });
             });
           }), {
             signal: ac.signal,

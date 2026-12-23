@@ -17,7 +17,7 @@ export type Milestone =
 
 export type PhraseKind =
   | Milestone
-  | "ack" | "understood" | "onScreen" | "notTaken" | "stillWorking" | "stillWorkingLong" | "needsInput" | "approval" | "failed" | "fullAnswerInChat";
+  | "ack" | "understood" | "approved" | "refused" | "onScreen" | "notTaken" | "stillWorking" | "stillWorkingLong" | "needsInput" | "approval" | "failed" | "fullAnswerInChat";
 
 type PhraseLanguage = "de" | "en";
 
@@ -31,7 +31,16 @@ const PHRASES: Record<PhraseKind, Record<PhraseLanguage, readonly string[]>> = {
     de: ["Ist notiert.", "Okay, nehme ich mit auf."],
     en: ["Noted.", "Okay, I'll include that."],
   },
-  // What the turn waits on is answered on the page only: an approval, a settings card.
+  // Their spoken yes or no to an approval has been taken.
+  approved: {
+    de: ["Gut, mache ich.", "Alles klar, wird erledigt."],
+    en: ["Good, I'll do that.", "Alright, I'm on it."],
+  },
+  refused: {
+    de: ["Gut, dann lasse ich das.", "Okay, das mache ich nicht."],
+    en: ["Alright, I'll leave that.", "Okay, I won't do that."],
+  },
+  // What the turn waits on is answered on the page only: most approvals, a settings card.
   onScreen: {
     de: ["Darauf brauche ich eine Antwort auf dem Bildschirm.", "Das geht nur auf dem Bildschirm."],
     en: ["I need an answer to that on the screen.", "That only works on the screen."],

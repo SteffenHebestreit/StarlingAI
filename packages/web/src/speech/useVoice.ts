@@ -14,11 +14,12 @@
  */
 
 import { useStorage } from "@vueuse/core";
-import { onBeforeUnmount, ref, shallowRef, watch, type Ref } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from "vue";
 import { useGatewayStore, type ChatMessage, type SpokenMark, type VoiceTiming } from "@/stores/gateway";
 import { useMultimodalStore } from "@/stores/multimodal";
 import { browserLanguage, chatText } from "@/composables/chatText";
 import { playEarcon, unlockAudio, webAudioSink, type Earcon } from "./audioOutput";
+import { approvalQuestion, contentWasHeard, type ApprovalQuestion } from "./approvalQuestion";
 import { browserVoice } from "./browserVoice";
 import { UNKNOWN_END_SILENCE_MS } from "./endpointing";
 import { PhraseBook, phrasesFor, spokenPhraseLanguage, type PhraseKind } from "./speechPhrases";
@@ -30,7 +31,7 @@ import { TurnNarrator } from "./turnNarrator";
 import type { Milestone } from "./speechPhrases";
 import { lastAssistantMessage, turnOutcome } from "./turnOutcome";
 import { VoiceCapture, type Utterance } from "./voiceCapture";
-import { PAUSE_MS, VoiceConversation, type ConversationPhase, type Transcript, type UtteranceTiming } from "./voiceConversation";
+import { PAUSE_MS, VoiceConversation, type ConversationPhase, type OpenQuestion, type Transcript, type UtteranceTiming } from "./voiceConversation";
 
 /** What a running turn makes heard: spoken lines and tones, tones only, or nothing until its answer. */
 export type SpeechUpdates = "voice" | "tones" | "off";
@@ -60,6 +61,8 @@ interface TurnRecord {
   /** The newest assistant message before the turn: its answer is one after it. */
   previousAssistantId: string | null;
   language: string;
+  /** What the person asked for, with what they have added by voice since: a word about a part of it is no halt. */
+  request: string;
   startedAt: number;
   /** The message that opened it was spoken; its times, when the conversation took them. */
   spoken: { timing?: UtteranceTiming } | null;
@@ -99,7 +102,7 @@ const MAX_SUMMARIES = 16;
 /** The label of a turn's question while it is read out. */
 const QUESTION = "question";
 /** The lines that tell what became of something the person said. */
-const OF_THEIR_WORDS: ReadonlySet<PhraseKind> = new Set(["understood", "onScreen", "notTaken"]);
+const OF_THEIR_WORDS: ReadonlySet<PhraseKind> = new Set(["understood", "approved", "refused", "onScreen", "notTaken"]);
 /** As many of the microphone's levels in a row as start an utterance over the voice (vad.ts startMs, some 43 ms each). */
 const ECHO_LEVELS = 3;
 
@@ -302,6 +305,7 @@ export function useVoice(options: UseVoiceOptions) {
   async function readOut(text: string, language: string, label: string): Promise<SpeakOutcome> {
     const outcome = await speakText(text, language, "reply", label);
     if (outcome === "done") talk.answerHeard();
+    readAgainIfUnheard();
     return outcome;
   }
 
@@ -417,7 +421,7 @@ export function useVoice(options: UseVoiceOptions) {
     acknowledge(turn, streaming?.steps?.length ?? 0, cue !== null || unread !== null);
     if (cue?.kind === "needsInput" || unread) tone("attention");
     if (unread) {
-      askAloud(unread, turn.language);
+      askAloud(unread);
       return;
     }
     if (!cue || speechUpdates.value !== "voice") return;
@@ -446,34 +450,67 @@ export function useVoice(options: UseVoiceOptions) {
     say("ack", current.language, "ack");
   }
 
-  /** The question read out last, and whether the person heard anything of it. */
-  let asked: { id: string; heard: boolean } | null = null;
+  interface QuestionAloud {
+    id: string;
+    text: string;
+    language: string;
+    /** An approval a spoken yes may give: what has to be heard of it first. */
+    approval?: ApprovalQuestion;
+  }
+
+  /** The question read out last, and whether the person heard anything of it; of an approval, all of what would be done. */
+  let asked: (QuestionAloud & { heard: boolean; again: boolean }) | null = null;
+
+  /** Has the question read once more as soon as nobody speaks; until then it counts as not heard. */
+  function readAgain(): void {
+    if (asked) asked.again = true;
+  }
+
+  /** What was cut off by something else that was read is not known to them. */
+  function readAgainIfUnheard(): void {
+    if (asked && !asked.heard && activity.value?.label !== QUESTION) readAgain();
+  }
+
+  /** The approval the turn waits for as it is read out; null when it is one for the screen, or nothing is read to anybody. */
+  function approvalAloud(): QuestionAloud | null {
+    const pending = gateway.pendingApproval;
+    if (!pending?.spokenApproval || !conversation.value || speechUpdates.value === "off") return null;
+    if (asked?.id === pending.approvalId) return asked;
+    const language = turn?.language ?? preferredLanguage();
+    const approval = approvalQuestion(pending.spokenApproval, language, new Date());
+    return approval && { id: pending.approvalId, text: approval.text, language, approval };
+  }
 
   /** The question the turn waits on, when it is to be read out and was not. An approval comes first. */
-  function unreadQuestion(): { inputId: string; question: string; choices?: string[] } | null {
+  function unreadQuestion(): QuestionAloud | null {
+    if (gateway.pendingApproval) {
+      const approval = approvalAloud();
+      return approval === asked && !asked?.again ? null : approval;
+    }
     const request = gateway.pendingInputRequest;
-    if (!request || gateway.pendingApproval || request.inputId === asked?.id) return null;
-    return conversation.value || speechUpdates.value === "voice" ? request : null;
+    if (!request || (request.inputId === asked?.id && !asked.again) || !(conversation.value || speechUpdates.value === "voice")) return null;
+    const language = detectLanguage(request.question) ?? turn?.language ?? preferredLanguage();
+    return { id: request.inputId, text: spokenQuestion(request.question, request.choices, language), language };
   }
 
   /** Reads the turn's question out, with its choices: the answer can be spoken too. */
-  function askAloud(request: { inputId: string; question: string; choices?: string[] }, turnLanguage: string): void {
-    const asking = { id: request.inputId, heard: false };
+  function askAloud(question: QuestionAloud): void {
+    const asking = { ...question, heard: false, again: false };
     asked = asking;
-    const language = detectLanguage(request.question) ?? turnLanguage;
-    void speakText(spokenQuestion(request.question, request.choices, language), language, "reply", QUESTION).then((outcome) => {
-      // Without a voice it is on the screen only, like any other.
-      if (outcome === "done" || outcome === "failed") asking.heard = true;
+    void speakText(question.text, question.language, "reply", QUESTION).then((outcome) => {
+      // Without a voice it is on the screen only, like any other; an approval nobody heard is given there.
+      if (outcome === "done" || (outcome === "failed" && !question.approval)) asking.heard = true;
     });
   }
 
   function noteQuestionHeard(): void {
-    if (asked && activity.value?.label === QUESTION && player.heard()) asked.heard = true;
+    if (!asked || activity.value?.label !== QUESTION) return;
+    if (asked.approval ? contentWasHeard(asked.approval, player.heard()) : player.heard()) asked.heard = true;
   }
 
   // Answered on the page, or gone with its turn: nobody needs to hear the rest of it.
-  watch(() => gateway.pendingInputRequest?.inputId, (_id, before) => {
-    if (before && before === asked?.id && activity.value?.label === QUESTION) player.stop("reply");
+  watch(() => [gateway.pendingInputRequest?.inputId, gateway.pendingApproval?.approvalId], (open) => {
+    if (asked && !open.includes(asked.id) && activity.value?.label === QUESTION) player.stop("reply");
   });
 
   /** What a progress message tells of, for the narrator: its plan, or a step or a specialist that came back. */
@@ -501,7 +538,8 @@ export function useVoice(options: UseVoiceOptions) {
         await telling;
         await talk.whenQuiet();
       }
-      if (turn !== current || current.quiet || queueOfLines !== queue) return undefined;
+      // While the turn waits for them nothing else is said: a "yes, great" to it would answer the question.
+      if (turn !== current || current.quiet || queueOfLines !== queue || openQuestion()) return undefined;
       current.narrator.noteSpoken(Date.now(), PROGRESS_TELLS[progress.kind]);
       return speakText(text, detectLanguage(progress.text) ?? current.language, "progress", text);
     }).catch(() => undefined);
@@ -520,6 +558,7 @@ export function useVoice(options: UseVoiceOptions) {
       narrator: new TurnNarrator(Date.now()),
       previousAssistantId: lastAssistantMessage(gateway.messages)?.id ?? null,
       language: spoken?.language ?? shown ?? detectLanguage(lastUserText()) ?? preferredLanguage(),
+      request: spoken?.text ?? lastUserText(),
       startedAt: Date.now(),
       spoken: spoken && { ...(spoken.timing ? { timing: spoken.timing } : {}) },
       acknowledged: false,
@@ -689,9 +728,17 @@ export function useVoice(options: UseVoiceOptions) {
   // What becomes of what the person says is decided in voiceConversation.ts; here it is joined to
   // the microphone, the voice and the turn.
 
-  /** The question the running turn waits on. What only the page can answer is never taken from speech: an approval above all. */
-  function openQuestion(): { id: string; kind: "spoken" | "screen"; known: boolean } | null {
-    if (gateway.pendingApproval) return { id: gateway.pendingApproval.approvalId, kind: "screen", known: true };
+  /** The question the running turn waits on. What only the page can answer is never taken from speech. */
+  function openQuestion(): OpenQuestion | null {
+    if (gateway.pendingApproval) {
+      const id = gateway.pendingApproval.approvalId;
+      noteQuestionHeard();
+      const current = asked?.id === id ? asked : null;
+      return {
+        id, kind: "approval", bySpeech: approvalAloud() !== null, known: current !== null && current.heard && !current.again,
+        reading: current !== null && activity.value?.label === QUESTION,
+      };
+    }
     if (gateway.pendingInputRequest) {
       const id = gateway.pendingInputRequest.inputId;
       noteQuestionHeard();
@@ -707,8 +754,15 @@ export function useVoice(options: UseVoiceOptions) {
       { endSilenceMs: UNKNOWN_END_SILENCE_MS, pauseMs: PAUSE_MS },
     ),
     transcribe,
-    interpret: ({ text, during, saying, before }, signal) => gateway.interpretInterjection(
-      { text, during, ...(saying ? { saying } : {}), ...(before ? { before } : {}) },
+    interpret: ({ text, during, saying, before, approval }, signal) => gateway.interpretInterjection(
+      {
+        text, during,
+        ...(saying ? { saying } : {}),
+        ...(before ? { before } : {}),
+        ...(during === "work" && turn?.request ? { request: turn.request } : {}),
+        // What was read out; nothing for one that is only on the screen.
+        ...(approval !== undefined ? { approval: asked?.id === approval ? asked.text : "" } : {}),
+      },
       { signal },
     ),
     voice: {
@@ -727,7 +781,7 @@ export function useVoice(options: UseVoiceOptions) {
       heard: () => (activity.value ? player.heard() : ""),
       waiting: () => answerWaiting(),
     },
-    turn: { running: () => gateway.isLoading, question: openQuestion },
+    turn: { running: () => gateway.isLoading, question: openQuestion, clicked: (approvalId) => gateway.clickedApproval === approvalId },
     submit: async (text, { language, heardReply, timing }) => {
       spokenMessage = { text, language: language ?? preferredLanguage(), ...(heardReply !== undefined ? { heardReply } : {}), timing };
       return await options.submit(text);
@@ -735,9 +789,18 @@ export function useVoice(options: UseVoiceOptions) {
     addToTurn: async (text) => {
       // Should the turn end before it reads this, it opens the next one.
       spokenMessage = { text, language: preferredLanguage() };
-      return await options.submit(text);
+      const current = turn;
+      const taken = await options.submit(text);
+      if (taken && current) current.request += `\n${text}`;
+      return taken;
     },
     answer: (questionId, text) => gateway.respondInput(questionId, text),
+    answerApproval: async (approvalId, answer) => {
+      const taken = await gateway.respondApproval(approvalId, answer === "approve", { spoken: true, ...(answer === "change" ? { differently: true } : {}) });
+      if (!taken) notice.value = chatText.approvalNotTaken(browserLanguage());
+      return taken;
+    },
+    askAgain: (questionId) => { if (asked?.id === questionId) readAgain(); },
     stopTurn: () => gateway.cancelTurn(),
     quietTurn: () => { if (turn) turn.quiet = true; },
     signal: (kind, detail) => {
@@ -751,11 +814,14 @@ export function useVoice(options: UseVoiceOptions) {
       }
       // They were told of their words: no word that the request was heard is needed after that.
       if (turn) turn.acknowledged = true;
-      if (speechUpdates.value === "voice") say(({ added: "understood", onScreen: "onScreen", failed: "notTaken" } as const)[kind], turn?.language ?? preferredLanguage());
+      if (speechUpdates.value === "voice") say(({ added: "understood", approved: "approved", refused: "refused", onScreen: "onScreen", failed: "notTaken" } as const)[kind], turn?.language ?? preferredLanguage());
     },
     onPhase: (next) => { phase.value = next; },
     now: () => Date.now(),
   });
+
+  /** The approval the turn waits for can be answered with a spoken yes. */
+  const approvalBySpeech = computed(() => approvalAloud() !== null);
 
   const screen = new ScreenAwake();
 
@@ -769,6 +835,7 @@ export function useVoice(options: UseVoiceOptions) {
     }
     conversation.value = true;
     speakEnabled.value = true;
+    readAgainIfUnheard();
     followTurn();
     screen.keep();
     notice.value = "";
@@ -886,6 +953,7 @@ export function useVoice(options: UseVoiceOptions) {
     micLevel,
     recording,
     notice,
+    approvalBySpeech,
     toggleSpeak,
     toggleConversation,
     startRecording,
