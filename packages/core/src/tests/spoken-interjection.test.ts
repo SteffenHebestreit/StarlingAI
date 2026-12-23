@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -166,6 +167,15 @@ describe("words said while an approval is waited for", () => {
     // "Wait a moment" and "yes" end nothing.
     expect(await verdict("STOP", "OTHER")).toBe("stop");
     expect(await verdict("STOP", "APPROVE")).toBe("approve");
+  });
+
+  it("may be the words on the buttons, which the judge is told as the page shows them", () => {
+    const labels = readFileSync(new URL("../../../web/src/composables/chatText.ts", import.meta.url), "utf8");
+    for (const [button, verdict] of [["approve", "APPROVE"], ["deny", "REFUSE"]] as const) {
+      const [, english, german] = new RegExp(`^  ${button}: .*pick\\(l, "([^"]+)", "([^"]+)"\\)`, "m").exec(labels) ?? [];
+      expect(english && german).toBeTruthy();
+      expect(APPROVAL_SYSTEM).toContain(`"${english}" or "${german}" for ${verdict}`);
+    }
   });
 
   it("answer nothing when the judge is unsure, fails or names two", async () => {
