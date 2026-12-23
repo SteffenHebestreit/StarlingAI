@@ -13,12 +13,15 @@ const state = vi.hoisted(() => ({
   exists: 570,
   mailboxes: [] as Array<{ path: string; name: string; specialUse?: string }>,
   appended: [] as Array<{ path: string; content: Buffer; flags?: string[] }>,
+  connectionLost: false,
 }));
 
-vi.mock("imapflow", () => ({
-  ImapFlow: class {
+vi.mock("imapflow", async () => ({
+  // An event emitter, as the library's class is: an "error" nobody listens to throws.
+  ImapFlow: class extends (await import("node:events")).EventEmitter {
     mailbox = { exists: state.exists };
     constructor(options: Record<string, unknown>) {
+      super();
       state.options.push(options);
     }
     async connect() {}
@@ -28,7 +31,10 @@ vi.mock("imapflow", () => ({
       return { destination: path, uid: 1 };
     }
     async getMailboxLock() { return { release: () => undefined }; }
-    async search() { return state.searchResult; }
+    async search() {
+      if (state.connectionLost) this.emit("error", new Error("read ECONNRESET"));
+      return state.searchResult;
+    }
     async *fetch() { /* no messages */ }
     async logout() {}
   },
@@ -53,6 +59,15 @@ describe("searching a mailbox", () => {
   it("connects without switching on the extensions the server offers", async () => {
     await new MailAccountClient(account).searchSummaries("is:unread", ["INBOX"], 5);
     expect(state.options[0]).toMatchObject({ disableAutoEnable: true });
+  });
+
+  it("hears a connection error the library reports as an event, which would end the service otherwise", async () => {
+    state.connectionLost = true;
+    try {
+      await expect(new MailAccountClient(account).searchSummaries("is:unread", ["INBOX"], 5)).resolves.toEqual([]);
+    } finally {
+      state.connectionLost = false;
+    }
   });
 
   it("fails, rather than answer 'no messages', when a search for everything finds none in a full mailbox", async () => {

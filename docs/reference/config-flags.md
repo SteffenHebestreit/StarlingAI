@@ -95,7 +95,7 @@ Every public schema field, where it is declared, and how many production files r
 | `clientId` | packages/core/src/config/schema.ts:594 | 6 |
 | `clientSecret` | packages/core/src/config/schema.ts:596 | 7 |
 | `cloudFallback` | packages/core/src/config/schema.ts:137 | 7 |
-| `command` | packages/core/src/config/schema.ts:910 | 79 |
+| `command` | packages/core/src/config/schema.ts:910 | 80 |
 | `completes` | packages/core/src/config/schema.ts:1131 | 17 |
 | `completionPer1m` | packages/core/src/config/schema.ts:721 | 1 |
 | `composer` | packages/core/src/config/schema.ts:1754 | 23 |
