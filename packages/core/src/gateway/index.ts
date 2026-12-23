@@ -23,6 +23,7 @@ import { registerMissionRoutes } from "./mission-routes.js";
 import { registerLongRunningRoutes } from "./long-running-routes.js";
 import { registerWorkspaceRoutes } from "./workspace-routes.js";
 import { buildContentDisposition } from "./content-disposition.js";
+import { sendReply } from "./send-reply.js";
 import { discardUnreadBody } from "./unread-body.js";
 import { deadLetterAccess, registerChannelRoutes } from "./channels-routes.js";
 import { registerModelPresetRoutes } from "./model-preset-routes.js";
@@ -70,7 +71,7 @@ import { decideRoutedApproval } from "../approval/routed.js";
 import { getModelEndpointHealthSnapshot, syncModelEndpointRuntimeStatus } from "../runtime/model-endpoints.js";
 import { getDeadLetterCount, readDeadLetters } from "../channels/dead-letter.js";
 import { checkImageGenerationHealth, imageGenerationServiceConfigured, imageRequestBoundsError, requestImageGeneration } from "../multimodal/image-generation.js";
-import { readBodyWithin, sendChunkedTtsRequests } from "../multimodal/tts-chunking.js";
+import { bodyAsItArrives, readBodyWithin, sendChunkedTtsRequests, splitTextForTts } from "../multimodal/tts-chunking.js";
 import { hubVoiceFor, requestHubSpeech, type HubConnection, type HubVoice } from "../multimodal/tts-stt-gateway.js";
 import { HubVoiceError, cancelTraining, cloneHubVoice, deleteHubVoice, designHubVoice, listTrainingJobs, startTraining } from "../multimodal/tts-stt-voices.js";
 import { resolveProviderEndpointForModel, syncChatProviderRuntimeStatus } from "../providers/index.js";
@@ -798,12 +799,16 @@ export function createGateway() {
     return c.json({ error: error instanceof Error ? error.message : String(error) }, 502);
   }
 
-  /** Speech from a TTS-STT gateway (multimodal/tts-stt-gateway.ts), long text in chunks as on the other APIs. */
-  async function sendHubTtsRequest(input: { text: string; language: string; voice?: HubVoice; speed?: number; signal?: AbortSignal }): Promise<Response> {
+  /**
+   * Speech from a TTS-STT gateway (multimodal/tts-stt-gateway.ts), long text in chunks as on the other APIs.
+   * Those are put together here, so only a text of one chunk is asked for as a stream.
+   */
+  async function sendHubTtsRequest(input: { text: string; language: string; voice?: HubVoice; speed?: number; stream?: boolean; signal?: AbortSignal }): Promise<Response> {
     const tts = currentMultimodalConfig().tts;
     const connection = hubConnection(tts);
+    const stream = input.stream === true && splitTextForTts(input.text).length <= 1;
     return sendChunkedTtsRequests({ text: input.text }, {
-      requestChunk: (chunk) => requestHubSpeech({ ...connection, ...input, text: chunk.text }),
+      requestChunk: (chunk) => requestHubSpeech({ ...connection, ...input, text: chunk.text, stream }),
       bodyTimeoutMs: tts.timeoutMs,
     });
   }
@@ -2555,6 +2560,7 @@ export function createGateway() {
               typeof body["voice"] === "string" ? body["voice"] : typeof body["voiceId"] === "string" ? body["voiceId"] : undefined,
             ),
             speed: typeof body["speed"] === "number" ? body["speed"] : undefined,
+            stream: body["stream"] === true,
             signal: c.req.raw.signal,
           })
         : await sendTtsRequest({
@@ -2597,14 +2603,19 @@ export function createGateway() {
         });
       }
 
+      const headers = { "Content-Type": upstream.headers.get("content-type") ?? "audio/wav", "Cache-Control": "no-store" };
+      if (body["stream"] === true && upstream.body) {
+        // X-Accel-Buffering keeps nginx (docker/web/nginx.conf) from collecting the sound before it sends any.
+        return new Response(await bodyAsItArrives(upstream.body, multimodalConfig.tts.timeoutMs, (error) => {
+          // Of a client that hung up it is no failure.
+          if (!c.req.raw.signal.aborted) log.warn({ err: error }, "Speech broke off after its beginning was sent");
+        }), {
+          status: 200,
+          headers: { ...headers, "X-Accel-Buffering": "no" },
+        });
+      }
       const audio = await readBodyWithin(upstream, multimodalConfig.tts.timeoutMs);
-      return new Response(audio, {
-        status: 200,
-        headers: {
-          "Content-Type": upstream.headers.get("content-type") ?? "audio/wav",
-          "Cache-Control": "no-store",
-        },
-      });
+      return new Response(audio, { status: 200, headers });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 502);
     }
@@ -4322,14 +4333,9 @@ export function createGateway() {
     // A body the handler answered without reading is dropped after the reply, within bounds, so the
     // keep-alive connection can carry the client's next request (./unread-body.ts).
     if (!bodyless) res.once("finish", () => discardUnreadBody(req));
-    void Promise.resolve(app.fetch(honoReq)).then((honoRes: Response) => {
-      const responseHeaders: Record<string, string> = {};
-      honoRes.headers.forEach((value, key) => {
-        responseHeaders[key] = value;
-      });
-      res.writeHead(honoRes.status, responseHeaders);
-      return honoRes.arrayBuffer().then((body) => res.end(Buffer.from(body)));
-    }).catch(() => {
+    void Promise.resolve(app.fetch(honoReq)).then((honoRes: Response) => sendReply(honoRes, res)).catch(() => {
+      // Begun already: sendReply has closed the connection, or the client has.
+      if (res.headersSent) return;
       res.writeHead(500);
       res.end("Internal Server Error");
     });

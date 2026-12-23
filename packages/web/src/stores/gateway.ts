@@ -8,6 +8,7 @@ import { browserLanguage, chatText } from "@/composables/chatText";
 import { defineStore } from "pinia";
 import { ref, computed, watch } from "vue";
 import { useStorage } from "@vueuse/core";
+import { receiveSpeech, type SpeechAudio } from "@/speech/speechStream";
 import { useAuditStore } from "./audit";
 import { useComputerStore } from "./computer";
 import { useNotificationStore } from "./notifications";
@@ -4551,6 +4552,16 @@ export const useGatewayStore = defineStore("gateway", () => {
     return await response.blob();
   }
 
+  /** Speech that can be played while the rest of it is still being made; whole where the service has only that. */
+  async function streamSpeech(input: { text: string; language?: string }, options: { signal?: AbortSignal } = {}): Promise<SpeechAudio> {
+    return await receiveSpeech(await authorizedFetch("/api/multimodal/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...input, stream: true }),
+      ...(options.signal ? { signal: options.signal } : {}),
+    }));
+  }
+
   /**
    * What something said over the assistant's voice, or while it works, amounts to: a listener's
    * "mhm", a stop, a wish for silence while it works on, or a message. Whatever goes wrong makes it a
@@ -4861,6 +4872,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     cancelVoiceTraining,
     removeTtsVoice,
     synthesizeSpeech,
+    streamSpeech,
     interpretInterjection,
     reportVoiceTiming,
     warmSpeech,
