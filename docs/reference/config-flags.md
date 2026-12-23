@@ -18,10 +18,10 @@ Every public schema field, where it is declared, and how many production files r
 | `adaptive` | packages/core/src/config/schemas/decisions.ts:76 | 15 |
 | `addHosts` | packages/core/src/config/schema.ts:853 | 2 |
 | `admin` | packages/core/src/config/schema.ts:507 | 73 |
-| `after` | packages/core/src/config/schema.ts:1727 | 385 |
+| `after` | packages/core/src/config/schema.ts:1727 | 386 |
 | `agents` | packages/core/src/config/schema.ts:1715 | 226 |
 | `alertmanager` | packages/core/src/config/schema.ts:1315 | 1 |
-| `all` | packages/core/src/config/schema.ts:1486 | 396 |
+| `all` | packages/core/src/config/schema.ts:1486 | 397 |
 | `allowedAgents` | packages/core/src/config/schema.ts:1506 | 32 |
 | `allowedPrivateHosts` | packages/core/src/config/schema.ts:1449 | 5 |
 | `allowedUserIds` | packages/core/src/config/schemas/channels.ts:11 | 5 |
@@ -158,7 +158,7 @@ Every public schema field, where it is declared, and how many production files r
 | `deviceGroups` | packages/core/src/config/schemas/multimodal.ts:130 | 1 |
 | `digest` | packages/core/src/config/schema.ts:2316 | 78 |
 | `dir` | packages/core/src/config/schema.ts:2305 | 76 |
-| `disabled` | packages/core/src/config/schema.ts:980 | 125 |
+| `disabled` | packages/core/src/config/schema.ts:980 | 124 |
 | `disabledGroups` | packages/core/src/config/schema.ts:2334 | 3 |
 | `disabledTools` | packages/core/src/config/schema.ts:2336 | 3 |
 | `disableThinking` | packages/core/src/config/schemas/models.ts:115 | 4 |
@@ -261,7 +261,7 @@ Every public schema field, where it is declared, and how many production files r
 | `keywords` | packages/core/src/config/schemas/multimodal.ts:275 | 31 |
 | `kubeconfigPath` | packages/core/src/config/schema.ts:1249 | 1 |
 | `kubectlBinary` | packages/core/src/config/schema.ts:1247 | 1 |
-| `label` | packages/core/src/config/schema.ts:337 | 200 |
+| `label` | packages/core/src/config/schema.ts:337 | 201 |
 | `labeledAt` | packages/core/src/config/schema.ts:1074 | 1 |
 | `labeledBy` | packages/core/src/config/schema.ts:1073 | 1 |
 | `landscape` | packages/core/src/config/schemas/multimodal.ts:330 | 4 |
@@ -342,8 +342,8 @@ Every public schema field, where it is declared, and how many production files r
 | `minSamples` | packages/core/src/config/schemas/decisions.ts:80 | 6 |
 | `minStepsToAuthor` | packages/core/src/config/schema.ts:1764 | 2 |
 | `minVramMb` | packages/core/src/config/schema.ts:993 | 1 |
-| `mode` | packages/core/src/config/schema.ts:609 | 172 |
-| `model` | packages/core/src/config/schema.ts:1432 | 384 |
+| `mode` | packages/core/src/config/schema.ts:609 | 171 |
+| `model` | packages/core/src/config/schema.ts:1432 | 385 |
 | `modelModeration` | packages/core/src/config/schema.ts:1428 | 4 |
 | `modelPresets` | packages/core/src/config/schema.ts:2024 | 2 |
 | `modelPresetScope` | packages/core/src/config/schema.ts:2039 | 5 |
@@ -356,7 +356,7 @@ Every public schema field, where it is declared, and how many production files r
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:116 | 8 |
 | `network` | packages/core/src/config/schema.ts:851 | 65 |
-| `node` | packages/core/src/config/schema.ts:1222 | 322 |
+| `node` | packages/core/src/config/schema.ts:1222 | 323 |
 | `normalizeDelegationToEnglish` | packages/core/src/config/schemas/orchestration.ts:631 | 3 |
 | `notes` | packages/core/src/config/schema.ts:961 | 83 |
 | `oneLiner` | packages/core/src/config/schema.ts:1070 | 3 |
@@ -422,7 +422,7 @@ Every public schema field, where it is declared, and how many production files r
 | `promptInjectionBlock` | packages/core/src/config/schema.ts:1407 | 6 |
 | `promptPer1m` | packages/core/src/config/schema.ts:648 | 1 |
 | `protocol` | packages/core/src/config/schema.ts:869 | 60 |
-| `provider` | packages/core/src/config/schema.ts:569 | 187 |
+| `provider` | packages/core/src/config/schema.ts:569 | 188 |
 | `providers` | packages/core/src/config/schema.ts:1399 | 138 |
 | `publicUrl` | packages/core/src/config/schema.ts:418 | 7 |
 | `qaContest` | packages/core/src/config/schemas/orchestration.ts:385 | 4 |

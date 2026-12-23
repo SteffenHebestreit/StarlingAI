@@ -36,6 +36,7 @@
 
 import { createHmac, randomBytes } from "node:crypto";
 import { isGraphDbAvailable, runCypher, toPlainRecords } from "../db/neo4j.js";
+import { writeGraphVector } from "../db/graph-schema.js";
 import type { MemoryRecord } from "./service.js";
 import { childLogger } from "../logger.js";
 import { getConfig } from "../config/loader.js";
@@ -280,15 +281,23 @@ export async function upsertMemoryToGraph(
   }
 }
 
-/** Persist a precomputed embedding onto an existing MemoryRecord node. */
+/**
+ * Persist a precomputed embedding onto an existing MemoryRecord node. The similarity links of the
+ * vector it had go: a memory whose text changed stayed linked to what it used to say. The next
+ * similarity job links it anew.
+ */
 async function storeGraphEmbedding(id: string, vector: Float32Array | number[]): Promise<void> {
   if (!isGraphDbAvailable()) return;
   try {
-    await runCypher(
-      `MATCH (m:MemoryRecord {id: $id}) SET m.embedding = $embedding`,
+    await writeGraphVector(() => runCypher(
+      `MATCH (m:MemoryRecord {id: $id})
+       OPTIONAL MATCH (m)-[link:SIMILAR_TO]-()
+       DELETE link
+       WITH DISTINCT m
+       SET m.embedding = $embedding`,
       { id, embedding: Array.from(vector) },
       { write: true },
-    );
+    ));
   } catch (err) {
     log.debug({ err, id }, "Embedding write failed — vector similarity for this record unavailable");
   }
@@ -894,16 +903,18 @@ export async function graphUpdateCommunities(): Promise<number> {
  * Build SIMILAR_TO edges between MemoryRecord nodes using MemGraph's native
  * vector_search module. Only processes nodes that have embeddings stored.
  *
- * Pass newRecordIds to process only recently-written nodes (incremental mode).
- * Omit to process all nodes written in the past 24 hours (scheduled batch mode).
+ * Processes the nodes written in the past 24 hours, or with `all` every node.
+ *
+ * Only nodes of one tenant are linked: the graph is one instance for every account, and the search
+ * finds the nearest nodes of all of them.
  *
  * Returns the number of SIMILAR_TO edges created.
  */
-export async function graphBuildSimilarityLinks(newRecordIds?: string[]): Promise<number> {
+export async function graphBuildSimilarityLinks(opts: { all?: boolean } = {}): Promise<number> {
   if (!isGraphDbAvailable()) return 0;
 
-  const matchClause = newRecordIds && newRecordIds.length > 0
-    ? "MATCH (m:MemoryRecord) WHERE m.id IN $ids AND m.embedding IS NOT NULL"
+  const matchClause = opts.all
+    ? "MATCH (m:MemoryRecord) WHERE m.embedding IS NOT NULL"
     : "MATCH (m:MemoryRecord) WHERE m.embedding IS NOT NULL AND m.updatedAt > $cutoff";
 
   try {
@@ -917,11 +928,11 @@ export async function graphBuildSimilarityLinks(newRecordIds?: string[]): Promis
       YIELD node AS candidate, similarity
       WITH m, candidate, similarity
       WHERE candidate.id <> m.id AND similarity > 0.82
+        AND coalesce(candidate.tenant, '') = coalesce(m.tenant, '')
       MERGE (m)-[s:SIMILAR_TO]->(candidate)
       SET s.similarity = similarity, s.method = 'embedding'
       RETURN count(s) AS created
     `, {
-      ids: newRecordIds ?? [],
       cutoff: new Date(Date.now() - 86_400_000).toISOString(),
     }, { write: true });
 
