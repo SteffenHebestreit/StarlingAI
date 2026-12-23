@@ -89,9 +89,114 @@ def test_a_check_may_answer_in_numpy_or_sympy(ends_with, says):
     assert run(source.replace("{}", "a * 3"), {"a": 2})["check"].startswith("failed"), says
 
 
+@pytest.mark.parametrize("line, says", [
+    ("raise ValueError(f'does not agree: {result}')", "failed: ValueError: does not agree: 4 in line 4"),
+    ("raise TypeError('does not agree')", "failed: TypeError: does not agree"),
+    # The way back from a wrong result often ends like this.
+    ("math.log(result - 10)", "failed: ValueError"),
+    ("1 / (result - 4)", "failed: ZeroDivisionError"),
+    ("math.log((result - 10) ** 0.5)", "failed: TypeError: must be real number, not complex"),
+])
+def test_a_check_that_breaks_down_on_the_result_has_failed(line, says):
+    told = calc(f"def calculate(a):\n    return a * 2\ndef check(result, a):\n    {line}\n    return True", {"a": 2})
+    assert told["check"].startswith(says), told["check"]
+
+
 def test_a_check_that_decides_nothing_is_not_a_pass():
     told = calc("def calculate(a):\n    return a * 2\ndef check(result, a):\n    return a * 3", {"a": 2})
     assert told["result"] == 4 and told["check"].startswith("undecided: check() returned 6")
+
+
+@pytest.mark.parametrize("line, says", [
+    ("assert float(result) == decimal.Decimal('2') * 1.0", "did not run, TypeError: unsupported operand"),
+    ("assert result == b * 2", "did not run, NameError: name 'b' is not defined in line 4: assert result == b * 2"),
+])
+def test_a_check_that_breaks_down_does_not_take_the_result_with_it(line, says):
+    """Live, 2026-12-22: a right loan was thrown away because check() multiplied a Decimal by a float."""
+    told = calc(f"def calculate(a):\n    return a * 2\ndef check(result, a):\n    {line}", {"a": 2})
+    assert told["result"] == 4 and told["check"].startswith(says)
+
+
+def test_a_check_that_meets_text_where_a_number_belongs_has_failed():
+    source = "def calculate(size, copies):\n    return size * copies\ndef check(result, size, copies):\n    assert result / copies == size"
+    told = calc(source, {"size": "1234567890123456", "copies": 3})
+    assert told["check"].startswith("failed: TypeError: unsupported operand")
+
+
+def test_the_same_with_a_decimal_in_the_check():
+    source = "def calculate(size, copies):\n    return size * copies\ndef check(result, size, copies):\n    assert decimal.Decimal(size) * copies - result == 0"
+    told = calc(source, {"size": "1234567890123456", "copies": 3})
+    assert told["check"].startswith("failed: TypeError: unsupported operand")
+
+
+def test_a_check_that_searches_for_the_result_and_never_finds_it_has_failed():
+    source = (
+        "def calculate(principal, rate, payment):\n    return {}\n"
+        "def check(result, principal, rate, payment):\n"
+        "    balance = principal\n"
+        "    for month in range(1, result + 1):\n"
+        "        balance = balance * (1 + rate / 1200) - payment\n"
+        "        if balance <= 0:\n            hit = month\n            break\n"
+        "    assert hit == result"
+    )
+    inputs = {"principal": 10000, "rate": 6, "payment": 200}
+    assert calc(source.format("int(principal / payment)"), inputs)["check"].startswith("failed: UnboundLocalError")
+    assert calc(source.format("58"), inputs)["check"] == "passed"
+
+
+@pytest.mark.parametrize("line", [
+    'assert result == a * 3, f"{result} is not {remaining}"',
+    'assert result == a * 3, f"off by {decimal.Decimal(result) - 1.5}"',
+    'if result != a * 3:\n        raise ValueError(\n            remaining\n        )',
+])
+def test_a_slip_in_what_a_check_says_after_its_no_does_not_take_the_no_back(line):
+    told = calc(f"def calculate(a):\n    return a * 2\ndef check(result, a):\n    {line}", {"a": 2})
+    assert told["check"].startswith("failed: "), told["check"]
+
+
+def test_a_slip_beside_such_a_message_is_one_all_the_same():
+    source = 'def calculate(a):\n    return a * 2\ndef check(result, a):\n    assert decimal.Decimal(result) * 1.0 == 4, f"{result} is wrong"'
+    assert calc(source, {"a": 2})["check"].startswith("did not run, TypeError")
+
+
+def test_a_check_with_a_wrong_signature_says_nothing_about_the_result():
+    told = calc("def calculate(a):\n    return a * 2\ndef check(result):\n    return True", {"a": 2})
+    assert told["result"] == 4 and told["check"].startswith("did not run, TypeError: check() got")
+
+
+def test_a_series_that_was_not_given_is_named():
+    source = "def calculate(*values):\n    return sum(values)"
+    assert calc(source, {})["error"]["message"].startswith("`inputs` has no value for values.")
+    assert calc(source, {"values": []})["result"] == 0
+    assert calc("def calculate():\n    return 7", {})["result"] == 7
+
+
+def test_values_that_were_not_given_are_named():
+    source = "def calculate(price, grams, share=2, *rest, unit):\n    return price"
+    told = calc(source, {"price": 3})
+    assert told["error"]["type"] == "MissingInputs" and told["error"]["message"].startswith("`inputs` has no value for grams, unit.")
+    assert calc(source, {"price": 3, "grams": 1, "unit": "g"})["result"] == 3
+
+
+def test_a_check_that_fills_the_memory_is_still_an_error():
+    told = calc("def calculate(a):\n    return a\ndef check(result, a):\n    x = [0] * 10 ** 10", {"a": 2})
+    assert told["error"]["type"] == "MemoryError"
+
+
+@pytest.mark.parametrize("head, inputs, result", [
+    ("*values", {"values": [1, 2, 4]}, 7),
+    ("start, *values", {"start": 10, "values": [1, 2, 4]}, 17),
+    ("*values, start", {"start": 10, "values": [1, 2, 4]}, 17),
+    ("*values, start=3", {"values": [1, 2, 4]}, 10),
+    ("start=5, *values", {"values": 4}, "TypeError"),
+    ("start, *values", {"values": [1]}, "MissingInputs"),
+    ("**values", {"values": 4, "start": 3}, 7),
+])
+def test_a_series_may_be_star_arguments(head, inputs, result):
+    """Live, 2026-12-22: `def calculate(*values)` with the series under "values" is what the model wrote."""
+    added = "sum(values.values())" if head == "**values" else "sum(values)" + (" + start" if "start" in head else "")
+    told = calc(f"def calculate({head}):\n    return {added}\ndef check(result, {head}):\n    assert result == {added}", inputs)
+    assert told == {"result": result, "check": "passed"} if not isinstance(result, str) else told["error"]["type"] == result
 
 
 def test_the_check_gets_the_values_as_given():
@@ -114,6 +219,8 @@ def test_the_standard_modules_need_no_import():
             assert math.isclose(result["part"], 0.25)
     """
     assert calc(source, {"a": 90}) == {"result": {"day": "2027-03-22", "sum": "90.10", "part": 0.25, "mean": 46}, "check": "passed"}
+    names = "def calculate(a):\n    return [Decimal('0.1') + a, Fraction(1, 4) * a, date(2026, 12, 22) + timedelta(days=a), isclose(a, 2)]"
+    assert calc(names, {"a": 2})["result"][0] == "2.1" and calc(names, {"a": 2})["result"][2:] == ["2026-12-24", True]
     # An import of its own goes before: here datetime is the class.
     assert calc("from datetime import datetime\ndef calculate():\n    return datetime(2026, 1, 2)", {})["result"] == "2026-01-02T00:00:00"
 

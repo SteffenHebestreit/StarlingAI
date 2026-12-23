@@ -40,6 +40,8 @@ def render(told: dict[str, Any]) -> tuple[str, bool]:
     if check and check.startswith("failed"):
         return f"No result. The check {check}. calculate() had returned: {result}\nFind out which of the two is wrong and run it again.{printed}", True
     note = f"check: {check}" if check else "check: none was written"
+    if check and check.startswith("did not run"):
+        note += "\nThe mistake is in check() itself: the result stands, unchecked."
     return f"result: {result}\n{note}{printed}", False
 
 
@@ -53,14 +55,16 @@ def render(told: dict[str, Any]) -> tuple[str, bool]:
         "precision and round nothing in the function: a rounded value fails its own check. Also define "
         "`def check(result, ...)` that works the answer out a second way (step by step instead of by formula, or "
         "backwards) and asserts the two agree within a small tolerance, e.g. `math.isclose(a, b, rel_tol=1e-6)`. "
-        "The modules math, statistics, decimal (money), fractions and datetime are there without an import; import "
+        "Plain numbers will do, for money too; Decimal is for more than 15 digits and cannot be mixed with floats. "
+        "The modules math, statistics, decimal, fractions and datetime are there without an import; import "
         f"dateutil, numpy, scipy, sympy (exact and symbolic) or pint (units). No network and no files; at most {SECONDS} s."),
 )
 async def run_calculation(
     code: Annotated[str, Field(description=(
         "Python source with `def calculate(...)` and, best, `def check(result, ...)`; its imports at the top."))],
     inputs: Annotated[dict[str, Any], Field(description=(
-        "The given values by parameter name, as plain numbers, text or lists, e.g. {\"principal_eur\": 280000}. "
+        "The given values by parameter name, as plain numbers, text or lists (a series is one list), e.g. "
+        "{\"principal_eur\": 280000}. "
         "A whole number of more than 12 digits as text, or its last digits may be lost."))] = {},  # noqa: B006
 ) -> CallToolResult:
     try:

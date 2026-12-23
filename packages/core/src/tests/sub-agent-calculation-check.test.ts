@@ -8,6 +8,17 @@ const completeMock = vi.fn();
 
 const judgeMock = vi.hoisted(() => vi.fn(async () => true as boolean | undefined));
 const service = vi.hoisted(() => ({ connected: true }));
+/** The routing tier, which writes the function for figures beside a run's result; none by default. */
+const routing = vi.hoisted(() => ({ code: undefined as string | undefined }));
+vi.mock("../providers/index.js", async (importActual) => {
+  const actual = await importActual<typeof import("../providers/index.js")>();
+  return {
+    ...actual,
+    getChatProviderForTier: (...args: Parameters<typeof actual.getChatProviderForTier>) => (args[0] === "routing" && routing.code !== undefined
+      ? { complete: async () => ({ content: routing.code, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" }) }
+      : actual.getChatProviderForTier(...args)),
+  };
+});
 vi.mock("../agent/calculation-guard.js", async (importActual) => ({
   ...(await importActual<typeof import("../agent/calculation-guard.js")>()),
   judgeCalculatedDraft: judgeMock,
@@ -74,17 +85,18 @@ describe("the calculation check on a specialist's final answer", () => {
     delete process.env["SAI_CONFIG_PATH"];
     completeMock.mockReset();
     judgeMock.mockReset();
+    routing.code = undefined;
     (await import("../config/loader.js")).resetConfigForTests();
     await (await import("../swarm/memory.js")).resetSharedMemoryForTests();
     rmSync(tempDir, { recursive: true, force: true });
     vi.resetModules();
   });
 
-  const run = async (agentName: string, replies: unknown[], opts: { service?: boolean; result?: ToolResult; delegated?: ToolResult } = {}) => {
+  const run = async (agentName: string, replies: unknown[], opts: { service?: boolean; result?: ToolResult; results?: (args: Record<string, unknown>) => ToolResult; delegated?: ToolResult } = {}) => {
     const { registerTool } = await import("../tools/registry.js");
-    const fake = (name: string, result: ToolResult) => registerTool({ name, description: `Fake ${name}.`, parameters: { type: "object", properties: {} }, execute: async () => result });
+    const fake = (name: string, result: ToolResult | ((args: Record<string, unknown>) => ToolResult)) => registerTool({ name, description: `Fake ${name}.`, parameters: { type: "object", properties: {} }, execute: async (args) => (typeof result === "function" ? result(args) : result) });
     fake("web_fetch", { success: true, output: "Eine Seite ohne Zahlen." });
-    fake(TOOL, opts.result ?? RAN);
+    fake(TOOL, opts.results ?? opts.result ?? RAN);
     const { getTool } = await import("../tools/registry.js");
     const delegate = getTool("delegate_to_agent");
     if (opts.delegated) fake("delegate_to_agent", opts.delegated);
@@ -117,6 +129,22 @@ describe("the calculation check on a specialist's final answer", () => {
   it("a figure beside the run's result is not: sent back", async () => {
     const result = await run("calculator", [RUN, answer(`${DONE} Das kostet 11,77 Euro.`), answer(DONE)]);
     expect(result).toEqual({ output: DONE, nudged: 1, calls: 3 });
+  }, 90_000);
+
+  it("a figure beside the run's result that one function works out stays, and for a wrong one the calculator is sent back", async () => {
+    routing.code = "def calculate():\n    return {'F1': 4.843 * 60}";
+    const known: ToolResult = { ...RAN };
+    const ran: ToolResult = { ...RAN, output: "result: {\"F1\": 290.58}\ncheck: none was written" };
+    const results = ({ code }: Record<string, unknown>) => (code === routing.code ? ran : known);
+    const right = `${DONE} Das sind 290,6 Minuten.`;
+    expect(await run("calculator", [RUN, answer(right)], { results })).toEqual({ output: right, nudged: 0, calls: 2 });
+    completeMock.mockClear();
+    expect(await run("calculator", [RUN, answer(`${DONE} Das sind 262,0 Minuten.`), answer(DONE)], { results })).toEqual({ output: DONE, nudged: 1, calls: 3 });
+  }, 90_000);
+
+  it("without a run of its own the calculator is sent back, not helped", async () => {
+    routing.code = "def calculate():\n    return {'F1': 4.843 * 60}";
+    expect((await run("calculator", [answer(HEAD), RUN, answer(DONE)])).nudged).toBe(1);
   }, 90_000);
 
   it("another holder is judged first, and only a worked-out figure sends it back", async () => {

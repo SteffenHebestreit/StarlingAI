@@ -81,7 +81,8 @@ import {
 } from "./turn-tool-contribution.js";
 import { mayDelegateTo } from "../tools/delegation-limits.js";
 import { CALCULATION_RETURNED_DIRECTIVE } from "./calculator.js";
-import { buildCalculationDelegation, calculationServiceConnected, CALCULATOR_AGENT, figuresOfUnknownOrigin, judgeCalculatedDraft, withMissingCalculationNote, withUncalculatedNote } from "./calculation-guard.js";
+import { buildCalculationDelegation, calculationServiceConnected, CALCULATOR_AGENT, calculatorDelivered, judgeCalculatedDraft, ledgerOfTurn, resultsOfTurn, withEstimatedNote, withMissingCalculationNote, withUncalculatedNote } from "./calculation-guard.js";
+import { calculationRunner, recheckFigures, type RecheckOutcome } from "./calculation-recheck.js";
 import { buildDirectiveDelegationContext, delegationRanAgent, delegationRanOnlyAgent, isDelegationToAgent, nameDirectedAgentOnDelegation, nestedCallRanAgent } from "./directive-agent.js";
 import { remainingWorkflowStepAgents, renderWorkflowStepContinuationDirective, renderWorkflowStepStartDirective, WORKFLOW_STEP_DISCOVERY_TOOL_NAMES } from "./workflow-step-pipeline.js";
 import { longRunningGenerationManager } from "./long-running-generation.js";
@@ -2747,11 +2748,13 @@ async function _runTurn(
   // call's id: handed to it beside its arguments when it runs (ToolContext.delegationDocuments).
   let runtimeDispatchDocuments: { toolCallId: string; documents: string } | undefined;
   // The delegation to the calculator that replaced a draft (agent/calculation-guard.ts), by its
-  // call's id. Once a turn: an answer that still calculates after it stands.
+  // call's id. Once a turn: what an answer still adds to it is worked out beside it (calculation-recheck.ts).
   let calculationDispatchId: string | undefined;
   // That draft: the answer after all when the calculation fails or nothing can be written from it any
   // more, with a note that says so. Given up once the model has answered again, or was told more.
   let calculationHeldDraft: string | undefined;
+  // Set with it when the draft rests on an earlier calculation: only what it adds to that is in doubt.
+  let calculationHeldRecheck: { recheck: RecheckOutcome | undefined } | undefined;
   // What the calculator returned for it.
   let calculationReturned: string | undefined;
   // Delegations to the calculator, the model's own among them. They bring no fact into the turn, so
@@ -2949,9 +2952,13 @@ async function _runTurn(
   // ...and an answer the runtime already holds is the next iteration's response the same way.
   let pendingRuntimeAnswer: string | undefined;
   let planContinuationDocuments: { toolCallId: string; documents: string } | undefined;
+  /** What is said under the held draft: what the last calculation returned, or what is not calculated in it. */
+  const heldDraftNoted = (draft: string): string => (calculationHeldRecheck && calculationReturned === undefined
+    ? withEstimatedNote(draft, calculationHeldRecheck.recheck)
+    : withUncalculatedNote(draft, calculationReturned));
   /** The held draft as the turn's answer, where the model call that was to replace it cannot be made. */
   const releaseHeldDraft = (draft: string, finishReason: string, error?: unknown): TurnOutput => {
-    const finalResponse = withUncalculatedNote(sanitizeUserFacingAssistantResponse(draft, iterationCount) || draft, calculationReturned);
+    const finalResponse = heldDraftNoted(sanitizeUserFacingAssistantResponse(draft, iterationCount) || draft);
     persistAssistantTurnState(session, finalResponse, getTurnSwarmState());
     if (opts.onChunk) opts.onChunk(finalResponse);
     logAudit("guardrail_flagged", {
@@ -4635,22 +4642,29 @@ async function _runTurn(
       // the calculator cannot look one up. The figures of the researched answer are read here again.
       // The draft is given up only for a run that can still happen (calculatorMayRun). A turn narrowed
       // to certain agents may still use the calculator (tools/delegation-limits.ts agentPermitted).
+      // Where the calculator has delivered, a figure of the model's own is a remark beside the result: one
+      // short function works them out, and the calculator is ordered only for what that leaves open.
+      const calculationInHand = calculatorDelivered(session.getHistory());
+      const calculationMayBeOrdered = calculationDispatchId === undefined
+        && allowedToolNameSet.has("delegate_to_agent")
+        && calculatorMayRun();
       if (
-        calculationDispatchId === undefined
+        (calculationInHand || calculationMayBeOrdered)
+        // A held draft the runtime gives out itself has its note.
+        && runtimeAnswer === undefined
         && getConfig().orchestration?.calculationGuard === true
         && !(requiresUrlFetch && turnIsToolFree)
         && !(requiresDelegatedResearch && !_turnRetrievedKnowledgeBaseContent && turnIsToolFree)
         && !signal.aborted
-        && allowedToolNameSet.has("delegate_to_agent")
         && getConfig().subAgents[CALCULATOR_AGENT] !== undefined
         && !userResponseRequiredInHistory
-        && calculatorMayRun()
       ) {
-        const figures = figuresOfUnknownOrigin(rawResponse, [
+        const ledger = ledgerOfTurn([
           { role: "user", content: userMessage },
           ...session.getHistory(),
           ...messages.slice(1),
         ]);
+        const figures = ledger.unaccounted(rawResponse);
         const connected = calculationServiceConnected();
         const calculated = figures.length > 0 && connected
           ? await judgeCalculatedDraft(
@@ -4665,10 +4679,33 @@ async function _runTurn(
         if (figures.length > 0 && !connected) {
           log.warn({ sessionId: session.id, figures: figures.length }, "Calculation service not connected — the figures of this answer were not checked");
         }
-        if (calculated === true && (await judgeRecitedFacts())?.value !== true) {
+        const recheck = calculated === true && calculationInHand
+          ? await recheckFigures(
+              getChatProviderForTier("routing"),
+              calculationRunner(toolContext),
+              { request: userMessage, answer: rawResponse, known: resultsOfTurn(session.getHistory()), ledger },
+              { signal },
+            ).catch((err: unknown) => {
+              log.debug({ err, sessionId: session.id }, "The figures beside a calculation could not be worked out");
+              return undefined;
+            })
+          : undefined;
+        const settled = recheck !== undefined && recheck.left.length === 0;
+        if (calculated === true && calculationInHand) {
+          logAudit("guardrail_flagged", {
+            type: "figures_beside_calculation",
+            figures: figures.length,
+            settled,
+            ...(recheck ? { confirmed: recheck.confirmed, assumed: recheck.assumed.length, wrong: recheck.wrong.length, left: recheck.left.length } : {}),
+          }, { sessionId: session.id, channel: session.channel, severity: settled ? "info" : "warn" });
+        }
+        if (calculated === true && calculationInHand && (settled || !calculationMayBeOrdered)) {
+          if (!settled) rawResponse = withEstimatedNote(rawResponse, recheck);
+        } else if (calculated === true && calculationMayBeOrdered && (await judgeRecitedFacts())?.value !== true) {
           const dispatch = buildCalculationDelegation(userMessage, session.getHistory(), { priorUserRequest, priorAssistantAnswer });
           calculationDispatchId = `calculation_${randomUUID()}`;
           calculationHeldDraft = rawResponse;
+          calculationHeldRecheck = calculationInHand ? { recheck } : undefined;
           calculationReturned = undefined;
           runtimeDispatchDocuments = dispatch.documents ? { toolCallId: calculationDispatchId, documents: dispatch.documents } : undefined;
           pendingRuntimeCall = { id: calculationDispatchId, name: "delegate_to_agent", arguments: dispatch.arguments };
@@ -5956,7 +5993,8 @@ async function _runTurn(
         // Nobody asked for the calculation but the runtime, so its failure is not the turn's: counted as
         // one, it armed the failed-research backstop, which replaced the answer by "Research did not
         // complete". The draft it held back is the answer after all, and says what was not checked.
-        pendingRuntimeAnswer = withUncalculatedNote(calculationHeldDraft);
+        calculationReturned = undefined;
+        pendingRuntimeAnswer = heldDraftNoted(calculationHeldDraft);
         logAudit("guardrail_flagged", { type: "calculation_failed_draft_released" }, { sessionId: session.id, channel: session.channel, severity: "warn" });
       } else if (disposition === "synthesize" || (calculatedFirst && disposition === "ask_user")) {
         if (!onlyCalculated) _consecutiveDelegationFailures = 0;

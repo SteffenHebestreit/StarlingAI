@@ -4,8 +4,10 @@ import {
   buildCalculationDelegation,
   CALCULATION_NUDGE,
   CALCULATION_TOOL,
+  calculatorDelivered,
   figuresOfUnknownOrigin,
   judgeCalculatedDraft,
+  withEstimatedNote,
   withUncalculatedNote,
 } from "../agent/calculation-guard.js";
 import { WEB_TABLE_FIRST } from "../agent/calculator.js";
@@ -14,6 +16,39 @@ import { getToolTier, requiresSandbox } from "../guardrails/tool-tiers.js";
 import type { ChatProvider } from "../providers/index.js";
 
 const today = new Date(2026, 11, 22);
+
+describe("the note under figures no calculation backs", () => {
+  const note = (wrong: Array<{ figure: string; value: number }>, left = wrong.map(({ figure }) => figure)) => withEstimatedNote("Antwort.", { wrong, left });
+
+  it("names a wrong figure once, with its value to the cent, and says nothing of others when there are none", () => {
+    const text = note([{ figure: "69.248", value: 67286.6666 }, { figure: "69.248", value: 67286.6666 }, { figure: "24,7", value: 24.030952 }]);
+    expect(text).toMatch(/^Antwort\.\n\n\*(Hinweis|Note):/);
+    expect(text).toMatch(/67\.286,67 \(im Text: 69\.248\); 24,031 \(im Text: 24,7\)\.|67,286\.67 \(in the text: 69\.248\); 24\.031 \(in the text: 24,7\)\./);
+    expect(text).not.toMatch(/überschlagen|estimates/);
+  });
+
+  it("writes a year without a separator, and names figures that stay open beside a wrong one", () => {
+    const text = note([{ figure: "2040", value: 2044 }], ["2040", "840"]);
+    expect(text).toMatch(/2044 \((im Text|in the text): 2040\)/);
+    expect(text).toMatch(/überschlagen|estimates/);
+    expect(withEstimatedNote("Antwort.")).toMatch(/überschlagen|estimates/);
+  });
+});
+
+describe("whether the calculator has calculated in this turn", () => {
+  const ran = { attempted: 1, failed: 0, succeededWithOutput: 1 };
+  const turn = (metadata: Record<string, unknown>, content = "result: 4.8") => calculatorDelivered([{ role: "user", content: "Wie lange?" }, { role: "tool", content, metadata }]);
+  const nestedCalls = [{ agentName: "calculator" }, { agentName: "coder" }];
+
+  it("its own delegation says so by its record, a fan-out by the record of whose code ran", () => {
+    expect(turn({ agentName: "calculator", specialistExecutions: ran })).toBe(true);
+    expect(turn({ agentName: "calculator" })).toBe(false);
+    expect(turn({ nestedCalls, specialistExecutions: ran, calculatorRan: true })).toBe(true);
+    // the coder's code beside a calculator that had no interest rate
+    expect(turn({ nestedCalls, specialistExecutions: ran })).toBe(false);
+    expect(turn({ agentName: "calculator", specialistExecutions: ran }, "Error: timed out")).toBe(false);
+  });
+});
 
 describe("which figures of a draft nothing the turn received contains", () => {
   const user = (content: string) => ({ role: "user", content });

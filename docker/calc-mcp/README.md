@@ -33,9 +33,11 @@ check: passed
 
 `calculate` takes the keys of `inputs` and rounds nothing: a rounded value fails its own check, and whoever
 reads the result can round it. `check` is optional and works the answer out a second way. A failed check, an
-exception or a timeout is an error that names the line; a check that returns something other than yes or no is
-reported as undecided. A long whole number goes into `inputs` as text: JSON numbers are rounded on the way by
-most clients, and one above 2^53 that arrives with more than 12 digits is refused rather than calculated with. `math`, `statistics`, `decimal`, `fractions` and `datetime` are there without an import;
+exception or a timeout is an error that names the line. A check with a slip of its own (a missing
+import, `Decimal` times float) says nothing against the result, which is returned as unchecked; one that returns something other than yes or no is
+reported as undecided. A parameter `*values` takes a list. A long whole number goes into `inputs` as text: JSON numbers are rounded on the way by
+most clients, and one above 2^53 that arrives with more than 12 digits is refused rather than calculated with. `math`, `statistics`, `decimal`, `fractions` and `datetime`,
+and `Decimal`, `Fraction`, `date`, `timedelta` and `isclose`, are there without an import;
 dateutil, numpy, scipy, sympy and pint can be imported.
 
 ## What a function can and cannot do
@@ -62,7 +64,8 @@ The gateway runs it as the `calc-mcp` service (`mcp.servers.calc` in `config/too
 and needs the token `pnpm sai setup` or `sai start` generates (`SAI_CALC_MCP_TOKEN`). The `calculator` agent
 holds the tool, and so do the specialists that write figures into their own results. An answer that
 calculated without it is caught by `orchestration.calculationGuard`
-(`packages/core/src/agent/calculation-guard.ts`).
+(`packages/core/src/agent/calculation-guard.ts`); figures it adds beside a result are worked out here by one
+short function (`calculation-recheck.ts`).
 
 ## Claude Code and Claude Desktop
 

@@ -23,8 +23,12 @@ const completion = vi.hoisted(() => (content: string) => ({
 const completeMock = vi.hoisted(() => vi.fn(async () => completion("synthesized")));
 /** The routing tier: what each judge answers, told apart by its prompt. */
 const verdicts = vi.hoisted(() => ({ calculated: "VERDICT: yes", ungrounded: "VERDICT: no" }));
+/** The figures beside a calculation: the function the routing tier writes for them, and what its run says. */
+const beside = vi.hoisted(() => ({ code: "", said: "" }));
 const routingCompleteMock = vi.hoisted(() => vi.fn(async (messages: Array<{ content?: string }>) => ({
-  content: (messages[0]?.content ?? "").startsWith("You check whether an AI assistant did arithmetic") ? verdicts.calculated : verdicts.ungrounded,
+  content: (messages[0]?.content ?? "").startsWith("You check whether an AI assistant did arithmetic") ? verdicts.calculated
+    : (messages[0]?.content ?? "").startsWith("An assistant's answer rests on a calculation") ? beside.code
+    : verdicts.ungrounded,
   tool_calls: [],
   usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
   finishReason: "stop",
@@ -64,7 +68,7 @@ vi.mock("../audit/logger.js", () => ({ logAudit: auditMock }));
 
 /** Every call the turn made, with its arguments and what it was handed beside them. */
 const executed = vi.hoisted(() => [] as Array<{ name: string; args: Record<string, unknown>; documents?: string; quotesRequest?: boolean }>);
-const calculatorAnswer = vi.hoisted(() => ({ output: "", fails: false, turnedAway: false, metadata: {} as Record<string, unknown>, during: undefined as (() => void) | undefined }));
+const calculatorAnswer = vi.hoisted(() => ({ output: "", fails: false, turnedAway: false, metadata: {} as Record<string, unknown>, executions: undefined as Record<string, number> | undefined, during: undefined as (() => void) | undefined }));
 /** The other specialists: what they return, or that they fail as delegate_to_agent does. */
 const specialist = vi.hoisted(() => ({ fails: false, output: "Der Akku kostet 389,00 € und der Versand 14,90 €." }));
 vi.mock("../tools/registry.js", async (importOriginal) => {
@@ -73,13 +77,14 @@ vi.mock("../tools/registry.js", async (importOriginal) => {
     ...actual,
     executeTool: vi.fn(async (name: string, args: Record<string, unknown>, ctx: { delegationDocuments?: string; delegationQuotesRequest?: boolean; _turnAgentCounts?: Map<string, number> }) => {
       executed.push({ name, args, ...(ctx.delegationDocuments ? { documents: ctx.delegationDocuments } : {}), ...(ctx.delegationQuotesRequest ? { quotesRequest: true } : {}) });
+      if (name === "mcp__calc__run_calculation") return { success: true, output: beside.said };
       // The report of a fan-out names its agents in the calls it made, never as its own.
       if (name === "parallel_delegate") {
         const slices = args["tasks"] as Array<{ agentName: string }>;
         return {
           success: true,
           output: slices.map(({ agentName }) => (agentName === "calculator" ? calculatorAnswer.output : "Der Akku kostet 389,00 €.")).join("\n\n"),
-          metadata: { nestedCalls: slices.map(({ agentName }) => ({ tool: "delegate_to_agent", success: true, agentName, attemptedAgents: [agentName] })) },
+          metadata: { nestedCalls: slices.map(({ agentName }) => ({ tool: "delegate_to_agent", success: true, agentName, attemptedAgents: [agentName] })), specialistExecutions: calculatorAnswer.executions, ...(calculatorAnswer.executions?.["succeededWithOutput"] ? { calculatorRan: true } : {}) },
         };
       }
       if (name === "delegate_to_agent" && args["agentName"] === "calculator" && calculatorAnswer.turnedAway) {
@@ -99,7 +104,7 @@ vi.mock("../tools/registry.js", async (importOriginal) => {
           return { success: false, output: "", error: `All candidate agents failed: ${ranBy}`, metadata: { attemptedAgents: [ranBy], delegationSucceeded: false } };
         }
         const output = ranBy === "calculator" ? calculatorAnswer.output : specialist.output;
-        return { success: true, output, metadata: { agentName: ranBy, delegationSucceeded: true, delegationOutcome: "success", outcome: "success", ...(ranBy === "calculator" ? calculatorAnswer.metadata : {}) } };
+        return { success: true, output, metadata: { agentName: ranBy, delegationSucceeded: true, delegationOutcome: "success", outcome: "success", ...(ranBy === "calculator" ? { specialistExecutions: calculatorAnswer.executions, ...calculatorAnswer.metadata } : {}) } };
       }
       return { success: true, output: `${name} done`, metadata: {} };
     }),
@@ -210,16 +215,20 @@ afterEach(async () => {
   calculatorAnswer.fails = false;
   calculatorAnswer.turnedAway = false;
   calculatorAnswer.metadata = {};
+  calculatorAnswer.executions = { attempted: 1, failed: 0, succeededWithOutput: 1 };
   calculatorAnswer.during = undefined;
   specialist.fails = false;
   specialist.output = "Der Akku kostet 389,00 € und der Versand 14,90 €.";
   verdicts.calculated = "VERDICT: yes";
   verdicts.ungrounded = "VERDICT: no";
+  beside.code = "";
+  beside.said = "";
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   vi.resetModules();
   (await import("../config/loader.js")).resetConfigForTests();
 });
 calculatorAnswer.output = RESULT;
+calculatorAnswer.executions = { attempted: 1, failed: 0, succeededWithOutput: 1 };
 
 describe("a draft that calculated in the model's head", () => {
   it("is replaced by a delegation to the calculator, and the answer is written from its result", async () => {
@@ -273,14 +282,93 @@ describe("a draft that calculated in the model's head", () => {
     expect(output.response).toContain("212.713,33");
   }, 90_000);
 
-  it("once a turn: an answer that still calculates after it stands", async () => {
+  it("once a turn: a figure the answer adds after it and nothing could work out is named an estimate", async () => {
     const { session, runTurn } = await loadRuntime(ON);
     script(HEAD_DRAFT, `${FINAL} Insgesamt zahlst du 156.800,40 €.`);
     const output = await runTurn({ session, userMessage: REQUEST });
 
     expect(delegations()).toHaveLength(1);
     expect(output.response).toContain("156.800,40");
+    expect(output.response).toMatch(/nicht nachgerechnet|have not been calculated/);
   }, 90_000);
+});
+
+describe("figures the answer adds beside the calculator's result", () => {
+  const CALCULATE: [string, Record<string, unknown>] = ["delegate_to_agent", { agentName: "calculator", task: REQUEST }];
+  const programs = () => executed.filter((call) => call.name === "mcp__calc__run_calculation");
+  const outcome = () => auditMock.mock.calls.map((call) => call[1] as Record<string, unknown> | undefined).filter((data) => data?.["type"] === "figures_beside_calculation");
+
+  it("are worked out by one function, after the model's own call and after the runtime's", async () => {
+    for (const first of [CALCULATE, HEAD_DRAFT]) {
+      const { session, runTurn } = await loadRuntime(ON);
+      executed.length = 0;
+      auditMock.mockClear();
+      beside.code = "def calculate():\n    return {'F1': 1306.6667 * 120}";
+      beside.said = "result: {\"F1\": 156800.004}\ncheck: none was written";
+      script(first, `${FINAL} Insgesamt zahlst du 156.800 €.`);
+      const output = await runTurn({ session, userMessage: REQUEST });
+
+      expect(delegations()).toHaveLength(1);
+      expect(programs().map((call) => call.args)).toEqual([{ code: beside.code, inputs: {} }]);
+      expect(output.response).toContain("156.800 €");
+      expect(output.response).not.toMatch(/nachgerechnet|have not been/);
+      expect(outcome()).toEqual([expect.objectContaining({ settled: true, confirmed: 1, wrong: 0, left: 0 })]);
+    }
+  }, 180_000);
+
+  it("a wrong one goes to the calculator, and is named with its right value when that has been ordered before", async () => {
+    const { session, runTurn } = await loadRuntime(ON);
+    beside.code = "def calculate():\n    return {'F1': 280000 - 212713.33}";
+    beside.said = "result: {\"F1\": 67286.67}\ncheck: none was written";
+    script(CALCULATE, `${FINAL} Getilgt sind dann 69.248 €.`);
+    const output = await runTurn({ session, userMessage: REQUEST });
+
+    expect(delegations()).toHaveLength(2);
+    expect(output.response).toContain("Getilgt sind dann 69.248 €.");
+    expect(output.response).toMatch(/Genau gerechnet: 67\.286,67 \(im Text: 69\.248\)|Calculated exactly: 67,286\.67 \(in the text: 69\.248\)/);
+    expect(output.response).not.toMatch(/überschlagen|estimates/);
+  }, 90_000);
+
+  it("the calculation ordered for a wrong one fails: the held draft is not worked on again, and its note names the value", async () => {
+    const { session, runTurn } = await loadRuntime(ON);
+    beside.code = "def calculate():\n    return {'F1': 280000 - 212713.33}";
+    beside.said = "result: {\"F1\": 67286.67}\ncheck: none was written";
+    script(CALCULATE, `${FINAL} Getilgt sind dann 69.248 €.`);
+    calculatorAnswer.during = () => { calculatorAnswer.fails = delegations().length > 1; };
+    const output = await runTurn({ session, userMessage: REQUEST });
+
+    expect(delegations()).toHaveLength(2);
+    expect(outcome()).toHaveLength(1);
+    expect(output.response.match(/Hinweis:|Note:/g)).toHaveLength(1);
+    expect(output.response).toMatch(/67\.286,67 \(im Text: 69\.248\)|67,286\.67 \(in the text: 69\.248\)/);
+    expect(output.response).not.toMatch(/ungeprüft|have not been checked/);
+  }, 90_000);
+
+  it("what the function leaves open is the calculator's, while the runtime can still order it", async () => {
+    const { session, runTurn } = await loadRuntime(ON);
+    script(CALCULATE, `${FINAL} Insgesamt zahlst du 156.800,40 €.`, FINAL);
+    const output = await runTurn({ session, userMessage: REQUEST });
+
+    expect(delegations()).toHaveLength(2);
+    expect(outcome()).toEqual([expect.objectContaining({ settled: false })]);
+    expect(output.response).not.toContain("156.800,40");
+    expect(output.response).not.toMatch(/nachgerechnet|have not been/);
+  }, 90_000);
+
+  it("a calculator that ran no calculation, or only failing ones, has delivered none", async () => {
+    for (const executions of [undefined, { attempted: 0, failed: 0, succeededWithOutput: 0 }, { attempted: 2, failed: 2, succeededWithOutput: 0 }]) {
+      const { session, runTurn } = await loadRuntime(ON);
+      executed.length = 0;
+      calculatorAnswer.executions = executions;
+      calculatorAnswer.during = () => { calculatorAnswer.executions = delegations().length > 1 ? { attempted: 1, failed: 0, succeededWithOutput: 1 } : executions; };
+      script(CALCULATE, HEAD_DRAFT, FINAL);
+      const output = await runTurn({ session, userMessage: REQUEST });
+
+      expect(programs()).toEqual([]);
+      expect(delegations()).toHaveLength(2);
+      expect(output.response).not.toContain("210.752");
+    }
+  }, 180_000);
 });
 
 describe("a draft that stands", () => {
