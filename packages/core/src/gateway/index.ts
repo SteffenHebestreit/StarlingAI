@@ -38,6 +38,7 @@ import { registerCheckpointRoutes } from "./checkpoint-routes.js";
 import { mountFederationRoutes } from "./federation-router.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { handleFederationDelegateStream } from "./federation-stream.js";
+import { refuseRequestTarget, refuseUpgradeTarget, routableRequestUrl } from "./request-target.js";
 import { RpcConnection, steerChatTurn } from "./rpc.js";
 import { probeDockerReachability } from "../agent/container-runner.js";
 import {
@@ -4089,7 +4090,16 @@ export function createGateway() {
 
   // ── HTTP server with WS upgrade ──────────────────────────────────────────
   const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    const requestUrl = new URL(req.url ?? "/", "http://localhost");
+    // ── A target read differently than it was sent ───────────────────────────
+    // Every handler below, Hono included, routes on this URL. A path outside /api's routes whose
+    // reading differs from the path as sent (a backslash, "//" at the start, a dot segment) is
+    // refused before any of them, as is a target that does not read as a URL at all
+    // (gateway/request-target.ts).
+    const requestUrl = routableRequestUrl(req.url);
+    if (!requestUrl) {
+      refuseRequestTarget(req, res);
+      return;
+    }
     const pathname = requestUrl.pathname;
 
     // ── Federation streaming delegate ────────────────────────────────────────
@@ -4371,13 +4381,21 @@ export function createGateway() {
     res.once("close", () => {
       if (!res.writableFinished) hangUp.abort();
     });
-    const honoReq = new Request(requestUrl, {
-      method,
-      headers: forwardedHeaders,
-      body: bodyless ? undefined : Readable.toWeb(req),
-      duplex: bodyless ? undefined : "half",
-      signal: hangUp.signal,
-    } as RequestInit & { duplex?: "half" });
+    let honoReq: Request;
+    try {
+      honoReq = new Request(requestUrl, {
+        method,
+        headers: forwardedHeaders,
+        body: bodyless ? undefined : Readable.toWeb(req),
+        duplex: bodyless ? undefined : "half",
+        signal: hangUp.signal,
+      } as RequestInit & { duplex?: "half" });
+    } catch {
+      // No Request can be built on it, as for TRACE, which fetch forbids. Thrown here, it left the
+      // client waiting on an open connection.
+      refuseRequestTarget(req, res);
+      return;
+    }
     // A body the handler answered without reading is dropped after the reply, within bounds, so the
     // keep-alive connection can carry the client's next request (./unread-body.ts).
     if (!bodyless) res.once("finish", () => discardUnreadBody(req));
@@ -4500,15 +4518,14 @@ export function createGateway() {
   // surface (browsers can't set headers on a WS handshake, so the token rides in
   // ?token=). Unknown paths are rejected so stray upgrades don't hang.
   httpServer.on("upgrade", async (req, socket, head) => {
-    const url = new URL(req.url ?? "/", "http://localhost");
-    const pathname = url.pathname;
+    const url = routableRequestUrl(req.url);
 
     // Node takes its own error listener off the socket before it emits "upgrade", and ws adds one
     // only inside handleUpgrade. The checks below await (the caller's token, the stores), and a
     // client that reset the connection meanwhile raised an "error" with no listener: an uncaught
     // exception, which shuts the gateway down. This covers the socket until it is handed over.
     const onSocketError = (err: Error) => {
-      log.debug({ err, path: pathname }, "WebSocket upgrade socket failed before its handshake");
+      log.debug({ err, path: url?.pathname }, "WebSocket upgrade socket failed before its handshake");
       socket.destroy();
     };
     socket.on("error", onSocketError);
@@ -4517,6 +4534,15 @@ export function createGateway() {
       socket.off("error", onSocketError);
       server.handleUpgrade(req, socket, head, done);
     };
+
+    // Every upgrade surface lies outside /api's routes, so a target read differently than it was
+    // sent never reaches one: it is refused before the handshake, as is one that does not read as a
+    // URL at all (gateway/request-target.ts).
+    if (!url) {
+      refuseUpgradeTarget(socket);
+      return;
+    }
+    const pathname = url.pathname;
 
     if (pathname === "/ws") {
       // A route policy for GET /ws (raw-policy-gate.ts). A browser sees only the close code of a

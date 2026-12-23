@@ -375,7 +375,11 @@ nginx therefore answers 400, before any location, to a request whose path (the p
 - an empty first segment: `//` at the start, the second slash also as `%2F`, or
 - a `%2F` in its first segment.
 
-Browsers resolve dot segments themselves and percent-encode the rest, so the dashboard sends no such path. What it can no longer reach is an entry whose ID or key itself holds `\`, or `.` or `..` as a part between slashes: the proxy refuses its path. A `//` further on in a path is let through, since both readings stay under the same location with it (a site login saved by its URL, a doubled slash in a served page). A proxy of your own in front of the gateway's port that forwards paths as sent needs the same four rules (for nginx, copy them from `docker/web/nginx.conf` into each `server` that proxies to the gateway, before its first `location`).
+Browsers resolve dot segments themselves and percent-encode the rest, so the dashboard sends no such path. What it can no longer reach is an entry whose ID or key itself holds `\`, or `.` or `..` as a part between slashes: the proxy refuses its path. A `//` further on in a path is let through, since both readings stay under the same location with it (a site login saved by its URL, a doubled slash in a served page).
+
+The gateway refuses the same mismatch itself, whatever proxy is in front of it. A request whose path as sent (the part before `?`; for an absolute-form target, the part after its scheme and host) differs from the pathname the gateway reads from it gets a plain `400 Bad Request` when that pathname lies outside `/api`'s routes: `/a2a/*`, `/mcp`, `/.well-known/agent-card.json`, `/channels/*`, `/healthz`, `/readyz`, the WebSocket upgrades `/ws` and `/ws/browser-vnc/*`, and the two `/api` paths it answers before its router, `/api/chat/stream` and `/api/federation/delegate/stream`. So does a target it cannot read as a URL at all (`//x:99999/`), one of a scheme other than `http` or `https`, and one that carries a user or a password. A path in canonical form is never refused, and `/api`'s routes are matched as before, percent-encoded characters in a segment (`%20`, `%C3%A4`) included.
+
+That check leaves `/api` to its router, so a proxy of your own that forwards paths to the gateway as sent, and only some of them (a part of `/api`, say), still needs the four rules above: for nginx, copy them from `docker/web/nginx.conf` into each `server` that proxies to the gateway, before its first `location`.
 
 ---
 
