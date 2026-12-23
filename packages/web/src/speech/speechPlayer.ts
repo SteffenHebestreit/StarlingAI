@@ -5,16 +5,18 @@
  * A pause holds it where it is, so that a cough or a "mhm" does not cost the listener the rest.
  *
  * A text is synthesised in pieces (speechText.ts speechChunks), each written the way it is said
- * (spokenForm.ts): the first piece plays while the next ones are synthesised, so a long answer
- * starts within a sentence's synthesis instead of the whole text's. A piece the speech service cannot
- * make, or the page cannot play, hands the rest of the text to the browser's own voice when there is
- * one; whatever happens, the player ends idle.
+ * (spokenForm.ts): the first piece plays while the next ones are synthesised, and a piece that
+ * arrives as a stream (speechStream.ts) while the rest of itself is, so an answer starts within a
+ * moment instead of its first sentence's synthesis. A piece the speech service cannot make, or the
+ * page cannot play, hands the rest of the text to the browser's own voice when there is one; whatever
+ * happens, the player ends idle.
  *
  * Free of Vue and of the store: synthesis, playback and the fallback voice are passed in.
  */
 
 import { spokenLength, toSpokenForm } from "./spokenForm";
-import { speechChunks, VOICE_PACE } from "./speechText";
+import { allOf, SpeechStream, type SpeechAudio } from "./speechStream";
+import { sentencesOf, speechChunks, VOICE_PACE } from "./speechText";
 
 export type SpeechPriority = "ack" | "progress" | "reply";
 
@@ -29,9 +31,16 @@ export interface PlaybackControls {
   played(): number;
 }
 
+export interface PlayOptions {
+  /** How long the clip is likely to be, for played() while it is still being made. */
+  expectedSeconds?: number;
+  /** Told how long the voice was silent, each time it goes on after having run out before its clip was made. */
+  onSilence?(ms: number): void;
+}
+
 export interface SpeechSink extends PlaybackControls {
   /** Plays a clip to its end. Resolves early, without error, when `signal` aborts; rejects when it cannot play it whole. */
-  play(audio: Blob, signal: AbortSignal): Promise<void>;
+  play(audio: SpeechAudio, signal: AbortSignal, options?: PlayOptions): Promise<void>;
 }
 
 export interface FallbackVoice extends PlaybackControls {
@@ -42,7 +51,7 @@ export interface FallbackVoice extends PlaybackControls {
 
 export interface SpeechPlayerOptions {
   /** `text` is written the way it is said (spokenForm.ts). */
-  synthesize(text: string, language: string, signal: AbortSignal): Promise<Blob>;
+  synthesize(text: string, language: string, signal: AbortSignal): Promise<SpeechAudio>;
   sink: SpeechSink;
   fallback?: FallbackVoice;
   /** Whether the speech service is up; while it is not, the fallback voice speaks. */
@@ -59,7 +68,7 @@ export interface SpeechPlayerOptions {
 export interface SpeechTiming {
   /** From the call to its first sound; for a reply that ended before that (`pieces` 0), until it ended. */
   synthesisMs: number;
-  /** The longest silence between two of its pieces. A pause is none: it was asked for. */
+  /** The longest silence between two of its pieces, or in one that ran out. A pause is none: it was asked for. */
   longestGapMs: number;
   /** The pieces that were played, whole or in part. */
   pieces: number;
@@ -98,7 +107,7 @@ interface Speech {
   readonly activity: SpeechActivity;
   readonly abort: AbortController;
   /** Its pieces as they are written; the voice is given them as they are said. */
-  readonly pieces: readonly string[];
+  readonly pieces: string[];
   /** How many of them have been heard to their end. */
   done: number;
   /** What is playing now, the text it says, and how long a part of that text sounds. */
@@ -146,6 +155,15 @@ function wordsWithin(text: string, share: number, lengthOf: (text: string) => nu
   return "";
 }
 
+/**
+ * How much of a voice is there before it begins, in seconds: the parts after the first come faster
+ * than they are heard, but unevenly. A service that is slower than that is given more time from then
+ * on, up to a point: a voice made slower than it speaks runs out whatever it begins with.
+ */
+const LEAD = { seconds: 0.3, atMost: 0.8, easing: 0.98 } as const;
+/** What the learned pace of the voice starts from counts as much as this many characters heard. */
+const PACE_PRIOR_CHARS = 150;
+
 /** The browser's voice counts its place in what is written. */
 const writtenLength = (text: string) => text.length;
 
@@ -153,8 +171,12 @@ export class SpeechPlayer {
   private active: Speech | null = null;
   private last: Speech | null = null;
   private nextId = 1;
-  private readonly cache = new Map<string, Blob>();
-  private readonly inflight = new Map<string, { promise: Promise<Blob>; signal: AbortSignal }>();
+  private readonly cache = new Map<string, SpeechAudio>();
+  /** The clips asked for that are not all there yet. */
+  private readonly inflight = new Map<string, { promise: Promise<SpeechAudio>; signal: AbortSignal }>();
+  private lead: number = LEAD.seconds;
+  /** How long the voice has spoken, and how many characters. */
+  private pace = { seconds: PACE_PRIOR_CHARS / VOICE_PACE.charsPerSecond, chars: PACE_PRIOR_CHARS };
   private readonly listeners = new Set<(activity: SpeechActivity | null) => void>();
   /** Syntheses ahead of time under way: they give way to a speech, which somebody waits for. */
   private readonly prefetching = new Set<{ key: string; abort: AbortController }>();
@@ -283,7 +305,7 @@ export class SpeechPlayer {
         while (!this.serviceIsFree()) await new Promise<void>((resolve) => { this.whenFree.push(resolve); });
         const entry = { key: this.keyOf(piece, language), abort: new AbortController() };
         this.prefetching.add(entry);
-        await this.audioFor(piece, language, entry.abort.signal).catch(() => undefined);
+        await this.audioFor(piece, language, entry.abort.signal).then(allOf).catch(() => undefined);
         this.prefetching.delete(entry);
         // Made, or impossible to make: either way done with. One that gave way to a speech is made after it.
         made = !entry.abort.signal.aborted;
@@ -291,9 +313,10 @@ export class SpeechPlayer {
     }
   }
 
-  /** Forgets every synthesised piece — the voice that made them has changed. */
+  /** Forgets every synthesised piece — the voice that made them has changed — and how fast that voice spoke. */
   clearCache(): void {
     this.cache.clear();
+    this.pace = { seconds: PACE_PRIOR_CHARS / VOICE_PACE.charsPerSecond, chars: PACE_PRIOR_CHARS };
   }
 
   /** A text's pieces, measured as they are said: "22.12." takes the voice longer than six characters do. */
@@ -328,7 +351,7 @@ export class SpeechPlayer {
     const { pieces, activity } = speech;
     const { signal } = speech.abort;
     const lookahead = Math.max(0, this.options.lookahead ?? VOICE_PACE.piecesAhead);
-    const audio: Array<Promise<Blob> | undefined> = [];
+    const audio: Array<Promise<SpeechAudio> | undefined> = [];
     const lengthOf = (text: string) => spokenLength(text, activity.language);
     // The service makes one piece at a time: one that nobody will hear holds up the next speech.
     const synthesis = new AbortController();
@@ -342,7 +365,7 @@ export class SpeechPlayer {
         this.announceFree();
       };
       // Rejections are read when the piece's turn comes; until then they are not unhandled.
-      pending.then(settled, settled);
+      pending.then(allOf).then(settled, settled);
       audio[index] = pending;
     };
 
@@ -351,10 +374,21 @@ export class SpeechPlayer {
         for (let ahead = index; ahead <= index + lookahead; ahead += 1) request(ahead);
         try {
           const clip = await audio[index]!;
+          if (clip instanceof SpeechStream) await clip.voiceAhead(this.lead, signal);
           if (signal.aborted) return "stopped";
           this.update(activity, { piece: index });
-          await this.play(speech, { controls: this.options.sink, text: pieces[index]!, lengthOf }, () => this.options.sink.play(clip, signal));
+          let ranOut = false;
+          const options: PlayOptions = {
+            expectedSeconds: (lengthOf(pieces[index]!) * this.pace.seconds) / this.pace.chars,
+            onSilence: (ms) => {
+              ranOut = true;
+              speech.longestGapMs = Math.max(speech.longestGapMs, ms);
+              this.lead = Math.min(LEAD.atMost, this.lead + ms / 1_000);
+            },
+          };
+          await this.play(speech, { controls: this.options.sink, text: pieces[index]!, lengthOf }, () => this.options.sink.play(clip, signal, options));
           if (signal.aborted) return "stopped";
+          if (!ranOut) this.lead = Math.max(LEAD.seconds, this.lead * LEAD.easing);
           speech.done = index + 1;
         } catch {
           if (signal.aborted) return "stopped";
@@ -362,8 +396,9 @@ export class SpeechPlayer {
           cancel();
           speech.unmade = 0;
           this.announceFree();
-          this.update(activity, { piece: index, voice: "browser" });
-          return await this.speakRest(speech, index, fallback);
+          const from = this.afterWhatWasHeard(speech, index);
+          this.update(activity, { piece: from, pieces: pieces.length, voice: "browser" });
+          return await this.speakRest(speech, from, fallback);
         }
       }
       return "done";
@@ -371,6 +406,26 @@ export class SpeechPlayer {
       cancel();
       signal.removeEventListener("abort", cancel);
     }
+  }
+
+  /**
+   * The piece the browser's own voice goes on with after piece `index` broke off. The sentences heard
+   * whole become a piece of their own, so that they are not said twice. How far the voice came is an
+   * estimate: a sentence counts only when a word of the next one was heard too.
+   */
+  private afterWhatWasHeard(speech: Speech, index: number): number {
+    const piece = speech.pieces[index]!;
+    let heard = 0;
+    for (const sentence of sentencesOf(piece)) {
+      const end = piece.indexOf(sentence, heard) + sentence.length;
+      if (end >= speech.part.length) break;
+      heard = end;
+    }
+    if (heard === 0) return index;
+    speech.pieces.splice(index, 1, piece.slice(0, heard), piece.slice(heard).trim());
+    speech.part = "";
+    speech.done = index + 1;
+    return speech.done;
   }
 
   /** The browser's own voice says the speech from its piece `from` on. */
@@ -431,7 +486,8 @@ export class SpeechPlayer {
     return `${language}\u0000${toSpokenForm(text, language)}`;
   }
 
-  private audioFor(text: string, language: string, signal: AbortSignal): Promise<Blob> {
+  /** The clip that says `text`, or its beginning: it may still be arriving. */
+  private audioFor(text: string, language: string, signal: AbortSignal): Promise<SpeechAudio> {
     const key = this.keyOf(text, language);
     const cached = this.cache.get(key);
     if (cached) {
@@ -443,21 +499,26 @@ export class SpeechPlayer {
     // which cancels it: its rejection is still on its way, and joining it would fail this one too.
     const running = this.inflight.get(key);
     if (running && !running.signal.aborted) return untilAborted(running.promise, signal);
-    const promise = this.options.synthesize(toSpokenForm(text, language), language, signal).then((blob) => {
-      this.remember(key, blob);
-      return blob;
-    });
+    const promise = this.options.synthesize(toSpokenForm(text, language), language, signal);
     const entry = { promise, signal };
     this.inflight.set(key, entry);
     const forget = () => { if (this.inflight.get(key) === entry) this.inflight.delete(key); };
-    promise.then(forget, forget);
+    promise.then(async (audio) => {
+      await allOf(audio);
+      if (audio instanceof SpeechStream) this.learnPace(audio, spokenLength(text, language));
+      this.remember(key, audio);
+    }).then(forget, forget);
     return untilAborted(promise, signal);
   }
 
-  private remember(key: string, blob: Blob): void {
+  private learnPace(clip: SpeechStream, chars: number): void {
+    this.pace = { seconds: this.pace.seconds + clip.length / clip.sampleRate - clip.onset, chars: this.pace.chars + chars };
+  }
+
+  private remember(key: string, audio: SpeechAudio): void {
     const limit = Math.max(1, this.options.cacheEntries ?? 48);
     this.cache.delete(key);
-    this.cache.set(key, blob);
+    this.cache.set(key, audio);
     while (this.cache.size > limit) {
       const oldest = this.cache.keys().next().value;
       if (oldest === undefined) break;
@@ -465,7 +526,7 @@ export class SpeechPlayer {
     }
   }
 
-  private update(activity: SpeechActivity, change: Partial<Pick<SpeechActivity, "piece" | "voice">>): void {
+  private update(activity: SpeechActivity, change: Partial<Pick<SpeechActivity, "piece" | "pieces" | "voice">>): void {
     Object.assign(activity, change);
     if (this.active?.activity.id === activity.id) this.emit();
   }

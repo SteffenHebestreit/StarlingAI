@@ -135,7 +135,7 @@ export function useVoice(options: UseVoiceOptions) {
 
   const phrases = new PhraseBook();
   const player = new SpeechPlayer({
-    synthesize: (text, language, signal) => gateway.synthesizeSpeech({ text, language }, { signal }),
+    synthesize: (text, language, signal) => gateway.streamSpeech({ text, language }, { signal }),
     sink: webAudioSink,
     fallback: browserVoice,
     serviceAvailable: () => options.ttsAvailable.value,

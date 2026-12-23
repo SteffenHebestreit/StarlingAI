@@ -6,7 +6,9 @@
  * called from the clicks that switch speech on.
  */
 
-import type { SpeechSink } from "./speechPlayer";
+import { nextTask } from "./nextTask";
+import type { PlayOptions, SpeechSink } from "./speechPlayer";
+import { Playout, SpeechStream } from "./speechStream";
 
 type AudioContextConstructor = new () => AudioContext;
 
@@ -62,131 +64,237 @@ async function runningContext(signal: AbortSignal): Promise<AudioContext> {
 const REWIND_SECONDS = 0.4;
 /** A clip that came this far has been heard: its last moment is silence. */
 const HEARD_WHOLE = 0.95;
+/** From handing a part of a clip to the context until it is heard, at least: one handed over too late would begin late. */
+const AHEAD_SECONDS = 0.02;
+/** A clip is handed over in parts of this length, up to so much ahead: converting all of a long one at once would hold up the page. */
+const PART_SECONDS = 2;
+const GIVEN_AHEAD_SECONDS = 6;
+/** A voice that ran out before its clip was made goes on when this much more of it is there, and twice as much every time again… */
+const REFILL_SECONDS = 0.5;
+const REFILL_AT_MOST_SECONDS = 2;
+/** …and is given up when that takes longer than this. */
+const REFILL_LIMIT_MS = 8_000;
 
-/** A stretch of a clip this long whose loudest sample is over this part of the whole clip's loudest is heard… */
-const ONSET_SECONDS = 0.01;
-const ONSET_LEVEL = 0.02;
-/** …and this much before it is kept, for a word that begins softly. */
-const LEAD_SECONDS = 0.1;
+const BROKE_OFF = "The sound broke off";
 
-/**
- * Where a clip begins to be heard, in seconds. The cloned voice starts each one with silence, 0.37 s
- * of it in the middle and up to 0.7 s (118 clips), which would be waited through before every piece.
- */
-export function onsetOf(samples: Float32Array, sampleRate: number): number {
-  const length = Math.max(1, Math.round(sampleRate * ONSET_SECONDS));
-  const peaks: number[] = [];
-  for (let from = 0; from < samples.length; from += length) {
-    let peak = 0;
-    for (let index = from; index < Math.min(from + length, samples.length); index += 1) peak = Math.max(peak, Math.abs(samples[index]!));
-    peaks.push(peak);
-  }
-  const loudest = peaks.reduce((highest, peak) => Math.max(highest, peak), 0);
-  // Silence has no onset, and is played from its beginning.
-  const first = peaks.findIndex((peak) => peak > loudest * ONSET_LEVEL);
-  return Math.max(0, (first * length) / sampleRate - LEAD_SECONDS);
+/** A clip's sound from where it was started on, until it is held or runs out. */
+interface Run {
+  readonly playout: Playout;
+  /** Where in the clip it began, in seconds. */
+  readonly from: number;
+  /** The frame of the context's clock at which it begins; known when its first part is ready. */
+  start: number | null;
+  /** The frames handed to the context. */
+  given: number;
+  readonly sources: Set<AudioBufferSourceNode>;
 }
 
 /**
- * One clip on its way through the speakers. Held, it is taken off the output and started again
- * later: the AudioContext itself keeps running, because the microphone runs on it.
+ * One clip on its way through the speakers, whole or still being made: it is handed to the context
+ * part by part, each to begin in the frame after the one before it. Held, it is taken off the
+ * output and started again later: the AudioContext itself keeps running, because the microphone runs
+ * on it.
  */
 class Clip {
-  private ctx: AudioContext | null = null;
-  private buffer: AudioBuffer | null = null;
-  private source: AudioBufferSourceNode | null = null;
+  private sound: { ctx: AudioContext; stream: SpeechStream; options: PlayOptions } | null = null;
+  private run: Run | null = null;
   private held = false;
   private over = false;
   /** Where in the clip its sound begins, in seconds: what is before it is never played. */
   private onset = 0;
-  /** Where in the clip the running source began, and when on the context's clock. */
+  /** Where it goes on. */
   private from = 0;
-  private startedAt = 0;
   /** The furthest place heard. */
   private reached = 0;
-  private watchdog: number | undefined;
+  /** How much must be there for it to go on. */
+  private refill = 0;
+  /** When it ran out last, unless it was held since. */
+  private silentSince: number | null = null;
+  private timer: number | undefined;
+  private forget: () => void = () => undefined;
   private finished: () => void = () => undefined;
   private failed: (error: Error) => void = () => undefined;
 
-  /** Plays the clip; resolves when it has been heard to its end or end() is called, rejects when it stands still. */
-  run(ctx: AudioContext, buffer: AudioBuffer): Promise<void> {
+  /** Plays the clip; resolves when it has been heard to its end or end() is called, rejects when it breaks off or stands still. */
+  play(ctx: AudioContext, stream: SpeechStream, options: PlayOptions): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      this.ctx = ctx;
-      this.buffer = buffer;
-      this.onset = onsetOf(buffer.getChannelData(0), buffer.sampleRate);
+      this.sound = { ctx, stream, options };
+      this.onset = stream.onset;
       this.from = this.onset;
       this.reached = this.onset;
       this.finished = resolve;
       this.failed = reject;
-      if (!this.held) this.start();
+      this.forget = stream.onMore(() => { if (this.run) this.give(this.run); else this.proceed(); });
+      this.proceed();
     });
   }
 
   end(): void {
     this.over = true;
     this.silence();
+    this.forget();
     this.finished();
-  }
-
-  /** The clip should have ended by now. Where the context's clock has stood still, the rest was never heard. */
-  private overdue(): void {
-    if (this.played() < HEARD_WHOLE) this.failed(new Error("The sound broke off"));
-    this.end();
   }
 
   pause(): void {
     this.held = true;
     this.silence();
+    this.silentSince = null;
     this.from = Math.max(this.onset, this.reached - REWIND_SECONDS);
   }
 
   resume(): void {
     if (this.over || !this.held) return;
     this.held = false;
-    if (this.buffer) this.start();
+    this.proceed();
   }
 
+  /** While the clip is still being made, its length is what is expected of it. */
   played(): number {
-    const length = (this.buffer?.duration ?? 0) - this.onset;
+    if (!this.sound) return 0;
+    const { stream, options } = this.sound;
+    const arrived = stream.length / stream.sampleRate - this.onset;
+    const length = stream.whole ? arrived : Math.max(arrived, options.expectedSeconds ?? 0);
     return length > 0 ? Math.min(1, (this.place() - this.onset) / length) : 0;
   }
 
   private place(): number {
-    return Math.max(this.reached, this.source && this.ctx ? this.from + this.ctx.currentTime - this.startedAt : 0);
+    const { run, sound } = this;
+    if (!run || run.start === null || !sound) return this.reached;
+    const { currentTime, sampleRate } = sound.ctx;
+    return Math.max(this.reached, run.from + Math.min(run.given / sampleRate, currentTime - run.start / sampleRate));
   }
 
-  private start(): void {
-    const ctx = this.ctx!;
-    const buffer = this.buffer!;
+  private fail(error: Error): void {
+    this.tellSilence();
+    this.failed(error);
+    this.end();
+  }
+
+  /** Starts the sound where it is to go on, once enough of it is there. */
+  private proceed(): void {
+    if (!this.sound || this.held) return;
+    const { ctx, stream } = this.sound;
+    const begin = Math.round(this.from * stream.sampleRate);
+    const playout = new Playout(stream, begin, ctx.sampleRate);
+    if (stream.ended && playout.frames === 0) {
+      if (stream.error) this.fail(stream.error);
+      else this.end();
+      return;
+    }
+    if (playout.frames === 0 || (!stream.ended && (stream.length - begin) / stream.sampleRate < this.refill)) {
+      this.timer ??= window.setTimeout(() => this.fail(new Error(BROKE_OFF)), REFILL_LIMIT_MS);
+      return;
+    }
     if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
+    // There is enough of it: that it is given up may be due before its first part is handed over.
+    window.clearTimeout(this.timer);
+    this.timer = undefined;
+    this.run = { playout, from: begin / stream.sampleRate, start: null, given: 0, sources: new Set() };
+    this.give(this.run);
+  }
+
+  /**
+   * Hands the context what it can be given by now, each part in a task of its own: Firefox tells its
+   * loudspeaker of a part only when the task ends. After several of them the first one began late,
+   * and the second one was heard over its end.
+   */
+  private give(run: Run): void {
+    nextTask(() => {
+      // Held, stopped or run out in the meantime.
+      if (this.run !== run) return;
+      const { ctx } = this.sound!;
+      const unheard = () => (run.start === null ? 0 : (run.start + run.given) / ctx.sampleRate - ctx.currentTime);
+      if (run.given < run.playout.frames && unheard() < GIVEN_AHEAD_SECONDS && this.givePart(run)) this.give(run);
+      // `ended` can be missed when the context is suspended mid-clip; the length of what was given bounds the wait.
+      window.clearTimeout(this.timer);
+      this.timer = window.setTimeout(() => this.overdue(run), unheard() * 1_000 + 2_000);
+    });
+  }
+
+  /** Whether the next part was ready in time to follow without a gap; if not, ranOut() goes on with it. */
+  private givePart(run: Run): boolean {
+    const { ctx } = this.sound!;
+    const begun = performance.now();
+    const to = Math.min(run.playout.frames, run.given + PART_SECONDS * ctx.sampleRate);
+    const buffer = ctx.createBuffer(1, to - run.given, ctx.sampleRate);
+    buffer.copyToChannel(run.playout.read(run.given, to), 0);
+    // Making the part has taken a moment, and a context's clock may stand still until the task ends.
+    const now = ctx.currentTime + (performance.now() - begun) / 1_000;
+    const earliest = Math.ceil((now + AHEAD_SECONDS + (ctx.baseLatency || 0)) * ctx.sampleRate);
+    if (run.start === null) {
+      run.start = earliest;
+      this.tellSilence();
+    }
+    const at = run.start + run.given;
+    if (at < earliest) return false;
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.connect(ctx.destination);
-    // `ended` can be missed when the context is suspended mid-clip; the clip's length bounds the wait.
-    this.watchdog = window.setTimeout(() => this.overdue(), (buffer.duration - this.from) * 1_000 + 2_000);
-    source.onended = () => this.end();
-    this.source = source;
-    this.startedAt = ctx.currentTime;
-    source.start(0, this.from);
+    source.onended = () => {
+      source.disconnect();
+      run.sources.delete(source);
+      if (run.sources.size === 0) this.ranOut(run);
+      else this.give(run);
+    };
+    // A hair before its frame: a context takes the next one after the time it is given, and a quotient may be rounded up.
+    source.start((at - 0.001) / ctx.sampleRate);
+    run.sources.add(source);
+    run.given = to;
+    return true;
+  }
+
+  /** All that was given has been heard: the clip is over, or the rest of it is not made yet. */
+  private ranOut(run: Run): void {
+    this.silence();
+    this.from = run.from + run.given / this.sound!.ctx.sampleRate;
+    this.silentSince = Date.now();
+    this.refill = Math.min(REFILL_AT_MOST_SECONDS, Math.max(REFILL_SECONDS, this.refill * 2));
+    this.proceed();
+  }
+
+  /** The silence after it ran out is over: there is more of it, or it is given up. */
+  private tellSilence(): void {
+    if (this.silentSince !== null) this.sound!.options.onSilence?.(Date.now() - this.silentSince);
+    this.silentSince = null;
+  }
+
+  /** What was given should have been heard by now. Where the context's clock has stood still, it never was. */
+  private overdue(run: Run): void {
+    const { ctx, stream } = this.sound!;
+    if (ctx.currentTime >= (run.start! + run.given) / ctx.sampleRate) this.ranOut(run);
+    else if (stream.ended && this.played() >= HEARD_WHOLE) this.end();
+    else this.fail(new Error(BROKE_OFF));
   }
 
   private silence(): void {
-    this.reached = Math.min(this.buffer?.duration ?? 0, this.place());
-    window.clearTimeout(this.watchdog);
-    const { source } = this;
-    if (!source) return;
-    this.source = null;
-    source.onended = null;
-    try { source.stop(); } catch { /* never started */ }
-    source.disconnect();
+    this.reached = this.place();
+    window.clearTimeout(this.timer);
+    this.timer = undefined;
+    for (const source of this.run?.sources ?? []) {
+      source.onended = null;
+      try { source.stop(); } catch { /* never started */ }
+      source.disconnect();
+    }
+    this.run = null;
   }
+}
+
+/** A clip that is no stream (speechStream.ts), read by the browser; of several channels, the mean. */
+async function decoded(audio: Blob, ctx: AudioContext): Promise<SpeechStream> {
+  const buffer = await ctx.decodeAudioData(await audio.arrayBuffer());
+  const samples = new Float32Array(buffer.length);
+  for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) {
+    buffer.getChannelData(channel).forEach((sample, index) => { samples[index] = samples[index]! + sample / buffer.numberOfChannels; });
+  }
+  return SpeechStream.of(samples, buffer.sampleRate);
 }
 
 let clip: Clip | null = null;
 
 /** Plays synthesised speech through the page's AudioContext. */
 export const webAudioSink: SpeechSink = {
-  async play(audio, signal) {
+  async play(audio, signal, options = {}) {
     if (signal.aborted) return;
     // Taken note of before it is decoded: a pause in between holds it too.
     const playing = new Clip();
@@ -195,10 +303,10 @@ export const webAudioSink: SpeechSink = {
     const forget = () => { if (clip === playing) clip = null; };
     try {
       const ctx = await runningContext(signal);
-      const buffer = await ctx.decodeAudioData(await audio.arrayBuffer());
+      const stream = audio instanceof SpeechStream ? audio : await decoded(audio, ctx);
       if (!signal.aborted) {
         signal.addEventListener("abort", onAbort, { once: true });
-        await playing.run(ctx, buffer);
+        await playing.play(ctx, stream, options);
       }
       forget();
     } catch (error) {

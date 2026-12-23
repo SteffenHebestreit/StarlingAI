@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SpeechPlayer, type FallbackVoice, type SpeechSink, type SpeechTiming } from "./speechPlayer";
+import { SpeechPlayer, type FallbackVoice, type PlayOptions, type SpeechActivity, type SpeechSink, type SpeechTiming } from "./speechPlayer";
+import { spokenLength } from "./spokenForm";
+import { SpeechStream } from "./speechStream";
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -42,7 +44,7 @@ function recordingSink(instant = true) {
     resume: () => { controls.push("resume"); },
     played: () => state.played,
     async play(audio, signal) {
-      const text = await audio.text();
+      const text = await (audio as Blob).text();
       played.push(text);
       if (instant) return;
       await new Promise<void>((resolve) => {
@@ -452,7 +454,7 @@ describe("SpeechPlayer", () => {
           resume: () => undefined,
           played: () => state.played,
           play: async (audio) => {
-            if ((await audio.text()).startsWith("Das")) return;
+            if ((await (audio as Blob).text()).startsWith("Das")) return;
             state.played = 0.5;
             throw new Error("The sound broke off");
           },
@@ -471,6 +473,58 @@ describe("SpeechPlayer", () => {
         expect(fallback.spoken).toEqual(withFallback ? ["Und hier kommt jetzt der zweite."] : []);
         expect(timings[0]!.pieces).toBe(withFallback ? 3 : 2);
       }
+    });
+
+    it("goes on after the sentences heard whole when a clip broke off, once a word of the next one was heard", async () => {
+      const [first, second, third] = ["Ja, gern.", "Das geht so.", "Und hier kommt der dritte Satz."];
+      const text = `${first} ${second} ${third}`;
+      const share = (words: string) => (spokenLength(words, "de") + 0.5) / spokenLength(text, "de");
+      for (const [heard, rest] of [
+        ["Ja,", text],
+        [first, text],
+        [`${first} Das`, `${second} ${third}`],
+        [`${first} ${second}`, `${second} ${third}`],
+        [`${first} ${second} Und`, third],
+        [text, third],
+      ] as const) {
+        const spoken: Array<{ text: string; heard: string; activity: SpeechActivity | null }> = [];
+        const requests: string[] = [];
+        const player: SpeechPlayer = new SpeechPlayer({
+          synthesize: async (piece) => { requests.push(piece); return clip(piece); },
+          sink: { ...recordingSink().sink, played: () => Math.min(1, share(heard)), play: async () => { throw new Error("The sound broke off"); } },
+          serviceAvailable: () => true,
+          fallback: { ...fallbackVoice().voice, speak: async (said) => { spoken.push({ text: said, heard: player.heard(), activity: player.current }); } },
+        });
+        await expect(player.speak({ text, language: "de", priority: "reply" })).resolves.toBe("done");
+        expect(requests).toEqual([text]);
+        expect(spoken.map((call) => call.text)).toEqual([rest]);
+        // What the voice has said until now is what came before the rest.
+        expect(`${spoken[0]!.heard} ${rest}`.trim()).toBe(text);
+        expect(spoken[0]!.activity).toMatchObject(rest === text ? { piece: 0, pieces: 1 } : { piece: 1, pieces: 2 });
+        expect(player.heard()).toBe(text);
+      }
+    });
+
+    it("counts nothing twice while the rest of a clip that broke off is held", async () => {
+      const text = "Ja, gern. Das geht so. Und hier kommt der dritte Satz.";
+      let breakOff!: (error: Error) => void;
+      const fallback = fallbackVoice();
+      const player = new SpeechPlayer({
+        synthesize: instantSynth().synthesize,
+        sink: { ...recordingSink().sink, played: () => 0.6, play: () => new Promise((_, reject) => { breakOff = reject; }) },
+        serviceAvailable: () => true,
+        fallback: fallback.voice,
+      });
+      const outcome = player.speak({ text, language: "de", priority: "reply" });
+      await flush();
+      player.pause();
+      breakOff(new Error("The sound broke off"));
+      await flush();
+      expect(player.heard()).toBe("Ja, gern. Das geht so.");
+      expect(fallback.spoken).toEqual([]);
+      player.resume();
+      await expect(outcome).resolves.toBe("done");
+      expect(fallback.spoken).toEqual(["Und hier kommt der dritte Satz."]);
     });
 
     it("is nothing when the browser's voice may not speak", async () => {
@@ -548,6 +602,197 @@ describe("SpeechPlayer", () => {
       await after(400, () => player.stop());
       await reply;
       expect(timings).toEqual([{ synthesisMs: 400, longestGapMs: 0, pieces: 0, stopped: true }]);
+    });
+  });
+
+  describe("a voice that is heard while it is still being made", () => {
+    const TWO = "Das ist der erste richtige Satz. Und hier kommt der zweite.";
+    /** `seconds` of a voice, at 1 kHz. */
+    const voice = (seconds: number) => new Float32Array(Math.round(seconds * 1_000)).fill(0.5);
+
+    /** A service whose clips the test makes bit by bit, and a sink that plays each until the test ends it. */
+    function streaming(options: { fallback?: FallbackVoice; onTiming?: (timing: SpeechTiming) => void } = {}) {
+      const requests: Array<{ text: string; stream: SpeechStream; signal: AbortSignal }> = [];
+      const played: Array<{ stream: SpeechStream; options: PlayOptions; end: () => void }> = [];
+      const player = new SpeechPlayer({
+        serviceAvailable: () => true,
+        ...options,
+        synthesize: async (text, _language, signal) => {
+          const stream = new SpeechStream(1_000);
+          signal.addEventListener("abort", () => stream.breakOff(new DOMException("Aborted", "AbortError")), { once: true });
+          requests.push({ text, stream, signal });
+          return stream;
+        },
+        sink: {
+          pause: () => undefined,
+          resume: () => undefined,
+          played: () => 0,
+          play: (audio, signal, given = {}) => new Promise<void>((resolve) => {
+            played.push({ stream: audio as SpeechStream, options: given, end: resolve });
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          }),
+        },
+      });
+      return { requests, played, player };
+    }
+
+    it("begins as soon as a moment of it is there, and asks for the pieces after it as ever", async () => {
+      const { requests, played, player } = streaming();
+      const outcome = player.speak({ text: TWO, language: "de", priority: "reply" });
+      await flush();
+      expect(requests).toHaveLength(2);
+      requests[0]!.stream.push(voice(0.29));
+      await flush();
+      expect(played).toEqual([]);
+      expect(player.sounding).toBe(false);
+      requests[0]!.stream.push(voice(0.02));
+      await flush();
+      expect(played.map((clip) => clip.stream)).toEqual([requests[0]!.stream]);
+      expect(player.sounding).toBe(true);
+      requests[0]!.stream.finish();
+      requests[1]!.stream.push(voice(1));
+      played[0]!.end();
+      await flush();
+      expect(played).toHaveLength(2);
+      requests[1]!.stream.finish();
+      played[1]!.end();
+      await expect(outcome).resolves.toBe("done");
+    });
+
+    it("is asked for once: said again it is the same clip, whether it is still arriving or all there", async () => {
+      const { requests, played, player } = streaming();
+      const ahead = player.prefetch("Das geht.", "de");
+      await flush();
+      requests[0]!.stream.push(voice(0.5));
+      const first = player.speak({ text: "Das geht.", language: "de", priority: "ack" });
+      await flush();
+      expect(played.map((clip) => clip.stream)).toEqual([requests[0]!.stream]);
+      requests[0]!.stream.finish();
+      await ahead;
+      played[0]!.end();
+      await first;
+      const second = player.speak({ text: "Das geht.", language: "de", priority: "ack" });
+      await flush();
+      played[1]!.end();
+      await expect(second).resolves.toBe("done");
+      expect(requests).toHaveLength(1);
+    });
+
+    it("is made anew when it broke off", async () => {
+      const { requests, played, player } = streaming();
+      const first = player.speak({ text: "Das geht.", language: "de", priority: "ack" });
+      await flush();
+      requests[0]!.stream.push(voice(0.5));
+      await flush();
+      requests[0]!.stream.breakOff(new Error("The voice failed"));
+      played[0]!.end();
+      await first;
+      void player.speak({ text: "Das geht.", language: "de", priority: "ack" });
+      await flush();
+      expect(requests).toHaveLength(2);
+      player.stop();
+    });
+
+    it("gives way to the browser's voice when it breaks off before it is heard", async () => {
+      const fallback = fallbackVoice();
+      const { requests, played, player } = streaming({ fallback: fallback.voice });
+      const outcome = player.speak({ text: TWO, language: "de", priority: "reply" });
+      await flush();
+      requests[0]!.stream.push(voice(0.1));
+      requests[0]!.stream.breakOff(new Error("The voice failed"));
+      await expect(outcome).resolves.toBe("done");
+      expect(played).toEqual([]);
+      expect(fallback.spoken).toEqual([TWO]);
+      expect(requests[1]!.signal.aborted).toBe(true);
+    });
+
+    it("is stopped before anything of it is there, and while it arrives", async () => {
+      for (const seconds of [0, 1]) {
+        const { requests, played, player } = streaming();
+        const outcome = player.speak({ text: TWO, language: "de", priority: "reply" });
+        await flush();
+        requests[0]!.stream.push(voice(seconds));
+        await flush();
+        expect(played).toHaveLength(seconds);
+        player.stop();
+        await expect(outcome).resolves.toBe("stopped");
+        expect(requests.map((request) => request.signal.aborted)).toEqual([true, true]);
+      }
+    });
+
+    it("keeps the service busy until all of it is there: a line is made ahead of time only then", async () => {
+      const { requests, player } = streaming();
+      void player.speak({ text: "Die Antwort.", language: "de", priority: "reply" });
+      await flush();
+      const ahead = player.prefetch("Ist notiert. Ich melde mich gleich.", "de");
+      requests[0]!.stream.push(voice(1));
+      await flush();
+      expect(requests).toHaveLength(1);
+      requests[0]!.stream.finish();
+      await flush();
+      expect(requests.map((request) => request.text)).toEqual(["Die Antwort.", "Ist notiert. Ich melde mich gleich."]);
+      let made = false;
+      void ahead.then(() => { made = true; });
+      requests[1]!.stream.push(voice(1));
+      await flush();
+      expect(made).toBe(false);
+      requests[1]!.stream.finish();
+      await flush();
+      expect(made).toBe(true);
+      player.stop();
+    });
+
+    it("learns how fast the voice speaks, for the clips whose length is not known yet, until another one speaks", async () => {
+      const { requests, played, player } = streaming();
+      const say = async (text: string, seconds: number) => {
+        const outcome = player.speak({ text, language: "de", priority: "ack" });
+        await flush();
+        const { stream } = requests.at(-1)!;
+        // Silence is not speech, but for a moment before it.
+        stream.push(new Float32Array(600));
+        stream.push(voice(0.9));
+        await flush();
+        const { expectedSeconds } = played.at(-1)!.options;
+        stream.push(voice(seconds - 1));
+        stream.finish();
+        played.at(-1)!.end();
+        await outcome;
+        return expectedSeconds!;
+      };
+      const texts = ["Mira", "Nils", "Olaf"].map((name) => `Heute kommt ${name} aus Moosgrund zu Besuch.`);
+      const chars = texts[0]!.length;
+      expect(await say(texts[0]!, 5)).toBeCloseTo(chars / 15, 5);
+      // 150 characters at fifteen a second, and these, which took five seconds.
+      expect(await say(texts[1]!, 5)).toBeCloseTo((chars * 15) / (150 + chars), 5);
+      player.clearCache();
+      expect(await say(texts[2]!, 5)).toBeCloseTo(chars / 15, 5);
+    });
+
+    it("waits for more of it after one that ran out, which counts as silence, and for less again when none does", async () => {
+      const timings: SpeechTiming[] = [];
+      const { requests, played, player } = streaming({ onTiming: (timing) => { timings.push(timing); } });
+      const waits = vi.spyOn(SpeechStream.prototype, "voiceAhead");
+      /** How much of the voice was waited for. */
+      const say = async (index: number, silences: number[] = []) => {
+        const outcome = player.speak({ text: `Das ist Satz ${index}.`, language: "de", priority: "reply" });
+        while (requests.length < index) await Promise.resolve();
+        requests.at(-1)!.stream.push(voice(1));
+        requests.at(-1)!.stream.finish();
+        while (played.length < index) await Promise.resolve();
+        for (const ms of silences) played.at(-1)!.options.onSilence!(ms);
+        played.at(-1)!.end();
+        await outcome;
+        return waits.mock.lastCall![0];
+      };
+      expect(await say(1, [200, 50])).toBeCloseTo(0.3, 5);
+      expect(timings.at(-1)).toMatchObject({ longestGapMs: 200, pieces: 1 });
+      expect(await say(2)).toBeCloseTo(0.55, 5);
+      expect(timings.at(-1)).toMatchObject({ longestGapMs: 0 });
+      expect(await say(3, [5_000])).toBeCloseTo(0.55 * 0.98, 5);
+      expect(await say(4)).toBeCloseTo(0.8, 5);
+      for (let index = 5; index < 60; index += 1) await say(index);
+      expect(await say(60)).toBeCloseTo(0.3, 5);
+      waits.mockRestore();
     });
   });
 

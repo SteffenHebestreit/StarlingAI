@@ -89,7 +89,7 @@ function invent() {
     /** A verdict that is still to come. */
     meaning: null as null | Promise<Kind>,
     timings: [] as Array<Record<string, unknown>>,
-    synthesizeSpeech: async ({ text }: { text: string }) => new Blob([text]),
+    streamSpeech: async ({ text }: { text: string }) => new Blob([text]),
     summarizeForSpeech: async () => { calls.push("summary"); return "Die Kurzfassung."; },
     warmSpeech: async () => 0,
     transcribeAudio: async (audio: Blob) => gateway.transcripts[await audio.text()] ?? { text: await audio.text(), language: "de" },
@@ -343,8 +343,8 @@ describe("a turn that asks or ends while the person speaks", () => {
     const t = await talking();
     await t.say("Räum mein Postfach auf");
     let made!: () => void;
-    const synthesize = t.gateway.synthesizeSpeech;
-    t.gateway.synthesizeSpeech = async (request) => { await new Promise<void>((resolve) => { made = resolve; }); return synthesize(request); };
+    const synthesize = t.gateway.streamSpeech;
+    t.gateway.streamSpeech = async (request) => { await new Promise<void>((resolve) => { made = resolve; }); return synthesize(request); };
     t.gateway.pendingInputRequest = { inputId: "q1", question: "Soll ich alle vierzig löschen?" };
     await t.pass(1_100);
     expect(t.phase()).toBe("speaking");
@@ -419,7 +419,7 @@ describe("a turn that asks or ends while the person speaks", () => {
   it("takes the answer to a question no voice could be made for: it is on the screen", async () => {
     const t = await talking();
     await t.say("Räum mein Postfach auf");
-    t.gateway.synthesizeSpeech = () => Promise.reject(new Error("The speech service is down"));
+    t.gateway.streamSpeech = () => Promise.reject(new Error("The speech service is down"));
     t.gateway.pendingInputRequest = { inputId: "q1", question: "Soll ich alle vierzig löschen?" };
     await t.pass(1_100);
     await t.say("Nein");

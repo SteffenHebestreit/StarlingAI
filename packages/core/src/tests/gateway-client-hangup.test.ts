@@ -18,14 +18,15 @@ import { PRODUCT } from "../product/index.js";
 
 /** A speech service that answers when told to, and knows which callers gave up on it. */
 class SpeechService {
-  readonly requests: Array<{ path: string; res: ServerResponse; gaveUp: boolean }> = [];
+  readonly requests: Array<{ path: string; body: string; res: ServerResponse; gaveUp: boolean }> = [];
   /** Sends the headers and the first bytes at once and holds the rest. */
   startsAnswer = false;
   baseUrl = "";
   private readonly server = createServer((req, res) => {
-    req.resume();
+    const received: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => received.push(chunk));
     req.on("end", () => {
-      const entry = { path: req.url ?? "", res, gaveUp: false };
+      const entry = { path: req.url ?? "", body: Buffer.concat(received).toString("latin1"), res, gaveUp: false };
       res.once("close", () => { if (!res.writableFinished) entry.gaveUp = true; });
       this.requests.push(entry);
       if (this.startsAnswer) {
@@ -118,6 +119,15 @@ async function boot(
   return { service, send };
 }
 
+/** A WAV of 16 bit at 24 kHz with these bytes of sound. */
+const wav = (sound: number[]): Buffer => {
+  const header = Buffer.from("RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\0\0\0\0\0\0\0\0\x02\0\x10\0data\0\0\0\0", "latin1");
+  header.writeUInt32LE(36 + sound.length, 4);
+  header.writeUInt32LE(24_000, 24);
+  header.writeUInt32LE(48_000, 28);
+  header.writeUInt32LE(sound.length, 40);
+  return Buffer.concat([header, Buffer.from(sound)]);
+};
 const recording = (): FormData => {
   const form = new FormData();
   form.append("file", new File([new Uint8Array([1, 2, 3, 4])], "recording.wav", { type: "audio/wav" }));
@@ -217,6 +227,73 @@ describe("a browser that hangs up", () => {
     request.hangUp();
     await settle();
     expect(service.requests).toMatchObject([{ gaveUp: false }]);
+  });
+});
+
+describe("a browser that listens while the voice is still being made", () => {
+  const streamed = { text: "Um neun.", language: "de", stream: true };
+  const asksForStream = /name="stream"\r\n\r\ntrue\r\n/;
+
+  it("ends the request in the middle of the sound when it hangs up", async () => {
+    const { service, send } = await boot();
+    service.startsAnswer = true;
+    const request = await send("/api/multimodal/tts", streamed);
+    const sound = (await request.reply).body!.getReader();
+    await sound.read();
+    await settle();
+    expect(service.requests).toMatchObject([{ gaveUp: false }]);
+    sound.closed.catch(() => undefined);
+    request.hangUp();
+    await gaveUp(service);
+  });
+
+  // One gateway for all of these: each start of it takes seconds.
+  it("gets the sound as it comes, a broken one as broken, and a refusal or a long text as ever", async () => {
+    const { service, send } = await boot();
+    const newest = () => service.requests.at(-1)!;
+
+    service.startsAnswer = true;
+    const reply = await (await send("/api/multimodal/tts", streamed)).reply;
+    const sound = reply.body!.getReader();
+    const heard = async () => new TextDecoder().decode((await sound.read()).value);
+    expect(reply.headers.get("content-type")).toBe("audio/wav");
+    expect(reply.headers.get("x-accel-buffering")).toBe("no");
+    expect(await heard()).toBe("RIFF");
+    newest().res.write("first");
+    expect(await heard()).toBe("first");
+    newest().res.end("last");
+    expect(await heard()).toBe("last");
+    expect((await sound.read()).done).toBe(true);
+    expect(newest().body).toMatch(asksForStream);
+
+    const broken = (await (await send("/api/multimodal/tts", streamed)).reply).body!.getReader();
+    await broken.read();
+    newest().res.destroy();
+    await expect(broken.read()).rejects.toThrow();
+
+    service.startsAnswer = false;
+    const refused = await send("/api/multimodal/tts", { ...streamed, voice: "piper:de_DE-thorsten-medium" });
+    newest().res.writeHead(503, { "Content-Type": "application/json" }).end(JSON.stringify({ detail: "The queue is full" }));
+    expect((await refused.reply).status).toBe(503);
+    expect(await (await refused.reply).json()).toEqual({ error: "The queue is full" });
+
+    // Put together from chunks, which are asked for whole.
+    const before = service.requests.length;
+    const text = Array.from({ length: 2 }, (_, i) => `${"Der Bus nach Moosgrund fährt heute später ".repeat(8)}Nummer ${i + 1}.`).join(" ");
+    const long = await send("/api/multimodal/tts", { ...streamed, text });
+    await vi.waitFor(() => expect(service.requests).toHaveLength(before + 2));
+    for (const { body, res } of service.requests.slice(before)) {
+      expect(body).not.toMatch(/name="stream"/);
+      res.writeHead(200, { "Content-Type": "audio/wav" }).end(wav([7, 0]));
+    }
+    expect(Buffer.from(await (await long.reply).arrayBuffer())).toEqual(wav([7, 0, 7, 0]));
+
+    // Only `true` says that the client can play a stream.
+    const whole = await send("/api/multimodal/tts", { ...streamed, stream: "yes" });
+    expect(newest().body).not.toMatch(/name="stream"/);
+    newest().res.writeHead(200, { "Content-Type": "audio/wav" }).end("RIFFtest");
+    expect((await whole.reply).headers.has("x-accel-buffering")).toBe(false);
+    expect(await (await whole.reply).text()).toBe("RIFFtest");
   });
 });
 

@@ -360,7 +360,7 @@ nginx receives the whole body before the gateway, its login check included, sees
 
 **Overrides.** Change the size with `SAI_WEB_TMPFS_SIZE`. A `docker-compose.override.yml` must not list `/var/cache/nginx` under the `web` service's `tmpfs` again: Compose appends an override's `tmpfs` entries to the base file's, and two mounts on one path are refused or lose `size` and `mode`. To replace the list, write `tmpfs: !override [...]`.
 
-A reverse proxy you put in front of the stack (for TLS, say) buffers in the same way: keep its temp files in memory too (for nginx, the settings above).
+A reverse proxy you put in front of the stack (for TLS, say) buffers in the same way: keep its temp files in memory too (for nginx, the settings above). It must also speak HTTP/1.1 to this one (for nginx, `proxy_http_version 1.1;`): over HTTP/1.0 a reply that broke off cannot be told from a finished one, which matters for speech that is heard while it is made ([api.md](api.md)).
 
 ---
 

@@ -150,6 +150,14 @@ describe("requestHubSpeech", () => {
     expect(seen).toEqual([{ path: "/api/providers/qwen3/saved-voices/luna/tts", form: { text: "Einen Moment.", lang: "de" } }]);
   });
 
+  it("asks for a saved voice's sound while it is being made only when told to", async () => {
+    const speak = (stream?: boolean) => requestHubSpeech({ baseUrl, timeoutMs: 5_000, text: "Einen Moment.", language: "de", voice: { kind: "saved", id: "luna" }, ...(stream === undefined ? {} : { stream }) });
+    expect((await speak(true)).ok).toBe(true);
+    await speak(false);
+    await speak();
+    expect(seen.map((entry) => entry.form?.["stream"])).toEqual(["true", undefined, undefined]);
+  });
+
   it("found a model that speaks no saved voice loaded, loads the voice's own and speaks", async () => {
     current = CUSTOM;
     const response = await requestHubSpeech({ ...connection(), text: "Hallo.", language: "de", voice: { kind: "saved", id: "luna" } });
