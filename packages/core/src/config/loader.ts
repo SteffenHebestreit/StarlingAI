@@ -487,7 +487,8 @@ function collectConfigShardPaths(directoryPath: string, mutablePath: string, com
           logger.error(
             { path: nextPath },
             "A link at the top of the config tree is not read, so everything behind it is left out of the configuration. Replace "
-              + "the link with what it points to, or make the whole config or workspace directory the link instead, which is read through",
+              + "the link with what it points to, or, for config, make the whole directory the link instead, which is read through "
+              + "(not the workspace directory: no sandbox starts in a linked one)",
           );
         } else {
           logger.warn({ path: nextPath }, "Skipped a link in the config tree: a shard is read only from a regular file, and no link is followed");

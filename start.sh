@@ -90,10 +90,17 @@ fi
 
 # Host path for sandbox/sub-container bind mounts (mirrors scripts/sai.mjs).
 export SAI_WORKSPACE_MOUNT_SOURCE="$PWD"
+# The gateway runs no container with a folder from there (scripts/workspace-mount-warning.mjs).
+case "$PWD/" in
+  /etc/*|/root/*|/proc/*|/sys/*|/boot/*|/dev/*)
+    warn "This folder is in a system directory of the host ($PWD), and the gateway runs no container with a folder from there: every shell command, script, git call and served app fails. Move it out of /etc, /root, /proc, /sys, /boot and /dev." ;;
+esac
 
 # ── 5. Build + start ─────────────────────────────────────────────────────────
 section "Building and starting StarlingAI"
 printf "${gray}First run builds the images and can take several minutes. Later starts are fast.${reset}\n"
+# The gateway starts these two itself, on demand, so `up` builds neither.
+docker compose "${compose_files[@]}" --profile build-only build agent-worker sandbox
 docker compose "${compose_files[@]}" "${profile_args[@]}" up -d --build
 ok "All services are starting"
 

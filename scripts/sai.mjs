@@ -24,6 +24,7 @@ import { PRODUCT } from "./product.mjs";
 import { COMPANIONS_FILE, companionCompose, readCompanionStacks, servicesToKeepRunning } from "./companion-stacks.mjs";
 import { BASE_COMPOSE_FILE, OVERRIDE_COMPOSE_FILE, composeFileArgs } from "./compose-files.mjs";
 import { backfillInternalTokens } from "./internal-tokens.mjs";
+import { workspaceMountSourceWarning } from "./workspace-mount-warning.mjs";
 
 // The environment `sai` was started with, before loadDotEnv adds this stack's .env to it. A companion
 // stack's compose reads its own .env, and a variable of ours of the same name would override it.
@@ -222,6 +223,8 @@ async function cmdStart() {
 
   // Workspace mount source (WSL path translation)
   process.env.SAI_WORKSPACE_MOUNT_SOURCE = resolveWorkspaceMount();
+  const workspaceWarning = workspaceMountSourceWarning(process.env.SAI_WORKSPACE_MOUNT_SOURCE);
+  if (workspaceWarning) warn(workspaceWarning);
 
   // Compose file stack: overlays this run adds; composeFileArgs below puts docker-compose.yml in
   // front and docker-compose.override.yml, when there is one, last.

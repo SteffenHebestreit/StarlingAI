@@ -12,8 +12,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
-import { resolveDockerWorkspaceBind, resolveDockerWorkspaceMountSource, sandboxBindSpec, sandboxIsolationArgs, toSandboxPath } from "./workspace-mount.js";
-import { assertSafeDockerRunArgs } from "./docker-safety.js";
+import { UnsafeBindSourceError, resolveDockerWorkspaceBind, resolveDockerWorkspaceMountSource, sandboxBindSpec, sandboxIsolationArgs, toSandboxPath } from "./workspace-mount.js";
+import { assertSafeDockerRunArgs, ownImageFlags } from "./docker-safety.js";
 
 const log = childLogger("tool:git");
 const execFileAsync = promisify(execFile);
@@ -70,10 +70,20 @@ async function runGitInSandbox(
     mountScope = "caller";
   }
 
+  // The isolation flags first: they refuse a bind source through a symlink before anything is made
+  // in it (workspace-mount.ts refuseSymlinkedBindSource), and the run with it.
+  let isolation: string[];
+  try {
+    isolation = sandboxIsolationArgs({ workspacePath: ctx.workspacePath, workspaceScope: ctx.workspaceScope, bind: mountScope });
+  } catch (err) {
+    if (!(err instanceof UnsafeBindSourceError)) throw err;
+    return { success: false, output: "", error: err.message, metadata: { mountScope } };
+  }
+
   // Invoke git directly inside the container (no `sh -lc`) so caller-supplied
   // strings cannot be interpreted as shell metacharacters.
   const dockerArgs = [
-    "run", "--rm",
+    "run", "--rm", ...ownImageFlags(SANDBOX_IMAGE),
     options?.network ? "--network=bridge" : "--network=none",
     "--memory=512m",
     "--cpus=0.5",
@@ -84,7 +94,7 @@ async function runGitInSandbox(
     // As the owner of the directory bound at /workspace, which git also requires before it reads
     // a repository at all, with the gateway's state in the bind masked. The full-scope repo bind is
     // read-only but for the config zones and generated/ (sandboxIsolationArgs).
-    ...sandboxIsolationArgs({ workspacePath: ctx.workspacePath, workspaceScope: ctx.workspaceScope, bind: mountScope }),
+    ...isolation,
     // Where the sandbox does not run as that owner (no --user on a Windows-native gateway, or an
     // owner the stat could not read), git refuses a repository as of "dubious ownership".
     // safe.directory lifts that for this run only, through the environment, which is the command

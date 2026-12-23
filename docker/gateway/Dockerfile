@@ -73,9 +73,19 @@ FROM runtime-base AS runtime
 # Reconciling that would require chowning host-bind state and is fragile (any root
 # write re-breaks it). The real blast-radius reduction here comes from
 # docker-socket-proxy: the raw docker socket is NOT mounted (see docker-compose.yml),
-# so a gateway compromise — root or not — can no longer reach the host docker
-# control plane or spawn escape-shaped containers (privileged / host-ns / host
-# bind / socket bind are all rejected at the proxy). Gateway uid does not change
+# so a gateway compromise — root or not — reaches the host's Docker only through
+# the proxy's filter: no escape-shaped container (privileged / host-ns / host
+# bind / socket bind are all rejected at the proxy), and no exec or attach into a
+# container that holds the engine (the proxy's own included) or is privileged, in
+# a host namespace, with host devices, with a capability added beyond NET_RAW and
+# NET_ADMIN, with seccomp or AppArmor unconfined, with a bind of the host's /etc,
+# /root, /proc, /sys or /dev, or in the PID or IPC namespace of the proxy's own. It
+# still reaches every other container on the host, and any named volume
+# (docs/security.md, "What The Docker Socket Proxy Refuses"). A host bind under the
+# workspace, which the gateway can write (/workspace), is also checked on the disk,
+# which the proxy sees read-only: a source that passes through a symlink there is
+# refused, as the daemon would follow it on the host. A symlink swapped in between
+# that check and the daemon's mount is not seen. Gateway uid does not change any of
 # that, and the gateway's secrets live in its own process env regardless of uid.
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \

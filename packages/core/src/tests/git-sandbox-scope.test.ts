@@ -22,10 +22,11 @@ vi.mock("node:child_process", () => {
 });
 
 // The sandbox creates the caller's root and its state directory on the gateway side before a
-// run, and on Linux reads the bound directory's owner for the container's --user. These are
-// compose-layout paths, which on this machine are not the gateway's (on Windows "/workspace" is
-// the root of the current drive), so nothing is created for them here, and none has an owner: it
-// is not there, as on a Linux runner.
+// run, checks each component of its bind source for a symlink, and on Linux reads the bound
+// directory's owner for the container's --user. These are compose-layout paths, which on this
+// machine are not the gateway's (on Windows "/workspace" is the root of the current drive), so
+// nothing is created for them here, and none is there to stat: it is not there, as on a Linux
+// runner.
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const isComposePath = (path: unknown): boolean => /^\/workspace(\/|$)/.test(String(path).replace(/\\/g, "/"));
@@ -37,7 +38,13 @@ vi.mock("node:fs", async (importOriginal) => {
     }
     return real.statSync(path, options);
   }) as typeof real.statSync;
-  return { ...real, mkdirSync, statSync, default: { ...real, mkdirSync, statSync } };
+  const lstatSync = ((path: Parameters<typeof real.lstatSync>[0], options?: Parameters<typeof real.lstatSync>[1]) => {
+    if (isComposePath(path)) {
+      throw Object.assign(new Error(`ENOENT: no such file or directory, lstat '${String(path)}'`), { code: "ENOENT" });
+    }
+    return real.lstatSync(path, options);
+  }) as typeof real.lstatSync;
+  return { ...real, mkdirSync, statSync, lstatSync, default: { ...real, mkdirSync, statSync, lstatSync } };
 });
 
 // A per-user workspace path in the compose layout, and a host-path mount source for it.

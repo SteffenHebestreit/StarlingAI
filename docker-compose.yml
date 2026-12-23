@@ -242,6 +242,9 @@ services:
     memswap_limit: ${SAI_PROXY_MEM_LIMIT:-128m}
     cap_drop:
       - ALL
+    # To look into a checkout closed to other users (0750), where root without it is refused.
+    cap_add:
+      - DAC_READ_SEARCH
     security_opt:
       - no-new-privileges:true
     tmpfs:
@@ -258,6 +261,11 @@ services:
       # :ro on the socket file prevents replacing the inode; API traffic still flows
       # (socket I/O is not a filesystem write). This is the host's docker control plane.
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      # The workspace mount source, read-only, where the proxy looks up a bind source under it
+      # (bind-policy.mjs workspaceBindRefusal): one that passes through a symlink is refused, as
+      # the daemon would follow it on the host. Without SAI_WORKSPACE_MOUNT_SOURCE it is the
+      # project directory, unused: the proxy then allows no bind under a workspace.
+      - ${SAI_WORKSPACE_MOUNT_SOURCE:-.}:/host-workspace:ro
     networks:
       - starlingai-internal   # internal-only; NEVER add starlingai-public or a ports: mapping
     healthcheck:
@@ -892,8 +900,8 @@ services:
   # ── Shell/script sandbox (built here, launched on demand by the shell tools) ──
   # Not started by compose; shell_exec/script_run `docker run` this locked-down image
   # (--network=none --read-only --cap-drop=ALL) once per command via the Docker socket.
-  # Tagged :latest to match the shell tool's default (SAI_SANDBOX_IMAGE). Without this
-  # build the shell/git/test agents fail with "container error: unknown" (missing image).
+  # Tagged :latest to match the shell tool's default (SAI_SANDBOX_IMAGE). Without this build the
+  # shell/git/test agents fail with "No such image": the gateway starts it with --pull=never.
   sandbox:
     build:
       context: ./docker/sandbox
