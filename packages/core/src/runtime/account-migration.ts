@@ -268,7 +268,10 @@ export async function defaultAccountMigrationBackends(): Promise<AccountMigratio
     const url = process.env["DATABASE_URL"]?.trim();
     if (url) {
       const pg = (await import("pg")).default;
-      _defaultSql = new pg.Pool({ connectionString: url, max: 2 });
+      const pool = new pg.Pool({ connectionString: url, max: 2 });
+      // A lost idle connection (a Postgres restart) is an error on the pool; unheard it ends the process.
+      pool.on("error", (err) => log.warn({ err }, "account migration pool lost an idle connection"));
+      _defaultSql = pool;
     } else {
       _defaultSql = null;
     }

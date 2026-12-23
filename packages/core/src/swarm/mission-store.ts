@@ -241,6 +241,11 @@ class PostgresMissionStore implements MissionStore {
 
   constructor(connectionString: string) {
     this.pool = new Pool({ connectionString, max: 5 });
+    // A lost idle connection (a Postgres restart) is an error on the pool; unheard it ends the process.
+    this.pool.on("error", (err) => log.warn({ err }, "mission store pool lost an idle connection"));
+    // The pool stops listening to a connection it hands out (connect(), the transactions below), and
+    // one lost then ends the process just the same. The query it breaks reports the loss itself.
+    this.pool.on("connect", (client) => client.on("error", (err) => log.debug({ err }, "mission store connection ended")));
   }
 
   /**

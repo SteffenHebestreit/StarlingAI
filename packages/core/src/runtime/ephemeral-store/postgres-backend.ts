@@ -49,6 +49,8 @@ async function getPool(): Promise<pg.Pool | null> {
 
   try {
     _pool = new Pool({ connectionString: url, max: 3 });
+    // A lost idle connection (a Postgres restart) is an error on the pool; unheard it ends the process.
+    _pool.on("error", (err) => log.warn({ err }, "ephemeral store pool lost an idle connection"));
     await _pool.query(CREATE_TABLE_SQL);
     _initialized = true;
     log.info("Postgres ephemeral store table ready");

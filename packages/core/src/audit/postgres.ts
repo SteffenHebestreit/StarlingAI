@@ -16,6 +16,10 @@ export async function initPostgresAudit(): Promise<void> {
   }
 
   _pool = new Pool({ connectionString: url, max: 5 });
+  // An idle connection that the server ends (a restart, a dropped database) emits an error on the
+  // pool; without a listener Node treats it as unhandled and the process ends. The JSONL log is the
+  // record; the sink reconnects on its next insert.
+  _pool.on("error", (err) => log.warn({ err }, "Postgres audit pool lost an idle connection"));
 
   try {
     await _pool.query(`

@@ -8,7 +8,10 @@
  */
 import pg from "pg";
 import { SESSION_KEY } from "../agent/session-redis.js";
+import { childLogger } from "../logger.js";
 import type { HarvestStores, HistoryMessage, ScorecardRow, TurnEventRow } from "./harvest.js";
+
+const log = childLogger("harness-lab:harvest-stores");
 
 const TURN_EVENT_TYPES = ["sub_agent_started", "sub_agent_tool_call", "tool_call_completed", "tool_call_failed"];
 const MAX_TURN_EVENTS = 2_000;
@@ -28,6 +31,8 @@ function escapeLike(value: string): string {
 
 export async function openHarvestStores(urls: { databaseUrl: string; redisUrl?: string }): Promise<{ stores: HarvestStores; close(): Promise<void> }> {
   const pool = new pg.Pool({ connectionString: urls.databaseUrl, max: 1, options: READ_ONLY_SESSION_OPTIONS });
+  // A lost idle connection (a Postgres restart) is an error on the pool; unheard it ends the process.
+  pool.on("error", (err) => log.warn({ err }, "harvest pool lost an idle connection"));
   let redis: RedisGetClient | null = null;
   if (urls.redisUrl) {
     const mod = await import("ioredis");
