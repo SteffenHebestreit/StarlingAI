@@ -79,7 +79,7 @@ export function isRuntimeSubAgent(name: string): boolean {
 
 /** A candidate harness for one arm of a harness-lab run (harness-lab/arm.ts): prompt text only. */
 export interface LabPromptOverlay {
-  /** Replaces agents.mainAssistant.customInstructions. */
+  /** Replaces agents.mainAssistant.customInstructions; its customInstructionSections stay as they are. */
   mainAssistantInstructions?: string;
   /** Replaces subAgents.<name>.systemPrompt; every name must be a loaded sub-agent. */
   subAgentPrompts?: Record<string, string>;

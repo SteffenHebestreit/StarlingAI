@@ -19,6 +19,7 @@ import { isLegacyIdentity, USERS_SUBDIR } from "../runtime/user-scope.js";
 import type { EffortTier } from "../config/schema.js";
 import { formatMainAssistantPersonalityGuidance } from "../personality/service.js";
 import { buildReplyLanguageRule } from "./reply-language.js";
+import { mainAssistantInstructionsBlock } from "./custom-instruction-sections.js";
 import { formatOutcomesForPrompt } from "./outcomes.js";
 import { sanitizeTranscriptContent } from "./sanitize-response.js";
 import type { SwarmState } from "../tools/registry.js";
@@ -2148,7 +2149,8 @@ export function defaultSystemPrompt(): string {
   const toolMode = config.agents.mainAssistant.toolMode;
   const delegateOnly = toolMode === "delegate_only";
   const orchestrationOnly = toolMode === "orchestration_only";
-  const customInstructions = config.agents.mainAssistant.customInstructions?.trim();
+  // customInstructions, then the instruction sections that are on (agent/custom-instruction-sections.ts).
+  const customInstructions = mainAssistantInstructionsBlock(config);
   const personalityGuidance = formatMainAssistantPersonalityGuidance();
 
   const toolDiscoverySection = `## Tool Discovery

@@ -355,9 +355,81 @@ export const RateLimitSchema = z.object({
   windowMs: z.number().int().min(10_000).max(600_000).default(60_000),
 });
 
+/**
+ * agents.mainAssistant.customInstructionSections: what an id and a section's text may be. An id
+ * holds no ".", so configRemovals and the config assistant reach a section by its dot path.
+ */
+const CUSTOM_INSTRUCTION_SECTION_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const CUSTOM_INSTRUCTION_SECTION_LIMITS = { textChars: 8000, sections: 32, totalChars: 24000 } as const;
+/** "#" and then a space, a tab or another "#", at the start of a line. */
+const MARKDOWN_HEADING_LINE = /^#[ \t#]/;
+/** Where the managed prompt is split (agent/session.ts splitOrchestrationModule), found anywhere in it. */
+const PROMPT_SPLIT_MARKERS = ["## Swarm Rules", "## Proactive Memory"] as const;
+
+/**
+ * The sections go into the head of every orchestrator call, above that prompt's own headings, and
+ * the prompt is cut at its headings: the orchestration module is split off at "## Swarm Rules"
+ * and "## Proactive Memory", wherever they first appear, and the last-resort compaction removes
+ * "## Response Format" up to the next "## " line. So a text that holds a heading line, or one of
+ * the split markers anywhere, is refused, as are sections that outgrow the limits. A section
+ * whose text is empty is off: only its id is checked, and it counts toward no limit. Every
+ * problem is reported, each naming its section, since the loader's error keeps no path.
+ */
+function refuseUnfitInstructionSections(sections: Record<string, { text: string }>, ctx: z.RefinementCtx): void {
+  const limits = CUSTOM_INSTRUCTION_SECTION_LIMITS;
+  let on = 0;
+  let total = 0;
+  for (const [id, { text }] of Object.entries(sections)) {
+    if (!CUSTOM_INSTRUCTION_SECTION_ID.test(id)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [id],
+        message: `customInstructionSections: ${JSON.stringify(id)} is not a valid section id (1 to 64 lowercase letters, digits, "-" or "_", the first a letter or digit)`,
+      });
+    }
+    if (text.length === 0) continue;
+    on += 1;
+    total += text.length;
+    const section = `customInstructionSections.${id}`;
+    if (text.length > limits.textChars) {
+      ctx.addIssue({ code: "custom", path: [id, "text"], message: `${section}: the text has ${text.length} characters, more than the ${limits.textChars} a section may hold` });
+    }
+    const lines = text.split(/\r\n|\r|\n/);
+    const headings = lines.flatMap((line, index) => (MARKDOWN_HEADING_LINE.test(line) ? [index + 1] : []));
+    if (headings.length > 0) {
+      const first = JSON.stringify(lines[headings[0]! - 1]!.trim().slice(0, 60));
+      const which = headings.length === 1
+        ? `line ${headings[0]} is a Markdown heading (${first})`
+        : `lines ${headings.join(", ")} are Markdown headings (the first: ${first})`;
+      ctx.addIssue({ code: "custom", path: [id, "text"], message: `${section}: ${which}. A section may hold none: the system prompt is cut at its headings` });
+    } else {
+      // Not at the start of a line (that is a heading line, refused above), and still a cut.
+      const marker = PROMPT_SPLIT_MARKERS.find((candidate) => text.includes(candidate));
+      if (marker) {
+        ctx.addIssue({ code: "custom", path: [id, "text"], message: `${section}: holds "${marker}", a marker the system prompt is split at; write it without the "##"` });
+      }
+    }
+  }
+  if (on > limits.sections) {
+    ctx.addIssue({ code: "custom", message: `customInstructionSections: ${on} sections are on, more than the ${limits.sections} allowed` });
+  }
+  if (total > limits.totalChars) {
+    ctx.addIssue({ code: "custom", message: `customInstructionSections: the sections that are on have ${total} characters together, more than the ${limits.totalChars} allowed` });
+  }
+}
+
 export const MainAssistantConfigSchema = z.object({
   toolMode: z.enum(["hybrid", "orchestration_only", "delegate_only"]).default("orchestration_only"),
   customInstructions: z.string().trim().min(1).max(16000).optional(),
+  /**
+   * More custom instructions, in sections keyed by id: rendered after customInstructions under its
+   * heading, a blank line between, in code point order of the ids (agent/custom-instruction-sections.ts).
+   * Keyed by id because shards merge an object key by key but replace a list or a string whole: a
+   * later shard adds a section or gives an id a new text, and configRemovals drops one by its path,
+   * agents.mainAssistant.customInstructionSections.<id>. An empty text turns a section off. Ids are
+   * "<NN>-<topic>" upstream (00-59) and "<NN>-<slug>-<topic>" in a fork (60-99); see docs/forking.md.
+   */
+  customInstructionSections: z.record(z.string(), z.object({ text: z.string().trim() })).superRefine(refuseUnfitInstructionSections).default({}),
   // The reply language when nothing else decides it: the user asked for no language and their
   // message has none of its own ("hi", an emoji), and the conversation has not established one.
   // An English name ("German", "English", "French"). The full precedence lives in

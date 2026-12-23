@@ -61,6 +61,7 @@ Skills are workspace-scoped under `skills/<slug>/SKILL.md` in the workspace's st
 - **`defaultLanguage`** (default `"German"`) — the last step of the reply-language rule (`agent/reply-language.ts`). A reply is written in the language the user asked for (in the message, or as a standing instruction earlier in the conversation or in their durable facts), otherwise in the language of their latest message; a message with no language of its own ("hi", "ok", an emoji) keeps the conversation's language. Only a conversation that has none yet falls back to this value, and the model is told it only on a turn whose message has no language of its own: named on every turn, it pulled English questions into German. Definitions, tool descriptions and agent prompts stay English either way.
 - **`trustModelRouting`** (default `true`) — trusts the model's own decision to answer a turn directly; set `false` to force delegation whenever a turn is flagged freshness-sensitive. The flag is wired and tested at the runtime enforcement site (`agent/turn-setup.ts`), but the production intent classifier does not currently emit `freshnessSensitive=true` (its routing keyword tables were removed), so flipping this flag has no production effect until the classifier emits that signal — tracked in dev-plan `QPR-003`.
 - Regardless of this flag, a turn **never ends empty**: if the model is nudged to delegate but still answers directly, its draft is released (after the security output scan + redactor) rather than being blocked.
+- **`customInstructions`** and **`customInstructionSections`** — text for the orchestrator's prompt, under its "## Main Assistant Custom Instructions" heading: `customInstructions` (one string, at most 16000 characters), then every section that is on, a blank line between, sorted by id. `customInstructionSections` is an object of `{ "text": "…" }` keyed by id, so a later shard adds a section or gives an id a new text, `configRemovals` drops one (`agents.mainAssistant.customInstructionSections.<id>`), and an empty text turns one off. The ids, the limits and what a text may not hold (a Markdown heading line, the prompt's split markers) are in [forking.md](../docs/forking.md#5-add-workspace-content).
 
 ## Deployment Mode
 
@@ -89,7 +90,7 @@ Skills are workspace-scoped under `skills/<slug>/SKILL.md` in the workspace's st
 
 ## How it works
 
-The config loader reads `.json` and `.jsonc` files recursively in **lexicographic** path order, then deep-merges them. Prefix filenames with numbers (e.g. `10-`, `20-`) to control merge order.
+The config loader reads `.json` and `.jsonc` files recursively in **lexicographic** path order, then deep-merges them. Prefix filenames with numbers (e.g. `10-`, `20-`) to control merge order. Objects merge key by key; a list or a string from a later file replaces the earlier one whole, which is why settings that several files add to (`customInstructionSections`, `enforcementHooks`) are objects keyed by id.
 
 After loading `config/`, the loader merges in `workspace/` (agent-mutable zone) on top, then applies `workspace/runtime/runtime.overrides.json` as the final overlay.
 
