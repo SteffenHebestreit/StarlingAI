@@ -24,6 +24,10 @@ vi.mock("pg", () => {
     async connect() {
       return new FakeClient();
     }
+    // A real pg Pool is an EventEmitter; the stores listen for errors of idle connections.
+    on() {
+      return this;
+    }
     async end() {}
   }
   return { default: { Pool: FakePool } };

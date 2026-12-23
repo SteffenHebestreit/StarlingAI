@@ -629,6 +629,9 @@ class PostgresSceneJobStore implements SceneJobStore {
 
   constructor(connectionString: string) {
     this.pool = new Pool({ connectionString, max: 5 });
+    // A lost idle connection (a Postgres restart) is an error on the pool; unheard it ends the
+    // process. The next query opens a new connection.
+    this.pool.on("error", (err) => log.warn({ err }, "scene job pool lost an idle connection"));
   }
 
   async init(): Promise<void> {
