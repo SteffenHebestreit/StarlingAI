@@ -152,7 +152,7 @@ Every public schema field, where it is declared, and how many production files r
 | `deliverable` | packages/core/src/config/schema.ts:1057 | 74 |
 | `deliverableConsistencyQa` | packages/core/src/config/schemas/orchestration.ts:450 | 2 |
 | `deliverableConsistencyQaMaxRounds` | packages/core/src/config/schemas/orchestration.ts:453 | 1 |
-| `deny` | packages/core/src/config/schema.ts:1693 | 22 |
+| `deny` | packages/core/src/config/schema.ts:1693 | 23 |
 | `description` | packages/core/src/config/schema.ts:703 | 218 |
 | `detectWriteChurnOverwrite` | packages/core/src/config/schemas/orchestration.ts:481 | 2 |
 | `deviceGroups` | packages/core/src/config/schemas/multimodal.ts:130 | 1 |
