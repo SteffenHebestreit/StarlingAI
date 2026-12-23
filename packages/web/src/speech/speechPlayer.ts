@@ -359,7 +359,9 @@ export class SpeechPlayer {
     signal.addEventListener("abort", cancel, { once: true });
     const request = (index: number) => {
       if (index >= pieces.length || audio[index]) return;
-      const pending = this.audioFor(pieces[index]!, activity.language, synthesis.signal);
+      const ask = () => this.audioFor(pieces[index]!, activity.language, synthesis.signal);
+      // Asked for together, a later piece may reach the service first, and this one waits for the whole of it.
+      const pending = audio[index - 1]?.then(ask) ?? ask();
       const settled = () => {
         speech.unmade -= 1;
         this.announceFree();
