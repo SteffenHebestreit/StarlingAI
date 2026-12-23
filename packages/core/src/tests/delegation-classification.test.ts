@@ -1019,4 +1019,31 @@ describe("a run that wrote nothing but claims a file is a failure, declared or n
     expect(classifyDelegationResult(claim, "success", read(["write_file"]), researcher, "researcher", "Notes, please.", [], { failedToolNames: ["write_file"] }))
       .toBe<DelegationClassification>("failure");
   });
+
+  // Session fe2d1c29: mail_agent saved the attachment it was sent for (mail_save_attachment reports a
+  // savedPath, no artifact) and said so; both of its runs failed as "narrative-only".
+  it("counts a file the run saved without making it an artifact as written (fe2d1c29)", () => {
+    const mailAgent = { tools: ["mail_search", "mail_read", "mail_save_attachment", "extract_file_content", "read_file"] } as never;
+    const ran = read(["mail_search", "mail_read", "mail_save_attachment", "extract_file_content"]);
+    const saved = "generated/mail-attachments/kontor/INBOX-12/Liefervereinbarung.pdf";
+    const report = `Die Mail „Liefervereinbarung“ von Mira Lindqvist bittet um eine Unterschrift. Der Anhang wurde unter ${saved} gespeichert.`;
+    const task = "Find the newest mail from Mira Lindqvist and save the document to be signed.";
+    for (const deliverable of ["file", "answer", undefined] as const) {
+      const declared = deliverable ? { deliverable } : {};
+      expect(classifyDelegationResult(report, "success", ran, mailAgent, "mail_agent", task, [], { ...declared, savedFiles: [saved] }), String(deliverable))
+        .toBe<DelegationClassification>("success");
+      // Without the saved file the same report claims a write that never happened.
+      expect(classifyDelegationResult(report, "success", ran, mailAgent, "mail_agent", task, [], declared), String(deliverable))
+        .toBe<DelegationClassification>("failure");
+    }
+    expect(isNarrativeOnlyDeliverableFailure("failure", report, task, ran, mailAgent, "answer", { savedFiles: [saved] })).toBe(false);
+    expect(isNarrativeOnlyDeliverableFailure("failure", report, task, ran, mailAgent, "answer")).toBe(true);
+    // Declared to make a file, holding write_file, and saved one without it: the file was made.
+    const holdsWrite = { tools: ["mail_save_attachment", "write_file"] } as never;
+    const savedOnly = read(["mail_save_attachment"]);
+    expect(classifyDelegationResult("Done.", "success", savedOnly, holdsWrite, "mail_agent", task, [], { deliverable: "file", savedFiles: [saved] }))
+      .toBe<DelegationClassification>("success");
+    expect(classifyDelegationResult("Done.", "success", savedOnly, holdsWrite, "mail_agent", task, [], { deliverable: "file" }))
+      .toBe<DelegationClassification>("failure");
+  });
 });

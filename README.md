@@ -139,6 +139,7 @@ pnpm sai dev web               # start web UI in dev mode
 - **Bounded fan-out** — independent sub-tasks run concurrently over dependency-aware task graphs with per-node fallbacks, but delegation depth and width are capped so one task can never cascade into a runaway swarm.
 - **Plan-first on hard turns** — trivial asks get answered directly; complex ones get a recorded plan (`record_plan`) and a risk-gated verification pass before high-stakes answers ship.
 - **Reusable workflows** — scenes and multi-step jobs are discoverable (`search_workflows`) and executable inline (`run_workflow`), so recurring work isn't replanned from scratch.
+- **Calculated, not guessed** — a loan, a total or a percentage is worked out by a function that is run in a locked-down service, not in the model's head. An answer with a figure that appears in nothing the turn received is checked, and calculated if the model had worked it out itself. ([docs](docker/calc-mcp/README.md))
 
 ### It remembers and improves
 
@@ -152,7 +153,7 @@ pnpm sai dev web               # start web UI in dev mode
 
 - **Every channel** — webchat, Telegram, Slack, Discord, WhatsApp, and email, with delivery SLOs, dead-letter queues, and retry with backoff.
 - **Multimodal tools** — speech-to-text, speech synthesis, image analysis, file-to-Markdown conversion, browser automation, shell execution, MCP, and webhooks — all behind the same gateway.
-- **Voice** — a record button, a wake word, or a hands-free conversation in which the microphone stays open; answers and the turn's progress are read aloud.
+- **Voice** — a record button, a wake word, or a spoken conversation in which the microphone stays open; answers and the turn's progress are read aloud. You can talk over the assistant: it pauses, and what you say decides whether it goes on, stops, or takes up your point. With a saved voice on a TTS-STT gateway an answer is heard while its sound is still being made. Approvals are never taken from speech; they stay on the screen.
 - **One switch between local and cloud models** — the model preset changes from the dashboard header, or by asking in the chat (`switch_model`, admin-only and approval-gated).
 - **Server operations** — SSH, Docker, `systemctl`, and log triage route to shell/ops specialists with `ssh_exec`, not to desktop automation. A dedicated `computer-remote` sidecar keeps raw VNC/RDP/SSH sessions isolated from the gateway.
 - **Open interoperability** — StarlingAI both *speaks and serves* the open agent protocols: an MCP server (HTTP + stdio) exposes its tools to other clients, and a public A2A server + client lets external agents collaborate with the swarm.
@@ -169,7 +170,9 @@ pnpm sai dev web               # start web UI in dev mode
 
 - **Image generation** — up to three engine tiers (fast, balanced, quality), each an image backend you point it at. A change inside a picture is an edit that keeps the rest of it, a painted mask confines it to a region, and sharpening, cropping or resizing run locally without the model. In the chat you can review the settings before a render, or skip it.
 - **ComfyUI workflows** — with the bundled ComfyUI container on an NVIDIA GPU, `image_creator` builds node workflows from the official templates your installed models can run, adds a stage (an upscaler, a LoRA, a filter) onto the connection it belongs on, runs the result, and hands it to the ComfyUI editor. Every picture carries the workflow that made it. It also turns a picture, or a description by way of a picture, into a textured 3D model (GLB) that you turn and zoom right in the chat, and a headless Blender prepares it for a 3D printer (3MF/STL in millimetres, watertight, flat base) or other 3D programs; with Blender open on your computer it can put the model into your scene ([docs](docs/blender.md)). Ask what the server has installed and the answer comes from the server, not from memory. ([docs](docs/comfyui.md))
+- **Short videos** — a description or a picture becomes a clip of a few seconds, rendered on a video service you point it at and played in the chat.
 - **Documents and sites** — decks, Word documents, PDFs, charts, diagrams and small web apps are written to the workspace as files you can open, preview and download from the answer.
+- **PDFs you were sent** — forms are filled in, pages merged, split, stamped, redacted or protected with a password, and signed: each person with their own certificate and a picture of their signature, kept encrypted outside the workspace. The original file is never changed. ([docs](docker/pdf-mcp/README.md))
 
 ### It follows up
 
@@ -192,6 +195,7 @@ pnpm sai dev web               # start web UI in dev mode
 
 - **Sandboxed by default** — sub-agents run containerized with `--cap-drop ALL`, a read-only root filesystem, bounded resources, and `network: none` unless the role requires approved access. Shell, script, test, and dynamic-tool execution get dedicated Docker sandboxes.
 - **Every tool call gated** — guardrail → tier → approval → audit → output-redaction, on every registered invocation. No exceptions, including for the swarm's own self-improvement. ([tool tiers](docs/tool-tiers.md))
+- **Your word counts, even on auto-approve** — before a step that sends, books, pays or submits without asking you, a separate check reads your own messages and asks you when they do not cover it. "Show me the mail first" stays a condition. ([security](docs/security.md))
 - **Credentials never enter the model** — agents inspect login metadata with `get_site_credentials`, but secrets are injected only through `site_fill_credentials` or `computer_type_credential`, under approval and audit.
 - **Human-in-the-loop** — approval gates via Slack, outbound webhook, or sync webhook before sensitive actions proceed; an approval link opens a confirmation page, so a link preview never decides.
 - **A warden on watch** — background monitoring detects tool storms, escape attempts, failure spikes, and SLO breaches in real time. (Its control state is process-local today; distributed observation and cancellation are planned before multi-worker scaling is treated as a hard guarantee.)

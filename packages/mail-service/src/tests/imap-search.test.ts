@@ -11,6 +11,8 @@ const state = vi.hoisted(() => ({
   options: [] as Array<Record<string, unknown>>,
   searchResult: [] as number[],
   exists: 570,
+  mailboxes: [] as Array<{ path: string; name: string; specialUse?: string }>,
+  appended: [] as Array<{ path: string; content: Buffer; flags?: string[] }>,
 }));
 
 vi.mock("imapflow", () => ({
@@ -20,7 +22,11 @@ vi.mock("imapflow", () => ({
       state.options.push(options);
     }
     async connect() {}
-    async list() { return []; }
+    async list() { return state.mailboxes; }
+    async append(path: string, content: Buffer, flags?: string[]) {
+      state.appended.push({ path, content, flags });
+      return { destination: path, uid: 1 };
+    }
     async getMailboxLock() { return { release: () => undefined }; }
     async search() { return state.searchResult; }
     async *fetch() { /* no messages */ }
@@ -71,5 +77,32 @@ describe("searching a mailbox", () => {
     expect(() => assertSearchConsistent("INBOX", { all: true }, 3, 3)).not.toThrow();
     expect(() => assertSearchConsistent("INBOX", { all: true, seen: false }, 0, 3)).not.toThrow();
     expect(() => assertSearchConsistent("INBOX", { all: true }, 0, undefined)).not.toThrow();
+  });
+});
+
+describe("filing a sent mail", () => {
+  beforeEach(() => {
+    state.appended.length = 0;
+  });
+
+  it("puts it into the account's Sent folder, marked read", async () => {
+    state.mailboxes = [
+      { path: "INBOX", name: "INBOX" },
+      { path: "Sent Items", name: "Sent Items", specialUse: "\\Sent" },
+    ];
+    const message = Buffer.from("Message-ID: <sent-1@example.com>\r\n\r\nAnbei.");
+    await expect(new MailAccountClient(account).appendToSent(message)).resolves.toEqual({ mailbox: "Sent Items" });
+    expect(state.appended).toEqual([{ path: "Sent Items", content: message, flags: ["\\Seen"] }]);
+  });
+
+  it("finds a Sent folder by its name when the server marks none", async () => {
+    state.mailboxes = [{ path: "INBOX", name: "INBOX" }, { path: "INBOX.Gesendet", name: "Gesendet" }];
+    await expect(new MailAccountClient(account).appendToSent(Buffer.from("x"))).resolves.toEqual({ mailbox: "INBOX.Gesendet" });
+  });
+
+  it("makes up no folder for an account that has none", async () => {
+    state.mailboxes = [{ path: "INBOX", name: "INBOX" }];
+    await expect(new MailAccountClient(account).appendToSent(Buffer.from("x"))).resolves.toBeNull();
+    expect(state.appended).toEqual([]);
   });
 });

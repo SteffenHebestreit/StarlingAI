@@ -40,6 +40,14 @@ export interface ToolHandler {
    */
   refuse?: (args: Record<string, unknown>, context: ToolContext) => string | undefined | Promise<string | undefined>;
   /**
+   * What a person deciding this call is shown beside its arguments, read when they are asked: what
+   * the arguments only point to. mail_send_draft's one argument is a draft id, and the approval card
+   * showed that id, not who the mail goes to or which files go with it. The consent check under
+   * --auto reads the same. Its keys never replace an argument's; nothing, or a throw, leaves the
+   * arguments alone. The call itself still runs with its arguments.
+   */
+  approvalView?: (args: Record<string, unknown>, context: ToolContext) => Promise<Record<string, unknown> | undefined>;
+  /**
    * E20: Free-form description used only for embedding-based rerank.
    * When unset the reranker falls back to `description`.  Use this to add
    * paraphrases, synonyms, and example tasks that help route
@@ -314,6 +322,9 @@ export interface ToolContext {
    * call. Undefined (a sub-agent, a direct invocation) means "unknown" and such a tool does not act.
    */
   responseToolCalls?: readonly string[];
+  /** The model response this call came in, one object per response: calls of the same response were all
+   *  made before the agent could read any of their results (generate_video's tierQuestion). */
+  modelResponse?: object;
   /**
    * Set by the orchestrator's turn loop once per response: the tail asked for a plan before acting
    * (the multi-domain plan-first nudge, with no correction pending), and the turn, this response
@@ -332,6 +343,13 @@ export interface ToolContext {
    * it was attached to.
    */
   delegationDocuments?: string;
+  /**
+   * Set by the turn loop for the one delegation to the calculator it dispatches itself
+   * (agent/calculation-guard.ts): the task quotes the person's request. A tool named in there ("search
+   * with web_search for the price, then …") is no instruction to the calculator, so the call is not
+   * handed back for it.
+   */
+  delegationQuotesRequest?: boolean;
   /**
    * The agent the user directed this turn to (`--agent`, RunTurnOptions.directiveAgent), set by the
    * runtime on such a turn only. A delegation naming that agent is served by signature reuse only
@@ -528,7 +546,8 @@ const _registry = new Map<string, ToolHandler>();
 
 /**
  * The ONLY tools permitted to carry `requiresSandbox` — the built-ins that
- * genuinely spawn a locked-down `docker run` for the untrusted work. executeTool
+ * genuinely spawn a locked-down `docker run` for the untrusted work, and the
+ * calculation service, whose container does nothing else. executeTool
  * fail-closes any other tool that declares requiresSandbox (a plugin/extension
  * that would run in-process while claiming isolation). Kept in lockstep with the
  * requiresSandbox:true entries in guardrails/tool-tiers.ts TOOL_TIER_MAP.
@@ -537,6 +556,8 @@ export const SELF_SANDBOXING_TOOLS: ReadonlySet<string> = new Set([
   "shell_exec", "run_script", "run_test_suite",
   "git_commit", "git_checkout", "git_tag", "git_push", "git_clone",
   "tool_dev_start", "tool_dev_test",
+  // Runs in the calc-mcp container, in a locked process per call (docker/calc-mcp).
+  "mcp__calc__run_calculation",
 ]);
 
 export function registerTool(handler: ToolHandler): void {
@@ -1153,6 +1174,22 @@ function requesterCardApproval(
   return { approval: { via: "requester", ...(sender.identity ? { approvedBy: sender.identity } : {}), approverRole: sender.role } };
 }
 
+/**
+ * A call's arguments as the person deciding it sees them: with what the tool's approvalView adds
+ * under keys the arguments do not use. Only the arguments when the tool has no view, the view
+ * gives nothing or it fails: the person is still asked, about the call as it stands.
+ */
+async function approvalShownArgs(handler: ToolHandler, args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
+  if (!handler.approvalView) return args;
+  try {
+    const view = await handler.approvalView(args, context);
+    return view ? { ...view, ...args } : args;
+  } catch (err) {
+    registryLog.warn({ err, tool: handler.name }, "approvalView failed: the person is shown the arguments alone");
+    return args;
+  }
+}
+
 export async function executeTool(
   name: string,
   args: Record<string, unknown>,
@@ -1285,13 +1322,16 @@ export async function executeTool(
   // person, marked as a humanInLoopStep so auto-approval passes it on instead of answering it.
   const personApproves = requiresApproval && (def.approval !== undefined
     || (context.approvalCallback !== undefined && !isAutoApprovingCallback(context.approvalCallback)));
+  // The call as the person and the consent check see it (ToolHandler.approvalView).
+  const shownArgs = requiresApproval || isExternalMutation ? await approvalShownArgs(handler, args, context) : args;
   const consent = requiresApproval && !def.approval && !context.approvalCallback
     ? { kind: "proceed" as const } // refused below: nobody could be asked anyway
-    : await consentGate(name, args, {
+    : await consentGate(name, shownArgs, {
       externalMutation: isExternalMutation,
       requiresApproval,
       personApproves,
       sessionId: context.sessionId,
+      ...(context.turnUserWords ? { turnWords: context.turnUserWords } : {}),
     });
   const consentAsks = consent.kind === "ask_person";
 
@@ -1321,7 +1361,7 @@ export async function executeTool(
     if (context.approvalCallback) {
       let approved: boolean;
       try {
-        approved = await context.approvalCallback(name, args, {
+        approved = await context.approvalCallback(name, shownArgs, {
           humanInLoopStep: sceneRequiresApproval || consentAsks,
           ...(consent.kind === "ask_person" ? { reason: consent.question } : {}),
         });

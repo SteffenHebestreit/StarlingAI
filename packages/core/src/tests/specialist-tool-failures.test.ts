@@ -107,6 +107,9 @@ describe("failed tool calls inside a delegated run", () => {
       description: "Generate an image.",
       parameters: { type: "object", properties: {} },
       async execute(args) {
+        if (args["model"] === "asks-back") {
+          return { success: false, output: "", error: "Not rendered, nothing has run yet: which tier?", metadata: { heldBack: true } };
+        }
         if (args["model"] === "Qwen") {
           return { success: false, output: "", error: `${QWEN_404}\n    at ImageBackend.request (image-generation.ts:572)` };
         }
@@ -167,6 +170,29 @@ describe("failed tool calls inside a delegated run", () => {
     expect(result.artifacts?.some((a) => a["outputPath"] === "generated/harbour.png")).toBe(true);
     // Exactly the failed call, with the first line of its error only.
     expect(result.toolFailures).toEqual([DRAW_FAILURE]);
+  }, 30_000);
+
+  it("drops a question the tool asked back once a later call answered it, and keeps an unanswered one", async () => {
+    const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
+    const runWith = async (steps: Array<Record<string, unknown>>, parentSessionId: string) => {
+      // Before every run: the first one loads the real generate_image over the one registered here.
+      await registerLeafTools();
+      completeMock.mockImplementation(async (messages: Message[]) => {
+        const args = steps[toolResultsIn(messages)];
+        return args ? call(`g${toolResultsIn(messages)}`, "generate_image", args) : answer("Done with the harbour picture.");
+      });
+      return (await runSubAgentWithStats({ agentName: "image_creator", task: "Draw the harbour at dusk.", parentSessionId, workspacePath: tempDir })).toolFailures;
+    };
+    // Live, 2026-12-22: the answer said "a first silent render was discarded" although nothing had rendered.
+    expect(await runWith([{ model: "asks-back" }, { tier: "quality" }], "parent-asked-answered")).toBeUndefined();
+    // A real failure beside it stays, and so does a question nobody answered.
+    expect(await runWith([{ model: "asks-back" }, { model: "Qwen" }, { tier: "fast" }], "parent-asked-and-failed")).toEqual([DRAW_FAILURE]);
+    expect(await runWith([{ model: "asks-back" }, { model: "asks-back", prompt: "b" }, { tier: "fast" }], "parent-asked-twice")).toEqual([
+      { agent: "image_creator", tool: "generate_image", error: "Not rendered, nothing has run yet: which tier?", heldBack: true },
+    ]);
+    expect(await runWith([{ model: "asks-back" }], "parent-asked-open")).toEqual([
+      { agent: "image_creator", tool: "generate_image", error: "Not rendered, nothing has run yet: which tier?", heldBack: true },
+    ]);
   }, 30_000);
 
   it("redacts a secret in the error before cutting the line, so no fragment of it survives", async () => {

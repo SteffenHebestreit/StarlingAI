@@ -161,6 +161,8 @@ services:
       - starlingai-app
       # The automation browser's network (browser-vnc, the Playwright MCP server, this gateway).
       - starlingai-browser
+      # The calculation service's network: calc-mcp and this gateway, nothing else.
+      - starlingai-calc
     extra_hosts:
       - "host.docker.internal:host-gateway"  # Access LM Studio on host
     # The gateway waits on its datastores (Postgres + Redis + the graph/telemetry
@@ -363,6 +365,56 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
+
+  pdf-mcp:
+    # The PDF service (docker/pdf-mcp) behind the gateway's mcp__pdf__* tools: fills forms, signs
+    # (a visible box plus PAdES), checks signatures, stamps, merges, splits, redacts, protects and
+    # typesets PDFs. It sees no workspace and keeps nothing: the gateway sends the files a call
+    # names and writes the files it returns (mcp/carry-files.ts), and a signing call carries the
+    # caller's own signing profile from the credential store. Read-only, internal network only, and
+    # it refuses to start without its token (`pnpm sai setup` or `sai start` generates it).
+    build:
+      context: ./docker/pdf-mcp
+    image: starlingai/pdf-mcp:dev
+    restart: unless-stopped
+    environment:
+      - PDF_MCP_TOKEN=${SAI_PDF_MCP_TOKEN:-}
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+    networks:
+      - starlingai-internal
+
+  calc-mcp:
+    # The calculation service (docker/calc-mcp) behind mcp__calc__run_calculation: runs a Python
+    # function the model has written and returns what it computes. Model-written code, so it is
+    # kept apart further than the other sidecars: a network of its own that only the gateway joins
+    # (starlingai-internal holds the databases and the Docker proxy), no capabilities, nothing
+    # writable, and each function in a process that has no sockets, files or child processes
+    # (calc_mcp/child.py). It refuses to start when that lock does not hold, and without its
+    # token (`pnpm sai setup` or `sai start` generates it).
+    build:
+      context: ./docker/calc-mcp
+    image: starlingai/calc-mcp:dev
+    restart: unless-stopped
+    environment:
+      - CALC_MCP_TOKEN=${SAI_CALC_MCP_TOKEN:-}
+      - TZ=${TZ:-Europe/Berlin}
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    # A share, not a limit: it gives way when the processor is busy and is not held back when it is idle.
+    cpu_shares: 512
+    mem_limit: 2560m
+    networks:
+      - starlingai-calc
 
   # ── Document RAG: engram graph-RAG + its Neo4j (GDS) + a TEI reranker ───────
   # Attached/uploaded files are extracted to Markdown by fastapi-mcp-template,
@@ -785,7 +837,9 @@ services:
     networks:
       - starlingai-browser
     healthcheck:
-      test: ["CMD-SHELL", "ss -tlnp | grep -q 6080 && ss -tlnp | grep -q 9222"]
+      # Chrome itself, through the CDP proxy: the proxy listens on 9222 even when Chrome is down
+      # (it answers 502), so a port check alone reported a browser-less container healthy.
+      test: ["CMD-SHELL", "ss -tlnp | grep -q 6080 && curl -sf -m 3 -o /dev/null http://127.0.0.1:9222/json/version"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -1042,22 +1096,63 @@ services:
 
   # ── ClamAV (bundled malware scanner) ──────────────────────────────────────
   # clamd on :3310. Every upload is scanned before it is stored/ingested. The
-  # signature DB (~1 GB) loads on first start, so it's ~1-2 min before scans
-  # succeed — uploads fail CLOSED (503) until then, then work. Internal-only.
+  # signature DB (~1 GB in RAM) loads on first start, so it's ~1-2 min before scans
+  # succeed — uploads fail CLOSED (503) until then, then work. Internal-only: it opens
+  # files from strangers, so clamav-update fetches the signatures into the shared volume.
   clamav:
     image: clamav/clamav:1.4@sha256:86c2a50372da8522186cc8f68e23ebebe9782c7eac21439a6fece9e1a867d038
     restart: unless-stopped
+    # clamd is started here and not by the image's own start script, which insists on a file named
+    # main.cvd, tries to download it from in here and gives up; an update can leave main.cld instead.
+    # The loop has clamd load what clamav-update fetched. Its own check every ten minutes misses a
+    # file replaced while it starts, which is what happens when both containers start together: it
+    # then called the signatures of July up to date.
+    command:
+      - sh
+      - -c
+      - |
+        while sleep 120; do
+          loaded=$$(echo VERSION | nc -w 5 localhost 3310 | cut -d/ -f2)
+          stored=$$(sigtool --info "$$(ls -t /var/lib/clamav/daily.c?d | head -n 1)" | sed -n 's/^Version: //p')
+          if [ -n "$$loaded" ] && [ -n "$$stored" ] && [ "$$loaded" != "$$stored" ]; then
+            echo "signatures: $$loaded loaded, $$stored stored: reloading"
+            echo RELOAD | nc -w 5 localhost 3310
+          fi
+        done &
+        exec clamd --foreground
     volumes:
       - gc-clamav-data:/var/lib/clamav   # persist the signature DB across restarts
     networks:
       - starlingai-internal
-    mem_limit: ${SAI_CLAMAV_MEM_LIMIT:-2g}   # the signature DB is held in RAM
+    # The signature DB is held in RAM, twice while a new one is loaded (1.9 GB measured 2026-12).
+    mem_limit: ${SAI_CLAMAV_MEM_LIMIT:-3g}
     healthcheck:
       test: ["CMD-SHELL", "clamdcheck.sh || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 10
       start_period: 120s
+
+  # Fetches ClamAV's signatures at start and once a day (freshclam) into the volume clamd reads.
+  # It reaches the internet and nothing of this stack.
+  clamav-update:
+    image: clamav/clamav:1.4@sha256:86c2a50372da8522186cc8f68e23ebebe9782c7eac21439a6fece9e1a867d038
+    restart: unless-stopped
+    environment:
+      - CLAMAV_NO_CLAMD=true
+    volumes:
+      - gc-clamav-data:/var/lib/clamav
+    networks:
+      - starlingai-clamav
+    mem_limit: 1536m   # it loads a new DB once to test it (760 MB measured)
+    healthcheck:
+      # Unhealthy once the daily signatures are a week old. clamd stays healthy on old ones, which
+      # is how it scanned with those of July until December 2026.
+      test: ["CMD-SHELL", "find /var/lib/clamav -name 'daily.c?d' -mtime -7 | grep -q ."]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 10m
 
 volumes:
   gc-postgres-data:
@@ -1097,6 +1192,13 @@ networks:
     driver: bridge
   starlingai-pentest:
     driver: bridge    # External internet access allowed for active scanning
+  # clamav-update's way to the signature servers; nothing else joins it.
+  starlingai-clamav:
+    driver: bridge
+  # calc-mcp runs functions the model has written: only the gateway shares its network.
+  starlingai-calc:
+    driver: bridge
+    internal: true
   # The automation browser's network: browser-vnc, the Playwright MCP server the gateway starts
   # on it, the gateway and browser-egress — no datastore, sidecar or control plane. Internal: the
   # browser's only way out is browser-egress. Named (no project prefix) because the MCP server is

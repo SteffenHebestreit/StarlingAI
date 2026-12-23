@@ -93,3 +93,24 @@ export function wireHeadSignature(
   }
   return promptHeadSignature(run.join("\n\n"), tools);
 }
+
+/** Request header that names the conversation a call belongs to (conversationAffinityKey). */
+export const AFFINITY_HEADER = "x-affinity";
+/** Of the system text only the opening counts: its tail may change from turn to turn, the conversation does not. */
+const AFFINITY_SYSTEM_CHARS = 400;
+
+/**
+ * Which conversation or agent run a call belongs to, as a hash: the opening of its system text and
+ * its first user message, which stay the same while the history grows behind them.
+ *
+ * Several serving nodes may stand behind one address, each with its own prompt cache. A load
+ * balancer that sees this key can send the next call of a run to the node that already holds its
+ * prompt, and parallel runs of one agent type to different nodes; from the body alone it cannot
+ * tell them apart, because their first 8 kB are the same system prompt.
+ */
+export function conversationAffinityKey(messages: ReadonlyArray<{ role: string; content?: unknown }>): string {
+  const text = (content: unknown): string => (typeof content === "string" ? content : JSON.stringify(content ?? ""));
+  const system = messages.find((message) => message.role === "system");
+  const user = messages.find((message) => message.role === "user");
+  return shortHash(`${system ? text(system.content).slice(0, AFFINITY_SYSTEM_CHARS) : ""}\n${user ? text(user.content) : ""}`);
+}

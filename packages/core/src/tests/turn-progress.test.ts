@@ -318,7 +318,7 @@ describe("milestones", () => {
 /**
  * STILL ON IT: a specialist working alone for minutes left the chat silent between the first line
  * and the answer (two minutes in the lab). After a quiet minute the turn says who is working and
- * what they just did, a few times at most.
+ * what they just did; after the first few, each waits twice as long as the one before.
  */
 describe("still on it", () => {
   let delivered: Array<{ kind: string; text: string }>;
@@ -333,7 +333,7 @@ describe("still on it", () => {
     workingAfterMs: 60_000, maxWorking: 2, isCoordinator: (agent) => agent.endsWith("_coordinator"),
   });
 
-  it("says after a quiet minute who is working and their latest action, and stops at the most allowed", async () => {
+  it("says after a quiet minute who is working and their latest action", async () => {
     const reporter = make();
     reporter.noteSpecialist({ agentName: "mission_coordinator", kind: "started" });
     reporter.noteSpecialist({ agentName: "researcher", kind: "started" });
@@ -343,9 +343,22 @@ describe("still on it", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     // The coordinator hands out the work: the one doing it is named.
     expect(delivered.map((m) => m.text)).toEqual(["Still on it: researcher is reading a web page."]);
-    await vi.advanceTimersByTimeAsync(60_000);
-    await vi.advanceTimersByTimeAsync(180_000);
-    expect(delivered).toHaveLength(2);
+    await reporter.close();
+  });
+
+  it("after the first ones a minute apart, each waits twice the quiet of the one before, up to its longest", async () => {
+    // Session 16e82a27: five messages, then 8.5 minutes without a word until the answer.
+    const reporter = make();
+    reporter.noteSpecialist({ agentName: "researcher", kind: "started" });
+    const at: number[] = [];
+    for (let second = 1; second <= 3_000; second++) {
+      const before = delivered.length;
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (delivered.length > before) at.push(second);
+    }
+    // maxWorking 2: at 60 s and 120 s, then 2, 4, 8, 16 and again 16 minutes of quiet.
+    expect(at).toEqual([60, 120, 240, 480, 960, 1_920, 2_880]);
+    expect(delivered.every((m) => m.kind === "working")).toBe(true);
     await reporter.close();
   });
 

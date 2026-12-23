@@ -61,12 +61,13 @@ function call(name: string, args: Record<string, unknown>): ToolCall {
 
 /**
  * The scripted model: each entry is one response's tool calls, then text. Under tool_choice "none"
- * it writes text whatever the script says next.
+ * it writes text whatever the script says next, and so it does for a side call without tools (the
+ * distillation of a page the run read), which takes no step of the script.
  */
 function scriptModel(script: Array<ToolCall[] | "text">, after: () => ToolCall[] | "text" = () => "text"): void {
   const queue = [...script];
-  completeMock.mockImplementation(async (_messages: unknown, _tools: unknown, _signal: unknown, options?: { toolChoice?: string }) => {
-    if (options?.toolChoice === "none") return textTurn();
+  completeMock.mockImplementation(async (_messages: unknown, tools: unknown, _signal: unknown, options?: { toolChoice?: string }) => {
+    if (options?.toolChoice === "none" || !Array.isArray(tools) || tools.length === 0) return textTurn();
     const next = queue.length > 0 ? queue.shift()! : after();
     return next === "text" ? textTurn() : toolTurn(next);
   });
@@ -395,8 +396,18 @@ describe("the loop brake in the sub-agent loop", () => {
       const { REPLAY_IDEMPOTENT_TOOLS } = await import("../agent/loop-replay.js");
       expect([...REPLAY_IDEMPOTENT_TOOLS].sort()).toEqual([...subAgent.IDEMPOTENT_TOOLS].sort());
       // loop-replay.ts neverReplayed(): the live-state prefixes plus exactly these.
-      expect([...subAgent.NEVER_REPLAYED_TOOLS]).toEqual(["generate_image", "comfyui_run", "model3d_process"]);
+      expect([...subAgent.NEVER_REPLAYED_TOOLS]).toEqual(["generate_image", "generate_video", "comfyui_run", "model3d_process"]);
       expect(["browser_snapshot", "computer_click", "read_file"].map(subAgent.isLiveStateTool)).toEqual([true, true, false]);
+      // loop-replay.ts replayWebTool(): a copy of tools/agent-routing.ts isWebReachingToolName.
+      const { replayWebTool } = await import("../agent/loop-replay.js");
+      const { isWebReachingToolName } = await import("../tools/agent-routing.js");
+      const names = [
+        "web_search", "web_fetch", "web_table", "fetch_image", "url_inspect", "browser_navigate", "browser_snapshot", "browser_tabs",
+        "mcp__playwright__browser_navigate", "mcp__playwright__browser_click", "mcp__playwright__browser_type",
+        "mcp__playwright__browser_snapshot", "mcp__playwright__browser_screenshot", "mcp__playwright__browser_tabs",
+        "read_file", "grep_files", "computer_click", "shell_exec", "write_file",
+      ];
+      expect(names.map(replayWebTool)).toEqual(names.map(isWebReachingToolName));
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
@@ -411,5 +422,184 @@ describe("the loop brake in the sub-agent loop", () => {
     expect(loopStops()).toHaveLength(0);
     expect(result.loopEnforced).toBeUndefined();
     expect(result.output).toContain(FINAL_TEXT);
+  });
+});
+
+/**
+ * A PAGE LOADED AGAIN BY ITS ADDRESS (progress-verifier.ts callNamesAnAddress), driven through the
+ * same loop. No cache answers a browser, so before this every navigation ran: harness lab 2026-12-14
+ * had runs going index -> page 2 -> page 3 -> index up to 21 times, each page coming back with the
+ * text it had shown before. The pages here are an invented tea shop; every visit names a new log file
+ * in "### Events", as the browser's answers do, so a page is the same by its text, not its bytes.
+ */
+const SHOP = "https://shop.example.test/sorten/";
+let visitSeq = 0;
+function pageAnswer(url: string, lines: string[]): string {
+  visitSeq += 1;
+  return [
+    "### Ran Playwright code", "```js", `await page.goto('${url}');`, "```",
+    "### Page", `- Page URL: ${url}`, "- Page Title: Kräuterkontor Moosgrund", "- Console: 0 errors, 0 warnings",
+    "### Snapshot", "```yaml", "- generic [ref=e1]:", "  - main [ref=e2]:",
+    ...lines.map((line, i) => `    - paragraph [ref=e${i + 3}]: ${line}`),
+    "```",
+    "### Events", `- New console entries: .playwright-mcp/console-${visitSeq}.log`,
+  ].join("\n");
+}
+const shopLines = (url: string, count = 5): string[] => {
+  const page = url.slice(SHOP.length);
+  return [`Seite ${page}`, ...Array.from({ length: count }, (_, i) => `Sorte ${i + 1} von ${page} aus dem Moosgrund, kräftig und mild, ${(i % 7) + 3},90 €`)];
+};
+const navStub = (lines: (url: string) => string[] = (url) => shopLines(url)): Stub => ({
+  name: "browser_navigate",
+  run: (args) => ({ success: true, output: pageAnswer(String(args["url"]), lines(String(args["url"]))) }),
+});
+const nav = (page: string) => call("browser_navigate", { url: `${SHOP}${page}` });
+const pageRefusals = () => refusals().filter((row) => row.data["page"] === true);
+const writeStub: Stub = {
+  name: "write_file",
+  run: (args) => ({ success: true, output: `Wrote ${String(args["path"])}.`, metadata: { outputPath: String(args["path"]) } }),
+};
+
+describe("the loop brake on a page loaded again by its address", () => {
+  afterEach(async () => {
+    delete process.env["SAI_CONFIG_PATH"];
+    completeMock.mockReset();
+    audit.rows.length = 0;
+    vi.resetModules();
+    const configLoader = await import("../config/loader.js");
+    configLoader.resetConfigForTests();
+  });
+
+  it("P1: a cycle over three pages that keep coming back the same is refused and stopped", async () => {
+    const cycle = ["index.html", "page-2.html", "page-3.html"];
+    let n = 0;
+    scriptModel([], () => [nav(cycle[n++ % cycle.length]!)]);
+    const { result, executed } = await runAgent([navStub()]);
+    // The first round is new; from the second on nothing is. Each page is then loaded three more
+    // times, and the next load of page 3 and of the index is refused: two blocked iterations, the stop.
+    expect(executed).toHaveLength(11);
+    expect(pageRefusals().map((row) => row.data["repeats"])).toEqual([4, 4]);
+    expect(pageRefusals()[0]!.data).toMatchObject({ tool: "browser_navigate", answered: 3, sinceWrite: true });
+    expect(loopStops()).toHaveLength(1);
+    expect(result.loopEnforced).toMatchObject({ tool: "browser_navigate", via: "refuse", repeats: 4, endedRun: true });
+    expect(result.loopEnforced?.target).toContain("page-3.html");
+    const refusal = (completeMock.mock.calls.at(-1)![0] as Message[]).find((m) => m.role === "tool" && /^Refused: 'browser_navigate'/.test(String(m.content)));
+    expect(refusal?.content).toMatch(/returned the same result 3 times/);
+    expect(result.output).toContain(FINAL_TEXT);
+  });
+
+  it("P2: the same page loaded again and again is refused at the 4th load", async () => {
+    scriptModel([], () => [nav("index.html")]);
+    const { executed } = await runAgent([navStub()]);
+    expect(executed).toHaveLength(3);
+    expect(pageRefusals().map((row) => row.data["repeats"])).toEqual([4, 5]);
+    expect(loopStops()).toHaveLength(1);
+  });
+
+  it("P3: a list page opened again between new detail pages is never refused", async () => {
+    const script: Array<ToolCall[] | "text"> = [];
+    for (let i = 1; i <= 6; i++) script.push([nav("index.html")], [nav(`detail-${i}.html`)]);
+    script.push([nav("index.html")], "text");
+    scriptModel(script);
+    const { executed } = await runAgent([navStub()]);
+    expect(executed).toHaveLength(13);
+    expect(pageRefusals()).toHaveLength(0);
+    expect(loopStops()).toHaveLength(0);
+  });
+
+  it("P4: a status page loaded again while its text changes is never refused", async () => {
+    const status = `${SHOP}auftrag-7.html`;
+    let done = 0;
+    scriptModel([], () => (done < 8 ? [call("browser_navigate", { url: status })] : "text"));
+    const { executed } = await runAgent([{
+      name: "browser_navigate",
+      run: () => ({ success: true, output: pageAnswer(status, [`Auftrag 7 für Kräuterkontor Moosgrund: ${++done * 10} % gepackt`]) }),
+    }]);
+    expect(executed).toHaveLength(8);
+    expect(pageRefusals()).toHaveLength(0);
+  });
+
+  it("P5: a write between the loads starts the count again", async () => {
+    // The second write reports what the first reported, so nothing new came back between the third
+    // and the fourth load: only the write lets the 4th load run.
+    scriptModel([
+      [call("write_file", { path: "sorten.md", content: "Entwurf der Sortenliste." })],
+      [nav("index.html")], [nav("index.html")], [nav("index.html")],
+      [call("write_file", { path: "sorten.md", content: "Sorten des Kräuterkontors notiert." })],
+      [nav("index.html")], [nav("index.html")], [nav("index.html")],
+      "text",
+    ]);
+    const { executed } = await runAgent([navStub(), writeStub]);
+    expect(executed.filter((entry) => entry.tool === "write_file")).toHaveLength(2);
+    expect(executed.filter((entry) => entry.tool === "browser_navigate")).toHaveLength(6);
+    expect(pageRefusals()).toHaveLength(0);
+  });
+
+  it("P6: a page the digest cut is loaded again in full, and the count starts over from that load", async () => {
+    // A page of ~12,000 chars of text is cut by the digest (8,000); a 30,000-char read beside it
+    // brings the stale mass past the batch threshold. The read's two repeats come from the cache, so
+    // nothing new comes back between the third and the fourth load: only the cut lets the 4th run.
+    const big = (url: string) => shopLines(url, 220);
+    scriptModel([
+      [call("read_file", { path: "katalog.md" })],
+      [nav("index.html")], [nav("index.html")], [nav("index.html")],
+      [call("read_file", { path: "katalog.md" })], [call("read_file", { path: "katalog.md" })],
+      [nav("index.html")], [nav("index.html")], [nav("index.html")],
+      "text",
+    ]);
+    const { executed } = await runAgent([
+      navStub(big),
+      { name: "read_file", run: () => ({ success: true, output: `Katalog Moosgrund\n${"Kräutertee, lose. ".repeat(1_700)}` }) },
+    ]);
+    expect(rowsOf("sub_agent_history_digested").length).toBeGreaterThan(0);
+    const digested = (completeMock.mock.calls.at(-1)![0] as Message[]).filter((m) => m.role === "tool" && /chars of this page elided/.test(String(m.content)));
+    expect(digested.length).toBeGreaterThan(0);
+    expect(executed.filter((entry) => entry.tool === "browser_navigate")).toHaveLength(6);
+    expect(pageRefusals()).toHaveLength(0);
+  });
+
+  it("P7: the supervisor counts a page loaded again as nothing new, though the browser's log line changed", async () => {
+    const burn = () => ({ content: "", reasoning: "t".repeat(2_000), tool_calls: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, finishReason: "length", truncatedBy: "reasoning_burn" });
+    const turns: unknown[] = [toolTurn([nav("index.html")]), toolTurn([nav("index.html")]), burn(), burn()];
+    completeMock.mockImplementation(async (_messages: unknown, tools: unknown, _signal: unknown, options?: { toolChoice?: string }) => {
+      if (options?.toolChoice === "none" || !Array.isArray(tools) || tools.length === 0) return textTurn();
+      return turns.length > 0 ? turns.shift() : textTurn();
+    });
+    const { executed } = await runAgent([navStub()]);
+    expect(executed).toHaveLength(2);
+    const burnRows = rowsOf("progress_verifier_intervened").filter((row) => row.data["trigger"] === "mid_stream");
+    expect(burnRows.map((row) => row.data["productiveToolCalls"])).toEqual([1, 1]);
+  });
+
+  it("P9: a new page between the loads lets the 4th load run, and the count starts over from it", async () => {
+    scriptModel([[nav("index.html")], [nav("index.html")], [nav("index.html")], [nav("page-2.html")], [nav("index.html")], "text"]);
+    const { executed } = await runAgent([navStub()]);
+    expect(executed).toHaveLength(5);
+    expect(pageRefusals()).toHaveLength(0);
+  });
+
+  it("P10: a call that may have changed files forgets the page, though it brought back nothing new", async () => {
+    // A workflow (agent/unreported-file-changes.ts: it may write files and names none) reports what
+    // the first run reported, so nothing new came back between the third and the fourth load: only
+    // its possible file change lets the 4th load run.
+    scriptModel([
+      [call("run_workflow", { workflow: "seite-bauen" })],
+      [nav("index.html")], [nav("index.html")], [nav("index.html")],
+      [call("run_workflow", { workflow: "seite-bauen", input: "nochmal" })],
+      [nav("index.html")],
+      "text",
+    ]);
+    const { executed } = await runAgent([navStub(), { name: "run_workflow", run: () => ({ success: true, output: "Workflow seite-bauen: 4 Seiten gebaut." }) }]);
+    expect(executed.filter((entry) => entry.tool === "run_workflow")).toHaveLength(2);
+    expect(executed.filter((entry) => entry.tool === "browser_navigate")).toHaveLength(4);
+    expect(pageRefusals()).toHaveLength(0);
+  });
+
+  it("P8: agents.performance.loopBrake false loads the page every time", async () => {
+    let turns = 0;
+    scriptModel([], () => (turns++ < 6 ? [nav("index.html")] : "text"));
+    const { executed } = await runAgent([navStub()], { config: { agents: { performance: { loopBrake: false } } } });
+    expect(executed).toHaveLength(6);
+    expect(pageRefusals()).toHaveLength(0);
   });
 });

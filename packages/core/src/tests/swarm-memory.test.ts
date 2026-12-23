@@ -196,6 +196,28 @@ The endpoint accepts JSON.
     expect(prompt).toContain("researcher");
   });
 
+  it("shows only the results stored since the turn began, given its start", async () => {
+    const turnStart = Date.parse("2026-12-18T13:20:00.000Z");
+    await appendPartialResult({ sessionId: "sess-turns", taskId: "task_1", agentName: "mail_agent", content: "Earlier turn: saved the attachment.", ts: "2026-12-18T13:10:00.000Z" });
+    await appendPartialResult({ sessionId: "sess-turns", taskId: "task_1", agentName: "mail_agent", content: "Unreadable time.", ts: "not a time" });
+    await appendPartialResult({ sessionId: "sess-turns", taskId: "task_1", agentName: "researcher", content: "This turn: found the form.", ts: "2026-12-18T13:20:00.000Z" });
+
+    const scoped = await formatSharedContextForPrompt("sess-turns", { resultsSince: turnStart });
+    expect(scoped).toContain("This turn: found the form.");
+    expect(scoped).not.toContain("Earlier turn");
+    expect(scoped).not.toContain("Unreadable time");
+
+    // No bound given: the session's results, as before.
+    const unbounded = await formatSharedContextForPrompt("sess-turns");
+    expect(unbounded).toContain("Earlier turn: saved the attachment.");
+  });
+
+  it("leaves the results section out when nothing was stored this turn", async () => {
+    await appendPartialResult({ sessionId: "sess-turns-none", taskId: "task_1", agentName: "mail_agent", content: "Earlier turn.", ts: "2026-12-18T13:10:00.000Z" });
+    const prompt = await formatSharedContextForPrompt("sess-turns-none", { resultsSince: Date.parse("2026-12-18T13:20:00.000Z") });
+    expect(prompt).toBe("");
+  });
+
   it("returns empty string when no shared data", async () => {
     const prompt = await formatSharedContextForPrompt("sess-empty");
     expect(prompt).toBe("");

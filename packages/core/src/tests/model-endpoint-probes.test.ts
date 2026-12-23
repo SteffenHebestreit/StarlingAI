@@ -73,6 +73,17 @@ describe("a rerank server is read at its /health", () => {
     expect(byRole("reranker")).toMatchObject({ ok: true, matchedModel: "Qwen/Qwen3-Reranker-0.6B" });
   });
 
+  // The bundled server set to score on a model server: it loads no model itself, and the dashboard
+  // called it "Model not loaded" while it reranked every turn (2026-12-23).
+  it("is healthy when it scores on a model server and so has no model of its own loaded", async () => {
+    const remote = (health: Record<string, unknown>) => checkEndpoints(
+      { baseUrl: "http://reranker:80", model: "Qwen/Qwen3-Reranker-0.6B" },
+      rerankServer({ status: 200, json: { status: "ok", remote: true, loaded: false, ...health } }),
+    );
+    expect((await remote({ model: "qwen3-reranker-0.6b" })).byRole("reranker")).toMatchObject({ ok: true, matchedModel: "qwen3-reranker-0.6b" });
+    expect((await remote({ model: "bge-reranker-v2-m3" })).byRole("reranker")?.ok).toBe(false);
+  });
+
   it("is unhealthy while its model is not loaded, when it serves another model, or when /health fails", async () => {
     const notLoaded = await checkEndpoints(
       { baseUrl: "http://reranker:80", model: "Qwen/Qwen3-Reranker-0.6B" },

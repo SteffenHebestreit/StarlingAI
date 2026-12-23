@@ -5,10 +5,20 @@
  * list_agents       — enumerate configured sub-agents (so the orchestrator can pick)
  */
 
+import { createHash } from "node:crypto";
 import { registerTool, getAllTools, searchToolsByEmbedding, executeTool, toolCallIdentity, type SwarmState, type SwarmTaskAttempt, type SwarmTaskState, type ToolContext, type ToolResult } from "./registry.js";
 import { runSubAgent, runSubAgentWithStats, type SubAgentLoopEnforced, type SubAgentToolFailure, type SubAgentWardenStop } from "../agent/sub-agent.js";
 import { delegationMilestone } from "../agent/turn-progress.js";
 import { agentNameIsCoordinator } from "../agent/coordinator-agents.js";
+import { CALCULATOR_AGENT } from "../agent/calculator.js";
+import {
+  agentPermitted,
+  DEFAULT_MAX_AGENT_CALLS_PER_TURN,
+  DEFAULT_MAX_TOTAL_DELEGATIONS_PER_TURN,
+  getPerAgentDelegationLimit,
+  getTotalDelegationLimit,
+  totalDelegationsThisTurn,
+} from "./delegation-limits.js";
 import { capOutcomeForUnbackedFigures, createFanOutExecutionRecords, readExecutionRecord, readMaskedRuns, type DelegatedExecutionRecord, type MaskedDelegatedRun } from "../agent/delegated-run-record.js";
 import { buildPriorLoopNote } from "../agent/delegation-loop-notes.js";
 import { runAsWriteSibling, SiblingWriteGroup } from "../agent/sibling-write-ownership.js";
@@ -138,6 +148,7 @@ import { appendEvidenceClaim } from "../swarm/evidence-ledger.js";
 import { getMissionStore } from "../swarm/mission-store.js";
 import { admitToProvider, releaseProviderPermit, renewProviderPermit, type CapacityPermit } from "../swarm/capacity-broker.js";
 import { formatSharedContextForPrompt, appendPartialResult, claimAgentMessages, extractFactsFromOutput, writeSharedFact, searchSharedFacts, searchPartialResults, readAllFacts, currentTurnFactKeys, writeTaskGraphDefinition, deleteTaskGraphDefinition, writeTaskGraphNodeStarted, deleteTaskGraphStartedMarkers } from "../swarm/memory.js";
+import { turnStartMs } from "./turn-start.js";
 import { computeTaskGraphNodeKey, readTaskGraphLedger, recordCompletedTaskGraphNode } from "../swarm/task-graph-ledger.js";
 import { deriveSharedSessionId } from "./memory.js";
 import { graphPromoteFact } from "../memory/graph-service.js";
@@ -327,22 +338,6 @@ interface TaskGraphNodeInput {
   skillMatchThreshold?: number;
   /** Raw model argument; read with readDelegationDeliverable. */
   deliverable?: unknown;
-}
-
-const DEFAULT_MAX_AGENT_CALLS_PER_TURN = 2;
-const DEFAULT_MAX_TOTAL_DELEGATIONS_PER_TURN = 8;
-
-function totalDelegationsThisTurn(ctx: ToolContext): number {
-  return [...(ctx._turnAgentCounts?.values() ?? [])].reduce((sum, count) => sum + count, 0);
-}
-
-function getPerAgentDelegationLimit(ctx: ToolContext, agentName: string): number {
-  const override = ctx._turnAgentRepeatLimitOverrides?.[agentName];
-  return Math.max(DEFAULT_MAX_AGENT_CALLS_PER_TURN, override ?? DEFAULT_MAX_AGENT_CALLS_PER_TURN);
-}
-
-function getTotalDelegationLimit(ctx: ToolContext): number {
-  return Math.max(DEFAULT_MAX_TOTAL_DELEGATIONS_PER_TURN, ctx._turnTotalDelegationLimitOverride ?? DEFAULT_MAX_TOTAL_DELEGATIONS_PER_TURN);
 }
 
 export function withDelegationFanoutAllowance(ctx: ToolContext, agentNames: Array<string | undefined>, plannedDelegations: number): ToolContext {
@@ -734,10 +729,27 @@ function taskRanAgent(task: SwarmTaskState, agentName: string): boolean {
  * new to it. The first match is not enough there: a later delegation to the agent would miss the
  * agent's own run behind another agent's and start it again, past the reuse limit.
  */
-function findReusableSwarmTask(ctx: ToolContext, signature: string, requiredAgent?: string): SwarmTaskState | undefined {
+/**
+ * The signature of a calculation: its words, what stands beside them, what the steps it depends on
+ * returned, and what the other agents have found by now. The values can stand there alone ("the total of
+ * the prices the researcher returned"): with new prices the same words were answered with the total of
+ * the old ones. For the same reason a result does not outlive its turn, although completed tasks are
+ * carried into the next one.
+ */
+function buildCalculationSignature(request: Pick<DelegationRequest, "task" | "context" | "dependsOn">, ctx: ToolContext): string {
+  const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const dependsOn = request.dependsOn ?? [];
+  const known = Object.values(ctx.swarmState?.tasks ?? {})
+    .filter((task) => (task.status === "completed" || task.status === "partial")
+      && (dependsOn.includes(task.id) || !task.signature?.startsWith(`${CALCULATOR_AGENT}::`)))
+    .map((task) => [task.id, task.output ?? ""]);
+  return `${CALCULATOR_AGENT}::${hash([request.task, request.context ?? "", dependsOn, ctx.swarmState?.startedAt ?? "", known])}`;
+}
+
+function findReusableSwarmTask(ctx: ToolContext, signatures: readonly string[], requiredAgent?: string): SwarmTaskState | undefined {
   if (!ctx.swarmState) return undefined;
-  if (requiredAgent === undefined) return Object.values(ctx.swarmState.tasks).find((task) => task.signature === signature);
-  const matches = Object.values(ctx.swarmState.tasks).filter((task) => task.signature === signature);
+  const matches = Object.values(ctx.swarmState.tasks).filter((task) => task.signature !== undefined && signatures.includes(task.signature));
+  if (requiredAgent === undefined) return matches[0];
   return matches.find((task) => task.status !== "failed" && taskRanAgent(task, requiredAgent))
     ?? matches.find((task) => task.status === "failed");
 }
@@ -999,7 +1011,7 @@ function sanitizeDelegationAgentList(agentNames: string[] | undefined, ctx: Tool
       invalid.push(agentName);
       continue;
     }
-    if (ctx.allowedAgents && !ctx.allowedAgents.includes(agentName)) {
+    if (!agentPermitted(ctx.allowedAgents, agentName)) {
       disallowed.push(agentName);
       continue;
     }
@@ -1184,7 +1196,14 @@ async function executeDelegationWithFallback(request: DelegationRequest, ctx: To
 
 async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolContext): Promise<ToolResult> {
   const title = request.taskTitle ?? summarizeText(request.task, 80);
-  const signature = buildTaskSignature(title, request.task, request.dependsOn ?? []);
+  // The signature reads the start of the task alone. That finds the same research again in other words;
+  // the same calculation is one with the same values, and those stand anywhere in the task or beside
+  // it: "add up the attached invoice" was answered with the total of the invoice before. A task that
+  // names nobody has the first signature until it goes to the calculator (the attempt loop below).
+  const calculationSignature = buildCalculationSignature(request, ctx);
+  const signature = request.agentName?.trim() === CALCULATOR_AGENT
+    ? calculationSignature
+    : buildTaskSignature(title, request.task, request.dependsOn ?? []);
   const skillMatchThreshold = resolveSkillMatchThreshold(request.skillMatchThreshold);
   const explicitAgentRequested = typeof request.agentName === "string" && request.agentName.trim().length > 0;
   const hasExplicitFallbacks = (request.fallbackAgents?.length ?? 0) > 0;
@@ -1209,10 +1228,10 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
   // one it wanted. A delegation that names no agent still takes whatever ran the task, and the
   // named agent's own earlier result is still served back, so a loop on one agent stays capped.
   const reuseBoundToAgent = request.agentName?.trim() || undefined;
-  const reusableTask = reusableTaskById?.signature === signature
+  const reusableTask = (reusableTaskById?.signature === signature || reusableTaskById?.signature === calculationSignature)
     && (reuseBoundToAgent === undefined || reusableTaskById.status === "failed" || taskRanAgent(reusableTaskById, reuseBoundToAgent))
     ? reusableTaskById
-    : ((request.taskId && !request.allowSignatureReuse) ? undefined : findReusableSwarmTask(ctx, signature, reuseBoundToAgent));
+    : ((request.taskId && !request.allowSignatureReuse) ? undefined : findReusableSwarmTask(ctx, [signature, calculationSignature], reuseBoundToAgent));
   const reusableTaskAttemptedAgents = reusableTask?.attempts.map((attempt) => attempt.agentName) ?? [];
 
   if (reusableTask?.status === "completed" && reusableTask.output) {
@@ -1570,7 +1589,11 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       request.task,
       (name) => renderCfgConfig.subAgents[name] ?? renderCfgPromoted[name],
     );
-  if (!isArtifactRenderDelegation && !explicitCoversExecution && requiresExternalResearch && candidateQueue.length > 0) {
+  // Nor one that names the calculator. It works on the values it is handed and says which are missing;
+  // a researcher in its place can look one up and then does the sum in its head. "Find the total price
+  // of 3 x 19.99 and 2 x 7.49" reads as research by its words.
+  const explicitCalculation = explicitAgentRequested && candidateQueue[0] === CALCULATOR_AGENT;
+  if (!isArtifactRenderDelegation && !explicitCoversExecution && !explicitCalculation && requiresExternalResearch && candidateQueue.length > 0) {
     // An agent the operator marked as answering from an authoritative source of its own
     // (agent/authoritative-source.ts) is the source for what it is asked: a researcher cannot read a
     // deployment's own documents, and would answer from what the web says about such rules instead.
@@ -2319,7 +2342,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
     // Skip a candidate this turn's scope forbids BEFORE consuming its per-agent budget or marking
     // it attempted — otherwise a disallowed agent burns per-turn state it never actually ran on
     // (and pollutes the attemptedAgents diagnostic with an agent that was never tried).
-    if (ctx.allowedAgents && !ctx.allowedAgents.includes(candidate)) {
+    if (!agentPermitted(ctx.allowedAgents, candidate)) {
       skippedCandidates.add(candidate);
       continue;
     }
@@ -2339,10 +2362,12 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
     // Lease scope uses the SHARED (root) session id so every run and nested
     // delegation of one mission contends on the same key, and the structural
     // signature — not the positional taskId — identifies equivalent work.
+    const candidateSignature = candidate === CALCULATOR_AGENT ? calculationSignature : signature;
+    taskState.signature = candidateSignature;
     const leaseScope = {
       sessionId: deriveSharedSessionId(ctx.sessionId),
       taskId,
-      taskSignature: signature,
+      taskSignature: candidateSignature,
       workspacePath: ctx.workspacePath,
       userId: ctx.userId,
     };
@@ -2352,7 +2377,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       // here would silently lose the task (no worker anywhere executes it).
       logAudit("delegation_lease_backend_unavailable", {
         taskId,
-        taskSignature: signature,
+        taskSignature: candidateSignature,
         candidate,
         reason: acquisition.reason,
       }, { sessionId: ctx.sessionId, severity: "warn" });
@@ -2379,7 +2404,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       if (winner) {
         logAudit("delegation_result_reused", {
           taskId,
-          taskSignature: signature,
+          taskSignature: candidateSignature,
           candidate,
           reason: "task_lease_result_followed",
           winnerAgent: winner.agentName,
@@ -2408,7 +2433,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       }
       logAudit("delegation_result_reused", {
         taskId,
-        taskSignature: signature,
+        taskSignature: candidateSignature,
         candidate,
         reason: "task_lease_contended",
       }, { sessionId: ctx.sessionId, severity: "info" });
@@ -2709,7 +2734,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
           ? Math.max(120_000, Math.min(2 * claimVisibilityBudgetMs, 1_800_000))
           : 1_800_000,
       });
-      const sharedCtx = await formatSharedContextForPrompt(ctx.sessionId, { agentName: candidate, directMessages: messageClaim.messages });
+      const sharedCtx = await formatSharedContextForPrompt(ctx.sessionId, { agentName: candidate, directMessages: messageClaim.messages, resultsSince: turnStartMs(ctx) });
       const enrichedContext = sharedCtx
         ? `${sharedCtx}\n\n---\n\n${request.context ?? ""}`.trim()
         : request.context;
@@ -2869,6 +2894,8 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       let runComputedAggregateKeys: string[] = [];
       // The pages the run's views of the open browser tab reported (agent/sub-agent.ts viewedTabPages).
       let runViewedTabPages: string[] = [];
+      // Files the run saved without making them artifacts (agent/sub-agent.ts savedFiles).
+      let runSavedFiles: string[] = [];
 
       if (typeof runSubAgentWithStats === "function") {
         // Best of two for a deliverable at max effort (agent/best-of-two.ts): the orchestrator's own
@@ -2923,6 +2950,9 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
             : [];
           runViewedTabPages = Array.isArray(maybeResult.viewedTabPages)
             ? maybeResult.viewedTabPages.filter((page): page is string => typeof page === "string")
+            : [];
+          runSavedFiles = Array.isArray(maybeResult.savedFiles)
+            ? maybeResult.savedFiles.filter((path): path is string => typeof path === "string" && path.length > 0)
             : [];
           runLoopEnforced = maybeResult.loopEnforced;
           runWardenStop = maybeResult.wardenStop;
@@ -3021,6 +3051,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
           explicitVerdict: Boolean(parsedOutcome?.status),
           ...(runOwnFailedToolNames !== undefined ? { failedToolNames: runOwnFailedToolNames } : {}),
           ...(request.deliverable ? { deliverable: request.deliverable } : {}),
+          ...(runSavedFiles.length > 0 ? { savedFiles: runSavedFiles } : {}),
         },
       );
       // AN AGENT THAT ONLY READS THE OPEN TAB, WHICH SHOWED NO PAGE. In 71d42257 (E2E 2026-10-10)
@@ -3065,7 +3096,11 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
         // can adjust its next move.
         const narrativeOnly = isNarrativeOnlyDeliverableFailure(
           classification, output, request.task, stats, agentCfg, request.deliverable,
-          { artifacts, ...(runOwnFailedToolNames ? { failedToolNames: runOwnFailedToolNames } : {}) },
+          {
+            artifacts,
+            ...(runOwnFailedToolNames ? { failedToolNames: runOwnFailedToolNames } : {}),
+            ...(runSavedFiles.length > 0 ? { savedFiles: runSavedFiles } : {}),
+          },
         );
         if (sawOnlyBlankTab) {
           taskState.error = `Sub-agent '${candidate}' saw only an empty browser tab (about:blank): no page was open for it to read, and it cannot open one.`;
@@ -3839,7 +3874,10 @@ registerTool({
           taskId: node.id,
           agentName: node.agentName ?? hit.nodeId,
           content: summarizeText(hit.output, 1200),
-          ts: hit.completedAt,
+          // When it re-entered the channel, not when it first ran: the injected window holds this
+          // turn's results only (formatSharedContextForPrompt's resultsSince), and a node reused
+          // from an earlier run is as much this turn's as one it executes.
+          ts: new Date().toISOString(),
         });
         for (const [k, v] of Object.entries(extractFactsFromOutput(hit.output))) {
           await writeSharedFact(ctx.sessionId, k, v);
@@ -4861,7 +4899,7 @@ async function toolReachMarks(
 }
 
 /**
- * Per tool, up to three configured agents whose tools include it: within the caller's allowedAgents,
+ * Per tool, up to three configured agents whose tools include it: those the caller may delegate to,
  * never the caller, and in the order search_agents' engine (resolveAgentRouting) ranks them for the
  * query, the ones it did not rank after them in config order. Agents routing will not offer (an
  * open circuit breaker, no usable tool) are left out. One routing pass serves every tool.
@@ -4869,7 +4907,7 @@ async function toolReachMarks(
 async function rankedToolHolders(toolNames: readonly string[], query: string, ctx: ToolContext): Promise<Map<string, string[]>> {
   const caller = ctx.currentAgentName?.trim();
   const agents = Object.entries(getConfig().subAgents)
-    .filter(([name]) => name !== caller && (!ctx.allowedAgents || ctx.allowedAgents.includes(name)));
+    .filter(([name]) => name !== caller && agentPermitted(ctx.allowedAgents, name));
   const holdersOf = new Map(toolNames.map((tool) => [
     tool,
     agents.filter(([, cfg]) => (cfg.tools ?? []).includes(tool)).map(([name]) => name),
@@ -4993,6 +5031,66 @@ async function normalizeDelegatedTask(task: string, ctx: ToolContext): Promise<s
 
 // ─── delegate_to_agent ────────────────────────────────────────────────────────
 
+/**
+ * The tools a delegation's text names by their identifier that `agentName` does not hold and some
+ * other configured agent does, by their full names. A bridged tool is named by its own name as
+ * well: "pdf_stamp" names mcp__pdf__pdf_stamp. Empty for an agent that is not configured (an
+ * ephemeral agent's grant is made for its task) and for words no agent holds as a tool. `ignore`
+ * holds the swarm's own tools (delegating, discovery, memory, asking the user): "do not call
+ * delegate_to_agent" names no capability another agent would bring to the step.
+ */
+export function toolsNamedButNotHeld(
+  text: string,
+  agentName: string,
+  agents: Record<string, { tools?: string[] }>,
+  ignore: ReadonlySet<string> = new Set(),
+): string[] {
+  const own = agents[agentName];
+  if (!own) return [];
+  const held = new Set(own.tools ?? []);
+  const catalog = [...new Set(Object.values(agents).flatMap((cfg) => cfg.tools ?? []))].filter((tool) => !ignore.has(tool));
+  // snake_case identifiers standing on their own: not inside a file name, a path or a longer word.
+  const named = new Set(text.match(/(?<![\w./\\-])[a-z][a-z0-9]*(?:_{1,2}[a-z0-9]+)+(?![\w/\\-]|\.\w)/g) ?? []);
+  const missing = new Set<string>();
+  for (const name of named) {
+    const tools = catalog.filter((tool) => tool === name || tool.endsWith(`__${name}`));
+    if (tools.length === 0 || tools.some((tool) => held.has(tool))) continue;
+    for (const tool of tools) missing.add(tool);
+  }
+  return [...missing];
+}
+
+/**
+ * Hands a delegation back, before anything runs, when its text tells the agent to use tools that
+ * agent does not hold and another agent does. In session 2e243cb6 the orchestrator gave mail_agent
+ * "put the signature on the PDF with pdf_stamp, then send": mail_agent holds no PDF tool, attached
+ * the unsigned original, sent it, and reported the PDF signed. A tool's name reads the same in
+ * every language. Nothing ran, so this is no failed delegation: the caller gives the step that
+ * needs the tool to an agent that holds it. A tool no reachable agent holds hands nothing back.
+ */
+async function namedToolsHandBack(agentName: string, text: string, ctx: ToolContext): Promise<ToolResult | null> {
+  // Lazy: default-tools reads the tool registry this module registers into.
+  const { ALWAYS_AVAILABLE_MAIN_TOOL_NAMES } = await import("../agent/default-tools.js");
+  const { ORCHESTRATION_DISCOVERY_TOOL_NAMES } = await import("../agent/sub-agent-prompt-guidance.js");
+  const swarmOwn = new Set([...ORCHESTRATION_DISCOVERY_TOOL_NAMES, ...ALWAYS_AVAILABLE_MAIN_TOOL_NAMES]);
+  const missing = toolsNamedButNotHeld(text, agentName, getConfig().subAgents, swarmOwn);
+  if (missing.length === 0) return null;
+  const holders = await rankedToolHolders(missing, text, ctx);
+  const reachable = missing.filter((tool) => (holders.get(tool) ?? []).length > 0);
+  if (reachable.length === 0) return null;
+  const lines = reachable.map((tool) => `${tool} (held by ${holders.get(tool)!.join(", ")})`);
+  logAudit("guardrail_flagged", { type: "delegation_names_tools_not_held", agentName, tools: reachable }, { sessionId: ctx.sessionId, severity: "info" });
+  return {
+    success: false,
+    output: "",
+    error: `Not delegated, nothing ran: the task tells ${agentName} to use tools it does not hold: ${lines.join("; ")}. `
+      + `Give the step that needs them to an agent that holds them, and ${agentName} only what its own tools can do.`,
+    rejectedBeforeEffect: true,
+    // No agentName: no agent ran, and the frames read one as the agent whose attempt failed.
+    metadata: { delegationHandedBack: true, toolsNotHeld: reachable },
+  };
+}
+
 registerTool({
   name: "delegate_to_agent",
   description: "Delegate a task to a specialized sub-agent. When agentName is omitted the swarm's autonomous bidding system selects the best specialist — prefer this for tasks where the right specialist is not obvious. Provide agentName only when you already know from prior context exactly which specialist to use.",
@@ -5032,6 +5130,8 @@ registerTool({
     // agentName is now optional — omitting it triggers undirected swarm bidding
     const requestedAgentName = args["agentName"] ? String(args["agentName"]).trim() : "";
     let task = deriveDelegationTask(args);
+    // The task as the caller wrote it, for the tools it names (the English rewrite below may drop one).
+    const namingText = task;
     // The excerpts of this turn's attachments, when this call is the runtime's own dispatch on a
     // turn directed to an agent: handed over beside the arguments, which are kept long after the
     // excerpts' own note is pruned (ToolContext.delegationDocuments). They go before the call's own
@@ -5080,6 +5180,11 @@ registerTool({
     const fallbackAgents = fallbackValidation.valid.length > 0
       ? fallbackValidation.valid
       : undefined;
+
+    if (agentName && !ctx.delegationQuotesRequest) {
+      const handBack = await namedToolsHandBack(agentName, [namingText, ownContext ?? ""].join("\n"), ctx);
+      if (handBack) return handBack;
+    }
 
     const enrichedContext = agentName
       ? maybeEnrichServerDelegationContext(agentName, task, context)
@@ -5212,6 +5317,19 @@ function delegationBodiesAreNearDuplicate(a: Set<string>, b: Set<string>): boole
   return intersection / small.size >= 0.9;
 }
 
+/**
+ * Whether two bodies are the same calculation with other values, which can differ in nothing else. One
+ * figure makes no calculation: "at least 3 sources" and "at least 5", or "Part 1 of 4" and "Part 2 of 4"
+ * before the same request, are one piece of research.
+ */
+function calculateWithOtherValues(one: string, other: string): boolean {
+  const [a, b] = [one, other].map((normalized) => (normalized
+    .replace(/^\(?\d{1,2}[.):]\s/, "")
+    .replace(/(?<!\p{L})(?:part|slice|task|teil|aufgabe|abschnitt)\s*\d+(?:\s*(?:\/|of|von)\s*\d+)?/gu, "")
+    .match(/\p{Nd}+(?:[.,]\p{Nd}+)*/gu) ?? []).sort());
+  return a!.length > 1 && b!.length > 1 && a!.join(" ") !== b!.join(" ");
+}
+
 export function deduplicateRunnableDelegations<T extends { task: string; context?: string; agentName?: string; routingQuery?: string }>(
   tasks: T[],
 ): { kept: T[]; removed: number } {
@@ -5220,23 +5338,36 @@ export function deduplicateRunnableDelegations<T extends { task: string; context
   // identical bodies in the SAME lane are the same agent doing the same work -> collapse.
   // Identical bodies across DIFFERENT agents are preserved here: the source-sensitive cap
   // deliberately fans the canonical task to a RESEARCHER POOL for cross-check coverage.
-  const keptTokensByLane = new Map<string, Set<string>[]>();
+  const keptTokensByLane = new Map<string, Array<{ tokens: Set<string>; body: string }>>();
   const laneKept: Array<{ spec: T; tokens: Set<string> | null }> = [];
+  const calculations = new Set<string>();
   for (const taskSpec of tasks) {
+    // Two offers calculated with one sentence differ in their figures alone, a word or two of thirty: the
+    // second never ran, and the result did not say so. Only the same calculation is one too many.
+    if (taskSpec.agentName?.trim() === CALCULATOR_AGENT) {
+      const calculation = JSON.stringify([taskSpec.task.trim(), taskSpec.context?.trim() ?? ""]);
+      if (calculations.has(calculation)) continue;
+      calculations.add(calculation);
+      laneKept.push({ spec: taskSpec, tokens: null });
+      continue;
+    }
     const body = normalizeDelegationBodyForDedup(taskSpec.task);
     if (body.length < 120) {
       laneKept.push({ spec: taskSpec, tokens: null }); // too short to confidently call redundant — keep
       continue;
     }
-    const lane = taskSpec.agentName && taskSpec.agentName.trim()
-      ? `@${taskSpec.agentName.trim().toLowerCase()}`
+    const withContext = `${body} ${normalizeDelegationBodyForDedup(taskSpec.context ?? "")}`;
+    const named = Boolean(taskSpec.agentName?.trim());
+    const lane = named
+      ? `@${taskSpec.agentName!.trim().toLowerCase()}`
       : `~${normalizeDelegationBodyForDedup(taskSpec.routingQuery ?? "")}`;
-    const tokens = delegationBodyTokenSet(`${body} ${normalizeDelegationBodyForDedup(taskSpec.context ?? "")}`);
+    const tokens = delegationBodyTokenSet(withContext);
     const laneTokens = keptTokensByLane.get(lane) ?? [];
-    if (laneTokens.some((keptTokens) => delegationBodiesAreNearDuplicate(tokens, keptTokens))) {
+    // A slice that names nobody may be a calculation too, and is routed to the calculator then.
+    if (laneTokens.some((kept) => delegationBodiesAreNearDuplicate(tokens, kept.tokens) && (named || !calculateWithOtherValues(withContext, kept.body)))) {
       continue; // near-duplicate of an already-kept task in this lane
     }
-    laneTokens.push(tokens);
+    laneTokens.push({ tokens, body: withContext });
     keptTokensByLane.set(lane, laneTokens);
     laneKept.push({ spec: taskSpec, tokens });
   }

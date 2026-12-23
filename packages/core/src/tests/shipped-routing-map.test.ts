@@ -91,6 +91,38 @@ describe("the shipped orchestrator routing map", () => {
   });
 });
 
+/**
+ * THE MODEL DOES NOT CALCULATE. The instructions used to allow "quick calculations" in the reply and
+ * send "a calculation" to coder two paragraphs later. Now one bullet sends every one to calculator.
+ */
+describe("the shipped map sends every calculation to the calculator", () => {
+  const TOOL = "mcp__calc__run_calculation";
+  const instructions = (): string => (JSON5.parse(readFileSync(PLATFORM_SHARD, "utf8")) as { agents: { mainAssistant: { customInstructions: string } } })
+    .agents.mainAssistant.customInstructions;
+
+  it("in one bullet, and no other bullet names a calculation", () => {
+    const naming = routingBullets().filter((bullet) => /\bcalculation/i.test(bullet));
+    expect(naming).toHaveLength(1);
+    expect(routedAgents(naming[0]!)[0]).toBe("calculator");
+  });
+
+  it("and no longer lets the reply work one out", () => {
+    expect(instructions()).not.toMatch(/quick calculation/i);
+    expect(instructions()).toMatch(/A NUMBER THAT HAS TO BE WORKED OUT IS NEVER YOURS TO WORK OUT/);
+  });
+
+  it("the calculator holds the service and nothing that reads the web or writes a file", () => {
+    expect(agents["calculator"]?.tools).toEqual([TOOL, "read_shared_facts", "share_finding"]);
+    expect(agents["calculator"]?.systemPrompt).toContain(TOOL);
+  });
+
+  it("the specialists that write figures into their own results hold it too", () => {
+    for (const name of ["researcher", "evidence_analyst", "data_analyst", "content_writer", "chart_designer", "document_editor", "paper_author", "browser_agent"]) {
+      expect(agents[name]?.tools, name).toContain(TOOL);
+    }
+  });
+});
+
 describe("the sandbox's own agents know it has no Office library", () => {
   // The same fact where those agents read it: a coder handed a Word file anyway spent its
   // iterations on `pip install python-docx` against a sandbox without network.

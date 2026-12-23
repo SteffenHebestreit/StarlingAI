@@ -19,6 +19,12 @@ import {
   previousQuestion,
   languageIsUndetermined,
   classifyFrontDesk,
+  askFrontDesk,
+  buildFormOfAddressMessages,
+  parseFormOfAddress,
+  buildReceptionistWordingMessages,
+  parseReceptionistConfidence,
+  receptionistEscalated,
   runReceptionist,
 } from "../agent/receptionist.js";
 import {
@@ -199,6 +205,197 @@ describe("receptionist — micro-call", () => {
     const control = await runReceptionist("write me a short poem", { complete: async () => ESCALATE_SENTINEL });
     expect(control.handled).toBe(false);
     expect(control.escalateReason).toBe("model-escalated");
+  });
+
+  it("hands on when the model writes the hand-on word without its brackets, and never sends it as the reply", async () => {
+    // Harness lab 2026-12-21: "ESCALATE" alone came back for three of thirteen confirmations and reached the person.
+    for (const reply of ["ESCALATE", " ESCALATE\n", "[ESCALATE]", "**ESCALATE**", "ESCALATE.", "<ESCALATE/>", "ESCALATED"]) {
+      const r = await runReceptionist("ja, passt so, leg sie bitte an", { complete: async () => reply });
+      expect(r, JSON.stringify(reply)).toEqual({ handled: false, escalateReason: "model-escalated" });
+      expect(receptionistEscalated(reply, false), JSON.stringify(reply)).toBe(true);
+      expect(parseReceptionistConfidence(`${reply}\nCONFIDENCE: high`).confident, JSON.stringify(reply)).toBe(false);
+    }
+    // Control: the word in lower case, or inside another word, is an ordinary answer.
+    for (const reply of ["No need to escalate anything, happy to chat!", "Kein Grund zur DEESCALATE-Übung, alles gut!"]) {
+      expect(await runReceptionist("hi", { complete: async () => reply }), JSON.stringify(reply)).toEqual({ handled: true, response: reply });
+      expect(receptionistEscalated(reply, false), JSON.stringify(reply)).toBe(false);
+    }
+    expect(parseReceptionistConfidence("Hallo! Schön, dass du da bist.\nCONFIDENCE: high")).toEqual({ confident: true, answer: "Hallo! Schön, dass du da bist." });
+  });
+
+  describe("the reply is worded by a call of its own", () => {
+    const FIRST = "Mir geht es gut. Wie kann ich Ihnen helfen?";
+    const WORDED = "Mir geht's gut, danke! Und dir?";
+    /** A desk model: `first` to the deciding prompt, `second` to the wording prompt (an Error is thrown). */
+    function desk(first: string, second: string | Error) {
+      const asked: string[] = [];
+      const complete = async (messages: Array<{ content: unknown }>) => {
+        const wording = messages[0]!.content === buildReceptionistWordingMessages("Hallo, wie geht's dir?")[0]!.content;
+        asked.push(wording ? "wording" : "decision");
+        const reply = wording ? second : first;
+        if (reply instanceof Error) throw reply;
+        return reply;
+      };
+      return { asked, complete };
+    }
+    const run = (d: ReturnType<typeof desk>, more = {}) => runReceptionist("Hallo, wie geht's dir?", { complete: d.complete, personaLines: [], ...more });
+
+    it("sends the second call's reply, not the first one's", async () => {
+      const d = desk(FIRST, WORDED);
+      expect(await run(d)).toEqual({ handled: true, response: WORDED });
+      expect(d.asked).toEqual(["decision", "wording"]);
+    });
+
+    it("spends no second call on a message the first hands on", async () => {
+      const d = desk(ESCALATE_SENTINEL, WORDED);
+      expect(await run(d)).toEqual({ handled: false, escalateReason: "model-escalated" });
+      expect(d.asked).toEqual(["decision"]);
+    });
+
+    it("lets the second call hand on what the first would have answered", async () => {
+      for (const second of [ESCALATE_SENTINEL, "ESCALATE", ""]) {
+        expect(await run(desk(FIRST, second)), JSON.stringify(second)).toEqual({ handled: false, escalateReason: "model-escalated" });
+      }
+    });
+
+    it("keeps the first reply when the second call fails", async () => {
+      expect(await run(desk(FIRST, new Error("model server gone")))).toEqual({ handled: true, response: FIRST });
+    });
+
+    it("does not reword an answer the checks refuse, so a harmless second reply cannot hide it", async () => {
+      const long = desk("Ich kann dir bei vielem helfen. ".repeat(20), WORDED);
+      expect(await run(long)).toEqual({ handled: false, escalateReason: "response-too-long" });
+      const specifics = desk("The Acme Pro plan costs 90 EUR per year and was last updated in 2026.", WORDED);
+      expect(await run(specifics)).toEqual({ handled: false, escalateReason: "asserts-specifics" });
+      expect([...long.asked, ...specifics.asked]).toEqual(["decision", "decision"]);
+    });
+
+    it("leaves a confidence attempt at one call: it also answers what the wording prompt may not", async () => {
+      const d = desk("Zwölf.\nCONFIDENCE: high", WORDED);
+      expect(await run(d, { confidenceAttempt: true })).toEqual({ handled: true, response: "Zwölf." });
+      expect(d.asked).toEqual(["decision"]);
+    });
+
+    it("passes the signal of a decision that may be called off to both calls", async () => {
+      const signals: Array<AbortSignal | undefined> = [];
+      const { signal } = new AbortController();
+      await askFrontDesk("hi", { complete: async (_m, s) => { signals.push(s); return "Hallo!"; }, promptOptions: {}, maxChars: 400, signal });
+      expect(signals).toEqual([signal, signal]);
+    });
+
+    describe("the form of address in a conversation under way", () => {
+      const EARLIER = ["Können Sie mir das Protokoll zusammenfassen?", "und als PDF"];
+      const FORMAL_LINE = "Address the user formally (Sie, Ihnen, vous), also when you return a wish.";
+      const INFORMAL_LINE = "Address the user informally (du, dir, tu), also when you return a wish.";
+      const MESSAGE_LINE = "If the user's message addresses you formally (Sie, Ihnen, vous)";
+      /** A desk that answers the message, with `form` to the question about the form (an Error is thrown). */
+      function deskInConversation(form: string | Error, decision = "Dir auch!") {
+        const prompts: string[] = [];
+        const calls: Array<"decision" | "form" | "wording"> = [];
+        const complete = async (messages: Array<{ content: unknown }>) => {
+          const system = String(messages[0]!.content);
+          prompts.push(messages.map((m) => String(m.content)).join("\n"));
+          if (system === buildFormOfAddressMessages("x", EARLIER)[0]!.content) {
+            calls.push("form");
+            if (form instanceof Error) throw form;
+            return form;
+          }
+          const wording = system.startsWith("You are an AI assistant. The user's message is a greeting");
+          calls.push(wording ? "wording" : "decision");
+          return wording ? (system.includes(FORMAL_LINE) ? "Ihnen auch einen schönen Abend!" : "Dir auch einen schönen Abend!") : decision;
+        };
+        return { prompts, calls, complete };
+      }
+      const ask = (d: ReturnType<typeof deskInConversation>, more = {}) =>
+        runReceptionist("Schönen Abend noch!", { complete: d.complete, personaLines: [], earlierUserWords: EARLIER, ...more });
+
+      it("answers someone who has said Sie formally, though this message shows no form", async () => {
+        const d = deskInConversation("EARLIER: FORMAL\nLAST: NONE");
+        expect(await ask(d)).toEqual({ handled: true, response: "Ihnen auch einen schönen Abend!" });
+        expect(d.calls).toEqual(["decision", "form", "wording"]);
+      });
+
+      it("asks while the first call decides, so the reply does not wait for one after the other", async () => {
+        const started: string[] = [];
+        let decide = (_reply: string): void => {};
+        const complete = (messages: Array<{ content: unknown }>): Promise<string> => {
+          const system = String(messages[0]!.content);
+          if (system === buildFormOfAddressMessages("x", EARLIER)[0]!.content) { started.push("form"); return Promise.resolve("EARLIER: FORMAL\nLAST: NONE"); }
+          if (system.includes(FORMAL_LINE)) { started.push("wording"); return Promise.resolve("Ihnen auch!"); }
+          started.push("decision");
+          return new Promise((resolve) => { decide = resolve; });
+        };
+        const reply = askFrontDesk("Schönen Abend noch!", { complete, promptOptions: {}, maxChars: 400, earlierUserWords: EARLIER });
+        await vi.waitFor(() => expect(started).toContain("form"));
+        expect(started).not.toContain("wording");
+        decide("Dir auch!");
+        expect(await reply).toBe("Ihnen auch!");
+      });
+
+      it("tells the wording prompt one form, not a rule to apply", async () => {
+        const lines = async (form: string) => { const d = deskInConversation(form); await ask(d); return [FORMAL_LINE, INFORMAL_LINE, MESSAGE_LINE].map((line) => d.prompts.at(-1)!.includes(line)); };
+        expect(await lines("EARLIER: FORMAL\nLAST: NONE")).toEqual([true, false, false]);
+        expect(await lines("EARLIER: FORMAL\nLAST: INFORMAL")).toEqual([false, true, false]);
+      });
+
+      it("goes by the message alone when the question fails or its answer cannot be read", async () => {
+        for (const form of ["", "They say Sie.", "FORMAL", "LAST: NONE", "FORMAL, not INFORMAL: they say Sie, so FORMAL", new Error("model server gone")]) {
+          const d = deskInConversation(form);
+          expect(await ask(d), String(form)).toEqual({ handled: true, response: "Dir auch einen schönen Abend!" });
+          expect(d.prompts.at(-1), String(form)).toContain(MESSAGE_LINE);
+        }
+      });
+
+      it("lets the last message decide, then the earlier ones; no form at all is informal", () => {
+        const table: Array<[string, string, string]> = [
+          ["FORMAL", "NONE", "formal"], ["INFORMAL", "NONE", "informal"], ["NONE", "NONE", "informal"],
+          ["FORMAL", "INFORMAL", "informal"], ["INFORMAL", "FORMAL", "formal"], ["NONE", "FORMAL", "formal"],
+        ];
+        for (const [earlier, last, expected] of table) expect(parseFormOfAddress(`EARLIER: ${earlier}\nLAST: ${last}`), `${earlier}/${last}`).toBe(expected);
+        // As the model also writes it: without the labels, in bold, in lower case.
+        for (const answer of ["FORMAL\nNONE", "**EARLIER:** FORMAL\n**LAST:** NONE", "Earlier messages: formal\nLast message: none"]) expect(parseFormOfAddress(answer), answer).toBe("formal");
+      });
+
+      it("shows the earlier messages to that question only: the reply must not take up what they were about", async () => {
+        const d = deskInConversation("EARLIER: FORMAL\nLAST: NONE");
+        await ask(d);
+        const about = (call: "decision" | "form" | "wording") => d.prompts[d.calls.indexOf(call)]!;
+        expect([about("decision"), about("wording")].join()).not.toContain("Protokoll");
+        expect(about("form")).toContain("EARLIER MESSAGES:\n1. Können Sie mir das Protokoll zusammenfassen?\n2. und als PDF\n\nLAST MESSAGE:\nSchönen Abend noch!");
+      });
+
+      it("asks nothing when there are no earlier messages, and words nothing when the desk hands the message on", async () => {
+        const first = deskInConversation("EARLIER: FORMAL\nLAST: NONE");
+        await ask(first, { earlierUserWords: [] });
+        expect(first.calls).toEqual(["decision", "wording"]);
+        const handedOn = deskInConversation("EARLIER: FORMAL\nLAST: NONE", ESCALATE_SENTINEL);
+        expect((await ask(handedOn)).handled).toBe(false);
+        expect(handedOn.calls).not.toContain("wording");
+        // A confidence attempt has no wording call to tell the form to.
+        const attempt = deskInConversation("EARLIER: FORMAL\nLAST: NONE", "Zwölf.\nCONFIDENCE: high");
+        await ask(attempt, { confidenceAttempt: true });
+        expect(attempt.calls).toEqual(["decision"]);
+      });
+    });
+
+    it("tells only the wording prompt how to address the user", () => {
+      // In the deciding prompt this line cost up to a third of the hand-ons (askFrontDesk).
+      const text = (messages: Array<{ content: unknown }>) => String(messages[0]!.content);
+      for (const confidenceAttempt of [false, true]) {
+        expect(text(buildReceptionistMessages("hi", { confidenceAttempt, address: "formal" }))).not.toMatch(/address|informal/i);
+      }
+      expect(text(buildReceptionistWordingMessages("hi"))).toContain("If the user's message addresses you formally (Sie, Ihnen, vous), address them formally too, also when you return a wish. Otherwise use the informal form (du, tu).");
+    });
+
+    it("gives the wording prompt the language, framing, name, context and question the desk has", () => {
+      const messages = buildReceptionistWordingMessages("ok", {
+        conversationLanguage: "English", personaLines: ["You greet for a herb shop."], assistantName: "Mira",
+        memoryCapsule: "- likes sage tea", previousReply: "Done. Shall I also water them?",
+      });
+      const system = String(messages[0]!.content);
+      for (const part of ["Reply in ENGLISH", "You greet for a herb shop.", 'you are "Mira"', "- likes sage tea", ESCALATE_SENTINEL]) expect(system).toContain(part);
+      expect(messages[1]!.content).toBe('[The assistant had just asked: "Shall I also water them?"]\n\nok');
+    });
   });
 
   it("escalates a fast-lane answer that asserts external-world specifics (structural belt)", async () => {

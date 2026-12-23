@@ -120,6 +120,12 @@ export function bannerLeadsInGerman(answer: string, userMessage = ""): boolean {
   return defaultReplyLanguage().trim().toLowerCase() === "german";
 }
 
+/** Whether an answer went out with one of the notes below that say nothing was looked up for it. Each note has
+ *  one of these in either language, and the notes themselves are not added twice by them. */
+export function carriesUnverifiedCaveat(answer: string): boolean {
+  return /NICHT mit aktuellen Online-Quellen|NOT verified against live web sources|did not finish normally|NICHT abgerufen|NOT fetched this turn/.test(answer);
+}
+
 /**
  * Prepend a clear "unverified" banner to a source-sensitive answer that was
  * produced WITHOUT any research evidence (the model declined to delegate after
@@ -230,6 +236,37 @@ export function prependPlanStepsNotRunCaveat(text: string, stepDescriptions: rea
     + "Was diese Antwort als geprüft, verifiziert oder bestätigt bezeichnet, ist durch diese Schritte NICHT belegt.";
   const en = `> ⚠️ **Not everything was checked** — planned steps did not run${enList}. `
     + "Anything this answer calls checked, verified or confirmed is NOT backed by those steps.";
+  const german = bannerLeadsInGerman(text);
+  const caveat = german
+    ? `${de}\n> _(${en.replace(/^> /, "")})_`
+    : `${en}\n> _(${de.replace(/^> /, "")})_`;
+  return `${caveat}\n\n${text.trim()}`;
+}
+
+const QA_FLAWS_SHOWN_MAX_CHARS = 400;
+
+/**
+ * Caveat for an answer a QA verdict failed and nothing repaired: the text that ships is the very
+ * text the verdict judged (QaDeliveryResult.shippedFlaws), so the user reads the objection before
+ * the claims it is about. Session 2e243cb6 shipped "signed and sent" over an unsigned attachment:
+ * the verdict had named it, the rewrite was withheld, and the answer said nothing.
+ *
+ * It reports the objection, it does not endorse it: the verdict also fails correct answers (with
+ * the sources it failed 3 of 30 in qa:verdict-eval, 2026-12-09; E2E 2026-10-12 failed a correct
+ * total on the reviewer's own sum). So the verdict's words are quoted, one line, cut at a
+ * word, and the user is asked to check, not told the answer is wrong. Same bilingual shape and
+ * sentinel dedup as prependUnverifiedQaCaveat. Pure.
+ */
+export function prependQaFailedCaveat(text: string, flaws: string): string {
+  if (text.includes("the quality check objected to this answer")) return text;
+  const oneLine = flaws.replace(/\s+/g, " ").trim();
+  const head = oneLine.slice(0, QA_FLAWS_SHOWN_MAX_CHARS);
+  const lastBreak = head.search(/\s\S*$/);
+  const named = oneLine.length <= QA_FLAWS_SHOWN_MAX_CHARS ? oneLine : `${lastBreak > 0 ? head.slice(0, lastBreak) : head}…`;
+  const de = `> ⚠️ **Prüfung nicht bestanden** — die Qualitätsprüfung hat diese Antwort beanstandet, und die Beanstandung wurde nicht ausgeräumt${named ? `: „${named}“` : ""}. `
+    + "Prüfe die betroffenen Angaben, bevor du dich auf sie verlässt.";
+  const en = `> ⚠️ **Check failed** — the quality check objected to this answer, and the objection was not resolved${named ? `: “${named}”` : ""}. `
+    + "Check the affected statements before you rely on them.";
   const german = bannerLeadsInGerman(text);
   const caveat = german
     ? `${de}\n> _(${en.replace(/^> /, "")})_`

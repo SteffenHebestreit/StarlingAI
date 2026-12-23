@@ -10,14 +10,15 @@
  *                 Scores written to node.communityId; enables cluster-aware
  *                 outlier analysis and batch topic grouping.
  *
- *   similarity  — every 30 min, builds SIMILAR_TO edges for MemoryRecord nodes
- *                 that have embeddings but no similarity links yet.
+ *   similarity  — every 30 min, builds SIMILAR_TO edges for the MemoryRecord nodes
+ *                 written in the last 24 hours; the first run of a gateway takes all.
  *                 Drives outlier detection (isolated nodes) and rerank peerCount.
  *
  * All jobs degrade silently when MemGraph is unavailable.
  */
 
 import { createCronJob } from "./scheduler.js";
+import { ensureGraphVectorIndex } from "../db/graph-schema.js";
 import {
   graphUpdateCentrality,
   graphUpdateCommunities,
@@ -61,15 +62,18 @@ export function startGraphJobs(): void {
   );
 
   // ── Similarity links — every 30 min at :02 and :32 ──────────────────────
-  // Incremental: only processes nodes written since the last run (those
-  // without existing SIMILAR_TO edges are the natural candidates since
-  // the query filters by embedding IS NOT NULL AND updatedAt > cutoff).
+  // Incremental: nodes written in the last 24 hours. The first run takes every node, so
+  // those from before the index existed, or from a longer outage, are linked too.
+  let linkedAll = false;
   createCronJob(
     "2,32 * * * *",
     "graph-similarity",
     "Build SIMILAR_TO edges for recently-written MemoryRecord nodes via vector_search",
     async () => {
-      const created = await graphBuildSimilarityLinks();
+      // The embedding model may have been away at boot, or be another one by now.
+      if (!(await ensureGraphVectorIndex())) return;
+      const created = await graphBuildSimilarityLinks({ all: !linkedAll });
+      linkedAll = true;
       if (created > 0) {
         log.info({ created }, "Similarity link job complete");
       }

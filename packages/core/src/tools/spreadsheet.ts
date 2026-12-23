@@ -6,13 +6,14 @@
  *
  * Powered by SheetJS (xlsx package).
  */
-import { existsSync, statSync } from "node:fs";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { writeFile, mkdir } from "node:fs/promises";
 import { dirname, extname } from "node:path";
 import * as XLSX from "xlsx";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import { overwriteRefusal, resolvePathWithinWorkspace } from "./workspace-path.js";
+import { readWorkspaceFileOrUpload } from "./workspace-or-upload.js";
 import { guardPath } from "./filesystem.js";
 import { MAX_TOOL_RESULT_CHARS } from "./result-shaping.js";
 
@@ -165,22 +166,22 @@ registerTool({
       return fail("path must be within the workspace");
     }
 
-    if (!existsSync(resolved)) return fail(`File not found: ${inputPath}`);
-    const stat = statSync(resolved);
-    if (stat.isDirectory()) return fail("path is a directory, not a file");
-    if (stat.size > MAX_FILE_BYTES) {
-      return fail(`File too large (${stat.size} bytes > ${MAX_FILE_BYTES} byte limit)`);
-    }
-
     const ext = extname(resolved).toLowerCase();
     if (!SUPPORTED_READ_EXTENSIONS.has(ext)) {
       return fail(`Unsupported file type: ${ext}. Supported: ${[...SUPPORTED_READ_EXTENSIONS].join(", ")}`);
     }
+    // A sheet the person sent in the chat is an upload, on no disk under the object store.
+    const input = await readWorkspaceFileOrUpload(inputPath, ctx.workspacePath, { maxBytes: MAX_FILE_BYTES });
+    if (!input.ok) {
+      if (input.reason === "directory") return fail("path is a directory, not a file");
+      if (input.reason === "too_large") return fail(`File too large (${input.size} bytes > ${MAX_FILE_BYTES} byte limit)`);
+      if (input.reason === "protected") return fail("path must be a non-protected file within the workspace");
+      return fail(`File not found: ${inputPath}`);
+    }
 
     let workbook: XLSX.WorkBook;
     try {
-      const buffer = await readFile(resolved);
-      workbook = XLSX.read(buffer, { type: "buffer", cellDates: true });
+      workbook = XLSX.read(input.bytes, { type: "buffer", cellDates: true });
     } catch (err) {
       log.error({ err, relativePath }, "spreadsheet_read: failed to parse file");
       return fail(`Failed to parse spreadsheet: ${String(err)}`);

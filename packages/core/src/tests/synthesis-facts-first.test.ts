@@ -42,3 +42,35 @@ describe("buildFactsFirstSynthesisMessages", () => {
     expect(joined).not.toContain("Page state");
   });
 });
+
+// Session 16e82a27: a plan step's synthesis, without the rest of the plan, built the next step's web app.
+describe("buildFactsFirstSynthesisMessages with the run's context", () => {
+  const task = "STEP s1 — research\n\n[USER'S OWN WORDS] Recherchiere die Fragen und baue dann die App.";
+  const findings = "- Die Prüfung hat 39 Fragen (Source: example.test)";
+  const context = "THE REST OF THE PLAN — Do only your STEP.\n- s2 (content_writer): build the app";
+  const CLOSING = "Write the complete final answer now.";
+
+  it("puts the context after the findings, right before the closing line, and says to answer only the own step", () => {
+    const [system, user] = buildFactsFirstSynthesisMessages(task, findings, context).map((m) => String(m.content));
+    expect(user!.startsWith(`TASK:\n${task}\n\nCURATED FINDINGS`)).toBe(true);
+    expect(user!.endsWith(`${findings}\n\nContext:\n${context}\n\n${CLOSING}`)).toBe(true);
+    expect(system).toContain("answer only your own step: do not do their part");
+  });
+
+  it("is the prompt it always was when the run had no context", () => {
+    const without = buildFactsFirstSynthesisMessages(task, findings);
+    expect(buildFactsFirstSynthesisMessages(task, findings, "  \n ")).toEqual(without);
+    expect(String(without[0]!.content)).not.toContain("own step");
+    expect(String(without[1]!.content)).toBe(`TASK:\n${task}\n\nCURATED FINDINGS (already gathered + verified this run — your source material):\n${findings}\n\n${CLOSING}`);
+  });
+
+  it("keeps the head of a long context and says it was clipped", () => {
+    const head = "THE REST OF THE PLAN — Do only your STEP.";
+    const user = String(buildFactsFirstSynthesisMessages("t", findings, `${head}${"x".repeat(5_000)}`)[1]!.content);
+    const block = user.slice(user.indexOf("Context:\n"));
+    expect(block.startsWith(`Context:\n${head}`)).toBe(true);
+    expect(block).toContain("…(context clipped)");
+    expect(block.length).toBeLessThan(2_600);
+    expect(block.endsWith(CLOSING)).toBe(true);
+  });
+});

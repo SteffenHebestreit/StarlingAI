@@ -60,6 +60,7 @@ import { turnSteeringManager, unconsumedSteeringOf, type SteeringMessage } from 
 import { HUMAN_WAIT_RECHECK_MS, trackHumanWaits, userInputBroker, type UserInputCaller } from "../agent/user-input-broker.js";
 import { clampUserInputTimeoutMs } from "../agent/user-input.js";
 import { typedUserWords } from "../agent/delegation-user-words.js";
+import { readSpokenTurn } from "../agent/spoken-turn.js";
 import { isKnownAgentName } from "../agent/directive-agent.js";
 import { catalogAgentRunRefusal } from "../agent/full-scope-agent-floor.js";
 import { liveSessionOwnerRole } from "../agent/turn-role.js";
@@ -1023,6 +1024,8 @@ export class RpcConnection implements AccountConnection {
         if (liveChatTurns.has(requestId)) throw new Error(`requestId ${requestId} is already in use by a running turn`);
         // The browser's time zone: a time of day the person names is theirs (runtime/user-time.ts).
         const userTimeZone = validTimeZone(params["timeZone"]);
+        // A message spoken in a conversation whose answers are read aloud (agent/spoken-turn.ts).
+        const spoken = readSpokenTurn(params["spoken"], params["heardReply"], sessionId);
         const enableThinkingRaw = params["enableThinking"];
         const enableThinking: boolean | undefined =
           enableThinkingRaw === true || enableThinkingRaw === "true" ? true :
@@ -1535,6 +1538,8 @@ export class RpcConnection implements AccountConnection {
           userWords: runMatch
             ? undefined
             : typedUserWords(message, displayContent, (typed) => parseOverrideFlags(typed).clean),
+          // Nor did they speak a scene's template.
+          ...(spoken && !runMatch ? { spoken } : {}),
           userAttachments,
           signal: ac.signal,
           allowedAgents: effectiveAllowedAgents,

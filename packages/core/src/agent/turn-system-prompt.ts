@@ -33,6 +33,7 @@ import {
   looksLikeComposedGuideRequest,
 } from "./deliverable-intent.js";
 import { buildTurnReplyLanguageInstruction, isFirstUserTurn, messageHasOwnLanguage } from "./reply-language.js";
+import { spokenTurnGuidance } from "./spoken-turn.js";
 import {
   timedPhase,
   measurePrompt,
@@ -146,6 +147,16 @@ export function buildDirectiveAgentPrompt(agentName: string): string {
   return `The user directed this request to the agent ${name} (--agent). Delegate it to that agent with delegate_to_agent `
     + `(agentName ${name}), passing the request in full; do not answer it yourself and do not route it to another agent. `
     + "Then answer the user from its result.";
+}
+
+/** The facts the person had the assistant remember, as a turn is shown them; "" where they cannot be read:
+ *  recall_context still covers them. */
+export function durableFactsOf(session: Pick<AgentSession, "getWorkspacePath">): string {
+  try {
+    return buildMemoryCapsule(session.getWorkspacePath(), 600);
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -312,6 +323,8 @@ export async function assembleTurnSystemMessages(
         userWords: currentRequestContext()?.userWords,
       })
       : messageHasOwnLanguage(userMessage) ? "" : buildTurnReplyLanguageInstruction(userMessage);
+    // On every iteration, as any of them can be the one that writes the answer the person hears.
+    const spokenGuidance = spokenTurnGuidance(currentRequestContext()?.spoken);
     // Memory guidance and procedural-skill guidance are independent and each do a
     // query embedding, so run them concurrently instead of serially on time-to-first
     // -LLM-call. (formatFlowMemoryGuidance above is synchronous — it stays out of the
@@ -423,10 +436,7 @@ export async function assembleTurnSystemMessages(
     // skills still come on demand via recall_context.
     let contextRecallDigest = "";
     if (iterationCount === 0 && leanContextInjection) {
-      let durableCapsule = "";
-      try {
-        durableCapsule = buildMemoryCapsule(session.getWorkspacePath(), 600);
-      } catch { /* no capsule → recall_context still covers it */ }
+      const durableCapsule = durableFactsOf(session);
       const parts: string[] = [];
       if (durableCapsule.trim()) {
         parts.push(
@@ -592,6 +602,7 @@ export async function assembleTurnSystemMessages(
     ];
     const buildTurnGuidance = (): LLMMessage[] => [
       ...(languageAndIdentityGuidance ? [{ role: "system" as const, content: languageAndIdentityGuidance }] : []),
+      ...(spokenGuidance ? [{ role: "system" as const, content: spokenGuidance }] : []),
       ...(priorEvidenceFollowUpPrompt ? [{ role: "system" as const, content: priorEvidenceFollowUpPrompt }] : []),
       ...(sessionEvidenceReuseNudge ? [{ role: "system" as const, content: sessionEvidenceReuseNudge }] : []),
       ...(dynamicGuidance ? [{ role: "system" as const, content: dynamicGuidance.prompt }] : []),
@@ -650,6 +661,7 @@ export async function assembleTurnSystemMessages(
         temporal: temporalContext.length,
         dynamicGuidance: dynamicGuidance?.prompt.length ?? 0,
         languageIdentity: languageAndIdentityGuidance.length,
+        spoken: spokenGuidance.length,
         flow: flowGuidance.length,
         skill: skillGuidance.length,
         userModel: userModelGuidance.length,

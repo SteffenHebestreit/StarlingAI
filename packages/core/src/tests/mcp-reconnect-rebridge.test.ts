@@ -74,6 +74,8 @@ describe("an MCP server reconnected after a failed call is bridged again", () =>
   let registry: typeof import("../mcp/registry.js");
   let tools: typeof import("../tools/registry.js");
   let resetConfig: () => void;
+  let getStatus: typeof import("../runtime/status.js").getRuntimeStatusSnapshot;
+  const mcpStatus = () => getStatus().components.find((component) => component.name === "mcp");
   let clock = Date.UTC(2026, 9, 9, 12);
 
   const writeConfig = (servers: Record<string, { autoStart: boolean }>, autoReconnect = true) => {
@@ -131,6 +133,7 @@ describe("an MCP server reconnected after a failed call is bridged again", () =>
     registry = await import("../mcp/registry.js");
     tools = await import("../tools/registry.js");
     ({ resetConfigForTests: resetConfig } = await import("../config/loader.js"));
+    ({ getRuntimeStatusSnapshot: getStatus } = await import("../runtime/status.js"));
     // The playwright guard imports the web tools on its first call; load them here, once.
     await import("../tools/web.js");
   });
@@ -237,6 +240,83 @@ describe("an MCP server reconnected after a failed call is bridged again", () =>
     expect(live("reader")).toBeUndefined();
     expect(old.disconnects).toBe(1);
     expect(bridged("playwright")).toEqual(playwrightBefore);
+  });
+
+  it("tries a server that did not come back again later, as one that was missing at boot", async () => {
+    // One call that met the calculation service during its restart took its tools away until the next
+    // gateway start: the teardown had unregistered them, and only a call of theirs reconnects.
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(clock += 60_000);
+    fake.queued["reader"] = [async () => { throw new Error("connect ECONNREFUSED"); }];
+    blip("reader");
+    expect(await call("mcp__reader__read_page")).toMatchObject({ success: false });
+    expect(mcpStatus()).toMatchObject({ healthy: false });
+
+    clock += 5 * 60_000;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+
+    expect(bridged("reader")).toEqual(names("reader", fake.USUAL["reader"]!));
+    expect(mcpStatus()).toMatchObject({ healthy: true });
+  });
+
+  it("tries it again within the first interval although another server has been failing for long", async () => {
+    // One timer serves every missing server. With the one of a server that never came back at five
+    // minutes, the calculation service was left out as long after a restart of seconds.
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(clock += 60_000);
+    const refused = async (): Promise<string[]> => { throw new Error("connect ECONNREFUSED"); };
+    await registry.shutdownMcpServers();
+    fake.queued["playwright"] = Array.from({ length: 20 }, () => refused);
+    await registry.syncMcpServers();
+    // Tried again after 0:30, 1:30, 3:30, 7:30, 12:30 and 17:30, and next at 22:30.
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    clock += 30 * 60_000;
+    expect(bridged("playwright")).toEqual([]);
+
+    fake.queued["reader"] = [refused];
+    blip("reader");
+    expect(await call("mcp__reader__read_page")).toMatchObject({ success: false });
+    expect(bridged("reader")).toEqual([]);
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect(bridged("reader")).toEqual(names("reader", fake.USUAL["reader"]!));
+  });
+
+  it("connects one configured server alone, and says when it could not", async () => {
+    await registry.shutdownMcpServers();
+    const before = fake.made.length;
+
+    expect(await registry.connectConfiguredMcpServer("reader", "for a test")).toBe(true);
+    expect(fake.made.slice(before).map((conn) => conn.serverName)).toEqual(["reader"]);
+    expect(bridged("reader")).toEqual(names("reader", fake.USUAL["reader"]!));
+    expect(bridged("playwright")).toEqual([]);
+
+    fake.queued["playwright"] = [async () => { throw new Error("spawn ENOENT"); }];
+    expect(await registry.connectConfiguredMcpServer("playwright", "for a test")).toBe(false);
+    expect(mcpStatus()).toMatchObject({ healthy: false });
+  });
+
+  it("a process with one server connected alone tries that one again, and never starts the others", async () => {
+    // The harness lab connects the calculation service and nothing else. One call that met its restart
+    // had the lab start the gateway's browser as well, half a minute later (review, 2026-12-22).
+    await registry.shutdownMcpServers();
+    expect(await registry.connectConfiguredMcpServer("reader", "for a test")).toBe(true);
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(clock += 60_000);
+    const before = fake.made.length;
+    fake.queued["reader"] = [async () => { throw new Error("connect ECONNREFUSED"); }];
+    blip("reader");
+    expect(await call("mcp__reader__read_page")).toMatchObject({ success: false });
+    clock += 5 * 60_000;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+
+    expect(bridged("reader")).toEqual(names("reader", fake.USUAL["reader"]!));
+    expect(bridged("playwright")).toEqual([]);
+    expect(new Set(fake.made.slice(before).map((conn) => conn.serverName))).toEqual(new Set(["reader"]));
+    expect(mcpStatus()).toMatchObject({ healthy: true });
   });
 
   it.each([

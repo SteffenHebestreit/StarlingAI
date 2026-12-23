@@ -27,6 +27,10 @@ export const TURN_STATUS = {
     de: "Ich höre mit weiteren Aufrufen auf und bereite die nötige Rückfrage vor.",
     en: "Stopping extra tool calls and preparing the required user-facing question.",
   },
+  calculation: {
+    de: "Ich lasse die Zahlen berechnen, statt sie zu schätzen.",
+    en: "Having the figures calculated instead of estimating them.",
+  },
   finalSynthesis: {
     de: "Ich schreibe die Antwort aus den bisher gesammelten Belegen.",
     en: "Writing the final response from the evidence gathered so far.",

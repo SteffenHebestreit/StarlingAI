@@ -280,8 +280,9 @@ describe("the deliverable-consistency verdict", () => {
     await runDeliverableTurn({ plan: false });
 
     expect(calls.filter((c) => c.kind === "synthesis" && c.attribution["agentName"] === "consistency_repair")).toHaveLength(0);
+    // It ships under the contradiction the verdict named (prependQaFailedCaveat), not silently.
     expect(auditRows("deliverable_consistency_failed")).toEqual([
-      expect.objectContaining({ repaired: false, repairSkipped: "answer_exceeds_repair_budget" }),
+      expect.objectContaining({ repaired: false, repairSkipped: "answer_exceeds_repair_budget", failedAnswerCaveated: true }),
     ]);
   });
 
@@ -343,8 +344,8 @@ describe("the deliverable-consistency verdict", () => {
   });
 });
 
-describe("the receptionist micro-call", () => {
-  it("is labelled routing_tier / receptionist inside the turn's main_turn context", async () => {
+describe("the receptionist micro-calls", () => {
+  it("are both labelled routing_tier / receptionist inside the turn's main_turn context", async () => {
     const config = getConfig();
     config.receptionist = { ...config.receptionist, enabled: true };
     // The mocked tier resolver returns null (as under a model preset); the fallback builds the provider.
@@ -357,7 +358,8 @@ describe("the receptionist micro-call", () => {
     const outcome = await runWithRequestContext({ agentName: "main", callSite: "main_turn" }, () => tryReceptionistFastLaneDetailed("hi"));
 
     expect(outcome.handled).toBe(true);
-    expect(attributions).toEqual([{ agentName: "receptionist", callSite: "routing_tier" }]);
+    const label = { agentName: "receptionist", callSite: "routing_tier" };
+    expect(attributions, "one call decides, one words the reply").toEqual([label, label]);
   });
 });
 

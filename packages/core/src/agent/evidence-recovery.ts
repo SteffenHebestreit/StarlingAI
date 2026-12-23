@@ -184,8 +184,10 @@ function formatSharedFactsRecoveryForUserDisplay(evidence: string): string {
     .filter(Boolean);
   const cleanedBlocks: string[] = [];
   for (const rawBlock of blocks) {
+    // A dash alone is a piece of its own: the split also cuts between a bullet's "-" and its key,
+    // and the lone "-" became an empty "- -" bullet (session fe2d1c29).
     const cleaned = rawBlock
-      .replace(/^[ \t]*-\s+/, "")
+      .replace(/^[ \t]*-(?:\s+|$)/, "")
       .replace(/^\*\*auto_[a-z0-9_]+\*\*:\s*/i, "")
       .replace(/^auto_[a-z0-9_]+:\s*/i, "")
       .replace(/^\[[^\]]+\]\s*/, "")
@@ -201,18 +203,20 @@ export function buildRecoveryEvidenceUserMessage(evidence: string): string {
   const formatted = formatSharedFactsRecoveryForUserDisplay(evidence);
   // No model writes this message, so it is written in the language the person wrote in (German
   // or English; the preamble used to be German for everyone). The evidence is the bulk of it.
+  // Task-neutral, preamble and footer alike: shared facts are any agent's findings, and a mail
+  // task that stopped read "the research was interrupted before a complete dossier" above the
+  // mails it had read (session fe2d1c29). NEVER name a kind of task or domain-specific sections
+  // here (an earlier footer named "(Produkt-Empfehlungen, Verdrahtung, BOM, Verbesserungen)",
+  // audit 65f46046 surfaced it verbatim on a Dresden architecture deck).
   return [
     localizedFixedText({
-      de: "Die Recherche wurde unterbrochen, bevor ein vollständiges Dossier fertiggestellt werden konnte. Die bisher gesammelten Quellen und Fakten:",
-      en: "The research was interrupted before a complete dossier could be finished. The sources and facts gathered so far:",
+      de: "Der Lauf wurde abgebrochen, bevor die Aufgabe fertig war. Was bis dahin vorlag:",
+      en: "The run stopped before the task was finished. What it had gathered so far:",
     }),
     formatted,
-    // Topic-agnostic footer. NEVER name domain-specific sections here (an earlier version
-    // hardcoded "(Produkt-Empfehlungen, Verdrahtung, BOM, Verbesserungen)" — overfit to one
-    // hardware-BOM request, audit 65f46046 surfaced it verbatim on a Dresden architecture deck).
     localizedFixedText({
-      de: "Falls Abschnitte fehlen, starte den Lauf bei Bedarf mit einem engeren Fokus erneut, damit ein Spezialist die noch offenen Punkte vollständig abdecken kann.",
-      en: "If anything is missing, you can re-run with a narrower focus so a specialist can complete the remaining sections.",
+      de: "Falls etwas fehlt, frag bei Bedarf noch einmal, gern enger gefasst, damit ein Spezialist den offenen Rest erledigen kann.",
+      en: "If anything is missing, ask again, perhaps more narrowly, so a specialist can finish what is still open.",
     }),
   ].join("\n\n");
 }

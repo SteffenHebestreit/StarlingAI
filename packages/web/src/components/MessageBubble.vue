@@ -149,6 +149,17 @@
         </figure>
       </div>
 
+      <!-- Video clips: played in place, like pictures are shown in place. -->
+      <div v-if="videoAttachments.length" class="message-attachments message-attachments--video">
+        <InlineVideo
+          v-for="(att, i) in videoAttachments"
+          :key="`video-${att.relativePath ?? att.filename}-${i}`"
+          :attachment="att"
+          :language="bubbleLanguage"
+          @download="downloadAttachment(att)"
+        />
+      </div>
+
       <!-- Main content -->
       <div
         :class="['message-content-wrapper', { 'message-content-wrapper--collapsed': contentCollapsed && isLongContent && !isStreaming }]"
@@ -365,6 +376,7 @@
           <div v-else-if="artifactPreview.kind === 'markdown'" class="artifact-preview-markdown prose-content" v-html="artifactPreview.html" />
           <pre v-else-if="artifactPreview.kind === 'text'">{{ artifactPreview.text }}</pre>
           <audio v-else-if="artifactPreview.kind === 'audio'" :src="artifactPreview.url" controls class="artifact-preview-audio" />
+          <video v-else-if="artifactPreview.kind === 'video'" :src="artifactPreview.url" controls playsinline class="artifact-preview-video" />
           <ModelViewer v-else-if="artifactPreview.kind === 'model' && artifactPreview.url" :src="artifactPreview.url" :format="artifactPreview.filename.split('.').pop() || 'glb'" />
         </div>
       </div>
@@ -398,6 +410,7 @@ import DOMPurify from "dompurify";
 import { useProductStore } from "@/stores/product";
 import TurnStepStream from "@/components/TurnStepStream.vue";
 import UserInputCard from "@/components/input/UserInputCard.vue";
+import InlineVideo from "@/components/InlineVideo.vue";
 import { displayStatus, stepsFor } from "@/composables/turnSteps";
 import { turnLanguage, turnText, type TurnLanguage } from "@/composables/turnText";
 import { detectLanguage } from "@/speech/speechText";
@@ -418,7 +431,7 @@ const product = useProductStore();
 interface ArtifactPreviewState {
   title: string;
   filename: string;
-  kind: "html" | "pdf" | "text" | "markdown" | "audio" | "mermaid" | "website" | "model";
+  kind: "html" | "pdf" | "text" | "markdown" | "audio" | "video" | "mermaid" | "website" | "model";
   url?: string;
   /** For kind=website only — rendered into an iframe srcdoc with theme/asset CSS inlined. */
   srcdoc?: string;
@@ -683,7 +696,14 @@ const imageAttachments = computed(() => dedupedAttachments.value.filter((attachm
   Boolean(attachment.dataUrl?.startsWith("data:image/") || attachment.dataUrl?.startsWith("blob:"))
 ));
 
-const artifactAttachments = computed(() => dedupedAttachments.value.filter((attachment) => !imageAttachments.value.includes(attachment)));
+// A clip with a workspace path plays in place; the links after the answer would only repeat it.
+const videoAttachments = computed(() => dedupedAttachments.value.filter((attachment) =>
+  attachment.previewMode === "video" && Boolean(attachment.relativePath) && !imageAttachments.value.includes(attachment)
+));
+
+const artifactAttachments = computed(() => dedupedAttachments.value.filter((attachment) =>
+  !imageAttachments.value.includes(attachment) && !videoAttachments.value.includes(attachment)
+));
 
 const mermaidAttachments = computed(() => artifactAttachments.value.filter((attachment) => attachment.previewMode === "mermaid"));
 
@@ -713,6 +733,8 @@ function attachmentLabel(attachment: ChatAttachment): string {
       return "PDF artifact";
     case "audio":
       return "Audio artifact";
+    case "video":
+      return "Video";
     case "model":
       return "3D model";
     case "image":
@@ -741,7 +763,7 @@ function formatAttachmentSize(bytes?: number): string {
 
 function isPreviewable(attachment: ChatAttachment): boolean {
   return Boolean(attachment.relativePath || attachment.externalUrl)
-    && ["html", "pdf", "text", "markdown", "json", "audio", "image", "mermaid", "website", "model"].includes(attachment.previewMode ?? "download");
+    && ["html", "pdf", "text", "markdown", "json", "audio", "video", "image", "mermaid", "website", "model"].includes(attachment.previewMode ?? "download");
 }
 
 async function ensureMermaidInitialized(): Promise<MermaidModule> {
@@ -1073,7 +1095,7 @@ async function previewAttachment(attachment: ChatAttachment): Promise<void> {
     artifactPreview.value = {
       title: attachment.title || filename,
       filename,
-      kind: attachment.previewMode === "model" ? "model" : attachment.previewMode === "audio" ? "audio" : attachment.previewMode === "pdf" ? "pdf" : "html",
+      kind: attachment.previewMode === "model" ? "model" : attachment.previewMode === "audio" ? "audio" : attachment.previewMode === "video" ? "video" : attachment.previewMode === "pdf" ? "pdf" : "html",
       url,
       sandbox: attachment.previewMode === "html" ? "allow-scripts" : undefined,
     };
@@ -1635,6 +1657,14 @@ onBeforeUnmount(() => {
   flex: 1 1 220px;
   color: rgb(156 163 175);
   font-style: italic;
+}
+
+.artifact-preview-video {
+  display: block;
+  width: 100%;
+  max-height: 75vh;
+  background: #000;
+  border-radius: 0.5rem;
 }
 
 .artifact-preview-audio {

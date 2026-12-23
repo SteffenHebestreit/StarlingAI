@@ -1307,9 +1307,16 @@ export async function formatSharedContextForPrompt(
      *  and acks after the consuming turn persists. When provided, this function
      *  performs NO consume of its own. */
     directMessages?: AgentMessage[];
+    /**
+     * Epoch ms the current turn began (tools/turn-start.ts): results stored before it are left
+     * out. They are a whole session's, and task ids restart each turn. In session 0d8f2d93 a mail
+     * agent asked in turn 2 to send a reply found its own turn-1 answer here under the same
+     * "task_1", ran no tool and returned that answer again.
+     */
+    resultsSince?: number;
   } = {},
 ): Promise<string> {
-  const { includeFacts = true, includeResults = true, maxResults = 5, agentName, directMessages } = opts;
+  const { includeFacts = true, includeResults = true, maxResults = 5, agentName, directMessages, resultsSince } = opts;
 
   const sections: string[] = [];
 
@@ -1334,7 +1341,9 @@ export async function formatSharedContextForPrompt(
 
   if (includeResults) {
     const results = await readPartialResults(sessionId);
-    const recent = results.slice(-maxResults);
+    // A result whose time cannot be read cannot be shown to be this turn's.
+    const thisTurn = resultsSince === undefined ? results : results.filter((r) => Date.parse(r.ts) >= resultsSince);
+    const recent = thisTurn.slice(-maxResults);
     if (recent.length > 0) {
       sections.push(
         "## Partial Results (from completed sub-agents)\n" +

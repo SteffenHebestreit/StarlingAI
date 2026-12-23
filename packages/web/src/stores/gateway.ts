@@ -8,6 +8,7 @@ import { browserLanguage, chatText } from "@/composables/chatText";
 import { defineStore } from "pinia";
 import { ref, computed, watch } from "vue";
 import { useStorage } from "@vueuse/core";
+import { receiveSpeech, type SpeechAudio } from "@/speech/speechStream";
 import { useAuditStore } from "./audit";
 import { useComputerStore } from "./computer";
 import { useNotificationStore } from "./notifications";
@@ -90,11 +91,13 @@ export interface ChatMessage {
     relativePath?: string;
     externalUrl?: string;
     contentType?: string;
-    previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "mermaid" | "website" | "model" | "download";
+    previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "video" | "mermaid" | "website" | "model" | "download";
     size?: number;
     isDirectory?: boolean;
     title?: string;
     sourceTool?: string;
+    /** A video's first frame (data:image/jpeg), shown until the clip is played. */
+    posterDataUrl?: string;
   }>;
   toolCalls?: Array<{ id?: string; name: string; args: Record<string, unknown>; result?: string; metadata?: Record<string, unknown> }>;
   guardrailEvents?: Array<{ type: string; details: string }>;
@@ -232,8 +235,34 @@ export interface GatewaySessionTranscriptMessage {
   followUp?: FollowUpMark;
 }
 
+/** A message that was spoken, whose answer is read aloud (speech/useVoice.ts). */
+export interface SpokenMark {
+  spoken: true;
+  /** What the person had heard of the answer they cut off; empty when that was not a word. */
+  heardReply?: string;
+}
+
 interface SendMessageOptions {
   userMessageId?: string;
+  spoken?: SpokenMark;
+}
+
+/** What one spoken exchange took, in milliseconds (POST /api/multimodal/voice-timing). */
+export interface VoiceTiming {
+  endSilenceMs?: number;
+  transcribeMs?: number;
+  answerMs?: number;
+  synthesisMs?: number;
+  firstSoundMs?: number;
+  longestGapMs?: number;
+  pieces?: number;
+  /** How often the voice was held because of a sound, and how often it went on after it. */
+  held?: number;
+  wentOn?: number;
+  /** How loud the microphone was while the voice played and nobody spoke; 100 is a quarter of full scale. */
+  loudestLevel?: number;
+  interrupted?: boolean;
+  ackSpoken?: boolean;
 }
 
 interface GatewayAuditEvent {
@@ -310,6 +339,8 @@ export interface SpeechToTextResult {
   text: string;
   language?: string;
   duration?: number;
+  /** 0..1, how sure the recogniser was; absent from one that does not say. */
+  confidence?: number;
 }
 
 /** A voice of a TTS-STT gateway, as /api/multimodal/voices lists it (multimodal/tts-stt-gateway.ts). */
@@ -359,11 +390,13 @@ export interface ChatAttachment {
   relativePath?: string;
   externalUrl?: string;
   contentType?: string;
-  previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "mermaid" | "website" | "model" | "download";
+  previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "video" | "mermaid" | "website" | "model" | "download";
   size?: number;
   isDirectory?: boolean;
   title?: string;
   sourceTool?: string;
+  /** A video's first frame (data:image/jpeg), shown until the clip is played. */
+  posterDataUrl?: string;
 }
 
 function cloneToolCalls(toolCalls: ChatMessage["toolCalls"]): ChatMessage["toolCalls"] {
@@ -384,7 +417,7 @@ function cloneAttachments(attachments: ChatMessage["attachments"]): ChatMessage[
 
 function attachmentsForRpc(attachments: ChatMessage["attachments"]): ChatMessage["attachments"] {
   if (!attachments?.length) return undefined;
-  return attachments.map(({ dataUrl: _dataUrl, ...attachment }) => ({ ...attachment }));
+  return attachments.map(({ dataUrl: _dataUrl, posterDataUrl: _posterDataUrl, ...attachment }) => ({ ...attachment }));
 }
 
 function cloneGuardrailEvents(events: ChatMessage["guardrailEvents"]): ChatMessage["guardrailEvents"] {
@@ -426,6 +459,7 @@ function inferContentTypeFromPath(path: string): string {
   if (normalized.endsWith(".m4a")) return "audio/mp4";
   if (normalized.endsWith(".ogg")) return "audio/ogg";
   if (normalized.endsWith(".webm")) return "audio/webm";
+  if (normalized.endsWith(".mp4")) return "video/mp4";
   if (normalized.endsWith(".glb")) return "model/gltf-binary";
   if (normalized.endsWith(".gltf")) return "model/gltf+json";
   if (normalized.endsWith(".stl")) return "model/stl";
@@ -436,6 +470,7 @@ function inferContentTypeFromPath(path: string): string {
 function inferPreviewMode(contentType: string): ChatAttachment["previewMode"] {
   if (contentType.startsWith("image/")) return "image";
   if (contentType.startsWith("audio/")) return "audio";
+  if (contentType.startsWith("video/")) return "video";
   if (/^model\/(gltf|stl|3mf)/.test(contentType)) return "model";
   if (contentType.startsWith("text/html")) return "html";
   if (contentType.startsWith("application/pdf")) return "pdf";
@@ -524,6 +559,9 @@ export function buildToolAttachment(name: string, value: Record<string, unknown>
     isDirectory: value["isDirectory"] === true,
     title: typeof value["title"] === "string" ? value["title"] : undefined,
     sourceTool: typeof value["sourceTool"] === "string" ? value["sourceTool"] : name,
+    ...(previewMode === "video" && typeof value["posterDataUrl"] === "string" && value["posterDataUrl"].startsWith("data:image/")
+      ? { posterDataUrl: value["posterDataUrl"] }
+      : {}),
   };
 }
 
@@ -765,6 +803,8 @@ export const useGatewayStore = defineStore("gateway", () => {
   const unreadSteering = new Map<string, Array<{ requestId: string; entries: SteeringEntry[]; error: string }>>();
   // Messages already sent on as the next turn (takeFollowUp), which no longer carry their mark.
   const sentAsFollowUp = new Set<string>();
+  // Messages spoken into a running turn: the turn one of them opens is answered for the ear.
+  const spokenSteers = new Set<string>();
   // The turn whose own tool events have been seen. From then on they are the record of its calls,
   // and the audit log's copies of the same calls are not applied on top of them.
   let liveToolEventsTurn: string | null = null;
@@ -3945,7 +3985,7 @@ export const useGatewayStore = defineStore("gateway", () => {
    * that read needs a bubble to move. The running turn is never cancelled for it — a message
    * that cannot be delivered says so and offers a resend.
    */
-  async function steerRunningTurn(text: string): Promise<SteerOutcome | null> {
+  async function steerRunningTurn(text: string, options: { spoken?: SpokenMark } = {}): Promise<SteerOutcome | null> {
     const requestId = pendingRequestId.value;
     const sessionId = currentSessionId.value;
     if (!requestId || !sessionId) return null;
@@ -3956,6 +3996,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     // A message no running turn took, typed into a turn no other replaced, lands the held status in
     // deliverSteer, then goes out as the next turn.
     messages.value.push(newSteerMessage({ id: crypto.randomUUID(), clientId, text, requestId, at: new Date() }) as ChatMessage);
+    if (options.spoken) spokenSteers.add(clientId);
     return deliverSteer(sessionId, clientId);
   }
 
@@ -4063,8 +4104,14 @@ export const useGatewayStore = defineStore("gateway", () => {
       sentAsFollowUp.delete(oldest);
     }
     messages.value = followUp.messages;
+    const spoken = followUp.clientIds.some((clientId) => spokenSteers.has(clientId));
+    spokenSteers.clear();
     try {
-      await sendMessage(followUp.text, lastEnableThinking, undefined, undefined, { userMessageId: followUp.messageId });
+      await sendMessage(followUp.text, lastEnableThinking, undefined, undefined, {
+        userMessageId: followUp.messageId,
+        // The next turn begins at once: nothing of the answer that has just come was read aloud.
+        ...(spoken ? { spoken: { spoken: true as const, heardReply: "" } } : {}),
+      });
     } catch {
       // sendMessage has already turned the failure into an error bubble.
     }
@@ -4076,6 +4123,8 @@ export const useGatewayStore = defineStore("gateway", () => {
     const sessionId = currentSessionId.value;
     if (!message?.steer || !sessionId || !belongsOnScreen(message)) return;
     const clientId = message.steer.clientId;
+    // Sent from the page now, however it was made: nobody has just cut an answer off with it.
+    spokenSteers.delete(clientId);
     if (pendingRequestId.value) {
       messages.value = resteer(messages.value, messageId, "queued", pendingRequestId.value, new Date());
       await deliverSteer(sessionId, clientId);
@@ -4185,6 +4234,8 @@ export const useGatewayStore = defineStore("gateway", () => {
         displayContent: displayText,
         attachments: attachmentsForRpc(attachments),
         ...(enableThinking !== undefined && { enableThinking }),
+        // Answered for the ear: the opening of the answer is read aloud (core agent/spoken-turn.ts).
+        ...options.spoken,
         // A time of day the person names is theirs: the gateway runs in UTC and knows no other.
         ...browserTimeZone(),
       }) as { accepted?: unknown; unreadSteering?: unknown } | undefined;
@@ -4501,6 +4552,45 @@ export const useGatewayStore = defineStore("gateway", () => {
     return await response.blob();
   }
 
+  /** Speech that can be played while the rest of it is still being made; whole where the service has only that. */
+  async function streamSpeech(input: { text: string; language?: string }, options: { signal?: AbortSignal } = {}): Promise<SpeechAudio> {
+    return await receiveSpeech(await authorizedFetch("/api/multimodal/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...input, stream: true }),
+      ...(options.signal ? { signal: options.signal } : {}),
+    }));
+  }
+
+  /**
+   * What something said over the assistant's voice, or while it works, amounts to: a listener's
+   * "mhm", a stop, a wish for silence while it works on, or a message. Whatever goes wrong makes it a
+   * message, so nothing said is lost.
+   */
+  async function interpretInterjection(input: { text: string; during: "work" | "reply"; saying?: string; before?: string }, options: { signal?: AbortSignal } = {}): Promise<"backchannel" | "stop" | "quiet" | "message"> {
+    try {
+      const response = await authorizedFetch("/api/voice/interjection", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...input, ...(currentSessionId.value ? { sessionId: currentSessionId.value } : {}) }),
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      const { kind } = await response.json() as { kind?: unknown };
+      return kind === "backchannel" || kind === "stop" || kind === "quiet" ? kind : "message";
+    } catch {
+      return "message";
+    }
+  }
+
+  /** Notes how long a spoken exchange took. Best effort: nobody waits for it. */
+  async function reportVoiceTiming(sessionId: string | null, timing: VoiceTiming): Promise<void> {
+    await authorizedFetch("/api/multimodal/voice-timing", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...timing, ...(sessionId ? { sessionId } : {}) }),
+    }).catch(() => undefined);
+  }
+
   /**
    * Keeps the voice for `language` loaded on the speech service, which unloads an idle one — and
    * the first sentence after that waits for the load. Returns how long the synthesis took.
@@ -4782,6 +4872,9 @@ export const useGatewayStore = defineStore("gateway", () => {
     cancelVoiceTraining,
     removeTtsVoice,
     synthesizeSpeech,
+    streamSpeech,
+    interpretInterjection,
+    reportVoiceTiming,
     warmSpeech,
     summarizeForSpeech,
     analyzeImageFile,

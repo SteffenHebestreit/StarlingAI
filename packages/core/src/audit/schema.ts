@@ -102,6 +102,9 @@ export type CoreAuditEventType =
   | "parallel_delegate_deduplicated"
   | "delegated_deliverable_relayed"
   | "turn_performance"
+  /** How long each step of one spoken exchange took, as the browser measured it (gateway/voice-routes.ts).
+   *  Numbers, two flags, the kind of browser and the turn's id, never what was said. */
+  | "voice_turn"
   | "event_loop_lag"
   | "provider_stall"
   | "provider_model_call"
@@ -345,7 +348,8 @@ export type CoreAuditEventType =
   | "coverage_shortfall_resynthesis"
   | "sub_agent_assistant_text_with_tool_calls_suppressed"
   | "sub_agent_tool_loop_detected"
-  // The loop brake withdrew a call (agents.performance.loopBrake): {action, tool, repeats, answered, sinceWrite}.
+  // The loop brake withdrew a call (agents.performance.loopBrake): {action, tool, repeats, answered, sinceWrite,
+  // page?: true when it was a page loaded again by its address}.
   | "sub_agent_tool_loop_enforced"
   | "sub_agent_synthesis_forced"
   | "hallucinated_truncation_bypass"

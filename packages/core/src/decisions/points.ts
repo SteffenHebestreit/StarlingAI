@@ -42,6 +42,7 @@ export type DecisionPointId =
   | "fast_lane"
   | "source_sensitive"
   | "ungrounded_draft"
+  | "calculated_draft"
   | "slices_disagree"
   | "goal_met"
   | "finding_relevant"
@@ -102,6 +103,23 @@ export const UNGROUNDED_DRAFT = point(
   {
     yes: "Yes: it relies on specific external facts that would need a source.",
     no: "No: general knowledge, a definition, reasoning, advice, a calculation, code, small talk, or the user's own content.",
+  },
+  { protect: "yes" },
+);
+
+/**
+ * An answer states figures nothing gave it: did the model work one out itself? (agent/calculation-guard.ts).
+ * "yes" sends the calculation to the calculator, which writes a function and runs it.
+ */
+export const CALCULATED_DRAFT = point(
+  "calculated_draft",
+  "An AI assistant drafted this answer without running any calculation. Decide whether the draft states a result that depends on the "
+  + "values of this question, so that it had to be worked out: a sum, difference, product, quotient, percentage, average, scaled or "
+  + "converted amount, duration, age, date difference, area, interest, payment, probability or total, however easy it is. Recalled "
+  + "values, and amounts the assistant only chose for a recipe, a plan or an agenda, do not count.",
+  {
+    yes: "Yes: at least one figure is the result of a calculation with this question's values.",
+    no: "No: the figures are recalled, chosen, or part of a name, a version, a code or a list.",
   },
   { protect: "yes" },
 );
@@ -190,6 +208,7 @@ export const DECISION_POINTS: Readonly<Record<DecisionPointId, DecisionPointDefi
   fast_lane: FAST_LANE,
   source_sensitive: SOURCE_SENSITIVE,
   ungrounded_draft: UNGROUNDED_DRAFT,
+  calculated_draft: CALCULATED_DRAFT,
   slices_disagree: SLICES_DISAGREE,
   goal_met: GOAL_MET,
   finding_relevant: FINDING_RELEVANT,

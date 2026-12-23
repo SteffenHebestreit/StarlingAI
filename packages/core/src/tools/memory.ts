@@ -515,7 +515,7 @@ registerTool({
     // A note for the person's profile must be their word (guardrails/consent-check.ts): one no
     // message of theirs states is kept in the workspace, marked unconfirmed, under enforce.
     const unconfirmed = resolved.scope === "user"
-      && !(await profileNoteGate(`${subject ? `${subject}: ` : ""}${content}`, { key, sessionId: ctx.sessionId })).toProfile;
+      && !(await profileNoteGate(`${subject ? `${subject}: ` : ""}${content}`, { key, sessionId: ctx.sessionId, turnWords: ctx.turnUserWords })).toProfile;
     const scope: DurableMemoryScope = unconfirmed ? "workspace" : resolved.scope;
 
     try {
@@ -841,7 +841,7 @@ registerTool({
     // Promoting into the person's profile is the person's call, like memory_store into it
     // (guardrails/consent-check.ts): under enforce, one no message of theirs asks for is not made.
     if (destinationScope === "user"
-      && !(await profileNoteGate(`Make these notes part of the user's profile: ${query}`, { key: "memory_promote", sessionId: ctx.sessionId })).toProfile) {
+      && !(await profileNoteGate(`Make these notes part of the user's profile: ${query}`, { key: "memory_promote", sessionId: ctx.sessionId, turnWords: ctx.turnUserWords })).toProfile) {
       return { success: false, output: "", error: PROMOTION_NOT_ASKED };
     }
 

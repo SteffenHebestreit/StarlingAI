@@ -102,4 +102,27 @@ describe("upstream errors, as the speech service sends them", () => {
       server.close();
     }
   });
+
+  it("ends a request its caller gave up on, before the headers and while the body is read, and calls it no timeout", async () => {
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/body") res.writeHead(200).write("RIFF");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      const waiting = new AbortController();
+      const pending = fetchWithTimeout(`${base}/silent`, { signal: waiting.signal }, 60_000);
+      waiting.abort();
+      await expect(pending).rejects.toThrow("Request to /silent was cancelled");
+
+      const reading = new AbortController();
+      const response = await fetchWithTimeout(`${base}/body`, { signal: reading.signal }, 60_000);
+      const body = response.arrayBuffer();
+      reading.abort();
+      await expect(body).rejects.toThrow();
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
 });

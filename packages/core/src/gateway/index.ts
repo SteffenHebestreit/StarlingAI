@@ -23,6 +23,7 @@ import { registerMissionRoutes } from "./mission-routes.js";
 import { registerLongRunningRoutes } from "./long-running-routes.js";
 import { registerWorkspaceRoutes } from "./workspace-routes.js";
 import { buildContentDisposition } from "./content-disposition.js";
+import { sendReply } from "./send-reply.js";
 import { discardUnreadBody } from "./unread-body.js";
 import { deadLetterAccess, registerChannelRoutes } from "./channels-routes.js";
 import { registerModelPresetRoutes } from "./model-preset-routes.js";
@@ -32,6 +33,7 @@ import { registerAuthRoutes } from "./auth-routes.js";
 import { registerAccountRoutes } from "./account-routes.js";
 import { registerAccountMigrationRoutes } from "./account-migration-routes.js";
 import { registerSecurityConfigRoutes } from "./security-config-routes.js";
+import { registerVoiceRoutes } from "./voice-routes.js";
 import { registerCheckpointRoutes } from "./checkpoint-routes.js";
 import { mountFederationRoutes } from "./federation-router.js";
 import { registerHealthRoutes } from "./routes/health.js";
@@ -69,12 +71,13 @@ import { decideRoutedApproval } from "../approval/routed.js";
 import { getModelEndpointHealthSnapshot, syncModelEndpointRuntimeStatus } from "../runtime/model-endpoints.js";
 import { getDeadLetterCount, readDeadLetters } from "../channels/dead-letter.js";
 import { checkImageGenerationHealth, imageGenerationServiceConfigured, imageRequestBoundsError, requestImageGeneration } from "../multimodal/image-generation.js";
-import { readBodyWithin, sendChunkedTtsRequests } from "../multimodal/tts-chunking.js";
+import { bodyAsItArrives, readBodyWithin, sendChunkedTtsRequests, splitTextForTts } from "../multimodal/tts-chunking.js";
 import { hubVoiceFor, requestHubSpeech, type HubConnection, type HubVoice } from "../multimodal/tts-stt-gateway.js";
 import { HubVoiceError, cancelTraining, cloneHubVoice, deleteHubVoice, designHubVoice, listTrainingJobs, startTraining } from "../multimodal/tts-stt-voices.js";
 import { resolveProviderEndpointForModel, syncChatProviderRuntimeStatus } from "../providers/index.js";
 import { assertModelEndpointAllowed, modelEndpointRefusal, ModelEndpointRefusedError, type ModelEndpointPurpose } from "../providers/endpoint-policy.js";
 import { assertSpeechEndpointAllowed } from "../multimodal/speech-endpoint.js";
+import { transcriptConfidence } from "../multimodal/transcript-confidence.js";
 import { logAudit } from "../audit/logger.js";
 import { checkInput } from "../guardrails/input.js";
 import { jobTaskParams, screenWorkflowParams, templateParamNames, workflowParamRefusalMessage } from "../guardrails/workflow-params.js";
@@ -446,6 +449,8 @@ export function createGateway() {
     filename: string;
     language?: string;
     prompt?: string;
+    /** The browser's hang-up (c.req.raw.signal): it ends the request to the service, and no further one is sent. */
+    signal?: AbortSignal;
   }): Promise<Response> {
     // Staff dictation is what was said: only to a speech service the model-endpoint policies allow.
     assertSpeechEndpointAllowed(input.baseUrl, { model: input.model });
@@ -460,6 +465,7 @@ export function createGateway() {
         filename: input.filename,
         language: normalizedLanguage,
         prompt: input.prompt,
+        signal: input.signal,
       });
 
       if (shouldRetryTranscribeWithoutLanguage(directResponse.status, normalizedLanguage)) {
@@ -470,6 +476,7 @@ export function createGateway() {
           audioBlob: input.audioBlob,
           filename: input.filename,
           prompt: input.prompt,
+          signal: input.signal,
         });
       }
 
@@ -492,6 +499,7 @@ export function createGateway() {
           method: "POST",
           headers: upstreamHeaders(input.apiKey),
           body: openAiForm,
+          signal: input.signal,
         },
         input.timeoutMs,
       );
@@ -517,6 +525,7 @@ export function createGateway() {
       filename: input.filename,
       language: normalizedLanguage,
       prompt: input.prompt,
+      signal: input.signal,
     });
 
     if (shouldRetryTranscribeWithoutLanguage(directFallbackResponse.status, normalizedLanguage)) {
@@ -527,6 +536,7 @@ export function createGateway() {
         audioBlob: input.audioBlob,
         filename: input.filename,
         prompt: input.prompt,
+        signal: input.signal,
       });
     }
 
@@ -573,6 +583,7 @@ export function createGateway() {
     filename: string;
     language?: string;
     prompt?: string;
+    signal?: AbortSignal;
   }): Promise<Response> {
     assertSpeechEndpointAllowed(input.baseUrl);
     const fallbackForm = new FormData();
@@ -586,6 +597,7 @@ export function createGateway() {
         method: "POST",
         headers: upstreamHeaders(input.apiKey),
         body: fallbackForm,
+        signal: input.signal,
       },
       input.timeoutMs,
     );
@@ -760,6 +772,8 @@ export function createGateway() {
     quality?: string;
     gender?: string;
     speed?: number;
+    /** The browser's hang-up (c.req.raw.signal): it ends the request to the service, and no further piece is sent. */
+    signal?: AbortSignal;
   }): Promise<Response> {
     if (input.saveVoiceAs) {
       return sendSingleTtsRequest(input);
@@ -785,12 +799,16 @@ export function createGateway() {
     return c.json({ error: error instanceof Error ? error.message : String(error) }, 502);
   }
 
-  /** Speech from a TTS-STT gateway (multimodal/tts-stt-gateway.ts), long text in chunks as on the other APIs. */
-  async function sendHubTtsRequest(input: { text: string; language: string; voice?: HubVoice; speed?: number }): Promise<Response> {
+  /**
+   * Speech from a TTS-STT gateway (multimodal/tts-stt-gateway.ts), long text in chunks as on the other APIs.
+   * Those are put together here, so only a text of one chunk is asked for as a stream.
+   */
+  async function sendHubTtsRequest(input: { text: string; language: string; voice?: HubVoice; speed?: number; stream?: boolean; signal?: AbortSignal }): Promise<Response> {
     const tts = currentMultimodalConfig().tts;
     const connection = hubConnection(tts);
+    const stream = input.stream === true && splitTextForTts(input.text).length <= 1;
     return sendChunkedTtsRequests({ text: input.text }, {
-      requestChunk: (chunk) => requestHubSpeech({ ...connection, ...input, text: chunk.text }),
+      requestChunk: (chunk) => requestHubSpeech({ ...connection, ...input, text: chunk.text, stream }),
       bodyTimeoutMs: tts.timeoutMs,
     });
   }
@@ -812,6 +830,7 @@ export function createGateway() {
     quality?: string;
     gender?: string;
     speed?: number;
+    signal?: AbortSignal;
   }): Promise<Response> {
     // A reply read aloud, or a voice sample: only to a speech service the policies allow.
     assertSpeechEndpointAllowed(input.baseUrl, input.model ? { model: input.model } : {});
@@ -835,12 +854,14 @@ export function createGateway() {
             response_format: "wav",
             ...(input.speed !== undefined ? { speed: input.speed } : {}),
           }),
+          signal: input.signal,
         },
         input.timeoutMs,
       );
     }
 
     if (model) {
+      // Without the signal: the model is the whole service's, and a voice to be saved is saved after it.
       const loadModelResponse = await fetchWithTimeout(
         upstreamUrl(input.baseUrl, "/load_model"),
         {
@@ -853,6 +874,7 @@ export function createGateway() {
       if (!loadModelResponse.ok) return loadModelResponse;
     }
 
+    // Without the signal: the snapshot is kept for every later request, and a hang-up would store "unknown".
     const qwenCapabilitySnapshot = await getQwenTtsCapabilitySnapshot({
       baseUrl: input.baseUrl,
       apiKey: input.apiKey,
@@ -876,7 +898,7 @@ export function createGateway() {
       formData.append("lang", language);
       return fetchWithTimeout(
         upstreamUrl(input.baseUrl, `/voices/${encodeURIComponent(input.savedVoiceId)}/tts`),
-        { method: "POST", headers: upstreamHeaders(input.apiKey), body: formData },
+        { method: "POST", headers: upstreamHeaders(input.apiKey), body: formData, signal: input.signal },
         input.timeoutMs,
       );
     }
@@ -907,6 +929,7 @@ export function createGateway() {
                 speaker: input.speaker ?? "Vivian",
                 instruct: input.gender ?? input.quality ?? "",
               }),
+              signal: input.signal,
             },
             input.timeoutMs,
           );
@@ -921,6 +944,7 @@ export function createGateway() {
       }
 
       if (input.saveVoiceAs) {
+        // Without the signal: a voice being saved is saved, whoever is still waiting for it.
         const saveForm = new FormData();
         saveForm.append("name", input.saveVoiceAs);
         saveForm.append("lang", language);
@@ -938,7 +962,7 @@ export function createGateway() {
         formData.append("lang", language);
         return fetchWithTimeout(
           upstreamUrl(input.baseUrl, `/voices/${encodeURIComponent(voiceId)}/tts`),
-          { method: "POST", headers: upstreamHeaders(input.apiKey), body: formData },
+          { method: "POST", headers: upstreamHeaders(input.apiKey), body: formData, signal: input.signal },
           input.timeoutMs,
         );
       }
@@ -951,7 +975,7 @@ export function createGateway() {
       if (input.referenceText) formData.append("ref_text", input.referenceText);
       return fetchWithTimeout(
         upstreamUrl(input.baseUrl, route),
-        { method: "POST", headers: upstreamHeaders(input.apiKey), body: formData },
+        { method: "POST", headers: upstreamHeaders(input.apiKey), body: formData, signal: input.signal },
         input.timeoutMs,
       );
     }
@@ -977,6 +1001,7 @@ export function createGateway() {
           speaker: input.speaker ?? "Vivian",
           instruct: input.gender ?? input.quality ?? "",
         }),
+        signal: input.signal,
       },
       input.timeoutMs,
     );
@@ -2167,6 +2192,7 @@ export function createGateway() {
         filename,
         language,
         prompt,
+        signal: c.req.raw.signal,
       });
       if (!upstream.ok) {
         return new Response(JSON.stringify({ error: await extractUpstreamError(upstream, "Transcription failed") }), {
@@ -2188,10 +2214,12 @@ export function createGateway() {
         ?? segments;
       const detected = [body["language"], body["detected_language"], body["lang"]].find((value): value is string => typeof value === "string" && value.trim() !== "");
       const duration = typeof body["duration"] === "number" ? body["duration"] : undefined;
+      const confidence = transcriptConfidence(body["segments"], duration);
       return c.json({
         text: text.trim(),
         ...(detected ? { language: detected.trim() } : {}),
         ...(duration !== undefined ? { duration } : {}),
+        ...(confidence !== undefined ? { confidence } : {}),
       });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 502);
@@ -2532,6 +2560,8 @@ export function createGateway() {
               typeof body["voice"] === "string" ? body["voice"] : typeof body["voiceId"] === "string" ? body["voiceId"] : undefined,
             ),
             speed: typeof body["speed"] === "number" ? body["speed"] : undefined,
+            stream: body["stream"] === true,
+            signal: c.req.raw.signal,
           })
         : await sendTtsRequest({
         api: multimodalConfig.tts.api,
@@ -2563,6 +2593,7 @@ export function createGateway() {
         quality: typeof body["quality"] === "string" ? body["quality"] : multimodalConfig.tts.defaultQuality,
         gender: typeof body["gender"] === "string" ? body["gender"] : undefined,
         speed: typeof body["speed"] === "number" ? body["speed"] : undefined,
+        signal: c.req.raw.signal,
       });
 
       if (!upstream.ok) {
@@ -2572,14 +2603,19 @@ export function createGateway() {
         });
       }
 
+      const headers = { "Content-Type": upstream.headers.get("content-type") ?? "audio/wav", "Cache-Control": "no-store" };
+      if (body["stream"] === true && upstream.body) {
+        // X-Accel-Buffering keeps nginx (docker/web/nginx.conf) from collecting the sound before it sends any.
+        return new Response(await bodyAsItArrives(upstream.body, multimodalConfig.tts.timeoutMs, (error) => {
+          // Of a client that hung up it is no failure.
+          if (!c.req.raw.signal.aborted) log.warn({ err: error }, "Speech broke off after its beginning was sent");
+        }), {
+          status: 200,
+          headers: { ...headers, "X-Accel-Buffering": "no" },
+        });
+      }
       const audio = await readBodyWithin(upstream, multimodalConfig.tts.timeoutMs);
-      return new Response(audio, {
-        status: 200,
-        headers: {
-          "Content-Type": upstream.headers.get("content-type") ?? "audio/wav",
-          "Cache-Control": "no-store",
-        },
-      });
+      return new Response(audio, { status: 200, headers });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 502);
     }
@@ -3072,6 +3108,9 @@ export function createGateway() {
     longRunningGenerationManager.requestStop(sessionId, `user_cancel:${actor}`, actor);
     return c.json({ stopping: active, active, mode: "graceful" });
   });
+
+  // ── Voice conversation: what was said over the assistant, and how long an exchange took ─────
+  registerVoiceRoutes(app);
 
   // ── Site credentials + guardrails config routes — extracted to ./security-config-routes.ts ──
   registerSecurityConfigRoutes(app);
@@ -4277,23 +4316,26 @@ export function createGateway() {
     delete forwardedHeaders["x-gateway-peer-addr"];
     forwardedHeaders["x-gateway-peer-addr"] = req.socket.remoteAddress ?? "unknown";
     const bodyless = method === "GET" || method === "HEAD";
+    // The Request's signal is the client's hang-up: it aborts when the connection closes before the
+    // reply is out. A route that has somebody else working for it (the speech service, one request
+    // at a time) hands it on as c.req.raw.signal; any other route runs to its end.
+    const hangUp = new AbortController();
+    res.once("close", () => {
+      if (!res.writableFinished) hangUp.abort();
+    });
     const honoReq = new Request(requestUrl, {
       method,
       headers: forwardedHeaders,
       body: bodyless ? undefined : Readable.toWeb(req),
       duplex: bodyless ? undefined : "half",
+      signal: hangUp.signal,
     } as RequestInit & { duplex?: "half" });
     // A body the handler answered without reading is dropped after the reply, within bounds, so the
     // keep-alive connection can carry the client's next request (./unread-body.ts).
     if (!bodyless) res.once("finish", () => discardUnreadBody(req));
-    void Promise.resolve(app.fetch(honoReq)).then((honoRes: Response) => {
-      const responseHeaders: Record<string, string> = {};
-      honoRes.headers.forEach((value, key) => {
-        responseHeaders[key] = value;
-      });
-      res.writeHead(honoRes.status, responseHeaders);
-      return honoRes.arrayBuffer().then((body) => res.end(Buffer.from(body)));
-    }).catch(() => {
+    void Promise.resolve(app.fetch(honoReq)).then((honoRes: Response) => sendReply(honoRes, res)).catch(() => {
+      // Begun already: sendReply has closed the connection, or the client has.
+      if (res.headersSent) return;
       res.writeHead(500);
       res.end("Internal Server Error");
     });

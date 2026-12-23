@@ -18,6 +18,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { CALCULATION_TOOL } from "../agent/calculator.js";
 import { requiresInProcessExecution, resolvesToContainerizedDispatch } from "../agent/sub-agent.js";
 import { PRODUCT } from "../product/index.js";
 
@@ -73,8 +74,10 @@ describe("no shipped agent resolves to the container path", () => {
     const agents = loadAgents();
     const containerizedWithoutOptOut = Object.entries(agents)
       .filter(([, cfg]) => (cfg.tools?.length ?? 0) > 0)
-      // Strip the container key, keep the tools: this is the pre-decision shape.
-      .filter(([, cfg]) => resolvesToContainerizedDispatch({ tools: cfg.tools }, PRODUCTION_DEFAULT_CONTAINERIZED))
+      // Strip the container key, keep the tools: this is the pre-decision shape. The calculation tool,
+      // which several of them were given on 2026-12-22, comes from an MCP server and keeps its holder
+      // in-process by itself; without it the flag is again what decides.
+      .filter(([, cfg]) => resolvesToContainerizedDispatch({ tools: cfg.tools!.filter((tool) => tool !== CALCULATION_TOOL) }, PRODUCTION_DEFAULT_CONTAINERIZED))
       .map(([name]) => name);
     for (const name of IN_PROCESS_SPECIALISTS) {
       expect(containerizedWithoutOptOut, `${name} must be one that the opt-out keeps in-process`).toContain(name);

@@ -434,7 +434,8 @@ function computeDynamicTurnGuidance(userMessage: string): DynamicTurnGuidance | 
     promptParts.push(
       "The user has pasted substantial technical content (configuration, code, command output, structured state) directly into their message.",
       "Treat the pasted content as the authoritative current state for this turn and answer directly from it using your own knowledge, rather than delegating to a specialist that would fetch the same state the user already provided.",
-      "Code execution or file inspection tools are still OK if you need to validate a draft snippet or run a small computation, but the goal is direct synthesis from the inline content.",
+      "Code execution or file inspection tools are still OK if you need to validate a draft snippet, but the goal is direct synthesis from the inline content.",
+      "A number that has to be worked out from the pasted content still goes to the calculator, with the pasted values in the task.",
       "If the user explicitly switches focus mid-turn to live state ('check if the service is running'), THEN delegation is appropriate. Until then, write the answer.",
     );
   }

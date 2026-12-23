@@ -47,6 +47,7 @@ Write operations:
 - always require exactly one `accountId`
 - drafts belong to one account
 - sending uses the SMTP identity of the draft's account
+- a sent mail is filed into the account's Sent folder over IMAP, because SMTP only delivers. Set `smtp.saveToSent` to `false` for a provider that files mail sent over its SMTP server itself (Gmail, Outlook.com), or the mail lands there twice
 
 Message identity is mailbox-scoped. A message reference is the triple:
 
@@ -206,23 +207,30 @@ Body:
     "accountId": "work",
     "mailbox": "INBOX",
     "uid": 12345
-  }
+  },
+  "attachments": [
+    { "filename": "agreement-signed.pdf", "contentType": "application/pdf", "contentBase64": "JVBERi0xLjcK..." }
+  ]
 }
 ```
 
-Returns the stored draft.
+Returns the stored draft. Its `attachments` list each file's `filename`, `contentType` and decoded `size`; no answer ever carries a file's content.
+
+- `replyTo`: the message the draft answers. The service reads that message's `Message-ID` and `References` when the draft is saved and sends the reply with `In-Reply-To` and `References`, so the recipient's client threads it. A `replyTo` naming a message that is not there is refused with 404.
+- `attachments`: at most 10 files, 15 MB together (decoded); more is refused with 413. `filename` is a name, not a path. The content is kept until the draft is sent and dropped then; a sent draft keeps the names and sizes.
+- A request that fails the schema is answered 400 with the field and the reason.
 
 ### `GET /api/drafts/:draftId`
 
-Returns one stored draft.
+Returns one stored draft, its files without their content.
 
 ### `PATCH /api/drafts/:draftId`
 
-Updates draft fields.
+Updates draft fields. An `attachments` list replaces the draft's files (`[]` removes them); a `replyTo` is looked up again.
 
 ### `POST /api/drafts/:draftId/send`
 
-Sends the draft via the configured SMTP account.
+Sends the draft via the configured SMTP account, with its files and, for a reply, its thread headers. The message is built once: the copy filed into the account's Sent folder (marked read, Bcc line kept) is the mail the recipients got. The answer is the sent draft plus `sentCopy`: `{ "saved": true, "mailbox": "Sent" }`, or `{ "saved": false, "reason": "..." }` when the account has no Sent folder, `saveToSent` is off or the IMAP append failed. A copy that fails never fails the send: the mail is out, and a send answered as failed would be sent again.
 
 This endpoint itself does not provide user approval UX. StarlingAI must only call it from a tool that always requires per-call approval.
 
@@ -236,7 +244,7 @@ The core gateway should expose these tools:
 - `mail_read`
 - `mail_list_unread`
 - `mail_save_attachment` (virus-scans the file, fail-closed, before it lands in the workspace)
-- `mail_prepare_draft`
+- `mail_prepare_draft` (`attachments`: workspace paths or chat uploads, read as the file tools read them; `replyTo`: the answered message's mailbox and uid)
 - `mail_update_draft`
 - `mail_get_draft`
 - `mail_categorize`
@@ -246,7 +254,7 @@ Tool tier policy:
 
 - read tools: Tier 0
 - draft create/update/categorize, `mail_save_attachment`: Tier 1
-- `mail_send_draft`: Tier 3 with mandatory per-call approval
+- `mail_send_draft`: Tier 3 with mandatory per-call approval. The approval card shows the mail, not only its draft id: sender account, recipients, subject, attached files, the message it answers and its text (the tool's `approvalView`). The consent check under `--auto` reads the same.
 
 ## Mail Agent
 

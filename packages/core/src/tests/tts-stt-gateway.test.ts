@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fetchHubVoiceCatalog,
   formatHubVoice,
@@ -8,6 +8,7 @@ import {
   parseHubVoice,
   requestHubSpeech,
 } from "../multimodal/tts-stt-gateway.js";
+import { withQwenModel } from "../multimodal/qwen-voice-model.js";
 
 /**
  * A TTS-STT GATEWAY'S VOICES (2026-10-14).
@@ -149,6 +150,14 @@ describe("requestHubSpeech", () => {
     expect(seen).toEqual([{ path: "/api/providers/qwen3/saved-voices/luna/tts", form: { text: "Einen Moment.", lang: "de" } }]);
   });
 
+  it("asks for a saved voice's sound while it is being made only when told to", async () => {
+    const speak = (stream?: boolean) => requestHubSpeech({ baseUrl, timeoutMs: 5_000, text: "Einen Moment.", language: "de", voice: { kind: "saved", id: "luna" }, ...(stream === undefined ? {} : { stream }) });
+    expect((await speak(true)).ok).toBe(true);
+    await speak(false);
+    await speak();
+    expect(seen.map((entry) => entry.form?.["stream"])).toEqual(["true", undefined, undefined]);
+  });
+
   it("found a model that speaks no saved voice loaded, loads the voice's own and speaks", async () => {
     current = CUSTOM;
     const response = await requestHubSpeech({ ...connection(), text: "Hallo.", language: "de", voice: { kind: "saved", id: "luna" } });
@@ -162,6 +171,22 @@ describe("requestHubSpeech", () => {
     const response = await requestHubSpeech({ ...connection(), text: "Hallo.", language: "de", voice: { kind: "saved", id: "anna" } });
     expect(response.status).toBe(200);
     expect(selected()).toEqual([BIG_BASE]);
+  });
+
+  it("loads no model for a listener who hung up while an earlier switch was being made", async () => {
+    current = CUSTOM;
+    const listener = new AbortController();
+    let finishEarlier: () => void = () => undefined;
+    const earlier = withQwenModel(() => new Promise<void>((resolve) => { finishEarlier = resolve; }));
+    const speech = requestHubSpeech({ ...connection(), text: "Hallo.", language: "de", voice: { kind: "saved", id: "luna" }, signal: listener.signal });
+    await vi.waitFor(() => expect(paths()).toEqual(["/api/providers/qwen3/saved-voices/luna/tts"]));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    listener.abort();
+    finishEarlier();
+    await earlier;
+    await speech.catch(() => undefined);
+    expect(selected()).toEqual([]);
+    expect(paths()).toHaveLength(1);
   });
 
   it("a refusal no model fixes (an unknown voice) comes back as the service sent it, nothing switched", async () => {

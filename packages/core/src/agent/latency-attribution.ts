@@ -41,6 +41,7 @@ import {
   SLICES_DISAGREE,
   SOURCE_SENSITIVE,
   UNGROUNDED_DRAFT,
+  CALCULATED_DRAFT,
   type DecisionPointId,
 } from "../decisions/points.js";
 import { isBenchPoint } from "./decisions-bench.js";
@@ -152,7 +153,7 @@ export const DEFAULT_LATENCY_PARAMS: Readonly<LatencyParams> = Object.freeze({
   orchestratorWarmTtftMs: 2_500,
   agentSearchWarmMs: 3_700,
   visionStructuredTokens: 64,
-  renderTools: Object.freeze(["generate_image", "transform_image", "comfyui_run", "model3d_process"]),
+  renderTools: Object.freeze(["generate_image", "generate_video", "transform_image", "comfyui_run", "model3d_process"]),
   thinDataTurns: 30,
 });
 
@@ -405,6 +406,7 @@ const DECISION_POINT_BY_AGENT: Readonly<Record<string, DecisionPointId>> = Objec
   receptionist: FAST_LANE.id,
   source_sensitivity_judge: SOURCE_SENSITIVE.id,
   ungrounded_claim_judge: UNGROUNDED_DRAFT.id,
+  calculated_draft_judge: CALCULATED_DRAFT.id,
   disagreement_check: SLICES_DISAGREE.id,
   goal_met_oversight: GOAL_MET.id,
   progress_judge: RUN_DRIFTING.id,

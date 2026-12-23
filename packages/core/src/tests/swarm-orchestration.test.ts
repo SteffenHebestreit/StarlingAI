@@ -2406,6 +2406,154 @@ describe("swarm orchestration tools", () => {
     expect(context.indexOf("Jul;Nord;18432")).toBeLessThan(context.indexOf("Request: Hallo"));
   }, 15000);
 
+  it("delegate_to_agent hands the agent only the results finished this turn, by either turn clock", async () => {
+    // Results are kept per chat session and task ids restart each turn: an agent shown its own
+    // earlier answer under this turn's "task_1" returned it again without running a tool.
+    const memory = await import("../swarm/memory.js");
+    const [{ getTool }] = await Promise.all([import("../tools/registry.js"), import("../tools/sub-agent.js")]);
+    const turnStart = Date.now();
+    const sessionId = "session-turn-scoped-results";
+    await memory.appendPartialResult({ sessionId, taskId: "task_1", agentName: "mail_agent", content: "Draft saved for Moosgrund last turn.", ts: new Date(turnStart - 60_000).toISOString() });
+    await memory.appendPartialResult({ sessionId, taskId: "task_1", agentName: "researcher", content: "Opening hours found this turn.", ts: new Date(turnStart + 1).toISOString() });
+
+    const contexts: string[] = [];
+    // The orchestrator's context says when the turn began; a sub-agent's says it through its swarm state.
+    for (const turnClock of [
+      { turnStartedAt: turnStart },
+      { swarmState: { objective: "Reply", startedAt: new Date(turnStart).toISOString(), updatedAt: new Date(turnStart).toISOString(), tasks: {} } },
+    ]) {
+      runSubAgentWithStatsMock.mockClear();
+      await getTool("delegate_to_agent")!.execute({ agentName: "mail_agent", task: "Send the reply to Mira Lindqvist." }, {
+        sessionId,
+        workspacePath: testWorkspace,
+        ...turnClock,
+      });
+      contexts.push(String(runSubAgentWithStatsMock.mock.calls[0]?.[0]?.context ?? ""));
+    }
+
+    for (const context of contexts) {
+      expect(context).toContain("Opening hours found this turn.");
+      expect(context).not.toContain("Draft saved for Moosgrund last turn.");
+    }
+  }, 15000);
+
+  it("delegate_to_agent counts a file the run saved without an artifact as written (fe2d1c29)", async () => {
+    // mail_agent saved the PDF it was sent for (mail_save_attachment: a savedPath, no artifact) and
+    // said so; judged as a claimed write that never happened, both of its runs failed.
+    const saved = "generated/mail-attachments/kontor/INBOX-12/Liefervereinbarung.pdf";
+    const report = `Die Mail von Mira Lindqvist bittet um eine Unterschrift. Der Anhang wurde unter ${saved} gespeichert.`;
+    const [{ getTool }] = await Promise.all([import("../tools/registry.js"), import("../tools/sub-agent.js")]);
+    const outcomes: Array<{ success: boolean; error: string }> = [];
+    for (const savedFiles of [[saved], undefined]) {
+      runSubAgentWithStatsMock.mockImplementation(async (args: SubAgentRunOptions): Promise<SubAgentRunResult> => ({
+        output: report,
+        stats: {
+          agentName: args.agentName,
+          sessionId: `sub:${args.parentSessionId}:${args.agentName}:test`,
+          promptChars: 0,
+          userContentChars: String(args.task ?? "").length,
+          toolCount: 3,
+          toolNames: ["mail_search", "mail_read", "mail_save_attachment"],
+          iterations: 4,
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+          maxIterations: 8,
+          model: "mock",
+          capabilities: [],
+          terminalState: "completed",
+        },
+        ...(savedFiles ? { savedFiles } : {}),
+      }));
+      const result = await getTool("delegate_to_agent")!.execute({
+        agentName: "mail_agent",
+        task: "Find the newest mail from Mira Lindqvist and save the document to be signed.",
+        deliverable: "answer",
+      }, { sessionId: `session-saved-file-${savedFiles ? "kept" : "lost"}`, workspacePath: testWorkspace });
+      outcomes.push({ success: result.success, error: String(result.error ?? "") });
+    }
+
+    expect(outcomes[0]).toEqual({ success: true, error: "" });
+    expect(outcomes[1]!.success).toBe(false);
+    expect(outcomes[1]!.error).toContain("narrative-only");
+  }, 15000);
+
+  it("reads only the tools a delegation names that its agent does not hold and another does", async () => {
+    const { toolsNamedButNotHeld } = await import("../tools/sub-agent.js");
+    const agents = {
+      mail_agent: { tools: ["mail_send_draft", "read_file"] },
+      document_editor: { tools: ["mcp__pdf__pdf_stamp", "read_file"] },
+    };
+    // A bridged tool is named by its own name, and by its full one.
+    expect(toolsNamedButNotHeld("Stamp the signature with pdf_stamp, then send.", "mail_agent", agents)).toEqual(["mcp__pdf__pdf_stamp"]);
+    expect(toolsNamedButNotHeld("Use mcp__pdf__pdf_stamp on page 1.", "mail_agent", agents)).toEqual(["mcp__pdf__pdf_stamp"]);
+    // A tool the agent holds, a word no agent holds, a file name and a path name nothing.
+    expect(toolsNamedButNotHeld("Read it with read_file and fill signature_date.", "mail_agent", agents)).toEqual([]);
+    expect(toolsNamedButNotHeld("Attach generated/pdf_stamp/out.pdf and notes_pdf_stamp.txt or pdf_stamp.pdf.", "mail_agent", agents)).toEqual([]);
+    expect(toolsNamedButNotHeld("The notes are in docs/pdf_stamp now.", "mail_agent", agents)).toEqual([]);
+    // An agent made for its task (not configured) has no list to hold the names against.
+    expect(toolsNamedButNotHeld("Stamp it with pdf_stamp.", "ephemeral_signer", agents)).toEqual([]);
+  });
+
+  it("delegate_to_agent hands a task back, before anything runs, when it names a tool its agent does not hold (2e243cb6)", async () => {
+    // The orchestrator gave mail_agent "put the signature on the PDF with pdf_stamp, then send": it
+    // holds no PDF tool, attached the unsigned original, sent it and reported the PDF signed.
+    const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-named-tools-"));
+    tempDirs.push(tempDir);
+    const configPath = join(tempDir, "starlingai.json");
+    writeFileSync(configPath, JSON.stringify({
+      workspacePath: tempDir,
+      agents: { defaults: { model: { primary: "mock-model" } } },
+      subAgents: {
+        mail_agent: { description: "Reads, drafts and sends mail.", capabilities: ["mail"], tools: ["mail_update_draft", "mail_send_draft", "read_file"] },
+        document_editor: { description: "Fills, signs and stamps PDF documents.", capabilities: ["pdf editing"], tools: ["mcp__pdf__pdf_stamp", "read_file"] },
+        mission_coordinator: { description: "Splits a mission across specialists.", capabilities: ["coordination"], tools: ["delegate_to_agent", "ask_user"] },
+      },
+    }), "utf8");
+    process.env["SAI_CONFIG_PATH"] = configPath;
+    vi.resetModules();
+    const [{ getTool }, { resetConfigForTests }, { buildModelVisibleToolResult }] = await Promise.all([
+      import("../tools/registry.js"),
+      import("../config/loader.js"),
+      import("../agent/tool-result-format.js"),
+      import("../tools/sub-agent.js"),
+    ]);
+    resetConfigForTests();
+    runSubAgentWithStatsMock.mockClear();
+    const ctx = { sessionId: "session-named-tools", workspacePath: tempDir };
+
+    const handedBack = await getTool("delegate_to_agent")!.execute({
+      agentName: "mail_agent",
+      task: "Put the signature picture on the agreement with pdf_stamp, attach the signed PDF to the draft and send it.",
+    }, ctx);
+    expect(handedBack.success).toBe(false);
+    expect(handedBack.error).toContain("mcp__pdf__pdf_stamp (held by document_editor)");
+    expect(runSubAgentWithStatsMock).not.toHaveBeenCalled();
+    // The caller reads the hand-back itself, not a failed attempt it must report: and with no
+    // delegated evidence in it, it counts toward no stop of the turn.
+    const frame = buildModelVisibleToolResult("delegate_to_agent", `Error: ${handedBack.error}`, handedBack.metadata);
+    expect(frame).toContain("held by document_editor");
+    expect(frame).not.toContain("TASK FAILED");
+    expect(frame).not.toContain("Observed evidence:");
+
+    // The swarm's own tools are no capability another agent brings to the step.
+    await getTool("delegate_to_agent")!.execute(
+      { agentName: "mail_agent", task: "Send the draft; do not call delegate_to_agent, and use ask_user if the recipient is unclear.", deliverable: "answer" },
+      { ...ctx, sessionId: "session-named-tools-swarm" },
+    );
+    expect(runSubAgentWithStatsMock).toHaveBeenCalledTimes(1);
+    runSubAgentWithStatsMock.mockClear();
+
+    // A tool no agent in the caller's reach holds hands nothing back: there is no one to give it to.
+    await getTool("delegate_to_agent")!.execute(
+      { agentName: "mail_agent", task: "Stamp the agreement with pdf_stamp and send it.", deliverable: "answer" },
+      { ...ctx, sessionId: "session-named-tools-scoped", allowedAgents: ["mail_agent"] },
+    );
+    expect(runSubAgentWithStatsMock).toHaveBeenCalledTimes(1);
+
+    // The same agent, given only what its own tools do, runs.
+    await getTool("delegate_to_agent")!.execute({ agentName: "mail_agent", task: "Attach the signed PDF to the draft and send it.", deliverable: "answer" }, ctx);
+    expect(runSubAgentWithStatsMock).toHaveBeenCalledTimes(2);
+  }, 15000);
+
   // What a turn directed to an agent (--agent) reads to tell whether that agent ran
   // (agent/directive-agent.ts): each node's or slice's own result, never the swarm state.
   describe("reports which agent each child ran, from the child's own result", () => {

@@ -603,6 +603,12 @@ const TOOL_TIER_MAP: Readonly<Record<string, ToolTierDef>> = Object.freeze({
     requiresPerCallApproval: false,
     requiresSandbox: false,
   },
+  generate_video: {
+    tier: ToolTier.ONE_WRITE,
+    description: "Generate a short video clip from text or a picture and save it inside the workspace",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
   transform_image: {
     tier: ToolTier.ONE_WRITE,
     description: "Apply local raster edits (sharpen, soften, resize, crop, rotate) to a workspace image",
@@ -1117,6 +1123,115 @@ const TOOL_TIER_MAP: Readonly<Record<string, ToolTierDef>> = Object.freeze({
     tier: ToolTier.ONE_WRITE,
     description: "Render Markdown or HTML into a typeset, send-ready PDF via a browser engine",
     requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  // The calculation service (docker/calc-mcp): model-written code, but in a process without network,
+  // files or child processes, so it can change nothing and needs nobody's consent. requiresSandbox
+  // makes its calls count as executions (agent/delegated-run-record.ts): a run whose calculations all
+  // failed has the figures it states anyway masked.
+  mcp__calc__run_calculation: {
+    tier: ToolTier.ZERO_READ_ONLY,
+    description: "Run a calculation written as a Python function in an isolated process and return its result (calculation service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: true,
+  },
+  // The PDF service (docker/pdf-mcp), its files carried with each call (mcp/carry-files.ts). Every
+  // tool that changes a document writes a new file under generated/ and leaves its input as it was,
+  // so they are workspace writes. Signing is the person's signature on a document: each one asks.
+  mcp__pdf__pdf_info: {
+    tier: ToolTier.ZERO_READ_ONLY,
+    description: "Report what a PDF holds: pages, text layer, properties, form, signatures, attachments (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_form_fields: {
+    tier: ToolTier.ZERO_READ_ONLY,
+    description: "List a PDF form's fields, values, options and positions (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_verify_signatures: {
+    tier: ToolTier.ZERO_READ_ONLY,
+    description: "Check the signatures in a PDF: intact, valid, trusted, changed since (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_render_page: {
+    tier: ToolTier.ZERO_READ_ONLY,
+    description: "Render one PDF page as a picture saved in the workspace (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_form_fill: {
+    tier: ToolTier.ONE_WRITE,
+    description: "Fill a PDF form's fields into a new PDF in the workspace (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_flatten: {
+    tier: ToolTier.ONE_WRITE,
+    description: "Make a PDF's form fields and comments part of its pages, as a new PDF (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_pages: {
+    tier: ToolTier.ONE_WRITE,
+    description: "Reorder, delete or rotate pages into a new PDF (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_merge: {
+    tier: ToolTier.ONE_WRITE,
+    description: "Join PDFs into one new PDF (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_split: {
+    tier: ToolTier.ONE_WRITE,
+    description: "Split a PDF into several new PDFs (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_stamp: {
+    tier: ToolTier.ONE_WRITE,
+    description: "Put text, a page number, a watermark or a picture onto pages of a new PDF (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_protect: {
+    tier: ToolTier.ONE_WRITE,
+    description: "Write a password-protected copy of a PDF (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_unprotect: {
+    tier: ToolTier.ONE_WRITE,
+    description: "Write an unprotected copy of a PDF whose password is given (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_redact: {
+    tier: ToolTier.ONE_WRITE,
+    description: "Black out text in a new PDF, removing it from the file (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_create: {
+    tier: ToolTier.ONE_WRITE,
+    description: "Typeset Markdown or HTML into a new PDF (PDF service)",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  mcp__pdf__pdf_sign: {
+    tier: ToolTier.TWO_EXECUTE,
+    description: "Sign a PDF with the person's own signature (visible box and PAdES), as a new PDF (PDF service) — asks every time",
+    requiresPerCallApproval: true,
+    requiresSandbox: false,
+  },
+  pdf_signature_setup: {
+    tier: ToolTier.TWO_EXECUTE,
+    description: "Set up, show or remove the caller's own PDF signing certificate and signature picture in the credential store",
+    requiresPerCallApproval: true,
     requiresSandbox: false,
   },
   // Active scanning tools — Tier 3, per-call approval, require authorized scope

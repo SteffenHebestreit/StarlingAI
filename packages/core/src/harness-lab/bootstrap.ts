@@ -83,6 +83,14 @@ export async function startLabProcess(outDir: string): Promise<LabProcess> {
   const skillSnapshot = snapshotSkills(liveWorkspacePath, join(outDir, "skills-snapshot"));
   setSkillSnapshot(skillSnapshot);
   await import("../tools/register-builtins.js");
+  // The one MCP server the shipped prompts send turns to: without it every task with a calculation ends
+  // without its figure, and a candidate that lets the model calculate in its head would win.
+  if (config.mcp?.servers?.["calc"]?.autoStart) {
+    const { connectConfiguredMcpServer } = await import("../mcp/registry.js");
+    if (!await connectConfiguredMcpServer("calc", "for the harness lab")) {
+      console.warn("[harness-lab] the calculation service is not reachable: tasks that calculate will fail");
+    }
+  }
   const { initProviders } = await import("../providers/index.js");
   // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
   // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).

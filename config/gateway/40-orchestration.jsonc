@@ -138,6 +138,16 @@
     // up-front classifier is missing questions it should catch.
     "semanticUngroundedFactualGuard": true,
 
+    // THE MODEL DOES NOT CALCULATE. Every calculation goes to the calculator agent, which writes a
+    // function and runs it in the calculation service (docker/calc-mcp). This catches an answer that
+    // skipped it: a figure nothing in the turn contains is read by a routing-tier judge, and when the
+    // model worked it out, the draft is replaced by a delegation to the calculator (once a turn; a
+    // specialist holding the service is sent back to it once a run). Asked BEFORE the two guards
+    // around it, which took the results of a calculation for facts recited from memory. WATCH
+    // guardrail_flagged{type:"calculated_draft_delegated"}: often, on questions that calculate
+    // nothing, means the judge over-fires (one calculator run, about 20 s, each time).
+    "calculationGuard": true,
+
     // UP-FRONT source-sensitivity classifier. The two guards above are POST-DRAFT: the model drafts a
     // tool-free answer, it streams, and only THEN is it rejected and research forced — the user sees
     // "answer, then research" (audit a75e1c26 follow-up). This classifies the QUESTION before the first

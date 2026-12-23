@@ -85,6 +85,21 @@ export function delegationRanAgent(
 }
 
 /**
+ * Whether the named agent was the only one a delegate_to_agent call ran. Undefined for every other
+ * tool and for a call turned away before any agent ran.
+ */
+export function delegationRanOnlyAgent(
+  toolName: string,
+  metadata: Record<string, unknown> | undefined,
+  agentName: string,
+): boolean | undefined {
+  if (toolName !== "delegate_to_agent" && toolName !== "swarm_delegate") return undefined;
+  const attempted = metadata?.["attemptedAgents"];
+  const ran = [metadata?.["agentName"], ...(Array.isArray(attempted) ? attempted : [])].filter((name) => typeof name === "string" && name);
+  return ran.length === 0 ? undefined : ran.every((name) => name === agentName);
+}
+
+/**
  * Whether a call a tool made on the turn's behalf ran the agent: a plan step's or a fan-out slice's
  * delegation, read from the agents its own result named, which the reporter stamps on the call. The
  * turn's grant does not say it. A step or a slice that names no agent is routed within the grant,

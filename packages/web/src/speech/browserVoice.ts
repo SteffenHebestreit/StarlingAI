@@ -4,7 +4,8 @@
  */
 
 import type { FallbackVoice } from "./speechPlayer";
-import { localeFor, speechChunks } from "./speechText";
+import { spokenLength } from "./spokenForm";
+import { localeFor, piecesWithin } from "./speechText";
 
 function available(): boolean {
   return typeof window !== "undefined" && "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined";
@@ -23,31 +24,69 @@ function voiceFor(language: string): SpeechSynthesisVoice | null {
   return best?.voice ?? null;
 }
 
-/** Speaks one piece; resolves when it ends, fails, or `signal` aborts. */
-function speakPiece(text: string, language: string, signal: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve) => {
+/** What is being said now: the engine has one voice, and cannot be trusted to hold it mid-word. */
+interface Speaking {
+  /** Characters of the whole text, and of the pieces said to their end. */
+  readonly total: number;
+  before: number;
+  /** Where in the current piece the last word began. */
+  at: number;
+  paused: boolean;
+  /** Cuts the utterance short. */
+  interrupt: () => void;
+  /** Ends the wait while it is held. */
+  wake: () => void;
+}
+
+let speaking: Speaking | null = null;
+
+/** Speaks one piece from its character `at` on; resolves when it ends, is interrupted, or `signal` aborts; rejects when it cannot be said. */
+function speakPiece(piece: string, language: string, state: Speaking, signal: AbortSignal): Promise<"ended" | "interrupted"> {
+  return new Promise((resolve, reject) => {
     const synth = window.speechSynthesis;
+    const from = state.at;
+    const text = piece.slice(from);
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = localeFor(language);
     const voice = voiceFor(language);
     if (voice) utterance.voice = voice;
     let finished = false;
-    const finish = () => {
+    let watchdog: number | undefined;
+    const finish = (how: "ended" | "interrupted" | Error) => {
       if (finished) return;
       finished = true;
       window.clearTimeout(watchdog);
-      signal.removeEventListener("abort", onAbort);
-      resolve();
+      signal.removeEventListener("abort", interrupt);
+      state.interrupt = () => undefined;
+      if (how instanceof Error) reject(how);
+      else resolve(how);
     };
-    const onAbort = () => {
+    const interrupt = () => {
+      finish("interrupted");
       synth.cancel();
-      finish();
     };
-    // Some browsers never fire `end` for an utterance; its length bounds the wait.
-    const watchdog = window.setTimeout(finish, 4_000 + text.length * 120);
-    utterance.onend = finish;
-    utterance.onerror = finish;
-    signal.addEventListener("abort", onAbort, { once: true });
+    // Some browsers never fire `end` for an utterance: how long the rest is to say bounds the wait, from
+    // every word that is told of, however slow the voice. One that takes longer still is silenced, since
+    // nobody could stop it any more.
+    const watch = (rest: string) => {
+      window.clearTimeout(watchdog);
+      watchdog = window.setTimeout(() => {
+        finish("ended");
+        synth.cancel();
+      }, 4_000 + spokenLength(rest, language) * 120);
+    };
+    utterance.onend = () => finish("ended");
+    // "not-allowed" before the page was clicked, a voice that is gone: nothing was said. Cut short by
+    // somebody else's cancel(), the utterance is over like any other.
+    utterance.onerror = ({ error }) => finish(error === "interrupted" || error === "canceled" ? "ended" : new Error(`The browser's voice failed: ${error}`));
+    utterance.onboundary = ({ charIndex }) => {
+      if (finished) return;
+      state.at = from + charIndex;
+      watch(text.slice(charIndex));
+    };
+    state.interrupt = interrupt;
+    signal.addEventListener("abort", interrupt, { once: true });
+    watch(text);
     synth.speak(utterance);
   });
 }
@@ -56,9 +95,51 @@ export const browserVoice: FallbackVoice = {
   available,
   async speak(text, language, signal) {
     // Long utterances are cut off after about fifteen seconds in some browsers: one piece at a time.
-    for (const piece of speechChunks(text, { firstMax: 200, max: 200 })) {
-      if (signal.aborted) return;
-      await speakPiece(piece, language, signal);
+    const pieces = piecesWithin(text, 200);
+    const state: Speaking = {
+      total: pieces.reduce((sum, piece) => sum + piece.length, 0),
+      before: 0,
+      at: 0,
+      paused: false,
+      interrupt: () => undefined,
+      wake: () => undefined,
+    };
+    speaking = state;
+    let failed = false;
+    const onAbort = () => state.wake();
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      for (const piece of pieces) {
+        state.at = 0;
+        // Held, a piece is said again from the word it was held in.
+        for (let how = "interrupted"; how === "interrupted";) {
+          // It may have been let go and held again before this goes on.
+          while (state.paused && !signal.aborted) await new Promise<void>((resolve) => { state.wake = resolve; });
+          if (signal.aborted) return;
+          how = await speakPiece(piece, language, state, signal);
+        }
+        state.before += piece.length;
+      }
+    } catch (error) {
+      // What broke off stays known, for played() to say how far it came.
+      failed = true;
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      if (!failed && speaking === state) speaking = null;
     }
+  },
+  pause() {
+    if (!speaking || speaking.paused) return;
+    speaking.paused = true;
+    speaking.interrupt();
+  },
+  resume() {
+    if (!speaking || !speaking.paused) return;
+    speaking.paused = false;
+    speaking.wake();
+  },
+  played() {
+    return speaking && speaking.total > 0 ? Math.min(1, (speaking.before + speaking.at) / speaking.total) : 0;
   },
 };
