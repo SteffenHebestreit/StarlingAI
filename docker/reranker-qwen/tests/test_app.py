@@ -343,3 +343,28 @@ def test_health_in_remote_mode_is_the_remote_answering(models, load_app, remote)
     down = settle(TestClient(load_app().app))
     assert down.status_code == 503
     assert "502" not in down.json()["error"] and "HTTP 503" in down.json()["error"]
+
+
+@pytest.mark.parametrize("status", [500, 404, 401])
+def test_health_notices_a_remote_that_went_away_and_one_that_came_back(models, load_app, remote, status):
+    """The pass held for the life of the process: with the model gone from the model server, /health
+    said ok for good while every /rerank failed."""
+    client = TestClient(load_app().app)
+    assert settle(client).status_code == 200
+    remote.status = status
+    client.post("/rerank", json={"query": "q", "texts": ["relevant"]})
+    down = settle(client)
+    assert down.status_code == 503 and f"HTTP {status}" in down.json()["error"]
+    remote.status = 200
+    deadline = time.monotonic() + 10
+    while client.get("/health").status_code != 200 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert client.get("/health").status_code == 200
+
+
+def test_a_declined_request_says_nothing_about_the_remotes_health(models, load_app, remote):
+    client = TestClient(load_app().app)
+    assert settle(client).status_code == 200
+    remote.status = 400
+    assert client.post("/rerank", json={"query": "q", "texts": ["relevant"]}).status_code == 400
+    assert client.get("/health").status_code == 200
