@@ -1,4 +1,4 @@
-# Agents, scenes, and jobs each live in category-based shards — glob them all rather than
+# Agents, scenes, and jobs each live in category-based shards - glob them all rather than
 # hardcoding a monolith, so the validator stays correct as the layout evolves.
 $agentFiles = Get-ChildItem 'F:\StarlingAI\workspace\agents\*.jsonc' | ForEach-Object { $_.FullName } | Sort-Object
 $sceneFiles = Get-ChildItem 'F:\StarlingAI\workspace\scenes\*.jsonc' | ForEach-Object { $_.FullName } | Sort-Object
