@@ -180,7 +180,7 @@ afterEach(async () => {
   delete process.env["SAI_CONFIG_PATH"];
   streamMock.mockReset();
   completeMock.mockClear();
-  routingCompleteMock.mockClear();
+  routingCompleteMock.mockReset().mockResolvedValue({ content: "VERDICT: yes", tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" });
   auditMock.mockClear();
   executed.length = 0;
   planStep.tool = "schedule_task";
@@ -274,16 +274,20 @@ describe("after a step that acted, an answer like the last one is not a re-paste
   const QUIET = { ungroundedFactualAnswerGuard: false, semanticUngroundedFactualGuard: false, upfrontSourceSensitiveClassifier: false, autoResearchOnRefusal: false };
 
   it.each([
-    ["a schedule_task the model called", "schedule_task", SCHEDULE_ARGS, false],
-    ["the control, a read the model called", "schedule_list", {}, true],
-  ])("%s", async (_how, tool, args, flagged) => {
+    ["a schedule_task the model called", "schedule_task", SCHEDULE_ARGS, REQUEST, "no", false],
+    ["the control, a read the model called", "schedule_list", {}, REQUEST, "no", true],
+    ["nor is the text the person asked for again", "schedule_list", {}, "Zeig mir das bitte noch einmal.", "yes", false],
+    ["where a file was to be built nobody is asked", "schedule_list", {}, "Erstelle bitte die Datei dazu.", "yes", true],
+    ["without a verdict the copy is not sent", "schedule_list", {}, "Zeig mir das bitte noch einmal.", "", true],
+  ])("%s", async (_how, tool, args, request, again, flagged) => {
     const { AgentSession, runTurn, workspacePath } = await loadRuntime(QUIET);
+    routingCompleteMock.mockResolvedValue({ content: `VERDICT: ${again}`, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" });
     callThenConfirm(tool, args);
 
     const session = new AgentSession({ channel: "test", workspacePath, systemPrompt: "You are a test agent." });
     session.addMessage({ role: "user", content: "Plane eine wöchentliche Erinnerung für freitags um 8 Uhr. Zeig sie mir vorher." });
     session.addMessage({ role: "assistant", content: CONFIRMATION });
-    await runTurn({ session, userMessage: REQUEST });
+    await runTurn({ session, userMessage: request });
 
     expect(auditTypes().includes("guardrail_flagged:tool_free_regurgitated_prior_answer")).toBe(flagged);
   }, 60_000);

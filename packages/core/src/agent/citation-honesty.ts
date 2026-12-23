@@ -120,6 +120,12 @@ export function bannerLeadsInGerman(answer: string, userMessage = ""): boolean {
   return defaultReplyLanguage().trim().toLowerCase() === "german";
 }
 
+/** Whether an answer went out with one of the notes below that say nothing was looked up for it. Each note has
+ *  one of these in either language, and the notes themselves are not added twice by them. */
+export function carriesUnverifiedCaveat(answer: string): boolean {
+  return /NICHT mit aktuellen Online-Quellen|NOT verified against live web sources|did not finish normally|NICHT abgerufen|NOT fetched this turn/.test(answer);
+}
+
 /**
  * Prepend a clear "unverified" banner to a source-sensitive answer that was
  * produced WITHOUT any research evidence (the model declined to delegate after

@@ -477,6 +477,66 @@ describe("a calculation brings no facts into the turn", () => {
     expect(flagged()).toContain("tool_free_research_answer_rejected");
   }, 90_000);
 
+  const shownToTheCheck = () => routingCompleteMock.mock.calls.map(([messages]) => messages.map(({ content }) => content ?? ""))
+    .filter(([system]) => system!.startsWith("You are a source-honesty checker")).map(([, shown]) => shown!);
+
+  it("the check for recited facts sees the loan of the question before and what the calculator returned for this one", async () => {
+    const { session, runTurn } = await loadRuntime(JUDGED);
+    script(["delegate_to_agent", { agentName: "calculator", task: REQUEST }], FINAL);
+    await runTurn({ session, userMessage: REQUEST });
+    routingCompleteMock.mockClear();
+    calculatorAnswer.output = "Rate: 1.423,33 € im Monat. Restschuld nach 10 Jahren: 210.840,17 €.";
+    const answer = `Bei 4,1 % beträgt die Rate 1.423,33 € im Monat, und nach 10 Jahren sind noch 210.840,17 € offen. ${"Die Rate bleibt über die ganze Zeit gleich, nur ihre Teile verschieben sich. ".repeat(5)}`;
+    script(["delegate_to_agent", { agentName: "calculator", task: "Dasselbe zu 4,1 %" }], answer);
+    const output = await runTurn({ session, userMessage: "Und bei 4,1 % Sollzins?" });
+
+    expect(shownToTheCheck()).toHaveLength(1);
+    const [shown] = shownToTheCheck();
+    expect(shown).toContain(`User: ${REQUEST}`);
+    expect(shown).toContain(`Assistant: ${FINAL}`);
+    expect(shown).toContain(`Returned by a calculator for this answer (it only calculates and checked none of the values it was given):\n${calculatorAnswer.output}\n\nUser question:\nUnd bei 4,1 % Sollzins?`);
+    expect(output.response).toContain("1.423,33");
+    expect(delegations()).toHaveLength(2);
+  }, 90_000);
+
+  it("it also sees which price the assistant gave the calculator itself, and what the person wrote meanwhile", async () => {
+    const { session, runTurn } = await loadRuntime(JUDGED);
+    const { turnSteeringManager } = await import("../agent/turn-steering.js");
+    calculatorAnswer.output = "1.884,31 € im Jahr: 2.385,2 kWh × 0,79 €/kWh.";
+    calculatorAnswer.during = () => { turnSteeringManager.enqueue(session.id, "Der Wagen ist ein Kia EV3."); };
+    script(
+      ["delegate_to_agent", { agentName: "calculator", task: "17,8 kWh/100 km, 13.400 km im Jahr, Ionity 0,79 €/kWh: Kosten im Jahr?" }],
+      `Mit deinem Kia EV3 zahlst du im Jahr 1.884,31 €, denn du lädst 2.385,2 kWh. ${"Zu Hause zu laden wäre fast immer günstiger als unterwegs an der Schnellladesäule. ".repeat(5)}`,
+    );
+    await runTurn({ session, userMessage: "17,8 kWh auf 100 km, 13.400 km im Jahr: was kostet mich das bei Ionity?" });
+
+    expect(shownToTheCheck()).toHaveLength(1);
+    expect(shownToTheCheck()[0]).toContain("× 0,79 €/kWh.\nGiven to the calculator by the assistant, not by the user: 0,79\n\nUser question:\n17,8 kWh auf 100 km");
+    expect(shownToTheCheck()[0]).toMatch(/bei Ionity\?\n\n[^]*Der Wagen ist ein Kia EV3\.[^]*\n\nAssistant draft answer:/);
+  }, 90_000);
+
+  it("the tariff the person had it remember is theirs; a price that comes back in what the calculator shared is not", async () => {
+    const { session, runTurn } = await loadRuntime(JUDGED);
+    const { storeUserMemoryRecord } = await import("../memory/service.js");
+    const { shareFinding } = await import("../tools/memory.js");
+    storeUserMemoryRecord(session.getWorkspacePath(), { key: "stromtarif", subject: "Stromtarif", content: "Zahlt zu Hause 0,31 €/kWh.", kind: "fact" });
+    calculatorAnswer.output = "Zu Hause 739,41 € im Jahr, bei Ionity 1.884,31 €.";
+    let shared: Promise<void> | undefined;
+    calculatorAnswer.during = () => { shared = shareFinding(session.id, "charging_cost", "2385.2 kWh a year at the Ionity price of 0,79 €/kWh cost 1884.31 euros, at home 739.41 euros."); };
+    script(
+      ["delegate_to_agent", { agentName: "calculator", task: "17,8 kWh/100 km, 13.400 km im Jahr: Kosten zu Hause zu 0,31 €/kWh und bei Ionity zu 0,79 €/kWh?" }],
+      `Zu Hause zahlst du im Jahr 739,41 €, bei Ionity wären es 1.884,31 €. ${"Zu Hause zu laden ist also deutlich günstiger als unterwegs an der Schnellladesäule. ".repeat(5)}`,
+    );
+    await runTurn({ session, userMessage: "17,8 kWh auf 100 km, 13.400 km im Jahr: was kostet mich das zu Hause und bei Ionity?" });
+    await shared;
+
+    // Both as the turn had them: the tariff only in its first call, the shared price only in the second.
+    const [first, second] = streamMock.mock.calls.map((call) => JSON.stringify((call as unknown[])[0]));
+    expect([first!.includes("Zahlt zu Hause 0,31"), second!.includes("Zahlt zu Hause 0,31")]).toEqual([true, false]);
+    expect([first!.includes("the Ionity price of 0,79"), second!.includes("the Ionity price of 0,79")]).toEqual([false, true]);
+    expect(shownToTheCheck()[0]).toContain("Given to the calculator by the assistant, not by the user: 0,79\nTaken from what the assistant has remembered about the user: Stromtarif: Zahlt zu Hause 0,31 €/kWh.\n\nUser question:");
+  }, 90_000);
+
   it("nor do its figures look like recited facts to the count of numbers", async () => {
     const { session, runTurn } = await loadRuntime({ ...ON, ungroundedFactualAnswerGuard: true });
     calculatorAnswer.output = "39,3 kWh, 8,1 kW, 4,85 Stunden, 51 Minuten, 1,163 Wh";

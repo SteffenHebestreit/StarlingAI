@@ -170,7 +170,7 @@ export const OrchestrationSchema = z.object({
    *  works carries zero fact-shape tokens (audit 57c99128: a tool-free "how does the Danish deposit
    *  system work" answer named the wrong operator with no numbers the counter could see, so the guard
    *  never fired). When true, on a substantial tool-free ungrounded draft, a cheap routing-tier LLM judge (ungrounded-claim-judge.ts) reads the question +
-   *  draft and decides whether it asserts SPECIFIC unverified external-world facts; if so it reuses the
+   *  draft, beside the conversation before and the calculator's results, and decides whether it asserts SPECIFIC unverified external-world facts; if so it reuses the
    *  same reject → autoResearchOnRefusal → grounded-synthesis path (never dead-ends). The
    *  judge is asked when the counter fired as well, and its "no" overrules it: a count of numbers takes
    *  a recipe or the person's own arithmetic for recited facts. Bounded: fires ONLY when the draft

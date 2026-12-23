@@ -20,7 +20,7 @@ import { runArtifactVerificationGate, buildFailureCaveat, buildUnverifiableCavea
 import { applyActiveModelPreset, createChatProvider, getChatProvider, getChatProviderForTier, getChatProviderWithOverride, tierModelDefaults } from "../providers/index.js";
 import { DeadlineAbort, salvageToolCallArguments } from "../providers/lmstudio.js";
 import type { ChatProvider, LLMMessage, LLMResponse, StreamChunk } from "../providers/lmstudio.js";
-import { assembleTurnSystemMessages, buildDirectiveAgentPrompt, turnIsStillDiscovering } from "./turn-system-prompt.js";
+import { assembleTurnSystemMessages, buildDirectiveAgentPrompt, durableFactsOf, turnIsStillDiscovering } from "./turn-system-prompt.js";
 import { markOrchestratorActivity, markOrchestratorIdle } from "./cache-warmer.js";
 import { turnRole } from "./turn-role.js";
 import { intentShadowTurnEnded, intentShadowTurnStarted, type IntentShadowHandle } from "./intent-shadow.js";
@@ -81,7 +81,7 @@ import {
 } from "./turn-tool-contribution.js";
 import { mayDelegateTo } from "../tools/delegation-limits.js";
 import { CALCULATION_RETURNED_DIRECTIVE } from "./calculator.js";
-import { buildCalculationDelegation, calculationServiceConnected, CALCULATOR_AGENT, calculatorDelivered, judgeCalculatedDraft, ledgerOfTurn, resultsOfTurn, withEstimatedNote, withMissingCalculationNote, withUncalculatedNote } from "./calculation-guard.js";
+import { buildCalculationDelegation, CALCULATION_CALL_ID_PREFIX, calculationServiceConnected, CALCULATOR_AGENT, calculatorDelivered, judgeCalculatedDraft, ledgerOfTurn, resultsOfTurn, withEstimatedNote, withMissingCalculationNote, withUncalculatedNote } from "./calculation-guard.js";
 import { calculationRunner, recheckFigures, type RecheckOutcome } from "./calculation-recheck.js";
 import { buildDirectiveDelegationContext, delegationRanAgent, delegationRanOnlyAgent, isDelegationToAgent, nameDirectedAgentOnDelegation, nestedCallRanAgent } from "./directive-agent.js";
 import { remainingWorkflowStepAgents, renderWorkflowStepContinuationDirective, renderWorkflowStepStartDirective, WORKFLOW_STEP_DISCOVERY_TOOL_NAMES } from "./workflow-step-pipeline.js";
@@ -269,6 +269,8 @@ import {
   parseUngroundedClaimVerdict,
   UNGROUNDED_JUDGE_MIN_CHARS,
 } from "./ungrounded-claim-judge.js";
+import { draftSources } from "./draft-sources.js";
+import { repeatWasAskedFor } from "./repeated-answer-judge.js";
 
 // Re-export the originally-exported honesty helpers so existing imports from
 // runtime.js (tests, tools) keep working after the extraction.
@@ -2712,6 +2714,10 @@ async function _runTurn(
   // orchestrator's final synthesis call sees verified sub-agent findings rather
   // than falling back to training-data hallucinations.
   let _sharedFindingsSystemMessage = "";
+  // What stood beside the conversation when the turn began, the person's memory among it: later calls no
+  // longer carry it (assembleTurnSystemMessages), but a figure in them can come from there.
+  let shownAtTurnStart: LLMMessage[] = [];
+  let rememberedAtTurnStart = "";
   const FULLY_BLOCKED_ITERATION_THRESHOLD = 2;
   // Turn routing/enforcement signals (softRouting, must-orchestrate gates, URL-fetch,
   // maintenance) derived to computeTurnEnforcementSignals in turn-setup.ts (god-file
@@ -3346,6 +3352,10 @@ async function _runTurn(
     injectedSkillSlugs = assembledInjectedSkillSlugs;
     heldOutSkillSlugs = assembledHeldOutSkillSlugs;
     if (iterationCount === 0 && trajectoryShown) shownTrajectoryIdentity = injectedTrajectoryIdentity;
+    if (iterationCount === 0) {
+      shownAtTurnStart = messages.slice(1).filter(({ role }) => role === "system");
+      rememberedAtTurnStart = durableFactsOf(session);
+    }
 
     if (iterationCount === 0 && dynamicGuidance) {
       logAudit("turn_guidance_applied", {
@@ -4596,6 +4606,8 @@ async function _runTurn(
       // Asked at most once a draft, by the calculation check or by the guard after it, whichever needs
       // the answer first. Undefined when it does not apply to the draft or could not be answered.
       let recitedFactsOutcome: Promise<Awaited<ReturnType<typeof decideWithReadout<boolean>>> | undefined> | undefined;
+      /** The request, with what the person wrote while the turn ran. */
+      const personsWords = () => [userMessage, ...(toolContext.turnUserWords?.midTurn ?? [])].join("\n\n");
       const judgeRecitedFacts = () => recitedFactsOutcome ??= (async () => {
         const judgeProvider = getChatProviderForTier("routing");
         if (
@@ -4608,7 +4620,8 @@ async function _runTurn(
         ) return undefined;
         try {
           // Laya reads the question and the draft clipped to its window; decisions/decide.ts says
-          // when its answer replaces the routing-tier judge's.
+          // when its answer replaces the routing-tier judge's. What the judge reads beside them it does
+          // not get: with it, kev-4b missed 18 of 35 drafts with one recited sentence instead of 12.
           return await decideWithReadout<boolean>({
             point: UNGROUNDED_DRAFT,
             state: { question: userMessage.slice(0, 800), draft: rawResponse.slice(0, 2_400) },
@@ -4619,7 +4632,15 @@ async function _runTurn(
               if (!judgeProvider) return undefined;
               // Labelled like the up-front judge (review of the thinking-off verdicts, D4).
               const verdictRaw = (await runWithCallAttribution({ callSite: "routing_tier", agentName: "ungrounded_claim_judge" }, () =>
-                judgeProvider.complete(buildUngroundedClaimJudgeMessages(userMessage, rawResponse), [], AbortSignal.any([signal, decisionSignal])))).content ?? "";
+                judgeProvider.complete(buildUngroundedClaimJudgeMessages(
+                  personsWords(),
+                  rawResponse,
+                  draftSources(session.getHistory(), {
+                    digest: session.getEarlierSummary(),
+                    remembered: rememberedAtTurnStart,
+                    shown: shownAtTurnStart,
+                  }),
+                ), [], AbortSignal.any([signal, decisionSignal])))).content ?? "";
               return JUDGE_ANSWER_TOKEN_RE.test(verdictRaw) ? parseUngroundedClaimVerdict(verdictRaw) : undefined;
             },
             toKey: (ungrounded) => (ungrounded ? "yes" : "no"),
@@ -4703,7 +4724,7 @@ async function _runTurn(
           if (!settled) rawResponse = withEstimatedNote(rawResponse, recheck);
         } else if (calculated === true && calculationMayBeOrdered && (await judgeRecitedFacts())?.value !== true) {
           const dispatch = buildCalculationDelegation(userMessage, session.getHistory(), { priorUserRequest, priorAssistantAnswer });
-          calculationDispatchId = `calculation_${randomUUID()}`;
+          calculationDispatchId = `${CALCULATION_CALL_ID_PREFIX}${randomUUID()}`;
           calculationHeldDraft = rawResponse;
           calculationHeldRecheck = calculationInHand ? { recheck } : undefined;
           calculationReturned = undefined;
@@ -4733,9 +4754,9 @@ async function _runTurn(
       // SEMANTIC tier (orchestration.semanticUngroundedFactualGuard, default off): the structural
       // counter is blind to prose/named-entity fabrication (a wrong operator or "how a particular real
       // system works" claim carries zero fact-shape tokens — audit 57c99128, the DK-deposit answer).
-      // So a routing-tier judge reads the question + tool-free draft and decides whether it asserts
-      // specific unverified external facts. Same reject → autoResearch path below, so it never
-      // dead-ends. It is asked when the counter fired too, and its answer stands: a count of numbers
+      // So a routing-tier judge reads the question + tool-free draft, beside what was said before and what
+      // the calculator returned, and decides whether it asserts specific unverified external facts. Same
+      // reject → autoResearch path below, so it never dead-ends. It is asked when the counter fired too, and its answer stands: a count of numbers
       // cannot tell a recited price from the person's own values, a recipe or a worked example, and
       // on 20 drafts (2026-12-22) it fired on 7 of the 14 that needed no source while the judge was
       // wrong on 3, and every recited fact the count caught, the judge caught too. Bounded: only a substantial tool-free
@@ -4883,11 +4904,15 @@ async function _runTurn(
       // "jetzt erstelle mir die webapp-lernplattform" → 0 tool calls, the entire
       // prior curriculum re-pasted verbatim). High-bar duplicate detector + the
       // "no orchestration this turn" gate keep this off legitimate direct answers.
+      // "Send me that again, with a line on how to post it" is answered by the earlier text, so where
+      // nothing says that something is to be built, repeated-answer-judge.ts decides.
       if (
         !autoResearchAnswer
         && turnIsToolFree
         && _turnCalculatorDelegations === 0
         && looksLikeRegurgitatedPriorAnswer(rawResponse, session.getHistory())
+        && (deliverableIntent.wantsArtifactMutation
+          || !await repeatWasAskedFor(getChatProviderForTier("routing"), personsWords(), rawResponse, signal))
       ) {
         logAudit("guardrail_flagged", {
           type: "tool_free_regurgitated_prior_answer",

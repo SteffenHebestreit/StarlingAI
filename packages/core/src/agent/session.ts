@@ -1008,6 +1008,11 @@ export class AgentSession {
     return interleaveProgressMessages(transcript, this.progressMessages, this.id);
   }
 
+  /** The digest of the turns the history no longer holds, "" while it holds them all. */
+  getEarlierSummary(): string {
+    return this.earlierSummary;
+  }
+
   private maybeTrimHistory(): void {
     // The completion budget is DERIVED from what the prompt leaves free
     // (providers/lmstudio.ts computeOutputTokenBudget), so this trimmer's job is to
