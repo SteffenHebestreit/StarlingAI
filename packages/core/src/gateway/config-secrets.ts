@@ -9,25 +9,13 @@
  * restores masked keys).
  */
 
+import { isSecretConfigKey, isSecretReference } from "../config/credential-fields.js";
+
+// Kept in config/ beside the credential predicate (config/credential-fields.ts).
+export { isSecretConfigKey, isSecretReference };
+
 /** What a stored secret reads as over the API. The channel settings use the same placeholder. */
 export const SECRET_PLACEHOLDER = "••••••••";
-
-/** Field names that hold a credential: apiKey, visionApiKey, embeddingApiKey, *Secret, *Password… */
-const SECRET_KEY_PATTERN = /(?:apikey|secret|password|authtoken|accesstoken)$/i;
-
-export function isSecretConfigKey(key: string): boolean {
-  return SECRET_KEY_PATTERN.test(key);
-}
-
-/**
- * A value the runtime reads as a pointer to a secret kept elsewhere, not as a key: `$NAME`, an
- * environment variable (providers/index.ts, channels/base.ts, tools/infrastructure-shared.ts), or
- * `secret:name`, the credential store (tools/infrastructure-shared.ts, credentials/sites.ts). Every
- * `$` counts, `$$` included: the providers resolve that too.
- */
-export function isSecretReference(value: unknown): boolean {
-  return typeof value === "string" && /^\s*(?:\$|secret:)/i.test(value);
-}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
