@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import {
   renderConfigFlagsMarkdown,
+  renderForkConfigFlagsMarkdown,
   renderDeploymentModesMarkdown,
   renderToolTiersMarkdown,
   type FeatureRegistryLike,
@@ -37,6 +38,19 @@ try {
   });
   const registry = JSON.parse(readFileSync(registryTmp, "utf8")) as FeatureRegistryLike;
   writeDoc("config-flags.md", renderConfigFlagsMarkdown(registry));
+  // A fork's own read sites go to its own reference (docs/<slug>/, a fork-owned path).
+  const forkDoc = renderForkConfigFlagsMarkdown(registry);
+  const forkSlug = registry.fork?.slug;
+  if (forkDoc && forkSlug) {
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(forkSlug)) {
+      console.warn(`product slug ${JSON.stringify(forkSlug)} is not a plain name: fork reference not written`);
+    } else {
+      const forkDir = join(repoRoot, "docs", forkSlug, "reference");
+      mkdirSync(forkDir, { recursive: true });
+      writeFileSync(join(forkDir, "config-flags.md"), forkDoc, "utf8");
+      console.log(`generated docs/${forkSlug}/reference/config-flags.md`);
+    }
+  }
 } finally {
   rmSync(registryTmp, { force: true });
 }
