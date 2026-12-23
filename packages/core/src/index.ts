@@ -52,7 +52,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { assertRequiredExtensions, loadCoreExtensions, runExtensionBoot, runExtensionShutdown } from "./extension/loader.js";
 import { loadCheckpointsFromDisk } from "./swarm/checkpoints.js";
 import { closeGraphDb } from "./db/neo4j.js";
-import { initGraphSchema } from "./db/graph-schema.js";
+import { ensureGraphVectorIndex, initGraphSchema } from "./db/graph-schema.js";
 import { initVectorStore, closeVectorStore } from "./db/vector-store.js";
 import { startGraphJobs } from "./runtime/graph-jobs.js";
 import { loadPersistedSessions } from "./agent/tool-dev-session.js";
@@ -122,7 +122,7 @@ export async function main() {
   // Initialize Postgres audit sink (optional)
   await initPostgresAudit();
 
-  // Bootstrap MemGraph schema (indexes + vector index) — safe to call when unavailable
+  // Bootstrap MemGraph schema (label indexes; the vector index follows the providers) — safe to call when unavailable
   await initGraphSchema();
 
   // Initialize durable scene-job storage before worker startup.
@@ -176,6 +176,8 @@ export async function main() {
   // for its dimension, so it must run after providers). Re-attempts lazily on
   // first use if the model is not ready yet; no-op without pgvector.
   await initVectorStore();
+  // The graph's vector index is made at the embedding model's dimension too.
+  await ensureGraphVectorIndex();
 
   // Validate approval routing configuration
   syncApprovalRuntimeStatus();
