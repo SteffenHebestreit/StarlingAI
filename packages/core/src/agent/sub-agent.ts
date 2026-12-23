@@ -48,6 +48,7 @@ import {
   calculationServiceConnected,
   judgeCalculatedDraft,
 } from "./calculation-guard.js";
+import { calculationRunner, recheckFigures } from "./calculation-recheck.js";
 import { WEB_TABLE_FIRST } from "./calculator.js";
 import { delegationRanOnlyAgent } from "./directive-agent.js";
 import { FigureLedger } from "./figure-ledger.js";
@@ -7788,14 +7789,41 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           && ledger
         ) {
           absorbNewHistory();
-          const figures = ledger.unaccounted(result, [...quotedCodeSpans(result), ...writtenFileNameSpans(result)]);
+          const quoted = [...quotedCodeSpans(result), ...writtenFileNameSpans(result)];
+          const figures = ledger.unaccounted(result, quoted);
           const calculated = figures.length > 0 && (opts.agentName === CALCULATOR_AGENT
             || await judgeCalculatedDraft(
               getChatProviderForTier("routing"),
               { request: sanitizedTask, draft: result, figures },
               { sessionId: subSessionId, ...(signal ? { signal } : {}) },
             ).catch(() => undefined) === true);
-          if (calculated) {
+          // The calculator has run: a figure of its own beside the result is a remark, and one short function
+          // works them out (calculation-recheck.ts). A round of its own for one took 35 to 55 s (live, 2026-12-22).
+          const recheck = calculated && opts.agentName === CALCULATOR_AGENT && executionRecord.succeededWithOutput > 0
+            ? await recheckFigures(
+                getChatProviderForTier("routing"),
+                calculationRunner(toolContext),
+                {
+                  request: sanitizedTask,
+                  answer: result,
+                  // Without the failed runs: a failed check names the value it refuted.
+                  known: history.flatMap((message) => (message.role === "tool" && typeof message.content === "string" && !/^Error:/i.test(message.content) ? [message.content] : [])).join("\n\n"),
+                  ledger,
+                  skip: quoted,
+                },
+                signal ? { signal } : {},
+              ).catch(() => undefined)
+            : undefined;
+          if (recheck?.left.length === 0) {
+            logAudit("guardrail_flagged", {
+              type: "figures_beside_calculation",
+              agentName: opts.agentName,
+              figures: figures.length,
+              settled: true,
+              confirmed: recheck.confirmed,
+              assumed: recheck.assumed.length,
+            }, { sessionId: subSessionId, severity: "info" });
+          } else if (calculated) {
             calculationNudged = true;
             logAudit("guardrail_flagged", {
               type: "sub_agent_calculated_in_head",

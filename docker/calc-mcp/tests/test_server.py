@@ -30,6 +30,8 @@ async def test_result_check_and_errors():
         assert not vague.is_error and "check: undecided" in vague.content[0].text
         wrong = await client.call_tool("run_calculation", {"code": DOUBLE.replace("a * 2", "a * 3"), "inputs": {"a": 1}})
         assert wrong.is_error and wrong.content[0].text.startswith("No result. The check failed")
+        lame = await client.call_tool("run_calculation", {"code": DOUBLE.replace("a + a", "a + b"), "inputs": {"a": 1}})
+        assert not lame.is_error and "check: did not run, NameError" in lame.content[0].text and "unchecked" in lame.content[0].text
         broken = await client.call_tool("run_calculation", {"code": "def calculate(a):\n    return a / 0", "inputs": {"a": 1}})
         assert broken.is_error and "ZeroDivisionError" in broken.content[0].text and "line 2: return a / 0" in broken.content[0].text
 

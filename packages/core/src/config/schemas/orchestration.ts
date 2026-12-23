@@ -187,6 +187,8 @@ export const OrchestrationSchema = z.object({
    *  nothing in the run contains is read by a routing-tier judge (decision point calculated_draft),
    *  and when it was worked out, the main assistant's draft is replaced by a delegation to the
    *  calculator, once a turn, and a specialist that holds the service is sent back to it, once a run.
+   *  Once the calculator has delivered, figures the answer adds beside its result are first worked out
+   *  by one short function, and only what that does not settle goes on (agent/calculation-recheck.ts).
    *  An answer without such figures costs nothing. Without the agent, or while the service is not
    *  connected, the draft stands. Default OFF: a deployment needs the service first. */
   calculationGuard: z.boolean().default(false),

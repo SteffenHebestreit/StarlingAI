@@ -22,6 +22,8 @@ interface Value {
   readonly power: number;
   /** How many digits were written, zeros at the end included: 3 for "20,0". */
   readonly written: number;
+  /** How many of them after the decimal mark. */
+  readonly places: number;
 }
 
 interface Source extends Value {
@@ -33,8 +35,8 @@ interface Source extends Value {
   readonly whole: boolean;
 }
 
-/** A figure as FIGURE_BODY has it, or as a formula writes it: 0{,}6667 and 135\\,000. */
-const FORMULA_BODY = String.raw`\p{Nd}{1,3}(?:\\,\p{Nd}{3})+(?:(?:[.,]|\{[.,]\})\p{Nd}+)?(?!\p{N})|\p{Nd}+\{[.,]\}\p{Nd}+(?!\p{N})`;
+/** A figure as FIGURE_BODY has it, or as a formula writes it: 0{,}6667, 40.093{,}34 and 135\\,000. */
+const FORMULA_BODY = String.raw`\p{Nd}{1,3}(?:\\,\p{Nd}{3})+(?:(?:[.,]|\{[.,]\})\p{Nd}+)?(?!\p{N})|(?:\p{Nd}{1,3}(?:[.,]\p{Nd}{3})+|\p{Nd}+)\{[.,]\}\p{Nd}+(?!\p{N})`;
 const FIGURE_RE = new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${FORMULA_BODY}|${FIGURE_BODY})`, "gu");
 const GLUED_FIGURE_RE = new RegExp(String.raw`(?<=[\p{L}_])${FIGURE_BODY}`, "gu");
 /** "141 277 500": grouped by plain spaces, which also stand between the figures of a list. */
@@ -61,7 +63,23 @@ function valueOf(raw: string): Value {
     digits: all.replace(/0+$/, ""),
     power: whole ? whole.length - 1 : all.length - decimals.length - 1,
     written: all.length,
+    places: decimals.length,
   };
+}
+
+/**
+ * The number a figure states and the values it can stand for: rounded to its last digit, to two digits
+ * or more in thousands ("59.000"), or cut off after three ("42.12" of 42.1296). Nobody rounds a year.
+ */
+export function statedNumber(raw: string): { value: number; low: number; high: number } {
+  const { digits, power, places, written } = valueOf(raw);
+  const value = Number(`${digits || "0"}e${power - digits.length + 1}`);
+  const step = 10 ** (places > 0 ? -places : power < 3 || YEAR_RE.test(raw) ? 0 : power - Math.max(digits.length, 2) + 1);
+  const slack = 1e-9 * value;
+  // 9,960 is 10,000 to two digits, 9,600 is not.
+  const below = digits === "1" && step > 1 ? step / 20 : step / 2;
+  // 47.89 is not 47.88 cut off, it is the next number.
+  return { value, low: value - below - slack, high: value + (places > 0 && written > 2 ? step - slack : step / 2 + slack) };
 }
 
 /** Whether a figure is looked at: two digits or more, and "5,00 €" is one digit like "5 €". */
@@ -90,15 +108,15 @@ const DATE_RES: ReadonlyArray<{ re: RegExp; read: (groups: Array<string | undefi
   { re: /(?<![\d.,])(\d{1,2})\.\s?(\d{1,2})\.(?:\s?(\d{4}|\d{2}))?(?![\d.]*\d)/g, read: ([d, m, y]) => [y, m, d] },
   // 22. März 2027, 22 March, March 22, 2027
   { re: /(?<!\d)(\d{1,2})(?:\.|st|nd|rd|th)?\s(?:de\s)?(\p{L}{3,10})\.?,?(?:\s(?:de\s)?(\d{4}))?(?!\d)/gu, read: ([d, m, y]) => [y, m, d] },
-  { re: /(?<!\p{L})(\p{L}{3,10})\.?\s(\d{1,2})(?:st|nd|rd|th)?(?:,?\s(\d{4}))?(?!\d)/gu, read: ([m, d, y]) => [y, m, d] },
+  { re: /(?<!\p{L})(\p{L}{3,10})\.?\s(\d{1,2})(?:st|nd|rd|th)?(?:,?\s(\d{4}))?(?![.,]?\d)/gu, read: ([m, d, y]) => [y, m, d] },
 ];
 
-interface WrittenDate extends FigureCheckSpan {
+export interface WrittenDate extends FigureCheckSpan {
   /** "2027-03-22", or "03-22" where no year is written. */
   readonly date: string;
 }
 
-function datesIn(text: string): WrittenDate[] {
+export function datesIn(text: string): WrittenDate[] {
   const found: WrittenDate[] = [];
   for (const { re, read } of DATE_RES) {
     for (const match of text.matchAll(re)) {
@@ -116,6 +134,14 @@ function datesIn(text: string): WrittenDate[] {
     if (date.start < end) return false;
     end = date.end;
     return true;
+  });
+}
+
+/** The months written with their year and no day, "April 2037" and "04/2037", as "2037-04". */
+export function monthsIn(text: string): WrittenDate[] {
+  return [...text.matchAll(/(?<![\p{L}\d/])(\p{L}{3,10}|\d{1,2})(?:\.?\s(?:de\s)?|\/)((?:19|20)\d{2})(?!\d)/gu)].flatMap((match) => {
+    const month = /^\d/.test(match[1]!) ? (match[0].includes("/") ? Number(match[1]) : 0) : MONTHS.get(match[1]!.toLowerCase()) ?? 0;
+    return month >= 1 && month <= 12 ? [{ start: match.index, end: match.index + match[0].length, date: `${match[2]}-${String(month).padStart(2, "0")}` }] : [];
   });
 }
 
@@ -180,8 +206,12 @@ export class FigureLedger {
 
   /** The figures and dates of `text` nothing accounts for, as they are written there, each once. */
   unaccounted(text: string, skip: readonly FigureCheckSpan[] = []): string[] {
-    const { open } = this.check(text);
-    return [...new Set(open.filter((figure) => !inside(figure.start, skip)).map((figure) => text.slice(figure.start, figure.end)))];
+    return [...new Set(this.openSpans(text, skip).map((figure) => text.slice(figure.start, figure.end)))];
+  }
+
+  /** Where they stand. */
+  openSpans(text: string, skip: readonly FigureCheckSpan[] = []): FigureCheckSpan[] {
+    return this.check(text).open.filter((figure) => !inside(figure.start, skip));
   }
 
   private check(text: string): { accounted: FigureCheckSpan[]; open: FigureCheckSpan[] } {

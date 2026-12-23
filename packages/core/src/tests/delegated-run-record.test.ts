@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addExecutionRecord,
   capOutcomeForUnbackedFigures,
+  createFanOutExecutionRecords,
   executionRecordLine,
   noExecutionCompleted,
   readExecutionRecord,
@@ -39,6 +40,23 @@ describe("reading a run's execution record", () => {
     ]) {
       expect(readExecutionRecord(value)).toBeNull();
     }
+  });
+});
+
+describe("what a fan-out says of whose code ran", () => {
+  const ran = { attempted: 1, failed: 0, succeededWithOutput: 1 };
+  const failed = { attempted: 2, failed: 2, succeededWithOutput: 0 };
+  const after = (...runs: Array<Record<string, unknown>>) => {
+    const records = createFanOutExecutionRecords();
+    for (const run of runs) records.add(run);
+    return records.metadata().calculatorRan;
+  };
+
+  it("the calculator's only when a calculation of its own delivered, also one a nested fan-out made", () => {
+    expect(after({ agentName: "coder", specialistExecutions: ran }, { agentName: "calculator", specialistExecutions: ran })).toBe(true);
+    expect(after({ agentName: "coder", specialistExecutions: ran }, { agentName: "calculator", specialistExecutions: failed })).toBeUndefined();
+    expect(after({ agentName: "coder", specialistExecutions: ran }, { agentName: "calculator" })).toBeUndefined();
+    expect(after({ agentName: "planner", specialistExecutions: ran, calculatorRan: true })).toBe(true);
   });
 });
 

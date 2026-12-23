@@ -14,6 +14,8 @@
  * - The main assistant's draft is then replaced by a delegation to the calculator, once a turn
  *   (runtime.ts). A specialist that holds the service itself is sent back to it, once a run
  *   (sub-agent.ts).
+ * - Once the calculator has delivered, such a figure is a remark beside the result. One short function
+ *   works them all out (calculation-recheck.ts), and only what it does not settle goes on as above.
  *
  * One-digit results pass: figures of one digit are everywhere and prove nothing.
  */
@@ -25,6 +27,7 @@ import type { LLMMessage } from "../providers/lmstudio.js";
 import { runWithCallAttribution } from "../runtime/request-context.js";
 import { getTool } from "../tools/registry.js";
 import { CALCULATION_TOOL, CALCULATOR_AGENT } from "./calculator.js";
+import { readExecutionRecord, stripDelegatedRunRecord } from "./delegated-run-record.js";
 import { buildDirectiveDelegationContext } from "./directive-agent.js";
 import { FigureLedger } from "./figure-ledger.js";
 import { numericDateForms } from "./figure-provenance.js";
@@ -62,6 +65,27 @@ function holdsCalculation(metadata: Record<string, unknown> | undefined): boolea
   return runs.some((run) => (run as { agentName?: unknown } | null | undefined)?.agentName === CALCULATOR_AGENT);
 }
 
+/** Whether the calculator has run a calculation in this turn, whoever sent it. A report without one ("the
+ *  interest rate is missing") leaves everything the answer then works out to be calculated. */
+export function calculatorDelivered(history: readonly HistoryMessage[]): boolean {
+  return history.slice(currentTurnStartIndex(history) + 1).some(({ role, metadata, content }) => role === "tool"
+    && !/^Error:/i.test(textOf({ role, content }).trim())
+    && (metadata?.["agentName"] === CALCULATOR_AGENT
+      ? (readExecutionRecord(metadata["specialistExecutions"])?.succeededWithOutput ?? 0) > 0
+      // The record of a fan-out adds up everybody's code.
+      : metadata?.["calculatorRan"] === true && holdsCalculation(metadata)));
+}
+
+/** What the turn's tools and specialists returned, what the calculator returned at the end. */
+export function resultsOfTurn(history: readonly HistoryMessage[]): string {
+  const results = history.slice(currentTurnStartIndex(history) + 1)
+    .filter((message) => message.role === "tool" && textOf(message).trim() && !/^Error:/i.test(textOf(message).trim()));
+  return [
+    ...results.filter((message) => !holdsCalculation(message.metadata)),
+    ...results.filter((message) => holdsCalculation(message.metadata)),
+  ].map((message) => stripDelegatedRunRecord(textOf(message)).trim()).join("\n\n---\n\n");
+}
+
 /**
  * The figures of a draft that nothing the turn received contains, as the draft writes them. Received
  * is what the person wrote, what tools and specialists returned, earlier answers, and what the
@@ -70,13 +94,17 @@ function holdsCalculation(metadata: Record<string, unknown> | undefined): boolea
  * answered may also be rounded to two digits.
  */
 export function figuresOfUnknownOrigin(draft: string, messages: readonly HistoryMessage[], today = new Date()): string[] {
+  return ledgerOfTurn(messages, today).unaccounted(draft);
+}
+
+export function ledgerOfTurn(messages: readonly HistoryMessage[], today = new Date()): FigureLedger {
   const ledger = new FigureLedger();
   ledger.receive(numericDateForms(today));
   for (const message of messages) {
     if (message.role === "tool" && holdsCalculation(message.metadata)) ledger.calculated(textOf(message));
     else ledger.receive(textOf(message));
   }
-  return ledger.unaccounted(draft);
+  return ledger;
 }
 
 // ── The judge ──────────────────────────────────────────────────────────────────────────────────
@@ -209,6 +237,30 @@ export function withMissingCalculationNote(answer: string): string {
     de: "*Hinweis: Die Berechnung dazu ließ sich nicht mehr ausführen. Ihr Ergebnis fehlt hier.*",
     en: "*Note: the calculation for this could not be run any more. Its result is missing here.*",
   })}`;
+}
+
+/**
+ * Put under an answer that keeps figures from the model's head beside those of a calculation, because the
+ * calculator cannot be ordered any more. One that was worked out to another value is named with it and not
+ * replaced in the text: "almost 65 %" would become "almost 64 %", and the 30 of "30 April" a 31. The note does
+ * not call it wrong either: 11.2 buckets are 12 to buy, and "more than 60,000" is true of 67,286.67.
+ */
+export function withEstimatedNote(answer: string, recheck?: { wrong: ReadonlyArray<{ figure: string; value: number }>; left: readonly string[] }): string {
+  const wrong = recheck?.wrong ?? [];
+  const write = (locale: string, inText: string): string => [...new Set(wrong.map(({ figure, value }) => {
+    const digits = Math.abs(value) >= 1_000 ? { maximumFractionDigits: 2 } : { maximumSignificantDigits: 6 };
+    return `${value.toLocaleString(locale, { ...digits, useGrouping: !/^\d{4}$/.test(figure) })} (${inText} ${figure})`;
+  }))].join("; ");
+  const others = !recheck || recheck.left.length > wrong.length;
+  const estimated = localizedFixedText({
+    de: "Einzelne Zahlen in dieser Antwort sind überschlagen und nicht nachgerechnet.",
+    en: "Some figures in this answer are estimates and have not been calculated.",
+  });
+  const corrected = localizedFixedText({
+    de: `Genau gerechnet: ${write("de-DE", "im Text:")}.`,
+    en: `Calculated exactly: ${write("en-US", "in the text:")}.`,
+  });
+  return `${answer.trimEnd()}\n\n*${localizedFixedText({ de: "Hinweis:", en: "Note:" })} ${[...(wrong.length > 0 ? [corrected] : []), ...(others ? [estimated] : [])].join(" ")}*`;
 }
 
 /**

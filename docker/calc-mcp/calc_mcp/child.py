@@ -208,6 +208,59 @@ def explain(err: BaseException, source: str) -> dict:
     return told
 
 
+def refuting(err: BaseException, source: str) -> bool:
+    """Whether a check was already saying no when the error came: in a `raise`, or in the message of an
+    `assert`, which is put together only after its condition was false."""
+    import ast
+
+    noes = [node if isinstance(node, ast.Raise) else node.msg for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Raise) or isinstance(node, ast.Assert) and node.msg]
+    step = err.__traceback__
+    while step is not None:
+        code = step.tb_frame.f_code
+        if code.co_filename == "<calculation>":
+            line, end_line, column, end_column = list(code.co_positions())[step.tb_lasti // 2]
+            if None not in (line, end_line, column, end_column) and any(
+                (no.lineno, no.col_offset) <= (line, column) and (end_line, end_column) <= (no.end_lineno, no.end_col_offset)
+                for no in noes
+            ):
+                return True
+        step = step.tb_next
+    return False
+
+
+def call(function, leading: tuple, values: dict):  # noqa: ANN001, ANN201
+    """The function with `values` by parameter name. A series given to `*values` is spread over it."""
+    import inspect
+
+    try:
+        parameters = list(inspect.signature(function).parameters.values())[len(leading):]
+    except (TypeError, ValueError):
+        parameters = []
+    star = next((p for p in parameters if p.kind is p.VAR_POSITIONAL), None)
+    before = [p.name for p in parameters[:parameters.index(star)]] if star else []
+    if star is None or not isinstance(values.get(star.name), list) or any(name not in values for name in before):
+        return function(*leading, **values)
+    by_name = {name: value for name, value in values.items() if name not in (*before, star.name)}
+    return function(*leading, *(values[name] for name in before), *values[star.name], **by_name)
+
+
+def missing(function, values: dict) -> list[str]:  # noqa: ANN001
+    """The parameters that need a value and get none. A name calculate() does not know is Python's to report."""
+    import inspect
+
+    try:
+        parameters = inspect.signature(function).parameters.values()
+    except (TypeError, ValueError):
+        return []
+    p = inspect.Parameter
+    if not values.keys() <= {p.name for p in parameters}:
+        return []
+    # Without any input a series is missing too: the sum of nothing came back as 0, "check: passed".
+    needed = (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY, *(() if values else (p.VAR_POSITIONAL,)))
+    return [p.name for p in parameters if p.default is p.empty and p.kind in needed and p.name not in values]
+
+
 def calculate(source: str, inputs: dict) -> dict:
     import copy
     import datetime
@@ -224,6 +277,9 @@ def calculate(source: str, inputs: dict) -> dict:
     space = module.__dict__
     # There without an import: half of the first tries failed on a check with math.isclose and no import.
     space.update(math=math, statistics=statistics, decimal=decimal, fractions=fractions, datetime=datetime)
+    # And what is used of them by its own name: Decimal without an import ended a run in the first live test.
+    space.update(Decimal=decimal.Decimal, ROUND_HALF_UP=decimal.ROUND_HALF_UP, Fraction=fractions.Fraction,
+                 date=datetime.date, timedelta=datetime.timedelta, isclose=math.isclose)
     result = None
     # Given back first when the memory runs out: without it, telling so could itself find no room.
     spare = bytearray(8 * 1024 ** 2)
@@ -232,9 +288,13 @@ def calculate(source: str, inputs: dict) -> dict:
         function = space.get("calculate")
         if not callable(function):
             return {"error": {"type": "NoFunction", "message": "define a function named calculate that returns the result"}}
+        # Told only that arguments are missing, the model sent the same call again, twice (2026-12-22).
+        without = missing(function, inputs)
+        if without:
+            return {"error": {"type": "MissingInputs", "message": f"`inputs` has no value for {', '.join(without)}. Give every parameter of calculate() its value there, or define calculate() without it"}}
         # check() gets the values as they were given, also when calculate() empties a list it was passed.
         given = copy.deepcopy(inputs)
-        result = function(**inputs)
+        result = call(function, (), inputs)
         if result is None:
             return {"error": {"type": "NoResult", "message": "calculate() returned nothing; end it with a return"}}
         answer: dict = {"result": plain(result)}
@@ -243,18 +303,36 @@ def calculate(source: str, inputs: dict) -> dict:
         check = space.get("check")
         if callable(check):
             try:
-                answer["check"] = outcome(check(result, **given))
+                answer["check"] = outcome(call(check, (result,), given))
             except AssertionError as err:
                 where = explain(err, source)
                 answer["check"] = "failed: " + (str(err) or where.get("code", "assertion"))
+            except MemoryError:
+                raise
+            except Exception as err:  # noqa: BLE001
+                refuted = refuting(err, source)
+                told = explain(err, source)
+                where = f" in line {told['line']}: {told['code']}" if told.get("line") else ""
+                # A slip in the check itself (a missing import, Decimal times float, a wrong signature) says
+                # nothing about the result. Anything else can come from a wrong one: raised on purpose, the
+                # logarithm of a negative number on the way back from it, text where a number belongs, or a
+                # search for it that never came to `hit = month`, and `hit` has no value.
+                says = str(err)
+                slip = not refuted and (
+                    isinstance(err, ImportError)
+                    or isinstance(err, NameError) and says.endswith("is not defined")
+                    or isinstance(err, TypeError) and ("check()" in says or "decimal.Decimal" in says and "float" in says))
+                answer["check"] = f"{'did not run,' if slip else 'failed:'} {told['type']}: {told['message']}{where}"
         if printed.size:
             answer["printed"] = printed.text()
         return answer
     except BaseException as err:  # noqa: BLE001 - SystemExit and the like are the function's too
         spare = result = None  # noqa: F841 - the result may be what filled the memory
         told = explain(err, source)
-        if isinstance(err, MemoryError):
-            told["message"] = "the calculation needs more memory than it gets"
+        # With no memory left the interpreter at times loses its own MemoryError: "SystemError: error return
+        # without exception set".
+        if isinstance(err, (MemoryError, SystemError)):
+            told.update(type="MemoryError", message="the calculation needs more memory than it gets")
         return {"error": told, **({"printed": printed.text()} if printed.size else {})}
 
 
