@@ -204,7 +204,8 @@ def score_pairs(query, texts):
 # could not load (the meta-tensor failure above) or could not run (no C compiler for
 # triton) stayed healthy while every /rerank answered 500. The first /health now starts a
 # check in the background that loads each configured model and scores one probe input, and
-# /health answers 503 until that check has passed. A pass holds for the life of the process.
+# /health answers 503 until that check has passed. A pass holds for the life of the process,
+# with a remote reranker until a real call shows it gone (_remote_failed).
 # A failed check keeps its error for /health to show and runs again on the next probe, so a
 # transient failure (the first model download) can still recover.
 _ready = False
@@ -244,6 +245,16 @@ def _readiness():
             _check_thread = threading.Thread(target=_run_check, name="readiness", daemon=True)
             _check_thread.start()
     return _ready, _check_error
+
+
+def _remote_failed(status):
+    """Takes the readiness back when the remote reranker is unreachable, broken, refuses the key or
+    does not know the model, so the next /health checks it again and says 503 until it scores. Its
+    other 4xx answers decline one request and say nothing about the next."""
+    global _ready
+    if status >= 500 or status in (401, 403, 404):
+        with _check_lock:
+            _ready = False
 
 
 class RerankRequest(BaseModel):
@@ -292,6 +303,7 @@ def rerank(req: RerankRequest):
     try:
         scores = score_pairs(req.query, texts)
     except RemoteRerankError as exc:
+        _remote_failed(exc.status)
         raise HTTPException(status_code=exc.status, detail=str(exc)) from None
     if jina:
         ranked = sorted(

@@ -127,8 +127,10 @@ async function requestEndpoint(target: EndpointTarget, url: string, body?: unkno
  * A cross-encoder rerank server (retrieval.reranker in "tei" mode) is not an OpenAI server: it serves
  * POST /rerank and GET /health at its root and no /models, so the model-list check reported it
  * unhealthy (HTTP 404) while it reranked every turn. Its /health answers once the model is loaded;
- * the bundled server also names the model it loaded, and that has to be the configured one. A server
- * with no /health (404), one that lists its models the OpenAI way instead, is read by that list.
+ * the bundled server also names the model it loaded, and that has to be the configured one. Set to
+ * score on a model server (`remote`), it loads none itself and answers once that server has scored a
+ * probe. A server with no /health (404), one that lists its models the OpenAI way instead, is read
+ * by that list.
  */
 async function checkHealthEndpoint(target: EndpointTarget): Promise<ModelEndpointHealth> {
   const base = { role: target.role, model: target.model, baseUrl: target.baseUrl, source: target.source };
@@ -136,8 +138,8 @@ async function checkHealthEndpoint(target: EndpointTarget): Promise<ModelEndpoin
     const response = await requestEndpoint(target, `${target.baseUrl.replace(/\/+$/, "")}/health`);
     if (response.status === 404) return checkModelsEndpoint(target);
     if (!response.ok) return { ...base, ok: false, status: response.status, error: `HTTP ${response.status}` };
-    const body = await response.json().catch(() => null) as { model?: unknown; loaded?: unknown } | null;
-    if (body?.loaded === false) return { ...base, ok: false, status: response.status, error: "Model not loaded" };
+    const body = await response.json().catch(() => null) as { model?: unknown; loaded?: unknown; remote?: unknown } | null;
+    if (body?.loaded === false && body.remote !== true) return { ...base, ok: false, status: response.status, error: "Model not loaded" };
     const served = typeof body?.model === "string" && body.model.trim() ? body.model.trim() : undefined;
     if (served && !findMatchingModel(target.model, [served])) {
       return { ...base, ok: false, status: response.status, error: `Endpoint serves ${served}, not the configured model` };
