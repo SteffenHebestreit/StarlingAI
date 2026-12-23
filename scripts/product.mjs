@@ -46,3 +46,24 @@ export const PRODUCT = (() => {
   }
   return { ...DEFAULTS };
 })();
+
+/** True when product.json names a product other than StarlingAI itself: a fork's tree. */
+export const IS_FORK = PRODUCT.slug !== DEFAULTS.slug;
+
+/**
+ * The names a fork's own paths carry: its slug, plus any `surfaceNames` product.json declares.
+ * A fork's paths are named after the slug, so ownership is decidable without a hand-maintained
+ * list; a fork that chose a shorter directory name before this convention existed declares it in
+ * `surfaceNames` instead of renaming its tree. StarlingAI
+ * itself owns no such surfaces: empty under its identity. check-upstream applies the same rule to
+ * the repo's product.json; audit-config-flags uses this one for fork read sites.
+ */
+export function surfaceNames() {
+  if (!IS_FORK) return [];
+  const names = [];
+  if (typeof PRODUCT.slug === "string") names.push(PRODUCT.slug);
+  for (const extra of PRODUCT.surfaceNames ?? []) {
+    if (typeof extra === "string" && !names.includes(extra)) names.push(extra);
+  }
+  return names;
+}

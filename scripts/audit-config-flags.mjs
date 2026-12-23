@@ -7,7 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-import { PRODUCT } from "./product.mjs";
+import { IS_FORK, PRODUCT, surfaceNames } from "./product.mjs";
 
 const args = process.argv.slice(2);
 const asJson = args.includes("--json");
@@ -28,6 +28,16 @@ const SCHEMA_ROOT = "packages/core/src/config";
 const EFFECTIVE_CONFIG = "runtime loader";
 const SOURCE_ROOTS = ["packages/core/src", "packages/web/src", "packages/mail-service/src"];
 const DOC_ROOTS = ["README.md", "config/README.md", "docs"];
+
+// A fork's own code (packages/{core,web}/src/extensions/<surface name>/, the paths check-upstream
+// counts as fork-owned) reads config fields too. Those read sites still count for --strict and
+// --require-effective, but docs/reference/config-flags.md shows upstream's alone: that file is
+// upstream's, and a fork whose code changed its counts conflicted with every upstream sync.
+// pnpm docs:reference writes the fork's own to docs/<slug>/reference/config-flags.md.
+const FORK_SOURCE_PREFIXES = IS_FORK
+  ? surfaceNames().flatMap((name) => [`packages/core/src/extensions/${name}/`, `packages/web/src/extensions/${name}/`])
+  : [];
+const isForkSource = (path) => FORK_SOURCE_PREFIXES.some((prefix) => path.startsWith(prefix));
 
 function normalized(path) {
   return path.replace(/\\/g, "/");
@@ -129,7 +139,7 @@ try {
 if (effectiveConfig === undefined && existsSync(PRODUCT.configFileName)) {
   try {
     effectiveConfig = JSON.parse(readFileSync(PRODUCT.configFileName, "utf8"));
-    effectiveConfigError = "Runtime loader unavailable; using merged starlingai.json without schema-default expansion.";
+    effectiveConfigError = `Runtime loader unavailable; using merged ${PRODUCT.configFileName} without schema-default expansion.`;
   } catch (error) {
     effectiveConfigError = error instanceof Error ? error.message : String(error);
   }
@@ -144,12 +154,14 @@ const fields = fieldNames.map((name) => {
   const effective = effectiveLeaves
     .filter((leaf) => leaf.path.at(-1) === name)
     .map((leaf) => ({ path: leaf.path.join("."), value: redactEffectiveValue(leaf.value) }));
+  const readSites = sourceContents.filter((source) => word.test(source.text)).map((source) => source.path);
   return {
     name,
     declarations,
     defaults: [...new Set(declarations.map((entry) => entry.defaultExpression).filter(Boolean))],
     effective,
-    readSites: sourceContents.filter((source) => word.test(source.text)).map((source) => source.path),
+    readSites,
+    forkReadSites: readSites.filter(isForkSource),
     documentedIn: docContents.filter((doc) => word.test(doc.text)).map((doc) => doc.path),
   };
 });
@@ -164,10 +176,11 @@ const registry = {
   schemaFiles: schemaFiles.map(normalized).sort(),
   sourceFilesScanned: sourceFiles.length,
   effectiveConfig: {
-    path: effectiveConfigError?.startsWith("Runtime loader unavailable") ? "starlingai.json (fallback)" : EFFECTIVE_CONFIG,
+    path: effectiveConfigError?.startsWith("Runtime loader unavailable") ? `${PRODUCT.configFileName} (fallback)` : EFFECTIVE_CONFIG,
     available: effectiveConfig !== undefined,
     ...(effectiveConfigError ? { error: effectiveConfigError } : {}),
   },
+  fork: IS_FORK ? { slug: PRODUCT.slug, surfaceNames: surfaceNames() } : null,
   fields,
 };
 
@@ -186,6 +199,10 @@ if (asJson) {
   console.log(`Schema fields         : ${fields.length}`);
   console.log(`Effective config      : ${effectiveConfig === undefined ? "unavailable" : EFFECTIVE_CONFIG}`);
   console.log(`Unreferenced (dead?) : ${unreferenced.length}`);
+  if (IS_FORK) {
+    const forkFields = fields.filter((field) => field.forkReadSites.length > 0).length;
+    console.log(`Fork read sites      : ${forkFields} fields read by "${PRODUCT.slug}"'s own code (counted above, listed in docs/${PRODUCT.slug}/reference)`);
+  }
   console.log(`Documented but absent : ${documentedButNotEffective.length} (optional/deployment-specific)`);
   if (unreferenced.length) console.log("\nUnreferenced fields:\n" + unreferenced.map((field) => `  - ${field.name}`).join("\n"));
   if (documentedButNotEffective.length && (verbose || strictDocs)) {

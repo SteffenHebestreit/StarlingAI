@@ -203,7 +203,7 @@ Every public schema field, where it is declared, and how many production files r
 | `exposeTools` | packages/core/src/config/schema.ts:915 | 1 |
 | `expression` | packages/core/src/config/schema.ts:1564 | 24 |
 | `extends` | packages/core/src/config/schemas/models.ts:87 | 122 |
-| `extensions` | packages/core/src/config/schema.ts:2344 | 52 |
+| `extensions` | packages/core/src/config/schema.ts:2344 | 53 |
 | `failedResearchHonestyBackstop` | packages/core/src/config/schemas/orchestration.ts:154 | 1 |
 | `fallback` | packages/core/src/config/schema.ts:136 | 128 |
 | `fast` | packages/core/src/config/schemas/multimodal.ts:320 | 67 |
@@ -545,7 +545,7 @@ Every public schema field, where it is declared, and how many production files r
 | `submitSelector` | packages/core/src/config/schema.ts:960 | 5 |
 | `supersedeStaleFacts` | packages/core/src/config/schema.ts:1846 | 1 |
 | `suppressUnvalidatedDraftStreaming` | packages/core/src/config/schemas/orchestration.ts:224 | 1 |
-| `surface` | packages/core/src/config/schema.ts:1063 | 111 |
+| `surface` | packages/core/src/config/schema.ts:1063 | 112 |
 | `surfaceRoutingNearMisses` | packages/core/src/config/schemas/orchestration.ts:901 | 2 |
 | `synthesis` | packages/core/src/config/schema.ts:299 | 70 |
 | `systemLine` | packages/core/src/config/schemas/models.ts:63 | 2 |

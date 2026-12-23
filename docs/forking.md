@@ -40,6 +40,7 @@ list, and two forks of this repo never collide with each other:
 | Workspace overlay | `workspace/<kind>/<NN>-<slug>[-topic].jsonc` |
 | Grouped config | `config/<slug>/…`, `workspace/<slug>/…` |
 | Compose overlay | `docker-compose.<slug>.yml` |
+| Fork documentation | `docs/<slug>/…` |
 | Anything else at the repo root | declare it in `product.json` `rootAllowlist` |
 
 **Numbered shards: upstream reserves `00`–`59`; forks use `60`–`99`.** This is
@@ -62,6 +63,11 @@ node scripts/check-upstream.mjs --remote upstream --strict
 
 It reports **surface drift**: upstream files your fork modified or deleted (drive
 this to zero) and shards numbered below the fork range.
+
+`pnpm docs:reference` keeps the generated `docs/reference/` upstream's: the config
+fields your own extension code reads are counted for `config:audit-flags --strict`,
+but listed in `docs/<slug>/reference/config-flags.md`, so your code never changes
+upstream's `config-flags.md` (and never conflicts with it on a sync).
 
 ## Step by step
 

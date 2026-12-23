@@ -163,11 +163,12 @@ jobs:
       # DOC-504: the policy reference under docs/reference/ is GENERATED from
       # runtime metadata (tool-tier map, deployment readiness rules, feature
       # registry). Regenerate and fail on drift so the docs can never quietly
-      # diverge from what the code enforces.
+      # diverge from what the code enforces. A fork's own reference is in
+      # docs/<slug>/reference/ (the pattern needs the last `*` to match a file).
       - name: Reference docs match runtime metadata
         run: |
           pnpm docs:reference
-          git diff --exit-code docs/reference/
+          git diff --exit-code -- docs/reference/ 'docs/*/reference/*'
 
   # Secret-scanning gate: catch a committed .env / token / private key before it
   # reaches history. Full-history scan (fetch-depth 0) so a secret added in ANY

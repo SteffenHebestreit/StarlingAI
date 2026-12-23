@@ -78,7 +78,17 @@ export interface FeatureRegistryLike {
     name: string;
     declarations: Array<{ schemaFile: string; line: number }>;
     readSites: string[];
+    /** The read sites (a subset of readSites) in the fork's own extension code. */
+    forkReadSites?: string[];
   }>;
+  /** The fork the registry was built in; null or absent under StarlingAI's own identity. */
+  fork?: { slug: string } | null;
+}
+
+/** Read sites outside the fork's own code: what upstream's reference counts. */
+function upstreamReadSiteCount(field: FeatureRegistryLike["fields"][number]): number {
+  const forkSites = new Set(field.forkReadSites ?? []);
+  return field.readSites.filter((site) => !forkSites.has(site)).length;
 }
 
 export function renderConfigFlagsMarkdown(registry: FeatureRegistryLike): string {
@@ -95,8 +105,39 @@ export function renderConfigFlagsMarkdown(registry: FeatureRegistryLike): string
   for (const field of fields) {
     const decl = field.declarations[0];
     const declText = decl ? `${decl.schemaFile.replace(/\\/g, "/")}:${decl.line}` : "—";
-    lines.push(`| \`${field.name}\` | ${declText} | ${field.readSites.length} |`);
+    lines.push(`| \`${field.name}\` | ${declText} | ${upstreamReadSiteCount(field)} |`);
   }
+  lines.push("");
+  return `${lines.join("\n").trimEnd()}\n`;
+}
+
+/**
+ * The config fields a fork's own code reads (docs/<slug>/reference/config-flags.md), or null when
+ * the registry was built under StarlingAI's identity. Upstream's reference leaves these read sites
+ * out, so a fork's code never changes that upstream file.
+ */
+export function renderForkConfigFlagsMarkdown(registry: FeatureRegistryLike): string | null {
+  const fork = registry.fork;
+  if (!fork) return null;
+  const lines: string[] = [
+    GENERATED_HEADER("scripts/audit-config-flags.mjs (read sites in the fork's own extension code)"),
+    `# Config fields read by ${fork.slug}`,
+    "",
+    `Every schema field that ${fork.slug}'s own code (packages/{core,web}/src/extensions/<surface name>/) reads, and where. docs/reference/config-flags.md counts upstream's read sites only; \`config:audit-flags --strict\` counts both.`,
+    "",
+    "| Field | Declared in | Read in |",
+    "| --- | --- | --- |",
+  ];
+  const fields = registry.fields
+    .filter((field) => (field.forkReadSites?.length ?? 0) > 0)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const field of fields) {
+    const decl = field.declarations[0];
+    const declText = decl ? `${decl.schemaFile.replace(/\\/g, "/")}:${decl.line}` : "—";
+    const sites = [...(field.forkReadSites ?? [])].map((site) => site.replace(/\\/g, "/")).sort();
+    lines.push(`| \`${field.name}\` | ${declText} | ${sites.join("<br>")} |`);
+  }
+  if (!fields.length) lines.push("| — | — | — |");
   lines.push("");
   return `${lines.join("\n").trimEnd()}\n`;
 }
