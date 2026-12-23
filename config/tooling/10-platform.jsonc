@@ -238,16 +238,10 @@
         "args": ["--cdp-endpoint", "http://browser-vnc:9222"],
         "autoStart": true
       },
-      "filesystem": {
-        "transport": "stdio",
-        "command": "npx",
-        "args": [
-          "-y",
-          "@modelcontextprotocol/server-filesystem",
-          "/workspace"
-        ],
-        "autoStart": true
-      },
+      // No file server here. The gateway's own file tools (read_file, list_files, write_file, ...)
+      // refuse .env, the credential store and .git (tools/filesystem.ts isSensitiveWorkspacePath)
+      // and keep each account to its own root. An MCP file server on /workspace knows neither: it
+      // would hand the whole checkout to every agent that may call it.
       // The PDF service (docker-compose.yml pdf-mcp, docker/pdf-mcp). It sees no workspace: the
       // files a call names travel with it and the files it writes come back (carryFiles), and
       // pdf_sign gets the caller's own signing profile, which pdf_signature_setup keeps in the

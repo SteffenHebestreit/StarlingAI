@@ -299,9 +299,7 @@
       "tools": [
         "read_file",
         "list_files",
-        "write_file",
-        "mcp__filesystem__read_file",
-        "mcp__filesystem__list_directory"
+        "write_file"
       ]
     },
     "browser_agent": {
@@ -1076,12 +1074,6 @@
         "transport": "docker",
         "image": "mcp/playwright:latest",
         "network": "bridge",
-        "autoStart": true
-      },
-      "filesystem": {
-        "transport": "stdio",
-        "command": "npx",
-        "args": ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"],
         "autoStart": true
       }
     }

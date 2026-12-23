@@ -358,7 +358,7 @@ curl https://tts.example.com/voices</code></pre>
         </div>
 
         <h3>Configuring an MCP server</h3>
-        <p>If you prefer to use an MCP tool instead of a REST endpoint:</p>
+        <p>If you prefer to use an MCP tool instead of a REST endpoint, name a server that offers the <code>file_to_markdown</code> tool (another tool name goes into <code>multimodal.files.toolName</code>):</p>
         <div class="code-block">
           <div class="code-block-header"><span class="code-lang">json5</span><button class="copy-btn">Copy</button></div>
           <pre><code>{
@@ -371,8 +371,8 @@ curl https://tts.example.com/voices</code></pre>
   "mcp": {
     "servers": {
       "file_converter": {
-        "command": "npx",
-        "args": ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"]
+        "transport": "http",
+        "url": "http://my-converter:8000/mcp"
       }
     }
   }

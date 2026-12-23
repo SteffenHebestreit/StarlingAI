@@ -199,7 +199,7 @@
           </label>
           <label class="mcp-form__field">
             <span>Args (one per line)</span>
-            <textarea v-model="addForm.argsText" rows="3" placeholder="-y&#10;@modelcontextprotocol/server-filesystem&#10;/data" />
+            <textarea v-model="addForm.argsText" rows="3" placeholder="-y&#10;@modelcontextprotocol/server-memory" />
           </label>
         </template>
 
