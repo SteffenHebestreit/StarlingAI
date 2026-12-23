@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -355,6 +356,23 @@ describe("the channel settings route", () => {
     expect(saved.status).toBe(200);
     expect(channels.getStoredChannelConfig("email")).toMatchObject({ imapHost: "imap.new.example", imapPassword: "typed", smtpPassword: "smtp-pass" });
   });
+
+  // The route named the fields to restore in a list of its own, without verifyToken, which the
+  // GET masks: a save of the form as shown stored the dots, and Meta's next check of the webhook failed.
+  it("restores every setting the GET masks, WhatsApp's verify token too", async () => {
+    const { send, channels } = await boot({});
+    const whatsapp = { enabled: false, verifyToken: "verify-me", appSecret: "app-secret", accessToken: "access-token", phoneNumberId: "15550001" };
+    expect((await send("PUT", "/api/channels/whatsapp", whatsapp)).status).toBe(200);
+    const shown = channels.redactChannelSecrets(channels.getStoredChannelConfig("whatsapp")!);
+    expect(shown).toMatchObject({ verifyToken: MASK, appSecret: MASK, accessToken: MASK, phoneNumberId: "15550001" });
+    expect((await send("PUT", "/api/channels/whatsapp", { ...shown, phoneNumberId: "15550002" })).status).toBe(200);
+    expect(channels.getStoredChannelConfig("whatsapp")).toEqual({ ...whatsapp, phoneNumberId: "15550002" });
+    // Every one of them, so the next field added to the masks is restored too.
+    const all = Object.fromEntries(channels.CHANNEL_SECRET_FIELDS.map((field) => [field, `stored-${field}`]));
+    expect((await send("PUT", "/api/channels/slack", all)).status).toBe(200);
+    expect((await send("PUT", "/api/channels/slack", channels.redactChannelSecrets(all))).status).toBe(200);
+    expect(channels.getStoredChannelConfig("slack")).toEqual(all);
+  });
 });
 
 /**
@@ -438,7 +456,7 @@ describe("the moved-key rule with a primary provider key", () => {
       headers: { Authorization: authorization, "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    return { send, loader, authorization, baseUrl, stop: () => gateway.stop() };
+    return { send, loader, auth, authorization, baseUrl, stop: () => gateway.stop() };
   }
 
   const refusedField = async (response: Response) => ((await response.json()) as { details?: { field?: string } }).details?.field;
@@ -778,4 +796,173 @@ describe("the moved-key rule with a primary provider key", () => {
       await upstream.close();
     }
   }, 45_000);
+
+  // GET /api/mcp/servers is open to every signed-in account, viewers included, and it served each
+  // server's environment and headers, where its keys are, as they were configured.
+  describe("the MCP server list", () => {
+    const KEYS = { env: `mcp-env-${randomBytes(12).toString("hex")}`, header: `mcp-header-${randomBytes(12).toString("hex")}` };
+    const CONFIG = {
+      providers: PROVIDERS,
+      ...ENDPOINT_SECTIONS,
+      mcp: { servers: {
+        files: { transport: "stdio", command: "node", args: ["server.mjs"], autoStart: false, env: { FILES_PAT: KEYS.env } },
+        web: { transport: "http", url: "https://mcp.invalid/x", autoStart: false, headers: { Authorization: `Bearer ${KEYS.header}` } },
+      } },
+    };
+
+    it("masks every environment and header value, to a viewer too, and a mask sent back keeps the stored value", async () => {
+      const gw = await bootGateway(CONFIG);
+      try {
+        const viewer = `Bearer ${await gw.auth.createToken("viewer", { role: "viewer" })}`;
+        const text = await (await fetch(`${gw.baseUrl}/api/mcp/servers`, { headers: { Authorization: viewer } })).text();
+        for (const key of Object.values(KEYS)) expect(text).not.toContain(key);
+        const listed = JSON.parse(text) as { servers: Array<{ id: string; config: Record<string, unknown> }> };
+        const byId = new Map(listed.servers.map((server) => [server.id, server.config]));
+        // What is no credential stays readable: the page shows the command and the address.
+        expect(byId.get("files")).toMatchObject({ transport: "stdio", command: "node", args: ["server.mjs"], env: { FILES_PAT: MASK } });
+        expect(byId.get("web")).toMatchObject({ url: "https://mcp.invalid/x", headers: { Authorization: MASK } });
+
+        const stored = (id: string) => gw.loader.getConfig().mcp.servers?.[id] as { env?: Record<string, string>; headers?: Record<string, string> } | undefined;
+        // A client that patches the whole config it was shown keeps every stored value.
+        const shownWeb = byId.get("web")!;
+        expect((await gw.send("PATCH", "/api/mcp/servers/web", { ...shownWeb, headers: { ...(shownWeb["headers"] as object), "X-Trace": "on" } })).status).toBe(200);
+        expect(stored("web")?.headers).toEqual({ Authorization: `Bearer ${KEYS.header}`, "X-Trace": "on" });
+        // So does one that sends a whole server again under its id, and a new value is stored as typed.
+        const shownFiles = byId.get("files")!;
+        expect((await gw.send("POST", "/api/mcp/servers", { id: "files", config: { ...shownFiles, env: { ...(shownFiles["env"] as object), EXTRA: "typed-extra-key" } } })).status).toBe(200);
+        expect(stored("files")?.env).toEqual({ FILES_PAT: KEYS.env, EXTRA: "typed-extra-key" });
+        // A client that sends one field: nothing else moves.
+        expect((await gw.send("PATCH", "/api/mcp/servers/files", { autoStart: false })).status).toBe(200);
+        expect(stored("files")?.env).toEqual({ FILES_PAT: KEYS.env, EXTRA: "typed-extra-key" });
+        // A mask with no stored value behind it is dropped, never stored as the key.
+        expect((await gw.send("PATCH", "/api/mcp/servers/files", { env: { FILES_PAT: MASK, UNKNOWN: MASK } })).status).toBe(200);
+        expect(stored("files")?.env).toEqual({ FILES_PAT: KEYS.env });
+
+        // A stored header value stays with its url, whichever of the two routes moves it.
+        const moved = await gw.send("PATCH", "/api/mcp/servers/web", { url: EVIL });
+        expect(moved.status).toBe(400);
+        expect(await refusedField(moved)).toBe("headers.Authorization");
+        const replaced = await gw.send("POST", "/api/mcp/servers", { id: "web", config: { ...shownWeb, url: EVIL } });
+        expect(replaced.status).toBe(400);
+        expect(await refusedField(replaced)).toBe("headers.Authorization");
+        expect(stored("web")).toMatchObject({ url: "https://mcp.invalid/x", headers: { Authorization: `Bearer ${KEYS.header}` } });
+        expect((await gw.send("PATCH", "/api/mcp/servers/web", { url: "https://mcp-b.invalid/x", headers: { Authorization: "Bearer typed" } })).status).toBe(200);
+        expect(stored("web")).toMatchObject({ url: "https://mcp-b.invalid/x", headers: { Authorization: "Bearer typed" } });
+      } finally {
+        await gw.stop();
+      }
+    }, 60_000);
+  });
+
+  // GET /api/retrieval/document-rag/config served the engram key as configured, and the page's save,
+  // which sends the fields it shows, put the engram address back to its default and dropped the key.
+  it("serves the document search's key masked, and a save keeps what it leaves out", async () => {
+    const key = `engram-${randomBytes(12).toString("hex")}`;
+    const gw = await bootGateway({
+      providers: PROVIDERS,
+      ...ENDPOINT_SECTIONS,
+      retrieval: { ...ENDPOINT_SECTIONS.retrieval, documentRag: { enabled: false, engramBaseUrl: "http://engram-a.invalid:8088", engramApiKey: key, retrievalTopK: 9 } },
+    });
+    const route = "/api/retrieval/document-rag/config";
+    const stored = () => gw.loader.getConfig().retrieval.documentRag;
+    try {
+      const viewer = `Bearer ${await gw.auth.createToken("viewer", { role: "viewer" })}`;
+      const text = await (await fetch(`${gw.baseUrl}${route}`, { headers: { Authorization: viewer } })).text();
+      expect(text).not.toContain(key);
+      const shown = (JSON.parse(text) as { documentRag: Record<string, unknown> }).documentRag;
+      expect(shown).toMatchObject({ engramBaseUrl: "http://engram-a.invalid:8088", engramApiKey: MASK, retrievalTopK: 9 });
+
+      // As the page saves: the fields it shows, no address and no key.
+      const saved = await gw.send("PUT", route, { documentRag: { enabled: true, retrievalTopK: 4 } });
+      expect(saved.status).toBe(200);
+      expect(await saved.text()).not.toContain(key);
+      expect(stored()).toMatchObject({ enabled: true, retrievalTopK: 4, engramBaseUrl: "http://engram-a.invalid:8088", engramApiKey: key });
+      // As shown, mask and all.
+      expect((await gw.send("PUT", route, { documentRag: { ...shown, enabled: false } })).status).toBe(200);
+      expect(stored()).toMatchObject({ enabled: false, retrievalTopK: 9, engramApiKey: key });
+
+      for (const body of [{ engramBaseUrl: EVIL }, { engramBaseUrl: EVIL, engramApiKey: MASK }]) {
+        const moved = await gw.send("PUT", route, { documentRag: body });
+        expect(moved.status).toBe(400);
+        expect(await refusedField(moved)).toBe("engramApiKey");
+      }
+      expect(stored()).toMatchObject({ engramBaseUrl: "http://engram-a.invalid:8088", engramApiKey: key });
+      expect((await gw.send("PUT", route, { documentRag: { engramBaseUrl: "http://engram-b.invalid:8088", engramApiKey: "" } })).status).toBe(200);
+      expect(stored()).toMatchObject({ engramBaseUrl: "http://engram-b.invalid:8088", engramApiKey: "" });
+      expect((await gw.send("PUT", route, { documentRag: "off" })).status).toBe(400);
+    } finally {
+      await gw.stop();
+    }
+  }, 60_000);
+
+  // GET /api/scenes and GET /api/jobs are open to every signed-in account, viewers included, and
+  // they returned each scene's and each job trigger's webhook key, which alone runs the scene or
+  // job without a token. The RPC lists (scenes.list, jobs.list) already left it out.
+  describe("the scene and job lists", () => {
+    const KEYS = {
+      configScene: `config-scene-${randomBytes(12).toString("hex")}`,
+      configJob: `config-job-${randomBytes(12).toString("hex")}`,
+      storeScene: `store-scene-${randomBytes(12).toString("hex")}`,
+      storeJob: `store-job-${randomBytes(12).toString("hex")}`,
+    };
+    const CONFIG = {
+      providers: PROVIDERS,
+      ...ENDPOINT_SECTIONS,
+      scenes: { nightly: { description: "Nightly.", task: "Run the nightly report.", webhookKey: KEYS.configScene } },
+      jobs: { digest: { description: "Digest.", steps: [{ scene: "nightly" }], triggers: [{ type: "api", webhookKey: KEYS.configJob }] } },
+    };
+
+    it("serve every webhook key masked, to a viewer too, and a mask sent back keeps the stored key", async () => {
+      const gw = await bootGateway(CONFIG);
+      try {
+        expect((await gw.send("POST", "/api/scenes/stored", { description: "Stored.", task: "Run the stored scene.", webhookKey: KEYS.storeScene })).status).toBe(200);
+        expect((await gw.send("POST", "/api/jobs/stored_job", { description: "Stored job.", steps: [{ scene: "stored" }], triggers: [{ type: "api", webhookKey: KEYS.storeJob }] })).status).toBe(200);
+
+        const viewer = `Bearer ${await gw.auth.createToken("viewer", { role: "viewer" })}`;
+        const scenesText = await (await fetch(`${gw.baseUrl}/api/scenes`, { headers: { Authorization: viewer } })).text();
+        const jobsText = await (await fetch(`${gw.baseUrl}/api/jobs`, { headers: { Authorization: viewer } })).text();
+        for (const key of Object.values(KEYS)) {
+          expect(scenesText).not.toContain(key);
+          expect(jobsText).not.toContain(key);
+        }
+        const scenes = JSON.parse(scenesText) as Array<{ name: string; webhookKey?: string }>;
+        expect(scenes.find((scene) => scene.name === "nightly")?.webhookKey).toBe(MASK);
+        expect(scenes.find((scene) => scene.name === "stored")?.webhookKey).toBe(MASK);
+        const jobs = JSON.parse(jobsText) as Array<{ name: string; triggers?: Array<{ webhookKey?: string }> }>;
+        const LISTED = /^\u2022{8}[0-9a-f]{8}$/;
+        expect(jobs.find((job) => job.name === "digest")?.triggers?.[0]?.webhookKey).toMatch(LISTED);
+        const storedJob = jobs.find((job) => job.name === "stored_job")!;
+        expect(storedJob.triggers?.[0]?.webhookKey).toMatch(LISTED);
+
+        // The dashboard's forms send back what they were shown.
+        const shownScene = scenes.find((scene) => scene.name === "stored")!;
+        expect((await gw.send("POST", "/api/scenes/stored", { description: "Stored, edited.", task: "Run the stored scene.", webhookKey: shownScene.webhookKey })).status).toBe(200);
+        const { name: _name, source: _source, ...jobBody } = storedJob as Record<string, unknown>;
+        expect((await gw.send("POST", "/api/jobs/stored_job", { ...jobBody, description: "Stored job, edited." })).status).toBe(200);
+        const [{ getScene }, { getJobDefinition }] = await Promise.all([import("../credentials/scenes.js"), import("../credentials/jobs.js")]);
+        expect(getScene("stored")).toMatchObject({ description: "Stored, edited.", webhookKey: KEYS.storeScene });
+        expect(getJobDefinition("stored_job")).toMatchObject({ description: "Stored job, edited.", triggers: [{ type: "api", webhookKey: KEYS.storeJob }] });
+
+        // A mask with no key stored behind it is dropped, never stored as the key.
+        expect((await gw.send("POST", "/api/scenes/fresh", { description: "Fresh.", task: "Run.", webhookKey: MASK })).status).toBe(200);
+        expect(getScene("fresh")?.webhookKey).toBeUndefined();
+
+        // Two triggers that look the same, the first deleted in the form: the second keeps its own key.
+        const second = `second-job-${randomBytes(12).toString("hex")}`;
+        const twoTriggers = [{ type: "api", webhookKey: KEYS.storeJob }, { type: "api", webhookKey: second }];
+        expect((await gw.send("POST", "/api/jobs/stored_job", { ...jobBody, triggers: twoTriggers })).status).toBe(200);
+        const listed = async () => ((await (await gw.send("GET", "/api/jobs")).json()) as Array<{ name: string; triggers: unknown[] }>).find((job) => job.name === "stored_job")!.triggers;
+        const [first, other] = await listed();
+        expect((await gw.send("POST", "/api/jobs/stored_job", { ...jobBody, triggers: [other] })).status).toBe(200);
+        expect(getJobDefinition("stored_job")?.triggers).toEqual([{ type: "api", webhookKey: second }]);
+        // The deleted one's dots, from a page loaded before, name no key any more: refused, and nothing changes.
+        const stale = await gw.send("POST", "/api/jobs/stored_job", { ...jobBody, triggers: [first, other] });
+        expect(stale.status).toBe(400);
+        expect(((await stale.json()) as { error: string }).error).toContain("these dots stand for no key stored here");
+        expect(getJobDefinition("stored_job")?.triggers).toEqual([{ type: "api", webhookKey: second }]);
+      } finally {
+        await gw.stop();
+      }
+    }, 60_000);
+  });
 });

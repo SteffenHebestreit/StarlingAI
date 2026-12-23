@@ -2274,7 +2274,7 @@
         </div>
         <div>
           <label class="field-label">Webhook Key
-            <span class="ml-1 text-gray-600 font-normal text-xs">(≥16 chars; use $ENV_VAR for env)</span></label>
+            <span class="ml-1 text-gray-600 font-normal text-xs">(≥16 chars; use $ENV_VAR for env<template v-if="sceneForm.editing">; a stored key shows as dots, leave them to keep it</template>)</span></label>
           <input v-model="sceneForm.webhookKey" type="text" class="input-box font-mono"
             placeholder="$MY_SCENE_KEY or a literal secret" />
         </div>
@@ -3509,6 +3509,9 @@ function describeJsonError(text: string, error: unknown): string {
   return `Line ${line}, column ${column}: expected ${found.expected}, found ${got}.`;
 }
 
+/** What the gateway sends in a stored key's place, in a list with a code behind it (gateway/config-secrets.ts). */
+const STORED_KEY_DOTS = "••••••••";
+
 function checkJobJson(box: JobJsonBox, text: string): JsonCheck {
   const what = box.label.replace(" JSON", "");
   if (!text.trim()) {
@@ -3531,7 +3534,7 @@ function checkJobJson(box: JobJsonBox, text: string): JsonCheck {
   if (box.required && (parsed as unknown[]).length === 0) {
     return { state: "hint", message: "Valid JSON. A job needs at least one step." };
   }
-  return { state: "ok", message: "Valid JSON" };
+  return { state: "ok", message: text.includes(STORED_KEY_DOTS) ? "Valid JSON. A stored key shows as dots and a code: leave them as they are to keep it." : "Valid JSON" };
 }
 
 const jobJson = reactive<Record<JobJsonBox["key"], JsonCheck>>({

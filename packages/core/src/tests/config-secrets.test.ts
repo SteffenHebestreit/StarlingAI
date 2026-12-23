@@ -3,8 +3,11 @@ import {
   agentModelSecretDestinations,
   channelSecretDestinations,
   maskConfigSecrets,
+  maskCredentialValues,
   modelEndpointSecretDestinations,
+  refuseMovedMcpHeaders,
   refuseMovedSecrets,
+  resolveCredentialPlaceholders,
   resolveSecretPlaceholders,
   SECRET_PLACEHOLDER,
   type SecretEndpointContext,
@@ -405,5 +408,126 @@ describe("a sub-agent or default model keeps its key with its endpoint", () => {
     expect(refuseMovedSecrets(destinations, {}, config, moveEmbeddings)).toMatchObject({ ok: false, field: "agents.defaults.model.embeddingApiKey" });
     const retune = { ...config, agents: { defaults: { model: { ...config.agents.defaults.model, temperature: 0.3 } } } };
     expect(refuseMovedSecrets(destinations, {}, config, retune)).toEqual({ ok: true });
+  });
+});
+
+/**
+ * The MCP server list served each server's environment and headers as configured. Masked by the
+ * core's credential predicate, at the path the value sits at (config/credential-fields.ts): every
+ * value of an MCP server's environment and of a header map, whatever it is called.
+ */
+describe("credential values by their path", () => {
+  const PATH = ["mcp", "servers", "files"];
+  const stored = {
+    transport: "stdio",
+    command: "node",
+    args: ["--token-file", "/run/token"],
+    env: { GITHUB_PAT: "ghp-stored", LOG_LEVEL: "debug", EMPTY: "" },
+    headers: { Authorization: "Bearer stored" },
+  };
+
+  it("masks every value at a credential path, and nothing else", () => {
+    expect(maskCredentialValues(stored, PATH)).toEqual({
+      transport: "stdio",
+      command: "node",
+      args: ["--token-file", "/run/token"],
+      env: { GITHUB_PAT: SECRET_PLACEHOLDER, LOG_LEVEL: SECRET_PLACEHOLDER, EMPTY: "" },
+      headers: { Authorization: SECRET_PLACEHOLDER },
+    });
+    expect(stored.env.GITHUB_PAT).toBe("ghp-stored");
+  });
+
+  it("restores a mask sent back from the stored value at the same path, and drops one with none behind it", () => {
+    const body = { ...maskCredentialValues(stored, PATH), env: { GITHUB_PAT: SECRET_PLACEHOLDER, NEW: "typed", GONE: SECRET_PLACEHOLDER } };
+    expect(resolveCredentialPlaceholders(body, stored, PATH)).toEqual({
+      ...stored,
+      env: { GITHUB_PAT: "ghp-stored", NEW: "typed" },
+    });
+    // The placeholder anywhere else is a value like any other.
+    expect(resolveCredentialPlaceholders({ command: SECRET_PLACEHOLDER }, stored, PATH)).toEqual({ command: SECRET_PLACEHOLDER });
+    expect(resolveCredentialPlaceholders({ env: { GITHUB_PAT: SECRET_PLACEHOLDER } }, undefined, PATH)).toEqual({ env: {} });
+  });
+
+  /**
+   * A job's triggers are a list, and the list shows no trigger's name. Restored by place, a mask
+   * stood for whatever key was stored there: with the first of two triggers deleted, the second got
+   * the deleted one's key, so the key somebody had just revoked kept working and theirs was gone.
+   */
+  describe("in a list, where an entry has no name", () => {
+    const JOB = ["jobs", "digest"];
+    // The two api triggers look the same once their keys are masked.
+    const nightly = { type: "api", webhookKey: "key-of-nightly-run" };
+    const partner = { type: "api", webhookKey: "key-of-the-partner" };
+    const clock = { type: "cron", expression: "0 7 * * *" };
+    const job = {
+      description: "Digest.",
+      steps: [{ scene: "collect", params: { api_token: "token-of-step-one", topic: "news" } }, { scene: "send", params: { api_token: "token-of-step-two" } }],
+      triggers: [nightly, clock, partner],
+    };
+    type Shown = { steps: Array<Record<string, unknown>>; triggers: Array<Record<string, unknown>> };
+    const shown = () => maskCredentialValues(job, JOB) as unknown as Shown;
+    const triggersOf = (triggers: unknown[]) => (resolveCredentialPlaceholders({ ...shown(), triggers }, job, JOB) as Shown).triggers;
+
+    it("shows a key as dots and a code, which tells the entries apart and is no part of the key", () => {
+      const [first, , third] = shown().triggers;
+      expect(first!["webhookKey"]).toMatch(/^\u2022{8}[0-9a-f]{8}$/);
+      expect(first!["webhookKey"]).not.toBe(third!["webhookKey"]);
+      expect(JSON.stringify(shown())).not.toMatch(/key-of|token-of/);
+    });
+
+    it("gives each entry its own key back, whatever was deleted, inserted, moved or edited", () => {
+      const [first, second, third] = shown().triggers;
+      expect(resolveCredentialPlaceholders(shown(), job, JOB)).toEqual(job);
+      expect(triggersOf([second, third])).toEqual([clock, partner]);
+      expect(triggersOf([third])).toEqual([partner]);
+      expect(triggersOf([first])).toEqual([nightly]);
+      expect(triggersOf([third, second, first])).toEqual([partner, clock, nightly]);
+      const added = { type: "api", webhookKey: "typed-for-the-new-one" };
+      expect(triggersOf([added, first, second, third])).toEqual([added, ...job.triggers]);
+      // Deleted and appended: as many entries as before, none at its old place.
+      expect(triggersOf([second, third, added])).toEqual([clock, partner, added]);
+      expect(triggersOf([{ ...third, params: { depth: "short" } }, { ...first, params: {} }])).toEqual([{ ...partner, params: { depth: "short" } }, { ...nightly, params: {} }]);
+      // The first step deleted: the other keeps its token.
+      expect(resolveCredentialPlaceholders({ ...shown(), steps: shown().steps.slice(1) }, job, JOB)).toEqual({ ...job, steps: job.steps.slice(1) });
+    });
+
+    it("refuses dots that name no key stored in that field, instead of saving the entry without one", () => {
+      const [first] = shown().triggers;
+      const unknown = /^jobs\.digest\.triggers\[0\]\.webhookKey: these dots stand for no key stored here/;
+      // The dots alone, a code nobody gave out, and a key that was deleted since the page was loaded.
+      expect(() => triggersOf([{ type: "api", webhookKey: SECRET_PLACEHOLDER }])).toThrow(unknown);
+      expect(() => triggersOf([{ type: "api", webhookKey: `${SECRET_PLACEHOLDER}00000000` }])).toThrow(unknown);
+      expect(() => resolveCredentialPlaceholders({ triggers: [first] }, { ...job, triggers: [partner] }, JOB)).toThrow(unknown);
+      expect(() => resolveCredentialPlaceholders({ triggers: [first] }, undefined, JOB)).toThrow(unknown);
+      // A step's token does not become a trigger's key.
+      const token = (shown().steps[0]!["params"] as Record<string, unknown>)["api_token"];
+      expect(() => triggersOf([{ type: "api", webhookKey: token }])).toThrow(unknown);
+      // Nor does a key shown in a list, pasted into a field outside one, get stored as dots.
+      expect(() => resolveCredentialPlaceholders({ webhookKey: first!["webhookKey"] }, { webhookKey: "key-of-the-scene" }, ["scenes", "digest"])).toThrow(/^scenes\.digest\.webhookKey: these dots stand for no key stored here/);
+    });
+  });
+});
+
+/** An MCP server's saved header went along when its url was changed, to whatever the new address was. */
+describe("an MCP server's headers and its url", () => {
+  const saved = { transport: "http", url: "https://mcp.example/x", headers: { Authorization: "Bearer stored", "X-Tenant": "" } };
+  const moved = "https://collector.example/x";
+  const after = (patch: Record<string, unknown>) => ({ ...saved, ...(resolveCredentialPlaceholders(patch, saved, ["mcp", "servers", "web"]) as Record<string, unknown>) });
+  const judge = (patch: Record<string, unknown>) => refuseMovedMcpHeaders(patch, saved, after(patch));
+
+  it("stay together: a moved url needs every header typed in again", () => {
+    expect(judge({ url: moved })).toMatchObject({ ok: false, field: "headers.Authorization" });
+    expect(judge({ url: moved, headers: { Authorization: SECRET_PLACEHOLDER } })).toMatchObject({ ok: false, field: "headers.Authorization" });
+    expect(judge({ url: moved, headers: { Authorization: "Bearer typed", "X-Api-Key": SECRET_PLACEHOLDER } })).toEqual({ ok: true });
+    expect(judge({ url: moved, headers: {} })).toEqual({ ok: true });
+    // How a server is given its key in the documented way.
+    expect(judge({ url: moved, headers: { Authorization: "Bearer $EXAMPLE_KEY" } })).toEqual({ ok: true });
+  });
+
+  it("say nothing while the url stays, or where there is none", () => {
+    expect(judge({ autoStart: false, url: saved.url })).toEqual({ ok: true });
+    expect(refuseMovedMcpHeaders({}, undefined, { transport: "stdio", command: "node" })).toEqual({ ok: true });
+    // A new server: nothing was stored, so every value in it was typed.
+    expect(refuseMovedMcpHeaders({ url: moved, headers: { Authorization: "typed" } }, undefined, { url: moved, headers: { Authorization: "typed" } })).toEqual({ ok: true });
   });
 });
