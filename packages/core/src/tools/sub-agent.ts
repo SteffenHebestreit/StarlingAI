@@ -2828,6 +2828,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
         approvalCallback: ctx.approvalCallback,
         onProgress: ctx.onSubAgentProgress,
         ...(ctx.reportProgress ? { reportProgress: ctx.reportProgress } : {}),
+        ...(ctx.onPersonAsked ? { onPersonAsked: ctx.onPersonAsked } : {}),
         humanInLoopSteps: ctx.humanInLoopSteps,
         onComputerAction: ctx.onComputerAction,
         onComputerScreenshot: ctx.onComputerScreenshot,

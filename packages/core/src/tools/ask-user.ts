@@ -80,6 +80,7 @@ registerTool({
     const endHumanWait = userInputBroker.beginHumanWait(context.sessionId);
     context.signal?.addEventListener("abort", endHumanWait, { once: true });
     let answer: string;
+    context.onPersonAsked?.();
     try {
       answer = (await context.inputCallback(question, choices?.length ? choices : undefined, timeoutMs)).trim();
     } finally {

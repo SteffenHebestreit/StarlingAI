@@ -8,7 +8,8 @@
  *
  * - bridge: when the orchestrator reaches for tools, a line on what it is looking into ("Let me
  *   check which tools I need for this"). Held back for a moment (orchestration.progressBridgeDelayMs)
- *   so a quick lookup that is answered right away posts nothing, and dropped when a plan comes first.
+ *   so a quick lookup that is answered right away posts nothing, and dropped when a plan comes first
+ *   or when the person is asked for an approval or an answer: they are reading or hearing that.
  * - plan: the plan record_plan stored, its steps as a numbered list; again when it is revised.
  * - step: when a plan step finishes or fails: which one, what it produced, what runs now, what is next.
  * - reading: when the files the person attached take a while to read in, before any of this. In
@@ -110,6 +111,8 @@ export interface TurnProgressReporter {
   report(facts: TurnProgressFacts): void;
   /** The bridge line, after the delay, unless the turn ended or posted something else first. */
   scheduleBridge(facts: Extract<TurnProgressFacts, { kind: "bridge" }>): void;
+  /** The person is asked something now: a bridge line not sent yet is dropped. */
+  personAsked(): void;
   /** A specialist started, acted or ended, at any depth: who is still working and what they do now. */
   noteSpecialist(event: { agentName: string; kind: string; toolName?: string }): void;
   /** Send what is still waiting, in its fixed wording, and stop. Milestones not yet sent are dropped: the answer comes next. */
@@ -341,7 +344,10 @@ function factsText(facts: TurnProgressFacts): string {
 }
 
 const ASK: Record<TurnProgressKind, string> = {
-  bridge: "Write ONE short sentence (at most 15 words) saying what you are checking first, like \"Let me check your calendar.\" Do not say what you will find.",
+  // An example sentence stood here, about looking into the calendar. The narration model repeated it for
+  // every reminder it was setting (8 of 8, 2026-12-23); asked like this it named the wrong thing in 1 of 52.
+  bridge: "Write ONE short sentence (at most 15 words) saying what you are doing for them right now with what you are about to use. "
+    + "Do not say what you will find, and do not say that anything is done.",
   plan: "Write ONE short sentence that introduces the plan; the steps are shown right after it as a numbered list, so do not repeat them.",
   // In the lab a coder's report on step 2 described step 1's file, and the message named that file as
   // step 2's; after the last step the model said it would "proceed to the next step".
@@ -370,8 +376,8 @@ export function phrasingMessages(facts: TurnProgressFacts, language: string): Ar
 
 /**
  * What the model wrote, as the message: null when it cannot be taken. Too long, more than one
- * paragraph, markup or a reasoning block, or a number the facts do not hold (a count, a sum, a
- * date it made up) keep the fixed wording. A plan's line gets the plan's list below it. Exported
+ * paragraph, markup or a reasoning block, a number the facts do not hold (a count, a sum, a
+ * date it made up), or a tool's identifier in the bridge line keep the fixed wording. A plan's line gets the plan's list below it. Exported
  * for tests.
  */
 export function acceptPhrasing(facts: TurnProgressFacts, output: string): string | null {
@@ -382,6 +388,7 @@ export function acceptPhrasing(facts: TurnProgressFacts, output: string): string
   if (!text || /<\/?think|^[[{]|```|^#|\n\s*\n/iu.test(text)) return null;
   text = text.replace(/\s+/g, " ");
   if (text.length > MAX_WORDED_CHARS[facts.kind]) return null;
+  if (facts.kind === "bridge" && /\p{L}_+\p{L}/u.test(text)) return null;
   const known = factsText(facts);
   const numbers = text.match(/\d+(?:[.,:]\d+)*/g) ?? [];
   if (numbers.some((number) => !known.includes(number))) return null;
@@ -450,6 +457,8 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
   let bridgeTimer: ReturnType<typeof setTimeout> | undefined;
   let postedOtherThanBridge = false;
   let bridgeQueued = false;
+  /** How often the person was asked something: a bridge line from before the last time is not sent. */
+  let timesAsked = 0;
   const phrasing = new Set<AbortController>();
   const startedAt = Date.now();
   let lastPostedAt = 0;
@@ -474,7 +483,7 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
     return doers.length > 0 ? doers : all;
   };
 
-  const produce = async (facts: TurnProgressFacts): Promise<void> => {
+  const produce = async (facts: TurnProgressFacts, askedBefore: number): Promise<void> => {
     if (options.signal?.aborted) return;
     const fixed = fixedProgressText(facts, options.language);
     let text = fixed;
@@ -505,6 +514,10 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
       }
     }
     if (options.signal?.aborted) return;
+    if (facts.kind === "bridge" && timesAsked !== askedBefore) {
+      bridgeQueued = false;
+      return;
+    }
     const stored = options.deliver({ kind: facts.kind, text });
     lastPostedAt = Date.now();
     logAudit("turn_progress_message", {
@@ -518,7 +531,8 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
   };
 
   const enqueue = (facts: TurnProgressFacts): void => {
-    chain = chain.then(() => produce(facts)).catch((err) => {
+    const askedBefore = timesAsked;
+    chain = chain.then(() => produce(facts, askedBefore)).catch((err) => {
       log.warn({ err }, "Progress message not sent");
     });
   };
@@ -615,6 +629,10 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
         bridgeQueued = true;
         report(facts);
       }, options.bridgeDelayMs);
+    },
+    personAsked() {
+      timesAsked += 1;
+      if (bridgeTimer) { clearTimeout(bridgeTimer); bridgeTimer = undefined; }
     },
     async close() {
       if (closed) return;

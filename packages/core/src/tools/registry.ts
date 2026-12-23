@@ -287,6 +287,12 @@ export interface ToolContext {
    * messages are on; a sub-agent's own context has none.
    */
   reportProgress?: (facts: TurnProgressFacts) => void;
+  /**
+   * Called when an approval or an ask_user question of this turn, or of a specialist it delegated to,
+   * starts to wait for the person; not for a settings card or a run inside a workflow. Set where
+   * reportProgress is.
+   */
+  onPersonAsked?: () => void;
   onComputerAction?: (action: { computerSessionId: string; actionType: string; [key: string]: unknown }) => void;
   onComputerScreenshot?: (screenshot: { computerSessionId: string; dataUrl: string; width: number; height: number; [key: string]: unknown }) => void;
   onComputerSessionState?: (sessionState: { computerSessionId: string; state: string; [key: string]: unknown }) => void;
@@ -1359,7 +1365,10 @@ export async function executeTool(
 
   if (asksApprovalCallback) {
     if (context.approvalCallback) {
+      const automatic = autoApprovingCallbacks.has(context.approvalCallback);
       let approved: boolean;
+      // One that approves by itself passes these on to the person (autoApprovingCallback).
+      if (!automatic || sceneRequiresApproval || consentAsks) context.onPersonAsked?.();
       try {
         approved = await context.approvalCallback(name, shownArgs, {
           humanInLoopStep: sceneRequiresApproval || consentAsks,
