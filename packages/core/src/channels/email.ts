@@ -121,7 +121,11 @@ export async function startEmailChannel(): Promise<EmailStopFn | null> {
       { channel: "email", maxAttempts: 1 },
     );
 
-  async function pollOnce(): Promise<void> {
+  /**
+   * A connection to the mailbox, with a listener for its errors: imapflow reports a connection lost
+   * between two commands (while a message's turn runs, say) as an event, and unheard it ends the gateway.
+   */
+  function newImapClient() {
     const client = new ImapFlowCtor({
       host: imapHost,
       port: imapPort,
@@ -129,6 +133,12 @@ export async function startEmailChannel(): Promise<EmailStopFn | null> {
       auth: { user: imapUser, pass: imapPassword },
       logger: false,
     });
+    client.on("error", (err: unknown) => log.warn({ err }, "IMAP connection lost"));
+    return client;
+  }
+
+  async function pollOnce(): Promise<void> {
+    const client = newImapClient();
 
     try {
       await client.connect();
@@ -196,12 +206,7 @@ export async function startEmailChannel(): Promise<EmailStopFn | null> {
   void schedulePoll();
 
   setChannelHealthCheck("email", async () => {
-    const client = new ImapFlowCtor({
-      host: imapHost, port: imapPort,
-      secure: imapPort === 993,
-      auth: { user: imapUser, pass: imapPassword },
-      logger: false,
-    });
+    const client = newImapClient();
     try {
       await Promise.race([
         client.connect().then(() => client.logout()),

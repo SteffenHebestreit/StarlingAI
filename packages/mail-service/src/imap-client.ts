@@ -528,6 +528,9 @@ export class MailAccountClient {
       // here uses either extension.
       disableAutoEnable: true,
     });
+    // imapflow reports a lost connection as an event, and unheard it ends the service. The command
+    // the loss interrupts fails on its own.
+    this.client.on("error", (err) => log.warn({ err, accountId: this.account.id }, "IMAP connection lost"));
     await this.client.connect();
     this.mailboxList = await this.client.list();
   }
