@@ -89,11 +89,12 @@ export function getChannelConfigSource(type: ChannelType): "config" | "store" {
   return getStoredChannelConfig(type) ? "store" : "config";
 }
 
-const SECRET_FIELDS = ["botToken", "appToken", "signingSecret", "token", "appSecret", "accessToken", "verifyToken", "imapPassword", "smtpPassword"] as const;
+/** The channel settings that go out masked, and whose mask a save restores (gateway/channels-routes.ts). */
+export const CHANNEL_SECRET_FIELDS = ["botToken", "appToken", "signingSecret", "token", "appSecret", "accessToken", "verifyToken", "imapPassword", "smtpPassword"] as const;
 
 export function redactChannelSecrets<T extends object>(config: T): T {
-  const redacted = { ...config } as T & Partial<Record<(typeof SECRET_FIELDS)[number], unknown>>;
-  for (const key of SECRET_FIELDS) {
+  const redacted = { ...config } as T & Partial<Record<(typeof CHANNEL_SECRET_FIELDS)[number], unknown>>;
+  for (const key of CHANNEL_SECRET_FIELDS) {
     if (typeof redacted[key] === "string" && redacted[key]) {
       redacted[key] = "••••••••";
     }

@@ -168,6 +168,9 @@
     <section class="mcp-section">
       <header class="mcp-section__header">
         <h3 class="mcp-section__title">Add MCP server</h3>
+        <span class="mcp-section__hint">
+          Every signed-in account sees a server's command, arguments and URL. A key belongs in its env or headers, set in the config file or over the API.
+        </span>
       </header>
 
       <!-- novalidate: a refused submit is answered in the line under the form, not by the

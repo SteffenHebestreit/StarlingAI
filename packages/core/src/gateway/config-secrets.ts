@@ -9,7 +9,8 @@
  * restores masked keys).
  */
 
-import { isSecretConfigKey, isSecretReference } from "../config/credential-fields.js";
+import { createHmac, randomBytes } from "node:crypto";
+import { isCredentialConfigPath, isSecretConfigKey, isSecretReference, type ConfigPath } from "../config/credential-fields.js";
 
 // Kept in config/ beside the credential predicate (config/credential-fields.ts).
 export { isSecretConfigKey, isSecretReference };
@@ -56,6 +57,120 @@ export function resolveSecretPlaceholders(body: unknown, current: unknown): unkn
   }
   return out;
 }
+
+/**
+ * Makes the code behind the dots of a key in a list. Random per process, so the code tells whoever
+ * reads the list nothing about the key.
+ */
+const LISTED_KEY_SALT = randomBytes(32);
+
+/** What a stored key in a list reads as: the dots and a code by which a save finds the key again. */
+function listedPlaceholder(key: string): string {
+  return SECRET_PLACEHOLDER + createHmac("sha256", LISTED_KEY_SALT).update(key).digest("hex").slice(0, 8);
+}
+
+const isPlaceholder = (value: unknown): value is string => typeof value === "string" && value.startsWith(SECRET_PLACEHOLDER);
+
+/** Whether `path` leads through a list, whose entries have no name. */
+const isInList = (path: ConfigPath): boolean => path.some((segment) => typeof segment === "number");
+
+/** The field at `path`, the same one in every entry of a list. */
+const fieldOf = (path: ConfigPath): string => JSON.stringify(path.map((segment) => (typeof segment === "number" ? "*" : segment)));
+
+/**
+ * A copy of `value`, which sits at `path` in the config, with every non-empty string at a
+ * credential path (config/credential-fields.ts) replaced by the placeholder: a field named as a
+ * credential, every value of a header map and of an MCP server's environment. Wider than
+ * maskConfigSecrets, which goes by the field's name alone, so it masks what a name cannot tell:
+ * `env.GITHUB_PAT`, `headers.Authorization`. In a list the placeholder has a code (listedPlaceholder).
+ */
+export function maskCredentialValues<T>(value: T, path: ConfigPath): T {
+  if (typeof value === "string") {
+    if (value === "" || !isCredentialConfigPath(path)) return value;
+    return (isInList(path) ? listedPlaceholder(value) : SECRET_PLACEHOLDER) as T;
+  }
+  if (Array.isArray(value)) return value.map((entry, index) => maskCredentialValues(entry, [...path, index])) as T;
+  if (!isPlainObject(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, maskCredentialValues(entry, [...path, key])])) as T;
+}
+
+/** The stored keys in the lists of `value`, which sits at `path`, each under its field and its placeholder. */
+function listedKeys(value: unknown, path: ConfigPath, found = new Map<string, string>()): Map<string, string> {
+  if (typeof value === "string") {
+    if (value !== "" && isInList(path) && isCredentialConfigPath(path)) found.set(`${fieldOf(path)}\n${listedPlaceholder(value)}`, value);
+  } else if (Array.isArray(value)) {
+    value.forEach((entry, index) => listedKeys(entry, [...path, index], found));
+  } else if (isPlainObject(value)) {
+    for (const [key, entry] of Object.entries(value)) listedKeys(entry, [...path, key], found);
+  }
+  return found;
+}
+
+/**
+ * Replace every placeholder at a credential path of `body` (sitting at `path`, as
+ * maskCredentialValues masked it) with the key it stands for in `current`: the one stored under the
+ * same names, and in a list the one its code names, of the same field in whichever entry. The place in
+ * a list says nothing once an entry was deleted or moved: restored by it, the second of two triggers
+ * got the key of the deleted first, so the key somebody had just revoked went on working.
+ *
+ * Outside a list, a placeholder with no stored key behind it is dropped, never stored as the
+ * credential. In a list it is an error: the trigger would be saved without its key, and nothing would
+ * say so. A placeholder anywhere else is a value like any other.
+ */
+export function resolveCredentialPlaceholders(body: unknown, current: unknown, path: ConfigPath): unknown {
+  const listed = listedKeys(current, path);
+  const restore = (value: unknown, stored: unknown, at: ConfigPath): unknown => {
+    if (Array.isArray(value)) return value.map((entry, index) => restore(entry, undefined, [...at, index]));
+    if (!isPlainObject(value)) return value;
+    const named = isPlainObject(stored) ? stored : {};
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      const place = [...at, key];
+      if (!isPlaceholder(entry) || !isCredentialConfigPath(place)) {
+        out[key] = restore(entry, named[key], place);
+        continue;
+      }
+      if (entry === SECRET_PLACEHOLDER && !isInList(place)) {
+        if (typeof named[key] === "string") out[key] = named[key];
+        continue;
+      }
+      const kept = listed.get(`${fieldOf(place)}\n${entry}`);
+      if (kept === undefined) {
+        const field = place.map((segment, index) => (typeof segment === "number" ? `[${segment}]` : index ? `.${segment}` : segment)).join("");
+        throw new Error(`${field}: these dots stand for no key stored here. It was changed or deleted, or the gateway has restarted since. Load the page again, or type the key in.`);
+      }
+      out[key] = kept;
+    }
+    return out;
+  };
+  return restore(body, current, path);
+}
+
+/**
+ * Refuse a save that would send an MCP server's stored header values to another address: when `url`
+ * moves, every header that goes with it is typed in again. A `$NAME` in a header is how a server is
+ * given its key, so unlike a settings key it may be typed. The other transports have no such rule:
+ * a stdio server's environment goes to a command, which an operator may set to anything.
+ */
+export function refuseMovedMcpHeaders(body: unknown, before: unknown, after: unknown): { ok: true } | { ok: false; error: string; field: string } {
+  const url = text(readPath(after, "url"));
+  if (!url || url === text(readPath(before, "url"))) return { ok: true };
+  const sent = section(body, "headers");
+  for (const [name, value] of Object.entries(section(after, "headers"))) {
+    if (value === "" || (typeof sent[name] === "string" && !isPlaceholder(sent[name]))) continue;
+    return {
+      ok: false,
+      field: `headers.${name}`,
+      error: `headers.${name}: the url changed, so the saved value is not sent to it. Enter the value again, or leave the header out.`,
+    };
+  }
+  return { ok: true };
+}
+
+/** The document search's key goes to the engram service its settings name. */
+export const documentRagSecretDestinations: SecretDestinations = (config) => [
+  { keyPath: "engramApiKey", endpoint: text(readPath(config, "engramBaseUrl")) },
+];
 
 /** A key, by its dotted path in the section, and the endpoint the runtime sends it to. */
 export interface SecretDestination {

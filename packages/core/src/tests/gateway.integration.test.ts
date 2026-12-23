@@ -1056,8 +1056,11 @@ describe("gateway HTTP bridge", () => {
         source: "store",
         description: "Runtime review workflow",
         task: "Inspect the changed files and summarize the highest-risk regressions.",
-        webhookKey: "runtime-webhook-key-123456",
+        // The list serves the key masked; the store keeps it.
+        webhookKey: "••••••••",
       });
+      const { getScene } = await import("../credentials/scenes.js");
+      expect(getScene("runtime_review")?.webhookKey).toBe("runtime-webhook-key-123456");
       expect(runtimeScene?.allowedAgents).toBeUndefined();
       expect(runtimeScene?.humanInLoopSteps).toBeUndefined();
       expect(runtimeScene?.approvalChannel).toBeUndefined();

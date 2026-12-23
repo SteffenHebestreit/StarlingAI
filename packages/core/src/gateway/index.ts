@@ -100,9 +100,13 @@ import { callerMayUseBrowserSession, callerMayUseSession, visibleSessionsFor } f
 import { checkMultimodalConfigSave, mergeMultimodalConfigUpdate } from "./multimodal-config-merge.js";
 import {
   agentModelSecretDestinations,
+  documentRagSecretDestinations,
   maskConfigSecrets,
+  maskCredentialValues,
   modelEndpointSecretDestinations,
+  refuseMovedMcpHeaders,
   refuseMovedSecrets,
+  resolveCredentialPlaceholders,
   resolveSecretPlaceholders,
 } from "./config-secrets.js";
 import { secretEndpointContext } from "./secret-endpoint-context.js";
@@ -1205,6 +1209,11 @@ export function createGateway() {
   //
   // Mutating routes inherit the existing operator-only RBAC middleware
   // mounted at the top of /api/*; no extra role check required here.
+  //
+  // The list is open to every signed-in account, so a server's environment and header values,
+  // where its keys belong, go out masked (config-secrets.ts maskCredentialValues), and a mask sent
+  // back on a POST or PATCH stands for the value stored at the same place. A stored header value
+  // stays with its url: a save that moves the url types it in again.
 
   app.get("/api/mcp/servers", async (c) => {
     const token = extractBearerToken(c.req.header("Authorization"));
@@ -1216,7 +1225,7 @@ export function createGateway() {
       const conn = connections.get(id);
       return {
         id,
-        config: cfg,
+        config: maskCredentialValues(cfg, ["mcp", "servers", id]),
         status: conn ? "connected" : (cfg.autoStart ? "disconnected" : "disabled"),
         toolCount: conn?.tools.length ?? 0,
         tools: conn?.tools.map((t) => ({ name: t.name, description: t.description })) ?? [],
@@ -1240,16 +1249,26 @@ export function createGateway() {
       return c.json({ error: "id is required and must match /^[a-z0-9_-]+$/i" }, 400);
     }
 
+    // A whole server sent again under its id, as the list showed it: each mask stands for the value stored there.
+    const stored = getConfig().mcp.servers?.[id];
+    let config: unknown;
+    try {
+      config = resolveCredentialPlaceholders(body.config, stored, ["mcp", "servers", id]);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
     const { McpServerConfigSchema } = await import("../config/schema.js");
-    const parsed = McpServerConfigSchema.safeParse(body.config);
+    const parsed = McpServerConfigSchema.safeParse(config);
     if (!parsed.success) {
       return c.json({ error: "Invalid MCP server config", issues: parsed.error.issues }, 400);
     }
+    const moved = refuseMovedMcpHeaders(body.config, stored, parsed.data);
+    if (!moved.ok) return c.json({ error: moved.error, details: { field: moved.field } }, 400);
 
     updateConfig((raw) => {
       const mcp = (raw["mcp"] ??= {}) as Record<string, unknown>;
       const servers = (mcp["servers"] ??= {}) as Record<string, unknown>;
-      servers[id] = body.config as Record<string, unknown>;
+      servers[id] = config as Record<string, unknown>;
     });
 
     const { syncMcpServers } = await import("../mcp/registry.js");
@@ -1285,12 +1304,21 @@ export function createGateway() {
       return c.json({ error: "Invalid JSON body" }, 400);
     }
 
-    const merged = { ...existing, ...patch };
+    // Shallow, as before (an `env` or `headers` in the patch replaces the stored map), with each mask
+    // in it restored from the value stored at its place, key by key.
+    let merged: Record<string, unknown>;
+    try {
+      merged = { ...existing, ...(resolveCredentialPlaceholders(patch, existing, ["mcp", "servers", id]) as Record<string, unknown>) };
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
     const { McpServerConfigSchema } = await import("../config/schema.js");
     const parsed = McpServerConfigSchema.safeParse(merged);
     if (!parsed.success) {
       return c.json({ error: "Invalid MCP server config", issues: parsed.error.issues }, 400);
     }
+    const moved = refuseMovedMcpHeaders(patch, existing, parsed.data);
+    if (!moved.ok) return c.json({ error: moved.error, details: { field: moved.field } }, 400);
 
     updateConfig((raw) => {
       const mcp = (raw["mcp"] ??= {}) as Record<string, unknown>;
@@ -1919,12 +1947,12 @@ export function createGateway() {
     }
   });
 
-  // GET /api/retrieval/document-rag/config — current document-RAG (engram) settings
+  // GET /api/retrieval/document-rag/config — current document-RAG (engram) settings, the key masked
   // PUT /api/retrieval/document-rag/config — validate + persist the documentRag section
   app.get("/api/retrieval/document-rag/config", async (c) => {
     const token = extractBearerToken(c.req.header("Authorization"));
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
-    return c.json({ documentRag: getConfig().retrieval.documentRag });
+    return c.json({ documentRag: maskConfigSecrets(getConfig().retrieval.documentRag) });
   });
 
   app.put("/api/retrieval/document-rag/config", async (c) => {
@@ -1938,8 +1966,16 @@ export function createGateway() {
       return c.json({ error: "Invalid JSON body" }, 400);
     }
     if (body.documentRag === undefined) return c.json({ error: "Provide documentRag" }, 400);
-    const parsed = DocumentRagSchema.safeParse(body.documentRag);
+    // A field the body leaves out keeps its value: the page sends the fields it shows, and the save
+    // put the engram address back to its default and dropped the key with every other one.
+    const current = getConfig().retrieval.documentRag;
+    const received = resolveSecretPlaceholders(body.documentRag, current);
+    const parsed = DocumentRagSchema.safeParse(
+      received && typeof received === "object" && !Array.isArray(received) ? { ...current, ...received } : received,
+    );
     if (!parsed.success) return c.json({ error: "Invalid documentRag configuration", details: parsed.error.flatten() }, 400);
+    const moved = refuseMovedSecrets(documentRagSecretDestinations, body.documentRag, current, parsed.data);
+    if (!moved.ok) return c.json({ error: moved.error, details: { field: moved.field } }, 400);
 
     try {
       const updated = updateConfig((raw) => {
@@ -1947,7 +1983,7 @@ export function createGateway() {
         retrieval["documentRag"] = parsed.data;
         raw["retrieval"] = retrieval;
       });
-      return c.json({ documentRag: updated.retrieval.documentRag });
+      return c.json({ documentRag: maskConfigSecrets(updated.retrieval.documentRag) });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
     }
@@ -3419,11 +3455,15 @@ export function createGateway() {
   // DELETE /api/scenes/:name     — delete a scene from the store (config scenes are read-only)
   // POST   /api/scenes/:name/run — trigger a scene; auth via Bearer token OR
   //                                ?key=<webhookKey> / X-Scene-Key header
+  //
+  // The lists are open to every signed-in account, and a webhook key alone runs its scene or job
+  // without a token: it goes out masked (config-secrets.ts maskCredentialValues), and a mask sent
+  // back on a save stands for the key stored for that scene or job, as the settings do.
 
   app.get("/api/scenes", async (c) => {
     const token = extractBearerToken(c.req.header("Authorization"));
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
-    return c.json(listAllScenes());
+    return c.json(listAllScenes().map((scene) => maskCredentialValues(scene, ["scenes", scene.name])));
   });
 
   app.post("/api/scenes/:name", async (c) => {
@@ -3439,6 +3479,12 @@ export function createGateway() {
     let body: Record<string, unknown>;
     try { body = await c.req.json<Record<string, unknown>>(); } catch {
       return c.json({ error: "Invalid JSON body" }, 400);
+    }
+    // The list served the key masked: a mask stands for the key stored for this scene, or for none.
+    try {
+      body = resolveCredentialPlaceholders(body, existing, ["scenes", name]) as Record<string, unknown>;
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
     const description = String(body["description"] ?? "").trim();
     const task = String(body["task"] ?? "").trim();
@@ -3561,7 +3607,7 @@ export function createGateway() {
   app.get("/api/jobs", async (c) => {
     const token = extractBearerToken(c.req.header("Authorization"));
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
-    return c.json(listJobDefinitions());
+    return c.json(listJobDefinitions().map((job) => maskCredentialValues(job, ["jobs", job.name])));
   });
 
   app.post("/api/jobs/:name", async (c) => {
@@ -3580,7 +3626,9 @@ export function createGateway() {
     }
 
     try {
-      const input = JobConfigSchema.parse(body);
+      // The list served each trigger's key masked: a mask names its key by a code, and one that names
+      // no stored key is refused (resolveCredentialPlaceholders).
+      const input = JobConfigSchema.parse(resolveCredentialPlaceholders(body, existing, ["jobs", name]));
       saveJobDefinition(name, input);
       syncConfiguredJobTriggers(turnTimeoutMs);
       return c.json({ ok: true, name });

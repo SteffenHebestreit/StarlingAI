@@ -206,13 +206,15 @@ Example response shape:
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| `GET` | `/api/scenes` | list config and store scenes |
-| `POST` | `/api/scenes/:name` | create or update a dashboard scene |
+| `GET` | `/api/scenes` | list config and store scenes; any signed-in account. A scene's `webhookKey` is masked (`••••••••`) |
+| `POST` | `/api/scenes/:name` | create or update a dashboard scene. A masked `webhookKey` stands for the key stored for that scene; with none stored it is dropped |
 | `DELETE` | `/api/scenes/:name` | delete a dashboard scene |
 | `POST` | `/api/scenes/:name/run` | trigger an async scene job |
 | `GET` | `/api/scenes/jobs` | list recent scene jobs, optionally filtered by status |
 | `GET` | `/api/scenes/jobs/:jobId` | poll a scene job |
 | `POST` | `/api/scenes/jobs/:jobId/cancel` | cancel a queued or running scene job |
+
+`GET /api/jobs` lists the config and store jobs the same way, each `api` trigger's `webhookKey` masked as the dots and a code (`••••••••3fa9c01b`), since a trigger has no name. By the code `POST /api/jobs/:name` gives each trigger its own key back, whichever triggers were added, deleted or moved in the same save. A code that names no stored key (the key was changed or deleted, or the gateway has restarted since the list was read) is answered with `400`, and nothing is saved. A webhook key alone runs its scene or job without a token, so no list shows it; the RPC lists (`scenes.list`, `jobs.list`) leave it out.
 
 `POST /api/scenes/:name/run` (and `POST /api/jobs/:name/run`) take optional `{ "params": { "key": "value" } }`. Each value a scene's task reads (for a job, through a step's `params`) is screened as untrusted input before it is templated in: prompt-injection patterns, and at most `guardrails.maxInputLength` characters (32000 by default). A refused value answers `400` with `{ error, param }` and queues nothing. A key no task reads is not screened. The same screen runs on `/run` and `/job` in `chat.send`, where a refused parameter answers `accepted: false` with a `blocked` status that names it, and on an MCP `scene__<name>` call, where it covers the `context` as well and a refusal answers `isError` (see [security.md](security.md#layer-1--input-scanner)).
 
@@ -1058,6 +1060,20 @@ Calling any other method returns `-32601` with `Method not found — use tasks/s
 Under multi-user auth `tasks/send` with a gateway token takes the operator rank: an account whose role ranks below `operator` gets the JSON-RPC error `-32003` `Operator role required`, audited as `rbac_denied` with `surface: "a2a"`. The shared bearer and an OIDC peer's token are machine callers the operator configured and have no role to check. `tasks/get` takes any caller and returns only that caller's own tasks, as before.
 
 ## MCP server
+
+### Configured MCP servers
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET` | `/api/mcp/servers` | every configured server with its status and tools; any signed-in account. Each value of a server's `env` and `headers` is masked (`••••••••`), as is any field named as a credential. `command`, `args` and `url` are not: a key belongs in `env` or `headers` |
+| `POST` | `/api/mcp/servers` | `{ id, config }`: adds the server, or replaces the one with that id. A masked value in `config` stands for the value stored at the same place; one with nothing stored behind it is dropped |
+| `PATCH` | `/api/mcp/servers/:id` | merges the body over the stored config at the top level (an `env` or `headers` map in it replaces the stored one), each masked value restored from the stored one, key by key. A save here or by `POST` that changes a server's `url` answers `400` unless every header that goes along is typed in again |
+| `DELETE` | `/api/mcp/servers/:id` | removes the server |
+| `POST` | `/api/mcp/servers/:id/reconnect` | a fresh handshake |
+
+So a client can send back the config it was shown, masks and all, without losing a key it never saw.
+
+### Serving MCP
 
 `/mcp` serves the MCP streamable HTTP transport when `mcp.expose.enabled` and `mcp.expose.http.enabled` are set. With `mcp.expose.http.requireAuth` (the default) it takes a gateway token, in the `Authorization` header or a `?token=` query parameter. Under multi-user auth the token's account is looked up on every request, as on `/api`: a token whose account has been removed gets `401`, and a caller has the role its account has now, not the one the token was signed with. Calls run as that account, with the workspace root and memory its chat runs have. An `mcp-session-id` is served only to the account that opened the session; any other caller gets `404` with `Unknown MCP session`, the reply an unknown id gets. With `requireAuth` off every caller is anonymous, with the operator role, and its calls run in the shared workspace root.
 
