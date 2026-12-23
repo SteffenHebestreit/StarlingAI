@@ -104,6 +104,19 @@ describe("what the model writes is taken only when it can be", () => {
     expect(acceptPhrasing(BRIDGE, "   ")).toBeNull();
   });
 
+  // The bridge's example was a sentence about the calendar, and it came back for every reminder set.
+  it("gives the model no sentence to repeat, and takes no tool's identifier for words", () => {
+    const facts: TurnProgressFacts = { kind: "bridge", request: "Ja, bitte.", reachingFor: ["schedule_task"] };
+    const [, user] = phrasingMessages(facts, "German");
+    expect(user!.content).toContain("You are about to use: schedule_task");
+    expect(user!.content).not.toMatch(/calendar|["“”]/i);
+    expect(acceptPhrasing(facts, "Ich plane gerade die Erinnerung ein.")).toBe("Ich plane gerade die Erinnerung ein.");
+    expect(acceptPhrasing(facts, "Ich setze das mit schedule_task um.")).toBeNull();
+    expect(acceptPhrasing(facts, "Ich nutze gerade webhook__deploy dafür.")).toBeNull();
+    // A file's name may look like one.
+    expect(acceptPhrasing(STEP_DONE, "The chart is ready: sales_chart.html.")).toBe("The chart is ready: sales_chart.html.");
+  });
+
   it("asks in the person's language, with only the facts", () => {
     const [system, user] = phrasingMessages(STEP_DONE, "German");
     expect(system!.content).toContain("Write in German.");
@@ -196,6 +209,37 @@ describe("the reporter", () => {
     reporter.report(STEP_DONE);
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(delivered).toHaveLength(2);
+  });
+
+  it("says nothing of its own while the person is asked, and what comes after that is told again", async () => {
+    vi.useFakeTimers();
+    const reporter = createTurnProgressReporter({ deliver, language: "English", phrasingTimeoutMs: 1_000, bridgeDelayMs: 2_500 });
+    reporter.scheduleBridge({ ...BRIDGE, kind: "bridge" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    reporter.personAsked();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(delivered).toEqual([]);
+    reporter.scheduleBridge({ ...BRIDGE, kind: "bridge" });
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(delivered.map((message) => message.kind)).toEqual(["bridge"]);
+    await reporter.close();
+  });
+
+  it("does not send a line it was still wording when the person was asked", async () => {
+    vi.useFakeTimers();
+    const phrase = vi.fn(async () => { await new Promise((resolve) => setTimeout(resolve, 1_000)); return "I'm adding the rehearsal."; });
+    const reporter = createTurnProgressReporter({ deliver, language: "English", phrase, phrasingTimeoutMs: 3_000, bridgeDelayMs: 2_500 });
+    reporter.scheduleBridge({ ...BRIDGE, kind: "bridge" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(phrase).toHaveBeenCalledTimes(1);
+    reporter.personAsked();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(delivered).toEqual([]);
+    // The next one is sent.
+    reporter.scheduleBridge({ ...BRIDGE, kind: "bridge" });
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(delivered.map((message) => message.text)).toEqual(["I'm adding the rehearsal."]);
+    await reporter.close();
   });
 
   it("holds the bridge line back, sends it once, and drops it when the plan or the turn's end comes first", async () => {

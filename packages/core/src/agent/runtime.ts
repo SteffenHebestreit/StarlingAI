@@ -2469,7 +2469,7 @@ async function _runTurn(
     inputCallback: opts.inputCallback ?? (unattended ? unattendedInputCallback : undefined),
     requestUserInput: bindRequestUserInput({ requesterSessionId: session.id, signal }),
     onSubAgentProgress: opts.onSubAgentProgress,
-    ...(progress ? { reportProgress: (facts: TurnProgressFacts) => progress.report(facts) } : {}),
+    ...(progress ? { reportProgress: (facts: TurnProgressFacts) => progress.report(facts), onPersonAsked: () => progress.personAsked() } : {}),
     onComputerAction: opts.onComputerAction,
     onComputerScreenshot: opts.onComputerScreenshot,
     onComputerSessionState: opts.onComputerSessionState,

@@ -2902,6 +2902,7 @@ export interface SubAgentRunOptions {
   onProgress?: (event: SubAgentProgressEvent) => void;
   /** The turn's progress reporter (agent/turn-progress.ts), for the run's own delegations: a coordinator's specialists tell their finishes. */
   reportProgress?: ToolContext["reportProgress"];
+  onPersonAsked?: ToolContext["onPersonAsked"];
   humanInLoopSteps?: string[];
   onComputerAction?: (action: { computerSessionId: string; actionType: string; [key: string]: unknown }) => void;
   onComputerScreenshot?: (screenshot: { computerSessionId: string; dataUrl: string; width: number; height: number; [key: string]: unknown }) => void;
@@ -4243,6 +4244,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // So do their finishes, as milestones of the turn's progress messages: a coordinator records
       // no plan, and its specialists coming back is what the person can be told of its work.
       ...(opts.reportProgress ? { reportProgress: opts.reportProgress } : {}),
+      ...(opts.onPersonAsked ? { onPersonAsked: opts.onPersonAsked } : {}),
       onComputerAction: opts.onComputerAction,
       onComputerScreenshot: opts.onComputerScreenshot,
       onComputerSessionState: opts.onComputerSessionState,
