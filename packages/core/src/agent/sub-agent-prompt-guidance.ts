@@ -12,6 +12,8 @@
 import { getConfig } from "../config/loader.js";
 import { resolveModelProfile } from "../providers/model-profiles.js";
 import { withoutPlanStepTurnContext } from "./plan-step-task.js";
+import type { TurnUserWords } from "./delegation-user-words.js";
+import { CALCULATION_TOOL, CALCULATOR_AGENT, WEB_TABLE_FIRST } from "./calculator.js";
 
 export const ORCHESTRATION_DISCOVERY_TOOL_NAMES = new Set<string>([
   "list_agents",
@@ -213,7 +215,7 @@ export function isStagedArtifactBuildRun(toolNames: string[] | undefined, task: 
 export const ARTIFACT_BUILDER_TOOLS: ReadonlySet<string> = new Set([
   "generate_document", "generate_website", "generate_presentation", "generate_docx", "generate_pptx", "generate_pdf",
   "render_pdf", "bundle_artifact_zip",
-  "generate_image", "transform_image", "generate_svg", "generate_qr_code",
+  "generate_image", "generate_video", "transform_image", "generate_svg", "generate_qr_code",
   "generate_chart_html", "generate_mermaid_diagram",
   "spreadsheet_write", "pdf_fill",
   "verify_page", "verify_app", "serve_app",
@@ -245,6 +247,7 @@ export function holdsArtifactBuilderTool(toolNames: readonly string[] | undefine
  *   write_file and edit_file beside it, as chart_designer does.
  * - generate_image: a prompt in, the finished picture out, and no text skeleton can build it. A
  *   long brief to image_creator is the picture's prompt, and its own prompt makes this the first call.
+ * - generate_video: the same for a clip: a prompt (and a picture to animate) in, the MP4 out.
  *
  * The rest of ARTIFACT_BUILDER_TOOLS stays out: holding one does not make a long brief a brief for
  * that tool's single artifact.
@@ -263,7 +266,7 @@ export function holdsArtifactBuilderTool(toolNames: readonly string[] | undefine
  */
 export const ONE_SHOT_ASSEMBLER_TOOLS: ReadonlySet<string> = new Set([
   "generate_presentation", "generate_docx", "generate_pptx", "render_pdf",
-  "generate_chart_html", "generate_mermaid_diagram", "generate_image",
+  "generate_chart_html", "generate_mermaid_diagram", "generate_image", "generate_video",
 ]);
 
 export function holdsOneShotAssembler(toolNames: readonly string[] | undefined): boolean {
@@ -656,7 +659,28 @@ export const OUT_OF_REACH_GUIDANCE = "When the task needs current or external fa
   + "reply with exactly <final_answer status=\"failure\">one sentence naming the facts the task needs</final_answer> and nothing else, so it can go to an agent that can look them up. "
   + "This is only for missing facts. Work from what the task gives you or from general knowledge is yours, in whatever form it is asked for; and when a search of your own finds nothing, say what you looked for and that nothing was found.";
 
-export function buildSubAgentToolInventory(toolNames: string[] | undefined): string {
+/**
+ * What a run without the calculation tool does with a number it would have to work out, on a deployment
+ * that has the calculator. mail_agent added up the invoices it had read to 225.53 where they came to
+ * 215.53; nothing after it looks at a specialist's figures again, since they count as received there.
+ * None for a run that builds artifacts, as for OUT_OF_REACH_GUIDANCE: its figures are in its task.
+ */
+function calculationGuidanceWithoutTool(availableTools: readonly string[]): string | undefined {
+  if (availableTools.includes("shell_exec") || availableTools.includes("run_script")) {
+    return "Take a total, difference, percentage or any other number you have to work out from a command or a short script you run, never from your head.";
+  }
+  if (availableTools.includes("delegate_to_agent")) {
+    return `Never work out a number in your head: hand a total, difference, percentage or conversion to ${CALCULATOR_AGENT} with delegate_to_agent, with every value and its unit in the task.`;
+  }
+  if (holdsArtifactBuilderTool(availableTools)) return undefined;
+  return "You have no tool that calculates. Where an answer needs a total, difference, percentage or average of figures you found, report each of the figures and say that it is still to be worked out from them; never work it out in your head.";
+}
+
+export function buildSubAgentToolInventory(
+  toolNames: string[] | undefined,
+  agentName?: string,
+  opts: { calculatorAvailable?: boolean } = {},
+): string {
   const availableTools = toolNames ?? [];
   if (availableTools.length === 0) {
     return [
@@ -684,7 +708,7 @@ export function buildSubAgentToolInventory(toolNames: string[] | undefined): str
     guidance.push("When the task depends on current, external, or source-sensitive facts that you cannot verify with your own tools, use search_agents to identify a research-capable specialist instead of guessing.");
   } else if (canDelegateToSpecialists) {
     guidance.push("When the task depends on current, external, or source-sensitive facts that you cannot verify with your own tools, delegate to a research-capable specialist instead of guessing.");
-  } else if (!holdsArtifactBuilderTool(availableTools)) {
+  } else if (!holdsArtifactBuilderTool(availableTools) && agentName !== CALCULATOR_AGENT) {
     // pass^k-relevant. The fourth case had no line: a run that can neither read the web nor hand
     // the task on. In session 5b77edf9 mail_agent was handed a weather lookup, said it had no
     // internet access, and then estimated the forecast "from typical November data"; the estimate
@@ -702,6 +726,8 @@ export function buildSubAgentToolInventory(toolNames: string[] | undefined): str
     // give "as plain text, no file" (3 of 3, and 1 of 2 under an earlier wording): offered a way
     // to fail, it took it for a conflict with its own prompt. A builder is kept from tasks that
     // need gathering by the routing gates (tools/sub-agent.ts, the turn trigger); it gets no line.
+    // NOR FOR THE CALCULATOR, whose own prompt has it name the value that is missing and work out
+    // what it can without it: 5,840 kWh a year for the heater whose electricity price nobody gave.
     guidance.push(OUT_OF_REACH_GUIDANCE);
   }
   // pass^k-relevant. One line, in a run that holds web_table only: every holder, configured or
@@ -709,7 +735,16 @@ export function buildSubAgentToolInventory(toolNames: string[] | undefined): str
   // tool gets the inventory it always had. Agents that added 18 cells in their heads answered
   // 609 and 740 for a stock of 596 (E2E 2026-10-09).
   if (availableTools.includes("web_table")) {
-    guidance.push("Take a total, count, minimum or maximum over a web table's rows from web_table instead of adding up or counting rows yourself; for a table spread over several pages, give it every page's URL.");
+    guidance.push("Take a total, count, minimum or maximum over a web table's rows, or over a page's repeated items such as product cards, from web_table instead of adding up or counting them yourself; for a table or list spread over several pages, give it every page's URL.");
+  }
+  // The same rule for every other number, in a run that holds the calculation service
+  // (agent/calculation-guard.ts sends an answer that skipped it back once).
+  if (availableTools.includes(CALCULATION_TOOL)) {
+    const holdsWebTable = availableTools.includes("web_table");
+    guidance.push(`Never work out ${holdsWebTable ? "any other" : "a"} number in your head, however easy it is: a sum, difference, percentage, average, conversion, duration, date difference or total comes from ${CALCULATION_TOOL}, which runs the function you write for it. State the figures it returned.${holdsWebTable ? ` ${WEB_TABLE_FIRST}` : ""}`);
+  } else if (opts.calculatorAvailable) {
+    const without = calculationGuidanceWithoutTool(availableTools);
+    if (without) guidance.push(without);
   }
 
   if (availableTools.includes("search_agents")) {
@@ -798,4 +833,42 @@ export function sanitizeSubAgentTask(configuredTools: string[] | undefined, task
       .replace(/(?:keyboard\s+shortcut|shortcut|key\s*(?:combo|combination))\s+(?:to\s+)?(?:open|toggle|show|launch)/gi, "mouse click to open");
   }
   return sanitizedTask;
+}
+
+/** The user's words ask for moving pictures: a video, a clip, an animation. */
+const VIDEO_REQUEST = /\b(?:videos?|video\w+|\w+video|clips?|videoclips?|animation(?:en)?|animier\w*|animate[ds]?|animating|bewegtbild\w*)\b/i;
+/** A way through ComfyUI as a coordinator words it: "per ComfyUI", "via ComfyUI", "with a ComfyUI workflow". */
+const COMFYUI_ROUTE_WORDS =
+  String.raw`\b(?:per|via|mit|über|ueber|in|using|with|through|on)\s+(?:(?:dem|den|der|einem|einen|einer|the|a|an)\s+)?(?:lokalen?\s+|local\s+)?ComfyUI(?:[- ]?(?:workflows?|server|pipelines?|vorlagen?|templates?))?\b`;
+/** At the start of a line the route takes the space after it ("Per ComfyUI ein Video erzeugen"). */
+const COMFYUI_ROUTE_LEADING = new RegExp(String.raw`^([ \t]*)${COMFYUI_ROUTE_WORDS}[ \t]*`, "gim");
+/** Elsewhere the space before it ("das Video via ComfyUI erzeugen"). */
+const COMFYUI_ROUTE = new RegExp(String.raw`[ \t]*${COMFYUI_ROUTE_WORDS}`, "gi");
+
+/**
+ * Drops the way through ComfyUI a coordinator wrote into a video task the user never asked to go
+ * through ComfyUI. The agent then makes the clip with generate_video, its first call for a video.
+ *
+ * Live, 2026-12-21: the orchestrator planned "Video per ComfyUI generieren" and "Generate the
+ * video via ComfyUI" in all 3 planned video turns, though image_creator's description says its own
+ * tool makes videos. image_creator followed the task over its prompt, which says the same: it
+ * looked up ComfyUI one to four times, once started a Wan template that could not run, then made
+ * the clip with generate_video, and the reply told the user about a failed ComfyUI attempt.
+ *
+ * Only for a run that holds generate_video, only when the user's own words this turn ask for a
+ * video and name neither ComfyUI nor a workflow, and only the route: a task that still names
+ * ComfyUI after that gets a note behind it. Without the user's words (a scene, a job) the task is
+ * left as it is.
+ */
+export function dropUnaskedComfyUiRouteFromVideoTask(
+  configuredTools: readonly string[] | undefined,
+  task: string,
+  userWords: TurnUserWords | undefined,
+): string {
+  if (!configuredTools?.includes("generate_video") || !/comfy/i.test(task)) return task;
+  const words = [userWords?.opening ?? "", ...(userWords?.midTurn ?? [])].join("\n");
+  if (!words.trim() || /comfy|workflow/i.test(words) || !VIDEO_REQUEST.test(words)) return task;
+  const dropped = task.replace(COMFYUI_ROUTE_LEADING, "$1").replace(COMFYUI_ROUTE, "");
+  if (!/comfy/i.test(dropped)) return dropped;
+  return `${dropped}\n\n(The user's own words do not ask for ComfyUI: make the video with generate_video, without a ComfyUI step.)`;
 }

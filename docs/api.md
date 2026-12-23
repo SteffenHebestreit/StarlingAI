@@ -569,6 +569,8 @@ These authenticated routes provide the backend bridge for the multimodal stack u
 | `POST` | `/api/multimodal/transcribe` | multipart upload, proxies to `/v1/audio/transcriptions` |
 | `GET` | `/api/multimodal/voices` | proxy to the configured TTS voice list |
 | `POST` | `/api/multimodal/tts` | JSON request, returns `audio/wav` |
+| `POST` | `/api/multimodal/voice-timing` | how long the steps of a spoken exchange took, recorded as audit event `voice_turn` |
+| `POST` | `/api/voice/interjection` | what words picked up while the assistant speaks or works were: a listener's sound, a halt, or a message |
 
 `POST /api/multimodal/analyze-image` (multipart `file`, optional `prompt`) sends the picture to the vision model and returns `{ analysis, model, filename }`. It waits `multimodal.files.visionTimeoutMs` (120 s by default) for the model, the same as the `analyze_image` tool; `multimodal.files.timeoutMs` is the file converter's.
 
@@ -601,9 +603,12 @@ and returns a normalized payload:
 {
   "text": "transcribed speech",
   "language": "en",
-  "duration": 1.2
+  "duration": 1.2,
+  "confidence": 0.91
 }
 ```
+
+`confidence` (0 to 1) is how sure the service is of its words: the exponential of the mean `avg_logprob` of the transcript's segments, each weighing as much as it is long. It is 0, whatever the service scored, when the service gives a `duration` of at most 10 s and a segment ends more than 2 s after it: such words were made up for a noise. Otherwise it is absent when the service reports no `avg_logprob`.
 
 `POST /api/multimodal/tts` accepts a Qwen3-compatible JSON body:
 
@@ -622,6 +627,34 @@ and returns a normalized payload:
 When `voiceId` is present, the gateway uses Qwen3-TTS's fast saved-voice route. When `audioExamplePath` is present, the gateway reads that workspace audio file and calls Qwen3's cloning endpoint, using `referenceText` when provided for higher quality.
 
 The response body is raw WAV audio.
+
+With `"stream": true` the reply may begin while the rest of the speech is still being made. This works on a TTS-STT gateway, for a saved voice (`saved:<id>`) whose engine can do it and for an engine voice whose engine always streams (chatterbox), and only for a text short enough to be synthesised in one piece. Everything else answers with the whole clip, as without the field. A client must therefore take both:
+
+- A streamed WAV is mono, 16-bit, and its header gives `0xFFFFFFFF` as the length, because nobody knows it yet. It ends where the body ends.
+- A failure before the first part of the reply is an HTTP error as ever. After it, the connection is closed without ending the body properly: what arrived is only a part. The same happens when no more sound comes for as long as a whole clip may take.
+- The reply carries `X-Accel-Buffering: no`, so that nginx passes it on as it comes. Another proxy in front of the gateway has to be told not to buffer it.
+- Every proxy on the way must speak HTTP/1.1 or newer to the server behind it (for nginx, `proxy_http_version 1.1;`, as the shipped `docker/web/nginx.conf` sets it). Over HTTP/1.0 a body ends when the connection closes, so a speech that broke off looks like a whole one.
+
+A client that closes the connection of a `tts` or `transcribe` request before the reply is out makes the gateway end its own request to the speech service, and the pieces of a long text not asked for yet are never asked for. Whether the service stops what it has begun is up to the service. A TTS-STT gateway (`multimodal.tts.api: "tts-stt-gateway"`) passes the hang-up on to the engine for a piper or other engine voice, and for a saved voice (`saved:<id>`) from the version on that can stream one: the engine then stops within a fraction of a second where it makes the voice bit by bit, and otherwise after the part it is at: a sentence, or all the sentences it speaks at once. An older one finishes a saved voice, and every version finishes a transcription; the next request to that engine waits for them. A voice being saved and a speech model being loaded are never cut off. No other `/api/multimodal` route stops when its client hangs up.
+
+`POST /api/voice/interjection` takes `{ text, during, saying?, before?, sessionId? }`: the words the microphone picked up, whether the assistant was working (`"work"`) or speaking (`"reply"`), what it was saying, and what the person had said a moment before, which these words may be the rest of. It answers `{ "kind": "backchannel" | "stop" | "quiet" | "message" }`:
+
+- `backchannel`: it asks for nothing, a listener's "mhm", noise, somebody talking to someone else. Go on speaking.
+- `stop`: they have heard enough of the answer, or want the work to stop, and say nothing else.
+- `quiet`: only while it works: the assistant is to stop talking and go on with the work.
+- `message`: anything to act on or answer, a yes or no to the assistant's question included. It is also the answer when the judge is unsure, fails or takes longer than 2.5 s, and for a text of more than 600 characters, which is not judged at all, so nothing the person says is lost.
+
+One short call on the routing tier decides, two at the same time while the assistant works, and the route itself changes nothing: the client goes on speaking, falls silent, stops the turn, or sends the words with `/steer` or `chat.send`. A `sessionId` must be one the caller may use (`404` otherwise); one that is not 1 to 128 characters of `A-Za-z0-9_-` is left out. `text` passes the input guardrail (`400`), as for `/steer`.
+
+`POST /api/multimodal/voice-timing` takes what the browser measured of one spoken exchange, writes it to the audit log as `voice_turn` and answers `{ "recorded": true }`:
+
+- `endSilenceMs` (the silence that ended the person's turn), `transcribeMs`, `answerMs` (request sent to answer there), `synthesisMs` (speech asked for to its first sound; a streamed piece is then still being made), `firstSoundMs` (end of speech to the first sound of the answer), `longestGapMs` (the longest silence between two pieces, or within one whose sound did not arrive in time) and `pieces`: numbers from 0 to 3,600,000, rounded to whole ones.
+- `held` and `wentOn` (how often the voice was held because of a sound, and how often it went on after it) and `loudestLevel` (how loud the microphone was for about 130 ms while the voice played and nobody spoke, where 100 is a quarter of full scale): numbers of the same range. Together they tell how much of the assistant's own voice comes back through the loudspeaker.
+- `interrupted`, `ackSpoken`: booleans.
+- The gateway adds `browser`, a name from a fixed list that it reads from the `User-Agent` (`chrome`, `edge`, `firefox`, `safari`, `ios` or `other`, with `-android` on Android): browsers differ in how much of the assistant's voice they take out of the microphone.
+- `sessionId`, `requestId`: which turn it was, each 1 to 128 characters of `A-Za-z0-9_-`.
+
+Every field is optional, a field of another name, type or range is dropped, and a report with no number or boolean left is refused with `400`. So no word of the conversation reaches the audit log.
 
 ### Chat
 
@@ -670,7 +703,7 @@ Supported RPC methods, with the lowest role that may call each under multi-user 
 | `userInput.respond` | `{ inputId, answer }` | operator |
 | `userInput.hold` | `{ inputId }` | operator |
 | `userInput.preview` | `{ inputId, candidateId }` | operator |
-| `chat.send` | `{ sessionId, message, requestId?, enableThinking?, effort?, timeZone? }` | operator |
+| `chat.send` | `{ sessionId, message, requestId?, enableThinking?, effort?, timeZone?, spoken?, heardReply? }` | operator |
 | `chat.cancel` | `{ requestId }` | operator |
 | `audit.subscribe` / `audit.unsubscribe` | none | viewer |
 | `notifications.subscribe` / `notifications.unsubscribe` | none | viewer |
@@ -696,6 +729,8 @@ A `/run` of a scene that names an `approvalChannel` sends the scene's `humanInLo
 `--agent NAME` hands the turn to that agent: the turn delegates to it before it answers. Until it has run, a `delegate_to_agent` call that names no agent is made to it, not left to the swarm's bidding. A name that is neither a configured nor a promoted agent starts no turn; the reply is `accepted: false`, with a `blocked` status whose `response` names the agent. A deployment with no agents at all checks no name, as `delegate_to_agent` does.
 
 `timeZone` is the IANA zone of the sender's clock (`Intl.DateTimeFormat().resolvedOptions().timeZone`, e.g. `Europe/Berlin`). The gateway runs in UTC and knows no other: a time of day the user names ("remind me tomorrow at nine") is taken as wall-clock time in this zone, and a repeating schedule made in the turn runs on its clock. Without it such a time is taken as UTC and the answer says so. A name the runtime does not know is ignored.
+
+`spoken: true` says that the person spoke the message and hears the opening of the answer: the assistant is then asked to open the answer with a few sentences that can be read aloud, and to put anything longer (a list, a table, sources) below an empty line. Two kinds of answer are written without knowing of it, and of `heardReply`: the front desk's quick reply to small talk (`receptionist.enabled`), and a specialist's result that is passed on unchanged. `heardReply` is what they had heard of the previous answer when they cut it off, empty when that was not a word of it; its last 240 characters are shown to the model. It counts only together with `spoken`, passes the input guardrail and is left out when that refuses it. A `/run` ignores both, as its message is the scene's text.
 
 `chat.send` answers once the turn has started; the turn itself reports through the events below. The reply:
 

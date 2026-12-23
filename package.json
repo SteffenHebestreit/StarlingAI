@@ -1,6 +1,6 @@
 {
   "name": "starlingai",
-  "version": "0.53.15",
+  "version": "0.54.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.6.0",
@@ -83,7 +83,9 @@
       "body-parser@2": "^2.4.0",
       "cross-spawn@6": "^6.0.10",
       "cross-spawn@7": "^7.1.2",
-      "ws@8": "^8.23.1"
+      "ws@8": "^8.23.1",
+      "domutils": "^4.1.0",
+      "es-toolkit": "^1.53.1"
     },
     "auditConfig": {
       "ignoreGhsas": [

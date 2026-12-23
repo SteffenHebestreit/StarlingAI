@@ -18,7 +18,8 @@ import type { ApprovalPendingListener } from "../approval/routed.js";
 
 const seen = vi.hoisted(() => [] as unknown[]);
 const seenSenders = vi.hoisted(() => [] as unknown[]);
-const readContext = vi.hoisted(() => ({ current: (): unknown => undefined, sender: (): unknown => undefined }));
+const seenZones = vi.hoisted(() => [] as unknown[]);
+const readContext = vi.hoisted(() => ({ current: (): unknown => undefined, sender: (): unknown => undefined, zone: (): unknown => undefined }));
 const streamMock = vi.hoisted(() => vi.fn());
 const completeMock = vi.hoisted(() => vi.fn());
 
@@ -70,14 +71,21 @@ async function loadRuntime() {
   const requestContext = await import("../runtime/request-context.js");
   readContext.current = () => requestContext.currentRequestContext()?.onApprovalPending;
   readContext.sender = () => requestContext.currentRequestContext()?.sender;
+  readContext.zone = () => ({
+    sessionId: requestContext.currentRequestContext()?.sessionId,
+    zone: requestContext.currentRequestContext()?.userTimeZone,
+    language: requestContext.currentRequestContext()?.userMessageLanguage,
+  });
   streamMock.mockImplementation(() => {
     seen.push(readContext.current());
     seenSenders.push(readContext.sender());
+    seenZones.push(readContext.zone());
     return answerStream("Done.");
   });
   completeMock.mockImplementation(async () => {
     seen.push(readContext.current());
     seenSenders.push(readContext.sender());
+    seenZones.push(readContext.zone());
     return { content: "Done.", tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" };
   });
   const session = () => new AgentSession({ channel: "test", workspacePath: mkdtempSync(join(tmpdir(), "sai-approval-pending-ws-")), systemPrompt: "You are a test agent." });
@@ -157,5 +165,52 @@ describe("the person who sent a turn's message (RunTurnOptions.sender)", () => {
     await requestContext.runWithRequestContext({ sender }, () =>
       runTurn({ session: session(), userMessage: "Run the workflow step.", sender: own }));
     expect(new Set(seenSenders)).toEqual(new Set([own]));
+  });
+});
+
+describe("what chat.send gives a turn: the zone of the person's browser, the words they typed", () => {
+  afterEach(async () => {
+    delete process.env["SAI_CONFIG_PATH"];
+    streamMock.mockReset();
+    completeMock.mockReset();
+    seen.length = 0;
+    seenSenders.length = 0;
+    seenZones.length = 0;
+    vi.resetModules();
+    (await import("../config/loader.js")).resetConfigForTests();
+  });
+
+  it("rides the turn's request context, so a tool writes a time of day in it; a turn sent with none has none", async () => {
+    // chat.send runs the turn inside a context carrying the zone (gateway/rpc.ts); the turn builds a
+    // context of its own, which dropped it: a signature box and a schedule's "at nine" read UTC.
+    // Read per session: a call an earlier test's turn left running lands in the same list.
+    const { session, runTurn, requestContext } = await loadRuntime();
+    const zonesOf = (sessionId: string) => (seenZones as Array<{ sessionId?: string; zone?: string }>)
+      .filter((seenCall) => seenCall.sessionId === sessionId).map((seenCall) => seenCall.zone);
+    const berlin = session();
+    await requestContext.runWithRequestContext({ userTimeZone: "Europe/Berlin" }, () => runTurn({ session: berlin, userMessage: "Sign the offer." }));
+    expect(zonesOf(berlin.id).length).toBeGreaterThan(0);
+    expect(new Set(zonesOf(berlin.id))).toEqual(new Set(["Europe/Berlin"]));
+
+    const none = session();
+    await runTurn({ session: none, userMessage: "Sign the offer." });
+    expect(zonesOf(none.id).length).toBeGreaterThan(0);
+    expect(new Set(zonesOf(none.id))).toEqual(new Set([undefined]));
+  });
+
+  it("takes the person's language for its status lines from what they typed, not from a picture's analysis", async () => {
+    // The web chat puts an attachment's English analysis in front of the typed words; read whole,
+    // a German request made every status line of the turn English (session 0184a3fc).
+    const { session, runTurn } = await loadRuntime();
+    await (await import("../agent/text-language.js")).warmTextLanguageDetector();
+    const languagesOf = (sessionId: string) => (seenZones as Array<{ sessionId?: string; language?: string }>)
+      .filter((seenCall) => seenCall.sessionId === sessionId).map((seenCall) => seenCall.language);
+    const typed = "Dann setz die Unterschrift bitte auf die Linie und zeig mir das Ergebnis.";
+    const analysis = "Image analysis (sign.jpg):\n\nThe image contains a single handwritten signature in dark blue ink on a "
+      + "plain white background. There are no other graphical or textual elements, no buttons, menus or input fields.";
+    const chat = session();
+    await runTurn({ session: chat, userMessage: `${analysis}\n\n${typed}`, userWords: typed });
+    expect(languagesOf(chat.id).length).toBeGreaterThan(0);
+    expect(new Set(languagesOf(chat.id))).toEqual(new Set(["German"]));
   });
 });

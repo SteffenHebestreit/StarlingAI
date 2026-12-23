@@ -11,10 +11,15 @@ import Jimp from "jimp";
 import { cleanupConfiguredDockerMcpContainers, connectMcpServer, type McpClientConnection } from "./client.js";
 import { drainBrowserContextPool, leasePooledPlaywrightConnection, type PooledPlaywrightLease } from "./browser-pool.js";
 import { BLENDER_NOT_DRAWING, BLENDER_PIXEL_TOOLS, blenderWindowDraws } from "./blender-window.js";
+import { FILES_META, TIME_ZONE_META, fileArguments, keepCarriedOutputs, prepareCarriedCall, type CarriedCall } from "./carry-files.js";
+import { personalMetaFor } from "./personal-meta.js";
 import { registerTool, unregisterTool, warmToolEmbeddings, type ToolContext, type ToolResult } from "../tools/registry.js";
 import { resolveWorkspaceWritePath } from "../tools/workspace-path.js";
+import { requiresSandbox } from "../guardrails/tool-tiers.js";
 import { decodesWithinDeclaredSize, readImageHeaderSize } from "../multimodal/image-generation.js";
 import { getConfig } from "../config/loader.js";
+import { currentRequestContext } from "../runtime/request-context.js";
+import { validTimeZone } from "../runtime/user-time.js";
 import { childLogger } from "../logger.js";
 import { logAudit } from "../audit/logger.js";
 import { markRuntimeComponentAttempt, markRuntimeComponentFailure, markRuntimeComponentSuccess } from "../runtime/status.js";
@@ -39,6 +44,7 @@ export async function initMcpServers(): Promise<void> {
 
 export async function syncMcpServers(): Promise<void> {
   cancelFailedServerRetry();
+  _connectedAlone = undefined;
   markRuntimeComponentAttempt("mcp");
   try {
     const config = getConfig();
@@ -127,6 +133,7 @@ export async function syncMcpServers(): Promise<void> {
 
 export async function shutdownMcpServers(): Promise<void> {
   cancelFailedServerRetry();
+  _connectedAlone = new Set();
   // The per-person browser contexts first: each saves its logins as it closes, the part a
   // shutdown cut short would lose.
   await drainBrowserContextPool();
@@ -235,6 +242,15 @@ async function screenshotOfDrawnWindow(
 // ─── Tool bridge ─────────────────────────────────────────────────────────────
 
 /**
+ * What a tool that runs a program reports about the run, as the built-in ones do (tools/shell.ts):
+ * the answer of a server whose tool is marked `requiresSandbox` means the program ran, and a run
+ * that answered with an error produced nothing. Empty for every other tool.
+ */
+function ranProgram(toolName: string, outputChars: number): { programOutputChars?: number } {
+  return requiresSandbox(toolName) ? { programOutputChars: outputChars } : {};
+}
+
+/**
  * Registers a bridged MCP tool as a native StarlingAI tool.
  * Tool name format: mcp__<serverName>__<toolName>
  * e.g.  mcp__playwright__browser_navigate, mcp__docker_gateway__node_code_sandbox
@@ -248,10 +264,32 @@ function _registerBridgedTool(
 ): string {
   // Sanitize: only allow alphanumeric + underscore in the compound name
   const safeName = `mcp__${serverName.replace(/[^a-z0-9_]/gi, "_")}__${mcpToolName.replace(/[^a-z0-9_]/gi, "_")}`;
+  const fileRoles = fileArguments(inputSchema);
 
   try {
     const bridged = {
       async execute(args: Record<string, unknown>, ctx?: ToolContext): Promise<ToolResult> {
+        // A server that does not see the workspace gets the files the call names with it, and
+        // sends back the files it writes (mcp/carry-files.ts); one that is given a person's
+        // credentials gets that person's own (mcp/personal-meta.ts).
+        const cfg = getConfig().mcp?.servers?.[serverName];
+        const sentMeta: Record<string, unknown> = {};
+        let carried: CarriedCall | undefined;
+        if (cfg?.carryFiles) {
+          const prepared = await prepareCarriedCall(args, fileRoles, ctx, typeof cfg.carryFiles === "object" ? cfg.carryFiles.maxBytes : undefined);
+          if (!prepared.ok) return { success: false, output: "", error: prepared.error, rejectedBeforeEffect: true };
+          carried = prepared.value;
+          sentMeta[FILES_META] = carried.files;
+          const timeZone = validTimeZone(currentRequestContext()?.userTimeZone);
+          if (timeZone) sentMeta[TIME_ZONE_META] = timeZone;
+        }
+        try {
+          Object.assign(sentMeta, personalMetaFor(cfg?.personalMeta, serverName, mcpToolName));
+        } catch (err) {
+          return { success: false, output: "", error: `The caller's credentials for ${serverName} could not be read: ${err instanceof Error ? err.message : String(err)}`, rejectedBeforeEffect: true };
+        }
+        const callArgs = carried?.args ?? args;
+        const callOptions = cfg?.callTimeoutMs ? { timeout: cfg.callTimeoutMs } : undefined;
         const runCall = async (connection: McpClientConnection) =>
           // Wrap the remote call in its own span so an external MCP server's
           // latency is visible in the trace even if it ignores `_meta`, and
@@ -267,12 +305,12 @@ function _registerBridgedTool(
               ...genAi.toolAttributes(mcpToolName),
             },
             async () => {
-              const meta = traceContextCarrier();
+              const meta = { ...traceContextCarrier(), ...sentMeta };
               const result = await connection.client.callTool({
                 name: mcpToolName,
-                arguments: args,
-                ...(meta ? { _meta: meta } : {}),
-              });
+                arguments: callArgs,
+                ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
+              }, undefined, callOptions);
               const parts = (result.content ?? []) as McpContentPart[];
               // Playwright's pictures stay in the answer: its guard reads the page a screenshot
               // shows only after the call, and a file kept before that check would hold an
@@ -281,11 +319,28 @@ function _registerBridgedTool(
                 const output = parts.map(c => (c.type === "text" ? (c.text ?? "") : JSON.stringify(c))).join("\n");
                 return { success: true as const, output, metadata: { mcpServer: serverName, mcpTool: mcpToolName } };
               }
-              const { output, artifacts } = await readMcpAnswer(parts, serverName, mcpToolName, ctx);
+              // The server said the call failed: the agent reads its reason as a failure, not as an
+              // answer to work from.
+              if (result.isError) {
+                const reason = parts.map((part) => (part.type === "text" ? part.text ?? "" : "")).join("\n").trim();
+                return { success: false as const, output: "", error: reason || `${mcpToolName} failed without saying why.`, metadata: { mcpServer: serverName, mcpTool: mcpToolName, ...ranProgram(safeName, 0) } };
+              }
+              let rest = parts;
+              const notes: string[] = [];
+              const kept: Array<Record<string, unknown>> = [];
+              if (carried) {
+                const outputs = await keepCarriedOutputs(parts, carried, ctx);
+                if (!outputs.ok) return { success: false as const, output: "", error: outputs.error, metadata: { mcpServer: serverName, mcpTool: mcpToolName } };
+                rest = outputs.value.rest;
+                notes.push(...outputs.value.notes);
+                kept.push(...outputs.value.artifacts);
+              }
+              const { output, artifacts } = await readMcpAnswer(rest, serverName, mcpToolName, ctx);
+              const all = [...kept, ...artifacts];
               return {
                 success: true as const,
-                output,
-                metadata: { mcpServer: serverName, mcpTool: mcpToolName, ...(artifacts.length > 0 ? { artifacts } : {}) },
+                output: [output, ...notes].filter(Boolean).join("\n"),
+                metadata: { mcpServer: serverName, mcpTool: mcpToolName, ...ranProgram(safeName, output.trim().length), ...(all.length > 0 ? { artifacts: all } : {}) },
               };
             },
             SpanKind.CLIENT,
@@ -393,13 +448,44 @@ const MCP_RECONNECT_THROTTLE_MS = 10_000;
  * caller of a server goes through here, the bridged mcp__<server>__* tools and the gateway's own
  * browser tools alike (tools/multimodal.ts callPlaywrightTool). A person's own browser context
  * (browser.isolation "per-user") is reconnected by its pool instead (mcp/browser-pool.ts).
+ *
+ * A server that does not answer now is torn down with its tools, so no later call can bring it back:
+ * it goes to the retry a server gets that was missing at boot. One call that met the calculation
+ * service during its restart would have left every calculation without it until the next gateway start.
  */
 export async function reconnectAfterFailedCall(serverName: string): Promise<McpClientConnection | null> {
   if (!getConfig().mcp?.autoReconnect) return null;
   const last = _reconnectThrottle.get(serverName) ?? 0;
   if (Date.now() - last < MCP_RECONNECT_THROTTLE_MS) return null;
   _reconnectThrottle.set(serverName, Date.now());
-  return reconnectServer(serverName);
+  const conn = await reconnectServer(serverName);
+  if (!conn && unconnectedServers().includes(serverName)) {
+    markRuntimeComponentSuccess(
+      "mcp",
+      { connected: _connections.size, failed: unconnectedServers().length, servers: [..._connections.keys()] },
+      { healthy: false, error: `${serverName} did not reconnect after a failed tool call` },
+    );
+    // From the start, also when the retry for another server is pending: that one may have been waiting
+    // for hours and be at five minutes, and a service that restarts is back within seconds.
+    _retryRound = 0;
+    scheduleFailedServerRetry();
+  }
+  return conn;
+}
+
+/**
+ * Connect one configured server and leave the others alone, for a process that runs turns without the
+ * gateway's fleet (the harness lab): a sync there would first remove the live gateway's own browser
+ * container (cleanupConfiguredDockerMcpContainers). Whether it is connected afterwards. Tried and
+ * failed is recorded as such, so an agent that works only with its tools is not offered.
+ */
+export async function connectConfiguredMcpServer(name: string, why: string): Promise<boolean> {
+  _connectedAlone?.add(name);
+  markRuntimeComponentAttempt("mcp");
+  const connected = await reconnectServer(name, why) !== null;
+  const state = { connected: _connections.size, failed: connected ? 0 : 1, servers: [..._connections.keys()] };
+  markRuntimeComponentSuccess("mcp", state, connected ? undefined : { healthy: false, error: `${name} did not connect` });
+  return connected;
 }
 
 /**
@@ -471,10 +557,18 @@ function scheduleFailedServerRetry(): void {
   _retryTimer.unref?.();
 }
 
-/** The configured autoStart servers that have no connection. */
+/**
+ * The servers connected one by one (connectConfiguredMcpServer) in a process that has not synced the
+ * fleet; undefined once it has. The retry keeps to them: without it, one call of the harness lab that
+ * met the calculation service during its restart had the lab start every server of the gateway, the
+ * browser containers among them.
+ */
+let _connectedAlone: Set<string> | undefined = new Set();
+
+/** The configured autoStart servers this process is to have and has no connection to. */
 function unconnectedServers(): string[] {
   return Object.entries(getConfig().mcp?.servers ?? {})
-    .filter(([name, cfg]) => cfg.autoStart && !_connections.has(name))
+    .filter(([name, cfg]) => cfg.autoStart && !_connections.has(name) && (_connectedAlone?.has(name) ?? true))
     .map(([name]) => name);
 }
 
@@ -532,9 +626,14 @@ async function _bridgeServer(name: string, conn: McpClientConnection): Promise<v
   }
   _connections.set(name, conn);
   const toolNames: string[] = [];
+  const excluded = new Set(getConfig().mcp?.servers?.[name]?.excludeTools ?? []);
   for (const tool of conn.tools) {
     if (SESSION_STATE_TOOL_RE.test(tool.name)) {
       log.info({ server: name, tool: tool.name }, "Not bridged: it hands out the browser's session state");
+      continue;
+    }
+    if (excluded.has(tool.name)) {
+      log.info({ server: name, tool: tool.name }, "Not bridged: the server's config excludes it");
       continue;
     }
     toolNames.push(_registerBridgedTool(name, tool.name, tool.description, tool.inputSchema, conn));

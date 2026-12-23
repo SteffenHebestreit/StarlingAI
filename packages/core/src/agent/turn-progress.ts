@@ -141,6 +141,7 @@ const TOOL_ACTIONS: ReadonlyArray<readonly [RegExp, { de: string; en: string }]>
   [/^(?:generate_website)$/, { de: "baut eine Website", en: "building a website" }],
   [/^(?:generate_chart_html|generate_mermaid_diagram)$/, { de: "zeichnet ein Diagramm", en: "drawing a chart" }],
   [/^(?:generate_image|transform_image|generate_svg|comfyui_run)$/, { de: "erstellt ein Bild", en: "creating an image" }],
+  [/^(?:generate_video)$/, { de: "erstellt ein Video", en: "creating a video" }],
   [/^(?:comfyui_workflow)$/, { de: "baut einen ComfyUI-Workflow", en: "building a ComfyUI workflow" }],
   [/^(?:model3d_process|model3d_check)$/, { de: "bereitet das 3D-Modell auf", en: "preparing the 3D model" }],
   [/^(?:shell_exec|run_script|run_test_suite|ssh_exec)$/, { de: "führt Befehle aus", en: "running commands" }],
@@ -421,7 +422,10 @@ export interface TurnProgressReporterOptions {
   milestoneGapMs?: number;
   /** How long without a message, while specialists work, before a "still on it". Default 60 s. */
   workingAfterMs?: number;
-  /** The most "still on it" messages a turn posts. Default 5. */
+  /**
+   * How many "still on it" messages come at the workingAfterMs spacing. Default 5. After them each
+   * one waits twice the quiet of the one before (2, 4, 8 minutes at the defaults).
+   */
   maxWorking?: number;
   /** Whether an agent coordinates others: it is not named as still working while one of its specialists is. */
   isCoordinator?: (agentName: string) => boolean;
@@ -436,6 +440,8 @@ const DEFAULT_MILESTONE_AFTER_MS = 20_000;
 const DEFAULT_MILESTONE_GAP_MS = 15_000;
 const DEFAULT_WORKING_AFTER_MS = 60_000;
 const DEFAULT_MAX_WORKING = 5;
+/** The longest quiet between two "still on it" is workingAfterMs × 2^this (16 minutes at the defaults). */
+const WORKING_DOUBLINGS_MAX = 4;
 
 export function createTurnProgressReporter(options: TurnProgressReporterOptions): TurnProgressReporter {
   let chain: Promise<void> = Promise.resolve();
@@ -526,10 +532,19 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
     enqueue({ kind: "milestone", finished: pendingFinishes.splice(0), running: [...working.keys()].filter((agent) => !isCoordinator(agent)) });
   };
 
-  /** "Still on it" once nothing has been said for workingAfterMs while someone works; then again, up to maxWorking. */
+  /**
+   * The quiet before the next "still on it": workingAfterMs for the first maxWorking, then twice the
+   * one before. A hard stop at five left session 16e82a27's researcher, at work for another 8.5
+   * minutes, without a word between its fifth message and the answer; doubling keeps a long turn
+   * audible without filling the chat with the same line.
+   */
+  const workingQuietMs = (): number =>
+    workingSent < maxWorking ? workingAfterMs : workingAfterMs * 2 ** Math.min(WORKING_DOUBLINGS_MAX, workingSent - maxWorking + 1);
+
+  /** "Still on it" once nothing has been said for workingQuietMs while someone works; then again. */
   const armWorking = (): void => {
-    if (workingTimer || closing || workingSent >= maxWorking) return;
-    const due = Math.max(startedAt, lastPostedAt) + workingAfterMs;
+    if (workingTimer || closing) return;
+    const due = Math.max(startedAt, lastPostedAt) + workingQuietMs();
     workingTimer = setTimeout(onWorkingDue, Math.max(0, due - Date.now()));
   };
 
@@ -537,7 +552,7 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
     workingTimer = undefined;
     // Nobody working: the next start arms it again.
     if (closing || working.size === 0) return;
-    if (Date.now() - Math.max(startedAt, lastPostedAt) >= workingAfterMs) {
+    if (Date.now() - Math.max(startedAt, lastPostedAt) >= workingQuietMs()) {
       workingSent += 1;
       enqueue({
         kind: "working",

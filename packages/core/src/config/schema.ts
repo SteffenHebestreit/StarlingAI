@@ -314,6 +314,16 @@ export const ModelConfigSchema = z.object({
      *  routing tier does it, as before. */
     distillation: z.string().max(200).optional(),
   }).optional(),
+  /** The reasoning effort a tier's calls run at, where it is not off. Today only `distillation`:
+   *  unset (or "none"), the extraction runs with thinking off, as every tier call does; set, it
+   *  thinks at that effort, on the distillation tier's model or, without one, on the routing tier's.
+   *  Lab 2026-12-15 (40 real extractions from the decision ledger, Qwen4): "high" kept every figure
+   *  the thinking-off extraction held and found ~45 % more, missed no relevant page (thinking off
+   *  dismissed 2 of 32), broke none of the extraction's rules; it took 13.7 s median per call
+   *  instead of 9.1 (p90 28 s, none past DISTILL_CALL_DEADLINE_MS) and ~75 % more tokens. */
+  tierReasoningEffort: z.object({
+    distillation: z.enum(["none", "low", "medium", "high", "xhigh"]).optional(),
+  }).optional(),
 });
 
 /** A named, runtime-switchable alternate for the default chat model (the
@@ -800,12 +810,36 @@ export type A2AConfig = z.infer<typeof A2ASchema>;
 
 // ─── MCP Server configuration ────────────────────────────────────────────────
 
+/** How the gateway bridges a server's tools, whatever its transport (mcp/registry.ts). */
+const McpBridgeOptions = {
+  /**
+   * The server does not see the workspace (a service in its own container): the files its tools
+   * name are sent with each call and the files it writes come back in the answer
+   * (mcp/carry-files.ts). Its input schema marks those arguments with `x-file`.
+   */
+  carryFiles: z.union([z.boolean(), z.object({ maxBytes: z.number().int().min(1024).max(512 * 1024 * 1024) })]).optional(),
+  /** How long one call may take, for a server whose jobs outlast the SDK's 60 s. */
+  callTimeoutMs: z.number().int().min(1000).max(900_000).optional(),
+  /**
+   * Credentials sent with a call in its `_meta`, by key: the calling person's own, stored as
+   * `<credential>:<their segment>` (or `<credential>` with one user), only for the listed tools
+   * (mcp/personal-meta.ts). Nobody else's is ever sent.
+   */
+  personalMeta: z.record(z.string(), z.object({
+    credential: z.string().min(1),
+    tools: z.array(z.string()).min(1),
+  })).optional(),
+  /** Tools the server offers that are not bridged (the gateway may still call them itself). */
+  excludeTools: z.array(z.string()).optional(),
+};
+
 export const McpStdioServerSchema = z.object({
   transport: z.literal("stdio"),
   command: z.string().min(1),
   args: z.array(z.string()).default([]),
   env: z.record(z.string(), z.string()).optional(),
   autoStart: z.boolean().default(true),
+  ...McpBridgeOptions,
 });
 
 export const McpDockerRunServerSchema = z.object({
@@ -818,6 +852,7 @@ export const McpDockerRunServerSchema = z.object({
   /** Extra host mappings injected as --add-host=host:ip (e.g. ["myhost.internal:192.168.1.50"]) */
   addHosts: z.array(z.string()).default([]),
   autoStart: z.boolean().default(true),
+  ...McpBridgeOptions,
 });
 
 export const McpDockerExecServerSchema = z.object({
@@ -825,6 +860,7 @@ export const McpDockerExecServerSchema = z.object({
   container: z.string().min(1),   // name or ID of a running container
   args: z.array(z.string()).default([]),
   autoStart: z.boolean().default(true),
+  ...McpBridgeOptions,
 });
 
 export const McpHttpServerSchema = z.object({
@@ -833,6 +869,7 @@ export const McpHttpServerSchema = z.object({
   protocol: z.enum(["streamable", "legacy-jsonrpc"]).default("streamable"),
   headers: z.record(z.string(), z.string()).optional(),
   autoStart: z.boolean().default(true),
+  ...McpBridgeOptions,
 });
 
 export const McpTcpServerSchema = z.object({
@@ -840,6 +877,7 @@ export const McpTcpServerSchema = z.object({
   host: z.string().default("host.docker.internal"),
   port: z.number().int().min(1).max(65535),
   autoStart: z.boolean().default(true),
+  ...McpBridgeOptions,
 });
 
 export const McpServerConfigSchema = z.discriminatedUnion("transport", [
@@ -2181,8 +2219,11 @@ export const ConfigSchema = z.object({
        *    two cached replays), while the earlier answer is still verbatim in the
        *    conversation, is refused instead of replayed; an iteration of refusals is a blocked one, so the
        *    existing two-in-a-row stop ends the run with its synthesis (progress-verifier.ts
-       *    classifyCallReplay);
-       *  - the progress supervisor counts NEW results rather than successful calls, and a
+       *    classifyCallReplay); a web tool's call that names its page by address, which no cache
+       *    answers, is refused the same way when the same page text came back every time and
+       *    nothing new came back since the last one (callNamesAnAddress);
+       *  - the progress supervisor counts NEW results rather than successful calls (a web page by
+       *    its text, not the browser's log lines), and a
        *    stall of STALL_LIMIT windows that each issued 5+ calls is wound down as "looping"
        *    even when the run has written files (BUSY_WINDOW_MIN_ATTEMPTED_CALLS).
        * Motivated by run c297c5ea: four content_writer runs re-issued the same greps for

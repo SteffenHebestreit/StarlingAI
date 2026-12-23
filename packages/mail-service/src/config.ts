@@ -46,6 +46,8 @@ const MailAccountSchema = z.object({
     user: z.string().min(1),
     pass: z.string().min(1),
     from: z.string().min(1).optional(),
+    // SMTP only delivers: the copy in Sent is the sender's to file. Off where the provider files it.
+    saveToSent: Booleanish.default(true),
   }),
   caldav: DavCredentialsSchema.optional(),
   carddav: DavCredentialsSchema.optional(),

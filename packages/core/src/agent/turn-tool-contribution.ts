@@ -71,6 +71,8 @@ export const STATE_DEPENDENT_TOOL_NAMES: ReadonlySet<string> = new Set([
   // Each call is a new render: "make another one" repeats the call verbatim, and in a chat the
   // person may choose different settings for it. A replay handed back the previous picture as new.
   "generate_image",
+  // The same for a clip: "make another one" is a new render, minutes of GPU, never the last file again.
+  "generate_video",
   // Runs the workflow file as it is NOW: comfyui_workflow changes it between identical calls.
   "comfyui_run",
   // Works on the model file as it is now, which the turn may just have made again.

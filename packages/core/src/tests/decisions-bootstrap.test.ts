@@ -65,6 +65,10 @@ describe("the labels are the incumbents' own", () => {
     const { ESCALATE_SENTINEL } = await import("../agent/receptionist.js");
     expect(await labelFastLane(model("Hallo! Wie kann ich helfen?").provider, "hallo")).toBe("small_talk");
     expect(await labelFastLane(model(ESCALATE_SENTINEL).provider, "hallo, wie spät ist es in Tokio?")).toBe("task");
+    // The desk's answer is two calls: what the second hands on is a task to it, as in a turn.
+    const handsOnLate = model("Bei vielem!");
+    handsOnLate.complete.mockResolvedValueOnce({ content: "Bei vielem!" } as never).mockResolvedValueOnce({ content: ESCALATE_SENTINEL } as never);
+    expect(await labelFastLane(handsOnLate.provider, "Womit kannst du mir helfen?")).toBe("task");
     // A message the front desk never hands its model is not the receptionist's to label — nor Laya's to learn.
     const gated = model("Hallo!");
     expect(await labelFastLane(gated.provider, "Recherchiere die aktuellen Preise für Wärmepumpen in Bayern und vergleiche drei Anbieter mit Quellen und Links")).toBeUndefined();

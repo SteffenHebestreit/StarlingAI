@@ -148,6 +148,53 @@ describe("workspace-scope graph nodes are partitioned by account", () => {
     expect(graph.isGraphMemoryReadable(["MemoryRecord"], { scope: "user", tenant: "alice" }, reader)).toBe(false);
   });
 
+  // The vector search finds the nearest nodes of every account; on a scratch MemGraph the similarity
+  // job linked one account's memory to another's (2026-12-23).
+  it("links similar memories of one tenant only", async () => {
+    const { graph } = await load(true);
+    await graph.graphBuildSimilarityLinks();
+    const link = runCypher.mock.calls.map(([query]) => String(query).replace(/\s+/g, " ")).find((query) => query.includes("SIMILAR_TO"))!;
+    const condition = link.slice(link.indexOf("WHERE candidate.id"), link.indexOf("MERGE"));
+    expect(condition).toContain("AND coalesce(candidate.tenant, '') = coalesce(m.tenant, '')");
+  });
+
+  it("takes a memory's similarity links away with the vector they came from", async () => {
+    const { graph } = await load(true);
+    await graph.upsertMemoryToGraph(record(), undefined, undefined, [0.1, 0.2]);
+    const write = runCypher.mock.calls.map(([query]) => String(query).replace(/\s+/g, " ")).find((query) => query.includes("SET m.embedding"))!;
+    expect(write).toContain("OPTIONAL MATCH (m)-[link:SIMILAR_TO]-() DELETE link");
+  });
+
+  // A vector of the earlier model's size, stored between the clearing and the CREATE, has MemGraph
+  // refuse the index and break (4 of 9 rebuilds in review).
+  it("stores no vector while the vector index is being made", async () => {
+    const { graph } = await load(true);
+    const { ensureGraphVectorIndex } = await import("../db/graph-schema.js");
+    process.env["GRAPH_EMBEDDING_DIM"] = "2";
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const sent: string[] = [];
+    runCypher.mockImplementation(async (query) => {
+      if (query.includes("CREATE VECTOR INDEX")) { sent.push("create"); await held; sent.push("created"); }
+      if (query.includes("SET m.embedding")) sent.push("vector");
+      return {};
+    });
+    try {
+      const made = ensureGraphVectorIndex();
+      await vi.waitFor(() => expect(sent).toEqual(["create"]));
+      const stored = graph.upsertMemoryToGraph(record(), undefined, undefined, [0.1, 0.2]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(sent).toEqual(["create"]);
+      release();
+      expect(await made).toBe(true);
+      await stored;
+      expect(sent).toEqual(["create", "created", "vector"]);
+    } finally {
+      release();
+      delete process.env["GRAPH_EMBEDDING_DIM"];
+    }
+  });
+
   it("leaves a single-operator install unpartitioned", async () => {
     const { graph, context } = await load(false);
     await graph.upsertMemoryToGraph(record(), undefined, undefined, null, join("/workspace", PRODUCT.stateDirName, "memory"));

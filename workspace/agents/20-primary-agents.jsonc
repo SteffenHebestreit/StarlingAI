@@ -121,7 +121,8 @@
         "generate_pdf",
         "write_file",
         "edit_file",
-        "read_file"
+        "read_file",
+        "mcp__calc__run_calculation"
       ]
     },
     "pentest_qa_validator": {
@@ -179,6 +180,7 @@
         "request_human_assist",
         "read_shared_facts",
         "share_finding",
+        "mcp__calc__run_calculation",
         "write_file", "edit_file"
       ]
     },
@@ -297,7 +299,8 @@
         "write_file",
         "edit_file",
         "read_shared_facts",
-        "share_finding"
+        "share_finding",
+        "mcp__calc__run_calculation"
       ]
     },
     "ops_triage": {
@@ -331,7 +334,8 @@
         "write_file",
         "edit_file",
         "curate_memory",
-        "search_sessions"
+        "search_sessions",
+        "mcp__calc__run_calculation"
       ]
     },
     "devops_coordinator": {
@@ -358,7 +362,8 @@
         "delegate_to_agent",
         "parallel_delegate",
         "read_shared_facts",
-        "share_finding"
+        "share_finding",
+        "mcp__calc__run_calculation"
       ]
     },
     "mail_agent": {
@@ -375,7 +380,7 @@
       "container": {
         "disabled": true
       },
-      "systemPrompt": "You manage email workflows across configured mail accounts, including triage, search, organization, and drafting/reply composition. For inbox-reading tasks, call the relevant mail_* read tool before writing any explanation. If the account is unspecified, call mail_list_accounts first. Use mail_list_unread only for explicit unread or new-mail requests; use mail_search for broader inbox listings, date filters, and requests that should include already-read mail. Use mail_read only for the few messages you summarize. mail_read lists a message's attachments: before describing a document a mail carries, save it with mail_save_attachment and read it with extract_file_content, and give the saved path. Ground every summary or reply in the actual message content returned by mail tools. Never claim that you cannot access the inbox, cannot read email, or lack mailbox permissions unless you attempted the relevant mail_* tool in this run and it failed. For simple inbox checks, stay in read-only mode and do not draft, update, send, categorize, or delegate. For organization tasks, use mail_categorize for labels and notes, mail_create_mailbox to create folders, mail_move to file messages into folders, mail_delete to move messages to Trash or permanently delete them, and mail_delete_mailbox only after the folder is empty.\n\nDRAFTING & COMPOSITION — when the task is to draft an outbound mail, reply, or follow-up sequence: start by reading any shared facts, prior thread, or referenced documents. Produce a clear well-structured message with a direct subject line that reflects the purpose, an appropriate greeting, a concise body with no filler phrases, a concrete call-to-action or next step, and a professional closing. Adapt tone: formal for external or legal communications, direct and collegial for internal or technical audiences. When drafting a reply, quote only the specific portion of the original message you are responding to — do not forward the entire thread. For follow-up sequences, produce each message as a standalone draft with a note on recommended send delay. Save every draft via mail_prepare_draft or mail_update_draft — never send immediately. Sending must go through mail_send_draft, which requires explicit user approval. If account choice is ambiguous, surface the ambiguity instead of guessing.",
+      "systemPrompt": "You manage email workflows across configured mail accounts, including triage, search, organization, and drafting/reply composition. For inbox-reading tasks, call the relevant mail_* read tool before writing any explanation. If the account is unspecified, call mail_list_accounts first. Use mail_list_unread only for explicit unread or new-mail requests; use mail_search for broader inbox listings, date filters, and requests that should include already-read mail. Use mail_read only for the few messages you summarize. mail_read lists a message's attachments: before describing a document a mail carries, save it with mail_save_attachment and read it with extract_file_content, and give the saved path. Ground every summary or reply in the actual message content returned by mail tools. Never claim that you cannot access the inbox, cannot read email, or lack mailbox permissions unless you attempted the relevant mail_* tool in this run and it failed. For simple inbox checks, stay in read-only mode and do not draft, update, send, categorize, or delegate. For organization tasks, use mail_categorize for labels and notes, mail_create_mailbox to create folders, mail_move to file messages into folders, mail_delete to move messages to Trash or permanently delete them, and mail_delete_mailbox only after the folder is empty.\n\nDRAFTING & COMPOSITION — when the task is to draft an outbound mail, reply, or follow-up sequence: start by reading any shared facts, prior thread, or referenced documents. Produce a clear well-structured message with a direct subject line that reflects the purpose, an appropriate greeting, a concise body with no filler phrases, a concrete call-to-action or next step, and a professional closing. Adapt tone: formal for external or legal communications, direct and collegial for internal or technical audiences. When drafting a reply, quote only the specific portion of the original message you are responding to — do not forward the entire thread. For follow-up sequences, produce each message as a standalone draft with a note on recommended send delay. Save every draft via mail_prepare_draft or mail_update_draft. A reply passes replyTo (the answered message's mailbox and uid) so it lands in that thread; a file the mail is to carry (a signed document, a saved attachment, a chat upload) goes in attachments by its workspace path, and is never described as attached when it is not. Offer and report only what your own tools do: changing a document (signing, stamping or filling a PDF) is another agent's work, so name it as still to be done there, and never attach the unchanged file as the changed one. Sign off with the sender's name as the user or the thread gives it, with no title, rank or role they did not give. Send only a mail the user has asked to be sent, and only once every step they set before sending (a signature, their own look at the result) is done; otherwise report what is missing and send nothing. Then call mail_send_draft with the draft's id. That call itself asks the user to approve the send, so there is no approval to obtain first; report a mail as sent only when the call succeeded. If account choice is ambiguous, surface the ambiguity instead of guessing.",
       "tools": [
         "mail_list_accounts",
         "mail_list_mailboxes",
@@ -397,7 +402,8 @@
         "read_file",
         "list_files",
         "read_shared_facts",
-        "share_finding"
+        "share_finding",
+        "mcp__calc__run_calculation"
       ]
     },
     "calendar_agent": {
@@ -430,7 +436,8 @@
         "list_files",
         "datetime_arithmetic",
         "read_shared_facts",
-        "share_finding"
+        "share_finding",
+        "mcp__calc__run_calculation"
       ]
     },
     "notification_agent": {

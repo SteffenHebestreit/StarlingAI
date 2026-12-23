@@ -54,7 +54,11 @@ nodaemon=true
 logfile=/tmp/supervisord.log
 
 [program:xvfb]
-command=/usr/bin/Xvfb :1 -screen 0 %(ENV_SCREEN_GEOMETRY)s -ac +extension RANDR
+# The display's lock and socket outlive an Xvfb that died, and a container restarted (not
+# recreated) keeps its /tmp: Xvfb then refuses with "Server is already active for display 1",
+# supervisord gives up on it, and Chrome, finding no display, gives up too. supervisord runs one
+# Xvfb at a time, so whatever lock is there when it starts one is stale.
+command=/bin/sh -c "rm -f /tmp/.X1-lock /tmp/.X11-unix/X1; exec /usr/bin/Xvfb :1 -screen 0 %(ENV_SCREEN_GEOMETRY)s -ac +extension RANDR"
 autorestart=true
 priority=10
 stdout_logfile=/tmp/xvfb.log
@@ -152,10 +156,13 @@ CHROME
 RUN sed -i 's/\r$//' /usr/local/bin/start-chrome && chmod +x /usr/local/bin/start-chrome
 
 # Entrypoint: run supervisord. No VNC password setup — see x11vnc supervisord
-# block above for why. $VNC_PASSWORD is accepted but ignored.
+# block above for why. $VNC_PASSWORD is accepted but ignored. A restarted container
+# keeps the profile's Singleton* links, which name a Chrome of the last run: nothing
+# of that run is running now, so they go before anything starts.
 RUN cat <<'ENTRY' > /usr/local/bin/entrypoint.sh
 #!/bin/sh
 set -e
+rm -f /home/browser/profile/SingletonLock /home/browser/profile/SingletonSocket /home/browser/profile/SingletonCookie
 exec /usr/bin/supervisord -c /etc/supervisor/conf.d/browser.conf
 ENTRY
 RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh && chmod +x /usr/local/bin/entrypoint.sh

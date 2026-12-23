@@ -162,6 +162,12 @@ function writeAscii(bytes: Uint8Array, offset: number, value: string): void {
   bytes.set(Buffer.from(value, "ascii"), offset);
 }
 
+/**
+ * A WAV begun before its length was known gives a size that cannot be true: 0xFFFFFFFF, or one just
+ * under 2 GB, whichever its writer takes. From here on it is not believed (over 10 hours at 24 kHz).
+ */
+const UNKNOWN_WAV_SIZE = 0x7000_0000;
+
 type ParsedWavChunk = {
   formatChunk: Uint8Array;
   formatKey: string;
@@ -186,7 +192,7 @@ function parseWavChunk(bytes: Uint8Array): ParsedWavChunk {
     const chunkId = readAscii(bytes, offset, 4);
     const chunkSize = view.getUint32(offset + 4, true);
     const chunkStart = offset + 8;
-    const chunkEnd = chunkStart + chunkSize;
+    const chunkEnd = chunkSize >= UNKNOWN_WAV_SIZE ? bytes.byteLength : chunkStart + chunkSize;
     if (chunkEnd > bytes.byteLength) {
       throw new Error("Chunked TTS merge received a truncated WAV response.");
     }
@@ -198,7 +204,7 @@ function parseWavChunk(bytes: Uint8Array): ParsedWavChunk {
       dataChunks.push(chunkBody);
     }
 
-    offset = chunkEnd + (chunkSize % 2);
+    offset = chunkEnd + ((chunkEnd - chunkStart) % 2);
   }
 
   if (!formatChunk || dataChunks.length === 0) {
@@ -272,6 +278,51 @@ export async function readBodyWithin(response: Response, timeoutMs?: number): Pr
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/**
+ * A response's body, handed on as it arrives. One that brings nothing for `timeoutMs` is broken off,
+ * and so is the reader's side: a stream that merely ended would pass for the whole speech. Rejects
+ * when not even the first part comes, while the reply can still say so; a later failure can only cut
+ * it off, and `onBreakOff` hears why.
+ */
+export async function bodyAsItArrives(
+  body: ReadableStream<Uint8Array>,
+  timeoutMs: number,
+  onBreakOff?: (error: unknown) => void,
+): Promise<ReadableStream<Uint8Array>> {
+  const reader = body.getReader();
+  const next = async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        reader.read(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Speech synthesis stalled for ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
+        }),
+      ]);
+    } catch (error) {
+      void reader.cancel().catch(() => undefined);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  let first: Awaited<ReturnType<typeof next>> | null = await next();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const part = first ?? await next();
+        first = null;
+        if (part.done) controller.close();
+        else controller.enqueue(part.value);
+      } catch (error) {
+        onBreakOff?.(error);
+        controller.error(error);
+      }
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
 }
 
 export async function sendChunkedTtsRequests<TInput extends { text: string }>(

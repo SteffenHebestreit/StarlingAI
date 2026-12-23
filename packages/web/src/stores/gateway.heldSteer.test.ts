@@ -125,6 +125,51 @@ describe("a message the turn never read", () => {
     expect(sends[1]?.params?.["message"]).toBe("Only the strongest variant, with accessories.");
   });
 
+  it("keeps the mark of one that was spoken, and gives none to one that was typed", async () => {
+    for (const spoken of [true, false]) {
+      setActivePinia(createPinia());
+      steerBodies = [];
+      const { gateway, socket, requestId } = await startTurn();
+      await gateway.steerRunningTurn("Only the strongest one.", spoken ? { spoken: { spoken: true } } : {});
+      await settle();
+      socket.push({ type: "status", data: {
+        status: "ok", requestId, response: "The standard shelf holds 80 kg.",
+        unconsumedSteering: [{ id: String(steerBodies[0]?.["clientMessageId"]), text: "Only the strongest one." }],
+      } });
+      await settle();
+      const next = socket.sent.filter((frame) => frame.method === "chat.send")[1];
+      expect(next?.params?.["message"]).toBe("Only the strongest one.");
+      expect(next?.params?.["spoken"]).toBe(spoken ? true : undefined);
+    }
+  });
+
+  it("sent again by hand is a message like a typed one: nobody has just cut an answer off with it", async () => {
+    const { gateway, socket, requestId } = await startTurn();
+    await gateway.steerRunningTurn("Only the strongest one.", { spoken: { spoken: true } });
+    await settle();
+    socket.push({ type: "status", data: {
+      status: "error", requestId, error: "The model did not answer.",
+      unconsumedSteering: [{ id: String(steerBodies[0]?.["clientMessageId"]), text: "Only the strongest one." }],
+    } });
+    await settle();
+    expect(socket.sent.filter((frame) => frame.method === "chat.send")).toHaveLength(1);
+    const unread = gateway.messages.find((message) => message.steer?.state === "undelivered");
+    await gateway.resendSteer(unread!.id);
+    await settle();
+    const next = socket.sent.filter((frame) => frame.method === "chat.send")[1];
+    expect(next?.params?.["message"]).toBe("Only the strongest one.");
+    expect(next?.params).not.toHaveProperty("spoken");
+    expect(next?.params).not.toHaveProperty("heardReply");
+  });
+
+  it("carries what the person had heard of the answer they talked over", async () => {
+    const { gateway, socket } = await startTurn();
+    await gateway.sendMessage("And in white?", undefined, undefined, undefined, { spoken: { spoken: true, heardReply: "The standard shelf holds" } });
+    await settle();
+    const params = socket.sent.filter((frame) => frame.method === "chat.send").at(-1)?.params;
+    expect(params).toMatchObject({ message: "And in white?", spoken: true, heardReply: "The standard shelf holds" });
+  });
+
   it("goes out after a delegated, reviewed turn as well", async () => {
     const { gateway, socket, requestId } = await startTurn();
     const now = new Date().toISOString();

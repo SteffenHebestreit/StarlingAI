@@ -61,7 +61,7 @@ describe("web_table classification", () => {
       "The runtime provides the real tool schemas separately. Use those exact tool definitions for names and parameters. Do not invent or paraphrase tool names.",
       "When the task depends on current, external, or source-sensitive facts, validate them with up-to-date web evidence whenever feasible instead of relying only on prior knowledge.",
     ].join("\n"));
-    const line = "Take a total, count, minimum or maximum over a web table's rows from web_table instead of adding up or counting rows yourself; for a table spread over several pages, give it every page's URL.";
+    const line = "Take a total, count, minimum or maximum over a web table's rows, or over a page's repeated items such as product cards, from web_table instead of adding up or counting them yourself; for a table or list spread over several pages, give it every page's URL.";
     const withTable = buildSubAgentToolInventory(["web_search", "web_fetch", "web_table", "share_finding"]);
     expect(withTable.split("\n").filter((entry) => entry === line)).toHaveLength(1);
     expect(withTable.replace(`\n${line}`, "")).toBe(without.replace("web_fetch, share_finding", "web_fetch, web_table, share_finding"));

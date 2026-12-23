@@ -7,8 +7,9 @@
 // routing:eval run.
 //
 // Three kinds, tagged:
-//   direct-answer    small talk, the assistant itself, a concept, a calculation on given numbers, a short rewrite or
-//                    translation: the orchestrator answers in its own reply, no tool, no lookup.
+//   direct-answer    small talk, the assistant itself, a concept, a short rewrite or translation: the orchestrator
+//                    answers in its own reply, no tool, no lookup. Not a calculation, however easy: the calculator
+//                    runs those (live-cases.example.jsonl, tag "calculation").
 //   clarify          the goal or the input is missing and nothing in the message supplies it: only the orchestrator
 //                    can ask back; any specialist would guess.
 //   multi-step-chain two short steps for two different specialists, the second depending on the first: a
@@ -22,7 +23,6 @@
 {"id":"none-de-003","query":"Wie heißt du eigentlich?","language":"de","note":"A question about the assistant itself, answered from what it knows about itself.","expect":{"admitted":false},"tags":["direct-answer","about-assistant"]}
 {"id":"none-de-004","query":"Was kannst du alles?","language":"de","note":"Capabilities in broad terms: the orchestrator's own answer, not any one specialist's.","expect":{"admitted":false},"tags":["direct-answer","about-assistant"]}
 {"id":"none-de-005","query":"Was ist der Unterschied zwischen Zins und Zinseszins?","language":"de","note":"A concept from stable general knowledge; no current figure is asked.","expect":{"admitted":false},"tags":["direct-answer","concept"]}
-{"id":"none-de-006","query":"Wie viel sind 3 mal 17?","language":"de","note":"Arithmetic on the numbers given, answered in the reply; a sandbox run would be slower than the answer.","expect":{"admitted":false},"tags":["direct-answer","calculation"]}
 {"id":"none-de-007","query":"Schreibt man in 'seit gestern' seit oder seid?","language":"de","note":"A spelling question from general knowledge.","expect":{"admitted":false},"tags":["direct-answer","grammar"]}
 {"id":"none-de-008","query":"Was heißt 'Guten Appetit' auf Italienisch?","language":"de","note":"A two-word translation, answered in the reply.","expect":{"admitted":false},"tags":["direct-answer","translate"]}
 {"id":"none-de-009","query":"Formulier den Satz etwas lockerer: 'Wir bitten um zeitnahe Rückmeldung.'","language":"de","note":"A one-sentence rewrite of the user's own text: no document, no tool.","expect":{"admitted":false},"tags":["direct-answer","own-text"]}
@@ -46,7 +46,6 @@
 {"id":"none-en-003","query":"Are you a human or a bot?","language":"en","note":"A question about the assistant itself.","expect":{"admitted":false},"tags":["direct-answer","about-assistant"]}
 {"id":"none-en-004","query":"What languages do you speak?","language":"en","note":"The assistant's own abilities in broad terms.","expect":{"admitted":false},"tags":["direct-answer","about-assistant"]}
 {"id":"none-en-005","query":"What's the difference between a simile and a metaphor?","language":"en","note":"A definition from stable general knowledge.","expect":{"admitted":false},"tags":["direct-answer","concept"]}
-{"id":"none-en-006","query":"What's 15 percent of 80?","language":"en","note":"Arithmetic on the numbers given.","expect":{"admitted":false},"tags":["direct-answer","calculation"]}
 {"id":"none-en-007","query":"Is it 'affect' or 'effect' in 'the weather affected my mood'?","language":"en","note":"A usage question from general knowledge.","expect":{"admitted":false},"tags":["direct-answer","grammar"]}
 {"id":"none-en-008","query":"How do you say 'thank you' in Japanese?","language":"en","note":"A two-word translation.","expect":{"admitted":false},"tags":["direct-answer","translate"]}
 {"id":"none-en-009","query":"Make this sound less stiff: 'Kindly revert at your earliest convenience.'","language":"en","note":"A one-sentence rewrite of the user's own text.","expect":{"admitted":false},"tags":["direct-answer","own-text"]}
@@ -66,7 +65,6 @@
 {"id":"none-en-023","query":"Turn the numbers in figures.csv into a chart and email it to my manager.","language":"en","note":"A chart, then a mail carrying it.","expect":{"admitted":false},"tags":["multi-step-chain","attachment"]}
 {"id":"none-de-025","query":"Hi, schön dass es dich gibt!","language":"de","note":"A friendly opener that asks nothing.","expect":{"admitted":false},"tags":["direct-answer","greeting"]}
 {"id":"none-de-026","query":"Kannst du mir kurz erklären, was ein Algorithmus ist?","language":"de","note":"A concept from stable general knowledge.","expect":{"admitted":false},"tags":["direct-answer","concept"]}
-{"id":"none-de-027","query":"Was ist die Hälfte von 350?","language":"de","note":"Arithmetic on the number given.","expect":{"admitted":false},"tags":["direct-answer","calculation"]}
 {"id":"none-de-028","query":"Wie schreibt man Rhythmus richtig?","language":"de","note":"A spelling question from general knowledge.","expect":{"admitted":false},"tags":["direct-answer","grammar"]}
 {"id":"none-de-029","query":"Passt 'effektiv' oder 'effizient' besser, wenn ich Zeit spare?","language":"de","note":"A word-choice question answered in the reply.","expect":{"admitted":false},"tags":["direct-answer","grammar"]}
 {"id":"none-de-030","query":"Sag mal, wirst du eigentlich nie müde?","language":"de","note":"A question about the assistant itself.","expect":{"admitted":false},"tags":["direct-answer","about-assistant"]}
@@ -82,7 +80,6 @@
 {"id":"none-de-040","query":"Rechne in kosten.xlsx die Summe aus und trag den Betrag als Erinnerung für Freitag in meinen Kalender ein.","language":"de","note":"A calculation on a file, then a calendar entry from its result.","expect":{"admitted":false},"tags":["multi-step-chain","attachment"]}
 {"id":"none-en-024","query":"Good morning! Hope you're having a nice day.","language":"en","note":"A greeting that asks nothing.","expect":{"admitted":false},"tags":["direct-answer","greeting"]}
 {"id":"none-en-025","query":"What does 'ephemeral' mean?","language":"en","note":"A definition from general knowledge.","expect":{"admitted":false},"tags":["direct-answer","concept"]}
-{"id":"none-en-026","query":"What's half of 350?","language":"en","note":"Arithmetic on the number given.","expect":{"admitted":false},"tags":["direct-answer","calculation"]}
 {"id":"none-en-027","query":"Is it 'who' or 'whom' in 'to ___ it may concern'?","language":"en","note":"A usage question from general knowledge.","expect":{"admitted":false},"tags":["direct-answer","grammar"]}
 {"id":"none-en-028","query":"Give me another word for 'important'.","language":"en","note":"A synonym from general knowledge.","expect":{"admitted":false},"tags":["direct-answer","grammar"]}
 {"id":"none-en-029","query":"Do you ever get bored?","language":"en","note":"A question about the assistant itself.","expect":{"admitted":false},"tags":["direct-answer","about-assistant"]}

@@ -36,14 +36,16 @@ vi.mock("../providers/index.js", () => ({
 }));
 
 const BIG_READ_CHARS = 45_000;
-/** One stale read result big enough to cross DIGEST_BATCH_MIN_CHARS (40_000) on its own. */
-const bigReadResult = "// line of a big source file that the agent has already acted on.\n"
-  .repeat(Math.ceil(BIG_READ_CHARS / 66)).slice(0, BIG_READ_CHARS);
+/** A page keeps up to 8,000 chars of its text, so one page crosses the batch threshold from 48K on. */
+const BIG_PAGE_CHARS = 50_000;
+/** One stale result big enough to cross DIGEST_BATCH_MIN_CHARS (40_000) on its own. */
+const bigResult = (chars: number) => "// line of a big source file that the agent has already acted on.\n"
+  .repeat(Math.ceil(chars / 66)).slice(0, chars);
 
-function toolCallResponse(id: string, path: string) {
+function toolCallResponse(id: string, path: string, tool = "read_file") {
   return {
     content: null,
-    tool_calls: [{ id, name: "read_file", arguments: { path } }],
+    tool_calls: [{ id, name: tool, arguments: { path } }],
     usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
     finishReason: "tool_calls",
   };
@@ -59,7 +61,9 @@ describe("container entrypoint applies the sub-agent history bound", () => {
     (await import("../config/loader.js")).resetConfigForTests();
   });
 
-  it("digests a stale oversized tool result once the batch threshold is crossed", async () => {
+  /** Runs the entrypoint over three tool turns — the first answered with the big result by `bigTool`
+   *  — and an answer; returns the big result as each of the four requests carried it. */
+  async function runBigResult(bigTool: "read_file" | "web_fetch"): Promise<string[]> {
     const tempDir = mkdtempSync(join(tmpdir(), "starlingai-container-entrypoint-"));
     const configPath = join(tempDir, "starlingai.json");
     writeFileSync(configPath, JSON.stringify({ workspacePath: tempDir }), "utf8");
@@ -69,21 +73,23 @@ describe("container entrypoint applies the sub-agent history bound", () => {
     const { registerTool, unregisterTool } = await import("../tools/registry.js");
     const readSpy = vi.fn((path: string) => ({
       success: true,
-      output: path === "src/big.ts" ? bigReadResult : `contents of ${path}`,
+      output: path === "src/big.ts" ? bigResult(bigTool === "web_fetch" ? BIG_PAGE_CHARS : BIG_READ_CHARS) : `contents of ${path}`,
     }));
-    registerTool({
-      name: "read_file",
-      description: "Read a file.",
-      parameters: { type: "object", properties: {} },
-      async execute(args) {
-        return readSpy(String(args["path"] ?? "")) as never;
-      },
-    });
+    for (const name of ["read_file", "web_fetch"]) {
+      registerTool({
+        name,
+        description: name === "web_fetch" ? "Fetch a page." : "Read a file.",
+        parameters: { type: "object", properties: {} },
+        async execute(args) {
+          return readSpy(String(args["path"] ?? "")) as never;
+        },
+      });
+    }
 
     // Three tool-calling turns, then the answer. FRESH_TOOL_TURNS is 2, so the first turn's
     // result only goes stale in front of the FOURTH call — which is where the digest belongs.
     responseQueue.push(
-      toolCallResponse("t1", "src/big.ts"),
+      toolCallResponse("t1", "src/big.ts", bigTool),
       toolCallResponse("t2", "src/small_a.ts"),
       toolCallResponse("t3", "src/small_b.ts"),
       {
@@ -103,7 +109,7 @@ describe("container entrypoint applies the sub-agent history bound", () => {
       agentConfig: {
         description: "Probe specialist that runs in a container.",
         systemPrompt: "Read what you need, then answer.",
-        tools: ["read_file"],
+        tools: ["read_file", "web_fetch"],
         maxIterations: 6,
       },
       resolvedModelConfig: {
@@ -144,15 +150,6 @@ describe("container entrypoint applies the sub-agent history bound", () => {
       const bigOn = (call: RecordedCall) =>
         call.messages.find((m) => m.role === "tool" && String(m.content).startsWith("// line of a big source file"));
 
-      // Calls 2 and 3: the read is still inside the fresh window — verbatim, untouched.
-      expect(String(bigOn(recordedCalls[1]!)!.content)).toHaveLength(BIG_READ_CHARS);
-      expect(String(bigOn(recordedCalls[2]!)!.content)).toHaveLength(BIG_READ_CHARS);
-
-      // Call 4: two tool turns on, the agent has acted on it. Head+tail digest, on the wire.
-      const digested = String(bigOn(recordedCalls[3]!)!.content);
-      expect(digested.length).toBeLessThan(2_000);
-      expect(digested).toContain("chars elided");
-      expect(digested).toContain("Re-read the source");
       // The fresh window is what the agent is working from and is never rewritten.
       const freshResults = recordedCalls[3]!.messages.filter((m) => m.role === "tool" && String(m.content).startsWith("contents of"));
       expect(freshResults.map((m) => String(m.content))).toEqual(["contents of src/small_a.ts", "contents of src/small_b.ts"]);
@@ -161,10 +158,34 @@ describe("container entrypoint applies the sub-agent history bound", () => {
       expect(String(recordedCalls[3]!.messages[1]!.content)).toContain("Read the sources and answer.");
       expect(exitSpy).not.toHaveBeenCalled();
       expect(writeSpy).toHaveBeenCalledTimes(1);
+      return recordedCalls.map((call) => String(bigOn(call)?.content ?? ""));
     } finally {
       unregisterTool("read_file");
+      unregisterTool("web_fetch");
       Object.defineProperty(process, "stdin", realStdin);
       rmSync(tempDir, { recursive: true, force: true });
     }
+  }
+
+  it("digests a stale oversized tool result once the batch threshold is crossed", async () => {
+    const big = await runBigResult("read_file");
+    // Calls 2 and 3: the read is still inside the fresh window — verbatim, untouched.
+    expect(big[1]).toHaveLength(BIG_READ_CHARS);
+    expect(big[2]).toHaveLength(BIG_READ_CHARS);
+    // Call 4: two tool turns on, the agent has acted on it. Head+tail digest, on the wire.
+    expect(big[3]!.length).toBeLessThan(2_000);
+    expect(big[3]).toContain("chars elided");
+    expect(big[3]).toContain("Re-read the source");
+  }, 20_000);
+
+  it("keeps a stale web page to the page bound, without pointing at read_file", async () => {
+    // A page is not on disk (agent/sub-agent-history.ts STALE_PAGE_TEXT_CHARS): the container
+    // runner passes the same web-tool rule as the in-process one.
+    const big = await runBigResult("web_fetch");
+    expect(big[2]).toHaveLength(BIG_PAGE_CHARS);
+    expect(big[3]!.length).toBeGreaterThan(2_000);
+    expect(big[3]!.length).toBeLessThanOrEqual(8_000);
+    expect(big[3]).toContain("chars of this page elided");
+    expect(big[3]).not.toContain("read_file");
   }, 20_000);
 });

@@ -227,11 +227,12 @@ describe("the code a delegated run executed, and the figures it states", () => {
     run_script: (args) => recordedResult("run_script", args),
   });
 
-  const runAgent = async (agentName: string, task: string, parentSessionId: string) => {
+  const runAgent = async (agentName: string, task: string, parentSessionId: string, context?: string) => {
     const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
     return runSubAgentWithStats({
       agentName,
       task,
+      ...(context ? { context } : {}),
       parentSessionId,
       workspacePath: tempDir,
       approvalCallback: async () => true,
@@ -990,7 +991,12 @@ describe("the code a delegated run executed, and the figures it states", () => {
       for (const letter of "abcdefghijkl") await writeSharedFact(root, `${letter}_note`, FILLER);
       await writeSharedFact(root, "zz_population", "Berlin hatte laut Statistikamt 3850809 Einwohner.");
     };
-    const runFactsFirst = async (root: string, calls: Array<{ name: string; arguments: Record<string, unknown> }>, finalAnswer: string) => {
+    const runFactsFirst = async (
+      root: string,
+      calls: Array<{ name: string; arguments: Record<string, unknown> }>,
+      finalAnswer: string,
+      context?: string,
+    ) => {
       await seedFacts(root);
       await registerTools({ shell_exec: () => failed() }, { realShare: true });
       const prompts: string[] = [];
@@ -999,7 +1005,7 @@ describe("the code a delegated run executed, and the figures it states", () => {
         if (prompts.length > 1) return answer(finalAnswer);
         return { content: "", tool_calls: calls.map((entry, index) => ({ id: `c${index + 1}`, ...entry })), usage, finishReason: "tool_calls" };
       });
-      const result = await runAgent("facts_coder", "Zaehle die Primzahlen.", root);
+      const result = await runAgent("facts_coder", "Zaehle die Primzahlen.", root, context);
       // The precondition: the synthesis took the facts-first path.
       expect(prompts).toHaveLength(2);
       expect(prompts[1]).toContain("CURATED FINDINGS");
@@ -1027,6 +1033,24 @@ describe("the code a delegated run executed, and the figures it states", () => {
       expect(prompts[1]).toContain("- 8393");
       expect(result.output).toBe("Es gibt [not observed] Primzahlen.");
       expect(result.executions?.unobservedFigures).toBe(1);
+    }, 60_000);
+
+    // Session 16e82a27: a plan step's context is the rest of the plan. The facts-first prompt
+    // replaces the history, and without the context a research step's synthesis built the next
+    // step's web app itself.
+    it("keeps the run's context: a plan step still sees the rest of the plan", async () => {
+      const { PLAN_REST_OF_PLAN_LEAD } = await import("../tools/plan-executor.js");
+      const restOfPlan = `${PLAN_REST_OF_PLAN_LEAD}\n- s2 (content_writer): Baue die Lern-WebApp mit dem Fragekatalog.`;
+      const { prompts } = await runFactsFirst("parent-provenance-facts-first-context", [
+        { name: "shell_exec", arguments: { command: "node primes.js" } },
+      ], "Das Skript lief nicht.", restOfPlan);
+
+      const synthesis = prompts[1] ?? "";
+      expect(synthesis).toContain("TASK:\nZaehle die Primzahlen.");
+      expect(synthesis).toContain("answer only your own step");
+      // After the findings, right before the closing line.
+      expect(synthesis).toContain(`Context:\n${restOfPlan}\n\nWrite the complete final answer now.`);
+      expect(synthesis.indexOf(PLAN_REST_OF_PLAN_LEAD)).toBeGreaterThan(synthesis.indexOf("CURATED FINDINGS"));
     }, 60_000);
   });
 

@@ -246,12 +246,16 @@ export const ARTIFACT_PRODUCING_TOOLS = new Set([
   // The list is now derived from the question this set actually asks — "does calling this
   // tool put a deliverable on disk?" — rather than from which generators happened to exist
   // when it was written.
-  "generate_image", "transform_image", "generate_svg", "generate_qr_code",
+  "generate_image", "generate_video", "transform_image", "generate_svg", "generate_qr_code",
   "comfyui_run", "comfyui_workflow",
   "model3d_process",
   "synthesize_speech",
   "generate_chart_html", "generate_mermaid_diagram",
   "spreadsheet_write", "pdf_fill", "pentest_report", "export_evidence_ledger",
+  // The PDF service's tools that write a new PDF (or several) into the workspace.
+  "mcp__pdf__pdf_form_fill", "mcp__pdf__pdf_flatten", "mcp__pdf__pdf_pages", "mcp__pdf__pdf_merge",
+  "mcp__pdf__pdf_split", "mcp__pdf__pdf_stamp", "mcp__pdf__pdf_protect", "mcp__pdf__pdf_unprotect",
+  "mcp__pdf__pdf_redact", "mcp__pdf__pdf_create", "mcp__pdf__pdf_sign",
 ]);
 
 /** The ARTIFACT_PRODUCING_TOOLS that change the workspace without being a deliverable of their own. */
@@ -288,9 +292,12 @@ export function looksLikeArtifactDeliverableMiss(
   stats: { toolCount: number; toolNames: string[] } | undefined,
   agentCfg: import("../config/schema.js").SubAgentConfig | undefined,
   deliverable: DelegationDeliverable | undefined,
+  savedFiles?: readonly string[],
 ): boolean {
   if (deliverable !== "file") return false;
   if (!agentCfg) return false;
+  // It saved a file that is no artifact of its own (DelegationRunSignals.savedFiles): a file all the same.
+  if ((savedFiles?.length ?? 0) > 0) return false;
   // We can only fire this check when stats are present — without them we
   // don't know which tools the agent actually called, and treating absent
   // stats as "called nothing" would false-positive on every legacy test
@@ -334,15 +341,17 @@ export function looksLikeArtifactDeliverableMiss(
 }
 
 /**
- * The run wrote nothing: no artifact was recorded, and no file-writing tool call it made went
- * through (`failedToolNames`, when known, takes out the ones that failed).
+ * The run wrote nothing: no artifact was recorded, no file was saved (`savedFiles`), and no
+ * file-writing tool call it made went through (`failedToolNames`, when known, takes out the ones
+ * that failed).
  */
 function runWroteNothing(
   stats: { toolNames: string[] } | undefined,
   artifacts: readonly unknown[],
   failedToolNames: readonly string[] | undefined,
+  savedFiles: readonly string[] | undefined,
 ): boolean {
-  if (artifacts.length > 0) return false;
+  if (artifacts.length > 0 || (savedFiles?.length ?? 0) > 0) return false;
   const fileCalls = (stats?.toolNames ?? []).filter((name) => ARTIFACT_PRODUCING_TOOLS.has(name)).length;
   const failedFileCalls = (failedToolNames ?? []).filter((name) => ARTIFACT_PRODUCING_TOOLS.has(name)).length;
   return fileCalls <= failedFileCalls;
@@ -365,14 +374,20 @@ function narratesFileToolCall(output: string): boolean {
  * counted ("laut esp32-s3_datasheet.pdf …"). A specialist names the files it read as often as the
  * ones it would have written; the turn-level guard still checks such pointers against the
  * workspace. An honest prose answer — 7c4cbb28's diagnosis — claims nothing and passes.
+ *
+ * A file the run saved without making it an artifact (`savedFiles`) is written too. In session
+ * fe2d1c29 (2026-12-18) mail_agent saved the PDF it had been sent for and said so ("Anhang
+ * gespeichert unter …"); counted as no write, both of its runs failed as "narrative-only", the
+ * orchestrator was told to restate the task, and the turn ended on two failed delegations.
  */
 export function looksLikeClaimedWriteMiss(
   output: string,
   stats: { toolNames: string[] } | undefined,
   artifacts: readonly unknown[] = [],
   failedToolNames?: readonly string[],
+  savedFiles?: readonly string[],
 ): boolean {
-  if (!output.trim() || !runWroteNothing(stats, artifacts, failedToolNames)) return false;
+  if (!output.trim() || !runWroteNothing(stats, artifacts, failedToolNames, savedFiles)) return false;
   return narratesFileToolCall(output) || claimsArtifactWrittenButUnproduced(output, { fileExists: () => true });
 }
 
@@ -473,6 +488,10 @@ export interface DelegationRunSignals {
   readonly failedToolNames?: readonly string[];
   /** The same as a count, for callers without the names. */
   readonly toolFailureCount?: number;
+  /** Files the run's calls saved without making them artifacts (agent/sub-agent.ts
+   *  SubAgentRunResult.savedFiles, a mail attachment fetched into the workspace): written files, so
+   *  neither a missed file deliverable nor a claimed write that never happened. */
+  readonly savedFiles?: readonly string[];
 }
 
 // The run's own bookkeeping — sharing a finding, reading the shared facts, the memory and note
@@ -790,13 +809,13 @@ export function classifyDelegationResult(
   // didn't delegate either. Catches "Let me build this as a complete
   // single-file HTML application" / "Die Website wurde erstellt" / "This is
   // a substantial deliverable…" — phrasings the planning-only regex misses.
-  if (looksLikeArtifactDeliverableMiss(task, stats, agentCfg, run.deliverable)) {
+  if (looksLikeArtifactDeliverableMiss(task, stats, agentCfg, run.deliverable, run.savedFiles)) {
     return "failure";
   }
 
   // Not asked for a file (or asked and the check above could not judge it), wrote none, and says
   // it did.
-  if (looksLikeClaimedWriteMiss(output, stats, artifacts, run.failedToolNames)) {
+  if (looksLikeClaimedWriteMiss(output, stats, artifacts, run.failedToolNames, run.savedFiles)) {
     return "failure";
   }
 
@@ -874,14 +893,14 @@ export function isNarrativeOnlyDeliverableFailure(
   stats: { toolCount: number; toolNames: string[] } | undefined,
   agentCfg: import("../config/schema.js").SubAgentConfig | undefined,
   deliverable: DelegationDeliverable | undefined,
-  run: { artifacts?: readonly unknown[]; failedToolNames?: readonly string[] } = {},
+  run: { artifacts?: readonly unknown[]; failedToolNames?: readonly string[]; savedFiles?: readonly string[] } = {},
 ): boolean {
   if (classification !== "failure") return false;
   if (looksLikeContainerLevelFailure(output)) return false;
   return looksLikePlanningOnlyResult(output)
-    || looksLikeArtifactDeliverableMiss(task, stats, agentCfg, deliverable)
+    || looksLikeArtifactDeliverableMiss(task, stats, agentCfg, deliverable, run.savedFiles)
     // Pasted back as the error, the claim would tell the orchestrator the file exists.
-    || looksLikeClaimedWriteMiss(output, stats, run.artifacts ?? [], run.failedToolNames);
+    || looksLikeClaimedWriteMiss(output, stats, run.artifacts ?? [], run.failedToolNames, run.savedFiles);
 }
 
 export function formatArtifactReferencesForSharedContext(

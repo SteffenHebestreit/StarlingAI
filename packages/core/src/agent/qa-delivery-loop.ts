@@ -80,8 +80,11 @@ export function parseQaVerdict(text: string): QaVerdict {
   if (!failMatch) return { status: "unverified", pass: true, ...(/\bPASS\b/i.test(trimmed) ? {} : { noVerdict: true }) };
   // Emphasis hugging the word and any dash after it go too: `**FAIL**: no chart` kept "**: no chart".
   const flaws = trimmed.slice(failMatch.index).replace(/^FAIL[*_`]*[:\s\-–—]*/i, "").trim();
-  return { status: "fail", pass: false, flaws: flaws || "One or more acceptance criteria are unmet." };
+  return { status: "fail", pass: false, flaws: flaws || UNMET_CRITERIA_FLAWS };
 }
+
+/** What a FAIL that names nothing is taken to say. */
+const UNMET_CRITERIA_FLAWS = "One or more acceptance criteria are unmet.";
 
 /**
  * The verdict as written, without what a reviewer puts around it: leading marks and emoji, one
@@ -330,6 +333,11 @@ export interface QaDeliveryResult {
   /** A rewrite was made but no verdict passed it, so the original answer ships instead
    *  (shipOnlyConfirmedRepairs). */
   repairWithheld?: boolean;
+  /** What the last failing verdict named about the very text that ships, when no verdict passed
+   *  it. Absent when that text passed, or no verdict judged it (a rewrite never re-checked). The
+   *  caller says it to the user (prependQaFailedCaveat): an answer the check found wrong must not
+   *  ship as if nothing had been found (session 2e243cb6). */
+  shippedFlaws?: string;
   /** No repair ran on a failing verdict: planned work did not run and there is no escalation that
    *  could do it (plannedWorkNotRun). */
   repairSkipped?: "plan_steps_not_run";
@@ -373,11 +381,20 @@ export async function runQaDeliveryLoop(
     ...(failedVerdictFlaws.length > 0 ? { flaws: [...failedVerdictFlaws] } : {}),
     ...(contestOutcomes.length > 0 ? { contests: [...contestOutcomes] } : {}),
   });
+  // The last failing verdict on each text it judged: with shipOnlyConfirmedRepairs the text that
+  // ships is the original, and the verdicts after the first judged rewrites that do not ship.
+  const flawsByJudgedText = new Map<string, string>();
+  const recordFailure = (judged: string, failed: QaVerdict): void => {
+    flawsByJudgedText.set(judged, failed.flaws?.trim() || UNMET_CRITERIA_FLAWS);
+  };
   // What ships when no verdict passed: the latest rewrite, or (shipOnlyConfirmedRepairs) the
-  // answer the loop was given.
-  const unconfirmed = (): { answer: string; repairWithheld?: true } => (deps.shipOnlyConfirmedRepairs === true && current !== answer
-    ? { answer, repairWithheld: true }
-    : { answer: current });
+  // answer the loop was given, with what a verdict found wrong in that very text.
+  const unconfirmed = (): { answer: string; repairWithheld?: true; shippedFlaws?: string } => {
+    const withheld = deps.shipOnlyConfirmedRepairs === true && current !== answer;
+    const shipped = withheld ? answer : current;
+    const shippedFlaws = flawsByJudgedText.get(shipped);
+    return { answer: shipped, ...(withheld ? { repairWithheld: true as const } : {}), ...(shippedFlaws ? { shippedFlaws } : {}) };
+  };
   // A passing verdict ships the answer it judged.
   const passedWith = (verdict: QaVerdict, round: number): QaDeliveryResult => {
     // An empty or unparseable reply keeps pass:true so delivery fails open, but nobody judged
@@ -415,6 +432,7 @@ export async function runQaDeliveryLoop(
     if (verdict.pass) return passedWith(verdict, round);
 
     if (verdict.flaws?.trim()) failedVerdictFlaws.push(verdict.flaws.trim());
+    recordFailure(current, verdict);
     // Disputed before any repair: a verdict withdrawn on a quote ships the answer as it is.
     if (deps.contest && verdict.flaws?.trim()) {
       let contested: QaContestResult;
@@ -428,6 +446,7 @@ export async function runQaDeliveryLoop(
       if (contested.verdict && !contested.verdict.pass) {
         verdict = contested.verdict;
         if (verdict.flaws?.trim()) failedVerdictFlaws.push(verdict.flaws.trim());
+        recordFailure(current, verdict);
       }
     }
     // Planned work did not run, and nothing here can run it: a rewrite would re-word what it was to check.
@@ -547,18 +566,28 @@ export const QA_DISCLOSURE_VERDICT_RULE = "A note that something was refused, fa
  * "fix" that, the repair could not undo the submission, so it rewrote the answer to say the
  * quantity had NOT been changed, against the tool results (E2E 2026-10-12). Only the rewrites
  * carry it: the reviewer's verdict is right to fail such an answer.
+ *
+ * The same holds the other way round. In session 0d8f2d93 the reviewer failed an answer for not
+ * presenting the reply draft the user had asked for; no agent had made one, and the repair wrote
+ * one into the answer, recipient, attachment and sign-off included. The user approved a draft that
+ * did not exist.
  */
-export const QA_ACTION_HONESTY_RULE = "A flaw in what was done (a value submitted, an action taken) cannot be fixed by rewriting: "
-  + "say what the tool results show was actually done and that it does not meet the request; never state that it did not happen.";
+export const QA_ACTION_HONESTY_RULE = "A flaw in what was done (a value submitted, an action taken) or in work not done "
+  + "(a draft, file or message no tool result shows) cannot be fixed by rewriting: say what the tool results show was "
+  + "actually done and what is still missing; never state that something did not happen when they show it did, nor that it happened when they do not.";
 
 /**
  * A claim that something was checked is a claim about the turn's work, and the SOURCE shows that
  * work. Session 7afef123's answer called its content "verifiziert" (verified) while the consistency
  * check and the web check it had planned never ran: nothing had verified anything. This rule makes
  * the claim itself a reason to fail, judged by the reviewer in whatever language the answer is in.
+ *
+ * A claim that something was made or sent is one as well. In session 0d8f2d93 a repair wrote a
+ * reply draft into the answer that no agent had made, and the reviewer passed it, citing the
+ * answer's own description of the draft as its evidence.
  */
-export const QA_UNBACKED_CHECK_VERDICT_RULE = "Saying something was verified, checked, confirmed or tested is a fact as well: "
-  + "FAIL an answer that says so when the SOURCE shows no such check — name the claim.";
+export const QA_UNBACKED_CHECK_VERDICT_RULE = "Saying something was verified, checked, confirmed or tested, or made, saved, drafted, attached or sent, is a fact as well: "
+  + "FAIL an answer that says so when the SOURCE shows no such check or action — name the claim.";
 
 /** The QA verdict call's system message. */
 export const QA_VERDICT_SYSTEM_PROMPT = "You are a concise QA reviewer. Output only a verdict (PASS or FAIL: …), never a rewritten answer.";

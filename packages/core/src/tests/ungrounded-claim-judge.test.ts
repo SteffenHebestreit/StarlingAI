@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, it, expect } from "vitest";
 import {
   buildUngroundedClaimJudgeMessages,
@@ -38,6 +39,47 @@ describe("buildUngroundedClaimJudgeMessages", () => {
     expect(content).toContain("judge the subject");
     expect(content).toContain("in principle");        // concept side → no
     expect(content).toContain("specific real-world");  // real-world scheme side → yes
+  });
+});
+
+describe("what already has a source, beside the draft", () => {
+  const sources = { earlier: "User: 245.000 € zu 3,65 %?\n\nAssistant: 1.153,54 € im Monat.", calculated: "Rate: 1.245,42 €" };
+
+  it("is shown before the question, and the judge is no longer told that nothing was called", () => {
+    const [system, user] = buildUngroundedClaimJudgeMessages("Und bei 4,1 %?", "Dann sind es 1.245,42 €.", sources).map(({ content }) => String(content));
+    const at = [sources.earlier, sources.calculated, "User question:\nUnd bei 4,1 %?", "Assistant draft answer:\nDann sind es"].map((part) => user!.indexOf(part));
+    expect(at.every((position, i) => position > (at[i - 1] ?? -1))).toBe(true);
+    expect(system).not.toContain("other tool call");
+    expect(system).toContain("purely from the model's memory, like everything else the draft states that is not in the messages shown to you");
+    expect(system).toContain("the earlier exchange already contains");
+  });
+
+  it("each part only where there is one, and the wording without any stays as it was", () => {
+    const user = (given: Parameters<typeof buildUngroundedClaimJudgeMessages>[2]) => String(buildUngroundedClaimJudgeMessages("q", "d", given)[1]!.content);
+    expect(user({ earlier: "User: x" })).not.toContain("calculator");
+    expect(user({ calculated: "51" })).not.toContain("Earlier in this conversation");
+    expect(buildUngroundedClaimJudgeMessages("q", "d", { earlier: "", calculated: "" })).toEqual(buildUngroundedClaimJudgeMessages("q", "d"));
+    const [system, first] = buildUngroundedClaimJudgeMessages("q", "d").map(({ content }) => String(content));
+    // The wording measured for first questions. Changed on purpose, it is to be measured again.
+    expect(createHash("sha256").update(system!).digest("hex")).toBe("5636b669758511a8009cb3469929746b66ee6b123e93e643707da25fcdad32d3");
+    expect(first).toBe("User question:\nq\n\nAssistant draft answer:\nd");
+  });
+
+  it("a value the assistant brought into the calculation itself is named under its result, and stays from memory", () => {
+    const [system, user] = buildUngroundedClaimJudgeMessages("Was kostet mich das bei Ionity?", "d", { calculated: "1.884,31 €", ownInputs: ["0,79", "2,95"] }).map(({ content }) => String(content));
+    expect(user).toContain("1.884,31 €\nGiven to the calculator by the assistant, not by the user: 0,79; 2,95\n\nUser question:");
+    expect(system).toContain("the calculator looks nothing up");
+    const remembered = String(buildUngroundedClaimJudgeMessages("q", "d", { calculated: "133,92 €", rememberedFacts: ["Tarif: 0,31 €/kWh", "Trockner: 2,4 kWh"] })[1]!.content);
+    expect(remembered).toContain("133,92 €\nTaken from what the assistant has remembered about the user: Tarif: 0,31 €/kWh; Trockner: 2,4 kWh\n\nUser question:");
+    const without = buildUngroundedClaimJudgeMessages("q", "d", { earlier: "User: x", ownInputs: ["0,79"] }).map(({ content }) => String(content)).join("\n");
+    expect(without).not.toMatch(/0,79|looks nothing up/);
+  });
+
+  it("of a long result the end is shown: the last calculation is the one the draft is written from", () => {
+    const user = String(buildUngroundedClaimJudgeMessages("q", "d", { calculated: `first${"x".repeat(20_000)}last` })[1]!.content);
+    expect(user).toMatch(/…\[truncated\]\nx+last\n\nUser question/);
+    expect(user).not.toContain("first");
+    expect(user.length).toBeLessThan(12_300);
   });
 });
 

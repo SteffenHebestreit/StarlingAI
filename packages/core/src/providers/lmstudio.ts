@@ -12,7 +12,7 @@ import { childLogger } from "../logger.js";
 import type { ModelConfig, ModelSamplingMode, ModelThinkingProfile, ToolCallPrefillSyntax } from "../config/schema.js";
 import { resolveModelProfile } from "./model-profiles.js";
 import { resolveStreamTotalCapMs } from "./stream-budget.js";
-import { wireHeadSignature, type PromptHeadSignature } from "./prompt-head.js";
+import { AFFINITY_HEADER, conversationAffinityKey, wireHeadSignature, type PromptHeadSignature } from "./prompt-head.js";
 import { beginProviderCall, recordProviderToken, endProviderCall } from "../observability/provider-activity-monitor.js";
 // The failover chain's redaction of key-shaped strings in an error's text, for the warnings here
 // that quote what a server answered a prefilled call. One-way at runtime: failover.ts imports
@@ -2314,7 +2314,7 @@ export class LMStudioProvider {
             // Outer cast suppresses the unknown-property error.
             ...(extensions ?? {}),
           } as Parameters<typeof this.client.chat.completions.create>[0],
-          { signal: s }
+          { signal: s, headers: { [AFFINITY_HEADER]: conversationAffinityKey(messages) } }
         )) as ChatCompletion;
         endProviderCall(callId);
 
@@ -2800,7 +2800,7 @@ export class LMStudioProvider {
         stream: true,
         stream_options: { include_usage: true },
       } as Parameters<typeof createStream>[0],
-      { signal: s }
+      { signal: s, headers: { [AFFINITY_HEADER]: conversationAffinityKey(messages) } }
     )) as Stream<ChatCompletionChunk>;
     const headersAt = Date.now();
 

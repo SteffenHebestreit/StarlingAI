@@ -13,6 +13,7 @@
  */
 import { defangFramingMarkers } from "../guardrails/framing-markers.js";
 import { SPECIALIST_REPLY_LANGUAGE_INSTRUCTION } from "./reply-language.js";
+import { currentTurnStartIndex, midTurnUserMessages, type TurnBoundaryMessage } from "./turn-boundary.js";
 
 /** What the user typed this turn: the message that opened it, then anything added while it ran. */
 export interface TurnUserWords {
@@ -106,6 +107,47 @@ export function typedUserWords(
   }
   const afterAttachments = withoutFlags(text.slice(attachmentLine.length)).trim();
   return checkedMessage.includes(afterAttachments) ? afterAttachments : checkedMessage;
+}
+
+/** The most of the person's earlier words another prompt is shown: room for two long messages. */
+const EARLIER_MAX_CHARS = 2_500;
+
+/**
+ * What the person wrote in this conversation before the turn now running, for another prompt to
+ * quote: one line per message, oldest first, bounded and defanged as in userWordsLines. The newest
+ * come first when there is not room for all; a long one that does not fit leaves it to the others.
+ *
+ * A stored user message can hold more than their words: a picture's analysis in front of them, the
+ * wrapper around a mid-turn message, a /run scene's template in place of the typed command. The web
+ * chat stores the bubble text beside the message (displayContent), so what was typed is read from
+ * there and, as in typedUserWords, taken only when the checked message contains it. A message
+ * without bubble text (a channel's) is taken whole.
+ */
+export function earlierUserWords(
+  history: readonly (TurnBoundaryMessage & { content?: unknown })[],
+  withoutFlags: (text: string) => string = (text) => text,
+): string[] {
+  const lines: string[] = [];
+  let room = EARLIER_MAX_CHARS;
+  for (const message of history.slice(0, Math.max(0, currentTurnStartIndex(history))).reverse()) {
+    const texts = midTurnUserMessages(message)?.map((entry) => entry.text) ?? [typedInStoredMessage(message, withoutFlags)];
+    for (const text of texts.reverse()) {
+      const line = defangFramingMarkers(clipMiddle(text.replace(/\s+/g, " ").trim(), OPENING_MAX_CHARS));
+      if (!line || line.length > room) continue;
+      room -= line.length;
+      lines.push(line);
+    }
+  }
+  return lines.reverse();
+}
+
+/** The typed words of a stored message that opened a turn, or "" when it holds none of them. */
+function typedInStoredMessage(message: TurnBoundaryMessage & { content?: unknown }, withoutFlags: (text: string) => string): string {
+  const content = message.role === "user" && typeof message.content === "string" ? message.content : "";
+  const bubble = message.metadata?.["displayContent"];
+  if (typeof bubble !== "string" || !bubble.trim()) return content;
+  const typed = withoutFlags(bubble.trim().replace(ATTACHMENT_LINE, "")).trim();
+  return content.includes(typed) ? typed : "";
 }
 
 /**

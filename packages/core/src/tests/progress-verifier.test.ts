@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  callNamesAnAddress,
   classifyCallReplay,
   classifyRunProgress,
   classifyWriteLoop,
@@ -489,6 +490,21 @@ describe("loop brake — classifyCallReplay", () => {
     const long = loopTargetOf(JSON.stringify({ query: "q".repeat(500) }));
     expect(long).toHaveLength(LOOP_TARGET_MAX_CHARS);
     expect(long.endsWith("…")).toBe(true);
+  });
+
+  it("a page is loaded by its address when an argument is an http(s) URL, alone or in a list", () => {
+    expect(callNamesAnAddress({ url: "https://shop.example.test/sorten/index.html" })).toBe(true);
+    expect(callNamesAnAddress({ url: ["https://shop.example.test/a.html", "https://shop.example.test/b.html"] })).toBe(true);
+    expect(callNamesAnAddress({ url: "http://localhost:8080/" })).toBe(true);
+    // The live state, a search, a file: no address.
+    expect(callNamesAnAddress({})).toBe(false);
+    expect(callNamesAnAddress(undefined)).toBe(false);
+    expect(callNamesAnAddress({ ref: "e12", element: "Weiter" })).toBe(false);
+    expect(callNamesAnAddress({ query: "Kräutertee Moosgrund Preise" })).toBe(false);
+    expect(callNamesAnAddress({ path: "index.html" })).toBe(false);
+    expect(callNamesAnAddress({ url: "file:///workspace/index.html" })).toBe(false);
+    expect(callNamesAnAddress({ text: "siehe https://shop.example.test/" })).toBe(false);
+    expect(callNamesAnAddress({ url: "https://" })).toBe(false);
   });
 });
 

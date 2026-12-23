@@ -301,6 +301,53 @@ export const MultimodalBlenderSchema = z.object({
   jobTimeoutMs: z.number().int().min(10_000).max(3_600_000).default(900_000),
 });
 
+/**
+ * A video service with an ASYNCHRONOUS job API in the shape of OpenAI's Videos API: POST
+ * {baseUrl}/videos creates a job, GET {baseUrl}/videos/{id} reports it, GET .../content returns the
+ * MP4 (and `?variant=thumbnail` its first frame), DELETE cancels and deletes. A clip takes minutes,
+ * so nothing here is one long request: generate_video creates the job, polls it and downloads it.
+ */
+export const MultimodalVideoGenerationSchema = z.object({
+  /** Where the job API lives, ending in the version segment (".../v1"). Empty turns generate_video off. */
+  baseUrl: OptionalEndpointUrlSchema.default(""),
+  apiKey: z.string().optional(),
+  /** The default engine: short, silent clips in about two minutes. */
+  model: z.string().min(1).default("video-fast"),
+  /** The slower engine, when the service has one: sound and speech, and it keeps closer to a start image. */
+  qualityModel: z.string().min(1).optional(),
+  /** The engines' own names, which is what users say ("nimm LTX"). */
+  tierLabels: z.object({
+    fast: z.string().min(1).optional(),
+    quality: z.string().min(1).optional(),
+  }).prefault({}),
+  /** The models that render a sound track with the picture. */
+  soundModels: z.array(z.string().min(1)).default([]),
+  /** The longest clip the service renders, in seconds; also the default length. */
+  maxSeconds: z.number().int().min(1).max(60).default(5),
+  /** Sizes per tier and orientation, "WxH". The service rounds each side down to a multiple of 32. */
+  sizes: z.object({
+    fast: z.object({
+      landscape: z.string().regex(/^\d+x\d+$/).default("1280x704"),
+      portrait: z.string().regex(/^\d+x\d+$/).default("704x1280"),
+      square: z.string().regex(/^\d+x\d+$/).default("896x896"),
+    }).prefault({}),
+    quality: z.object({
+      landscape: z.string().regex(/^\d+x\d+$/).default("768x512"),
+      portrait: z.string().regex(/^\d+x\d+$/).default("512x768"),
+      square: z.string().regex(/^\d+x\d+$/).default("640x640"),
+    }).prefault({}),
+  }).prefault({}),
+  /** The largest frame the service accepts, in pixels (width x height). */
+  maxPixels: z.number().int().min(65_536).default(1376 * 768),
+  /** How often a running job is asked for its state. */
+  pollIntervalMs: z.number().int().min(1000).max(60_000).default(5000),
+  /** One HTTP request to the service (create, poll, download), not the render. */
+  requestTimeoutMs: z.number().int().min(1000).max(300_000).default(60_000),
+  /** The whole job from creation to download, waiting in the service's queue included. Past it the
+   *  job is cancelled on the service, so an abandoned render does not keep the GPU. */
+  jobTimeoutMs: z.number().int().min(60_000).max(7_200_000).default(2_700_000),
+});
+
 export const MultimodalSchema = z.object({
   maxUploadBytes: z.number().int().min(1024).max(104_857_600).default(20_971_520),
   files: MultimodalFileServiceSchema.prefault({}),
@@ -308,6 +355,7 @@ export const MultimodalSchema = z.object({
   tts: MultimodalTextToSpeechSchema.prefault({}),
   wakeWord: MultimodalWakeWordSchema.prefault({}),
   imageGeneration: MultimodalImageGenerationSchema.optional(),
+  videoGeneration: MultimodalVideoGenerationSchema.prefault({}),
   comfyui: MultimodalComfyUiSchema.prefault({}),
   blender: MultimodalBlenderSchema.prefault({}),
 });
@@ -316,4 +364,5 @@ export type MultimodalFileConfig = z.infer<typeof MultimodalFileServiceSchema>;
 export type MultimodalSpeechToTextConfig = z.infer<typeof MultimodalSpeechToTextSchema>;
 export type MultimodalTextToSpeechConfig = z.infer<typeof MultimodalTextToSpeechSchema>;
 export type MultimodalImageGenerationConfig = z.infer<typeof MultimodalImageGenerationSchema>;
+export type MultimodalVideoGenerationConfig = z.infer<typeof MultimodalVideoGenerationSchema>;
 export type MultimodalComfyUiConfig = z.infer<typeof MultimodalComfyUiSchema>;

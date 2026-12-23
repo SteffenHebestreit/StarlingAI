@@ -30,6 +30,7 @@ import { buildAgentIndex } from "../providers/embeddings.js";
 import { applyActiveModelPreset, createChatProvider, getEmbeddingProvider } from "../providers/index.js";
 import { runWithCallAttribution } from "../runtime/request-context.js";
 import { formatSharedContextForPrompt } from "../swarm/memory.js";
+import { turnStartMs } from "./turn-start.js";
 import { isWebReachingToolName, looksLikeFailureResult, looksLikeArtifactDeliverableMiss } from "./sub-agent.js";
 import {
   deliverableParameterSchema,
@@ -56,12 +57,20 @@ const GRANTABLE_TOOLS = new Set([
   // Totals, counts and extremes over a web table, computed instead of added up by the model.
   // Tier 0; its "tab" source needs a page-driving browser tool granted beside it.
   "web_table",
+  // Any other calculation: the agent writes the function, the calculation service runs it.
+  "mcp__calc__run_calculation",
   "list_knowledge_bases", "search_knowledge_base",
   // ComfyUI node workflows: a temporary agent for an ad-hoc pipeline (upscale a folder, a
   // ControlNet pass, a LoRA test) builds and runs it without a permanent ComfyUI specialist.
   "comfyui_catalog", "comfyui_workflow", "comfyui_run",
   // 3D models after they are made: report, repair, size for printing, export.
   "model3d_check", "model3d_process",
+  // The PDF service: read, fill, rearrange, stamp, protect, black out, typeset. Each writes a new
+  // file. Signing stays with document_editor, which asks the person first.
+  "mcp__pdf__pdf_info", "mcp__pdf__pdf_form_fields", "mcp__pdf__pdf_verify_signatures", "mcp__pdf__pdf_render_page",
+  "mcp__pdf__pdf_form_fill", "mcp__pdf__pdf_flatten", "mcp__pdf__pdf_pages", "mcp__pdf__pdf_merge",
+  "mcp__pdf__pdf_split", "mcp__pdf__pdf_stamp", "mcp__pdf__pdf_protect", "mcp__pdf__pdf_unprotect",
+  "mcp__pdf__pdf_redact", "mcp__pdf__pdf_create",
   // Native live-site inspection + read-only web audits, so a temporary agent
   // spun up for an ad-hoc "evaluate site X (optionally against knowledge base Y)"
   // task can actually inspect the running page — not just fetch its HTML. All
@@ -540,7 +549,7 @@ export async function runArchitectFallback(task: string, ctx: ToolContext): Prom
 
   // Gather shared context from prior attempts so the ephemeral agent knows
   // about URLs, facts, and partial results already discovered.
-  const sharedCtx = await formatSharedContextForPrompt(ctx.sessionId, { agentName: "architect" });
+  const sharedCtx = await formatSharedContextForPrompt(ctx.sessionId, { agentName: "architect", resultsSince: turnStartMs(ctx) });
   const spec = await requestArchitectSpec(task, ctx, sharedCtx ?? undefined);
   if (!spec) {
     return null;
@@ -616,7 +625,7 @@ export async function runArchitectFallback(task: string, ctx: ToolContext): Prom
   try {
     // Inject shared facts into the ephemeral agent's context so it can use
     // URLs, partial results, and evidence discovered by earlier agents.
-    const ephemeralSharedCtx = await formatSharedContextForPrompt(ctx.sessionId, { agentName: ephemeralName });
+    const ephemeralSharedCtx = await formatSharedContextForPrompt(ctx.sessionId, { agentName: ephemeralName, resultsSince: turnStartMs(ctx) });
     const runResult = await runSubAgentWithStats({
       agentName: ephemeralName,
       task,
@@ -971,8 +980,8 @@ registerTool({
     const ephemeralFailedTools = (runResult.toolFailures ?? [])
       .filter((failure) => !failure.declinedByUser && (failure.agent ?? ephemeralName) === ephemeralName)
       .map((failure) => failure.tool);
-    const narrativeOnly = looksLikeArtifactDeliverableMiss(task, ephemeralStats, ephemeralCfg as never, ephemeralDeliverable)
-      || looksLikeClaimedWriteMiss(result, ephemeralStats, runResult.artifacts ?? [], ephemeralFailedTools);
+    const narrativeOnly = looksLikeArtifactDeliverableMiss(task, ephemeralStats, ephemeralCfg as never, ephemeralDeliverable, runResult.savedFiles)
+      || looksLikeClaimedWriteMiss(result, ephemeralStats, runResult.artifacts ?? [], ephemeralFailedTools, runResult.savedFiles);
     if (narrativeOnly) {
       const expectedTools = tools.filter((name) =>
         /^(?:write_file|edit_file|generate_|bundle_artifact|shell_exec|send_|post_|browser_)/.test(name)

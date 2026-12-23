@@ -127,8 +127,12 @@ describe("a QA repair and the figures it states", () => {
   it("is refused when it states a total nothing in the conversation held, and the computed one ships", async () => {
     const turn = await runRepairedTurn("Die acht Artikel unter 50 € kosten zusammen 227,30 € (NW-1201, NW-1203, NW-2102, NW-3101, NW-3102, NW-3103, NW-3105 und NW-3106). Die Preise stammen aus der Produkttabelle der drei Katalogseiten; Versandkosten sind nicht eingerechnet, und das Sonderangebot NW-3106 zählt mit seinem aktuellen Preis.");
 
-    expect(turn.response).toContain("227,40");
-    expect(turn.response).not.toContain("227,30");
+    // The answer states the computed total. The reviewer's sum appears only in the objection quoted
+    // above it, which no verdict cleared (prependQaFailedCaveat): the user reads both figures.
+    const answer = turn.response.slice(turn.response.indexOf("Die acht Artikel"));
+    expect(answer).toContain("227,40");
+    expect(answer).not.toContain("227,30");
+    expect(turn.response.slice(0, turn.response.indexOf("Die acht Artikel"))).toContain("Prüfung nicht bestanden");
     expect(refusals().length).toBeGreaterThan(0);
   });
 
@@ -161,7 +165,11 @@ describe("a QA rewrite no verdict passed", () => {
 
     expect(turn.response).toContain("Die acht Artikel unter 50 € kosten zusammen 227,40 €");
     expect(turn.response).not.toContain("Zusammen kosten die acht Artikel");
-    expect(verificationRows()).toEqual([expect.objectContaining({ passed: false, improved: false, repairWithheld: true })]);
+    expect(verificationRows()).toEqual([expect.objectContaining({ passed: false, improved: false, repairWithheld: true, failedAnswerCaveated: true })]);
+    // It ships under the objection it was never cleared of, quoted and not endorsed: here the
+    // reviewer's own sum is the wrong one, and the user reads both figures (session 2e243cb6).
+    expect(turn.response).toContain("die Beanstandung wurde nicht ausgeräumt: „Die Summe der aufgeführten Preise beträgt 227,30 €, nicht 227,40 €.“");
+    expect(turn.response.indexOf("Prüfung nicht bestanden")).toBeLessThan(turn.response.indexOf("Die acht Artikel"));
   });
 
   it("ships as before when orchestration.qaShipUnconfirmedRepairs is on", async () => {

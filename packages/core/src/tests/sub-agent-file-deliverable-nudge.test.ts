@@ -29,6 +29,9 @@ vi.mock("../providers/lmstudio.js", async (importActual) => ({
   },
 }));
 
+// The virus scan of a saved mail attachment: clean.
+vi.mock("../storage/scanner.js", () => ({ scanBytes: vi.fn(async () => ({ clean: true })) }));
+
 vi.mock("../audit/logger.js", async (importActual) => ({
   ...(await importActual<typeof import("../audit/logger.js")>()),
   logAudit: (event: string, payload: Record<string, unknown>) => { auditEvents.push({ event, payload }); },
@@ -51,7 +54,7 @@ const call = (name: string, args: Record<string, unknown>): StubResponse => ({
 const ANNOUNCEMENT = "Good — the hand is on the right. I'll use generate_image with baseImage on the balanced engine, which keeps the rest of the picture.";
 const NUDGE = "YOUR TASK ASKS FOR A FILE";
 
-async function run(sequence: StubResponse[], deliverable?: "file" | "answer") {
+async function run(sequence: StubResponse[], deliverable?: "file" | "answer", tools: string[] = ["read_file", "write_file"]) {
   const tempDir = mkdtempSync(join(tmpdir(), "starlingai-file-deliverable-"));
   const configPath = join(tempDir, "starlingai.json");
   writeFileSync(configPath, JSON.stringify({
@@ -60,11 +63,13 @@ async function run(sequence: StubResponse[], deliverable?: "file" | "answer") {
       maker: {
         description: "File deliverable fixture",
         systemPrompt: "Work the task.",
-        tools: ["read_file", "write_file"],
+        tools,
         maxIterations: 6,
         turnTimeoutMs: 600_000,
       },
     },
+    // The attachment is saved without the access check's model call (tools/mail-access-check.ts).
+    mail: { hideAccessSecrets: false },
   }), "utf8");
   writeFileSync(join(tempDir, "notes.txt"), "source material", "utf8");
   process.env["SAI_CONFIG_PATH"] = configPath;
@@ -72,18 +77,19 @@ async function run(sequence: StubResponse[], deliverable?: "file" | "answer") {
 
   let index = 0;
   completeViaStreamMock.mockImplementation(() => Promise.resolve(sequence[Math.min(index++, sequence.length - 1)]!));
-  // Registers read_file and write_file.
+  // Registers read_file and write_file, and the mail tools.
   await import("../tools/filesystem.js");
-  const { runSubAgent } = await import("../agent/sub-agent.js");
-  const output = String(await runSubAgent({
+  await import("../tools/mail.js");
+  const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
+  const result = await runSubAgentWithStats({
     agentName: "maker",
     task: "Put a small white flower in the figure's left hand of notes.txt's picture and save the result.",
     parentSessionId: `file-deliverable-${Math.random().toString(36).slice(2)}`,
     workspacePath: tempDir,
     ...(deliverable ? { deliverable } : {}),
-  }));
+  });
   rmSync(tempDir, { recursive: true, force: true });
-  return { output, calls: completeViaStreamMock.mock.calls.length };
+  return { output: String(result.output), calls: completeViaStreamMock.mock.calls.length, savedFiles: result.savedFiles };
 }
 
 function userMessagesOfCall(index: number): string[] {
@@ -93,6 +99,7 @@ function userMessagesOfCall(index: number): string[] {
 
 describe("a delegation that declared a file", () => {
   afterEach(async () => {
+    vi.unstubAllGlobals();
     delete process.env["SAI_CONFIG_PATH"];
     completeViaStreamMock.mockReset();
     auditEvents.length = 0;
@@ -127,6 +134,30 @@ describe("a delegation that declared a file", () => {
     expect(output).toContain("no image tool");
   });
 
+  it("counts a mail attachment the run saved as the file it was sent for", async () => {
+    // Session 305ed021 (2026-12-18): mail_agent was sent to save a mail's attachment, with
+    // deliverable "file". It saved it, read it and reported — and the saved file counted as no file
+    // made, so the run was handed back, and its answer to that ("I cannot sign the PDF here")
+    // replaced the report and reached the person as the turn's answer.
+    const form = Buffer.from("%PDF-1.7 a form to sign");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      accountId: "work", index: 1, filename: "Vereinbarung.pdf", contentType: "application/pdf",
+      size: form.length, embedded: false, contentBase64: form.toString("base64"),
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const { output, calls, savedFiles } = await run([
+      call("mail_save_attachment", { accountId: "work", mailbox: "INBOX", uid: 7, index: 1 }),
+      text("Saved the form to generated/mail-attachments/work/INBOX-7/Vereinbarung.pdf: an agreement to sign on page 1."),
+      text("I cannot sign the PDF here."),
+    ], "file", ["read_file", "mail_save_attachment"]);
+
+    expect(calls).toBe(2);
+    expect(output).toContain("an agreement to sign");
+    expect(auditEvents.some((e) => e.event === "progress_verifier_intervened" && e.payload["verdict"] === "file_deliverable_missing")).toBe(false);
+    // Handed up, so the delegation's verdict counts the file as written too (session fe2d1c29:
+    // judged there as a claimed write that never happened, the run failed as "narrative-only").
+    expect(savedFiles).toEqual(["generated/mail-attachments/work/INBOX-7/Vereinbarung.pdf"]);
+  });
+
   it("leaves a run alone that made its file, or whose delegation asked for an answer — the controls", async () => {
     const made = await run([
       call("write_file", { path: "flower.txt", content: "the edited picture" }),
@@ -134,6 +165,8 @@ describe("a delegation that declared a file", () => {
     ], "file");
     expect(made.calls).toBe(2);
     expect(completeViaStreamMock.mock.calls.flatMap((_, i) => userMessagesOfCall(i)).some((m) => m.includes(NUDGE))).toBe(false);
+    // An artifact is no saved file: write_file reports an outputPath, not a savedPath.
+    expect(made.savedFiles).toBeUndefined();
 
     completeViaStreamMock.mockReset();
     const answered = await run([call("read_file", { path: "notes.txt" }), text(ANNOUNCEMENT)], "answer");

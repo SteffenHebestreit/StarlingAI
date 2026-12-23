@@ -36,10 +36,22 @@ import { CALLER_NOTE_PREFIX, abandonPausedFanOuts, type CallerNotes } from "./st
 import { rootSessionOf } from "./session-ids.js";
 import { STEERING_PREFIX } from "./turn-boundary.js";
 import { failedWriteTarget } from "./unwritten-file-claims.js";
+import { createConcurrencyGate } from "../runtime/concurrency-gate.js";
 import { currentEffortProfile, effectiveOrchestration, effectiveSubAgentTurnSloMs } from "../runtime/effort-context.js";
 import { getToolsAsLLMDefs, executeTool, normalizeToolCall, toolCallIdentity, type ToolContext, type SwarmState, type ToolResult } from "../tools/registry.js";
 import type { Identity } from "../runtime/accounts.js";
 import { getToolTier, isToolAllowed, requiresApproval, requiresSandbox } from "../guardrails/tool-tiers.js";
+import {
+  CALCULATION_NUDGE,
+  CALCULATION_TOOL,
+  CALCULATOR_AGENT,
+  calculationServiceConnected,
+  judgeCalculatedDraft,
+} from "./calculation-guard.js";
+import { calculationRunner, recheckFigures } from "./calculation-recheck.js";
+import { WEB_TABLE_FIRST } from "./calculator.js";
+import { delegationRanOnlyAgent } from "./directive-agent.js";
+import { FigureLedger } from "./figure-ledger.js";
 import {
   addFigureKeys,
   addArgumentFigureKeys,
@@ -91,7 +103,7 @@ import { frameUntrustedToolMessages, untrustedFramingEnabled } from "../guardrai
 import { attachedFilesBlock } from "./conversation-attachments.js";
 import { looksLikeContainerLevelFailure, looksLikeModelTemplateArtifact, looksLikeProviderErrorEcho, looksLikeHallucinatedTruncationClaim } from "./container-failure.js";
 import { WORKER_REGISTERED_TOOL_NAMES, missingContainerTools, formatMissingContainerToolsFailure } from "./container-tool-support.js";
-import { agentCfgDomainTools, agentCfgGathersDirectly, agentCfgHasNoUsableTools, isBrowserTabViewToolName, taskNamesWebAddress } from "../tools/agent-routing.js";
+import { agentCfgDomainTools, agentCfgGathersDirectly, agentCfgHasNoUsableTools, isBrowserTabViewToolName, isWebReachingToolName, taskNamesWebAddress } from "../tools/agent-routing.js";
 import { reportedPageUrls } from "../tools/browser-page-report.js";
 import { appendOutcome, computeAdaptiveSubAgentTimeoutMs, extractTaskKeywords } from "./outcomes.js";
 import { recordAccount } from "../runtime/user-scope.js";
@@ -119,6 +131,7 @@ import {
   runWithRequestContext,
 } from "../runtime/request-context.js";
 import {
+  callNamesAnAddress,
   classifyCallReplay,
   classifyRunProgress,
   classifyWriteLoop,
@@ -142,7 +155,7 @@ import { isRunInternalWithdrawalReason } from "./run-blocked-tool-reasons.js";
 import { claimAgentMessages, readAllFacts, type AgentMessageClaim } from "../swarm/memory.js";
 import { recordRunFile } from "../swarm/run-writes.js";
 import { sanitizeTranscriptContent } from "./sanitize-response.js";
-import { truncateToolResult, extractKeyFacts, extractedFindingIsLowValue, stripEditorialNotes } from "../tools/result-shaping.js";
+import { truncateToolResult, extractKeyFacts, extractedFindingIsLowValue, readableBrowserAnswer, stripEditorialNotes } from "../tools/result-shaping.js";
 import { inferCompletedRunOutcome, parseFinalAnswerTag, type DelegationDeliverable } from "../tools/delegation-artifact-classification.js";
 import { coerceJsonArrayArg } from "../tools/json-arg-coercion.js";
 import { clearWebTableSessionState } from "../tools/web-table-budget.js";
@@ -162,6 +175,7 @@ import {
   buildSubAgentToolInventory,
   buildSubAgentAgentDiscoveryGuidance,
   sanitizeSubAgentTask,
+  dropUnaskedComfyUiRouteFromVideoTask,
   isStagedArtifactBuildRun,
   STAGED_BUILD_MIN_ITERATIONS,
   stagedBuildTaskChars,
@@ -427,7 +441,7 @@ export function pageShowingTable(tool: string, args: Record<string, unknown> | u
 
 /**
  * Whether a web_table call may run after the evidence strip withdrew the gathering tools. web_table
- * is not a gathering tool (it reads no page without a table), so the strip leaves it callable, and
+ * is not a gathering tool (it reads no page without a table or a list), so the strip leaves it callable, and
  * a run told "write the final answer now" could fetch ten new pages with it. Computing over pages
  * the run has already read is exactly what it should do at that point: a call is allowed when it
  * computes (aggregates, where or group_by, or reads the open browser tab) and every URL it names is
@@ -989,19 +1003,43 @@ async function formatSharedFactsContext(sessionId: string, maxChars = 2_400): Pr
   }
 }
 
+/** How much of the run's context a facts-first synthesis keeps: a whole rest-of-plan block (8 steps, ~2 KB) fits. */
+const FACTS_FIRST_CONTEXT_MAX_CHARS = 2_400;
+
+/** Said to a facts-first synthesis only when the run had a context (see buildFactsFirstSynthesisMessages). */
+const FACTS_FIRST_OWN_STEP_RULE =
+  "If the context gives parts of the work to other steps, answer only your own step: do not do their part, and do not report it as missing. ";
+
 /**
  * Build the facts-first synthesis prompt: the user's TASK plus the CURATED
  * FINDINGS already gathered this run, instead of the ~20K-token raw history the
  * slow 35B chokes on (audit 1dc806bf: researchers gathered 13-16 findings then
- * "produced no final response"). Pure + exported for tests.
+ * "produced no final response").
+ *
+ * `context` is the run's own context, which this prompt replaced along with the history. A plan
+ * step's context is the rest of the plan ("do only your STEP"), while its task names the whole turn's
+ * objective and acceptance criteria. In session 16e82a27 a researcher kept to its step through every
+ * tool round, then its synthesis, shown the objective and the user's "Erstelle dann eine WebApp"
+ * without the rest of the plan, wrote the web app itself: 171 s and 8,000 tokens, cut off at the cap,
+ * while content_writer's step built the real one. That synthesis, replayed 10 times per prompt, kept
+ * to its step 0/10 times without the context, 4/10 with it ahead of the task (as the run's first
+ * message has it), 16/20 with it after the findings, right before the closing line, and 10/10 with
+ * that and the own-step sentence in the system head, which this builds; the clean answers took
+ * about 50 s. The sentence is only said when there is a context, so a run without one gets the
+ * prompt it always had. Pure + exported for tests.
  */
-export function buildFactsFirstSynthesisMessages(task: string, curatedFindings: string): LLMMessage[] {
+export function buildFactsFirstSynthesisMessages(task: string, curatedFindings: string, context?: string): LLMMessage[] {
+  const ctx = context?.trim() ?? "";
+  const clipped = ctx.length > FACTS_FIRST_CONTEXT_MAX_CHARS
+    ? `${ctx.slice(0, FACTS_FIRST_CONTEXT_MAX_CHARS)}\n…(context clipped)`
+    : ctx;
   return [
     {
       role: "system",
       content:
         "You are writing the FINAL answer for the task below. You are given CURATED FINDINGS already gathered and verified during this run. "
         + "Write the complete, well-structured final answer NOW from those findings. "
+        + (clipped ? FACTS_FIRST_OWN_STEP_RULE : "")
         + "Include every concrete fact, name, number, spec, price, and source URL the findings contain; never invent anything not present, and mark anything the findings did not establish as unverified. "
         // Anti-conflation: a weak model mixes specs across components — e.g. a run
         // that gathered an ANALOG microphone's specs AND a separate chip's I2S
@@ -1015,6 +1053,7 @@ export function buildFactsFirstSynthesisMessages(task: string, curatedFindings: 
       content:
         `TASK:\n${task.trim()}\n\n`
         + `CURATED FINDINGS (already gathered + verified this run — your source material):\n${curatedFindings}\n\n`
+        + (clipped ? `Context:\n${clipped}\n\n` : "")
         + "Write the complete final answer now.",
     },
   ];
@@ -1045,8 +1084,28 @@ export function buildFactsFirstSynthesisMessages(task: string, curatedFindings: 
  * empty content, which the caller reads as "nothing relevant" and DELETES the finding. A time
  * bound degrades to the heuristic extract instead — evidence is never lost. Generous on purpose:
  * on the (non-thinking) routing tier the call takes about a second.
+ *
+ * It measures the call, not its place in a queue: the call waits for one of distillGate's slots
+ * first, at most this long again.
  */
 export const DISTILL_CALL_DEADLINE_MS = 60_000;
+
+/**
+ * The distillations in flight in this process (orchestration.distillSharedFactsMaxConcurrent). The
+ * model behind them has few slots; eight calls at once on four of them left the second half waiting on
+ * the server until their clock ran out (lab 2026-12-17: 35 of 36 calls past the fourth waited there).
+ */
+const distillGate = createConcurrencyGate(4);
+
+/**
+ * Whether the extraction thinks: agents.defaults.model.tierReasoningEffort.distillation set to an effort
+ * other than "none" (providers/index.ts tierModelDefaults gives the controls). Measured on Qwen4 at
+ * "high": 13.7 s median per call, 31.9 s the slowest of 40, well inside the deadline above.
+ */
+export function distillationThinks(defaultModel: { tierReasoningEffort?: { distillation?: string } }): boolean {
+  const effort = defaultModel.tierReasoningEffort?.distillation;
+  return Boolean(effort && effort !== "none");
+}
 
 /**
  * Controls for the sub-agent's end-of-run synthesis passes (timeout, soft-deadline, max-iterations).
@@ -1141,8 +1200,24 @@ export async function distillFindingForSharedFacts(params: {
   signal?: AbortSignal;
   /** Per-call bound; see DISTILL_CALL_DEADLINE_MS. */
   deadlineMs?: number;
+  /** See distillGate; unset, the gate keeps the limit it has. */
+  maxConcurrent?: number;
   sessionId?: string;
 }): Promise<string | null> {
+  if (params.maxConcurrent !== undefined) distillGate.setLimit(params.maxConcurrent);
+  const waitedOut = AbortSignal.timeout(params.deadlineMs ?? DISTILL_CALL_DEADLINE_MS);
+  try {
+    return await distillGate.withSlot(
+      () => distillFindingNow(params),
+      params.signal ? AbortSignal.any([params.signal, waitedOut]) : waitedOut,
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** The distillation itself, its clock starting here. */
+async function distillFindingNow(params: Parameters<typeof distillFindingForSharedFacts>[0]): Promise<string | null> {
   const objective = params.objective.replace(/\s+/g, " ").trim().slice(0, 600);
   const raw = params.rawEvidence.slice(0, 6000);
   const messages: LLMMessage[] = [
@@ -1191,8 +1266,17 @@ export async function distillFindingForSharedFacts(params: {
         // Labelled like the other routing-tier verdicts: unlabelled, its provider row read as the
         // researcher's own call. Not a DECISION_POINT_BY_AGENT entry in the latency report: the
         // distillation runs beside the work and no turn waits for it (E1).
+        //
+        // Streamed, though nobody reads along: the server notices that a streamed call was given up
+        // and frees its slot. A plain one it went on generating, and the next call waited 50 to 74 s
+        // behind four such calls instead of about one (measured 2026-12-17, three rounds each).
+        const asked = AbortSignal.any([signal, decisionSignal]);
         const response = await runWithCallAttribution({ callSite: "routing_tier", agentName: "finding_distill" }, () =>
-          params.provider.complete(messages, [], AbortSignal.any([signal, decisionSignal])));
+          params.provider.completeViaStream
+            ? params.provider.completeViaStream(messages, [], asked)
+            : params.provider.complete(messages, [], asked));
+        // What a cut answer holds is not the extraction, and an empty one does not say "nothing relevant".
+        if (response.truncatedBy) throw new Error(`distillation cut short (${response.truncatedBy})`);
         const distilled = (response.content ?? "").trim();
         return !distilled || /^NONE\b/i.test(distilled) ? "" : distilled;
       },
@@ -1230,10 +1314,14 @@ function autoShareUsefulFinding(params: {
   objective: string;
   provider: ChatProvider;
   signal?: AbortSignal;
-  distill?: { enabled: boolean; minChars: number; budget: { remaining: number }; provider?: ChatProvider };
-}): { extracted: string; stored: Promise<string | null> } | null {
+  distill?: { enabled: boolean; minChars: number; budget: { remaining: number }; maxConcurrent?: number; provider?: ChatProvider };
+}): { extracted: string; distilling: boolean; stored: Promise<string | null> } | null {
+  // A browser answer as its page's text (readableBrowserAnswer): the yaml tree's markers and the
+  // browser's own run notes are not evidence, and its log-file names made every visit of one page
+  // a new finding (harness lab 2026-12-14: one page stored up to 8 times in one run).
+  const readable = readableBrowserAnswer(params.evidence);
   // Normalize only for length check and dedup key — preserve structure for extraction
-  const normalized = params.evidence.replace(/\s+/g, " ").trim();
+  const normalized = readable.replace(/\s+/g, " ").trim();
   if (normalized.length < 180) return null;
   if (params.toolName === "share_finding" || params.toolName === "read_shared_facts") return null;
   if (/^(?:No agents matched|No workflows matched|Tool calls executed:|Iterations completed:)/i.test(normalized)) return null;
@@ -1281,12 +1369,15 @@ function autoShareUsefulFinding(params: {
       const distilled = await distillFindingForSharedFacts({
         objective: params.objective,
         toolName: params.toolName,
-        rawEvidence: params.evidence,
+        // The page's text, not its yaml tree: the distiller reads the first 6,000 characters, and
+        // of a shop page's tree those are the header and the category sidebar, before any product.
+        rawEvidence: readable,
         // Distillation is a lightweight extraction — run it on the routing tier
         // (a smaller/faster model) when one is configured, so the per-finding
         // distill cost stays low on a single GPU. Falls back to the agent's own
         // provider when no routing tier is set (no behavior change).
         provider: distill!.provider ?? params.provider,
+        maxConcurrent: distill!.maxConcurrent,
         signal: params.signal,
         sessionId: params.sessionId,
       });
@@ -1323,7 +1414,7 @@ function autoShareUsefulFinding(params: {
     return cleaned;
   })();
 
-  return { extracted, stored };
+  return { extracted, distilling: distillThis, stored };
 }
 
 // Per-tool call caps enforced inside sub-agent runs.
@@ -1551,6 +1642,7 @@ const GATEWAY_BOUND_SERVICE_TOOL_PREFIXES = [
  */
 const GATEWAY_BOUND_SERVICE_TOOL_NAMES = new Set<string>([
   "generate_image",
+  "generate_video",
   "comfyui_catalog",
   "comfyui_workflow",
   "comfyui_run",
@@ -1634,7 +1726,7 @@ export const IDEMPOTENT_TOOLS = new Set<string>([
 // different settings for it. The turn loop exempts the same tool (STATE_DEPENDENT_TOOL_NAMES).
 // comfyui_run names its workflow by file, and comfyui_workflow changes that file between two
 // identical calls: a replay would hand back the picture of the workflow before the change.
-export const NEVER_REPLAYED_TOOLS = new Set<string>(["generate_image", "comfyui_run", "model3d_process"]);
+export const NEVER_REPLAYED_TOOLS = new Set<string>(["generate_image", "generate_video", "comfyui_run", "model3d_process"]);
 
 // The tools a run publishes a fact to the session's shared memory with (tools/memory.ts), and the
 // arguments of theirs that identify the fact and its source instead of stating anything. See the
@@ -2701,6 +2793,8 @@ function buildSubAgentToolAuditPayload(params: {
 const MAX_RECORDED_TOOL_FAILURES = 6;
 /** Distinct pages a run hands back from its views of the open browser tab. */
 const MAX_VIEWED_TAB_PAGES = 8;
+/** Distinct files a run hands back that its calls saved without making them artifacts. */
+const MAX_SAVED_FILES = 16;
 
 /**
  * The first line of a failed call's error, as the orchestrator is shown it. That frame is built
@@ -2910,6 +3004,10 @@ export interface SubAgentToolFailure {
   /** The call did nothing because the person said no (a Skip): listed as their choice, not as a
    *  failure. Set from the result's own flag (isDeclinedByUser), never from its text. */
   declinedByUser?: true;
+  /** The tool asked the agent back before doing anything (`heldBack` in the result's metadata, as
+   *  generate_video does about its tier). Taken off the list when a later call of the tool succeeds:
+   *  that call was the answer, and nothing failed. */
+  heldBack?: true;
 }
 
 /**
@@ -2977,6 +3075,11 @@ export interface SubAgentRunResult {
    *  MAX_VIEWED_TAB_PAGES. tools/sub-agent.ts fails a run of an agent that only reads the tab when
    *  every one is the browser's empty page. */
   viewedTabPages?: string[];
+  /** Present only when calls of the run saved files that are no artifacts of their own, reported as
+   *  `savedPath` (a mail attachment fetched into the workspace): their workspace paths, distinct, the
+   *  first MAX_SAVED_FILES. Files the run wrote all the same: a delegation's verdict counts them
+   *  (tools/delegation-artifact-classification.ts DelegationRunSignals.savedFiles). */
+  savedFiles?: string[];
   /** QPR-004: the turn's quality scorecard when the transport surfaces one
    *  (gateway-routed eval runs capture the turn_scorecard audit event). */
   qualityScorecard?: import("./turn-scorecard.js").TurnQualityScorecard;
@@ -2984,7 +3087,8 @@ export interface SubAgentRunResult {
 
 /**
  * The first answer of a run the arithmetic check sent back for one corrective iteration
- * (orchestration.subAgentArithmeticCheck "nudge"). It is created by runSubAgentWithStats because
+ * (orchestration.subAgentArithmeticCheck "nudge"), or the calculation check did
+ * (orchestration.calculationGuard). It is created by runSubAgentWithStats because
  * several exits of the loop never pass through withArtifacts (a suspicious answer, a rescue, the
  * timeout synthesis), so the wrapper is the one point every exit passes. `settled` is set when the
  * corrective answer is a real one; until then any exit returns the held answer instead.
@@ -3052,6 +3156,8 @@ export async function runSubAgentWithStats(opts: SubAgentRunOptions): Promise<Su
           // This run mints its own session id (attachRequestSessionId, below); inheriting
           // the parent's would attribute every sub-agent call to the parent turn.
           sessionId: undefined,
+          // The person hears the turn's answer, not what this run writes for it.
+          spoken: undefined,
         },
         async () => {
           const hold: ArithmeticHold = { settled: false };
@@ -3240,7 +3346,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     ? clampSubAgentTimeoutToRemaining(resolvedTurnTimeoutMs, opts._turnDeadlineMs, Date.now())
     : resolvedTurnTimeoutMs;
   const turnTimeoutMs = effectiveTurnTimeoutMs && effectiveTurnTimeoutMs > 0 ? effectiveTurnTimeoutMs : undefined;
-  const sanitizedTask = sanitizeSubAgentTask(agentCfg.tools, opts.task);
+  const shortcutSafeTask = sanitizeSubAgentTask(agentCfg.tools, opts.task);
+  const sanitizedTask = dropUnaskedComfyUiRouteFromVideoTask(agentCfg.tools, shortcutSafeTask, opts.turnUserWords);
+  if (sanitizedTask !== shortcutSafeTask) {
+    log.info({ agentName: opts.agentName }, "Video task: dropped a ComfyUI route the user did not ask for");
+  }
   const userWordsBlock = userWordsBlockForRun(agentCfg.domain, opts.turnUserWords, sanitizedTask, opts.context)
     // The paths of the person's attachments: the task names a picture, the path is only on the
     // message (agent/conversation-attachments.ts). Kept off an A2A bridge, like the words.
@@ -3442,10 +3552,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
   // run itself READS shared facts (oversight check, facts-first synthesis, the outcome rule).
   // Abort semantics are the distill call's own 60 s deadline (DISTILL_CALL_DEADLINE_MS) — no
   // new timeout here.
-  const pendingShares: Promise<void>[] = [];
+  // Each takes itself out once it has settled and the run's byte counter holds its stored length.
+  const pendingShares = new Set<{ provisionalChars: number; distilling: boolean; settled: Promise<void> }>();
   const joinPendingShares = async (): Promise<void> => {
-    if (pendingShares.length === 0) return;
-    await Promise.allSettled(pendingShares.splice(0));
+    await Promise.allSettled([...pendingShares].map((share) => share.settled));
   };
 
   // Open a checkpoint for this run. The resume side of this system was complete —
@@ -3767,7 +3877,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     setupLookups.catch(() => {});
     const taskModeGuidance = buildTaskModeGuidance(opts.agentName, sanitizedTask);
     const modelExecutionGuidance = buildModelExecutionGuidance(modelConfig.primary, modelConfig.enableThinking);
-    const toolInventoryGuidance = buildSubAgentToolInventory(effectiveToolNames);
+    const toolInventoryGuidance = buildSubAgentToolInventory(effectiveToolNames, opts.agentName, {
+      calculatorAvailable: calculationServiceConnected() && getConfig().subAgents[CALCULATOR_AGENT] !== undefined,
+    });
     const agentDiscoveryGuidance = isOrchestrationCapableRun(effectiveToolNames)
       ? buildSubAgentAgentDiscoveryGuidance(opts.agentName, opts.allowedAgents)
       : "";
@@ -4384,6 +4496,13 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // The prompt's "Today's date" in the numeric forms an answer writes it in.
       addReceivedFigureKeys(observedFigureKeys, numericDateForms(todayDate));
     }
+    // For a run that holds the calculation service, the same by value (agent/figure-ledger.ts): what the
+    // calculation check at the final answer reads, and the forms of a received figure the mask leaves
+    // alone. Without the standing prompt, whose examples would explain a small result by accident.
+    const ledger = tracksFigures && (effectiveToolNames ?? tools.map((tool) => tool.name)).includes(CALCULATION_TOOL)
+      ? new FigureLedger()
+      : undefined;
+    ledger?.receive(`${numericDateForms(todayDate)}\n${taskDerivedContext.join("\n")}`);
     if (checksActionClaims) addReceivedIdentifierKeys(receivedIdentifierKeys, systemPrompt);
     // A RUN'S OWN CLAIM HANDED BACK TO IT IS STILL ITS OWN CLAIM. Keys of the figures the run put
     // into the arguments of its own calls before any input had contained them: the files it
@@ -4417,6 +4536,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         if (message.role === "assistant") continue;
         const content = typeof message.content === "string" ? message.content : "";
         if (tracksFigures) addReceivedFigureKeys(observedFigureKeys, content, message.role === "user" ? undefined : ownClaimFigureKeys);
+        ledger?.receive(content, message.role !== "user");
         // An identifier any non-assistant message holds (the task, a git_log tool result, a system
         // message) is one the run RECEIVED, so an answer that states it is backed — unless it is one
         // of the run's OWN claims a tool echoed back (ownClaimIdentifierKeys), which the user's own
@@ -4449,6 +4569,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           if (!observedFigureKeys.has(key)) ownClaimFigureKeys.add(key);
         }
       }
+      ledger?.claim(args);
       // The same for action identifiers: a hash or URL this call introduces that no input had yet
       // contained is the run's own, so a failed tool that echoes the argument back cannot back it.
       if (checksActionClaims) {
@@ -4543,7 +4664,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       absorbNewHistory();
       const quoted = [...quotedCodeSpans(text), ...writtenFileNameSpans(text)];
       if (noExecutionCompleted(executionRecord)) {
-        const { text: maskedText, masked } = maskUnobservedFigures(text, observedFigureKeys, quoted);
+        const { text: maskedText, masked } = maskUnobservedFigures(text, observedFigureKeys, [...quoted, ...(ledger?.accountedSpans(text) ?? [])]);
         if (masked > 0) {
           executionRecord.unobservedFigures = (executionRecord.unobservedFigures ?? 0) + masked;
           logAudit("guardrail_flagged", {
@@ -4612,7 +4733,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
      * masked figures counted in its record, so the parent's frame and the turn's directive say so.
      * The runtime's own lines (files on disk, byte counts) are never touched.
      */
-    const buildScaffold = (params: Parameters<typeof buildInterruptedSubAgentOutput>[0]): string => {
+    const buildScaffold = (scaffold: Omit<Parameters<typeof buildInterruptedSubAgentOutput>[0], "pageTextTool">): string => {
+      const params = { ...scaffold, pageTextTool: isWebReachingToolName };
       if (!tracksFigures || !noExecutionCompleted(executionRecord)) return buildInterruptedSubAgentOutput(params);
       const unreceived = unreceivedOwnClaims(true);
       let masked = 0;
@@ -4644,6 +4766,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // Feeds describeMutatedWorkspaceFiles on the interrupted paths so a cut-off staged
     // build hands back what is on disk instead of discarding it.
     const mutatedWorkspacePaths = new Set<string>();
+    // The subset saved by calls that report `savedPath` (SubAgentRunResult.savedFiles).
+    const savedFiles = new Set<string>();
     const toolNames: string[] = [];
     const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     // Track last tool call signature per tool name for consecutive-duplicate detection
@@ -4664,6 +4788,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // model (the stale-result digest and the overflow trim rewrite or drop them).
     const loopBrakeEnabled = config.agents.performance.loopBrake !== false;
     const replaysSinceWrite = new Map<string, { calls: number; answers: LLMMessage[] }>();
+    // The same brake for a page loaded again by its address (progress-verifier.ts
+    // callNamesAnAddress), which no cache answers: per (tool, exact args), identical calls since the
+    // last write that brought back the same page text, that text and the raw answer, the messages
+    // that carried it, and novelToolOutcomes when it last came back. Cleared with the map above.
+    const pageRepeatsSinceWrite = new Map<string, { calls: number; page: string; raw: string; answers: LLMMessage[]; novelAt: number }>();
     let loopEnforced: SubAgentLoopEnforced | undefined;
     // One tail hint on the run's first refusal, delivered with the next iteration's nudges.
     let loopBrakeHint: string | null = null;
@@ -4698,6 +4827,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     const canRelayDelegation = (effectiveToolNames ?? []).includes("delegate_to_agent");
     let relayableDelegation: RelayableDelegation | null = null;
     let relayCorrected = false;
+    // One round to run a calculation the run did in its head (agent/calculation-guard.ts).
+    let calculationNudged = false;
     // Observability: per-tool byte totals for context-budget runaway detection
     const bytesByTool = new Map<string, number>();
     // E21: Source-diversity — detect when research plateaus on repeated domains
@@ -4752,6 +4883,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     //     missing. Both flags fire at most once per run.
     let cumulativeTimeoutSignalCount = 0;
     let cumulativeUsefulEvidenceBytes = 0;
+    // The same count without the provisional extracts of findings still in flight. It only grows.
+    const settledEvidenceBytes = (): number =>
+      [...pendingShares].reduce((bytes, share) => bytes - share.provisionalChars, cumulativeUsefulEvidenceBytes);
     let recentEvidenceSnippets: string[] = [];
     let autoSharedFindingCount = 0;
     const autoSharedFindingKeys = new Set<string>();
@@ -4768,6 +4902,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       enabled: config.orchestration.distillSharedFacts,
       minChars: config.orchestration.distillSharedFactsMinChars,
       budget: { remaining: config.orchestration.distillSharedFactsMaxPerRun },
+      maxConcurrent: config.orchestration.distillSharedFactsMaxConcurrent,
       // ONE routing-tier provider per RUN, not one per call. Both consumers are repeat
       // callers — per-finding distillation here, and the interval-gated progress judge in
       // the loop below — and every construction walks resolveProviderChain and returns a
@@ -4790,7 +4925,15 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // A distillation tier comes first when one is set (agents.defaults.model.tiers.distillation):
       // these calls run beside this agent's own, and on its model they compete with them for the
       // GPU and evict its cached prompt (session e2b53b6f).
-      provider: getChatProviderForTier("distillation") ?? routingTierProvider(),
+      //
+      // With a distillation effort set (agents.defaults.model.tierReasoningEffort.distillation) the
+      // extraction thinks, on the distillation tier's model or else on the routing tier's: the shared
+      // routing provider keeps its thinking-off controls for the progress judge, so this one is its own.
+      provider: getChatProviderForTier("distillation")
+        ?? (distillationThinks(config.agents.defaults.model)
+          ? getChatProviderForTier("routing", tierModelDefaults("distillation"))
+            ?? createChatProvider({ ...modelConfig, ...tierModelDefaults("distillation") }, providerEndpoint)
+          : routingTierProvider()),
     };
     let cascadeSynthesisForced = false;
     let sufficiencySynthesisNudged = false;
@@ -5010,6 +5153,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         ...(maskedRuns ? { maskedRuns } : {}),
         ...(computedAggregateKeys.size > 0 ? { computedAggregateKeys: [...computedAggregateKeys] } : {}),
         ...(viewedTabPages.size > 0 ? { viewedTabPages: [...viewedTabPages] } : {}),
+        ...(savedFiles.size > 0 ? { savedFiles: [...savedFiles] } : {}),
       };
     };
 
@@ -5324,7 +5468,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         toolCount,
         iterations,
         artifacts,
-        evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history }),
+        evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history, pageTextTool: isWebReachingToolName }),
         primaryDelegationBody: extractMostRecentSubstantialDelegationBody(history),
         mutatedFileLines: currentMutatedFileLines(),
       });
@@ -5340,15 +5484,17 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         return { result: rawResult, forcedOutcome: null };
       }
 
+      // resolveInterruptedEvidenceSnippets already leaves out a model's claim of a cut, and keeps a
+      // page's text that only reads like one.
       const usableBufferedSnippets = resolveInterruptedEvidenceSnippets({
         recentEvidenceSnippets,
         history,
         maxSnippets: 6,
-      }).filter((snippet) => !looksLikeHallucinatedTruncationClaim(snippet));
+        pageTextTool: isWebReachingToolName,
+      });
       const usableHistorySnippets = usableBufferedSnippets.length > 0
         ? usableBufferedSnippets
-        : resolveInterruptedEvidenceSnippets({ history, maxSnippets: 6 })
-            .filter((snippet) => !looksLikeHallucinatedTruncationClaim(snippet));
+        : resolveInterruptedEvidenceSnippets({ history, maxSnippets: 6, pageTextTool: isWebReachingToolName });
 
       if (usableHistorySnippets.length === 0) {
         return { result: rawResult, forcedOutcome: null };
@@ -5412,7 +5558,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // teammate's figure that reached it only here was masked as made up (review of E2E
       // 2026-10-07). What the run shared itself is in them too, and stays its own claim.
       if (tracksFigures) addReceivedFigureKeys(observedFigureKeys, curated, ownClaimFigureKeys);
-      return buildFactsFirstSynthesisMessages(`${opts.task}${userWordsBlock}`, curated);
+      ledger?.receive(curated, true);
+      return buildFactsFirstSynthesisMessages(`${opts.task}${userWordsBlock}`, curated, opts.context);
     };
     /** Run a forced-synthesis completion, preferring the streaming accumulator so
      *  it gets token-progress + the per-chunk inactivity abort (a hung synthesis
@@ -6404,7 +6551,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           toolCount,
           iterations,
           artifacts,
-          evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history }),
+          evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history, pageTextTool: isWebReachingToolName }),
           primaryDelegationBody: currentPrimaryDelegationBody(),
           mutatedFileLines: currentMutatedFileLines(),
         });
@@ -6441,7 +6588,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           toolCount,
           iterations,
           artifacts,
-          evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history }),
+          evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history, pageTextTool: isWebReachingToolName }),
           primaryDelegationBody: currentPrimaryDelegationBody(),
           mutatedFileLines: currentMutatedFileLines(),
         });
@@ -6666,6 +6813,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         systemPromptChars: systemPrompt.length + nudgeMessage.length,
         tools: effectiveTools,
         contextWindow: modelConfig.contextWindow,
+        pageTextTool: isWebReachingToolName,
       });
       // The trim shortens history in place, so everything left in it has been read. Reset under the
       // same combined condition the pre-trim absorb used: left gated on tracksFigures alone,
@@ -6932,7 +7080,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             toolCount,
             iterations,
             artifacts,
-            evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history }),
+            evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history, pageTextTool: isWebReachingToolName }),
             primaryDelegationBody: currentPrimaryDelegationBody(),
             mutatedFileLines: currentMutatedFileLines(),
           });
@@ -6986,7 +7134,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             toolCount,
             iterations,
             artifacts,
-            evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history }),
+            evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history, pageTextTool: isWebReachingToolName }),
             primaryDelegationBody: currentPrimaryDelegationBody(),
             mutatedFileLines: currentMutatedFileLines(),
           });
@@ -7204,7 +7352,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           toolCount,
           iterations,
           artifacts,
-          evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history }),
+          evidenceSnippets: resolveInterruptedEvidenceSnippets({ recentEvidenceSnippets, history, pageTextTool: isWebReachingToolName }),
           primaryDelegationBody: currentPrimaryDelegationBody(),
           mutatedFileLines: currentMutatedFileLines(),
         });
@@ -7619,6 +7767,79 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           }
         }
 
+        // THE MODEL DOES NOT CALCULATE (orchestration.calculationGuard, agent/calculation-guard.ts). A
+        // run that holds the calculation service answers with figures it received nowhere: sent back
+        // once to run them when the judge reads a worked-out one among them, under the guards of the
+        // arithmetic nudge above, whose hold it shares: a run that then ends without a real answer
+        // returns this one. The calculator is not judged; every figure of its answer has to come from
+        // a run. A run whose code never completed is the provenance mask's.
+        if (
+          getConfig().orchestration?.calculationGuard === true
+          && !calculationNudged
+          && !correctiveAnswer
+          && iterations + 2 < maxIterations
+          && callToolChoice === "auto"
+          && !timeBudgetCritical
+          && !lrgOperatorStop && !supervisorStop && !signal?.aborted && !longRunningGenerationManager.isStopRequested(subSessionId)
+          && !recovered.forcedOutcome && !truncationRecovered.forcedOutcome
+          && result !== "Sub-agent produced no final response."
+          && !noExecutionCompleted(executionRecord)
+          && calculationServiceConnected()
+          && !blockedToolReasons.has(CALCULATION_TOOL) && !sufficiencyToolsStripped
+          && ledger
+        ) {
+          absorbNewHistory();
+          const quoted = [...quotedCodeSpans(result), ...writtenFileNameSpans(result)];
+          const figures = ledger.unaccounted(result, quoted);
+          const calculated = figures.length > 0 && (opts.agentName === CALCULATOR_AGENT
+            || await judgeCalculatedDraft(
+              getChatProviderForTier("routing"),
+              { request: sanitizedTask, draft: result, figures },
+              { sessionId: subSessionId, ...(signal ? { signal } : {}) },
+            ).catch(() => undefined) === true);
+          // The calculator has run: a figure of its own beside the result is a remark, and one short function
+          // works them out (calculation-recheck.ts). A round of its own for one took 35 to 55 s (live, 2026-12-22).
+          const recheck = calculated && opts.agentName === CALCULATOR_AGENT && executionRecord.succeededWithOutput > 0
+            ? await recheckFigures(
+                getChatProviderForTier("routing"),
+                calculationRunner(toolContext),
+                {
+                  request: sanitizedTask,
+                  answer: result,
+                  // Without the failed runs: a failed check names the value it refuted.
+                  known: history.flatMap((message) => (message.role === "tool" && typeof message.content === "string" && !/^Error:/i.test(message.content) ? [message.content] : [])).join("\n\n"),
+                  ledger,
+                  skip: quoted,
+                },
+                signal ? { signal } : {},
+              ).catch(() => undefined)
+            : undefined;
+          if (recheck?.left.length === 0) {
+            logAudit("guardrail_flagged", {
+              type: "figures_beside_calculation",
+              agentName: opts.agentName,
+              figures: figures.length,
+              settled: true,
+              confirmed: recheck.confirmed,
+              assumed: recheck.assumed.length,
+            }, { sessionId: subSessionId, severity: "info" });
+          } else if (calculated) {
+            calculationNudged = true;
+            logAudit("guardrail_flagged", {
+              type: "sub_agent_calculated_in_head",
+              agentName: opts.agentName,
+              figures: figures.length,
+              executions: executionRecord.attempted,
+            }, { sessionId: subSessionId, severity: "info" });
+            arithmeticHold.answer = withArtifacts({ output: result, stats });
+            history.push({ role: "assistant", content: result });
+            const holdsWebTable = (effectiveToolNames ?? tools.map((tool) => tool.name)).includes("web_table");
+            history.push({ role: "user", content: holdsWebTable ? `${CALCULATION_NUDGE} ${WEB_TABLE_FIRST}` : CALCULATION_NUDGE });
+            iterations++;
+            continue;
+          }
+        }
+
         history.push({ role: "assistant", content: result });
         browserDecider?.noteFinalAnswer();
 
@@ -7769,6 +7990,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         (call) => executeTool(call.name, call.arguments, toolContext, { toolCallId: call.id }),
       );
 
+      toolContext.modelResponse = response;
       for (const [toolCallIndex, tc] of response.tool_calls.entries()) {
         if (signal?.aborted) break;
         if (requiredResearchFallbackRoute && enforceSubAgentRequiredResearchFallbackRouteOnToolCall(tc, requiredResearchFallbackRoute, subSessionId, opts.agentName)) {
@@ -8208,19 +8430,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // cached success it leaves executedToolThisIteration alone, and an iteration of refusals
         // is a blocked one that the two-in-a-row stop below ends. The wire list is not touched.
         const loopBrakeEntry = loopBrakeEnabled ? replaysSinceWrite.get(idemKey) : undefined;
-        const loopBrakeRefuses = (answerBody: string): boolean => {
-          if (!loopBrakeEntry) return false;
-          // Still verbatim in front of the model: in this iteration's results or in the history,
-          // with the whole answer intact. The digest rewrites a stale result in place and the trim
-          // drops it, and a call after either is the re-read the digest asks for.
-          const verbatim = loopBrakeEntry.answers.some((message) => typeof message.content === "string"
-            && message.content.includes(answerBody)
-            && (toolResults.includes(message) || history.includes(message)));
-          if (!verbatim) loopBrakeEntry.answers = [];
-          const decision = classifyCallReplay({ priorIdenticalSinceWrite: loopBrakeEntry.calls, priorAnswerVerbatim: verbatim });
-          loopBrakeEntry.calls = decision.identicalAfter;
-          if (decision.action === "replay") return false;
-          const answered = loopBrakeEntry.answers.length;
+        // The refusal both brakes give (a cached repeat, a page loaded again by its address): the
+        // call did not run, its answer `answered` times since the last write is still above.
+        const refuseRepeat = (answered: number, repeats: number, page: boolean): void => {
           const refusal = `Refused: '${tc.name}' with these exact arguments is withdrawn until a file changes. `
             + `It returned the same result ${answered} times since the last file change, and that answer is still above, `
             + "unchanged. Calling it again with the same arguments will be refused again. Work from that answer: change "
@@ -8238,18 +8450,19 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             agentName: opts.agentName,
             action: "refuse",
             tool: tc.name,
-            repeats: decision.identicalAfter,
+            repeats,
             answered,
             sinceWrite: true,
+            ...(page ? { page: true } : {}),
             toolCallId: tc.id,
           }, { sessionId: subSessionId, severity: "warn" });
           toolResults.push({ role: "tool", content: refusal, tool_call_id: tc.id });
           refusedThisIteration = true;
           const target = loopTargetOf(argsSig);
           if (!loopEnforced) {
-            loopEnforced = { tool: tc.name, target, repeats: decision.identicalAfter, via: "refuse", endedRun: false };
+            loopEnforced = { tool: tc.name, target, repeats, via: "refuse", endedRun: false };
           } else if (loopEnforced.via === "refuse" && loopEnforced.tool === tc.name && loopEnforced.target === target) {
-            loopEnforced.repeats = decision.identicalAfter;
+            loopEnforced.repeats = repeats;
           }
           if (!loopBrakeHinted) {
             loopBrakeHinted = true;
@@ -8257,6 +8470,20 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
               + "times since the last file change, and the call was refused. Repeating a call does not change its answer. "
               + "Use the answer you already have, try a different tool or different arguments, or write your final answer now.";
           }
+        };
+        const loopBrakeRefuses = (answerBody: string): boolean => {
+          if (!loopBrakeEntry) return false;
+          // Still verbatim in front of the model: in this iteration's results or in the history,
+          // with the whole answer intact. The digest rewrites a stale result in place and the trim
+          // drops it, and a call after either is the re-read the digest asks for.
+          const verbatim = loopBrakeEntry.answers.some((message) => typeof message.content === "string"
+            && message.content.includes(answerBody)
+            && (toolResults.includes(message) || history.includes(message)));
+          if (!verbatim) loopBrakeEntry.answers = [];
+          const decision = classifyCallReplay({ priorIdenticalSinceWrite: loopBrakeEntry.calls, priorAnswerVerbatim: verbatim });
+          loopBrakeEntry.calls = decision.identicalAfter;
+          if (decision.action === "replay") return false;
+          refuseRepeat(loopBrakeEntry.answers.length, decision.identicalAfter, false);
           return true;
         };
         if (IDEMPOTENT_TOOLS.has(tc.name)) {
@@ -8339,6 +8566,30 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           continue;
         }
 
+        // A page loaded again by its address (progress-verifier.ts callNamesAnAddress): no cache
+        // answered it above, so it would run. Refused like a cached repeat when every identical call
+        // since the last write brought back the same page text, nothing new came back since the
+        // last one, and that page is still in front of the model — whole, as it came back or as the
+        // digest's page text (a page the digest cut is a re-read, not a loop).
+        const pageEntry = pageRepeatsSinceWrite.get(idemKey); // none with the brake off: see below
+        if (pageEntry) {
+          const stillThere = pageEntry.answers.some((message) => typeof message.content === "string"
+            && (toolResults.includes(message) || history.includes(message))
+            && (message.content.includes(pageEntry.raw) || message.content.includes(pageEntry.page)));
+          const decision = classifyCallReplay({
+            priorIdenticalSinceWrite: pageEntry.calls,
+            priorAnswerVerbatim: stillThere && novelToolOutcomes === pageEntry.novelAt,
+          });
+          if (decision.action === "refuse") {
+            pageEntry.calls = decision.identicalAfter;
+            refuseRepeat(pageEntry.answers.length, decision.identicalAfter, true);
+            continue;
+          }
+          // Taken away, or something new came back since: this load is a re-read, and the count
+          // starts again from it (classifyCallReplay's reset).
+          if (decision.identicalAfter === 1) pageRepeatsSinceWrite.delete(idemKey);
+        }
+
         // What a run shares becomes a fact other agents build on, so a figure it publishes while no
         // execution of its own has completed with output is held to the same rule as its answer.
         // Its arguments are the model's own claim, checked against what the run had received
@@ -8366,7 +8617,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
               ? value
               : (typeof value === "number" || Array.isArray(value) ? String(value) : undefined);
             if (stored === undefined) continue;
-            const { text, masked } = maskUnobservedFigures(stored, observedFigureKeys);
+            const { text, masked } = maskUnobservedFigures(stored, observedFigureKeys, ledger?.accountedSpans(stored));
             if (masked === 0) continue;
             maskedArgs[field] = text;
             maskedInShare += masked;
@@ -8392,7 +8643,19 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // git_* call never does either, so its output cannot stand in for a computation.
         {
           const printed = result.metadata?.["programOutputChars"];
-          if (requiresSandbox(tc.name) && typeof printed === "number") {
+          // A calculation that failed is the calculator's own failure and nobody else's: a researcher
+          // whose only function broke still answers from the pages it read, and counted as a run that
+          // executed nothing, every date and price it had rounded came back "[not observed]". What
+          // such an answer works out in its head is the calculation check's (at the final answer).
+          const failedAside = tc.name === CALCULATION_TOOL && !result.success && opts.agentName !== CALCULATOR_AGENT;
+          if (tc.name === CALCULATION_TOOL && !result.success && tracksFigures) {
+            // The error names the value the check refuted. Read as an input, it would be the one
+            // figure of the answer that counts as backed.
+            absorbNewHistory();
+            addReceivedFigureKeys(ownClaimFigureKeys, result.error, observedFigureKeys);
+            ledger?.claim(result.error);
+          }
+          if (requiresSandbox(tc.name) && typeof printed === "number" && !failedAside) {
             for (const record of [executionRecord, ownExecutionRecord]) {
               record.attempted += 1;
               if (!result.success) record.failed += 1;
@@ -8404,6 +8667,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
               if (typeof command === "string") ranCommands.push(command);
               const invocation = scriptInvocation(tc.arguments);
               if (invocation) ranScriptInvocations.push(invocation);
+              // What it returned, and what the run put into it: a constant the function takes (the density
+              // of water) is one the answer may name, though the run received it nowhere.
+              if (tc.name === CALCULATION_TOOL && result.success) ledger?.calculated([tc.arguments, result.output]);
             }
           }
         }
@@ -8431,7 +8697,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             const pc = perWritePathCount.get(refundKey) ?? 0;
             if (pc > 0) perWritePathCount.set(refundKey, pc - 1);
           }
-          perToolFailureCount.set(tc.name, (perToolFailureCount.get(tc.name) ?? 0) + 1);
+          // A question the tool put back is no failed attempt: four clips asked about in one response would
+          // use up PER_TOOL_FAILURE_CAP before one had rendered.
+          if (result.metadata?.["heldBack"] !== true) perToolFailureCount.set(tc.name, (perToolFailureCount.get(tc.name) ?? 0) + 1);
           if (ARTIFACT_PERSIST_TOOLS.has(tc.name)) {
             failedArtifactPersistTools.add(tc.name);
             artifactPersistFailureCount += 1;
@@ -8458,7 +8726,21 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             error: firstToolErrorLine(result),
             ...(target ? { target } : {}),
             ...(isDeclinedByUser(result.metadata) ? { declinedByUser: true as const } : {}),
+            ...(result.metadata?.["heldBack"] === true ? { heldBack: true as const } : {}),
           });
+        }
+        // A question the tool put before doing anything is answered by the call that then succeeds. Left
+        // on the list, the orchestrator told the person that "a first silent render was discarded"
+        // (live, 2026-12-22): there was none.
+        if (result.success) {
+          for (let index = toolFailures.length - 1; index >= 0; index -= 1) {
+            const failure = toolFailures[index];
+            if (failure?.heldBack && failure.tool === tc.name && failure.agent === opts.agentName) {
+              // One answer for one question: of two clips asked about, the one never called again stays listed.
+              toolFailures.splice(index, 1);
+              break;
+            }
+          }
         }
         // A delegation brings its own specialists' failures along, so one two levels down reaches
         // the orchestrator too.
@@ -8471,6 +8753,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // And what they executed: a coordinator whose specialist masked figures did not succeed either.
         if (receivesExecutionRecords(tc.name)) {
           delegatedToAnotherAgent = true;
+          if (result.success && delegationRanOnlyAgent(tc.name, result.metadata, CALCULATOR_AGENT)) ledger?.calculated(result.output);
           const delegatedAgent = tc.arguments?.["agentName"];
           addExecutionRecord(executionRecord, delegatedRuns.add(result.metadata, typeof delegatedAgent === "string" ? delegatedAgent : undefined));
         }
@@ -8586,8 +8869,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           if (checksActionClaims) succeededConsequentialTools.add(tc.name);
           // The supervisor's progress counter: a success counts only when it brought back a result
           // this run has not seen (isNovelToolOutcome). Taken from resultContent here, before any
-          // note or nudge is appended to the message that carries it.
-          if (isNovelToolOutcome(seenToolOutcomes, tc.name, resultContent, true)) novelToolOutcomes += 1;
+          // note or nudge is appended to the message that carries it. A web tool's by its page text
+          // (readableBrowserAnswer): two visits of one page differ in the browser's own log lines,
+          // not in what the page shows.
+          const outcome = isWebReachingToolName(tc.name) ? readableBrowserAnswer(resultContent) : resultContent;
+          if (isNovelToolOutcome(seenToolOutcomes, tc.name, outcome, true)) novelToolOutcomes += 1;
           // Track substantive evidence for share_finding nudge (Phase A5)
           const SUBSTANTIVE_THRESHOLDS: Record<string, number> = {
             web_search: 1_024,
@@ -8721,7 +9007,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             // A fan-out paused for the user's message (agent/steering-checkpoint.ts) reports what is
             // running, not anything found: shared, its "how to carry on" reached the siblings as a finding.
             && result.metadata?.["steeringCheckpoint"] !== true
-            && !looksLikeInterruptedEvidenceBoilerplate(usefulTrimmed)
+            // A web tool answers with a page's words, which no model wrote: a page saying "the export
+            // result was truncated" is a fact, not a made-up claim of a cut (sub-agent-interruption.ts).
+            && !looksLikeInterruptedEvidenceBoilerplate(usefulTrimmed, { pageText: isWebReachingToolName(tc.name) })
             && !looksLikeProviderErrorEcho(usefulTrimmed);
           // Discovery/meta tool output is ROUTING metadata, not evidence. Auto-sharing
           // it pollutes shared session facts with catalog dumps and "NEXT ACTION:
@@ -8825,7 +9113,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
                 const provisionalChars = share.extracted.length;
                 cumulativeUsefulEvidenceBytes += provisionalChars;
                 const toolName = tc.name;
-                pendingShares.push(share.stored.then((storedFinding) => {
+                const pending = { provisionalChars, distilling: share.distilling, settled: Promise.resolve() };
+                pendingShares.add(pending);
+                pending.settled = share.stored.then((storedFinding) => {
                   if (storedFinding === null) {
                     cumulativeUsefulEvidenceBytes -= provisionalChars;
                     return;
@@ -8845,7 +9135,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
                   // `stored` never rejects by construction; a rejection here keeps the
                   // provisional count — the heuristic extract, as the inline path did.
                   log.debug({ err, agentName: opts.agentName, tool: toolName }, "Failed to auto-share useful tool evidence");
-                }));
+                }).finally(() => { pendingShares.delete(pending); });
               }
             } catch (err) {
               log.debug({ err, agentName: opts.agentName, tool: tc.name }, "Failed to auto-share useful tool evidence");
@@ -8948,12 +9238,21 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // same bytes and report it the same way, through an outputPath in metadata.
         const wroteMeta = (result.metadata ?? {}) as Record<string, unknown>;
         const reportedOutputPath = typeof wroteMeta["outputPath"] === "string" && wroteMeta["outputPath"];
-        if (result.success && ((STAGED_BUILD_REQUIRED_TOOLS as readonly string[]).includes(tc.name) || reportedOutputPath)) {
+        // A file a call saved that is no deliverable of its own — a mail attachment fetched into the
+        // workspace — comes as `savedPath`: written, so tracked here, but not an artifact pinned on the
+        // reply and probed as the turn's output. Untracked, the file-deliverable check below took
+        // a run that had saved the attachment it was sent for as one that made nothing, and its
+        // answer to the hand-back replaced its report (session 305ed021, 2026-12-18).
+        const reportedSavedPath = typeof wroteMeta["savedPath"] === "string" && wroteMeta["savedPath"];
+        if (result.success && ((STAGED_BUILD_REQUIRED_TOOLS as readonly string[]).includes(tc.name) || reportedOutputPath || reportedSavedPath)) {
           const meta = wroteMeta;
-          const mutatedPath = typeof meta["outputPath"] === "string" && meta["outputPath"]
-            ? String(meta["outputPath"])
-            : (typeof meta["path"] === "string" ? String(meta["path"]) : "");
+          const mutatedPath = reportedOutputPath
+            ? String(reportedOutputPath)
+            : reportedSavedPath
+              ? String(reportedSavedPath)
+              : (typeof meta["path"] === "string" ? String(meta["path"]) : "");
           if (mutatedPath) mutatedWorkspacePaths.add(mutatedPath);
+          if (reportedSavedPath && savedFiles.size < MAX_SAVED_FILES) savedFiles.add(String(reportedSavedPath));
           // Provenance for resume scoping (ownsResumeEvidence): this agent is now the file's last
           // writer in this conversation. Resolved the way the write tools resolve their target, so
           // it is the same absolute path the resume scanners walk; an unresolvable path is simply
@@ -8990,6 +9289,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           // The loop brake counts "since the last write" for the same reason: a repeat after a
           // change is a check of the change, not a loop.
           replaysSinceWrite.clear();
+          pageRepeatsSinceWrite.clear();
         } else if (UNREPORTED_FILE_CHANGE_TOOLS.has(tc.name)) {
           // A command, checkout or delegation may have changed files without naming them, whether
           // it succeeded or not, so the other tools' answers go (agent/unreported-file-changes.ts).
@@ -9003,6 +9303,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           }
           for (const key of [...replaysSinceWrite.keys()]) {
             if (answerStaleAfterFileChange(toolOfCacheKey(key), tc.name)) replaysSinceWrite.delete(key);
+          }
+          // A page may be served from the workspace (a site under construction).
+          for (const key of [...pageRepeatsSinceWrite.keys()]) {
+            if (answerStaleAfterFileChange(toolOfCacheKey(key), tc.name)) pageRepeatsSinceWrite.delete(key);
           }
         }
 
@@ -9035,6 +9339,19 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         if (loopBrakeEnabled && (idempotentCallCache.has(idemKey)
           || (lastToolCallSig.get(tc.name)?.args === argsSig && !readsLiveState(tc.name, tc.arguments) && !NEVER_REPLAYED_TOOLS.has(tc.name)))) {
           replaysSinceWrite.set(idemKey, { calls: 1, answers: [executedAnswer] });
+        }
+        // A page that came back by its address: one more identical call when it is the same page
+        // text (an entry still here had nothing new come back since its last one: the check above
+        // drops it otherwise), else the count starts again. A failed load counts for nothing.
+        if (loopBrakeEnabled && result.success && isWebReachingToolName(tc.name) && callNamesAnAddress(tc.arguments)) {
+          const page = readableBrowserAnswer(resultContent);
+          const prior = pageRepeatsSinceWrite.get(idemKey);
+          if (prior && prior.page === page) {
+            prior.calls += 1;
+            prior.answers.push(executedAnswer);
+          } else {
+            pageRepeatsSinceWrite.set(idemKey, { calls: 1, page, raw: resultContent, answers: [executedAnswer], novelAt: novelToolOutcomes });
+          }
         }
       }
 
@@ -9258,13 +9575,21 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // at the cap is +4,200 provisional; if the distiller answers NONE for five of them the
       // settled total is 1,200, but `sufficiencySynthesisNudged` has already latched (it never
       // un-fires) and NUDGE_IGNORED_STRIP_ITERATIONS then hard-strips the gather tools on a run
-      // holding 1.2 KB of evidence. Joining here — at the boundary, once, in front of the whole
-      // ladder (oversight gate, tool strip, nudge) — makes all three read the same settled
-      // number. Guarded by the same threshold the first rung uses, so below it (the common case,
-      // and the one where waiting would cost the most iterations) the join never runs.
-      if (pendingShares.length > 0 && cumulativeUsefulEvidenceBytes >= SUFFICIENT_EVIDENCE_NUDGE_BYTES) {
-        await joinPendingShares();
+      // holding 1.2 KB of evidence. So all three rungs (oversight gate, tool strip, nudge) read one
+      // settled number, taken here. Below the first rung's threshold nothing is waited for.
+      //
+      // At it, a distillation is waited for only while the answer is open: settled bytes only grow,
+      // so once they reach the threshold on their own, no finding still in flight can undo it. Waiting
+      // for every one of them, at every boundary from there on, cost 626 s in 37 waits over 78
+      // researcher runs, and not one changed what the ladder did. Findings without a distillation are
+      // only being stored, so those are always waited for.
+      if (cumulativeUsefulEvidenceBytes >= SUFFICIENT_EVIDENCE_NUDGE_BYTES) {
+        await Promise.allSettled([...pendingShares].filter((share) => !share.distilling).map((share) => share.settled));
+        while (pendingShares.size > 0 && settledEvidenceBytes() < SUFFICIENT_EVIDENCE_NUDGE_BYTES) {
+          await Promise.race([...pendingShares].map((share) => share.settled));
+        }
       }
+      const evidenceBytes = settledEvidenceBytes();
 
       // I13: In-loop sufficiency / cascade-failure guard. Runs after tool
       // results have been collected for this iteration but before they are
@@ -9293,14 +9618,14 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         && !sufficiencyToolsStripped
         && !cascadeSynthesisForced
         && oversightChecksUsed < OVERSIGHT_MAX_GOAL_CHECKS
-        && cumulativeUsefulEvidenceBytes >= SUFFICIENT_EVIDENCE_NUDGE_BYTES
+        && evidenceBytes >= SUFFICIENT_EVIDENCE_NUDGE_BYTES
         && toolResults.length > 0
         && tools.some((tool) => EVIDENCE_GATHERING_TOOL_NAMES.has(tool.name))
         && !signal?.aborted
       ) {
         oversightChecksUsed += 1;
-        // The check judges the STORED findings — the boundary join above this whole ladder
-        // already settled them (it fires on the same byte threshold this condition uses).
+        // The check judges the STORED findings: the settled bytes this condition counts. It reads
+        // the first 3,000 characters of them, fewer than its threshold.
         const sharedForOversight = await formatSharedFactsContext(subSessionId).catch(() => ({ content: "" }));
         const oversightEvidence = sharedForOversight.content
           || toolResults.map((tr) => tr.content).join("\n");
@@ -9311,7 +9636,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             {
               agentName: opts.agentName,
               reason: "oversight_goal_met",
-              usefulEvidenceBytes: cumulativeUsefulEvidenceBytes,
+              usefulEvidenceBytes: evidenceBytes,
               acceptanceCriteria: oversightCriteria.length,
               iterations,
             },
@@ -9380,7 +9705,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             agentName: opts.agentName,
             reason: "cascade_timeout",
             timeoutSignals: cumulativeTimeoutSignalCount,
-            usefulEvidenceBytes: cumulativeUsefulEvidenceBytes,
+            usefulEvidenceBytes: evidenceBytes,
             delegationToolsRemoved: cascadeBlockedNames.length,
             fallbackToolsInjected: fallbackToolNames,
             iterations,
@@ -9395,7 +9720,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         !sufficiencyToolsStripped
         && !cascadeSynthesisForced
         && (
-          cumulativeUsefulEvidenceBytes >= SUFFICIENT_EVIDENCE_TOOL_STRIP_BYTES
+          evidenceBytes >= SUFFICIENT_EVIDENCE_TOOL_STRIP_BYTES
           // Nudge-ignored escalation (audit a438ef4a): the researcher got the
           // soft "answer now" nudge at iteration 5 and kept gathering for 8
           // more iterations (5.5 min) without ever reaching the 12K emergency
@@ -9443,7 +9768,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         const lastTR = toolResults[toolResults.length - 1]!;
         lastTR.content +=
           "\n\n[✓ EVIDENCE COMPLETE] You now have approximately " +
-          cumulativeUsefulEvidenceBytes + " characters of useful tool output. " +
+          evidenceBytes + " characters of useful tool output. " +
           "Evidence-gathering tools are disabled for the rest of this run. " +
           "Write the final answer now from the collected evidence. Do not call search, fetch, browser, or delegation tools again.";
         logAudit(
@@ -9451,11 +9776,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           {
             agentName: opts.agentName,
             reason: "sufficient_evidence_tools_stripped",
-            usefulEvidenceBytes: cumulativeUsefulEvidenceBytes,
+            usefulEvidenceBytes: evidenceBytes,
             strippedToolNames,
             shareFindinCallCount,
             iterations,
-            nudgeIgnoredEscalation: cumulativeUsefulEvidenceBytes < SUFFICIENT_EVIDENCE_TOOL_STRIP_BYTES,
+            nudgeIgnoredEscalation: evidenceBytes < SUFFICIENT_EVIDENCE_TOOL_STRIP_BYTES,
             evidenceIterationsSinceNudge,
           },
           { sessionId: subSessionId, severity: "info" },
@@ -9490,7 +9815,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       } else if (
         !sufficiencySynthesisNudged
         && !cascadeSynthesisForced
-        && cumulativeUsefulEvidenceBytes >= SUFFICIENT_EVIDENCE_NUDGE_BYTES
+        && evidenceBytes >= SUFFICIENT_EVIDENCE_NUDGE_BYTES
         && toolResults.length > 0
         && toolNames.some((name) => EVIDENCE_GATHERING_TOOL_NAMES.has(name))
       ) {
@@ -9498,7 +9823,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         const lastTR = toolResults[toolResults.length - 1]!;
         lastTR.content +=
           "\n\n[✓ EVIDENCE SUFFICIENT] You have gathered approximately " +
-          cumulativeUsefulEvidenceBytes + " characters of useful tool output. " +
+          evidenceBytes + " characters of useful tool output. " +
           "Before calling any more tools, ask yourself: do I really need MORE data, " +
           "or can I answer the user's question NOW from what I already have? " +
           "Default to answering. Only call another tool if a SPECIFIC, NAMED fact is still missing.";
@@ -9507,7 +9832,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           {
             agentName: opts.agentName,
             reason: "sufficient_evidence",
-            usefulEvidenceBytes: cumulativeUsefulEvidenceBytes,
+            usefulEvidenceBytes: evidenceBytes,
             iterations,
           },
           { sessionId: subSessionId, severity: "info" },
@@ -9874,6 +10199,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       recentEvidenceSnippets,
       history,
       maxSnippets: 6,
+      pageTextTool: isWebReachingToolName,
     });
     const recoveredUsefulEvidence = recoveredEvidenceSnippets.length > 0;
     const maxIterationsOutput = workflowPassthroughOutput

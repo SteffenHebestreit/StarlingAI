@@ -48,6 +48,8 @@ if (-not (Test-Path ".env") -or -not (Test-Path "starlingai.json")) {
   }
 } else {
   Ok "Already configured (.env present) — skipping setup"
+  # A service added since the setup needs its token, or it restarts without end.
+  & docker run --rm -v "${PSScriptRoot}:/work" -w /work node:22-alpine node scripts/internal-tokens.mjs
 }
 
 # ── 4. Compose file stack (Ollama overlay + opt-in RAG/GPU) ───────────────────

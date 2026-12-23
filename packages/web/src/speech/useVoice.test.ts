@@ -1,0 +1,1022 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nextTick, reactive, ref } from "vue";
+import type { SpeechTiming } from "./speechPlayer";
+import type { ConversationPhase } from "./voiceConversation";
+import type { Utterance, VoiceCaptureEvents } from "./voiceCapture";
+
+/**
+ * The page's voice with everything around it invented: the store, the microphone and the speakers.
+ * What is heard is the log of clips the speakers played, each under the text it was made from.
+ */
+
+type Message = { id: string; role: "user" | "assistant"; content: string; language?: string; steps?: Array<{ id: string; kind: "tool" | "note"; name: string }>; progress?: boolean; blocked?: boolean };
+type Kind = "backchannel" | "stop" | "quiet" | "message";
+
+const world = vi.hoisted(() => ({
+  heard: [] as string[],
+  tones: [] as string[],
+  /** Texts whose clip plays until it is let go on or cut off. */
+  holding: new Set<string>(),
+  clip: null as null | { text: string; end: () => void; paused: boolean },
+  played: 0.55,
+  /** Whether the screen is kept on. */
+  screenOn: false,
+  mic: null as null | { events: VoiceCaptureEvents; closed: boolean },
+  /** What the browser's question for the microphone waits on. */
+  permission: null as null | Promise<void>,
+  /** Leaves the page. */
+  leave: () => undefined as void,
+  gateway: null as unknown,
+}));
+
+vi.mock("vue", async (original) => ({ ...await original<typeof import("vue")>(), onBeforeUnmount: (leave: () => void) => { world.leave = leave; } }));
+vi.mock("@/stores/gateway", () => ({ useGatewayStore: () => world.gateway }));
+vi.mock("@/stores/multimodal", () => ({
+  useMultimodalStore: () => ({ config: { tts: { defaultLanguage: "German", speakReplySummaryMaxSentences: 3, api: "x", voices: {}, defaultVoiceId: "", defaultSpeaker: "" } } }),
+}));
+vi.mock("./browserVoice", () => ({ browserVoice: { available: () => false, speak: async () => undefined, pause() {}, resume() {}, played: () => 0 } }));
+vi.mock("./audioOutput", () => ({
+  playEarcon: (kind: string) => { world.tones.push(kind); },
+  unlockAudio: () => undefined,
+  webAudioSink: {
+    play: async (audio: Blob, signal: AbortSignal) => {
+      const text = await audio.text();
+      if (signal.aborted) return;
+      world.heard.push(text);
+      if (!world.holding.has(text)) return;
+      await new Promise<void>((resolve) => {
+        world.clip = { text, end: resolve, paused: false };
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      world.clip = null;
+    },
+    pause: () => { if (world.clip) world.clip.paused = true; },
+    resume: () => { if (world.clip) world.clip.paused = false; },
+    played: () => world.played,
+  },
+}));
+vi.mock("./screenAwake", () => ({ ScreenAwake: class { keep() { world.screenOn = true; } release() { world.screenOn = false; } } }));
+vi.mock("./voiceCapture", () => ({
+  VoiceCapture: class {
+    readonly state: { events: VoiceCaptureEvents; closed: boolean };
+    constructor(events: VoiceCaptureEvents) { this.state = { events, closed: false }; world.mic = this.state; }
+    async open() { await world.permission; }
+    listen() {}
+    record() {}
+    finish() {}
+    setBargeIn() {}
+    setEndSilence() {}
+    close() { this.state.closed = true; }
+  },
+}));
+
+const { useVoice } = await import("./useVoice");
+
+function invent() {
+  const calls: string[] = [];
+  const gateway = reactive({
+    messages: [] as Message[],
+    isLoading: false,
+    currentSessionId: "s-1" as string | null,
+    currentSessionTranscriptLoading: false,
+    liveProgress: null as null | { text: string; kind: string },
+    pendingApproval: null as null | { approvalId: string },
+    pendingInputRequest: null as null | { inputId: string; question: string; choices?: string[] },
+    sessionUserInputs: [] as Array<{ inputId: string }>,
+    pendingIntervention: null,
+    transcripts: {} as Record<string, { text: string; language?: string; confidence?: number }>,
+    kind: "message" as Kind,
+    /** A verdict that is still to come. */
+    meaning: null as null | Promise<Kind>,
+    timings: [] as Array<Record<string, unknown>>,
+    streamSpeech: async ({ text }: { text: string }) => new Blob([text]),
+    summarizeForSpeech: async () => { calls.push("summary"); return "Die Kurzfassung."; },
+    warmSpeech: async () => 0,
+    transcribeAudio: async (audio: Blob) => gateway.transcripts[await audio.text()] ?? { text: await audio.text(), language: "de" },
+    interpretInterjection: async ({ text, during, saying, before }: { text: string; during: string; saying?: string; before?: string }) => {
+      calls.push(`interpret ${during} "${text}" over "${saying ?? ""}"${before ? ` after "${before}"` : ""}`);
+      return await gateway.meaning ?? gateway.kind;
+    },
+    respondInput: async (id: string, text: string) => { calls.push(`answer ${id} ${text}`); gateway.pendingInputRequest = null; return true; },
+    cancelTurn: async () => { calls.push("cancel"); gateway.isLoading = false; },
+    reportVoiceTiming: async (sessionId: string | null, timing: Record<string, unknown>) => { gateway.timings.push({ sessionId, ...timing }); },
+  });
+  return { gateway, calls };
+}
+
+/** `before` is what the store holds when the page opens. */
+function setup(before: { messages?: Message[]; isLoading?: boolean } = {}) {
+  const { gateway, calls } = invent();
+  Object.assign(gateway, before);
+  world.gateway = gateway;
+  const sent: Array<{ text: string; mark: unknown }> = [];
+  let refused = false;
+  let delivery: Promise<void> | null = null;
+  const voice = useVoice({
+    ttsAvailable: ref(true),
+    recordSilenceMs: ref(1_200),
+    appendToComposer: () => undefined,
+    submit: async (text) => {
+      await delivery;
+      if (refused) return false;
+      sent.push({ text, mark: voice.spokenMark(text) });
+      if (gateway.isLoading) return true;
+      gateway.messages.push({ id: `u-${sent.length}`, role: "user", content: text }, { id: "streaming", role: "assistant", content: "", steps: [] });
+      gateway.isLoading = true;
+      return true;
+    },
+  });
+  /** Lets what is under way happen, and `ms` pass. */
+  const pass = async (ms = 0) => { for (let step = 0; step < 5; step += 1) { await vi.advanceTimersByTimeAsync(step === 0 ? ms : 0); await nextTick(); } };
+  const say = async (text: string) => {
+    world.mic!.events.onSpeechStart?.();
+    await pass(400);
+    const utterance: Utterance = { audio: new Blob([text]), speechMs: 800, sinceSnapshot: true };
+    world.mic!.events.onUtterance(utterance);
+    await pass();
+  };
+  const answer = async (content: string) => {
+    gateway.messages = [...gateway.messages.filter((message) => message.id !== "streaming"), { id: `a-${gateway.messages.length}`, role: "assistant", content }];
+    gateway.isLoading = false;
+    await pass();
+  };
+  const phase = (): ConversationPhase => voice.phase.value;
+  return { gateway, calls, sent, voice, pass, say, answer, phase, refuse: (on = true) => { refused = on; }, deliverAfter: (until: Promise<void>) => { delivery = until; } };
+}
+type World = ReturnType<typeof setup>;
+
+const later = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+/** From here on transcripts take 200 ms and verdicts 400 ms, or what is given for the words. */
+function takingTime(t: World, words: Record<string, { transcribe?: number; judge?: number; kind?: Kind }> = {}): void {
+  const { transcribeAudio, interpretInterjection } = t.gateway;
+  t.gateway.transcribeAudio = async (audio) => { await later(words[await audio.text()]?.transcribe ?? 200); return transcribeAudio(audio); };
+  t.gateway.interpretInterjection = async (request) => {
+    await interpretInterjection(request);
+    await later(words[request.text]?.judge ?? 400);
+    return words[request.text]?.kind ?? "message";
+  };
+}
+const begin = (): void => { world.mic!.events.onSpeechStart?.(); };
+const end = (text: string): void => { world.mic!.events.onUtterance({ audio: new Blob([text]), speechMs: 900, sinceSnapshot: true }); };
+
+const PROSE = "Morgen bleibt es trocken. Am Nachmittag wird es windig.";
+const WITH_LIST = `${PROSE}\n\n- 8 Uhr: 4 Grad\n- 14 Uhr: 11 Grad`;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  Object.assign(world, { heard: [], tones: [], holding: new Set(), clip: null, played: 0.55, mic: null, permission: null });
+  const target = { addEventListener: () => undefined, removeEventListener: () => undefined, visibilityState: "visible" };
+  vi.stubGlobal("document", target);
+  vi.stubGlobal("window", { setTimeout, clearTimeout, setInterval, clearInterval, ...target });
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+async function talking() {
+  const t = setup();
+  await t.voice.toggleConversation();
+  await t.pass();
+  world.heard.length = 0;
+  return t;
+}
+
+describe("a spoken exchange", () => {
+  it("marks the message as spoken and reads the opening of the answer, with no summary made", async () => {
+    const t = await talking();
+    await t.say("Wie wird das Wetter?");
+    expect(t.sent).toEqual([{ text: "Wie wird das Wetter?", mark: { spoken: true } }]);
+    await t.answer(WITH_LIST);
+    expect(world.heard.join(" ")).toBe(PROSE);
+    expect(t.calls).toEqual([]);
+    expect(t.phase()).toBe("listening");
+  });
+
+  it("does not mark a message that was typed while the conversation is on", async () => {
+    const t = await talking();
+    expect(t.voice.spokenMark("Getippt")).toBeUndefined();
+  });
+
+  it("reports how long it took, once, and nothing for reading it again", async () => {
+    const t = await talking();
+    await t.say("Wie wird das Wetter?");
+    await t.pass(2_000);
+    await t.answer(PROSE);
+    expect(t.gateway.timings).toHaveLength(1);
+    expect(t.gateway.timings[0]).toMatchObject({ sessionId: "s-1", interrupted: false, transcribeMs: 0 });
+    expect(t.gateway.timings[0]!["answerMs"]).toBeGreaterThanOrEqual(2_000);
+    expect(t.gateway.timings[0]!["firstSoundMs"]).toBeGreaterThanOrEqual(2_000);
+    await t.voice.replay();
+    await t.pass();
+    expect(t.gateway.timings).toHaveLength(1);
+  });
+
+  it("says no word of acknowledgement for a quick answer, and one when the turn does some work", async () => {
+    const t = await talking();
+    await t.say("Danke");
+    await t.pass(1_400);
+    await t.answer("Gern.");
+    expect(world.heard).toEqual(["Gern."]);
+
+    world.heard.length = 0;
+    await t.say("Such mir das raus");
+    t.gateway.messages.at(-1)!.steps!.push({ id: "1", kind: "tool", name: "web_search" });
+    await t.pass(2_100);
+    expect(world.heard).toEqual(["Alles klar."]);
+  });
+
+  it("acknowledges a request whose turn shows no sign of work, after a while", async () => {
+    const t = await talking();
+    await t.say("Überleg mal");
+    await t.pass(3_500);
+    expect(world.heard).toEqual([]);
+    await t.pass(1_500);
+    expect(world.heard).toEqual(["Alles klar."]);
+  });
+});
+
+describe("talking over the answer", () => {
+  async function answering() {
+    const t = await talking();
+    await t.say("Wie wird das Wetter?");
+    world.holding.add("Morgen bleibt es trocken.");
+    await t.answer(PROSE);
+    expect(world.clip?.text).toBe("Morgen bleibt es trocken.");
+    return t;
+  }
+
+  it("holds the voice and lets it go on after a mhm", async () => {
+    const t = await answering();
+    t.gateway.kind = "backchannel";
+    world.mic!.events.onSpeechStart?.();
+    expect(world.clip?.paused).toBe(true);
+    world.mic!.events.onUtterance({ audio: new Blob(["Mhm."]), speechMs: 300, sinceSnapshot: true });
+    await t.pass();
+    expect(world.clip?.paused).toBe(false);
+    world.clip!.end();
+    await t.pass();
+    expect(t.gateway.timings).toEqual([expect.objectContaining({ held: 1, wentOn: 1, interrupted: false, pieces: 2 })]);
+    expect(t.calls).toEqual(['interpret reply "Mhm." over "Morgen bleibt"']);
+    expect(t.sent).toHaveLength(1);
+  });
+
+  it("ends the voice for anything else, and sends it with what had been heard", async () => {
+    const t = await answering();
+    await t.say("Und übermorgen?");
+    expect(world.clip).toBeNull();
+    expect(t.sent.at(-1)).toEqual({ text: "Und übermorgen?", mark: { spoken: true, heardReply: "Morgen bleibt" } });
+    expect(t.gateway.timings).toHaveLength(1);
+    expect(t.gateway.timings[0]).toMatchObject({ interrupted: true });
+  });
+
+  it("reports how loud the answer came back through the loudspeaker, and not how loud the person was", async () => {
+    const t = await answering();
+    const hear = (...levels: number[]) => { for (const level of levels) world.mic!.events.onLevel!(level); };
+    // Three in a row are as long as it takes to interrupt: 6, 5 and 7 percent.
+    hear(0.02, 0.06, 0.05, 0.07, 0.01);
+    // Their voice is told of once it has been loud for as long, so its first levels come before that.
+    hear(0.5, 0.6, 0.7);
+    world.mic!.events.onSpeechStart?.();
+    hear(0.8, 0.8, 0.8, 0.8);
+    world.mic!.events.onUtterance(null);
+    await t.pass();
+    world.clip!.end();
+    await t.pass();
+    hear(0.9, 0.9, 0.9, 0.9);
+    expect(t.gateway.timings).toEqual([expect.objectContaining({ loudestLevel: 5, held: 1, wentOn: 1 })]);
+  });
+
+  it("takes nothing as heard of an answer that was still being prepared", async () => {
+    const t = await talking();
+    await t.say("Wie wird das Wetter?");
+    // Opens with a list, so it needs a summary, and that never comes.
+    t.gateway.summarizeForSpeech = () => new Promise<string>(() => undefined);
+    await t.answer(`- ${"8 Uhr: vier Grad und leichter Wind aus Nordwest\n- ".repeat(20)}`);
+    expect(t.phase()).toBe("speaking");
+    await t.say("Und übermorgen?");
+    expect(t.calls.at(-1)).toBe('interpret reply "Und übermorgen?" over ""');
+    expect(t.sent.at(-1)!.mark).toEqual({ spoken: true, heardReply: "" });
+  });
+
+  it("does not begin to read while the person is speaking, and never reads what a new message replaced", async () => {
+    const t = await talking();
+    await t.say("Wie wird das Wetter?");
+    world.mic!.events.onSpeechStart?.();
+    await t.answer(PROSE);
+    expect(world.heard).toEqual([]);
+    world.mic!.events.onUtterance({ audio: new Blob(["Nein, das in Lindenau"]), speechMs: 900, sinceSnapshot: true });
+    await t.pass();
+    expect(t.sent).toHaveLength(2);
+    // The model must not take for told what nobody heard.
+    expect(t.sent[1]!.mark).toEqual({ spoken: true, heardReply: "" });
+    await t.pass();
+    expect(world.heard).toEqual([]);
+  });
+});
+
+describe("a turn that asks or ends while the person speaks", () => {
+  const begin = async (t: Awaited<ReturnType<typeof talking>>) => { world.mic!.events.onSpeechStart?.(); await t.pass(300); };
+  const finish = async (t: Awaited<ReturnType<typeof talking>>, text: string) => {
+    world.mic!.events.onUtterance({ audio: new Blob([text]), speechMs: 800, sinceSnapshot: true });
+    await t.pass();
+  };
+  const deferred = () => { let settle!: (kind: Kind) => void; const promise = new Promise<Kind>((resolve) => { settle = resolve; }); return { promise, settle }; };
+
+  it("reads a question that came while they spoke, and only then takes an answer to it", async () => {
+    const t = await talking();
+    await t.say("Räum mein Postfach auf");
+    await begin(t);
+    t.gateway.pendingInputRequest = { inputId: "q1", question: "Soll ich alle vierzig löschen?" };
+    await t.pass(1_100);
+    await finish(t, "Ja, genau.");
+    expect(t.calls).toEqual(['interpret work "Ja, genau." over "" after "Räum mein Postfach auf"']);
+    await t.pass(1_100);
+    expect(world.heard.at(-1)).toBe("Soll ich alle vierzig löschen?");
+    await t.say("Nein");
+    expect(t.calls.at(-1)).toBe("answer q1 Nein");
+  });
+
+  it("reads a question after all that they spoke over before its first sound", async () => {
+    const t = await talking();
+    await t.say("Räum mein Postfach auf");
+    let made!: () => void;
+    const synthesize = t.gateway.streamSpeech;
+    t.gateway.streamSpeech = async (request) => { await new Promise<void>((resolve) => { made = resolve; }); return synthesize(request); };
+    t.gateway.pendingInputRequest = { inputId: "q1", question: "Soll ich alle vierzig löschen?" };
+    await t.pass(1_100);
+    expect(t.phase()).toBe("speaking");
+    await t.say("Und die von gestern auch");
+    expect(t.calls.filter((call) => call.startsWith("answer"))).toEqual([]);
+    made();
+    await t.pass();
+    expect(world.heard.at(-1)).toBe("Soll ich alle vierzig löschen?");
+  });
+
+  it("ends the reading of a question that was answered on the page, and a stop over it leaves the turn alone", async () => {
+    const t = await talking();
+    await t.say("Räum mein Postfach auf");
+    world.holding.add("Soll ich alle vierzig löschen?");
+    t.gateway.pendingInputRequest = { inputId: "q1", question: "Soll ich alle vierzig löschen?" };
+    await t.pass(1_100);
+    expect(world.clip?.text).toBe("Soll ich alle vierzig löschen?");
+    t.gateway.kind = "stop";
+    await begin(t);
+    t.gateway.pendingInputRequest = null;
+    await t.pass();
+    expect(world.clip).toBeNull();
+    await finish(t, "Stopp");
+    expect(t.calls).not.toContain("cancel");
+  });
+
+  it("takes the answer to a question that is on the screen only when nothing is to be said while it works", async () => {
+    const t = await talking();
+    t.voice.speechUpdates.value = "off";
+    await t.say("Räum mein Postfach auf");
+    t.gateway.pendingInputRequest = { inputId: "q1", question: "Soll ich alle vierzig löschen?" };
+    await t.pass(1_100);
+    expect(world.heard).toEqual([]);
+    await t.say("Nein");
+    expect(t.calls).toEqual(["answer q1 Nein"]);
+  });
+
+  it("reads the questions of a turn that ran before the conversation, or the page itself, was opened, and its answer", async () => {
+    for (const pageOpen of [true, false]) {
+      world.heard.length = 0;
+      const running = { messages: [{ id: "u-1", role: "user" as const, content: "Räum mein Postfach auf" }, { id: "streaming", role: "assistant" as const, content: "", steps: [] }], isLoading: true };
+      const t = setup(pageOpen ? {} : running);
+      if (pageOpen) Object.assign(t.gateway, running);
+      t.gateway.pendingInputRequest = { inputId: "q1", question: "Soll ich alle vierzig löschen?" };
+      await t.pass(30_000);
+      await t.voice.toggleConversation();
+      await t.pass(1_100);
+      expect(world.heard).toEqual(["Soll ich alle vierzig löschen?"]);
+      await t.say("Ja");
+      expect(t.calls).toEqual(["answer q1 Ja"]);
+      await t.answer(PROSE);
+      expect(world.heard.join(" ")).toContain(PROSE);
+    }
+  });
+
+  it("takes the answer to a question of which something was heard, spoken over it or after it was silenced", async () => {
+    for (const silenced of [false, true]) {
+      const t = await talking();
+      await t.say("Räum mein Postfach auf");
+      world.holding.add("Soll ich alle vierzig löschen?");
+      t.gateway.pendingInputRequest = { inputId: "q1", question: "Soll ich alle vierzig löschen?" };
+      await t.pass(1_100);
+      expect(world.clip?.text).toBe("Soll ich alle vierzig löschen?");
+      if (silenced) t.voice.stopSpeaking();
+      await t.pass();
+      await t.say("Nein");
+      expect(t.calls.at(-1)).toBe("answer q1 Nein");
+      expect(world.clip).toBeNull();
+    }
+  });
+
+  it("takes the answer to a question no voice could be made for: it is on the screen", async () => {
+    const t = await talking();
+    await t.say("Räum mein Postfach auf");
+    t.gateway.streamSpeech = () => Promise.reject(new Error("The speech service is down"));
+    t.gateway.pendingInputRequest = { inputId: "q1", question: "Soll ich alle vierzig löschen?" };
+    await t.pass(1_100);
+    await t.say("Nein");
+    expect(t.calls).toEqual(["answer q1 Nein"]);
+  });
+
+  it("tells of an approval first, and reads the question that waits beside it once that is given", async () => {
+    const t = await talking();
+    await t.say("Räum mein Postfach auf");
+    t.gateway.pendingApproval = { approvalId: "p1" };
+    t.gateway.pendingInputRequest = { inputId: "q1", question: "Soll ich alle vierzig löschen?" };
+    await t.pass(3_100);
+    expect(world.heard).toHaveLength(1);
+    expect(world.heard).not.toContain("Soll ich alle vierzig löschen?");
+    t.gateway.pendingApproval = null;
+    await t.pass(1_100);
+    expect(world.heard.slice(1)).toEqual(["Soll ich alle vierzig löschen?"]);
+  });
+
+  it("does not read the answer after a stop, and reads it after a hum or a wish for silence", async () => {
+    for (const [kind, text, reads] of [["stop", "Stopp", false], ["backchannel", "Mhm, ja.", true], ["quiet", "Sei ruhig, mach weiter", true]] as const) {
+      world.heard.length = 0;
+      const t = await talking();
+      await t.say("Wie wird das Wetter?");
+      const verdict = deferred();
+      t.gateway.meaning = verdict.promise;
+      await t.say(text);
+      await t.answer(PROSE);
+      expect(world.heard).toEqual([]);
+      verdict.settle(kind);
+      await t.pass();
+      expect(world.heard.join(" ")).toBe(reads ? PROSE : "");
+      expect(t.sent).toHaveLength(1);
+      expect(t.calls).not.toContain("cancel");
+    }
+  });
+
+  it("tells of an answer nobody heard, and never of a line that was stopped", async () => {
+    const t = await talking();
+    await t.say("Wie wird das Wetter?");
+    const verdict = deferred();
+    t.gateway.meaning = verdict.promise;
+    await t.say("Stopp");
+    await t.answer(PROSE);
+    verdict.settle("stop");
+    t.gateway.meaning = null;
+    await t.pass(10_000);
+    await t.say("Wie spät ist es?");
+    expect(t.sent.at(-1)!.mark).toEqual({ spoken: true, heardReply: "" });
+  });
+
+  it("has nothing to tell of a turn that was stopped", async () => {
+    const t = await talking();
+    await t.say("Such mir ein Zelt");
+    t.gateway.kind = "stop";
+    world.mic!.events.onSpeechStart?.();
+    world.mic!.events.onUtterance({ audio: new Blob(["Stopp"]), speechMs: 400, sinceSnapshot: true });
+    // They go on at once, while the turn is being stopped.
+    world.mic!.events.onSpeechStart?.();
+    await t.pass();
+    expect(t.calls).toContain("cancel");
+    t.gateway.kind = "message";
+    await finish(t, "Such lieber ein Hotel");
+    expect(t.sent.at(-1)).toEqual({ text: "Such lieber ein Hotel", mark: { spoken: true } });
+  });
+
+  it("says nothing more once the page was left, of the answer or of a turn that still runs", async () => {
+    for (const answered of [true, false]) {
+      const t = await talking();
+      await t.say("Wie wird das Wetter?");
+      await begin(t);
+      t.gateway.liveProgress = { text: "Drei Zelte sind in der engeren Wahl.", kind: "step" };
+      await t.pass();
+      if (answered) await t.answer(PROSE);
+      world.leave();
+      await t.pass(5_000);
+      expect(world.heard).toEqual([]);
+      expect(world.mic!.closed).toBe(true);
+    }
+  });
+});
+
+describe("a sentence begun before the one before it was understood", () => {
+  /** A quick answer is there before its question's second sentence has ended. */
+  async function whileTheAnswerComes(second: string, kind: Kind) {
+    const t = await talking();
+    takingTime(t, { "Wie spät ist es?": { transcribe: 700 }, [second]: { kind } });
+    begin();
+    await t.pass(1_000);
+    end("Wie spät ist es?");
+    await t.pass(300);
+    begin();
+    await t.pass(2_000);
+    await t.answer("Es ist zehn nach neun.");
+    end(second);
+    await t.pass(2_000);
+    return t;
+  }
+
+  it("lets the answer be read after a hum, ends it with a halt, and says of a message that it was not heard", async () => {
+    let t = await whileTheAnswerComes("Mhm, genau.", "backchannel");
+    expect(t.sent).toHaveLength(1);
+    expect(world.heard.join(" ")).toBe("Es ist zehn nach neun.");
+    world.heard.length = 0;
+    t = await whileTheAnswerComes("Ach lass, ich seh schon.", "stop");
+    expect(t.sent).toHaveLength(1);
+    t = await whileTheAnswerComes("Und wie wird das Wetter?", "message");
+    expect(t.sent.at(-1)).toEqual({ text: "Und wie wird das Wetter?", mark: { spoken: true, heardReply: "" } });
+    expect(world.heard).toEqual([]);
+  });
+
+  async function answering() {
+    const t = await talking();
+    await t.say("Wie wird das Wetter?");
+    world.holding.add("Morgen bleibt es trocken.");
+    await t.answer(PROSE);
+    return t;
+  }
+
+  it("stops the turn that one opened, when that one was said over the answer", async () => {
+    const t = await answering();
+    takingTime(t, { "Ach nein, vergiss es.": { kind: "stop" } });
+    begin();
+    await t.pass(1_000);
+    end("Und übermorgen?");
+    await t.pass(300);
+    begin();
+    await t.pass(1_500);
+    end("Ach nein, vergiss es.");
+    await t.pass(1_000);
+    expect(t.sent.at(-1)!.text).toBe("Und übermorgen?");
+    expect(t.calls).toEqual([
+      'interpret reply "Und übermorgen?" over "Morgen bleibt"',
+      'interpret work "Ach nein, vergiss es." over "" after "Und übermorgen?"',
+      "cancel",
+    ]);
+  });
+
+  it("does not stop the turn that runs when a halt over an older answer is only said twice", async () => {
+    const t = await answering();
+    world.clip!.end();
+    await t.say("Such mir ein Zelt");
+    void t.voice.replay();
+    await t.pass();
+    takingTime(t, { "Stopp.": { kind: "stop" }, "Stopp jetzt!": { kind: "stop" } });
+    begin();
+    await t.pass(500);
+    end("Stopp.");
+    await t.pass(300);
+    begin();
+    await t.pass(500);
+    end("Stopp jetzt!");
+    await t.pass(2_000);
+    expect(world.clip).toBeNull();
+    expect(t.calls).not.toContain("cancel");
+  });
+
+  it("tells of an answer they stopped before a word of it, and not in another chat", async () => {
+    for (const changes of [false, true]) {
+      const t = await talking();
+      await t.say("Wie wird das Wetter?");
+      takingTime(t, { "Stopp": { kind: "stop", judge: 900 } });
+      begin();
+      await t.answer(PROSE);
+      end("Stopp");
+      await t.pass(500);
+      begin();
+      if (changes) t.gateway.currentSessionId = "s-2";
+      await t.pass(2_000);
+      end("Wie spät ist es?");
+      await t.pass(2_000);
+      expect(t.sent.at(-1)).toEqual({ text: "Wie spät ist es?", mark: { spoken: true, ...(changes ? {} : { heardReply: "" }) } });
+    }
+  });
+});
+
+it("tells where the answer was cut off with the first message that goes out", async () => {
+  const t = await talking();
+  await t.say("Wie wird das Wetter?");
+  world.holding.add("Morgen bleibt es trocken.");
+  await t.answer(PROSE);
+  t.refuse();
+  await t.say("Und übermorgen?");
+  expect(t.sent).toHaveLength(1);
+  t.refuse(false);
+  await t.pass(8_000);
+  await t.say("Und übermorgen?");
+  expect(t.sent.at(-1)).toEqual({ text: "Und übermorgen?", mark: { spoken: true, heardReply: "Morgen bleibt" } });
+});
+
+it("ends with a halt the older answer that is read again, and reads the new one that came meanwhile", async () => {
+  const t = await talking();
+  await t.say("Wie wird das Wetter?");
+  await t.answer(PROSE);
+  await t.say("Such mir ein Zelt");
+  world.holding.add("Morgen bleibt es trocken.");
+  void t.voice.replay();
+  await t.pass();
+  world.heard.length = 0;
+  begin();
+  await t.answer("Das Zelt aus Lindenau passt am besten.");
+  t.gateway.kind = "stop";
+  end("Stopp");
+  await t.pass(1_000);
+  expect(t.calls.at(-1)).toBe('interpret reply "Stopp" over "Morgen bleibt"');
+  expect(world.heard).toEqual(["Das Zelt aus Lindenau passt am besten."]);
+});
+
+describe("lines about the work", () => {
+  const PLAN = "Zuerst sehe ich mir die Zelte an.";
+  const STEP = "Drei Zelte sind in der engeren Wahl.";
+
+  it("wait until it was told what became of the person's words", async () => {
+    for (const [refused, line] of [[false, "Ist notiert."], [true, "Das ist nicht angekommen."]] as const) {
+      const t = await talking();
+      await t.say("Such mir ein Zelt");
+      await t.pass(15_000);
+      t.refuse(refused);
+      world.holding.add(line);
+      world.heard.length = 0;
+      begin();
+      t.gateway.liveProgress = { text: STEP, kind: "step" };
+      await t.pass();
+      t.gateway.messages.at(-1)!.steps!.push({ id: "1", kind: "tool", name: "web_search" });
+      end("Für zwei Personen");
+      await t.pass(3_000);
+      expect(world.heard).toEqual([line]);
+      expect(world.clip?.text).toBe(line);
+      world.clip!.end();
+      await t.pass(100);
+      expect(world.heard.at(-1)).toBe(STEP);
+    }
+  });
+
+  it("nor does the failing of a turn take the place of a message that did not get through", async () => {
+    const t = await talking();
+    // As without a connection: the turn begins on the page and is failed at once.
+    t.refuse();
+    let fail!: () => void;
+    t.deliverAfter(new Promise<void>((resolve) => { fail = resolve; }));
+    world.holding.add("Das ist nicht angekommen.");
+    await t.say("Such mir ein Zelt");
+    t.gateway.isLoading = true;
+    await t.pass();
+    t.gateway.messages = [{ id: "a-1", role: "assistant", content: "Keine Verbindung", blocked: true }];
+    t.gateway.isLoading = false;
+    await t.pass();
+    fail();
+    await t.pass(1_000);
+    expect(world.heard).toEqual(["Das ist nicht angekommen."]);
+    expect(world.clip?.text).toBe("Das ist nicht angekommen.");
+  });
+
+  it("give way to the word that the turn has failed", async () => {
+    const t = await talking();
+    await t.say("Such mir ein Zelt");
+    world.holding.add("Ich suche gerade nach Informationen.");
+    t.gateway.messages.at(-1)!.steps!.push({ id: "1", kind: "tool", name: "web_search" });
+    await t.pass(12_000);
+    expect(world.clip?.text).toBe("Ich suche gerade nach Informationen.");
+    t.gateway.messages = [{ id: "a-1", role: "assistant", content: "Keine Verbindung", blocked: true }];
+    t.gateway.isLoading = false;
+    await t.pass();
+    expect(world.heard.at(-1)).toMatch(/nicht geklappt/);
+  });
+
+  async function twoWaiting() {
+    const t = await talking();
+    await t.say("Such mir ein Zelt");
+    world.holding.add(PLAN);
+    t.gateway.liveProgress = { text: PLAN, kind: "plan" };
+    await t.pass();
+    t.gateway.liveProgress = { text: STEP, kind: "step" };
+    await t.pass();
+    expect(world.clip?.text).toBe(PLAN);
+    world.heard.length = 0;
+    return t;
+  }
+
+  it("that wait are dropped by the stop button and with the voice", async () => {
+    for (const end of ["stopSpeaking", "toggleConversation"] as const) {
+      const t = await twoWaiting();
+      void t.voice[end]();
+      await t.pass(1_000);
+      expect(world.clip).toBeNull();
+      expect(world.heard).toEqual([]);
+    }
+  });
+
+  it("that wait are still said when the person only adds something", async () => {
+    const t = await twoWaiting();
+    await t.say("Für zwei Personen");
+    await t.pass(1_000);
+    expect(world.heard).toEqual(["Ist notiert.", STEP]);
+  });
+
+  it("are not said once the voice is off, nor what became of the person's words", async () => {
+    const t = await talking();
+    await t.say("Such mir ein Zelt");
+    let fail!: () => void;
+    t.deliverAfter(new Promise<void>((resolve) => { fail = resolve; }));
+    await t.say("Für zwei Personen");
+    await t.voice.toggleConversation();
+    t.voice.toggleSpeak();
+    expect(t.voice.speakEnabled.value).toBe(false);
+    t.refuse();
+    fail();
+    await t.pass(1_000);
+    expect(world.heard).toEqual([]);
+  });
+
+  it("do not follow what they were told of their words with a word that the request was heard", async () => {
+    const t = await talking();
+    await t.say("Such mir ein Zelt");
+    await t.say("Für zwei Personen");
+    await t.pass(6_000);
+    expect(world.heard).toEqual(["Ist notiert."]);
+  });
+});
+
+describe("a summary that is being made", () => {
+  const LIST = `- ${"8 Uhr: vier Grad und leichter Wind aus Nordwest\n- ".repeat(20)}`;
+
+  it("leaves nothing behind when the person has the last answer read in full instead", async () => {
+    const t = await talking();
+    await t.say("Wie wird das Wetter?");
+    await t.answer(WITH_LIST);
+    await t.say("Und stündlich?");
+    t.gateway.summarizeForSpeech = async () => { await later(4_000); return "Die Kurzfassung."; };
+    await t.answer(LIST);
+    expect(t.voice.preparingReply.value).toBe(true);
+    void t.voice.readFullReply();
+    await t.pass(10_000);
+    expect(t.voice.preparingReply.value).toBe(false);
+    expect(t.phase()).toBe("listening");
+    await t.say("Wie spät ist es?");
+    expect(t.sent.at(-1)).toEqual({ text: "Wie spät ist es?", mark: { spoken: true } });
+  });
+
+  it("is not read once the person said stop while it was made", async () => {
+    const t = await talking();
+    await t.say("Und stündlich?");
+    t.gateway.summarizeForSpeech = async () => { await later(1_000); return "Die Kurzfassung."; };
+    await t.answer(LIST);
+    begin();
+    await t.pass(1_500);
+    t.gateway.kind = "stop";
+    end("Stopp");
+    await t.pass(3_000);
+    expect(world.heard).toEqual([]);
+    expect(t.phase()).toBe("listening");
+  });
+
+  it("nor when the turn that ran meanwhile ends, with an answer or without", async () => {
+    for (const blocked of [false, true]) {
+      const t = await talking();
+      await t.say("Wie wird das Wetter?");
+      await t.answer(LIST);
+      await t.say("Und wie spät ist es?");
+      t.gateway.messages[1]!.id = `a-list-again-${blocked}`;
+      t.gateway.summarizeForSpeech = async () => { await later(4_000); return "Die Kurzfassung."; };
+      void t.voice.speakLatest();
+      await t.pass();
+      expect(t.voice.preparingReply.value).toBe(true);
+      t.gateway.messages = [...t.gateway.messages.filter((message) => message.id !== "streaming"), { id: "a-9", role: "assistant", content: "Es ist zehn nach neun.", blocked }];
+      t.gateway.isLoading = false;
+      await t.pass(10_000);
+      expect(t.voice.preparingReply.value).toBe(false);
+      expect(t.phase()).toBe("listening");
+    }
+  });
+});
+
+it("shows a failure until the next thing said is understood", async () => {
+  const t = await talking();
+  const { transcribeAudio } = t.gateway;
+  t.gateway.transcribeAudio = () => Promise.reject(new Error("The speech service is down"));
+  await t.say("Wie wird das Wetter?");
+  expect(t.voice.notice.value).toBe("The speech service is down");
+  t.gateway.transcribeAudio = transcribeAudio;
+  await t.say("Wie wird das Wetter?");
+  expect(t.sent).toHaveLength(1);
+  expect(t.voice.notice.value).toBe("");
+});
+
+describe("another chat", () => {
+  it("gets neither the words said to the one before nor what was heard there", async () => {
+    const t = await talking();
+    await t.say("Wie wird das Wetter?");
+    world.holding.add("Morgen bleibt es trocken.");
+    await t.answer(PROSE);
+    t.gateway.kind = "stop";
+    await t.say("Stopp");
+    t.gateway.currentSessionId = "s-2";
+    await t.pass();
+    t.gateway.kind = "message";
+    await t.say("Wie spät ist es?");
+    expect(t.sent.at(-1)).toEqual({ text: "Wie spät ist es?", mark: { spoken: true } });
+  });
+
+  it("opened when the one before was deleted does not get the words said before that", async () => {
+    const t = await talking();
+    t.gateway.currentSessionId = null;
+    await t.pass();
+    takingTime(t, { "Lösch die letzte Zeile": { transcribe: 900 } });
+    begin();
+    await t.pass(1_000);
+    end("Lösch die letzte Zeile");
+    await t.pass(300);
+    Object.assign(t.gateway, { currentSessionTranscriptLoading: true, currentSessionId: "s-old" });
+    await t.pass(2_000);
+    expect(t.sent).toEqual([]);
+  });
+
+  it("that gets its id from the first message loses nothing of that message", async () => {
+    const t = await talking();
+    t.gateway.currentSessionId = null;
+    await t.pass();
+    let transcribed!: () => void;
+    t.gateway.transcribeAudio = async () => { await new Promise<void>((resolve) => { transcribed = resolve; }); return { text: "Wie spät ist es?", language: "de" }; };
+    await t.say("Wie spät ist es?");
+    t.gateway.currentSessionId = "s-3";
+    await t.pass();
+    transcribed();
+    await t.pass();
+    expect(t.sent.map((message) => message.text)).toEqual(["Wie spät ist es?"]);
+  });
+});
+
+describe("while a turn runs", () => {
+  it("does not confirm over their next sentence what they said before it", async () => {
+    const t = await talking();
+    await t.say("Such mir ein Zelt");
+    let settle!: (kind: Kind) => void;
+    t.gateway.meaning = new Promise<Kind>((resolve) => { settle = resolve; });
+    await t.say("Für zwei Personen");
+    world.mic!.events.onSpeechStart?.();
+    settle("message");
+    await t.pass();
+    expect(t.sent.at(-1)!.text).toBe("Für zwei Personen");
+    expect(world.heard).toEqual([]);
+  });
+
+  it("says that a message did not get through, and does not say it was noted", async () => {
+    const t = await talking();
+    await t.say("Such mir ein Zelt");
+    t.refuse();
+    await t.say("Für zwei Personen");
+    expect(world.heard.join(" ")).toBe("Das ist nicht angekommen. Warum, steht auf dem Bildschirm.");
+    expect(world.tones.at(-1)).toBe("error");
+  });
+
+  it("goes on working when an answer that is read again is stopped", async () => {
+    const t = await talking();
+    await t.say("Wie wird das Wetter?");
+    await t.answer(PROSE);
+    await t.say("Such mir ein Zelt");
+    world.holding.add("Morgen bleibt es trocken.");
+    void t.voice.replay();
+    await t.pass();
+    t.gateway.kind = "stop";
+    await t.say("Stopp");
+    expect(world.clip).toBeNull();
+    expect(t.calls).not.toContain("cancel");
+  });
+
+  it("reads its question with the choices, and takes the answer by voice", async () => {
+    const t = await talking();
+    await t.say("Plan mir den Freitag");
+    t.gateway.pendingInputRequest = { inputId: "q1", question: "Welcher Teil des Tages?", choices: ["Vormittag", "Nachmittag"] };
+    // Once, however long it waits.
+    await t.pass(5_100);
+    expect(world.heard.join(" ")).toBe("Welcher Teil des Tages? Zur Auswahl stehen Vormittag oder Nachmittag.");
+    await t.say("Vormittag");
+    expect(t.calls).toEqual(["answer q1 Vormittag"]);
+  });
+
+  it("never answers an approval by voice", async () => {
+    const t = await talking();
+    await t.say("Schick die Mail ab");
+    t.gateway.pendingApproval = { approvalId: "p1" };
+    await t.pass(1_100);
+    world.heard.length = 0;
+    await t.say("Ja, mach das");
+    expect(t.calls.filter((call) => call.startsWith("answer"))).toEqual([]);
+    expect(world.heard.join(" ")).toMatch(/Bildschirm/);
+  });
+
+  it("adds what is said to the turn, marked as spoken in case it opens the next one", async () => {
+    const t = await talking();
+    await t.say("Such mir ein Zelt");
+    await t.pass(2_000);
+    await t.say("Für zwei Personen");
+    expect(t.sent.at(-1)).toEqual({ text: "Für zwei Personen", mark: { spoken: true } });
+    expect(world.heard.at(-1)).toBe("Ist notiert.");
+  });
+
+  it("names the work soon after the acknowledgement, and goes silent when asked to, but for its questions and its answer", async () => {
+    const t = await talking();
+    await t.say("Such mir ein Zelt");
+    const steps = t.gateway.messages.at(-1)!.steps!;
+    steps.push({ id: "1", kind: "tool", name: "web_search" });
+    await t.pass(7_000);
+    expect(world.heard).toEqual(["Alles klar.", "Ich suche gerade nach Informationen."]);
+    t.gateway.kind = "quiet";
+    await t.say("Sei ruhig, mach weiter");
+    expect(t.calls.filter((call) => call === "cancel")).toEqual([]);
+    expect(t.sent).toHaveLength(1);
+    world.heard.length = 0;
+    steps.push({ id: "2", kind: "tool", name: "web_fetch" });
+    t.gateway.liveProgress = { text: "Drei Zelte sind in der engeren Wahl.", kind: "step" };
+    await t.pass(60_000);
+    expect(world.heard).toEqual([]);
+    t.gateway.pendingInputRequest = { inputId: "q1", question: "Für wie viele Personen?" };
+    await t.pass(1_100);
+    expect(world.heard.join(" ")).toBe("Für wie viele Personen?");
+    t.gateway.pendingInputRequest = null;
+    await t.answer(PROSE);
+    expect(world.heard.join(" ")).toContain(PROSE);
+  });
+
+  it("stops the turn when told to", async () => {
+    const t = await talking();
+    await t.say("Such mir ein Zelt");
+    await t.pass(2_000);
+    t.gateway.kind = "stop";
+    await t.say("Lass gut sein");
+    expect(t.calls.at(-1)).toBe("cancel");
+    expect(t.sent).toHaveLength(1);
+  });
+});
+
+it("is called off when the button is pressed again while the browser asks for the microphone", async () => {
+  const t = setup();
+  let allow!: () => void;
+  world.permission = new Promise<void>((resolve) => { allow = resolve; });
+  void t.voice.toggleConversation();
+  await t.pass();
+  await t.voice.toggleConversation();
+  allow();
+  await t.pass();
+  expect(t.voice.conversation.value).toBe(false);
+  expect(world.mic!.closed).toBe(true);
+  expect(world.screenOn).toBe(false);
+});
+
+it("records nothing after all when the page is left while the browser asks for the mic button's microphone", async () => {
+  const t = setup();
+  let allow!: () => void;
+  world.permission = new Promise<void>((resolve) => { allow = resolve; });
+  const outcome = t.voice.startRecording();
+  expect((await t.voice.startRecording()).kind).toBe("error");
+  world.leave();
+  expect(world.mic!.closed).toBe(true);
+  allow();
+  expect(await outcome).toEqual({ kind: "empty" });
+  expect(t.voice.recording.value).toBe("idle");
+});
+
+it("ends with a word on the screen when the microphone is taken away", async () => {
+  const t = await talking();
+  await t.pass(1_000);
+  world.mic!.events.onLost!();
+  await t.pass();
+  expect(t.voice.conversation.value).toBe(false);
+  expect(t.phase()).toBe("off");
+  expect(world.screenOn).toBe(false);
+  expect(world.tones.at(-1)).toBe("error");
+  expect(t.voice.notice.value).toMatch(/microphone is gone|Mikrofon ist weg/);
+});
+
+it("no longer tells of an answer as cut off once it was read again to its end", async () => {
+  const t = await talking();
+  await t.say("Wie wird das Wetter?");
+  world.holding.add("Morgen bleibt es trocken.");
+  await t.answer(PROSE);
+  t.gateway.kind = "stop";
+  await t.say("Stopp");
+  world.holding.clear();
+  await t.voice.replay();
+  t.gateway.kind = "message";
+  await t.say("Danke");
+  expect(t.sent.at(-1)).toEqual({ text: "Danke", mark: { spoken: true } });
+});
+
+it("closes the microphone, falls silent and lets the screen go dark when the conversation ends", async () => {
+  const t = await talking();
+  await t.say("Wie wird das Wetter?");
+  world.holding.add("Morgen bleibt es trocken.");
+  await t.answer(PROSE);
+  expect(world.screenOn).toBe(true);
+  await t.voice.toggleConversation();
+  await t.pass();
+  expect(world.screenOn).toBe(false);
+  expect(world.mic!.closed).toBe(true);
+  expect(world.clip).toBeNull();
+  expect(t.phase()).toBe("off");
+});
+
+export type { SpeechTiming };

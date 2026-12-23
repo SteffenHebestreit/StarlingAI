@@ -13,6 +13,7 @@
  *
  * A leaf module on purpose: the checks that need it sit below the frame builder in the imports.
  */
+import { CALCULATOR_AGENT } from "./calculator.js";
 import { UNOBSERVED_FIGURE_MARKER } from "./figure-provenance.js";
 
 export const PRODUCED_FILES_HEADER =
@@ -139,28 +140,38 @@ export function readMaskedRuns(value: unknown): MaskedDelegatedRun[] {
  * and went out as a success, and a plan built its next step on the masked text while the turn
  * scored itself complete. Each run is added as its delegation's metadata (agentName, artifacts,
  * specialistExecutions, maskedRuns); a run's own masked runs are passed on as they are. Nothing is
- * handed back when no run carried a record, so a fan-out that ran no code stays as it was.
+ * handed back when no run carried a record, so a fan-out that ran no code stays as it was. The sum does
+ * not say whose code ran, so `calculatorRan` says that a calculation of the calculator is among it.
  */
 export function createFanOutExecutionRecords(): {
   add(metadata: Record<string, unknown> | undefined, agentName?: string): DelegatedExecutionRecord | null;
-  metadata(): { specialistExecutions?: DelegatedExecutionRecord; maskedRuns?: MaskedDelegatedRun[] };
+  metadata(): { specialistExecutions?: DelegatedExecutionRecord; maskedRuns?: MaskedDelegatedRun[]; calculatorRan?: true };
 } {
   let total: DelegatedExecutionRecord | null = null;
   const maskedRuns: MaskedDelegatedRun[] = [];
+  let calculatorRan = false;
   return {
     add(metadata, agentName) {
-      const record = readExecutionRecord(metadata?.["specialistExecutions"]);
-      if (!record) return null;
+      const executed = readExecutionRecord(metadata?.["specialistExecutions"]);
+      if (!executed) return null;
+      const named = metadata?.["agentName"];
+      const ranBy = typeof named === "string" && named ? named : agentName || "delegated agent";
+      if (metadata?.["calculatorRan"] === true || (ranBy === CALCULATOR_AGENT && executed.succeededWithOutput > 0)) calculatorRan = true;
+      // A calculation that failed is the calculator's failure and nobody else's (agent/calculator.ts):
+      // counted as code of the delegating run, every figure that run had from its other specialists
+      // and wrote in another form came back masked. What the calculator had to mask still counts.
+      const record = ranBy === CALCULATOR_AGENT
+        ? { ...executed, attempted: executed.attempted - executed.failed, failed: 0 }
+        : executed;
       total ??= { attempted: 0, failed: 0, succeededWithOutput: 0 };
       addExecutionRecord(total, record);
       const nested = readMaskedRuns(metadata?.["maskedRuns"]);
       if (nested.length > 0) {
         maskedRuns.push(...nested);
       } else if (unbackedFiguresMasked(record)) {
-        const named = metadata?.["agentName"];
         maskedRuns.push({
-          agentName: typeof named === "string" && named ? named : agentName || "delegated agent",
-          executions: record,
+          agentName: ranBy,
+          executions: executed,
           artifacts: recordsIn(metadata?.["artifacts"]),
         });
       }
@@ -170,6 +181,7 @@ export function createFanOutExecutionRecords(): {
       return {
         ...(total ? { specialistExecutions: { ...total } } : {}),
         ...(maskedRuns.length > 0 ? { maskedRuns: [...maskedRuns] } : {}),
+        ...(calculatorRan ? { calculatorRan: true as const } : {}),
       };
     },
   };

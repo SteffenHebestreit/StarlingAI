@@ -418,6 +418,7 @@ async function toggleRecording(): Promise<void> {
     capture?.finish();
     return;
   }
+  stopCapture();
   unlockAudio();
   clone.message = "";
   // Long pauses are part of reading a passage; Stop (or a minute) ends it. 24 kHz: the model's rate.
@@ -433,14 +434,18 @@ async function toggleRecording(): Promise<void> {
     },
     onLevel: (value) => { level.value = value; },
   }, { endSilenceMs: 6_000, noSpeechTimeoutMs: 12_000, wavRate: 24_000 });
+  capture = next;
   try {
     await next.open();
   } catch (error) {
+    if (capture !== next) return;
+    stopCapture();
     clone.error = true;
     clone.message = errorText(error);
     return;
   }
-  capture = next;
+  // The page was left, or the button pressed again, while the browser asked for the microphone.
+  if (capture !== next) return;
   recording.value = true;
   next.record();
 }

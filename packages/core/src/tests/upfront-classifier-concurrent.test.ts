@@ -42,6 +42,8 @@ const routingCompleteMock = vi.hoisted(() => vi.fn(async (messages: Array<{ cont
     return reply(routingCalls.classifierVerdict);
   }
   if (system.includes("<ESCALATE>")) {
+    // The desk's second call, which words the reply: answered at once, the first is the one to wait for.
+    if (!system.includes("You are the first-contact desk")) return reply("Hallo!");
     routingCalls.classifierCallsWhenReceptionistIssued = routingCalls.classifier.length;
     // Deferred: the test decides WHEN the front desk answers, so it can look at what was
     // issued while the receptionist was still pending.

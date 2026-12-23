@@ -247,6 +247,35 @@
           "/workspace"
         ],
         "autoStart": true
+      },
+      // The PDF service (docker-compose.yml pdf-mcp, docker/pdf-mcp). It sees no workspace: the
+      // files a call names travel with it and the files it writes come back (carryFiles), and
+      // pdf_sign gets the caller's own signing profile, which pdf_signature_setup keeps in the
+      // credential store; pdf_verify_signatures gets it too, so the caller's own signatures check
+      // out as trusted. Certificates are made through pdf_signature_setup, never into a workspace.
+      "pdf": {
+        "transport": "http",
+        "url": "http://pdf-mcp:8096/mcp",
+        "headers": { "Authorization": "Bearer $SAI_PDF_MCP_TOKEN" },
+        "carryFiles": true,
+        // Redacting or flattening a long scan takes longer than the SDK's 60 s.
+        "callTimeoutMs": 300000,
+        "personalMeta": {
+          "starlingai/signing": { "credential": "pdf-signing", "tools": ["pdf_sign", "pdf_verify_signatures"] }
+        },
+        "excludeTools": ["pdf_make_certificate"],
+        "autoStart": true
+      },
+      // The calculation service (docker-compose.yml calc-mcp, docker/calc-mcp): runs a Python function
+      // the calculator agent, or another holder of the tool, has written, and returns what it computes.
+      // It gets the function and its inputs, no files and no credentials.
+      "calc": {
+        "transport": "http",
+        "url": "http://calc-mcp:8097/mcp",
+        "headers": { "Authorization": "Bearer $SAI_CALC_MCP_TOKEN" },
+        // One calculation may take 20 s and wait behind others for a free slot.
+        "callTimeoutMs": 90000,
+        "autoStart": true
       }
     },
     "expose": {

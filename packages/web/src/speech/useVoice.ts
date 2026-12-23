@@ -8,37 +8,43 @@
  * when it is short, as a summary when it is long, with the full text a click away. Stop silences
  * all of it, and an answer is read only when it is this turn's.
  *
- * In a conversation the microphone stays open: what the user says is sent once they pause, the
- * microphone rests while the turn runs, and speaking over the answer interrupts it.
+ * In a conversation the microphone stays open, while a turn runs too (voiceConversation.ts). A
+ * message that was spoken is marked as such, so its answer opens with what a person would say; that
+ * opening is what is read, and the rest stays on the screen.
  */
 
 import { useStorage } from "@vueuse/core";
 import { onBeforeUnmount, ref, shallowRef, watch, type Ref } from "vue";
-import { useGatewayStore, type ChatMessage } from "@/stores/gateway";
+import { useGatewayStore, type ChatMessage, type SpokenMark, type VoiceTiming } from "@/stores/gateway";
 import { useMultimodalStore } from "@/stores/multimodal";
 import { browserLanguage, chatText } from "@/composables/chatText";
 import { playEarcon, unlockAudio, webAudioSink, type Earcon } from "./audioOutput";
 import { browserVoice } from "./browserVoice";
+import { UNKNOWN_END_SILENCE_MS } from "./endpointing";
 import { PhraseBook, phrasesFor, spokenPhraseLanguage, type PhraseKind } from "./speechPhrases";
-import { SpeechPlayer, type SpeechActivity, type SpeechPriority } from "./speechPlayer";
-import { detectLanguage, isShortForSpeech, languageCode, leadSentences, toSpeakableText } from "./speechText";
+import { SpeechPlayer, type SpeakOutcome, type SpeechActivity, type SpeechPriority, type SpeechTiming } from "./speechPlayer";
+import { ScreenAwake } from "./screenAwake";
+import { detectLanguage, isShortForSpeech, languageCode, leadSentences, spokenOpening, toSpeakableText } from "./speechText";
+import { spokenQuestion } from "./spokenQuestion";
 import { TurnNarrator } from "./turnNarrator";
 import type { Milestone } from "./speechPhrases";
 import { lastAssistantMessage, turnOutcome } from "./turnOutcome";
 import { VoiceCapture, type Utterance } from "./voiceCapture";
+import { PAUSE_MS, VoiceConversation, type ConversationPhase, type Transcript, type UtteranceTiming } from "./voiceConversation";
 
 /** What a running turn makes heard: spoken lines and tones, tones only, or nothing until its answer. */
 export type SpeechUpdates = "voice" | "tones" | "off";
 /** The language speech is transcribed in; "auto" lets the speech service tell. */
 export type SttLanguage = "auto" | "de" | "en" | "pl";
-export type VoicePhase = "off" | "listening" | "hearing" | "transcribing" | "thinking" | "speaking";
+export type VoicePhase = ConversationPhase;
 
 export interface SpokenReply {
   messageId: string;
   /** The whole answer as it is spoken. */
   fullText: string;
-  /** What was said: the answer, or its summary. */
+  /** What was said: the answer, its opening, or its summary. */
   spokenText: string;
+  /** Less than the whole answer was said. */
   summarized: boolean;
   language: string;
 }
@@ -54,20 +60,53 @@ interface TurnRecord {
   /** The newest assistant message before the turn: its answer is one after it. */
   previousAssistantId: string | null;
   language: string;
+  startedAt: number;
+  /** The message that opened it was spoken; its times, when the conversation took them. */
+  spoken: { timing?: UtteranceTiming } | null;
+  /** Whether to acknowledge the request is decided: it was, or something else told of the work. */
+  acknowledged: boolean;
+  ackSpoken: boolean;
+  /** The person wants no word about how far it is: its questions and its answer only. */
+  quiet: boolean;
+}
+
+/** An exchange by voice, up to its answer. */
+interface SpokenExchange {
+  sessionId: string | null;
+  timing: UtteranceTiming;
+  startedAt: number;
+  answeredAt: number;
+  ackSpoken: boolean;
+}
+
+/** A message that was spoken, from its transcript to the turn it opens. */
+interface SpokenMessage {
+  text: string;
+  language: string | null;
+  heardReply?: string;
+  timing?: UtteranceTiming;
 }
 
 /** The speech service unloads an idle voice after five minutes; it is used again before that. */
 const WARM_EVERY_MS = 4 * 60_000;
 /** A summary that takes longer than this is not waited for: the answer's opening is read instead. */
 const SUMMARY_TIMEOUT_MS = 12_000;
-/** The pause that ends what the user says in a conversation. */
-const CONVERSATION_END_SILENCE_MS = 1_200;
+/** A spoken request is acknowledged once its turn does some work, and not before this. */
+const ACK_AFTER_MS = 1_500;
+/** Without a sign of work it is acknowledged after this: silence reads as not having been heard. */
+const ACK_LATEST_MS = 4_000;
 const MAX_SUMMARIES = 16;
+/** The label of a turn's question while it is read out. */
+const QUESTION = "question";
+/** The lines that tell what became of something the person said. */
+const OF_THEIR_WORDS: ReadonlySet<PhraseKind> = new Set(["understood", "onScreen", "notTaken"]);
+/** As many of the microphone's levels in a row as start an utterance over the voice (vad.ts startMs, some 43 ms each). */
+const ECHO_LEVELS = 3;
 
 export interface UseVoiceOptions {
   ttsAvailable: Ref<boolean>;
-  /** Sends what the user said in a conversation. */
-  submit(text: string): Promise<void>;
+  /** Sends what the user said in a conversation. False when it did not go out, for which the page has said why. */
+  submit(text: string): Promise<boolean>;
   /** Puts a transcript in the composer (the mic button, a wake word, an audio file). */
   appendToComposer(text: string): void;
   /** The silence that ends a recording from the mic button. */
@@ -96,19 +135,63 @@ export function useVoice(options: UseVoiceOptions) {
 
   const phrases = new PhraseBook();
   const player = new SpeechPlayer({
-    synthesize: (text, language, signal) => gateway.synthesizeSpeech({ text, language }, { signal }),
+    synthesize: (text, language, signal) => gateway.streamSpeech({ text, language }, { signal }),
     sink: webAudioSink,
     fallback: browserVoice,
     serviceAvailable: () => options.ttsAvailable.value,
+    onTiming: (timing) => noteTiming(timing),
   });
   const unsubscribe = player.onChange((next) => { activity.value = next; });
+
+  /** The spoken exchange whose answer is being read, until its times are noted. */
+  let timedReply: (SpokenExchange & { speakingAt: number; held: number; wentOn: number; loudestLevel: number }) | null = null;
+  let echoLevels: number[] = [];
+
+  /**
+   * Notes how much of the answer comes back through the loudspeaker: the loudest the microphone was, for
+   * as long as it takes to interrupt, while the answer was heard and nobody spoke. The newest level waits
+   * for the one after it, by which it is known whether somebody began to speak.
+   */
+  function noteEcho(level: number): void {
+    if (!timedReply || !player.sounding) {
+      echoLevels = [];
+      return;
+    }
+    const earlier = echoLevels.slice(-ECHO_LEVELS);
+    echoLevels = [...earlier, level];
+    if (earlier.length === ECHO_LEVELS) timedReply.loudestLevel = Math.max(timedReply.loudestLevel, Math.min(...earlier));
+  }
+
+  function noteTiming(timing: SpeechTiming): void {
+    const reply = timedReply;
+    timedReply = null;
+    if (!reply) return;
+    const report: VoiceTiming = {
+      endSilenceMs: reply.timing.endSilenceMs,
+      transcribeMs: reply.timing.transcribeMs,
+      answerMs: reply.answeredAt - reply.startedAt,
+      // What the person waited: from their last word to the answer's first. Nothing when it had none.
+      ...(timing.pieces > 0 ? {
+        synthesisMs: timing.synthesisMs,
+        firstSoundMs: reply.speakingAt + timing.synthesisMs - reply.timing.speechEndedAt,
+        longestGapMs: timing.longestGapMs,
+      } : {}),
+      pieces: timing.pieces,
+      held: reply.held,
+      wentOn: reply.wentOn,
+      loudestLevel: Math.round(reply.loudestLevel * 100),
+      interrupted: timing.stopped,
+      ackSpoken: reply.ackSpoken,
+    };
+    void gateway.reportVoiceTiming(reply.sessionId, report);
+  }
 
   // ── Language ────────────────────────────────────────────────────────────
   const lastLanguage = ref<string | null>(null);
   const defaultLanguage = () => languageCode(multimodal.config.tts.defaultLanguage) ?? "en";
   const preferredLanguage = () => lastLanguage.value ?? defaultLanguage();
-  /** A transcript went to the composer: the request it is sent in was spoken, in this language. */
-  let pendingVoiceLanguage: string | null = null;
+  /** The newest transcript on its way into a message: into the composer, or sent by the conversation. */
+  let spokenMessage: SpokenMessage | null = null;
 
   const audible = () => speakEnabled.value || conversation.value;
 
@@ -116,13 +199,24 @@ export function useVoice(options: UseVoiceOptions) {
     if (audible() && speechUpdates.value !== "off") playEarcon(kind);
   }
 
+  /** What became of something the person said is being told: no line about the work takes its place. */
+  let telling: Promise<unknown> | null = null;
+
   function say(kind: PhraseKind, language: string, priority: SpeechPriority = "progress"): void {
+    // Nobody is talked over. What became of their words is told while those are still being dealt with.
+    const ofTheirWords = OF_THEIR_WORDS.has(kind);
+    if (!audible() || (ofTheirWords ? talk.userGoesOn : talk.userHasFloor)) return;
     const phrase = phrases.pick(kind, language);
-    void player.speak({ text: phrase.text, language: phrase.language, priority, label: phrase.text });
+    const said = player.speak({ text: phrase.text, language: phrase.language, priority, label: phrase.text });
+    if (!ofTheirWords) return;
+    const told = said.finally(() => { if (telling === told) telling = null; });
+    telling = told;
   }
 
   // ── The answer ──────────────────────────────────────────────────────────
   let replyAbort: AbortController | null = null;
+  /** Whether an answer is there and waits for the person to have finished speaking. */
+  let answerWaiting = () => false;
   const summaries = new Map<string, string>();
 
   async function summaryOf(message: ChatMessage, signal: AbortSignal): Promise<string> {
@@ -145,17 +239,38 @@ export function useVoice(options: UseVoiceOptions) {
     }
   }
 
-  /** Reads an answer aloud: a short one in full, a long one as a summary unless `full`. */
-  async function speakReply(message: ChatMessage, opts: { full?: boolean; fallbackLanguage?: string } = {}): Promise<void> {
+  /** Waits for the person to have finished; false when what they said, or anything else, ended this meanwhile. */
+  async function floorIsFree(abort: AbortController, hasAnswer: () => boolean): Promise<boolean> {
+    const waits = () => !abort.signal.aborted && hasAnswer();
+    answerWaiting = waits;
+    await talk.whenQuiet();
+    if (answerWaiting === waits) answerWaiting = () => false;
+    return !abort.signal.aborted;
+  }
+
+  /** Says a speakable text; the player writes it the way a voice needs it (spokenForm.ts). */
+  function speakText(text: string, language: string, priority: SpeechPriority, label: string): Promise<SpeakOutcome> {
+    return player.speak({ text, language, priority, label });
+  }
+
+  /**
+   * Reads an answer aloud: a short one in full, a long one as a summary. The answer to a spoken
+   * message opens with what is meant for the ear, and that opening is read: nothing is waited for.
+   */
+  async function speakReply(message: ChatMessage, opts: { spoken?: boolean; fallbackLanguage?: string; exchange?: SpokenExchange } = {}): Promise<void> {
     const fullText = toSpeakableText(message.content);
     if (!fullText) return;
     const language = detectLanguage(fullText) ?? opts.fallbackLanguage ?? preferredLanguage();
-    replyAbort?.abort();
+    dropReply();
     const abort = new AbortController();
     replyAbort = abort;
     let spokenText = fullText;
     let summarized = false;
-    if (!opts.full && !isShortForSpeech(fullText)) {
+    const opening = opts.spoken ? spokenOpening(message.content) : null;
+    if (opening?.text && opening.rest) {
+      summarized = true;
+      spokenText = opening.text;
+    } else if (!isShortForSpeech(fullText)) {
       summarized = true;
       preparingReply.value = true;
       try {
@@ -169,19 +284,48 @@ export function useVoice(options: UseVoiceOptions) {
         if (replyAbort === abort) preparingReply.value = false;
       }
     }
-    if (replyAbort !== abort || abort.signal.aborted) return;
+    // The person may have begun to speak while the summary was made. What they say decides whether
+    // this is still wanted: a stop or a new message aborts it.
+    if (!await floorIsFree(abort, () => true)) return;
     lastLanguage.value = language;
     lastReply.value = { messageId: message.id, fullText, spokenText, summarized, language };
-    const outcome = await player.speak({ text: spokenText, language, priority: "reply", label: summarized ? "summary" : "answer" });
-    if (outcome === "failed") notice.value = chatText.couldNotSpeak(browserLanguage());
+    // What is still being read ends here, and is told of before this answer's times are taken.
+    player.stop();
+    timedReply = opts.exchange ? { ...opts.exchange, speakingAt: Date.now(), held: 0, wentOn: 0, loudestLevel: 0 } : null;
+    if (await readOut(spokenText, language, summarized ? "summary" : "answer") === "failed") {
+      timedReply = null;
+      notice.value = chatText.couldNotSpeak(browserLanguage());
+    }
   }
 
-  /** Silences everything: the answer, a summary being made for it, and any line under way. */
-  function stopSpeaking(): void {
+  /** Reads the last answer, or what stands for it. */
+  async function readOut(text: string, language: string, label: string): Promise<SpeakOutcome> {
+    const outcome = await speakText(text, language, "reply", label);
+    if (outcome === "done") talk.answerHeard();
+    return outcome;
+  }
+
+  /** Ends the preparing of an answer, and one that waits to be read. */
+  function dropReply(): void {
     replyAbort?.abort();
     replyAbort = null;
     preparingReply.value = false;
+  }
+
+  /** Silences the answer, a summary being made for it, and any line under way. */
+  function endSpeech(): void {
+    noteQuestionHeard();
+    dropReply();
     player.stop();
+  }
+
+  /** The progress lines that wait for the one before them are said for as long as this stays the same. */
+  let queueOfLines = {};
+
+  /** Silences everything, with the lines that wait. */
+  function stopSpeaking(): void {
+    queueOfLines = {};
+    endSpeech();
   }
 
   function latestAnswer(): ChatMessage | undefined {
@@ -202,17 +346,16 @@ export function useVoice(options: UseVoiceOptions) {
     unlockAudio();
     const reply = lastReply.value;
     if (!reply) return;
-    replyAbort?.abort();
-    replyAbort = null;
+    dropReply();
     lastReply.value = { ...reply, spokenText: reply.fullText, summarized: false };
-    await player.speak({ text: reply.fullText, language: reply.language, priority: "reply", label: "answer" });
+    await readOut(reply.fullText, reply.language, "answer");
   }
 
   async function replay(): Promise<void> {
     unlockAudio();
     const reply = lastReply.value;
     if (!reply) return;
-    await player.speak({ text: reply.spokenText, language: reply.language, priority: "reply", label: reply.summarized ? "summary" : "answer" });
+    await readOut(reply.spokenText, reply.language, reply.summarized ? "summary" : "answer");
   }
 
   function dismissReply(): void {
@@ -223,7 +366,10 @@ export function useVoice(options: UseVoiceOptions) {
   function toggleSpeak(): void {
     unlockAudio();
     speakEnabled.value = !speakEnabled.value;
-    if (speakEnabled.value) return;
+    if (speakEnabled.value) {
+      followTurn();
+      return;
+    }
     stopSpeaking();
     if (conversation.value) stopConversation();
   }
@@ -254,17 +400,81 @@ export function useVoice(options: UseVoiceOptions) {
     narratorTimer = null;
   }
 
+  /** Tells of the running turn from here on, one that began before anything was to be heard included. */
+  function followTurn(): void {
+    if (!gateway.isLoading || !audible()) return;
+    turn ??= turnRecord(null);
+    stopNarrator();
+    narratorTimer = window.setInterval(tickNarrator, 1_000);
+  }
+
   function tickNarrator(): void {
-    if (!turn || !audible() || speechUpdates.value === "off") return;
+    if (!turn || !audible() || speechUpdates.value === "off" || talk.userHasFloor || telling) return;
     const streaming = gateway.messages.find((message) => message.id === "streaming");
     const cue = turn.narrator.observe({ now: Date.now(), steps: streaming?.steps ?? [], waitingFor: waitingFor() });
-    if (!cue) return;
-    if (cue.kind === "needsInput") tone("attention");
-    if (speechUpdates.value !== "voice") return;
+    const unread = unreadQuestion();
+    if (turn.quiet && cue?.kind !== "needsInput" && !unread) return;
+    acknowledge(turn, streaming?.steps?.length ?? 0, cue !== null || unread !== null);
+    if (cue?.kind === "needsInput" || unread) tone("attention");
+    if (unread) {
+      askAloud(unread, turn.language);
+      return;
+    }
+    if (!cue || speechUpdates.value !== "voice") return;
     if (cue.kind === "milestone") say(cue.milestone, turn.language);
     else if (cue.kind === "stillWorking") say(cue.long ? "stillWorkingLong" : "stillWorking", turn.language);
     else say(cue.approval ? "approval" : "needsInput", turn.language);
   }
+
+  /**
+   * Tells the person who spoke a request that it is being worked on: not at once, because small talk
+   * and quick answers need no such word ("Danke" was told that work was starting), and not when the
+   * turn has something of its own to say.
+   */
+  function acknowledge(current: TurnRecord, steps: number, spokeOtherwise: boolean): void {
+    if (current.acknowledged) return;
+    if (spokeOtherwise || !current.spoken) {
+      current.acknowledged = true;
+      return;
+    }
+    const elapsed = Date.now() - current.startedAt;
+    if (elapsed < ACK_AFTER_MS || (steps === 0 && elapsed < ACK_LATEST_MS)) return;
+    current.acknowledged = true;
+    if (speechUpdates.value !== "voice" || activity.value) return;
+    current.ackSpoken = true;
+    // No line of the narrator's: it says nothing of the work, and the first line that does may follow soon.
+    say("ack", current.language, "ack");
+  }
+
+  /** The question read out last, and whether the person heard anything of it. */
+  let asked: { id: string; heard: boolean } | null = null;
+
+  /** The question the turn waits on, when it is to be read out and was not. An approval comes first. */
+  function unreadQuestion(): { inputId: string; question: string; choices?: string[] } | null {
+    const request = gateway.pendingInputRequest;
+    if (!request || gateway.pendingApproval || request.inputId === asked?.id) return null;
+    return conversation.value || speechUpdates.value === "voice" ? request : null;
+  }
+
+  /** Reads the turn's question out, with its choices: the answer can be spoken too. */
+  function askAloud(request: { inputId: string; question: string; choices?: string[] }, turnLanguage: string): void {
+    const asking = { id: request.inputId, heard: false };
+    asked = asking;
+    const language = detectLanguage(request.question) ?? turnLanguage;
+    void speakText(spokenQuestion(request.question, request.choices, language), language, "reply", QUESTION).then((outcome) => {
+      // Without a voice it is on the screen only, like any other.
+      if (outcome === "done" || outcome === "failed") asking.heard = true;
+    });
+  }
+
+  function noteQuestionHeard(): void {
+    if (asked && activity.value?.label === QUESTION && player.heard()) asked.heard = true;
+  }
+
+  // Answered on the page, or gone with its turn: nobody needs to hear the rest of it.
+  watch(() => gateway.pendingInputRequest?.inputId, (_id, before) => {
+    if (before && before === asked?.id && activity.value?.label === QUESTION) player.stop("reply");
+  });
 
   /** What a progress message tells of, for the narrator: its plan, or a step or a specialist that came back. */
   const PROGRESS_TELLS: Record<string, Milestone | undefined> = { plan: "planning", step: "delegating", milestone: "delegating" };
@@ -273,19 +483,27 @@ export function useVoice(options: UseVoiceOptions) {
   /**
    * A progress message the running turn posted (stores/gateway.ts liveProgress), said in the turn's
    * own words instead of a set phrase. One at a time: a step that finishes while the plan is still
-   * being read waits for it rather than cutting it off. Dropped once the turn has ended, and by the
-   * player while the answer is being read.
+   * being read waits for it rather than cutting it off. Dropped once the turn has ended or the voice
+   * was stopped, and by the player while the answer is being read.
    */
   function sayProgress(progress: { text: string; kind: string }): void {
     const current = turn;
-    if (!current || !audible() || speechUpdates.value !== "voice") return;
+    if (!current || current.quiet || !audible() || speechUpdates.value !== "voice") return;
     current.narrator.noteSpoken(Date.now(), PROGRESS_TELLS[progress.kind]);
-    const text = toSpeakableText(progress.text);
+    // Of a plan the sentence above its steps: a numbered list is for the eye.
+    const text = spokenOpening(progress.text).text || leadSentences(toSpeakableText(progress.text));
     if (!text) return;
-    progressLines = progressLines.then(() => {
-      if (turn !== current) return undefined;
+    current.acknowledged = true;
+    const queue = queueOfLines;
+    progressLines = progressLines.then(async () => {
+      await talk.whenQuiet();
+      while (telling) {
+        await telling;
+        await talk.whenQuiet();
+      }
+      if (turn !== current || current.quiet || queueOfLines !== queue) return undefined;
       current.narrator.noteSpoken(Date.now(), PROGRESS_TELLS[progress.kind]);
-      return player.speak({ text, language: detectLanguage(progress.text) ?? current.language, priority: "progress", label: progress.text });
+      return speakText(text, detectLanguage(progress.text) ?? current.language, "progress", text);
     }).catch(() => undefined);
   }
 
@@ -293,26 +511,30 @@ export function useVoice(options: UseVoiceOptions) {
     if (progress) sayProgress(progress);
   });
 
-  function onTurnStart(): void {
-    const voiceLanguage = pendingVoiceLanguage;
-    pendingVoiceLanguage = null;
+  function turnRecord(spoken: SpokenMessage | null): TurnRecord {
     // The language the chat shows this turn in (stores/gateway.ts notes it on the live bubble), so
     // what is said and what is shown agree; a spoken request's own language wins.
     const shown = gateway.messages.find((message) => message.id === "streaming")?.language;
-    const language = voiceLanguage ?? shown ?? detectLanguage(lastUserText()) ?? preferredLanguage();
-    turn = {
+    return {
       sessionId: gateway.currentSessionId,
       narrator: new TurnNarrator(Date.now()),
       previousAssistantId: lastAssistantMessage(gateway.messages)?.id ?? null,
-      language,
+      language: spoken?.language ?? shown ?? detectLanguage(lastUserText()) ?? preferredLanguage(),
+      startedAt: Date.now(),
+      spoken: spoken && { ...(spoken.timing ? { timing: spoken.timing } : {}) },
+      acknowledged: false,
+      ackSpoken: false,
+      quiet: false,
     };
+  }
+
+  function onTurnStart(): void {
+    turn = turnRecord(spokenMessage);
+    spokenMessage = null;
     // A new request: whatever was still being said belongs to the last one.
     stopSpeaking();
-    if (!audible()) return;
     tone("start");
-    if (voiceLanguage && speechUpdates.value === "voice") say("ack", language, "ack");
-    stopNarrator();
-    narratorTimer = window.setInterval(tickNarrator, 1_000);
+    followTurn();
   }
 
   async function onTurnEnd(): Promise<void> {
@@ -322,15 +544,30 @@ export function useVoice(options: UseVoiceOptions) {
     player.stop("progress");
     player.stop("ack");
     if (!ended || ended.sessionId !== gateway.currentSessionId || !audible()) return;
-    const outcome = turnOutcome(gateway.messages, ended.previousAssistantId);
+    const answeredAt = Date.now();
+    const result = () => turnOutcome(gateway.messages, ended.previousAssistantId);
+    // The person is speaking: the answer waits, and what they say decides whether they still want it.
+    // When it opened a new turn, it is that turn's answer they want to hear.
+    dropReply();
+    const abort = new AbortController();
+    replyAbort = abort;
+    if (!await floorIsFree(abort, () => result().kind === "answer")) return;
+    if (turn || ended.sessionId !== gateway.currentSessionId || !audible()) return;
+    const outcome = result();
     if (outcome.kind === "silent") return;
     if (outcome.kind === "failed") {
       tone("error");
-      if (speechUpdates.value === "voice") say("failed", ended.language);
+      if (speechUpdates.value === "voice" && !telling) say("failed", ended.language);
       return;
     }
     tone("done");
-    await speakReply(outcome.message, { fallbackLanguage: ended.language });
+    await speakReply(outcome.message, {
+      spoken: ended.spoken !== null,
+      fallbackLanguage: ended.language,
+      ...(ended.spoken?.timing
+        ? { exchange: { sessionId: ended.sessionId, timing: ended.spoken.timing, startedAt: ended.startedAt, answeredAt, ackSpoken: ended.ackSpoken } }
+        : {}),
+    });
   }
 
   watch(() => gateway.isLoading, (loading, was) => {
@@ -338,21 +575,26 @@ export function useVoice(options: UseVoiceOptions) {
     else if (!loading && was) void onTurnEnd();
   });
 
-  watch(() => gateway.currentSessionId, () => {
+  watch(() => gateway.currentSessionId, (_id, before) => {
     stopNarrator();
     turn = null;
     stopSpeaking();
     lastReply.value = null;
+    // A chat without an id gets one from its first message, which must not be lost by that. One that is
+    // opened in its place is another chat, and is being loaded.
+    if (before || gateway.currentSessionTranscriptLoading) talk.changeChat();
   });
 
   // ── Transcription ───────────────────────────────────────────────────────
-  async function transcribe(audio: Blob, signal?: AbortSignal): Promise<{ text: string; language?: string }> {
+  async function transcribe(audio: Blob, signal?: AbortSignal): Promise<Transcript> {
     const hint = sttLanguage.value === "auto" ? undefined : sttLanguage.value;
     const result = await gateway.transcribeAudio(audio, { ...(hint ? { language: hint } : {}), ...(signal ? { signal } : {}) });
+    // It works again: what had failed before is no longer what the page has to tell.
+    notice.value = "";
     const text = result.text?.trim() ?? "";
     const language = languageCode(result.language) ?? hint ?? detectLanguage(text);
     if (language) lastLanguage.value = language;
-    return { text, ...(language ? { language } : {}) };
+    return { text, ...(language ? { language } : {}), ...(result.confidence !== undefined ? { confidence: result.confidence } : {}) };
   }
 
   /** Transcribes an audio file into the composer. */
@@ -361,11 +603,24 @@ export function useVoice(options: UseVoiceOptions) {
       const result = await transcribe(file);
       if (!result.text) return { kind: "empty" };
       options.appendToComposer(result.text);
-      pendingVoiceLanguage = result.language ?? null;
+      spokenMessage = { text: result.text, language: result.language ?? null };
       return { kind: "transcribed", ...result };
     } catch (error) {
       return { kind: "error", message: errorText(error) };
     }
+  }
+
+  /**
+   * The mark for a message about to be sent as `text`: it was spoken, wholly or in part, and its
+   * answer will be read aloud. A transcript the user deleted from the composer marks nothing.
+   */
+  function spokenMark(text: string): SpokenMark | undefined {
+    if (!spokenMessage || !text.includes(spokenMessage.text)) {
+      spokenMessage = null;
+      return undefined;
+    }
+    if (!audible()) return undefined;
+    return { spoken: true, ...(spokenMessage.heardReply !== undefined ? { heardReply: spokenMessage.heardReply } : {}) };
   }
 
   // ── The mic button ──────────────────────────────────────────────────────
@@ -391,7 +646,7 @@ export function useVoice(options: UseVoiceOptions) {
         return;
       }
       options.appendToComposer(result.text);
-      pendingVoiceLanguage = result.language ?? null;
+      spokenMessage = { text: result.text, language: result.language ?? null };
       done?.({ kind: "transcribed", ...result });
     } catch (error) {
       done?.({ kind: "error", message: errorText(error) });
@@ -402,19 +657,22 @@ export function useVoice(options: UseVoiceOptions) {
 
   /** Records until the user pauses, then transcribes into the composer; resolves with how it went. */
   async function startRecording(): Promise<RecordingOutcome> {
-    if (recording.value !== "idle" || conversation.value) return { kind: "error", message: chatText.micInUse(browserLanguage()) };
+    if (recording.value !== "idle" || manualCapture || conversation.value) return { kind: "error", message: chatText.micInUse(browserLanguage()) };
     unlockAudio();
     stopSpeaking();
     const capture = new VoiceCapture(
       { onUtterance: (utterance) => { void finishManual(utterance); }, onLevel: (level) => { micLevel.value = level; } },
       { endSilenceMs: options.recordSilenceMs.value, noSpeechTimeoutMs: 10_000 },
     );
+    manualCapture = capture;
     try {
       await capture.open();
     } catch (error) {
+      if (manualCapture === capture) manualCapture = null;
       return { kind: "error", message: errorText(error) };
     }
-    manualCapture = capture;
+    // The page was left while the browser asked for the microphone.
+    if (manualCapture !== capture) return { kind: "empty" };
     recording.value = "recording";
     const outcome = new Promise<RecordingOutcome>((resolve) => { manualDone = resolve; });
     capture.record();
@@ -428,97 +686,120 @@ export function useVoice(options: UseVoiceOptions) {
   }
 
   // ── Conversation ────────────────────────────────────────────────────────
-  let conversationCapture: VoiceCapture | null = null;
-  let transcribeAbort: AbortController | null = null;
+  // What becomes of what the person says is decided in voiceConversation.ts; here it is joined to
+  // the microphone, the voice and the turn.
 
-  /** Puts the open microphone in the state the conversation is in. */
-  function syncConversation(): void {
-    const capture = conversationCapture;
-    if (!conversation.value || !capture || phase.value === "transcribing") return;
-    if (gateway.isLoading) {
-      capture.pause();
-      phase.value = "thinking";
-      return;
+  /** The question the running turn waits on. What only the page can answer is never taken from speech: an approval above all. */
+  function openQuestion(): { id: string; kind: "spoken" | "screen"; known: boolean } | null {
+    if (gateway.pendingApproval) return { id: gateway.pendingApproval.approvalId, kind: "screen", known: true };
+    if (gateway.pendingInputRequest) {
+      const id = gateway.pendingInputRequest.inputId;
+      noteQuestionHeard();
+      return { id, kind: "spoken", known: speechUpdates.value === "off" || (asked?.id === id && asked.heard) };
     }
-    const speaking = activity.value?.priority === "reply" || preparingReply.value;
-    capture.setBargeIn(speaking);
-    capture.listen();
-    if (phase.value !== "hearing") phase.value = speaking ? "speaking" : "listening";
+    const card = gateway.sessionUserInputs[0];
+    return card ? { id: card.inputId, kind: "screen", known: true } : null;
   }
 
-  async function onConversationUtterance(utterance: Utterance | null): Promise<void> {
-    const capture = conversationCapture;
-    if (!capture) return;
-    if (!utterance) {
-      phase.value = "listening";
-      syncConversation();
-      return;
-    }
-    capture.pause();
-    phase.value = "transcribing";
-    tone("heard");
-    const abort = new AbortController();
-    transcribeAbort = abort;
-    try {
-      const result = await transcribe(utterance.audio, abort.signal);
-      if (!result.text || !conversation.value) return;
-      pendingVoiceLanguage = result.language ?? preferredLanguage();
-      phase.value = "thinking";
-      await options.submit(result.text);
-    } catch (error) {
-      if (abort.signal.aborted) return;
-      notice.value = errorText(error);
-      tone("error");
-    } finally {
-      if (transcribeAbort === abort) transcribeAbort = null;
-      if (phase.value === "transcribing" || phase.value === "thinking") phase.value = "listening";
-      syncConversation();
-    }
-  }
+  const talk = new VoiceConversation({
+    openMicrophone: (events) => new VoiceCapture(
+      { ...events, onLevel: (level) => { micLevel.value = level; noteEcho(level); }, onLost: endWithoutMicrophone },
+      { endSilenceMs: UNKNOWN_END_SILENCE_MS, pauseMs: PAUSE_MS },
+    ),
+    transcribe,
+    interpret: ({ text, during, saying, before }, signal) => gateway.interpretInterjection(
+      { text, during, ...(saying ? { saying } : {}), ...(before ? { before } : {}) },
+      { signal },
+    ),
+    voice: {
+      speaking: () => (activity.value?.priority === "reply" || preparingReply.value ? "reply" : activity.value ? "line" : null),
+      hold: () => {
+        if (timedReply) timedReply.held += 1;
+        player.pause();
+      },
+      goOn: () => {
+        if (timedReply) timedReply.wentOn += 1;
+        player.resume();
+      },
+      stop: () => endSpeech(),
+      stopReading: () => player.stop("reply"),
+      // Of an answer still being prepared nothing was heard, whatever was said last.
+      heard: () => (activity.value ? player.heard() : ""),
+      waiting: () => answerWaiting(),
+    },
+    turn: { running: () => gateway.isLoading, question: openQuestion },
+    submit: async (text, { language, heardReply, timing }) => {
+      spokenMessage = { text, language: language ?? preferredLanguage(), ...(heardReply !== undefined ? { heardReply } : {}), timing };
+      return await options.submit(text);
+    },
+    addToTurn: async (text) => {
+      // Should the turn end before it reads this, it opens the next one.
+      spokenMessage = { text, language: preferredLanguage() };
+      return await options.submit(text);
+    },
+    answer: (questionId, text) => gateway.respondInput(questionId, text),
+    stopTurn: () => gateway.cancelTurn(),
+    quietTurn: () => { if (turn) turn.quiet = true; },
+    signal: (kind, detail) => {
+      if (kind === "heard") {
+        tone("heard");
+        return;
+      }
+      if (kind === "failed") {
+        if (detail) notice.value = detail;
+        tone("error");
+      }
+      // They were told of their words: no word that the request was heard is needed after that.
+      if (turn) turn.acknowledged = true;
+      if (speechUpdates.value === "voice") say(({ added: "understood", onScreen: "onScreen", failed: "notTaken" } as const)[kind], turn?.language ?? preferredLanguage());
+    },
+    onPhase: (next) => { phase.value = next; },
+    now: () => Date.now(),
+  });
+
+  const screen = new ScreenAwake();
 
   async function startConversation(): Promise<void> {
     unlockAudio();
-    const capture = new VoiceCapture({
-      onSpeechStart: () => {
-        // Speaking over the answer interrupts it.
-        if (activity.value || preparingReply.value) stopSpeaking();
-        phase.value = "hearing";
-      },
-      onUtterance: (utterance) => { void onConversationUtterance(utterance); },
-      onLevel: (level) => { micLevel.value = level; },
-    }, { endSilenceMs: CONVERSATION_END_SILENCE_MS });
     try {
-      await capture.open();
+      if (!await talk.start()) return;
     } catch (error) {
       notice.value = errorText(error);
       return;
     }
-    conversationCapture = capture;
     conversation.value = true;
     speakEnabled.value = true;
+    followTurn();
+    screen.keep();
     notice.value = "";
-    phase.value = "listening";
     playEarcon("listen");
-    syncConversation();
   }
 
   function stopConversation(): void {
     conversation.value = false;
-    transcribeAbort?.abort();
-    transcribeAbort = null;
-    conversationCapture?.close();
-    conversationCapture = null;
+    screen.release();
+    talk.stop();
     micLevel.value = 0;
-    phase.value = "off";
     stopSpeaking();
   }
 
+  /** Nobody is to go on talking to a page that no longer hears them. */
+  function endWithoutMicrophone(): void {
+    tone("error");
+    stopConversation();
+    notice.value = chatText.micLost(browserLanguage());
+  }
+
   async function toggleConversation(): Promise<void> {
-    if (conversation.value) stopConversation();
+    // Pressed again while the browser still asks for the microphone, it is called off.
+    if (conversation.value || talk.active) stopConversation();
     else await startConversation();
   }
 
-  watch([() => gateway.isLoading, activity, preparingReply], () => syncConversation());
+  watch(
+    [() => gateway.isLoading, activity, preparingReply, () => gateway.pendingApproval, () => gateway.pendingInputRequest, () => gateway.sessionUserInputs[0]],
+    () => talk.sync(),
+  );
 
   // ── Keeping the voice loaded ────────────────────────────────────────────
   let warmTimer: number | null = null;
@@ -583,6 +864,7 @@ export function useVoice(options: UseVoiceOptions) {
   onBeforeUnmount(() => {
     unsubscribe();
     stopNarrator();
+    turn = null;
     stopConversation();
     manualCapture?.close();
     manualCapture = null;
@@ -609,6 +891,7 @@ export function useVoice(options: UseVoiceOptions) {
     startRecording,
     finishRecording,
     transcribeFile,
+    spokenMark,
     speakLatest,
     readFullReply,
     replay,

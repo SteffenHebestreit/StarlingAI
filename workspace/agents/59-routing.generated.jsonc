@@ -43,7 +43,7 @@
           "external_network"
         ],
         "oneLiner": "Calls existing HTTP/REST/GraphQL endpoints to test/consume (can POST); ACT (operates a live service), read-heavy so a pure-read request re-ranks near GATHER via risk_tier. Distinct from backend_cod...",
-        "sourceHash": "33d61fa3c07e62e0",
+        "sourceHash": "3f82e4fb4c53761c",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated) — medium confidence",
         "labeledAt": "2026-09-19"
       }
@@ -95,9 +95,35 @@
           "browser"
         ],
         "oneLiner": "Drives a live browser (navigate/click/submit/login); also captures snapshots (secondary GATHER) that vision_browser_analyst reads.",
-        "sourceHash": "c3349c819f5cb97f",
+        "sourceHash": "7ce6606d09a535d8",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
+      }
+    },
+    "calculator": {
+      "routingGenerated": {
+        "mode": "GATHER",
+        "domain": [
+          "data"
+        ],
+        "deliverable": [
+          "evidence"
+        ],
+        "completes": [
+          "evidence"
+        ],
+        "inputModality": [
+          "text"
+        ],
+        "riskTier": "sandbox_exec",
+        "executionShape": "single_agent",
+        "surface": [
+          "local_sandbox"
+        ],
+        "oneLiner": "Works out numbers from given values: writes a Python function, runs it in the calc-mcp service, returns the checked result. GATHER per rule 4 (computing figures); no file or program as deliverable.",
+        "sourceHash": "6b40cb373649b12c",
+        "labeledBy": "hand-labelled with the agent (calculation service)",
+        "labeledAt": "2026-12-22"
       }
     },
     "calendar_agent": {
@@ -121,7 +147,7 @@
           "user_channel"
         ],
         "oneLiner": "CalDAV/CardDAV calendar+contacts mutations; domain=communication. Tags carry provider brand names nextcloud/fastmail/icloud (lint). Unreachable by any scene.",
-        "sourceHash": "9447daa4388e4d6b",
+        "sourceHash": "b1b11f4a60e46110",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
       }
@@ -147,7 +173,7 @@
           "workspace"
         ],
         "oneLiner": "Renders already-verified NUMBERS as HTML charts/tables; does not compute (data_analyst does); input_modality=structured_data records the numbers input. media only (no data L2 -- it renders, not ana...",
-        "sourceHash": "bc913caf7a3a05ee",
+        "sourceHash": "065e96cd71b54559",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
       }
@@ -199,7 +225,7 @@
           "local_sandbox"
         ],
         "oneLiner": "Runs short JS/TS in an isolated no-network sandbox to return a computed result (map: 'executes... returns result', container.disabled). PRODUCE not ACT -- no external side effect; risk_tier=sandbox...",
-        "sourceHash": "475d0319d10f0975",
+        "sourceHash": "fab5f1deaedb5785",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated) — medium confidence",
         "labeledAt": "2026-09-19"
       }
@@ -251,7 +277,7 @@
           "workspace"
         ],
         "oneLiner": "Also builds content websites (deliverable=website) and reveal.js decks (deliverable=deck); overlaps web_coder on sites, paper_author on docs -- split by the deliverable facet.",
-        "sourceHash": "0dba07854503dc9e",
+        "sourceHash": "43f07b3a1c2c19a7",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
       }
@@ -277,7 +303,7 @@
           "workspace"
         ],
         "oneLiner": "Computes aggregations/KPIs/anomalies over already-collected files, no live DB (map: 'produces computed figures' = output shape). GATHER per rule 4 (computing figures); prose interpretation is autho...",
-        "sourceHash": "23da0c9fae1a1ef5",
+        "sourceHash": "5c86bbc8102b550b",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated) — medium confidence",
         "labeledAt": "2026-09-19"
       }
@@ -301,7 +327,7 @@
           "remote_infra"
         ],
         "oneLiner": "CI/CD release coordinator; owns promote+rollback. role=coordinator. Unreachable by any scene.",
-        "sourceHash": "387f6f57ebe1eb78",
+        "sourceHash": "64a836e2cc2214f5",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
       }
@@ -358,6 +384,32 @@
         "labeledAt": "2026-09-19"
       }
     },
+    "document_editor": {
+      "routingGenerated": {
+        "mode": "PRODUCE",
+        "domain": [
+          "authoring"
+        ],
+        "deliverable": [
+          "prose_doc"
+        ],
+        "completes": [
+          "prose_doc"
+        ],
+        "inputModality": [
+          "file_upload"
+        ],
+        "riskTier": "reversible_write",
+        "executionShape": "single_agent",
+        "surface": [
+          "workspace"
+        ],
+        "oneLiner": "Changes PDFs: fills forms, signs, stamps, merges/splits, redacts, protects; renders HTML to PDF. Distinct from document_intake (reads) and content_writer (writes the text).",
+        "sourceHash": "9bdeaf8c675bf4f1",
+        "labeledBy": "single label at creation (no second taxonomy); input_modality file_upload keeps it apart from content_writer on plain writing requests",
+        "labeledAt": "2026-12-18"
+      }
+    },
     "document_intake": {
       "routingGenerated": {
         "mode": "GATHER",
@@ -378,10 +430,10 @@
         "surface": [
           "workspace"
         ],
-        "oneLiner": "Extracts exact text/tables/metadata from binary attachments (PDF/DOCX/XLSX/audio/video/eml/ics); first step for uploads.",
-        "sourceHash": "8318f8f3e126e2ce",
-        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
-        "labeledAt": "2026-09-19"
+        "oneLiner": "Extracts exact text/tables/metadata from binary attachments (PDF/DOCX/XLSX/audio/video/eml/ics); first step for uploads. Changes no PDF (document_editor does).",
+        "sourceHash": "af555de7bfea333b",
+        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated); re-labelled 2026-12-18 when PDF form filling moved to document_editor, verdict unchanged",
+        "labeledAt": "2026-12-18"
       }
     },
     "evidence_analyst": {
@@ -406,7 +458,7 @@
           "workspace"
         ],
         "oneLiner": "Reconciles already-collected evidence into a confirmed/tentative ledger for downstream writers. Hardest GATHER/PRODUCE call: phase-1 map + proposal B read it produce; classified GATHER because the...",
-        "sourceHash": "ccfd4cc24ae42235",
+        "sourceHash": "055ae976faa739ff",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated) — medium confidence",
         "labeledAt": "2026-09-19"
       }
@@ -484,10 +536,10 @@
           "workspace",
           "desktop_host"
         ],
-        "oneLiner": "Generates and EDITS visuals (diffusion/SVG/QR, img2img, ComfyUI, GLB 3D models, 3MF/STL print export, local resize); distinct from image_sourcer(find). Unreachable by any scene.",
-        "sourceHash": "fef0b49b792e31d6",
-        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated); re-labelled 2026-11-11 for the reordered description, verdict unchanged: input stays text, so a flagged turn's step naming it is still redirected to research (a step asking which open model is best for ComfyUI was named for it); re-labelled 2026-11-19 for the photo-editing wording (an uploaded photo whose cars were to be removed was answered \"no tool can do this\"), verdict unchanged: it already PRODUCEs and EDITS images, and input stays text on purpose (an upload's path is handed to it in the task text; a file_upload input would exempt it from the research redirect); re-labelled 2026-11-29 for 3D models (GLB through ComfyUI, from a picture or from words via a picture first), verdict unchanged: the deliverable stays image (the taxonomy has no 3D kind, and a model is a visual the same agent makes), input stays text; re-labelled 2026-11-29 again for model3d_check/model3d_process (repair, print sizing, 3MF/STL/FBX/USDZ/OBJ exports on the Blender worker), verdict unchanged: the deliverable stays image, the risk tier reversible_write (workspace files only); re-labelled 2026-11-29 for the Blender open on the user's computer (model3d_open_in_blender and mcp__blender__* incl. execute_blender_code): riskTier mutating_external and surface desktop_host, because that code can change the user's files; only workflows are gated by the tier, so routing to this agent is unchanged; re-labelled 2026-11-30 for a lead naming images, 3D, ComfyUI and that Blender (the request to open a model in it and show a screenshot went to computer_use_agent), verdict unchanged",
-        "labeledAt": "2026-11-30"
+        "oneLiner": "Generates and EDITS visuals (diffusion/SVG/QR, img2img, short video clips, ComfyUI, GLB 3D models, 3MF/STL print export, local resize); distinct from image_sourcer(find). Unreachable by any scene.",
+        "sourceHash": "c09eeb3ce1d6a382",
+        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated); re-labelled 2026-11-11 for the reordered description, verdict unchanged: input stays text, so a flagged turn's step naming it is still redirected to research (a step asking which open model is best for ComfyUI was named for it); re-labelled 2026-11-19 for the photo-editing wording (an uploaded photo whose cars were to be removed was answered \"no tool can do this\"), verdict unchanged: it already PRODUCEs and EDITS images, and input stays text on purpose (an upload's path is handed to it in the task text; a file_upload input would exempt it from the research redirect); re-labelled 2026-11-29 for 3D models (GLB through ComfyUI, from a picture or from words via a picture first), verdict unchanged: the deliverable stays image (the taxonomy has no 3D kind, and a model is a visual the same agent makes), input stays text; re-labelled 2026-11-29 again for model3d_check/model3d_process (repair, print sizing, 3MF/STL/FBX/USDZ/OBJ exports on the Blender worker), verdict unchanged: the deliverable stays image, the risk tier reversible_write (workspace files only); re-labelled 2026-11-29 for the Blender open on the user's computer (model3d_open_in_blender and mcp__blender__* incl. execute_blender_code): riskTier mutating_external and surface desktop_host, because that code can change the user's files; only workflows are gated by the tier, so routing to this agent is unchanged; re-labelled 2026-11-30 for a lead naming images, 3D, ComfyUI and that Blender (the request to open a model in it and show a screenshot went to computer_use_agent), verdict unchanged; re-labelled 2026-12-21 for video clips (generate_video: text-to-video and a picture animated, through the cluster's video service), verdict unchanged: the taxonomy has no video deliverable, and a clip is the same kind of produced media as a picture; re-labelled 2026-12-21 again for the Videos sentence naming its own video tool (not a ComfyUI job: a video was planned \"per ComfyUI\"), verdict unchanged",
+        "labeledAt": "2026-12-21"
       }
     },
     "image_sourcer": {
@@ -537,7 +589,7 @@
           "remote_infra"
         ],
         "oneLiner": "Mutates external clusters/servers (Terraform/Ansible/k8s/helm). Distinct from ops_triage(read) and devops_coordinator(orchestrates). Brand tags (lint). Unreachable by any scene.",
-        "sourceHash": "d4afda045487e0a5",
+        "sourceHash": "a5b7f3f319d64e07",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
       }
@@ -563,7 +615,7 @@
           "remote_infra"
         ],
         "oneLiner": "Parses log TEXT (journald/nginx/stack traces/container logs) for error clusters/timelines; narrower than ops_triage(whole failing service). Reachable via incident_response only.",
-        "sourceHash": "b00d4db96af41285",
+        "sourceHash": "0320c63eed58aa40",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
       }
@@ -589,7 +641,7 @@
           "user_channel"
         ],
         "oneLiner": "Mailbox triage/search/organize/draft/reply+send (send approval-gated); domain=communication. Distinct from notification_agent(one-way). Unreachable by any scene.",
-        "sourceHash": "a9b17f6f8f51867f",
+        "sourceHash": "dab65f768e555516",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
       }
@@ -615,7 +667,7 @@
           "workspace"
         ],
         "oneLiner": "Action-oriented briefing/handoff packet (status/facts/risks/decisions/owners/next actions); distinct from summarizer(flat TL;DR).",
-        "sourceHash": "cc40fb508acfa082",
+        "sourceHash": "d52f9dbc51d81fec",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
       }
@@ -639,7 +691,7 @@
           "swarm_internal"
         ],
         "oneLiner": "General cross-domain execution coordinator; the default needs_coordination target. Longest prompt (10,178). Overlaps project_planner + the domain coordinators -- descriptions must state the scope b...",
-        "sourceHash": "e216646cacb19b3b",
+        "sourceHash": "20f52a3ff23894ad",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated); re-labelled 2026-11-14 for the web_task_coordinator phrase in its description, verdict unchanged",
         "labeledAt": "2026-11-14"
       }
@@ -717,7 +769,7 @@
           "remote_infra"
         ],
         "oneLiner": "Read-only incident diagnosis; hands the fix to infrastructure_agent/devops_coordinator. Broader than log_analyst. Reachable via incident_response scene.",
-        "sourceHash": "34dc25c74f59f5a8",
+        "sourceHash": "3a50cd13c0529d51",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
       }
@@ -743,7 +795,7 @@
           "workspace"
         ],
         "oneLiner": "Formal source-grounded cited docs from an evidence ledger; never fabricates refs. Distinct from content_writer(marketing) and researcher(gathers).",
-        "sourceHash": "1637dccd89e1a86b",
+        "sourceHash": "806b170a2e0bc485",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
       }
@@ -845,7 +897,7 @@
           "workspace"
         ],
         "oneLiner": "role=planner; phase-1 map: 'produces a plan document; does not execute specialists'. PRODUCE(plan) so 'just give me a plan' dispatches to one agent, not forced coordination; the handoff to mission_...",
-        "sourceHash": "28953fa3679d775d",
+        "sourceHash": "9c1a61c5801bfee4",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated) — medium confidence",
         "labeledAt": "2026-09-19"
       }
@@ -976,7 +1028,7 @@
           "workspace"
         ],
         "oneLiner": "Aggregates pentest findings into a CVSS-ordered report; distinct from general content_writer/paper_author.",
-        "sourceHash": "870d52e76cf43ee4",
+        "sourceHash": "a24aaadbc64eabf9",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
       }
@@ -1002,7 +1054,7 @@
           "external_network"
         ],
         "oneLiner": "The only fresh-discovery web researcher; shares web tools with source_verifier(audits) and image_sourcer(images) -- separated by L1 + deliverable.",
-        "sourceHash": "664f51b87ca0d0dd",
+        "sourceHash": "bad00a1ff40f4bdc",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated); re-labelled 2026-11-11 for comfyui_catalog and 2026-11-14 for single current facts, verdict unchanged",
         "labeledAt": "2026-11-14"
       }
@@ -1054,7 +1106,7 @@
           "external_network"
         ],
         "oneLiner": "Audits an existing draft's claims/citations (fetches URLs to CHECK, not to gather) -> VERIFY. Shares web tools with researcher but audits vs gathers. Reviewer-shaped but not tagged role=reviewer.",
-        "sourceHash": "ed2e654706cce5c8",
+        "sourceHash": "0d63306d8556054b",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
       }
@@ -1080,7 +1132,7 @@
           "external_network"
         ],
         "oneLiner": "Connects to a LIVE Postgres/MySQL/MariaDB (queries/schema/migrations/EXPLAIN); ACT (can mutate), read-heavy so pure-query re-ranks near GATHER via risk_tier. Distinct from data_analyst(files). Reac...",
-        "sourceHash": "1c2f0e32efa8d038",
+        "sourceHash": "b11ba183f9a77b52",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated) — medium confidence",
         "labeledAt": "2026-09-19"
       }
@@ -1106,7 +1158,7 @@
           "workspace"
         ],
         "oneLiner": "Faithful condensation/TL;DR that authors a readable restatement (vs evidence_analyst which organizes evidence); the final merge/report agent in many scenes.",
-        "sourceHash": "c3a3f7ef3b9d3768",
+        "sourceHash": "31f7eed25618e088",
         "labeledBy": "idcm-merge (two independent taxonomies, adjudicated)",
         "labeledAt": "2026-09-19"
       }

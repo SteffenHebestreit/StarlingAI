@@ -75,12 +75,21 @@ export interface HubConnection {
   timeoutMs: number;
 }
 
-/** Synthesises `text` with `voice` (WAV). */
+/**
+ * Synthesises `text` with `voice` (WAV). `signal` ends the request when nobody waits for it any more;
+ * whether the engine then stops is the service's matter (docs/api.md, Multimodal).
+ *
+ * `stream` asks for a saved voice's sound while it is still being made. A service that does not know
+ * the field answers with the whole clip. An engine voice has no such field: /api/tts streams by itself
+ * where the engine can.
+ */
 export async function requestHubSpeech(input: HubConnection & {
   text: string;
   language: string | undefined;
   voice?: HubVoice;
   speed?: number;
+  stream?: boolean;
+  signal?: AbortSignal;
 }): Promise<Response> {
   // A reply read aloud: only to a speech service the model-endpoint policies allow.
   assertSpeechEndpointAllowed(input.baseUrl);
@@ -91,9 +100,10 @@ export async function requestHubSpeech(input: HubConnection & {
       const form = new FormData();
       form.append("text", input.text);
       form.append("lang", lang);
+      if (input.stream) form.append("stream", "true");
       return fetchWithTimeout(
         upstreamUrl(input.baseUrl, `/api/providers/qwen3/saved-voices/${encodeURIComponent(voiceId)}/tts`),
-        { method: "POST", headers: upstreamHeaders(input.apiKey), body: form },
+        { method: "POST", headers: upstreamHeaders(input.apiKey), body: form, signal: input.signal },
         input.timeoutMs,
       );
     };
@@ -102,7 +112,7 @@ export async function requestHubSpeech(input: HubConnection & {
     if (response.ok || response.status >= 500) return response;
     // Refused: the engine may hold a model that speaks no saved voice (a CustomVoice one, loaded for a
     // built-in speaker). Load one that does and ask once more; otherwise the refusal stands as it came.
-    const retry = await loadSavedVoiceModel(input, voiceId, switchesSeen).catch(() => false);
+    const retry = await loadSavedVoiceModel(input, voiceId, switchesSeen, input.signal).catch(() => false);
     if (!retry) return response;
     await response.body?.cancel();
     return speak();
@@ -121,6 +131,7 @@ export async function requestHubSpeech(input: HubConnection & {
         ...(input.voice?.kind === "engine" && input.voice.voice ? { voice: input.voice.voice } : {}),
         ...(input.speed !== undefined ? { speed: input.speed } : {}),
       }),
+      signal: input.signal,
     },
     input.timeoutMs,
   );

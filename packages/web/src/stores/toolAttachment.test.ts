@@ -26,3 +26,30 @@ describe("a tool's saved file in the chat", () => {
     expect(buildToolAttachment("comfyui_run", { outputPath: "generated/comfyui/robot.fbx", contentType: "application/octet-stream" })?.previewMode).toBe("download");
   });
 });
+
+// generate_video's clip plays in the chat, with its first frame as the poster until it is played.
+describe("a generated clip in the chat", () => {
+  const meta = {
+    outputPath: "generated/video-1.mp4",
+    filename: "video-1.mp4",
+    contentType: "video/mp4",
+    previewMode: "video",
+    bytes: 2_400_000,
+    posterDataUrl: "data:image/jpeg;base64,/9j/AA==",
+  };
+
+  it("is a video with its poster", () => {
+    expect(buildToolAttachment("generate_video", meta)).toMatchObject({
+      filename: "video-1.mp4", contentType: "video/mp4", previewMode: "video", size: 2_400_000,
+      posterDataUrl: "data:image/jpeg;base64,/9j/AA==", sourceTool: "generate_video",
+    });
+  });
+
+  it("knows an MP4 by its name when no type came with it", () => {
+    expect(buildToolAttachment("write_file", { outputPath: "clips/fox.mp4" })).toMatchObject({ contentType: "video/mp4", previewMode: "video" });
+  });
+
+  it("takes only a picture as the poster", () => {
+    expect(buildToolAttachment("generate_video", { ...meta, posterDataUrl: "javascript:alert(1)" })?.posterDataUrl).toBeUndefined();
+  });
+});

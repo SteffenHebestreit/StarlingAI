@@ -21,7 +21,7 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildReceptionistMessages, classifyFrontDesk, receptionistEscalated } from "../agent/receptionist.js";
+import { askFrontDesk, classifyFrontDesk, receptionistEscalated } from "../agent/receptionist.js";
 import { getReceptionistPersonaLines } from "../agent/receptionist-policy.js";
 import { defaultReplyLanguage } from "../agent/reply-language.js";
 import { resolveRoutingTierProvider } from "../agent/routing-tier-provider.js";
@@ -107,12 +107,15 @@ export async function labelFastLane(provider: ChatProvider, message: string): Pr
     ...(settings?.confidenceAttemptMaxChars !== undefined ? { confidenceMaxChars: settings.confidenceAttemptMaxChars } : {}),
   });
   if (!gate.fastLane) return undefined;
-  const messages = buildReceptionistMessages(message, {
-    personaLines: getReceptionistPersonaLines(),
-    confidenceAttempt,
-    defaultLanguage: defaultReplyLanguage(),
+  const reply = await askFrontDesk(message, {
+    complete: async (messages) => (await provider.complete(messages, [], AbortSignal.timeout(30_000))).content ?? "",
+    promptOptions: {
+      personaLines: getReceptionistPersonaLines(),
+      confidenceAttempt,
+      defaultLanguage: defaultReplyLanguage(),
+    },
+    maxChars: settings?.maxResponseChars ?? 400,
   });
-  const reply = (await provider.complete(messages, [], AbortSignal.timeout(30_000))).content ?? "";
   return receptionistEscalated(reply, confidenceAttempt) ? "task" : "small_talk";
 }
 

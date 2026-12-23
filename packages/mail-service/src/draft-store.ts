@@ -79,7 +79,9 @@ export class DraftStore {
       const existing = state.drafts[id];
       if (!existing) return null;
       const now = new Date().toISOString();
-      const updated: DraftRecord = { ...existing, status: "sent", updatedAt: now, sentAt: now };
+      // The files went out with the mail; the record keeps what they were, not their bytes.
+      const attachments = existing.attachments?.map(({ contentBase64: _sent, ...kept }) => kept);
+      const updated: DraftRecord = { ...existing, ...(attachments ? { attachments } : {}), status: "sent", updatedAt: now, sentAt: now };
       state.drafts[id] = updated;
       return updated;
     });

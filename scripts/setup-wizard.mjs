@@ -194,6 +194,12 @@ async function main() {
     if (!env.SAI_COMPUTER_REMOTE_TOKEN) {
       env.SAI_COMPUTER_REMOTE_TOKEN = randomBytes(32).toString("base64url"); changed = true; ok("Generated SAI_COMPUTER_REMOTE_TOKEN");
     }
+    if (!env.SAI_PDF_MCP_TOKEN) {
+      env.SAI_PDF_MCP_TOKEN = randomBytes(32).toString("base64url"); changed = true; ok("Generated SAI_PDF_MCP_TOKEN");
+    }
+    if (!env.SAI_CALC_MCP_TOKEN) {
+      env.SAI_CALC_MCP_TOKEN = randomBytes(32).toString("base64url"); changed = true; ok("Generated SAI_CALC_MCP_TOKEN");
+    }
     // Object-store (bundled SeaweedFS) secret — rotate off the shipped dev default and keep
     // SeaweedFS's own credential file in sync with the gateway's SAI_S3_* env.
     if (!env.SAI_S3_SECRET_ACCESS_KEY || env.SAI_S3_SECRET_ACCESS_KEY === "starlingai-dev-secret") {

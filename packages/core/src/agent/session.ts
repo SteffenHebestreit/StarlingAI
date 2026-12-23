@@ -33,6 +33,7 @@ import {
 } from "./session-redis.js";
 
 import { PRODUCT } from "../product/index.js";
+import { CALCULATION_RETURNED_MARKER } from "./calculator.js";
 import { midTurnUserMessages, startsTurn } from "./turn-boundary.js";
 import { attachmentEntryKey, extractArtifactsFromMetadata } from "./artifact-metadata.js";
 import { currentChatRequestId } from "../runtime/request-context.js";
@@ -49,6 +50,7 @@ const TRANSIENT_TURN_SYSTEM_PREFIXES = [
   // finish a plan the turn boundary had already cleared.
   "[CONTINUE PLAN]",
   "[USER RESPONSE REQUIRED]",
+  CALCULATION_RETURNED_MARKER,
   "[DELEGATION FAILED]",
   "[USER INTERACTION OWNERSHIP]",
   // Per-turn document-RAG context (engram excerpts for the current message).
@@ -201,7 +203,7 @@ export interface SessionTranscriptAttachment {
   relativePath?: string;
   externalUrl?: string;
   contentType?: string;
-  previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "mermaid" | "website" | "model" | "download";
+  previewMode?: "image" | "html" | "pdf" | "text" | "markdown" | "json" | "audio" | "video" | "mermaid" | "website" | "model" | "download";
   size?: number;
   isDirectory?: boolean;
   title?: string;
@@ -1004,6 +1006,11 @@ export class AgentSession {
 
     splitSteeredTurns(transcript);
     return interleaveProgressMessages(transcript, this.progressMessages, this.id);
+  }
+
+  /** The digest of the turns the history no longer holds, "" while it holds them all. */
+  getEarlierSummary(): string {
+    return this.earlierSummary;
   }
 
   private maybeTrimHistory(): void {
@@ -2261,7 +2268,7 @@ ${personalityGuidance}
 - assistant_personality_view and assistant_personality_update are reserved for durable voice guidance. Use them only for personality changes, never for safety policy or authorization changes.${intentRoutingRules}
 - Maximum 5 delegate_to_agent calls per turn. Use them deliberately, but do not stop early when one more specialist call is clearly needed.
 - Maximum 1 create_ephemeral_agent call per turn, and only when existing agents are clearly insufficient.
-- Simple questions that don't need external data must be answered directly — do NOT delegate.
+- Simple questions that need neither external data nor a calculation must be answered directly — do NOT delegate. A number that has to be worked out comes from calculator, however easy it is.
 - Once you have enough information from delegations, STOP calling tools and write your final answer.
 - Do NOT call list_agents every turn — prefer search_agents for routing. Call list_agents(query) when you need to browse several candidates at once — it requires a query and searches semantically.
 - Do NOT call search_workflows repeatedly for the same request. One discovery pass is enough before choosing run_workflow or agent orchestration.

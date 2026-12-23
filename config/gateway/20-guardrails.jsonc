@@ -10,9 +10,12 @@
     // Flip to "enforce" after calibrating on receipt telemetry.
     "effectContracts": "shadow",
     // Did the person ask for this step? Browser clicks that submit, webhooks and gated tools under
-    // --auto are checked against the person's own words; SHADOW records the verdict (audit
-    // consent_check) and blocks nothing. Flip to "enforce" once the verdicts read right.
-    "consentCheck": "shadow",
+    // --auto are checked against the person's own words (audit consent_check). ENFORCE: a step no
+    // message covers goes to the person on an approval card, --auto included, or is refused where
+    // nobody can be asked; a profile note no message states stays in the workspace, unconfirmed.
+    // Shadow let mail_send_draft go out under --auto although the person had asked to see the
+    // result first (session 2e243cb6). "shadow" records the verdict and blocks nothing.
+    "consentCheck": "enforce",
     // Web pages, mail, MCP results and other outside content reach the model marked as data.
     "untrustedContentFrame": true
   }
