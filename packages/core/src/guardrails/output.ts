@@ -5,7 +5,7 @@
 import { getGuardrails } from "./store.js";
 import { credentialStoreRevision, getCredential, listCredentialNames } from "../credentials/store.js";
 import { getConfig } from "../config/loader.js";
-import { isSecretConfigKey, isSecretReference } from "../gateway/config-secrets.js";
+import { isCredentialConfigPath, isCredentialFieldName, isSecretReference } from "../config/credential-fields.js";
 import { getExtensionGuardrailHooks, type OutputCheckContext, type OutputSurface } from "../extension/index.js";
 
 export interface OutputScanResult {
@@ -51,9 +51,11 @@ const SECRET_PATTERNS: SecretPattern[] = [
 // effectively zero false-positive risk, so this runs unconditionally (even when
 // the format scan is config-disabled): leaking our own credentials is never OK.
 
-// Env-var NAMES whose value is a secret worth redacting. Value must also clear a
-// minimum length so short/non-secret config (ports, "true", model ids) is untouched.
-const SECRET_ENV_NAME_RE = /(SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|PRIVATE[_-]?KEY|API[_-]?KEY|APIKEY|ACCESS[_-]?KEY|_KEY$|CREDENTIAL|AUTH)/i;
+// Env-var NAMES whose value is a secret worth redacting, and in the config the names of an MCP
+// server's variables and of headers (Authorization, X-Api-Key, Cookie). Value must also clear a
+// minimum length so short/non-secret config (ports, "true", model ids) is untouched. An author is
+// nobody's secret: GIT_AUTHOR_NAME is how a git server is told who commits.
+const SECRET_ENV_NAME_RE = /(SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|PRIVATE[_-]?KEY|API[_-]?KEY|APIKEY|ACCESS[_-]?KEY|[_-]KEY$|CREDENTIAL|AUTH(?!ORS?(?:[_-]|$))|^COOKIE$)/i;
 const MIN_SECRET_VALUE_LEN = 8;
 /**
  * Names that LOOK secret to SECRET_ENV_NAME_RE but hold an IDENTIFIER, not a
@@ -69,8 +71,16 @@ const MIN_SECRET_VALUE_LEN = 8;
  * eval fixture failing on `echo hello_starlingai` -> `hello_[REDACTED:secret]`.
  */
 const IDENTIFIER_ENV_NAME_RE = /(^|_)(ACCESS_KEY_ID|KEY_ID|CLIENT_ID|TENANT_ID|APP_ID|USER_ID|ACCOUNT_ID)$/i;
-// Values that match a secret-looking env name but are obviously not secrets.
-const NON_SECRET_VALUES = new Set(["true", "false", "none", "null", "undefined", "changeme", "disabled", "enabled", "default"]);
+// Values that match a secret-looking env name but are obviously not secrets, and the placeholders the
+// shipped configuration holds where a credential goes, which anybody can read there: the key LM Studio
+// ignores, and the password of the desktop that listens on localhost only. Taken as a secret, the last
+// one would be cut out of the product's own name in every answer.
+const NON_SECRET_VALUES = new Set(["true", "false", "none", "null", "undefined", "changeme", "disabled", "enabled", "default", "lm-studio", "starling"]);
+
+/** Whether an environment variable's or a header's name says that its value is a secret. */
+function isSecretName(name: string): boolean {
+  return SECRET_ENV_NAME_RE.test(name) && !IDENTIFIER_ENV_NAME_RE.test(name); // an identifier is no credential
+}
 
 let _secretValuesCache: string[] | null = null;
 
@@ -85,8 +95,7 @@ function collectSecretValues(): string[] {
     const v = value.trim();
     if (v.length < MIN_SECRET_VALUE_LEN) continue;
     if (NON_SECRET_VALUES.has(v.toLowerCase())) continue;
-    if (IDENTIFIER_ENV_NAME_RE.test(name)) continue; // identifier, not a credential
-    if (SECRET_ENV_NAME_RE.test(name)) values.add(v);
+    if (isSecretName(name)) values.add(v);
   }
   _secretValuesCache = [...values].sort((a, b) => b.length - a.length);
   return _secretValuesCache;
@@ -104,7 +113,7 @@ export function refreshSecretValueCache(): void {
  * OAuth token sets, `secret:` values).
  */
 const NON_SECRET_STORE_ENTRY = /:(?:username|loginUrl|urls|selectors|notes|allowedUsers)$/;
-/** Inside a JSON value kept in the store (a token set, a channel's settings): the fields that are secrets. */
+/** Inside a JSON value kept in the store (a token set, a channel's settings): the fields that are secrets, beside the config's credential names. */
 const SECRET_JSON_FIELD = /token|secret|password|passwd|passphrase|api_?key|private/i;
 
 /** The secret strings in one stored or configured value: the value itself, or a JSON value's secret fields. */
@@ -118,7 +127,7 @@ function addSecretStrings(value: unknown, into: Set<string>, field?: string): vo
         return;
       } catch { /* not JSON: the string is the secret */ }
     }
-    if (field === undefined || SECRET_JSON_FIELD.test(field)) into.add(text);
+    if (field === undefined || SECRET_JSON_FIELD.test(field) || isCredentialFieldName(field)) into.add(text);
     return;
   }
   if (Array.isArray(value)) {
@@ -128,14 +137,23 @@ function addSecretStrings(value: unknown, into: Set<string>, field?: string): vo
   }
 }
 
-/** Keys typed into the dashboard live in the config in plain text (gateway/config-secrets.ts masks them on the way out). */
-function addConfigSecrets(value: unknown, into: Set<string>, depth = 0): void {
-  if (depth > 12 || !value || typeof value !== "object") return;
+/** What a header says before its secret: "Bearer <token>". */
+const AUTH_SCHEME = /^\s*(?:Bearer|Basic|Token)\s+/i;
+
+/**
+ * The config holds keys in plain text, typed into the dashboard or written in a shard. Its credential
+ * fields count (config/credential-fields.ts). Of a header map and an MCP server's environment only what
+ * is named like a secret does: the rest are settings (Accept: application/json, NODE_ENV=production),
+ * and a value taken here is cut out of every answer that holds it.
+ */
+function addConfigSecrets(value: unknown, into: Set<string>, path: readonly string[] = []): void {
+  if (path.length > 12 || !value || typeof value !== "object") return;
   for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === "string") {
-      if (isSecretConfigKey(key)) addSecretStrings(entry, into, key);
-    } else {
-      addConfigSecrets(entry, into, depth + 1);
+    const at = [...path, key];
+    if (typeof entry !== "string") {
+      addConfigSecrets(entry, into, at);
+    } else if (isCredentialFieldName(key) || (isSecretName(key) && isCredentialConfigPath(at))) {
+      addSecretStrings(entry.replace(AUTH_SCHEME, ""), into);
     }
   }
 }

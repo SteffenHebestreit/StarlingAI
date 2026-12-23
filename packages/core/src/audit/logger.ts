@@ -6,12 +6,15 @@ import { randomUUID } from "node:crypto";
 import type { AuditEvent, AuditEventType } from "./schema.js";
 import { childLogger } from "../logger.js";
 import { scanOutput } from "../guardrails/output.js";
+import { isCredentialFieldName } from "../config/credential-fields.js";
 
 import { PRODUCT } from "../product/index.js";
 
 const log = childLogger("audit");
-// Exact/word-boundary sensitive names only. Do NOT match generic substrings
-// such as `promptTokens` / `completionTokens`, which are safe numeric telemetry.
+// Exact/word-boundary sensitive names only, whatever they hold. Do NOT match generic substrings
+// such as `promptTokens` / `completionTokens`, which are safe numeric telemetry. A TEXT under a name
+// the config counts as a credential (webhookKey, bearerToken, clientSecret, x-api-key:
+// config/credential-fields.ts) is withheld too; a number or a switch named so is not one.
 const SENSITIVE_AUDIT_KEY = /^(?:authorization|cookie|password|passwd|pwd|passphrase|secret|token|api[_-]?(?:key|token)|apikey|credential|credentials|private[_-]?key|access[_-]?key|auth(?:orization)?|.*(?:_secret|_token|_password|_credential|_api_key|_private_key))$/i;
 
 /**
@@ -58,6 +61,7 @@ function looksLikeInlinePayload(value: string): boolean {
 
 export function sanitizeAuditData(value: unknown, key = "", siblingPath?: string): unknown {
   if (SENSITIVE_AUDIT_KEY.test(key)) return "[REDACTED:sensitive-field]";
+  if (typeof value === "string" && value !== "" && isCredentialFieldName(key)) return "[REDACTED:sensitive-field]";
   if (typeof value === "string" && looksLikeInlinePayload(value)) {
     return summarizeInlinePayload(value, siblingPath);
   }

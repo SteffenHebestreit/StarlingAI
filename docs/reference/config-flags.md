@@ -63,7 +63,7 @@ Every public schema field, where it is declared, and how many production files r
 | `balancedModel` | packages/core/src/config/schemas/multimodal.ts:109 | 1 |
 | `balancedTimeoutMs` | packages/core/src/config/schemas/multimodal.ts:111 | 1 |
 | `baseUrl` | packages/core/src/config/schema.ts:90 | 77 |
-| `bearerToken` | packages/core/src/config/schema.ts:847 | 5 |
+| `bearerToken` | packages/core/src/config/schema.ts:847 | 6 |
 | `bestOfTwoDeliverables` | packages/core/src/config/schemas/orchestration.ts:708 | 1 |
 | `blendMode` | packages/core/src/config/schemas/retrieval.ts:40 | 4 |
 | `blockOn` | packages/core/src/config/schema.ts:1509 | 1 |
@@ -93,7 +93,7 @@ Every public schema field, where it is declared, and how many production files r
 | `clamdPort` | packages/core/src/config/schema.ts:683 | 2 |
 | `clampSubAgentTimeoutToParent` | packages/core/src/config/schemas/orchestration.ts:596 | 4 |
 | `clientId` | packages/core/src/config/schema.ts:594 | 6 |
-| `clientSecret` | packages/core/src/config/schema.ts:596 | 6 |
+| `clientSecret` | packages/core/src/config/schema.ts:596 | 7 |
 | `cloudFallback` | packages/core/src/config/schema.ts:137 | 7 |
 | `command` | packages/core/src/config/schema.ts:910 | 79 |
 | `completes` | packages/core/src/config/schema.ts:1131 | 17 |
@@ -107,7 +107,7 @@ Every public schema field, where it is declared, and how many production files r
 | `confidenceDemotion` | packages/core/src/config/schemas/retrieval.ts:141 | 1 |
 | `confidenceMinScoreGap` | packages/core/src/config/schemas/retrieval.ts:147 | 1 |
 | `confidenceMinTopRerank` | packages/core/src/config/schemas/retrieval.ts:155 | 1 |
-| `config` | packages/core/src/config/schema.ts:1467 | 374 |
+| `config` | packages/core/src/config/schema.ts:1467 | 375 |
 | `configRemovals` | packages/core/src/config/schema.ts:2083 | 3 |
 | `configureTimeoutMs` | packages/core/src/config/schemas/multimodal.ts:266 | 1 |
 | `consentCheck` | packages/core/src/config/schema.ts:1496 | 1 |
@@ -223,7 +223,7 @@ Every public schema field, where it is declared, and how many production files r
 | `guidanceScale` | packages/core/src/config/schemas/multimodal.ts:115 | 7 |
 | `guildIds` | packages/core/src/config/schemas/channels.ts:42 | 5 |
 | `harnessLab` | packages/core/src/config/schema.ts:1748 | 2 |
-| `headers` | packages/core/src/config/schema.ts:942 | 123 |
+| `headers` | packages/core/src/config/schema.ts:942 | 124 |
 | `helmBinary` | packages/core/src/config/schema.ts:1320 | 1 |
 | `hideAccessSecrets` | packages/core/src/config/schema.ts:1452 | 1 |
 | `hint` | packages/core/src/config/schema.ts:1800 | 55 |
@@ -379,7 +379,7 @@ Every public schema field, where it is declared, and how many production files r
 | `password` | packages/core/src/config/schema.ts:1027 | 56 |
 | `passwordHash` | packages/core/src/config/schema.ts:537 | 6 |
 | `passwordSelector` | packages/core/src/config/schema.ts:1031 | 5 |
-| `path` | packages/core/src/config/schemas/decisions.ts:130 | 382 |
+| `path` | packages/core/src/config/schemas/decisions.ts:130 | 383 |
 | `pattern` | packages/core/src/config/schema.ts:1651 | 78 |
 | `patterns` | packages/core/src/config/schema.ts:1561 | 35 |
 | `pdf` | packages/core/src/config/schemas/render.ts:18 | 39 |
@@ -624,7 +624,7 @@ Every public schema field, where it is declared, and how many production files r
 | `voiceSamplePath` | packages/core/src/config/schemas/multimodal.ts:58 | 5 |
 | `voiceSampleText` | packages/core/src/config/schemas/multimodal.ts:59 | 5 |
 | `watchFingerprints` | packages/core/src/config/schemas/models.ts:136 | 4 |
-| `webhookKey` | packages/core/src/config/schema.ts:1576 | 11 |
+| `webhookKey` | packages/core/src/config/schema.ts:1576 | 12 |
 | `webhookUrl` | packages/core/src/config/schema.ts:1218 | 1 |
 | `windowMs` | packages/core/src/config/schema.ts:355 | 8 |
 | `workspaceAccess` | packages/core/src/config/schema.ts:1183 | 6 |

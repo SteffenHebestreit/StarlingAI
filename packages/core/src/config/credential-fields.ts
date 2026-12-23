@@ -3,13 +3,14 @@
  *
  * The config assistant refuses a change that sets one and leaves them out of its snapshot
  * (agent/config-assistant-proposals.ts, agent/config-assistant.ts), the effective-config printout
- * redacts them (scripts/print-effective-config.ts), and the gateway's lists mask them
- * (gateway/config-secrets.ts maskCredentialValues). There were three lists of names, and each missed
- * fields another had.
+ * redacts them (scripts/print-effective-config.ts), the gateway's lists mask them
+ * (gateway/config-secrets.ts maskCredentialValues), the output scanner cuts their values out of
+ * answers and tool results (guardrails/output.ts), and the audit log withholds a text under such a
+ * name (audit/logger.ts). Each kept a list of names of its own, and each missed fields another had.
  *
  * - A field holds a credential when its name ENDS in a credential word: apiKey, embeddingApiKey,
- *   botToken, inboundBearerToken, clientSecret, imapPassword, privateKey, credentials. Matched
- *   anywhere in the name, "token" caught maxTokens and "password" passwordHash. The singular
+ *   botToken, inboundBearerToken, clientSecret, imapPassword, privateKey, credentials, X-Api-Key.
+ *   Matched anywhere in the name, "token" caught maxTokens and "password" passwordHash. The singular
  *   `credential` is not one: mcp.servers.<id>.personalMeta.<key>.credential names an entry of the
  *   credential store.
  * - webhookKey (a scene's and a job trigger's) is one by its own name.
@@ -28,7 +29,7 @@
 /** A field path in the config: object keys, and an array entry by its index. */
 export type ConfigPath = readonly (string | number)[];
 
-const CREDENTIAL_NAME = /(?:secret|password|token|api_?key|private_?key|access_?key|credentials)$/i;
+const CREDENTIAL_NAME = /(?:secret|password|token|api[_-]?key|private[_-]?key|access[_-]?key|credentials)$/i;
 
 /** Credential fields whose names end in no credential word. */
 const CREDENTIAL_NAMES = new Set(["webhookkey"]);
