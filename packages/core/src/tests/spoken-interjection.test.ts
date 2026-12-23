@@ -68,7 +68,7 @@ describe("the question", () => {
       'A moment before, the person had said: "Warte kurz."',
       'Picked up: "ja mach"',
     ].join("\n"));
-    expect(approvalUser({ text: "nein", approval: "" })).toBe('The assistant asked on the screen, not aloud.\nPicked up: "nein"');
+    expect(approvalUser({ text: "nein", approval: "" })).toBe('The assistant did not ask aloud; its question and the two buttons are on the screen in front of the person.\nPicked up: "nein"');
   });
 
   it("keeps the end of a long answer, where a question to the person stands", () => {
@@ -194,7 +194,7 @@ describe("words said while an approval is waited for", () => {
       if (messages[0]!.content === APPROVAL_SYSTEM) read = messages[1]!.content;
       return { content: messages[0]!.content === APPROVAL_SYSTEM ? "REFUSE" : "MESSAGE" };
     }))).toBe("refuse");
-    expect(read).toContain("on the screen, not aloud");
+    expect(read).toContain("did not ask aloud");
   });
 });
 

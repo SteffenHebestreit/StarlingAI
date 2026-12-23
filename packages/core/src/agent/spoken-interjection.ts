@@ -155,7 +155,7 @@ export function approvalUser({ text, approval, before }: Pick<Interjection, "tex
   const asked = oneLine(approval ?? "").slice(0, REQUEST_CHARS);
   const earlier = before && oneLine(before).slice(-SAYING_CHARS);
   return [
-    asked ? `The assistant asked: ${JSON.stringify(asked)}` : "The assistant asked on the screen, not aloud.",
+    asked ? `The assistant asked: ${JSON.stringify(asked)}` : "The assistant did not ask aloud; its question and the two buttons are on the screen in front of the person.",
     ...(earlier ? [`A moment before, the person had said: ${JSON.stringify(earlier)}`] : []),
     `Picked up: ${JSON.stringify(oneLine(text))}`,
   ].join("\n");
