@@ -560,6 +560,16 @@ export const chatText = {
   micLost: (l: TurnLanguage) => pick(l,
     "The microphone is gone — it was unplugged, or the browser no longer allows it. The conversation has ended.",
     "Das Mikrofon ist weg — es wurde abgezogen, oder der Browser erlaubt es nicht mehr. Das Gespräch ist beendet."),
+  approvalNotTaken: (l: TurnLanguage) => pick(l,
+    "Your spoken answer came too late: the approval had run out or was given already.",
+    "Die gesprochene Antwort kam zu spät: Die Freigabe war abgelaufen oder schon beantwortet."),
+  /** Under an approval while the conversation is on. */
+  approvalBySpeech: (l: TurnLanguage) => pick(l,
+    "You can say yes or no to this once it has been read out.",
+    "Sobald sie vorgelesen ist, reicht dafür auch ein gesprochenes Ja oder Nein."),
+  approvalNeedsClick: (l: TurnLanguage) => pick(l,
+    "This needs a click. You can turn it down by voice.",
+    "Dafür ist ein Klick nötig. Ablehnen geht auch mit der Stimme."),
   micInUse: (l: TurnLanguage) => pick(l, "The microphone is in use", "Das Mikrofon wird gerade verwendet"),
 
   // ── Recording and the wake word: the status line and the card ────────────────────────────

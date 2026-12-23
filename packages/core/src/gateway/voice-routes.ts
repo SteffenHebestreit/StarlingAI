@@ -73,8 +73,8 @@ async function jsonObject(c: Context): Promise<Record<string, unknown> | undefin
 
 export function registerVoiceRoutes(app: Hono): void {
   // POST /api/voice/interjection — words picked up while the assistant speaks or works: a listener's
-  // sound, a halt, or a message (agent/spoken-interjection.ts). It decides nothing itself: the page
-  // goes on speaking, stops, or sends the words by the usual ways.
+  // sound, a halt, a message, or the answer to an approval (agent/spoken-interjection.ts). It decides
+  // nothing itself: the page goes on speaking, stops, or sends the words or the answer by the usual ways.
   app.post("/api/voice/interjection", async (c) => {
     const authorization = c.req.header("Authorization");
     const token = extractBearerToken(authorization);
@@ -89,6 +89,9 @@ export function registerVoiceRoutes(app: Hono): void {
     const sessionId = voiceId(body["sessionId"]);
     const saying = typeof body["saying"] === "string" ? body["saying"].trim() : "";
     const before = typeof body["before"] === "string" ? body["before"].trim() : "";
+    const request = typeof body["request"] === "string" ? body["request"].trim() : "";
+    // Empty for an approval that is asked for on the screen only.
+    const approval = typeof body["approval"] === "string" ? body["approval"].trim() : undefined;
 
     // The same two checks a steered message gets (/api/sessions/:sessionId/steer): these words may
     // become one, and the model call is recorded under the session they name.
@@ -109,6 +112,8 @@ export function registerVoiceRoutes(app: Hono): void {
       during,
       ...(saying ? { saying } : {}),
       ...(before ? { before } : {}),
+      ...(request ? { request } : {}),
+      ...(approval !== undefined ? { approval } : {}),
       ...(sessionId ? { sessionId } : {}),
       signal: c.req.raw.signal,
     });

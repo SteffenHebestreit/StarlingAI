@@ -41,6 +41,7 @@ import { currentEffortProfile, effectiveOrchestration, effectiveSubAgentTurnSloM
 import { getToolsAsLLMDefs, executeTool, normalizeToolCall, toolCallIdentity, type ToolContext, type SwarmState, type ToolResult } from "../tools/registry.js";
 import type { Identity } from "../runtime/accounts.js";
 import { getToolTier, isToolAllowed, requiresApproval, requiresSandbox } from "../guardrails/tool-tiers.js";
+import { isWantedDifferently } from "../guardrails/spoken-approval.js";
 import {
   CALCULATION_NUDGE,
   CALCULATION_TOOL,
@@ -3005,10 +3006,12 @@ export interface SubAgentToolFailure {
   /** The call did nothing because the person said no (a Skip): listed as their choice, not as a
    *  failure. Set from the result's own flag (isDeclinedByUser), never from its text. */
   declinedByUser?: true;
-  /** The tool asked the agent back before doing anything (`heldBack` in the result's metadata, as
-   *  generate_video does about its tier). Taken off the list when a later call of the tool succeeds:
+  /** The call came back before it did anything (`heldBack` in the result's metadata): the tool asked
+   *  the agent, as generate_video does about its tier, or the person wants it differently (then
+   *  `wantedDifferently` as well). Taken off the list when a later call of the tool succeeds:
    *  that call was the answer, and nothing failed. */
   heldBack?: true;
+  wantedDifferently?: true;
 }
 
 /**
@@ -8725,10 +8728,12 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           toolFailures.push({
             agent: opts.agentName,
             tool: tc.name,
-            error: firstToolErrorLine(result),
+            // Its text speaks to this run of a message that follows, which the orchestrator would look for.
+            error: isWantedDifferently(result.metadata) ? "Not done: the user wanted it differently." : firstToolErrorLine(result),
             ...(target ? { target } : {}),
             ...(isDeclinedByUser(result.metadata) ? { declinedByUser: true as const } : {}),
             ...(result.metadata?.["heldBack"] === true ? { heldBack: true as const } : {}),
+            ...(isWantedDifferently(result.metadata) ? { wantedDifferently: true as const } : {}),
           });
         }
         // A question the tool put before doing anything is answered by the call that then succeeds. Left
@@ -8738,9 +8743,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           for (let index = toolFailures.length - 1; index >= 0; index -= 1) {
             const failure = toolFailures[index];
             if (failure?.heldBack && failure.tool === tc.name && failure.agent === opts.agentName) {
-              // One answer for one question: of two clips asked about, the one never called again stays listed.
+              // One answer for one question: of two clips asked about, the one never called again stays
+              // listed. A person who changed their mind twice has got what they want with the last one.
+              const changed = failure.wantedDifferently === true;
               toolFailures.splice(index, 1);
-              break;
+              if (!changed) break;
             }
           }
         }

@@ -61,6 +61,17 @@ describe("POST /api/voice/interjection", () => {
     expect(state.judged[1]).toEqual({ text: "für zwei Personen", during: "work", before: "Such mir ein Zelt.", signal: expect.any(AbortSignal) });
   });
 
+  it("hands on what they had asked for and the approval waited for, an empty one too", async () => {
+    await post(path, { text: "ja", during: "work", request: " Erinnere mich an die Probe. ", approval: " Ich möchte etwas einplanen. Darf ich? " });
+    await post(path, { text: "nein", during: "work", request: "  ", approval: "" });
+    await post(path, { text: "nein", during: "work", request: 7, approval: { ok: true } });
+    expect(state.judged).toEqual([
+      { text: "ja", during: "work", request: "Erinnere mich an die Probe.", approval: "Ich möchte etwas einplanen. Darf ich?", signal: expect.any(AbortSignal) },
+      { text: "nein", during: "work", approval: "", signal: expect.any(AbortSignal) },
+      { text: "nein", during: "work", signal: expect.any(AbortSignal) },
+    ]);
+  });
+
   it("needs no session and no last words", async () => {
     expect((await post(path, { text: "stopp", during: "work" })).status).toBe(200);
     expect(state.judged[0]).toEqual({ text: "stopp", during: "work", signal: expect.any(AbortSignal) });

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick, reactive, ref } from "vue";
 import type { SpeechTiming } from "./speechPlayer";
-import type { ConversationPhase } from "./voiceConversation";
+import type { SpokenApproval } from "./approvalQuestion";
+import type { ConversationPhase, Interjection as Kind } from "./voiceConversation";
 import type { Utterance, VoiceCaptureEvents } from "./voiceCapture";
 
 /**
@@ -10,7 +11,6 @@ import type { Utterance, VoiceCaptureEvents } from "./voiceCapture";
  */
 
 type Message = { id: string; role: "user" | "assistant"; content: string; language?: string; steps?: Array<{ id: string; kind: "tool" | "note"; name: string }>; progress?: boolean; blocked?: boolean };
-type Kind = "backchannel" | "stop" | "quiet" | "message";
 
 const world = vi.hoisted(() => ({
   heard: [] as string[],
@@ -80,10 +80,13 @@ function invent() {
     currentSessionId: "s-1" as string | null,
     currentSessionTranscriptLoading: false,
     liveProgress: null as null | { text: string; kind: string },
-    pendingApproval: null as null | { approvalId: string },
+    pendingApproval: null as null | { approvalId: string; spokenApproval?: SpokenApproval },
+    clickedApproval: null as string | null,
+    /** Whether the server takes an answer to it. */
+    approvalTaken: true,
     pendingInputRequest: null as null | { inputId: string; question: string; choices?: string[] },
     sessionUserInputs: [] as Array<{ inputId: string }>,
-    pendingIntervention: null,
+    pendingIntervention: null as null | { reasonCode: string },
     transcripts: {} as Record<string, { text: string; language?: string; confidence?: number }>,
     kind: "message" as Kind,
     /** A verdict that is still to come. */
@@ -93,11 +96,19 @@ function invent() {
     summarizeForSpeech: async () => { calls.push("summary"); return "Die Kurzfassung."; },
     warmSpeech: async () => 0,
     transcribeAudio: async (audio: Blob) => gateway.transcripts[await audio.text()] ?? { text: await audio.text(), language: "de" },
-    interpretInterjection: async ({ text, during, saying, before }: { text: string; during: string; saying?: string; before?: string }) => {
+    /** What the last words were judged by, beside themselves. */
+    judgedBy: {} as { request?: string; approval?: string },
+    interpretInterjection: async ({ text, during, saying, before, ...judgedBy }: { text: string; during: string; saying?: string; before?: string; request?: string; approval?: string }) => {
+      gateway.judgedBy = judgedBy;
       calls.push(`interpret ${during} "${text}" over "${saying ?? ""}"${before ? ` after "${before}"` : ""}`);
       return await gateway.meaning ?? gateway.kind;
     },
     respondInput: async (id: string, text: string) => { calls.push(`answer ${id} ${text}`); gateway.pendingInputRequest = null; return true; },
+    respondApproval: async (id: string, approved: boolean, how: { spoken?: boolean; differently?: boolean } = {}) => {
+      calls.push(`${approved ? "approve" : "refuse"} ${id} ${Object.keys(how).join(" ")}`);
+      if (gateway.approvalTaken) gateway.pendingApproval = null;
+      return gateway.approvalTaken;
+    },
     cancelTurn: async () => { calls.push("cancel"); gateway.isLoading = false; },
     reportVoiceTiming: async (sessionId: string | null, timing: Record<string, unknown>) => { gateway.timings.push({ sessionId, ...timing }); },
   });
@@ -897,15 +908,212 @@ describe("while a turn runs", () => {
     expect(t.calls).toEqual(["answer q1 Vormittag"]);
   });
 
-  it("never answers an approval by voice", async () => {
+  it("gives no approval by voice that needs a click, and sends them to the screen", async () => {
+    const t = await talking();
+    await t.say("Schick die Mail ab");
+    t.gateway.pendingApproval = { approvalId: "p1" };
+    await t.pass(1_100);
+    expect(t.voice.approvalBySpeech.value).toBe(false);
+    world.heard.length = 0;
+    t.gateway.kind = "approve";
+    await t.say("Freigeben");
+    expect(t.gateway.judgedBy).toEqual({ request: "Schick die Mail ab", approval: "" });
+    expect(t.calls.filter((call) => /^(?:answer|approve|refuse)/.test(call))).toEqual([]);
+    expect(world.heard.join(" ")).toMatch(/Bildschirm/);
+  });
+
+  it("refuses such a one by voice", async () => {
     const t = await talking();
     await t.say("Schick die Mail ab");
     t.gateway.pendingApproval = { approvalId: "p1" };
     await t.pass(1_100);
     world.heard.length = 0;
-    await t.say("Ja, mach das");
-    expect(t.calls.filter((call) => call.startsWith("answer"))).toEqual([]);
-    expect(world.heard.join(" ")).toMatch(/Bildschirm/);
+    t.gateway.kind = "refuse";
+    await t.say("Nein, doch nicht");
+    expect(t.calls.at(-1)).toBe("refuse p1 spoken");
+    expect(world.heard).toEqual(["Gut, dann lasse ich das."]);
+  });
+
+  describe("with an approval that may be given by voice", () => {
+    const REMINDER = { approvalId: "p1", spokenApproval: { kind: "once", task: "Erinnere an die Probe.", at: "2026-11-13T08:00:00.000Z", inMinutes: 20 } } as const;
+    /** As the voice says it. */
+    const CONTENT = "Ich möchte etwas einplanen, in zwanzig Minuten, Erinnere an die Probe.";
+
+    async function asked(hold?: string) {
+      const t = await talking();
+      await t.say("Erinnere mich an die Probe");
+      await t.pass(3_000);
+      world.heard.length = 0;
+      if (hold) world.holding.add(hold);
+      t.gateway.pendingApproval = REMINDER;
+      await t.pass(1_100);
+      return t;
+    }
+
+    it("reads out what it would do, and takes the yes", async () => {
+      const t = await asked();
+      expect(world.heard.join(" ")).toBe(`${CONTENT} Darf ich?`);
+      expect(t.voice.approvalBySpeech.value).toBe(true);
+      // Once, however long it waits.
+      await t.pass(5_000);
+      expect(world.heard.join(" ")).toBe(`${CONTENT} Darf ich?`);
+      world.heard.length = 0;
+      t.gateway.kind = "approve";
+      await t.say("Freigeben");
+      expect(t.gateway.judgedBy).toEqual({ request: "Erinnere mich an die Probe", approval: "Ich möchte etwas einplanen, in 20 Minuten: Erinnere an die Probe. Darf ich?" });
+      expect(t.calls.at(-1)).toBe("approve p1 spoken");
+      expect(world.heard).toEqual(["Gut, mache ich."]);
+      expect(t.voice.approvalBySpeech.value).toBe(false);
+    });
+
+    it("does not take a yes said into the reading, and takes the one after it", async () => {
+      const t = await asked(CONTENT);
+      expect(world.clip?.text).toBe(CONTENT);
+      t.gateway.kind = "approve";
+      await t.say("Ja");
+      expect(t.calls.filter((call) => call.startsWith("approve"))).toEqual([]);
+      expect(world.clip?.paused).toBe(false);
+      world.clip!.end();
+      await t.pass();
+      expect(world.heard.at(-1)).toBe("Darf ich?");
+      await t.say("Ja");
+      expect(t.calls.at(-1)).toBe("approve p1 spoken");
+    });
+
+    it("takes a yes said over the question at its end", async () => {
+      const t = await asked("Darf ich?");
+      expect(world.clip?.text).toBe("Darf ich?");
+      t.gateway.kind = "approve";
+      await t.say("Ja");
+      expect(t.calls.at(-1)).toBe("approve p1 spoken");
+    });
+
+    it("reads it again when the reading was silenced before its end and they say yes", async () => {
+      const t = await asked(CONTENT);
+      t.voice.stopSpeaking();
+      await t.pass();
+      world.heard.length = 0;
+      world.holding.clear();
+      t.gateway.kind = "approve";
+      await t.say("Ja");
+      expect(t.calls.filter((call) => call.startsWith("approve"))).toEqual([]);
+      await t.pass(1_100);
+      expect(world.heard.join(" ")).toBe(`${CONTENT} Darf ich?`);
+    });
+
+    it("reads it when the conversation is begun again after its reading was cut off", async () => {
+      const t = await asked(CONTENT);
+      await t.voice.toggleConversation();
+      world.holding.clear();
+      await t.voice.toggleConversation();
+      await t.pass();
+      world.heard.length = 0;
+      await t.pass(1_100);
+      expect(world.heard.join(" ")).toBe(`${CONTENT} Darf ich?`);
+    });
+
+    it("reads it once an answer that was read again in between has ended", async () => {
+      const t = await talking();
+      await t.say("Wie wird das Wetter?");
+      await t.answer(PROSE);
+      await t.say("Erinnere mich an die Probe");
+      await t.pass(3_000);
+      world.holding.add(CONTENT);
+      t.gateway.pendingApproval = REMINDER;
+      await t.pass(1_100);
+      expect(world.clip?.text).toBe(CONTENT);
+      world.holding.clear();
+      void t.voice.replay();
+      await t.pass();
+      expect(world.heard.at(-1)).toBe("Am Nachmittag wird es windig.");
+      world.heard.length = 0;
+      await t.pass(5_000);
+      expect(world.heard.join(" ")).toBe(`${CONTENT} Darf ich?`);
+    });
+
+    it("says nothing else while it is open: a yes to that would give it", async () => {
+      const t = await asked();
+      world.heard.length = 0;
+      t.gateway.liveProgress = { text: "Die Noten sind gefunden.", kind: "step" };
+      await t.pass(3_000);
+      expect(world.heard).toEqual([]);
+      // Answered, the turn goes on, and a notice that stays on the screen does not silence it.
+      t.gateway.pendingApproval = null;
+      t.gateway.pendingIntervention = { reasonCode: "approval_required" };
+      t.gateway.liveProgress = { text: "Der Weg ist gefunden.", kind: "step" };
+      await t.pass(3_000);
+      expect(world.heard.join(" ")).toContain("Der Weg ist gefunden.");
+    });
+
+    it("reads it again after a word of theirs about it, which the turn gets", async () => {
+      const t = await asked();
+      world.heard.length = 0;
+      await t.say("Welche Probe meinst du?");
+      expect(t.sent.at(-1)?.text).toBe("Welche Probe meinst du?");
+      await t.pass(3_000);
+      expect(world.heard.join(" ")).toContain(`${CONTENT} Darf ich?`);
+      // From now on that belongs to what they asked for.
+      t.gateway.kind = "refuse";
+      await t.say("Lass es");
+      expect(t.gateway.judgedBy.request).toBe("Erinnere mich an die Probe\nWelche Probe meinst du?");
+    });
+
+    it("hands on what is to be different, and refuses it as it is", async () => {
+      const t = await asked();
+      t.gateway.kind = "change";
+      await t.say("Lieber in einer Stunde");
+      expect(t.sent.at(-1)?.text).toBe("Lieber in einer Stunde");
+      expect(t.calls.at(-1)).toBe("refuse p1 spoken differently");
+    });
+
+    it("is not given when no voice could be made for it: nobody heard what it is for", async () => {
+      const t = await talking();
+      await t.say("Erinnere mich an die Probe");
+      await t.pass(3_000);
+      t.gateway.streamSpeech = () => Promise.reject(new Error("The speech service is down"));
+      t.gateway.pendingApproval = REMINDER;
+      await t.pass(1_100);
+      t.gateway.kind = "approve";
+      await t.say("Ja");
+      expect(t.calls.filter((call) => call.startsWith("approve"))).toEqual([]);
+    });
+
+    it("stops being read when it is answered on the page", async () => {
+      const t = await asked(CONTENT);
+      t.gateway.pendingApproval = null;
+      await t.pass();
+      expect(world.clip).toBeNull();
+      expect(world.heard).toEqual([CONTENT]);
+    });
+
+    it("is one for the screen when it cannot be said in full, or nothing is to be said while it works", async () => {
+      const t = await talking();
+      await t.say("Erinnere mich an die Probe");
+      t.gateway.pendingApproval = { approvalId: "p1", spokenApproval: { ...REMINDER.spokenApproval, task: "Lies https://example.com/liste vor." } };
+      await t.pass(1_100);
+      expect(t.voice.approvalBySpeech.value).toBe(false);
+      expect(world.heard.join(" ")).not.toContain("example");
+      t.voice.speechUpdates.value = "off";
+      t.gateway.pendingApproval = { ...REMINDER, approvalId: "p2" };
+      await t.pass(1_100);
+      expect(t.voice.approvalBySpeech.value).toBe(false);
+      expect(world.heard.join(" ")).not.toContain(CONTENT);
+    });
+
+    it("tells them when their answer came too late", async () => {
+      const t = await asked();
+      t.gateway.approvalTaken = false;
+      // It runs out while their words are judged: the page is told so before the answer goes out.
+      let judged!: (kind: Kind) => void;
+      t.gateway.meaning = new Promise((resolve) => { judged = resolve; });
+      world.heard.length = 0;
+      await t.say("Freigeben");
+      t.gateway.pendingApproval = null;
+      judged("approve");
+      await t.pass(1_000);
+      expect(world.heard.join(" ")).toBe("Das ist nicht angekommen. Warum, steht auf dem Bildschirm.");
+      expect(t.voice.notice.value).toMatch(/zu spät|too late/);
+    });
   });
 
   it("adds what is said to the turn, marked as spoken in case it opens the next one", async () => {

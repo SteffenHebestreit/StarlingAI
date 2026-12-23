@@ -9,6 +9,9 @@
  *   "mhm", a cough or its own voice from the loudspeaker lets it go on where it was, "stop" ends it,
  *   anything else is the next message, sent with what they had heard of the answer.
  * - Speaking while a turn runs answers its question, stops it, silences it, or is added to it.
+ * - An approval the turn waits for is refused by a spoken no, whatever it is for. A spoken yes gives it
+ *   only when it is one that may be given by voice and all of it had been read out before they spoke.
+ *   Either waits until they have nothing more under way: "yes", and after a breath "but at ten".
  *
  * Utterances are taken one after the other: the next one waits for the one before it. By the time one
  * is understood the turn may have ended, asked something or been followed by more words, so each is
@@ -23,7 +26,11 @@ import type { SpeechSnapshot, Utterance } from "./voiceCapture";
 export type ConversationPhase = "off" | "listening" | "hearing" | "transcribing" | "thinking" | "speaking";
 
 /** What something said over the assistant's voice or its work amounts to (core agent/spoken-interjection.ts). */
-export type Interjection = "backchannel" | "stop" | "quiet" | "message";
+export const INTERJECTIONS = ["backchannel", "stop", "quiet", "message", "approve", "refuse", "change", "cancel"] as const;
+export type Interjection = (typeof INTERJECTIONS)[number];
+
+/** What the person says to an approval: yes, no, or not like this but the way they say. */
+export type ApprovalAnswer = Extract<Interjection, "approve" | "refuse" | "change">;
 
 export interface Transcript {
   text: string;
@@ -79,6 +86,24 @@ export interface WordsOver {
   saying: string;
   /** What the person had said a moment before, which this may be the rest of. */
   before: string;
+  /** The approval the turn waits for: they may be answering it. */
+  approval?: string;
+}
+
+/** What the turn waits on the person for. */
+export interface OpenQuestion {
+  id: string;
+  /** "spoken": anything said answers it. "approval": see ApprovalAnswer. "screen": it is answered on the page only (a settings card). */
+  kind: "spoken" | "approval" | "screen";
+  /**
+   * They know what it asks: something of it was heard, or questions are not read out. Of an approval
+   * all of what would be done was heard: only then does a yes count.
+   */
+  known: boolean;
+  /** An approval a spoken yes may give. */
+  bySpeech?: boolean;
+  /** It is being read out now, held or not. */
+  reading?: boolean;
 }
 
 export interface ConversationPorts {
@@ -102,11 +127,9 @@ export interface ConversationPorts {
   };
   turn: {
     running(): boolean;
-    /**
-     * The question the turn waits on; "screen" for one that is only answered on the page (an approval, a
-     * settings card). It is known once something of it was heard, or when questions are not read out.
-     */
-    question(): { id: string; kind: "spoken" | "screen"; known: boolean } | null;
+    question(): OpenQuestion | null;
+    /** They have answered this approval on the page. */
+    clicked(approvalId: string): boolean;
   };
   /** Sends a message that opens a turn. False when it did not go out, for which the page says why. */
   submit(text: string, context: SubmitContext): Promise<boolean>;
@@ -114,11 +137,15 @@ export interface ConversationPorts {
   addToTurn(text: string): Promise<boolean>;
   /** False when the answer came too late. */
   answer(questionId: string, text: string): Promise<boolean>;
+  /** False when it was not taken: it had run out, or needs a click. */
+  answerApproval(approvalId: string, answer: ApprovalAnswer): Promise<boolean>;
+  /** Reads the turn's question out once more. */
+  askAgain(questionId: string): void;
   stopTurn(): Promise<void>;
   /** The turn works on without saying how far it is. */
   quietTurn(): void;
-  /** Marks something on the page or in sound: heard, taken into the running turn, only on the screen, failed. */
-  signal(kind: "heard" | "added" | "onScreen" | "failed", detail?: string): void;
+  /** Marks something on the page or in sound: heard, taken into the running turn, approved, refused, only on the screen, failed. */
+  signal(kind: "heard" | "added" | "approved" | "refused" | "onScreen" | "failed", detail?: string): void;
   onPhase(phase: ConversationPhase): void;
   now(): number;
 }
@@ -221,6 +248,8 @@ interface Begun {
   question: string | null;
   /** The turn had a question to be read: what was heard over then was that, and no answer. */
   asked: boolean;
+  /** The approval the turn waited for, and whether a yes to it counts. */
+  approval: { id: string; known: boolean } | null;
 }
 
 /** An utterance that has ended. */
@@ -246,6 +275,10 @@ export class VoiceConversation {
   private queue: Promise<void> = Promise.resolve();
   /** What had been heard of an answer the person silenced, until they say what they want instead. */
   private silencedAt: string | null = null;
+  /** The approval a yes was heard to that the recogniser was not sure of. */
+  private doubtedYes: string | null = null;
+  /** Their yes or no to an approval, given once they have nothing more under way. */
+  private answered: { id: string; answer: "approve" | "refuse" } | null = null;
   /** The last thing they said that went to the assistant, and when it did: from then on the voice is silent. */
   private lastMessage: { text: string; endedAt: number; takenAt: number } | null = null;
   /** From start() to stop(): what the microphone of an earlier one still reports is nobody's. */
@@ -330,7 +363,7 @@ export class VoiceConversation {
    */
   changeChat(): void {
     if (!this.microphone) return;
-    if (this.begun) this.begun = { at: this.begun.at, overlap: null, during: null, question: null, asked: false };
+    if (this.begun) this.begun = { at: this.begun.at, overlap: null, during: null, question: null, asked: false, approval: null };
     this.held = false;
     this.forget();
     this.settle();
@@ -342,6 +375,8 @@ export class VoiceConversation {
     this.pending = 0;
     this.queue = Promise.resolve();
     this.silencedAt = null;
+    this.doubtedYes = null;
+    this.answered = null;
     this.lastMessage = null;
   }
 
@@ -375,6 +410,10 @@ export class VoiceConversation {
    * they have nothing more under way. Something said after a "mhm" decides over the voice itself.
    */
   private settle(): void {
+    if (this.answered && !this.userHasFloor) {
+      this.enqueue((signal) => this.giveAnswer(signal));
+      return;
+    }
     if (this.held && !this.userHasFloor) {
       this.held = false;
       this.ports.voice.goOn();
@@ -413,7 +452,8 @@ export class VoiceConversation {
       overlap: speaking === null ? null : { heard: voice.heard(), at },
       during: speaking === "reply" ? "reply" : working ? "work" : null,
       question: question?.kind === "spoken" && question.known ? question.id : null,
-      asked: question?.kind === "spoken",
+      asked: question?.kind === "spoken" || question?.bySpeech === true,
+      approval: question?.kind === "approval" ? { id: question.id, known: question.known } : null,
     };
     this.sync();
   }
@@ -453,12 +493,17 @@ export class VoiceConversation {
       return;
     }
     if (!begun.overlap) this.ports.signal("heard");
+    const endedAt = this.ports.now();
+    const said: Said = { ...begun, utterance, early, endedAt, speechEndedAt: this.silentSince ?? endedAt };
+    this.enqueue((signal) => this.takeUtterance(said, signal));
+  }
+
+  /** Does `work` once what came before it is dealt with. It never rejects. */
+  private enqueue(work: (signal: AbortSignal) => Promise<void>): void {
     this.pending += 1;
     this.sync();
     const { signal } = this.chat;
-    const endedAt = this.ports.now();
-    const said: Said = { ...begun, utterance, early, endedAt, speechEndedAt: this.silentSince ?? endedAt };
-    this.queue = this.queue.then(() => this.takeUtterance(said, signal)).then(() => {
+    this.queue = this.queue.then(() => work(signal)).then(() => {
       if (signal.aborted) return;
       this.pending -= 1;
       this.settle();
@@ -475,7 +520,10 @@ export class VoiceConversation {
       if (!transcript || (overlap && isEcho(transcript.text, overlap, said.speechEndedAt))) return;
       await this.act(transcript, said, signal);
     } catch (error) {
-      if (!signal.aborted) this.ports.signal("failed", error instanceof Error ? error.message : String(error));
+      if (signal.aborted) return;
+      // Something was said after their yes, and nobody knows what.
+      this.takeBackYes();
+      this.ports.signal("failed", error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -494,7 +542,7 @@ export class VoiceConversation {
   }
 
   /** Does what the words ask for. Whatever does not silence the held voice lets it go on afterwards. */
-  private async act({ text, language }: Transcript, said: Said, signal: AbortSignal): Promise<void> {
+  private async act({ text, language, confidence }: Transcript, said: Said, signal: AbortSignal): Promise<void> {
     const { voice, turn } = this.ports;
     const { overlap, endedAt, speechEndedAt } = said;
     const heard = overlap?.heard ?? "";
@@ -525,13 +573,28 @@ export class VoiceConversation {
     }
 
     // A question of the turn's they had not heard a word of was not what they spoke over. It is still to be read.
-    const unheardQuestion = question?.kind === "spoken" && said.during === "reply" && !heard;
+    const unheardQuestion = (question?.kind === "spoken" || question?.bySpeech === true) && said.during === "reply" && !heard;
     // Nor was a voice that a message of theirs had already ended: they speak to what came of that message.
     const ended = this.lastMessage !== null && said.at < this.lastMessage.takenAt;
     const during = said.during === "reply" && !unheardQuestion && !ended ? "reply" : "work";
     const before = during === "work" && this.lastMessage && said.at - this.lastMessage.endedAt < BEFORE_MS ? this.lastMessage.text : "";
-    const meaning = await this.ports.interpret({ text, during, saying: ended ? "" : heard, before }, signal);
+    // One that came up only while they spoke is not what they were speaking of.
+    const approval = question?.kind === "approval" && question.id === said.approval?.id ? question : null;
+    const meaning = await this.ports.interpret({ text, during, saying: ended ? "" : heard, before, ...(approval ? { approval: approval.id } : {}) }, signal);
     if (signal.aborted || meaning === "backchannel") return;
+    if (approval && (meaning === "approve" || meaning === "refuse" || meaning === "change")) {
+      const sure = confidence === undefined || confidence >= DOUBTFUL_CONFIDENCE;
+      await this.takeApproval(meaning, text, note, { ...approval, known: said.approval!.known, sure }, signal);
+      return;
+    }
+    this.doubtedYes = null;
+    if (meaning === "cancel") {
+      // Everything is called off, the approval with it.
+      this.answered = null;
+      this.silence();
+      if (turn.running()) await this.ports.stopTurn();
+      return;
+    }
     if (meaning === "quiet") {
       // The turn may have ended meanwhile: its answer is not the talking they are tired of.
       if (!turn.running()) return;
@@ -539,6 +602,8 @@ export class VoiceConversation {
       this.ports.quietTurn();
       return;
     }
+    // A yes they go on from with something else is asked for once more. A no stays one.
+    const tookBack = this.takeBackYes();
     const unread = voice.waiting();
     // What they had heard of the answer that ends here, if one does.
     const heardReply = unread ? "" : during === "reply" && !said.asked ? heard : null;
@@ -550,6 +615,8 @@ export class VoiceConversation {
         return;
       }
       this.silence();
+      // "Wait a moment": the turn waits for them as it is. A halt would have been a no, or a cancel.
+      if (approval) return;
       // Over an answer, one read again while the next is worked on included, they have heard enough of it.
       if (turn.running()) {
         if (during === "work") await this.ports.stopTurn();
@@ -564,8 +631,77 @@ export class VoiceConversation {
       text,
       { ...context, ...(cutAt !== null ? { heardReply: cutAt } : {}) },
       signal,
-      question?.kind === "screen" ? "onScreen" : "added",
+      question?.kind === "screen" || (question?.kind === "approval" && !question.bySpeech && !this.answered) ? "onScreen" : "added",
     );
+    // It is still open, and what they said may have been a question about it. One that is about to be
+    // read for the first time is not begun twice.
+    if (approval?.bySpeech && !this.answered && !tookBack && !(unheardQuestion && !unread) && !signal.aborted) this.ports.askAgain(approval.id);
+  }
+
+  /** Whether they had said yes to an approval that is not given yet: it is asked for once more. */
+  private takeBackYes(): boolean {
+    if (this.answered?.answer !== "approve") return false;
+    this.ports.askAgain(this.answered.id);
+    this.answered = null;
+    return true;
+  }
+
+  /** Answers an approval with what they said to it. */
+  private async takeApproval(
+    answer: ApprovalAnswer, text: string, note: () => void,
+    { id, bySpeech, known, reading, sure }: OpenQuestion & { sure: boolean }, signal: AbortSignal,
+  ): Promise<void> {
+    if (answer === "approve") {
+      // "Yes. Go ahead."
+      if (this.answered?.answer === "approve") return;
+      this.answered = null;
+      if (!bySpeech) {
+        this.silence();
+        this.ports.signal("onScreen");
+        return;
+      }
+      // Over the reading: it goes on, and they can say yes once they have heard it.
+      if (!known && reading) return;
+      // Not heard in full, or hardly understood: it is read once more. The second such yes in a row is one.
+      if (!known || (!sure && this.doubtedYes !== id)) {
+        if (known) this.doubtedYes = id;
+        this.ports.askAgain(id);
+        return;
+      }
+    }
+    else this.doubtedYes = null;
+    this.silence();
+    note();
+    if (answer !== "change") {
+      this.answered = { id, answer };
+      return;
+    }
+    // A no that came before it stays one when the turn does not get what is to be different.
+    const refused = this.answered?.answer === "refuse" ? this.answered : null;
+    this.answered = null;
+    // First the words, so that the turn finds them when the refusal lets it go on.
+    if (!await this.ports.addToTurn(text)) {
+      if (!signal.aborted) this.answered = refused;
+      this.ports.signal("failed");
+      return;
+    }
+    await this.ports.answerApproval(id, answer);
+    if (!signal.aborted) this.ports.signal("added");
+  }
+
+  private async giveAnswer(signal: AbortSignal): Promise<void> {
+    const { answered } = this;
+    if (!answered) return;
+    this.answered = null;
+    // The server is asked even when the page shows another one by now, or none: this one may still
+    // wait there, and if it has run out they have to be told.
+    if (!this.ports.turn.running() || this.ports.turn.clicked(answered.id)) return;
+    try {
+      const taken = await this.ports.answerApproval(answered.id, answered.answer);
+      if (!signal.aborted) this.ports.signal(!taken ? "failed" : answered.answer === "approve" ? "approved" : "refused");
+    } catch (error) {
+      if (!signal.aborted) this.ports.signal("failed", error instanceof Error ? error.message : String(error));
+    }
   }
 
   /** To the running turn when there is one by now, else as a message of its own. */

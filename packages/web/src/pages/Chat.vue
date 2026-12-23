@@ -462,6 +462,9 @@
             with these arguments:
           </p>
           <pre class="approval-banner__args">{{ JSON.stringify(gateway.pendingApproval.args, null, 2) }}</pre>
+          <p v-if="voiceConversationMode" class="approval-banner__copy">
+            {{ approvalBySpeech ? chatText.approvalBySpeech(uiLanguage) : chatText.approvalNeedsClick(uiLanguage) }}
+          </p>
           <div class="approval-banner__actions">
             <button @click="approveAction(true)" class="btn-grad approval-banner__button">
               {{ chatText.approve(uiLanguage) }}
@@ -2758,6 +2761,7 @@ const {
   micLevel,
   recording: recordingState,
   notice: voiceNotice,
+  approvalBySpeech,
 } = voice;
 
 const showMultimodalStatus = computed(() =>

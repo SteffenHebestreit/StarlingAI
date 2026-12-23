@@ -15,6 +15,8 @@ import { isToolDisabled, resolveToolGroup } from "./groups.js";
 import { getConfig } from "../config/loader.js";
 import { logAudit } from "../audit/logger.js";
 import { consentGate } from "../guardrails/consent-check.js";
+import { spokenApprovalOf, WANTED_DIFFERENTLY_METADATA, WantedDifferently, type SpokenApproval } from "../guardrails/spoken-approval.js";
+import { owningChatSessionId, rootSessionOf } from "../agent/session-ids.js";
 import { enforceAfterToolCall, enforceBeforeToolCall } from "./enforcement-hooks.js";
 import { transformInboundToolArguments } from "../providers/llm-boundary.js";
 import { policyAdmitsRole } from "../gateway/route-policies.js";
@@ -47,6 +49,11 @@ export interface ToolHandler {
    * arguments alone. The call itself still runs with its arguments.
    */
   approvalView?: (args: Record<string, unknown>, context: ToolContext) => Promise<Record<string, unknown> | undefined>;
+  /**
+   * What this call would do, when a spoken yes may approve it; undefined for a call that is approved on
+   * the screen. Asked only for the tools guardrails/spoken-approval.ts names.
+   */
+  spokenApproval?: (args: Record<string, unknown>) => SpokenApproval | undefined | Promise<SpokenApproval | undefined>;
   /**
    * E20: Free-form description used only for embedding-based rerank.
    * When unset the reranker falls back to `description`.  Use this to add
@@ -179,6 +186,8 @@ export interface ApprovalRequest {
   humanInLoopStep: boolean;
   /** Why a person is asked when the tool alone would not ask: the consent check found no message of theirs that covers the step. */
   reason?: string;
+  /** What the call would do, when a spoken yes may approve it (guardrails/spoken-approval.ts). */
+  spokenApproval?: SpokenApproval;
 }
 
 /** Callbacks made by autoApprovingCallback: their yes is no person's (guardrails/consent-check.ts). */
@@ -1069,6 +1078,13 @@ async function toolCallAuthorizerRefusal(
  * user "I cannot switch models"; with it 0 and 0 (2026-11-08).
  */
 const USER_DECLINED = "It was not done. Do not ask for it again in this turn or look for another way to do it: tell the user it was not done.";
+/** The same after a no that came with what is to be different: those words are on their way to the turn. */
+const USER_WANTS_IT_DIFFERENT = "It was not done. What is to be different they have said in a message that follows this result: do it the way they say there.";
+/**
+ * And for a run that does not read those words, because its caller does: a piece of a fan-out
+ * (agent/steering-checkpoint.ts), and whatever runs inside a workflow, whose session is one of its own.
+ */
+const USER_TOLD_THE_CALLER = "It was not done. The user wants it different, and whoever gave you this task has their words and may send you a note. Do not ask for it again as it was: without such a note, report that it was not done.";
 
 function formatApprovalWait(timeoutMs: number): string {
   if (timeoutMs % 60_000 === 0) return `${timeoutMs / 60_000} min`;
@@ -1365,7 +1381,11 @@ export async function executeTool(
 
   if (asksApprovalCallback) {
     if (context.approvalCallback) {
+      // A step a scene declares, one the consent check asks about, one that reaches somebody else and
+      // one with an approval policy are approved on the screen, whatever the tool.
       const automatic = autoApprovingCallbacks.has(context.approvalCallback);
+      const screenOnly = automatic || sceneRequiresApproval || consentAsks || effectDemandsApproval || def.approval !== undefined;
+      const spokenApproval = screenOnly ? undefined : await spokenApprovalOf(handler, args);
       let approved: boolean;
       // One that approves by itself passes these on to the person (autoApprovingCallback).
       if (!automatic || sceneRequiresApproval || consentAsks) context.onPersonAsked?.();
@@ -1373,6 +1393,7 @@ export async function executeTool(
         approved = await context.approvalCallback(name, shownArgs, {
           humanInLoopStep: sceneRequiresApproval || consentAsks,
           ...(consent.kind === "ask_person" ? { reason: consent.question } : {}),
+          ...(spokenApproval ? { spokenApproval } : {}),
         });
       } catch (err) {
         // The approval callback may reject for two reasons:
@@ -1380,6 +1401,16 @@ export async function executeTool(
         //   2. Explicit user denial — message includes "denied by user"
         // Propagate the rejection message directly so interventions.ts can classify it.
         const message = err instanceof Error ? err.message : `Tool '${name}' approval failed`;
+        // Neither: the call comes back changed. Like a question the tool puts back, it is no failure.
+        if (err instanceof WantedDifferently) {
+          const toldTheCaller = context._steeringCheckpointOwned || rootSessionOf(context.sessionId) !== owningChatSessionId(context.sessionId);
+          return {
+            success: false,
+            output: "",
+            error: `${message}. ${toldTheCaller ? USER_TOLD_THE_CALLER : USER_WANTS_IT_DIFFERENT}`,
+            metadata: { ...WANTED_DIFFERENTLY_METADATA },
+          };
+        }
         return {
           success: false,
           output: "",

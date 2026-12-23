@@ -318,6 +318,15 @@ Steps 2 and 4 come before the approval gate, so nobody is asked to approve a cal
 
 A standalone scene worker (`scene-worker-main.ts`) reads its config and the account registry once, when it starts, and loads the core extensions then, as the gateway does: their roles, credential backend, tools, guardrails and hooks (`authorizeToolCall`, `authorizeAgentRun`) hold for its jobs too. In a split deployment it checks a job's owner against the builtin accounts as they were then: a demotion or a deletion reaches queued jobs once the worker restarts. A builtin account holding an extension's role runs its jobs there with that role, and an account of an extension's credential backend with the role that store holds when the run starts. An extension that does not load in the worker (its module does not import there, or its manifest is refused) declares no role there, so those jobs fail and their schedules end as after any failed runs ([Roles Nobody Declares](security.md#roles-nobody-declares)).
 
+### Which approvals a spoken yes may give
+
+In a spoken conversation a person can turn down any approval by saying so. A spoken yes is weaker than a click: the microphone picks up whoever is in the room, and the recogniser mishears. It counts only for a call that touches nothing that exists, reaches nobody else and is undone with one sentence:
+
+- **`schedule_task`** of the kind `once`: one later run, whose time is known on the person's clock. The run has nobody to approve a call, so it does nothing that needs an approval.
+- **`calendar_create_event`** for an entry that invites nobody and does not repeat, with a clear time zone. Others may read the calendar it goes into, so its name is read out too, with the account when there are several; without a name, or with one that two calendars share, it stays a click.
+
+The list is hard-coded in `guardrails/spoken-approval.ts`, like the tiers, and an extension's or plugin's tool cannot put itself on it. Even a listed call stays a click when a scene declares it as a `humanInLoopSteps` step, when it demands approval for what it does to others, or when an approval policy names who may grant it. Under `--auto` nothing is read out: the calls are approved without asking, and one the consent check asks about is a click. The page has to have read out all the call would do, in German or English, before the yes counts; of a later run that is its time and its task, not the label it has in the list.
+
 ### Layer 3 — Tool Output Scanner
 
 Runs after a tool returns its result, before the result is passed back to the LLM. Scans for:
