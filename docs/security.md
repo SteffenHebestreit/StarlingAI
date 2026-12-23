@@ -364,6 +364,21 @@ A reverse proxy you put in front of the stack (for TLS, say) buffers in the same
 
 ---
 
+## Proxy and Gateway Read a Path the Same Way
+
+The web container's nginx (`docker/web/nginx.conf`) chooses a location on its own reading of a request path: percent-decoded, `%2F` and `//` as one slash, `.` and `..` resolved. Its `/api/` and `/ws/browser-vnc` locations then hand the gateway the path exactly as the client sent it, and the gateway reads that the WHATWG way (`new URL(req.url, "http://localhost")`): a backslash is a slash, `//` at the start begins a host name, `%2E` is a dot, `%2F` is no slash. Where the two readings differ, a request nginx sends to `/api/` lands on another part of the gateway, past the loopback binding of the gateway's port: `/api/..\a2a/agents/<name>`, `//api/a2a/agents/<name>` and `/api/a%2Fb/../../mcp` reach `/a2a/agents/<name>` and `/mcp`, and the same way `/channels/*`, `/healthz` and `/readyz`.
+
+nginx therefore answers 400, before any location, to a request whose path (the part before `?`) holds
+
+- a backslash (also as `%5C`), a `#`, a space or a control character,
+- a dot segment: `.` or `..`, a dot also as `%2E`, after `/` or `%2F`,
+- an empty first segment: `//` at the start, the second slash also as `%2F`, or
+- a `%2F` in its first segment.
+
+Browsers resolve dot segments themselves and percent-encode the rest, so the dashboard sends no such path. What it can no longer reach is an entry whose ID or key itself holds `\`, or `.` or `..` as a part between slashes: the proxy refuses its path. A `//` further on in a path is let through, since both readings stay under the same location with it (a site login saved by its URL, a doubled slash in a served page). A proxy of your own in front of the gateway's port that forwards paths as sent needs the same four rules (for nginx, copy them from `docker/web/nginx.conf` into each `server` that proxies to the gateway, before its first `location`).
+
+---
+
 ## Security Checklist for Production
 
 - [ ] Confirm `SAI_MASTER_KEY` is set to a randomly generated ≥32-character string. `scripts/setup-wizard.mjs` generates one automatically when it is missing, shorter than 32 chars, or still a template placeholder (such as the `your-256-bit-…` value older `.env.example` files shipped). Before it replaces a placeholder it looks for data already sealed with it (`credentials.enc` or any `*.salt` in the state directories under the repo root, `workspace/`, `packages/core/` (and its `workspace/`) and the home directory, plus `SAI_CRED_STORE`); when it finds some it keeps the placeholder, because a new key could not decrypt that data, and prints how to rotate. A key it replaces is appended to `.starlingai/replaced-master-keys.txt`, so the old value can be put back. Re-running setup while the stack is up: restart it (`pnpm sai start`) before storing any credential, because the running gateway keeps the old key until then. The gateway also warns at boot while a placeholder is in use. `.env.example` leaves the key empty. Verify the value was not copied between environments.
