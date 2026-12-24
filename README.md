@@ -139,7 +139,7 @@ pnpm sai dev web               # start web UI in dev mode
 - **Bounded fan-out** — independent sub-tasks run concurrently over dependency-aware task graphs with per-node fallbacks, but delegation depth and width are capped so one task can never cascade into a runaway swarm.
 - **Plan-first on hard turns** — trivial asks get answered directly; complex ones get a recorded plan (`record_plan`) and a risk-gated verification pass before high-stakes answers ship.
 - **Reusable workflows** — scenes and multi-step jobs are discoverable (`search_workflows`) and executable inline (`run_workflow`), so recurring work isn't replanned from scratch.
-- **Calculated, not guessed** — a loan, a total or a percentage is worked out by a function that is run in a locked-down service, not in the model's head. An answer with a figure that appears in nothing the turn received is checked, and calculated if the model had worked it out itself. ([docs](docker/calc-mcp/README.md))
+- **Calculated, not guessed** — a loan, a total or a percentage is worked out by a function that is run in a locked-down service, not in the model's head, and only the figures its own check covers come back. An answer with a figure that appears in nothing the turn received is checked, and calculated if the model had worked it out itself. ([docs](docker/calc-mcp/README.md))
 
 ### It remembers and improves
 

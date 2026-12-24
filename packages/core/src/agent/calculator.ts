@@ -11,6 +11,22 @@
 export const CALCULATOR_AGENT = "calculator";
 export const CALCULATION_TOOL = "mcp__calc__run_calculation";
 
+/** Begins the service's note about the figures it held back because the program's check() does not cover them. */
+const LEFT_OUT = "\nleft out: ";
+
+/** What a run returned, without that note, which is for the run that can repair the program. Shared as a finding it
+ *  still said "do not state it" of a figure the next run had calculated and checked. */
+export const withoutLeftOutNote = (output: string): string => output.split(LEFT_OUT, 1)[0]!;
+
+/** What a run has calculated: what it returned, and what was put into it, since the answer may name a constant of the
+ *  function (the density of water) the run received nowhere. When figures were held back, the comments and check()
+ *  do not count: there the model had written two of them down, and stated them (2026-12-24). */
+export function calculatedIn(args: Record<string, unknown> | undefined, output: string): unknown[] {
+  if (!output.includes(LEFT_OUT)) return [args, output];
+  const code = String(args?.["code"] ?? "").replace(/^def check\([\s\S]*?(?=^[A-Za-z_@]|$(?![\s\S]))/m, "").replace(/#.*$/gm, "");
+  return [{ ...args, code }, withoutLeftOutNote(output)];
+}
+
 /**
  * Put into the history after a round that only calculated, on a turn that has looked nothing up yet.
  * Unlike [SYNTHESIS REQUIRED] it does not turn away what the model asks for next: a request can need a

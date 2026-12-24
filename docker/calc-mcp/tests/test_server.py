@@ -24,14 +24,18 @@ async def test_result_check_and_errors():
     async with Client(srv.server) as client:
         good = await client.call_tool("run_calculation", {"code": DOUBLE, "inputs": {"a": 21}})
         assert not good.is_error and good.content[0].text == 'result: {\n "double": 42\n}\ncheck: passed'
-        unchecked = await client.call_tool("run_calculation", {"code": "def calculate():\n    return 7"})
-        assert unchecked.content[0].text == "result: 7\ncheck: none was written"
-        vague = await client.call_tool("run_calculation", {"code": "def calculate():\n    return 7\ndef check(result):\n    return 0.0"})
-        assert not vague.is_error and "check: undecided" in vague.content[0].text
+        for lacking, says in (("", "There is no check()"), ("\ndef check(result):\n    return 0.0", "The check undecided: check() returned 0.0"),
+                              ("\ndef check(result):\n    assert result > 0", "check() also passes with a wrong value for the result")):
+            unchecked = await client.call_tool("run_calculation", {"code": f"def calculate():\n    print(7)\n    return 7{lacking}"})
+            assert unchecked.is_error and unchecked.content[0].text.startswith(f"No result. {says}") and "7" not in unchecked.content[0].text
+        waived = await client.call_tool("run_calculation", {"code": "def calculate():\n    return 7\n\ncheck = None"})
+        assert not waived.is_error and waived.content[0].text == "result: 7\ncheck: none was written"
+        part = await client.call_tool("run_calculation", {"code": DOUBLE.replace("a * 2}", "a * 2, 'triple': a * 3}"), "inputs": {"a": 21}})
+        assert not part.is_error and part.content[0].text.startswith('result: {\n "double": 42\n}\ncheck: passed\nleft out: triple. ') and "63" not in part.content[0].text
         wrong = await client.call_tool("run_calculation", {"code": DOUBLE.replace("a * 2", "a * 3"), "inputs": {"a": 1}})
         assert wrong.is_error and wrong.content[0].text.startswith("No result. The check failed")
         lame = await client.call_tool("run_calculation", {"code": DOUBLE.replace("a + a", "a + b"), "inputs": {"a": 1}})
-        assert not lame.is_error and "check: did not run, NameError" in lame.content[0].text and "unchecked" in lame.content[0].text
+        assert lame.is_error and "The check did not run, NameError" in lame.content[0].text and "result:" not in lame.content[0].text
         broken = await client.call_tool("run_calculation", {"code": "def calculate(a):\n    return a / 0", "inputs": {"a": 1}})
         assert broken.is_error and "ZeroDivisionError" in broken.content[0].text and "line 2: return a / 0" in broken.content[0].text
 

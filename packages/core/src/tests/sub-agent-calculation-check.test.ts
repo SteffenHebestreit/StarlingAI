@@ -55,10 +55,11 @@ const DONE = "Das dauert 4,843 Stunden. Angenommen: 4186 J je Kilogramm und Grad
 describe("the calculation check on a specialist's final answer", () => {
   let tempDir = "";
 
-  const writeConfig = (guard: boolean) => {
+  const writeConfig = (guard: boolean, framed: boolean) => {
     writeFileSync(join(tempDir, "starlingai.json"), JSON.stringify({
       workspacePath: tempDir,
       orchestration: { calculationGuard: guard },
+      guardrails: { untrustedContentFrame: framed },
       subAgents: {
         calculator: { description: "Works out numbers.", systemPrompt: "Calculate.", tools: [TOOL], maxIterations: 6 },
         analyst: { description: "Interprets evidence.", systemPrompt: "Interpret.", tools: [TOOL, "web_fetch"], maxIterations: 6 },
@@ -70,8 +71,8 @@ describe("the calculation check on a specialist's final answer", () => {
     process.env["SAI_CONFIG_PATH"] = join(tempDir, "starlingai.json");
   };
 
-  const useGuard = async (guard: boolean) => {
-    writeConfig(guard);
+  const useGuard = async (guard: boolean, framed = false) => {
+    writeConfig(guard, framed);
     vi.resetModules();
     (await import("../config/loader.js")).resetConfigForTests();
   };
@@ -139,7 +140,7 @@ describe("the calculation check on a specialist's final answer", () => {
     routing.code = "def calculate():\n    return {'F1': 4.843 * 60}";
     const known: ToolResult = { ...RAN };
     const ran: ToolResult = { ...RAN, output: "result: {\"F1\": 290.58}\ncheck: none was written" };
-    const results = ({ code }: Record<string, unknown>) => (code === routing.code ? ran : known);
+    const results = ({ code }: Record<string, unknown>) => (String(code).startsWith(routing.code!) ? ran : known);
     const right = `${DONE} Das sind 290,6 Minuten.`;
     expect(await run("calculator", [RUN, answer(right)], { results })).toEqual({ output: right, nudged: 0, calls: 2 });
     expect(rows).toEqual([expect.objectContaining({ type: "figures_beside_calculation", settled: true, confirmed: 1, assumed: 0 })]);
@@ -150,7 +151,7 @@ describe("the calculation check on a specialist's final answer", () => {
   it("the function is written from the order, the person's words and what was returned before, and from nothing else the assistant wrote", async () => {
     routing.code = "def calculate():\n    return {'F1': 4.843 * 60}";
     const ran: ToolResult = { ...RAN, output: "result: {\"F1\": 290.58}\ncheck: none was written" };
-    const results = ({ code }: Record<string, unknown>) => (code === routing.code ? ran : RAN);
+    const results = ({ code }: Record<string, unknown>) => (String(code).startsWith(routing.code!) ? ran : RAN);
     const { shareFinding } = await import("../tools/memory.js");
     await shareFinding("parent-calculator", "heater_offer", "Der Heizstab kostet laut Angebot 389 €.");
     const context = "Assistant: Mit 6 kW waren es 7,264 Stunden.";
@@ -172,6 +173,19 @@ describe("the calculation check on a specialist's final answer", () => {
     completeMock.mockClear();
     expect(await run("calculator", [RUN, answer(right)], { results, turnUserWords: { opening: TASK, midTurn: [] } })).toEqual({ output: right, nudged: 0, calls: 2 });
     expect(routing.asked[1]!.startsWith(`Question:\n${TASK}\n\nWhat the calculation returned:`)).toBe(true);
+  }, 90_000);
+
+  it.each([false, true])("nor from a value a failed check refuted (results in a frame: %s)", async (framed) => {
+    await useGuard(true, framed);
+    routing.code = "def calculate():\n    return {'F1': 4.843 * 60}";
+    const ran: ToolResult = { ...RAN, output: "result: {\"F1\": 290.58}\ncheck: none was written" };
+    const refuted: ToolResult = { success: false, output: "", error: "No result. The check failed. calculate() had returned: {\"hours\": 4.359}", metadata: { programOutputChars: 0 } };
+    const results = ({ code }: Record<string, unknown>) => (String(code).startsWith(routing.code!) ? ran : String(code).includes("4.843") ? RAN : refuted);
+    const wrong = call("c0", TOOL, { code: "def calculate(kg, kw):\n    return {'hours': 0}", inputs: { kg: 750, kw: 9 } });
+    const right = `${DONE} Das sind 290,6 Minuten.`;
+    expect(await run("calculator", [wrong, RUN, answer(right)], { results })).toEqual({ output: right, nudged: 0, calls: 3 });
+    expect(routing.asked[1]).toContain("4.843");
+    expect(routing.asked[1]).not.toContain("4.359");
   }, 90_000);
 
   it("without a run of its own the calculator is sent back, not helped", async () => {
@@ -227,6 +241,26 @@ describe("the calculation check on a specialist's final answer", () => {
     // Another holder is asked about it like about any figure it made up.
     expect((await run("analyst", [RUN, answer(text), answer(DONE)], { result: refuted })).nudged).toBe(1);
   }, 90_000);
+
+  describe("a figure the service held back, since the program's check() does not cover it", () => {
+    const NOTE = "left out: cost_eur. check() also passes with a wrong value there. If the answer needs it, let check() reach it another way too, from the given values, and run it again; do not state it otherwise.";
+
+    it("is not the run's because a comment or check() names it", async () => {
+      const code = "def calculate(kg, kw):\n    water = 4186\n    return {'hours': 4.843, 'cost_eur': kg / kw}  # about 13.34\n\ndef check(\n    result, kg, kw,\n):\n    assert 13.34 > 13";
+      const program = call("c1", TOOL, { code, inputs: { kg: 750, kw: 9 } });
+      const text = "Das dauert 4,843 Stunden und kostet 13,34 €. Angenommen: 4186 J je Kilogramm und Grad.";
+      expect(await run("calculator", [program, answer(text), answer(DONE)], { result: { ...RAN, output: `${RAN.output}\n${NOTE}` } })).toEqual({ output: DONE, nudged: 1, calls: 3 });
+    }, 90_000);
+
+    it("is named to that run only, and not in the finding shared from it", async () => {
+      const figures = JSON.stringify(Object.fromEntries(["heat_kwh", "grid_kwh", "hours", "minutes", "useful_kw", "litres_per_hour", "kelvin", "mass_kg", "heat_joule"].map((name, at) => [name, 39.24375 + at])));
+      await run("calculator", [RUN, answer(DONE)], { result: { ...RAN, output: `result: ${figures}\ncheck: passed\n${NOTE}` } });
+      expect(JSON.stringify(completeMock.mock.calls[1]![0])).toContain("left out: cost_eur");
+      const shared = JSON.stringify(await (await import("../swarm/memory.js")).readAllFacts("parent-calculator"));
+      expect(shared).toContain("39.24375");
+      expect(shared).not.toContain("left out");
+    }, 90_000);
+  });
 
   it("a result written with its cents, as a German date or rounded is the run's", async () => {
     const ran: ToolResult = { success: true, output: "result: {\"vat_eur\": 925.3, \"end\": \"2027-03-22\", \"hours\": 4.843}", metadata: { programOutputChars: 60 } };

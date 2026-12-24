@@ -50,7 +50,7 @@ import {
   judgeCalculatedDraft,
 } from "./calculation-guard.js";
 import { calculationRunner, recheckFigures } from "./calculation-recheck.js";
-import { WEB_TABLE_FIRST } from "./calculator.js";
+import { calculatedIn, WEB_TABLE_FIRST, withoutLeftOutNote } from "./calculator.js";
 import { delegationRanOnlyAgent } from "./directive-agent.js";
 import { FigureLedger } from "./figure-ledger.js";
 import {
@@ -100,7 +100,7 @@ import { withSpan, genAi } from "../observability/tracing.js";
 import { runSubAgentInContainer } from "./container-runner.js";
 import { agentRunRefusal, runCaller } from "./full-scope-agent-floor.js";
 import { addedByPerson, userWordsBlockForRun, type TurnUserWords } from "./delegation-user-words.js";
-import { frameUntrustedToolMessages, untrustedFramingEnabled } from "../guardrails/untrusted-content.js";
+import { frameUntrustedToolMessages, unframeUntrusted, untrustedFramingEnabled } from "../guardrails/untrusted-content.js";
 import { attachedFilesBlock } from "./conversation-attachments.js";
 import { looksLikeContainerLevelFailure, looksLikeModelTemplateArtifact, looksLikeProviderErrorEcho, looksLikeHallucinatedTruncationClaim } from "./container-failure.js";
 import { WORKER_REGISTERED_TOOL_NAMES, missingContainerTools, formatMissingContainerToolsFailure } from "./container-tool-support.js";
@@ -7815,7 +7815,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
                   ...opts.turnUserWords?.given?.(),
                   answer: result,
                   // Without the failed runs: a failed check names the value it refuted.
-                  known: history.flatMap((message) => (message.role === "tool" && typeof message.content === "string" && !/^Error:/i.test(message.content) ? [message.content] : [])).join("\n\n"),
+                  known: history.flatMap((message) => (message.role === "tool" && typeof message.content === "string" && !/^Error:/i.test(unframeUntrusted(message.content)) ? [message.content] : [])).join("\n\n"),
                   ledger,
                   skip: quoted,
                 },
@@ -8677,7 +8677,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
               if (invocation) ranScriptInvocations.push(invocation);
               // What it returned, and what the run put into it: a constant the function takes (the density
               // of water) is one the answer may name, though the run received it nowhere.
-              if (tc.name === CALCULATION_TOOL && result.success) ledger?.calculated([tc.arguments, result.output]);
+              if (tc.name === CALCULATION_TOOL && result.success) ledger?.calculated(calculatedIn(tc.arguments, result.output));
             }
           }
         }
@@ -9004,7 +9004,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             .replace(/Sub-agent '[^']+' was cancelled\n?/g, "");
           const recoveredInterruptedEvidence = extractUsefulInterruptedToolEvidence(resultContent)
             ?? extractUsefulInterruptedToolEvidence(usefulPortion);
-          const usefulTrimmed = (recoveredInterruptedEvidence ?? usefulPortion).trim();
+          const usefulTrimmed = (recoveredInterruptedEvidence
+            ?? (tc.name === CALCULATION_TOOL ? withoutLeftOutNote(usefulPortion) : usefulPortion)).trim();
           // "Not useful as evidence" must NOT skip the rest of the loop body:
           // the toolResults.push at the bottom is mandatory for EVERY executed
           // call. A `continue` here silently dropped the tool result from

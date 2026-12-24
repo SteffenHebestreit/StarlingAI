@@ -43,10 +43,14 @@ export interface RecheckOutcome {
 /** Runs a program and returns what the calculation service says, also about a failure. */
 export type RunCalculation = (code: string) => Promise<string>;
 
+/** The service returns a figure only when the program's check() is about it. This says that there is none on
+ *  purpose: the program is the second way itself, and what it returns is compared with the answer. */
+const NO_CHECK = "check = None";
+
 /** Runs a program in the calculation service, through the same gate as any tool call. */
 export function calculationRunner(context: ToolContext): RunCalculation {
   return async (code) => {
-    const result = await executeTool(CALCULATION_TOOL, { code, inputs: {} }, context);
+    const result = await executeTool(CALCULATION_TOOL, { code: `${code}\n\n${NO_CHECK}`, inputs: {} }, context);
     return result.success ? result.output : `Error: ${result.error ?? "no result"}`;
   };
 }
