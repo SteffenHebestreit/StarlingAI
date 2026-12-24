@@ -312,7 +312,8 @@ describe("figures the answer adds beside the calculator's result", () => {
       const output = await runTurn({ session, userMessage: REQUEST });
 
       expect(delegations()).toHaveLength(1);
-      expect(programs().map((call) => call.args)).toEqual([{ code: beside.code, inputs: {} }]);
+      // Without a check() of its own, which the service has to be told: it returns no figure that nothing checks.
+      expect(programs().map((call) => call.args)).toEqual([{ code: `${beside.code}\n\ncheck = None`, inputs: {} }]);
       expect(output.response).toContain("156.800 €");
       expect(output.response).not.toMatch(/nachgerechnet|have not been/);
       expect(outcome()).toEqual([expect.objectContaining({ settled: true, confirmed: 1, wrong: 0, left: 0 })]);

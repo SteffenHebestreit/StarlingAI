@@ -4,12 +4,17 @@ Order matters: limits and the system call filter are in place BEFORE the functio
 The answer goes to a pipe of its own, so whatever the function prints cannot be taken for the result.
 """
 
+import itertools
 import json
 import os
 import sys
 
 PRINT_LIMIT = 4_000
 RESULT_LIMIT = 24_000
+# How long the figures of a result are tried out on check() after it has passed (unnoticed).
+TRIAL_SECONDS = 3.0
+# A series is tried whole up to this length, a longer one by its first, middle and last element.
+SERIES_TRIED = 12
 
 # What a calculation never needs: the network, other processes, other processes' memory, and memory that
 # outlives it. Refused with EPERM, which Python shows as a PermissionError the caller can read.
@@ -93,6 +98,11 @@ class _Printed:
         return "".join(self.parts) + cut
 
 
+def fields(value) -> tuple[str, ...]:  # noqa: ANN001
+    """The names a namedtuple has for its parts, or a result of scipy.stats: ("statistic", "pvalue")."""
+    return tuple(getattr(value, "_fields", ())) if isinstance(value, tuple) else ()
+
+
 def plain(value, path="result"):  # noqa: ANN001, ANN201
     """The value as JSON data, exact where JSON can hold it and refused where it cannot."""
     import datetime
@@ -137,6 +147,8 @@ def plain(value, path="result"):  # noqa: ANN001, ANN201
         return {str(k): plain(v, f"{path}[{k!r}]") for k, v in value.items()}
     if isinstance(value, (set, frozenset)):
         return [plain(v, path) for v in sorted(value, key=repr)]
+    if fields(value):
+        return {name: plain(v, f"{path}.{name}") for name, v in zip(fields(value), value)}
     if isinstance(value, (list, tuple, range)):
         return [plain(v, f"{path}[{i}]") for i, v in enumerate(value)]
     module = type(value).__module__.split(".")[0]
@@ -208,6 +220,43 @@ def explain(err: BaseException, source: str) -> dict:
     return told
 
 
+def compared(err: AssertionError, source: str) -> str:
+    """The comparison that was false, with its values: "assert isclose(a, b * c), where a is 9 and b * c is 8.1".
+    Without them the model took a check() that compares two different things for one with too small a tolerance,
+    and sent it eight times (2026-12-24). Empty when there is no such comparison."""
+    import ast
+
+    line, names, step = 0, {}, err.__traceback__
+    while step is not None:
+        if step.tb_frame.f_code.co_filename == "<calculation>":
+            line, names = step.tb_lineno, {**step.tb_frame.f_globals, **step.tb_frame.f_locals}
+        step = step.tb_next
+
+    def value(node):  # noqa: ANN001, ANN202
+        return eval(compile(ast.Expression(node), "<calculation>", "eval"), names)  # noqa: S307
+
+    try:
+        test = next(node.test for node in ast.walk(ast.parse(source))
+                    if isinstance(node, ast.Assert) and node.lineno <= line <= node.end_lineno)
+        while isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+            test = next(part for part in test.values if not value(part))
+        match test:
+            case ast.Call(func, [one, other, *_]) if ast.unparse(func).endswith("isclose"):
+                sides = [one, other]
+            case ast.Compare(ast.Call(ast.Name("abs"), [ast.BinOp(one, ast.Sub(), other)])):
+                sides = [one, other]
+            case _:
+                sides = [test.left, *test.comparators]
+        values = [value(side) for side in sides]
+        shown = [json.dumps(plain(it), ensure_ascii=False) for it in values]
+        if len(set(shown)) < len(shown):  # 0.9999999999999999 is not the 1 it is shown as, nor a date its text
+            shown = [repr(it) for it in values]
+        told = [f"{ast.unparse(side)} is {it[:100]}" for side, it in zip(sides, shown) if not isinstance(side, ast.Constant)]
+        return f"{f'{str(err)[:1_000]}: ' if str(err) else ''}assert {ast.unparse(test)[:200]}, where {' and '.join(told)}"
+    except Exception:  # noqa: BLE001 - no comparison, or one that cannot be made again
+        return ""
+
+
 def refuting(err: BaseException, source: str) -> bool:
     """Whether a check was already saying no when the error came: in a `raise`, or in the message of an
     `assert`, which is put together only after its condition was false."""
@@ -230,13 +279,16 @@ def refuting(err: BaseException, source: str) -> bool:
 
 
 def call(function, leading: tuple, values: dict):  # noqa: ANN001, ANN201
-    """The function with `values` by parameter name. A series given to `*values` is spread over it."""
+    """The function with `values` by parameter name. A series given to `*values` is spread over it, and check(),
+    which gets the result first, is spared the values it has no parameter for."""
     import inspect
 
     try:
         parameters = list(inspect.signature(function).parameters.values())[len(leading):]
     except (TypeError, ValueError):
-        parameters = []
+        return function(*leading, **values)
+    if leading and not any(p.kind is p.VAR_KEYWORD for p in parameters):
+        values = {p.name: values[p.name] for p in parameters if p.name in values}
     star = next((p for p in parameters if p.kind is p.VAR_POSITIONAL), None)
     before = [p.name for p in parameters[:parameters.index(star)]] if star else []
     if star is None or not isinstance(values.get(star.name), list) or any(name not in values for name in before):
@@ -261,13 +313,332 @@ def missing(function, values: dict) -> list[str]:  # noqa: ANN001
     return [p.name for p in parameters if p.default is p.empty and p.kind in needed and p.name not in values]
 
 
+def defaults(function, values: dict) -> dict:  # noqa: ANN001
+    """What calculate() takes for the parameters that were not given."""
+    import inspect
+
+    try:
+        parameters = inspect.signature(function).parameters.values()
+    except (TypeError, ValueError):
+        return {}
+    return {p.name: p.default for p in parameters if p.default is not p.empty and p.name not in values}
+
+
+class _TimeUp(BaseException):
+    """Raised by the timer. Not an Exception, which a check() may catch itself."""
+
+
+def series(value):  # noqa: ANN001, ANN201
+    """What has elements by number, in the order plain() shows them; None for anything else."""
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=repr)
+    if isinstance(value, (list, tuple, range)) or type(value).__module__ == "numpy" and getattr(value, "ndim", 0):
+        return value
+    return None
+
+
+def values_in(value, path=(), name=()):  # noqa: ANN001, ANN201
+    """Every single value of a result: the way to it, the same as plain() names it, and the value."""
+    if isinstance(value, dict):
+        parts = [(key, str(key), part) for key, part in value.items()]
+    elif series(value) is None:
+        yield path, name, value
+        return
+    else:
+        parts = [(at, called, part) for at, (called, part) in enumerate(zip(fields(value) or range(len(series(value))), series(value)))]
+    for step, called, part in parts:
+        yield from values_in(part, (*path, step), (*name, called))
+
+
+def put(value, path, new):  # noqa: ANN001, ANN201
+    """`value` with `new` at `path`; changed in place where that is possible."""
+    if not path:
+        return new
+    if isinstance(value, tuple):  # a namedtuple or a result of scipy.stats too, whose own constructors want something else
+        other = tuple.__new__(type(value), put(list(value), path, new))
+        if hasattr(value, "__dict__"):
+            other.__dict__.update(value.__dict__)
+        return other
+    if isinstance(value, (range, set, frozenset)):
+        parts = put(list(series(value)), path, new)
+        return parts if isinstance(value, range) else type(value)(parts)
+    value[path[0]] = put(value[path[0]], path[1:], new)
+    return value
+
+
+def changed(value, by):  # noqa: ANN001, ANN201
+    """A figure ten percent larger (`by` 1) or smaller (-1), a date five days later or earlier; None for no figure.
+    A smaller step would ask how close check() looks: a simulation agrees to two percent, a clock time to the minute."""
+    import datetime
+    import decimal
+    import fractions
+    import re
+
+    module = type(value).__module__.split(".")[0]
+    if value is None or type(value).__name__.startswith("bool"):
+        return None
+    if isinstance(value, str):
+        # The first or the last number in "4 h 51 min", "2027-05-14", "671/1296". But not in "€/100 km".
+        numbers = list(re.finditer(r"\d+", value))
+        if len(value) > 40 or not re.match(r"[^\w/]*\d", value):
+            return None
+        at = numbers[-1 if by > 0 else 0]
+        return value[:at.start()] + str(int(at[0]) + max(5, int(at[0]) // 10)).zfill(len(at[0])) + value[at.end():]
+    if isinstance(value, datetime.date):  # by days and minutes: check() may look at the time only
+        return value + by * datetime.timedelta(days=5, minutes=5)
+    if isinstance(value, datetime.time):
+        return value.replace(minute=(value.minute + 5 * by) % 60)
+    if isinstance(value, datetime.timedelta):
+        return value + by * (abs(value) / 10 or datetime.timedelta(seconds=1))
+    if isinstance(value, int) or module == "numpy" and type(value).__name__.startswith(("int", "uint")):
+        return int(value) + by * max(1, -(-abs(int(value)) // 10))
+    if module == "pint" and hasattr(value, "magnitude"):
+        return type(value)(changed(value.magnitude, by), value.units)
+    if module == "sympy" and not (getattr(value, "is_number", False) and value.is_finite is not False):
+        return None  # a symbol, or without end: ten percent more of that is the same
+    if module in ("numpy", "sympy") or isinstance(value, (float, complex, decimal.Decimal, fractions.Fraction)):
+        # What is left of a loan at its end is 3e-8: no check can tell ten percent of that from nothing.
+        size = abs(value.evalf() if module == "sympy" else value)  # abs() of a root in radicals takes seconds
+        return value + by * (size / 10 if size > 1e-6 else 1)
+    return None
+
+
+def differs(value, other) -> bool:  # noqa: ANN001
+    """Whether a figure has clearly become another one."""
+    import math
+
+    try:
+        return not math.isclose(float(value), float(other), rel_tol=5e-2, abs_tol=1e-6)
+    except (TypeError, ValueError, OverflowError):
+        return str(value) != str(other)
+
+
+def mistaken(source: str, whole: bool):  # noqa: ANN201
+    """The program with one mistake at a time outside check(): a given value ten times as large wherever it is used,
+    as when ct are taken for EUR, then times for divided by, plus for minus, a number ten times as large, a single
+    digit one larger. Not `whole`: only its functions. Before the program what the mistake makes of the expression, and
+    the expression."""
+    import ast
+
+    opposite = {ast.Mult: ast.Div, ast.Div: ast.Mult, ast.Add: ast.Sub, ast.Sub: ast.Add}
+    program = ast.parse(source)
+    functions = [node for node in program.body if isinstance(node, ast.FunctionDef) and node.name != "check"]
+    if not whole:
+        program.body = functions
+    for function in functions:
+        for name in [node.arg for node in ast.walk(function.args) if isinstance(node, ast.arg)]:
+            function.body[:0] = ast.parse(f"{name} = {name} * 10").body
+            yield (f"{name} * 10", name), compile(program, "<calculation>", "exec", dont_inherit=True)
+            del function.body[0]
+    for around in [node for function in functions for node in ast.walk(function) if not isinstance(node, ast.UnaryOp)]:
+        # 0 h 291 min, which another divisor makes of 4 h 51 min, is no mistake.
+        splits = (isinstance(around, ast.BinOp) and isinstance(around.op, (ast.FloorDiv, ast.Mod))
+                  or isinstance(around, ast.Call) and ast.unparse(around.func) == "divmod")
+        for node in ast.iter_child_nodes(around):
+            node = node.operand if isinstance(node, ast.UnaryOp) else node  # `months[-2]` says more than `-2`
+            if isinstance(node, ast.BinOp) and type(node.op) in opposite:
+                shown, place, right, wrong = node, "op", node.op, opposite[type(node.op)]()
+            elif isinstance(node, ast.Constant) and type(node.value) in (int, float) and not splits:
+                small = isinstance(node.value, int) and node.value < 10
+                shown = around if isinstance(around, (ast.BinOp, ast.Call, ast.Compare, ast.Subscript)) else node
+                place, right, wrong = "value", node.value, node.value + 1 if small else node.value * 10
+            else:
+                continue
+            was = ast.unparse(shown)
+            setattr(node, place, wrong)
+            yield (ast.unparse(shown), was), compile(program, "<calculation>", "exec", dont_inherit=True)
+            setattr(node, place, right)
+
+
+def unnoticed(source: str, space: dict, result, given: dict, took: float):  # noqa: ANN001, ANN201
+    """The figures of `result` that could be wrong without check() noticing. They are made wrong in two ways, and
+    check() is run again on what comes of it:
+
+    - one figure alone, by ten percent. A program that got the price of one kilometre for that of 100 km came
+      back with "check: passed", since its check() was about the yearly cost only (2026-12-24). In 332 recorded
+      programs 28 of 100 figures were like that.
+    - all that follow from one mistake in the calculation. A check() that takes the monthly payment from the result
+      and pays the loan back with it agrees with any payment.
+
+    Not asked about: what was given (a figure with the value of an input), what the rows of a table are about, a zero
+    beside other values (the interest in year 0), a figure equal to one that is checked.
+
+    Told after the first way and after the second. "cut" when there was no time to try everything: the rest counts
+    as noticed.
+    """
+    import ast
+    import copy
+    import datetime
+    import fractions
+    import functools
+    import math
+    import re
+    import signal
+    import time
+
+    def ring(*_) -> None:  # noqa: ANN002
+        raise _TimeUp
+
+    end = time.monotonic() + TRIAL_SECONDS
+    signal.signal(signal.SIGALRM, ring)
+    # A loop inside C does not hear that one. This one ends the process, and what was told by then stands.
+    signal.signal(signal.SIGPROF, signal.SIG_DFL)
+    signal.setitimer(signal.ITIMER_PROF, TRIAL_SECONDS + 1)
+
+    def attempt(work):  # noqa: ANN001, ANN202
+        """What `work` returns; None when it fails or, as a search for a wrong value may, never ends."""
+        left = end - time.monotonic()
+        if left <= 0:
+            raise _TimeUp
+        signal.setitimer(signal.ITIMER_REAL, min(left, max(0.25, 10 * took)))
+        try:
+            return work()
+        except _TimeUp:
+            if time.monotonic() >= end:
+                raise
+        except BaseException:  # noqa: BLE001 - whatever stopped it, it did not pass
+            pass
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        return None
+
+    def passes(make) -> bool:  # noqa: ANN001
+        return attempt(lambda: outcome(call(space["check"], (make(),), copy.deepcopy(given)))) == "passed"
+
+    def number(value) -> float:  # noqa: ANN001
+        """To 12 digits, with which 59.99999999999999 is the 60 that was given. Not a number: nan."""
+        if isinstance(value, bool):
+            return math.nan
+        try:
+            return float(format(float(fractions.Fraction(value) if isinstance(value, str) else value), ".12g"))
+        except (TypeError, ValueError, ArithmeticError):
+            return math.nan
+
+    # A list with a single value of its own is a row, [name, payment, rests], and no table.
+    records = {name[:-1] for _, name, _ in values_in(result) if name and isinstance(name[-1], int)}
+
+    @functools.cache
+    def row(name: tuple) -> tuple | None:
+        """The part of a name that leads to the row of a table, of the innermost one, or to the element of a series."""
+        ends = [at for at, step in enumerate(name, 1) if isinstance(step, int)]
+        return name[:([at for at in ends if at < len(name) and name[:at - 1] not in records] or ends)[-1]] if ends else None
+
+    def column(name: tuple) -> tuple:
+        """A table is asked about by column: `None` stands for each of its rows."""
+        return (*row(name)[:-1], None, *name[len(row(name)):]) if row(name) else name
+
+    # A table may repeat a given series. One value out of it was picked by calculate(): the last month, the best offer.
+    known = [(name, value) for _, name, value in values_in({**defaults(space["calculate"], given), **given})]
+    known = [[value for name, value in known if in_table or not row(name)] for in_table in (False, True)]
+    known = [({number(value) for value in values} - {math.nan}, {str(value) for value in values}) for values in known]
+    in_program = {number(node.value) for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Constant)} - {math.nan}
+
+    def is_figure(name, value) -> bool:  # noqa: ANN001
+        try:
+            if changed(value, 1) is None or changed(value, -1) is None:
+                return False
+        except (ArithmeticError, TypeError, ValueError):
+            return False
+        numbers, texts = known[row(name) is not None]
+        parts = re.findall(r"\d+", value) if isinstance(value, str) else [value]
+        return str(value) not in texts and not all(number(part) in numbers for part in parts)
+
+    everything: dict[tuple, list] = {}
+    for path, name, value in values_in(result):
+        everything.setdefault(column(name), []).append((path, name, value))
+    tables: dict[tuple, list] = {}  # and their columns
+    for col in everything:
+        if None in col[:-1]:
+            tables.setdefault(col[:col.index(None)], []).append(col)
+
+    def step(col: tuple) -> float:
+        """From row to row, if it is the same everywhere."""
+        values = [number(value) for _, _, value in everything[col]]
+        steps = [b - a for a, b in zip(values, values[1:])]
+        return steps[0] if steps and all(math.isclose(one, steps[0], rel_tol=1e-9) for one in steps) else 0
+
+    figures, labels = {}, {}
+    leading = {cols[0] for cols in tables.values()}
+    counted = {col for col, places in everything.items() if None in col and step(col) == 1 and number(places[0][2]) % 1 == 0
+               and len(places) > (1 if col in leading else 2)}  # the numbers of the rows; 2 and 3 cans are none
+    for col, places in everything.items():
+        asked = [place for place in places if col not in counted and is_figure(*place[1:])]
+        asked = [place for place in asked if number(place[2]) != 0] or asked
+        # Names, months and dates in the rows, "11/2026", say what they are about. Without anything else they are the result.
+        name = None in col[:-1] and isinstance(places[0][2], (str, datetime.date)) and (
+            any(col == cols[0] for cols in tables.values()) or not re.fullmatch(r"[-+]?\d+(\.\d+)?", str(places[0][2])))
+        if asked:
+            (labels if name else figures)[col] = asked
+    for first, *others in tables.values():  # and in place of a number the first column does: after 5, 10, 15 years
+        values = [number(value) for _, _, value in everything[first]]
+        if first in figures and not figures.keys().isdisjoint(others) and counted.isdisjoint(others) and len(values) > 1 and (
+                step(first) and len(values) > 2 or values == sorted(set(values)) and in_program.issuperset(values)):
+            del figures[first]
+    # A total is asked about before its rows, for which the time may run out.
+    columns = dict(sorted((figures or labels).items(), key=lambda figure: None in figure[0]))
+
+    # Of each table the first column that is not asked about and tells its rows apart.
+    apart = {next((col for col in cols if col not in columns and len({str(value) for _, _, value in everything[col]}) == len(everything[col])), None)
+             for cols in tables.values()}
+
+    def cases(values: dict) -> dict:
+        """What each row is about. After 10 years instead of 5 is another case, and no mistake in this one, nor in a
+        figure beside the table, which may compare its rows."""
+        return {row(name): str(value) for name, value in values.items() if column(name) in apart}
+
+    before = cases({name: value for _, name, value in values_in(result)})
+    missed: set[tuple] = set()
+    mistakes: list[tuple[str, str]] = []
+
+    def found(cut: bool) -> dict:
+        checked = [number(places[0][2]) for col, places in columns.items() if col not in missed]
+        names = [col for col, places in columns.items() if col in missed and not (
+            len(places) == 1 and any(math.isclose(number(places[0][2]), other, rel_tol=1e-9) for other in checked))]
+        return {"unnoticed": names, "noticed": len(columns) - len(names), "cut": cut,
+                "mistake": min(mistakes, key=lambda mistake: len(mistake[0]), default=None)}
+
+    cut = False
+    try:
+        for col, places in columns.items():
+            tried = places if len(places) <= SERIES_TRIED else (places[0], places[len(places) // 2], places[-1])
+            if any(passes(lambda: put(copy.deepcopy(result), path, changed(value, by))) for path, _, value in tried for by in (1, -1)):  # noqa: B023
+                missed.add(col)
+        yield found(cut=True)
+        # What stands beside the functions may hold the figures too, a table that one of them built. But to set up the units
+        # of pint anew takes longer than one trial may: then only the functions run again.
+        start, right = time.monotonic(), compile(source, "<calculation>", "exec", dont_inherit=True)
+        whole = attempt(lambda: exec(right, dict(space)) is None) and time.monotonic() - start < 0.05  # noqa: S102
+        for mistake, program in mistaken(source, whole):
+            def again():  # noqa: ANN202
+                # In the place of the right one: a check() that only calls calculate() again agrees with this too.
+                exec(program, space)  # noqa: S102, B023
+                other = call(space["calculate"], (), copy.deepcopy(given))
+                values = {name: value for _, name, value in values_in(other)}
+                now = cases(values)
+                same = all(now.get(one, about) == about for one, about in before.items())
+                return other, {col for col, places in columns.items() if any(
+                    name in values and differs(value, values[name]) and (row(name) or same)
+                    and all(before.get(name[:at]) == now.get(name[:at]) for at in range(1, len(name)))
+                    for _, name, value in places)}
+
+            other, hit = attempt(again) or (None, set())
+            if not hit <= missed and passes(lambda: other):  # noqa: B023
+                missed |= hit
+                mistakes.append(mistake)
+    except _TimeUp:
+        cut = True
+    yield found(cut)
+
+
 def calculate(source: str, inputs: dict) -> dict:
+    """The answer; under "trial", after a check() that passed, what tells which figures it is about."""
     import copy
     import datetime
     import decimal
     import fractions
     import math
     import statistics
+    import time
     import types
 
     printed = _Printed()
@@ -280,7 +651,7 @@ def calculate(source: str, inputs: dict) -> dict:
     # And what is used of them by its own name: Decimal without an import ended a run in the first live test.
     space.update(Decimal=decimal.Decimal, ROUND_HALF_UP=decimal.ROUND_HALF_UP, Fraction=fractions.Fraction,
                  date=datetime.date, timedelta=datetime.timedelta, isclose=math.isclose)
-    result = None
+    result, began = None, time.monotonic()
     # Given back first when the memory runs out: without it, telling so could itself find no room.
     spare = bytearray(8 * 1024 ** 2)
     try:
@@ -294,6 +665,7 @@ def calculate(source: str, inputs: dict) -> dict:
             return {"error": {"type": "MissingInputs", "message": f"`inputs` has no value for {', '.join(without)}. Give every parameter of calculate() its value there, or define calculate() without it"}}
         # check() gets the values as they were given, also when calculate() empties a list it was passed.
         given = copy.deepcopy(inputs)
+        began = time.monotonic()
         result = call(function, (), inputs)
         if result is None:
             return {"error": {"type": "NoResult", "message": "calculate() returned nothing; end it with a return"}}
@@ -303,10 +675,15 @@ def calculate(source: str, inputs: dict) -> dict:
         check = space.get("check")
         if callable(check):
             try:
-                answer["check"] = outcome(call(check, (result,), given))
+                returned = copy.deepcopy(result)
+            except Exception:  # noqa: BLE001 - a t-test of scipy holds a module, which cannot be copied
+                returned = result
+            try:
+                answer["check"] = outcome(call(check, (result,), copy.deepcopy(given)))
             except AssertionError as err:
-                where = explain(err, source)
-                answer["check"] = "failed: " + (str(err) or where.get("code", "assertion"))
+                # The two sides are worked out again for it, which may take as long as the check did.
+                told = compared(err, source) if time.monotonic() - began < 5 else ""
+                answer["check"] = "failed: " + (told or str(err) or explain(err, source).get("code", "assertion"))
             except MemoryError:
                 raise
             except Exception as err:  # noqa: BLE001
@@ -323,12 +700,18 @@ def calculate(source: str, inputs: dict) -> dict:
                     or isinstance(err, NameError) and says.endswith("is not defined")
                     or isinstance(err, TypeError) and ("check()" in says or "decimal.Decimal" in says and "float" in says))
                 answer["check"] = f"{'did not run,' if slip else 'failed:'} {told['type']}: {told['message']}{where}"
+            if answer["check"] == "passed":
+                took = time.monotonic() - began
+                answer["trial"] = lambda: unnoticed(source, space, returned, given, took)
+        elif "check" in space and check is None:
+            answer["check"] = "waived"
         if printed.size:
             answer["printed"] = printed.text()
         return answer
     except BaseException as err:  # noqa: BLE001 - SystemExit and the like are the function's too
         spare = result = None  # noqa: F841 - the result may be what filled the memory
-        told = explain(err, source)
+        said = compared(err, source) if isinstance(err, AssertionError) and time.monotonic() - began < 5 else ""
+        told = {"type": "AssertionError", "message": said} if said else explain(err, source)
         # With no memory left the interpreter at times loses its own MemoryError: "SystemError: error return
         # without exception set".
         if isinstance(err, (MemoryError, SystemError)):
@@ -341,13 +724,17 @@ def main() -> None:
     try:
         lock(memory_bytes, cpu_seconds)
     except BaseException as err:  # noqa: BLE001
-        os.write(answer_fd, json.dumps({"unlocked": f"{type(err).__name__}: {err}"}).encode())
+        os.write(answer_fd, json.dumps({"unlocked": f"{type(err).__name__}: {err}"}).encode() + b"\n")
         return
     request = json.loads(sys.stdin.buffer.read())
     sys.set_int_max_str_digits(int(sys.argv[4]))
-    answer = json.dumps(calculate(request["code"], request["inputs"]), ensure_ascii=False).encode()
-    while answer:
-        answer = answer[os.write(answer_fd, answer):]
+    answer = calculate(request["code"], request["inputs"])
+    trial = answer.pop("trial", None)
+    # In lines: the answer is there already, whatever happens to the process while its figures are tried.
+    for part in itertools.chain([answer], trial() if trial else ()):
+        line = json.dumps(part, ensure_ascii=False).encode() + b"\n"
+        while line:
+            line = line[os.write(answer_fd, line):]
 
 
 if __name__ == "__main__":
