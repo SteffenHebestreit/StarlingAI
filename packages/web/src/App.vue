@@ -405,7 +405,7 @@
                 Dismiss
               </button>
             </div>
-            <p class="mt-2 text-sm leading-5 text-gray-300">{{ item.message }}</p>
+            <p class="mt-2 max-h-60 overflow-y-auto whitespace-pre-line break-words text-sm leading-5 text-gray-300">{{ item.message }}</p>
             <div class="mt-3 flex items-center justify-between gap-3 text-[11px] text-gray-500">
               <span>{{ formatNotificationTime(item.createdAt) }}</span>
               <!-- A toast that brings its own button (the update notice's Reload). -->
@@ -417,16 +417,19 @@
               >
                 {{ item.action.label }}
               </button>
-              <!-- A scheduled task's post names its conversation: Open goes to that one, not to
-                   whichever is on the chat page. -->
-              <button
-                v-else-if="item.targetPath && item.category === 'follow_up' && item.sessionId"
-                type="button"
-                class="rounded-full border border-white/10 px-2.5 py-1 text-gray-300 transition hover:border-white/20 hover:text-white"
-                @click="openFollowUp(item)"
-              >
-                Open
-              </button>
+              <!-- A notice of a conversation (a scheduled task's post, an approval or a question that
+                   waits there): Open goes to that one, not to whichever is on the chat page. None
+                   for the one in front of them. -->
+              <template v-else-if="item.targetPath === '/' && item.sessionId">
+                <button
+                  v-if="$route.path !== '/' || gateway.currentSessionId !== item.sessionId"
+                  type="button"
+                  class="rounded-full border border-white/10 px-2.5 py-1 text-gray-300 transition hover:border-white/20 hover:text-white"
+                  @click="openConversation(item)"
+                >
+                  Open
+                </button>
+              </template>
               <RouterLink
                 v-else-if="item.targetPath"
                 :to="item.targetPath"
@@ -511,7 +514,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
+import { NavigationFailureType, RouterLink, RouterView, isNavigationFailure, useRoute, useRouter } from "vue-router";
 import { useGatewayStore } from "@/stores/gateway";
 import { useAuthStore } from "@/stores/auth";
 import { useProductStore } from "@/stores/product";
@@ -531,9 +534,11 @@ import { useFocusTrap } from "@/composables/useFocusTrap";
 import ConfirmHost from "@/components/ConfirmHost.vue";
 import CommandPalette from "@/components/CommandPalette.vue";
 import { isPaletteShortcut, type PaletteCommand } from "@/composables/commandPalette";
+import { holdAppUpdate } from "@/composables/appUpdate";
 import { routeIsBare } from "@/layout/routeLayout";
 
 const gateway = useGatewayStore();
+holdAppUpdate(() => gateway.reloadCosts);
 const auth = useAuthStore();
 // Branding (name / tagline / logo) comes from GET /api/product so a fork rebrands
 // via product.json without editing this shell (docs/fork-boilerplate-plan.md WS1).
@@ -980,16 +985,21 @@ function runNotificationAction(item: BrowserNotificationItem): void {
   item.action?.run();
 }
 
-/** Open the conversation a scheduled task posted into. One that is gone opens in the session list,
- *  which says so. */
-async function openFollowUp(item: { id: string; sessionId?: string }): Promise<void> {
+/** Open the conversation a notice is about. One that is gone opens in the session list, which says so. */
+async function openConversation(item: BrowserNotificationItem): Promise<void> {
   const sessionId = item.sessionId;
   if (!sessionId) return;
-  notifications.dismiss(item.id);
+  // Not one that took its place meanwhile.
+  const dismiss = (): void => {
+    if (notifications.items.find(({ id }) => id === item.id) === item) notifications.dismiss(item.id);
+  };
   try {
     if (gateway.currentSessionId !== sessionId) await gateway.switchSession(sessionId);
-    await router.push({ path: "/" });
+    const failure = await router.push({ path: "/" });
+    // Where they stay on the page after all (unsaved changes), what the notice is about still waits.
+    if (!isNavigationFailure(failure, NavigationFailureType.aborted)) dismiss();
   } catch {
+    dismiss();
     await router.push({ path: "/sessions", query: { sessionId } });
   }
 }

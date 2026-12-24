@@ -6,12 +6,12 @@ import { readAllowedRpcMethods, rpcMethodAllowed } from "@/composables/rpcAccess
 import { turnModelTotals } from "@/composables/turnPerf";
 import { browserLanguage, chatText } from "@/composables/chatText";
 import { defineStore } from "pinia";
-import { ref, computed, watch } from "vue";
+import { ref, computed, shallowRef, watch } from "vue";
 import { useStorage } from "@vueuse/core";
 import { receiveSpeech, type SpeechAudio } from "@/speech/speechStream";
 import { useAuditStore } from "./audit";
 import { useComputerStore } from "./computer";
-import { useNotificationStore } from "./notifications";
+import { useNotificationStore, type NotificationInput } from "./notifications";
 import { useShellStore } from "./shell";
 import { isDelegation, isFailedResult, isFanOut, stepsFromToolCalls, type TurnStep } from "../composables/turnSteps";
 import { agentLabel, languageOfTurn, turnLanguage, turnText, type TurnLanguage } from "../composables/turnText";
@@ -26,12 +26,12 @@ import { dropRunningTail, markRunningTail, mergeHydrated, sameList, sameMessage 
 import { namesTurns, nextOpenerIndex, recoveryVerdict, savedEnding, type RecoveryVerdict } from "../composables/turnRecovery";
 import { needsOlderTranscript, rewindHistoryIndex, transcriptHistoryIndex } from "../composables/rewind";
 import { socketCloseOutcome } from "../composables/socketClose";
-import { readSpokenApproval, type SpokenApproval } from "../speech/approvalQuestion";
 import { INTERJECTIONS, type Interjection } from "../speech/voiceConversation";
+import { addPrompt, nextExpiry, promptId, readPrompt, syncPrompts, withoutExpired, type AwaitedApprover, type TurnPrompt } from "../composables/turnPrompts";
 import {
-  addUserInput, anchorStepFor, askUserExpiresAt, closesAskUser, dropTurnInputs, expiredInputIds, holdsStallRecovery,
-  isExpiredAnswer, nextExpiryAt, openInputsFor, outcomeOfChoice, placeUserInputs, readFieldErrors, readUserInputList,
-  readUserInputRequest, readUserInputResolution, rehydrateUserInputs, removeUserInput, serverClockSkew, stepUserInputRecord,
+  addUserInput, anchorStepFor, dropTurnInputs, expiredInputIds, isExpiredAnswer, nextExpiryAt, openInputsFor,
+  outcomeOfChoice, placeUserInputs, readFieldErrors, readUserInputList, readUserInputRequest, readUserInputResolution,
+  rehydrateUserInputs, removeUserInput, serverClockSkew, stepUserInputRecord,
   type UserInputFieldError, type UserInputMap, type UserInputResolution,
 } from "../composables/userInputs";
 
@@ -205,6 +205,8 @@ export interface GatewaySession {
   createdAt: string;
   updatedAt: string;
   archivedAt?: string;
+  /** Archived, but only parked by the gateway: the next message continues it. An older gateway does not say so. */
+  resumable?: boolean;
   turns: number;
   messageCount: number;
   lastMessageAt?: string;
@@ -243,6 +245,18 @@ export interface SpokenMark {
   /** What the person had heard of the answer they cut off; empty when that was not a word. */
   heardReply?: string;
 }
+
+/** What the browser keeps for this tab alone. Undefined where it is told to keep nothing for the site: even the look at it throws then. */
+function tabStorage(): Storage | undefined {
+  try {
+    return typeof window === "undefined" ? undefined : window.sessionStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Open, or only parked by the gateway, which continues it with the next message. */
+const takesMessages = (session: GatewaySession): boolean => !session.archivedAt || session.resumable === true;
 
 interface SendMessageOptions {
   userMessageId?: string;
@@ -303,6 +317,8 @@ export interface GatewaySessionTranscript {
   activeTurnStartedAt?: number;
   /** Questions a running turn put to the user that are still waiting for an answer. */
   openUserInputs?: unknown[];
+  /** Approvals and ask_user questions it waits for, each as the event that announced it. */
+  openPrompts?: unknown[];
   /** The server's clock when it answered (epoch ms). */
   serverNow?: number;
   /**
@@ -323,6 +339,12 @@ const TURN_RECOVERY_POLL_MS = 2_000;
 // reading the transcript every two seconds for all of that would be wasted work.
 const TURN_RECOVERY_RUNNING_POLL_MS = 5_000;
 const TURN_RECOVERY_TIMEOUT_MS = 60_000;
+/** From here on, reads of a lost turn that run out of time count as time gone by. */
+const MAX_UNANSWERED_READS = 5;
+/** What a call that got no reply in time fails with. */
+const RPC_TIMEOUT = "RPC timeout";
+const RPC_TIMEOUT_MS = 30_000;
+const MAX_TRANSCRIPT_WAIT_MS = 120_000;
 /** How many older transcript pages a Restart reads back to find the message it restarts from. */
 const REWIND_MAX_TRANSCRIPT_PAGES = 5;
 const TURN_STALL_WARNING_MS = 20_000;
@@ -763,7 +785,19 @@ export const useGatewayStore = defineStore("gateway", () => {
   const modelUnreachable = ref(false);
   let lastModelHealthAt = 0;
   const MODEL_HEALTH_INTERVAL_MS = 30_000;
-  const currentSessionId = useStorage<string | null>("gc_current_session_id", null);
+  // Each tab has its own, for its next load too, and a new tab begins with the last one opened in any.
+  // Shared, opening a chat in another tab made it this page's as well, with the messages, the running
+  // turn and the approvals of the old one on screen, and what was typed under them went into the other
+  // chat. In the tab's own entry "" is a page that shows no chat, which is not the same as no entry.
+  const lastSessionId = useStorage<string | null>("gc_current_session_id", null, undefined, { listenToStorageChanges: false });
+  const tabSessionId = useStorage<string>("gc_tab_session_id", lastSessionId.value ?? "", tabStorage(), { listenToStorageChanges: false });
+  const currentSessionId = computed<string | null>({
+    get: () => tabSessionId.value || null,
+    set: (sessionId) => {
+      tabSessionId.value = sessionId ?? "";
+      lastSessionId.value = sessionId;
+    },
+  });
   const sessions = ref<GatewaySession[]>([]);
   const scenes = ref<SceneInfo[]>([]);
   const messages = ref<ChatMessage[]>([]);
@@ -794,6 +828,9 @@ export const useGatewayStore = defineStore("gateway", () => {
   // segments, not in the live bubble — which holds nothing at all when `transcriptOnly`: no event
   // of it ever comes here, and it is followed by reading the transcript alone.
   let pickedUpTurn: { requestId: string; transcriptOnly: boolean } | null = null;
+  // What the audit log last told of a turn's work (applyAuditEventFallback), and by which call of the
+  // turn's own: the line goes with that call.
+  let auditLine: { requestId: string; text: string; tool?: string } | null = null;
   // Counts the connections this page has had; a turn's events come to the one it started on.
   let connectionEpoch = 0;
   // The session each turn this page sent or followed runs in. The list can still hold another
@@ -952,30 +989,6 @@ export const useGatewayStore = defineStore("gateway", () => {
     timeout: ReturnType<typeof setTimeout>;
   }
 
-  interface PendingApproval {
-    approvalId: string;
-    requestId: string;
-    toolName: string;
-    args: Record<string, unknown>;
-    timeoutMs?: number;
-    expiresAt?: string;
-    /** Why a step that would not normally ask is asked: no message of the person's covers it. */
-    reason?: string;
-    /** What it would do, when a spoken yes may give it (speech/approvalQuestion.ts). */
-    spokenApproval?: SpokenApproval;
-  }
-
-  interface PendingInputRequest {
-    inputId: string;
-    requestId: string;
-    question: string;
-    choices?: string[];
-    /** When the server stops waiting and answers for the user; drives the banner's countdown. */
-    expiresAt?: string;
-    /** The ask_user call that asked — its completion closes the banner. */
-    toolCallId?: string;
-  }
-
   interface PendingTurnRecovery {
     /**
      * The turn being recovered. Recovery answers for that turn only: a Stop or a new message
@@ -989,6 +1002,8 @@ export const useGatewayStore = defineStore("gateway", () => {
     openerText?: string;
     /** The user pressed Stop and the server said the turn runs no longer (cancelTurn). */
     stopped?: boolean;
+    /** How many reads ran out of time since the last reply. */
+    unanswered?: number;
     /**
      * The server accepted the turn (chat.send) before the connection dropped, so it has the
      * turn's opening message: a later one in the transcript came after it, not instead of it.
@@ -1002,14 +1017,23 @@ export const useGatewayStore = defineStore("gateway", () => {
     finalStatus?: { leftovers: SteeringEntry[]; data?: Record<string, unknown> };
   }
 
-  const pendingApproval = ref<PendingApproval | null>(null);
+  /**
+   * What turns wait for from the person, in every chat this page hears of (composables/turnPrompts.ts).
+   * One lives here from its event or a list of the gateway's until its answer, its deadline or the end
+   * of its turn. A lost connection ends none: the turn waits on, and the next handshake lists it again.
+   */
+  const openPrompts = shallowRef<TurnPrompt[]>([]);
+  const promptsHere = computed(() => openPrompts.value.filter((prompt) => prompt.sessionId === currentSessionId.value));
+  /** The chat page is on screen (pages/Chat.vue sets it): the cards are there and nowhere else. */
+  const chatOnScreen = ref(false);
+  const pendingApprovals = computed(() => promptsHere.value.filter((prompt) => prompt.kind === "approval"));
+  // The oldest first. The newest took the place of one that was still open, under the person's cursor.
+  const pendingApproval = computed(() => pendingApprovals.value[0] ?? null);
+  /** The agent's questions that wait for an answer, in any chat. */
+  const openQuestions = computed(() => openPrompts.value.filter((prompt) => prompt.kind === "question"));
+  const pendingInputRequest = computed(() => openQuestions.value.find((prompt) => prompt.sessionId === currentSessionId.value) ?? null);
   /** The approval answered last with a click. */
   const clickedApproval = ref<string | null>(null);
-  // A banner closes in many places (answered, the turn ending, a Stop, a session switch); its sticky
-  // notice closed in none, and "Approval required" stayed in the corner long after the turn.
-  watch(pendingApproval, (next, previous) => {
-    if (previous && previous.approvalId !== next?.approvalId) notifications.dismiss(`approval:${previous.approvalId}`);
-  });
   /** The notice the open intervention banner put up, closed with the banner. */
   let interventionNoticeId: string | null = null;
   watch(pendingIntervention, (next) => {
@@ -1017,8 +1041,6 @@ export const useGatewayStore = defineStore("gateway", () => {
     notifications.dismiss(interventionNoticeId);
     interventionNoticeId = null;
   });
-  const pendingInputRequest = ref<PendingInputRequest | null>(null);
-  let inputRequestExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   // Structured questions (the image settings card), keyed by inputId. Separate from the ask_user
   // banner on purpose: that banner takes over the composer, and a settings card must not — the
   // user can keep steering while it waits.
@@ -1163,28 +1185,20 @@ export const useGatewayStore = defineStore("gateway", () => {
     }
   }
 
-  /**
-   * A turn waiting on the user's answer sends no progress, by design. Silence then is not a
-   * stall, and recovering from it would be worse than useless: the recovery drops the socket, and
-   * the server reads a vanished connection as the user walking away from the question.
-   */
+  /** A turn that waits for an answer, or for an approver, sends no progress. Its silence is no stall,
+   *  as long as the connection the answer goes over is there. */
   function turnWaitsOnUser(): boolean {
-    return holdsStallRecovery(userInputs.value, currentSessionId.value, Date.now(), Boolean(pendingInputRequest.value));
+    return promptsHere.value.length > 0 || openInputsFor(userInputs.value, currentSessionId.value, Date.now()).length > 0;
   }
 
   async function warnAboutPossiblyStalledTurn(delegated: boolean): Promise<void> {
     const requestId = pendingRequestId.value;
     if (!requestId) return;
-    if (turnWaitsOnUser()) {
-      turnLikelyStalled.value = false;
-      armPendingTurnWatchdog();
-      return;
-    }
 
     const liveness = await probePendingTurnLiveness(requestId);
     if (pendingRequestId.value !== requestId) return;
 
-    if (liveness.connectionHealthy && liveness.requestActive) {
+    if (liveness.connectionHealthy && (liveness.requestActive || turnWaitsOnUser())) {
       turnLikelyStalled.value = false;
       armPendingTurnWatchdog();
       return;
@@ -1203,11 +1217,6 @@ export const useGatewayStore = defineStore("gateway", () => {
       clearTurnStallState();
       return;
     }
-    if (turnWaitsOnUser()) {
-      turnLikelyStalled.value = false;
-      armPendingTurnWatchdog();
-      return;
-    }
 
     const liveness = await probePendingTurnLiveness(requestId);
     if (pendingRequestId.value !== requestId) {
@@ -1215,9 +1224,10 @@ export const useGatewayStore = defineStore("gateway", () => {
       return;
     }
 
-    if (liveness.connectionHealthy && liveness.requestActive) {
+    const waits = turnWaitsOnUser();
+    if (liveness.connectionHealthy && (liveness.requestActive || waits)) {
       turnLikelyStalled.value = false;
-      updateStreamingStatus(turnText.stillGenerating(liveLanguage()), { appendHistory: false });
+      if (!waits) updateStreamingStatus(turnText.stillGenerating(liveLanguage()), { appendHistory: false });
       armPendingTurnWatchdog();
       return;
     }
@@ -1232,6 +1242,11 @@ export const useGatewayStore = defineStore("gateway", () => {
     rejectPendingRpcs("Connection stalled");
     closeActiveSocket("Turn stalled");
     scheduleReconnect(0);
+  }
+
+  /** A call got no reply. The connection can be dead without the page knowing: looked at now, not only when the watchdog is next due. */
+  function checkConnection(): void {
+    if (connected.value) void recoverFromStalledTurn();
   }
 
   const DELEGATION_TOOL_NAMES = new Set(["delegate_to_agent", "parallel_delegate", "run_task_graph"]);
@@ -1274,7 +1289,8 @@ export const useGatewayStore = defineStore("gateway", () => {
     }, warningMs);
 
     turnStallRecoveryTimer = setTimeout(() => {
-      void recoverFromStalledTurn();
+      // A read of the turn that is out finds out by itself whether the connection is there.
+      if (!turnRecoveryInFlight) void recoverFromStalledTurn();
     }, recoveryMs);
   }
 
@@ -1323,7 +1339,8 @@ export const useGatewayStore = defineStore("gateway", () => {
       if (!connected.value || !ws || ws.readyState !== WebSocket.OPEN) return;
       // Throttled model-health poll (much slower than the heartbeat itself).
       if (Date.now() - lastModelHealthAt > MODEL_HEALTH_INTERVAL_MS) void checkModelHealth();
-      if (pendingRequestId.value || heartbeatInFlight) return;
+      // Every reply waits behind a transcript on its way: asked meanwhile, a slow line read as a dead one.
+      if (pendingRequestId.value || heartbeatInFlight || currentSessionTranscriptLoading.value) return;
       heartbeatInFlight = true;
       try {
         await rpc("gateway.status", undefined, HEARTBEAT_RPC_TIMEOUT_MS);
@@ -1389,8 +1406,6 @@ export const useGatewayStore = defineStore("gateway", () => {
       insertSystemFeedbackMessage("Connection lost. Reconnecting and recovering the active turn.");
     }
 
-    pendingApproval.value = null;
-    pendingInputRequest.value = null;
     liveSwarmState.value = null;
     syntheticSwarmState.value = null;
     isStreaming.value = false;
@@ -1414,11 +1429,13 @@ export const useGatewayStore = defineStore("gateway", () => {
     try {
       const listedAt = Date.now();
       const result = await getSessionTranscript(recovery.sessionId, { limit: SESSION_TRANSCRIPT_PAGE_SIZE });
+      recovery.unanswered = 0;
       // The user stopped the turn, sent another or switched away while this was out: whatever it
       // says is about a turn no longer on screen.
       if (!recoveryIsCurrent(recovery)) return;
       // A question the turn put while the connection was down is still waiting on the server.
       rehydrateOpenUserInputs(recovery.sessionId, result.openUserInputs, listedAt, result.serverNow);
+      takeOverPrompts(result, listedAt, recovery.sessionId);
 
       // Archived, it runs no more: it ends as the read says it did, else as the transcript shows it.
       // Ended as the transcript shows it whatever the read said, a turn another tab's message had
@@ -1443,16 +1460,16 @@ export const useGatewayStore = defineStore("gateway", () => {
         // is read from the transcript once it lands; until then this is not a timeout.
         recovery.startedAt = Date.now();
         // A turn picked up by reading the transcript lost no connection here (a reload, a second
-        // tab): its status line stays as followServerTurn set it, and its steps move with each read.
+        // tab): its steps move with each read.
         if (readsTranscriptOnly(recovery.requestId)) refreshPickedUpTurn(recovery.requestId, result);
-        else updateStreamingStatus(turnText.reconnected(liveLanguage()), { appendHistory: false });
+        updateStreamingStatus(runningLine(recovery.requestId, liveLanguage(), turnText.reconnected(liveLanguage())), { appendHistory: false });
         scheduleTurnRecovery(TURN_RECOVERY_RUNNING_POLL_MS);
         return;
       }
 
       // A turn waiting on the user's answer is not a lost turn: it cannot reply before they do,
       // and giving up here would take their open card away with it.
-      if (openInputsFor(userInputs.value, recovery.sessionId, Date.now()).length > 0) recovery.startedAt = Date.now();
+      if (turnWaitsOnUser()) recovery.startedAt = Date.now();
 
       if (Date.now() - recovery.startedAt >= TURN_RECOVERY_TIMEOUT_MS) {
         clearPendingTurnRecovery();
@@ -1461,13 +1478,23 @@ export const useGatewayStore = defineStore("gateway", () => {
       }
 
       scheduleTurnRecovery();
-    } catch {
+    } catch (error) {
       if (!recoveryIsCurrent(recovery)) return;
       // A Stop is not kept waiting on a read that failed: the turn has ended either way.
       if (recovery.stopped) {
         clearPendingTurnRecovery();
         failPendingTurn("Turn cancelled by user.", false, [], true);
         return;
+      }
+      // Without a reply it says nothing of the turn, only of the connection: given up here, a turn that
+      // still ran was told to be lost, and its open card went with it. A refusal is a reply. Not for
+      // ever, though: where no read ever comes in time, the page would read and reconnect without end.
+      // One cut off with its connection does not count: on a train each may be, for minutes.
+      const ranOut = error instanceof Error && error.message === RPC_TIMEOUT;
+      if (ranOut) recovery.unanswered = (recovery.unanswered ?? 0) + 1;
+      if (!connected.value || (ranOut && (recovery.unanswered ?? 0) < MAX_UNANSWERED_READS)) {
+        recovery.startedAt = Date.now();
+        checkConnection();
       }
       if (Date.now() - recovery.startedAt >= TURN_RECOVERY_TIMEOUT_MS) {
         clearPendingTurnRecovery();
@@ -1564,7 +1591,7 @@ export const useGatewayStore = defineStore("gateway", () => {
   ): void {
     if (options.ending === "stopped") failPendingTurn("Turn cancelled by user.", false, [], true);
     else if (options.ending === "replaced") landReplacedTurn(recovery.requestId, true);
-    currentSessionId.value = result.session.archivedAt ? null : recovery.sessionId;
+    currentSessionId.value = takesMessages(result.session) ? recovery.sessionId : null;
     currentSessionTranscriptTotalMessages.value = result.totalMessages;
     currentSessionTranscriptNextBeforeMessageId.value = result.nextBeforeMessageId ?? null;
     const runsOn = options.movedOn === true && result.activeTurn === true;
@@ -1597,9 +1624,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     const nextOpener = options.movedOn ? nextOpenerIndex(result.transcript, recovery) : -1;
     if (nextOpener >= 0) messages.value = unreadAbove(messages.value, recovery.requestId, result.transcript[nextOpener]!.id);
     applyCurrentSessionRunSelection(currentSessionId.value ?? recovery.sessionId);
-    pendingApproval.value = null;
-    pendingInputRequest.value = null;
-    dropUserInputsOfTurn(recovery.requestId);
+    dropQuestionsOfTurn(recovery.requestId);
     pendingIntervention.value = null;
     streamingText.value = "";
     streamingReasoning.value = "";
@@ -1783,11 +1808,12 @@ export const useGatewayStore = defineStore("gateway", () => {
     return "Delegated turn in progress";
   }
 
-  function updateSwarmStatusFromState(swarmState: SwarmState, appendHistory = false): void {
+  function updateSwarmStatusFromState(swarmState: SwarmState, appendHistory = false): string | null {
     const statusText = formatSwarmProgressStatus(swarmState);
     if (statusText) {
       updateStreamingStatus(statusText, { appendHistory });
     }
+    return statusText;
   }
 
   function ensureSyntheticSwarmState(seedObjective?: string): SwarmState {
@@ -2015,6 +2041,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     if (at === null) return;
     userInputExpiryTimer = setTimeout(() => {
       userInputExpiryTimer = null;
+      if (gatewayEndsPrompts()) return;
       for (const inputId of expiredInputIds(userInputs.value, Date.now(), USER_INPUT_EXPIRY_GRACE_MS)) {
         settleUserInput({ inputId, outcome: "auto", reason: "timeout" });
       }
@@ -2025,23 +2052,15 @@ export const useGatewayStore = defineStore("gateway", () => {
   function receiveUserInput(raw: unknown): void {
     const request = readUserInputRequest(raw, Date.now());
     if (!request) return;
-    const before = userInputs.value;
     // Only the bubbles of the turn that asked — after a reload the live bubble can be another turn's.
     const bubbles = turnBubbles(messages.value, request.requestId).filter((bubble) => !bubble.requestId || bubble.requestId === request.requestId);
     const anchorStepId = anchorStepFor(bubbles, request);
-    userInputs.value = addUserInput(before, anchorStepId ? { ...request, anchorStepId } : request, currentSessionId.value);
-    // Another session's question: this page shows one conversation.
-    if (userInputs.value === before) return;
-    if (request.requestId === pendingRequestId.value) notePendingTurnActivity();
+    // The card, unless it is another chat's: this page shows one conversation.
+    userInputs.value = addUserInput(userInputs.value, anchorStepId ? { ...request, anchorStepId } : request, currentSessionId.value);
     scheduleUserInputExpiry();
-    notifications.pushLocalNotification({
-      id: `user-input:${request.inputId}`,
-      title: request.title,
-      message: "The agent is waiting for your answer before it goes on.",
-      level: "info",
-      category: "input",
-      sessionId: request.sessionId,
-    });
+    // That it waits, which the corner says, comes as an event of its own; an older gateway sends none.
+    const waiting = toldHowPromptsEnd ? null : readPrompt({ type: "agent.user_input_pending", data: raw }, Date.now());
+    if (waiting) receivePrompt(waiting);
   }
 
   /**
@@ -2051,12 +2070,12 @@ export const useGatewayStore = defineStore("gateway", () => {
    * (stepUserInputRecord).
    */
   function settleUserInput(resolution: UserInputResolution, chosen?: { tier?: string; expectedSeconds?: number }): void {
+    closePrompt(resolution.inputId);
     const picked = chosen ?? (resolution.outcome === "configured" ? chosenSettings.get(resolution.inputId) : undefined);
     chosenSettings.delete(resolution.inputId);
     const request = userInputs.value[resolution.inputId];
     if (!request) return;
     userInputs.value = removeUserInput(userInputs.value, resolution.inputId);
-    notifications.dismiss(`user-input:${resolution.inputId}`);
     if (configuringUserInputId.value === resolution.inputId) configuringUserInputId.value = null;
     const stepId = request.anchorStepId ?? anchorStepFor(turnBubbles(messages.value, request.requestId), request);
     // Searched across the whole list, newest first: a turn that has already landed moved its
@@ -2084,25 +2103,168 @@ export const useGatewayStore = defineStore("gateway", () => {
    */
   function rehydrateOpenUserInputs(sessionId: string, raw: unknown, listedAt: number, serverNow: unknown): void {
     const now = Date.now();
-    userInputs.value = rehydrateUserInputs(userInputs.value, sessionId, readUserInputList(raw, now, serverClockSkew(serverNow, listedAt, now)), now, listedAt);
+    const open = readUserInputList(raw, now, serverClockSkew(serverNow, listedAt, now));
+    userInputs.value = rehydrateUserInputs(userInputs.value, sessionId, open, now, listedAt, !gatewayEndsPrompts());
+    // An older gateway tells that a card waits only by the card: the corner's word goes with it.
+    if (!toldHowPromptsEnd) {
+      openPrompts.value = openPrompts.value.filter((prompt) => prompt.kind !== "card" || prompt.sessionId !== sessionId || userInputs.value[prompt.inputId]);
+    }
     scheduleUserInputExpiry();
   }
 
   function clearUserInputs(): void {
-    for (const inputId of Object.keys(userInputs.value)) notifications.dismiss(`user-input:${inputId}`);
     userInputs.value = {};
     configuringUserInputId.value = null;
     scheduleUserInputExpiry();
   }
 
   /** A turn ended: what it asked is settled server-side, and its cards go with it. */
-  function dropUserInputsOfTurn(requestId: string | null | undefined): void {
+  function dropQuestionsOfTurn(requestId: string | null | undefined): void {
+    openPrompts.value = openPrompts.value.filter((prompt) => prompt.requestId !== requestId);
     const next = dropTurnInputs(userInputs.value, requestId);
     if (next === userInputs.value) return;
-    for (const inputId of Object.keys(userInputs.value)) if (!next[inputId]) notifications.dismiss(`user-input:${inputId}`);
     userInputs.value = next;
     scheduleUserInputExpiry();
   }
+
+  // ── What turns wait for: approvals, questions, and that a settings card is open ──
+
+  /** The chat was put away: nobody can open it to answer. The gateway says so too, an older one does not. */
+  function dropPromptsOfChat(sessionId: string): void {
+    openPrompts.value = openPrompts.value.filter((prompt) => prompt.sessionId !== sessionId);
+  }
+
+  /** One was just put to the person, or to an approver. */
+  function receivePrompt(prompt: TurnPrompt): void {
+    openPrompts.value = addPrompt(openPrompts.value, prompt);
+    // The page shows the chat but not that its turn runs: another page started it. Followed from here
+    // on, or what the person says or types under the card would go out as a new message, which
+    // replaces the turn that asks.
+    if (!pendingRequestId.value && prompt.sessionId === currentSessionId.value && !currentSessionTranscriptLoading.value) {
+      void loadSession(prompt.sessionId).catch(() => undefined);
+    }
+    if (prompt.requestId !== pendingRequestId.value) return;
+    notePendingTurnActivity();
+    if (prompt.kind === "approver") {
+      updateStreamingStatus(turnText.waitingForApprover(liveLanguage(), prompt.toolName, prompt.approverRoles), { appendHistory: true });
+    }
+  }
+
+  /** What the gateway lists as waiting: in one chat (session.get), or for this person in any (hello-ok). */
+  function takeOverPrompts(listing: { openPrompts?: unknown; serverNow?: unknown }, askedAt: number, sessionId?: string): void {
+    const now = Date.now();
+    const clockSkewMs = serverClockSkew(listing.serverNow, askedAt, now) ?? 0;
+    const listed = Array.isArray(listing.openPrompts) ? listing.openPrompts.flatMap((event) => readPrompt(event, now, { clockSkewMs }) ?? []) : null;
+    if (sessionId === undefined) toldHowPromptsEnd = listed !== null;
+    // An older gateway keeps none with the chat: what this connection was asked still waits for its answer.
+    // It ends them with the connection, though, so a new one begins without any. Only a settings card
+    // outlives that; it is listed with its chat (rehydrateOpenUserInputs).
+    else if (!listed) return;
+    openPrompts.value = syncPrompts(openPrompts.value, listed ?? openPrompts.value.filter((prompt) => prompt.kind === "card"), askedAt, sessionId);
+  }
+
+  /** Answered, run out or withdrawn. */
+  function closePrompt(id: unknown): void {
+    const closed = openPrompts.value.find((prompt) => promptId(prompt) === id);
+    if (!closed) return;
+    openPrompts.value = openPrompts.value.filter((prompt) => prompt !== closed);
+    if (closed.requestId !== pendingRequestId.value) return;
+    // The wait is over: the stall watchdog counts silence from here, not from when it was asked.
+    notePendingTurnActivity();
+    // The line that named the approver has to go: the call went on when they decided, and its start was
+    // announced before the wait.
+    if (closed.kind !== "approver") return;
+    const lang = liveLanguage();
+    updateStreamingStatus(runningLine(closed.requestId, lang, turnText.runningTool(lang, closed.toolName)), { appendHistory: false });
+  }
+
+  /** The approver other than the person whom a turn waits for. */
+  const approverOf = (requestId: string | null): AwaitedApprover | undefined =>
+    promptsHere.value.find((prompt) => prompt.kind === "approver" && prompt.requestId === requestId) as AwaitedApprover | undefined;
+  /** Whom the running turn waits for, for the voice. */
+  const awaitedApprover = computed(() => approverOf(pendingRequestId.value) ?? null);
+
+  /**
+   * The status line of a turn that runs on: whose approval it waits for, else `live`. Of one read from
+   * the transcript no event of its own comes: it is what the audit log last told of it, or only that it runs.
+   */
+  function runningLine(requestId: string, lang: TurnLanguage, live: string): string {
+    const awaited = approverOf(requestId);
+    if (awaited) return turnText.waitingForApprover(lang, awaited.toolName, awaited.approverRoles);
+    if (!readsTranscriptOnly(requestId)) return live;
+    return auditLine?.requestId === requestId ? auditLine.text : turnText.stillOnServer(lang);
+  }
+
+  /** Where the person is: before its card, on another page with its chat still open, or in another chat. */
+  type PromptPlace = "card" | "chat" | "elsewhere";
+  const promptPlace = (prompt: TurnPrompt): PromptPlace =>
+    prompt.sessionId !== currentSessionId.value ? "elsewhere" : chatOnScreen.value ? "card" : "chat";
+
+  /** What the corner says of one: beside its card, or in its place where the card is not on screen. */
+  function promptNotice(prompt: TurnPrompt, place: PromptPlace): NotificationInput | null {
+    const lang = browserLanguage();
+    const where = { sessionId: prompt.sessionId, targetPath: "/" };
+    if (prompt.kind === "approver") {
+      // Nothing for this person to do, and no card: said wherever the chat that waits for it is open.
+      return place === "elsewhere" ? null : {
+        ...where, title: chatText.approverAwaited(lang), message: turnText.waitingForApprover(lang, prompt.toolName, prompt.approverRoles),
+        level: "info", category: "approval", sticky: true,
+      };
+    }
+    // An admin who looked into somebody's chat is not called to each approval there from then on.
+    if (prompt.askedOf !== undefined) return null;
+    if (prompt.kind === "approval") {
+      return {
+        ...where, title: chatText.approvalRequired(lang),
+        message: place === "elsewhere" ? chatText.approvalWaitsElsewhere(lang, prompt.toolName) : chatText.approvalWaits(lang, prompt.toolName),
+        level: "warn", category: "approval", sticky: true,
+      };
+    }
+    return {
+      ...where, title: chatText.question(lang), message: place === "elsewhere" ? chatText.questionWaitsElsewhere(lang) : chatText.questionWaits(lang),
+      level: place === "card" ? "info" : "warn", category: "input", sticky: place !== "card",
+    };
+  }
+
+  /** By a prompt's id, where the person was when the corner last spoke of it. */
+  const promptNotices = new Map<string, PromptPlace>();
+  /** The gateway tells this page how each prompt ends. An older one says nothing of one that runs out. */
+  let toldHowPromptsEnd = false;
+  /**
+   * The gateway's word decides when one is over, not this page's clock. After a night's sleep of the
+   * laptop the time of every card was up by the clock, and each was taken down while the gateway still
+   * waited for its answer.
+   */
+  const gatewayEndsPrompts = (): boolean => connected.value && toldHowPromptsEnd;
+  let promptExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+  const dropExpiredPrompts = (): void => {
+    if (!gatewayEndsPrompts()) openPrompts.value = withoutExpired(openPrompts.value, Date.now());
+  };
+  /** The longest a timer can wait; a longer one goes off at once. */
+  const MAX_TIMER_MS = 2_147_483_647;
+
+  watch([openPrompts, currentSessionId, chatOnScreen], () => {
+    const open = new Map(openPrompts.value.map((prompt) => [promptId(prompt), prompt]));
+    for (const id of [...promptNotices.keys()]) {
+      if (open.has(id)) continue;
+      promptNotices.delete(id);
+      notifications.dismiss(`prompt:${id}`);
+    }
+    for (const [id, prompt] of open) {
+      const place = promptPlace(prompt);
+      const before = promptNotices.get(id);
+      if (before === place) continue;
+      promptNotices.set(id, place);
+      // They were told, and have come to the card.
+      const came = place === "card" && before !== undefined && prompt.kind !== "approver";
+      const notice = came ? null : promptNotice(prompt, place);
+      if (notice) notifications.pushLocalNotification({ ...notice, id: `prompt:${id}` });
+      else notifications.dismiss(`prompt:${id}`);
+    }
+    if (promptExpiryTimer) clearTimeout(promptExpiryTimer);
+    const at = nextExpiry(openPrompts.value);
+    promptExpiryTimer = Number.isFinite(at) ? setTimeout(dropExpiredPrompts, Math.min(Math.max(0, at - Date.now()), MAX_TIMER_MS)) : null;
+  });
 
   /**
    * Answer a card. An accepted answer closes it at once, in case no "resolved" event comes to this
@@ -2125,6 +2287,7 @@ export const useGatewayStore = defineStore("gateway", () => {
       result = await rpc("userInput.respond", { inputId, answer }) as { ok?: unknown; errors?: unknown } | undefined;
     } catch (error) {
       chosenSettings.delete(inputId);
+      checkConnection();
       const errors = [{ field: "_form", message: error instanceof Error ? error.message : String(error) }];
       setUserInputErrors(inputId, errors);
       return { ok: false, errors };
@@ -2212,9 +2375,16 @@ export const useGatewayStore = defineStore("gateway", () => {
           : {};
         if (toolName) {
           ensureStreamingToolCall(toolName, args, `audit:${event.id}`);
-          updateStreamingStatus(turnText.runningTool(liveLanguage(), toolName), { appendHistory: true });
+          const text = turnText.runningTool(liveLanguage(), toolName);
+          updateStreamingStatus(text, { appendHistory: true });
+          auditLine = { requestId: pendingRequestId.value, text, tool: toolName };
         }
         return;
+      }
+
+      if (event.type === "tool_call_completed" || event.type === "tool_call_failed") {
+        // A specialist's line names no call: any of the turn's own may be the one that asked it.
+        if (!auditLine?.tool || auditLine.tool === event.data["tool"]) auditLine = null;
       }
 
       if (event.type === "tool_call_completed") {
@@ -2295,7 +2465,8 @@ export const useGatewayStore = defineStore("gateway", () => {
 
     syntheticSwarmState.value!.updatedAt = event.timestamp;
     attachSwarmStateToMessage("streaming", syntheticSwarmState.value);
-    updateSwarmStatusFromState(syntheticSwarmState.value!, false);
+    const text = updateSwarmStatusFromState(syntheticSwarmState.value!, false);
+    if (text) auditLine = { requestId: pendingRequestId.value, text };
   }
 
   function attachSwarmStateToMessage(messageId: string, swarmState: SwarmState | null) {
@@ -2446,9 +2617,7 @@ export const useGatewayStore = defineStore("gateway", () => {
       streamingReasoning.value = "";
       streamingSubAgentReasoning.value = [];
       pendingRequestId.value = null;
-      pendingApproval.value = null;
-      pendingInputRequest.value = null;
-      dropUserInputsOfTurn(requestId);
+      dropQuestionsOfTurn(requestId);
       pendingIntervention.value = null;
       isStreaming.value = false;
       clearTurnStallState();
@@ -2491,8 +2660,6 @@ export const useGatewayStore = defineStore("gateway", () => {
     _pendingSubAgentReasoning.clear();
     pendingRequestId.value = null;
     pendingTurnSessionId = null;
-    pendingApproval.value = null;
-    pendingInputRequest.value = null;
     pendingIntervention.value = null;
     liveSwarmState.value = null;
     syntheticSwarmState.value = null;
@@ -2517,11 +2684,13 @@ export const useGatewayStore = defineStore("gateway", () => {
     pendingRequestId.value = requestId;
     pendingTurnSessionId = sessionId;
     pickedUpTurn = { requestId, transcriptOnly: !options.live };
+    // One of before, when this turn was left for another chat: what ended meanwhile was not heard here.
+    auditLine = null;
     turnSessions.set(requestId, sessionId);
     messages.value = resumeTurnSegments(messages.value, requestId, stepsFromToolCalls);
     const opener = [...messages.value].reverse().find((message) => message.role === "user" && !message.midTurn);
     const language = turnLanguageFor(opener?.content);
-    const status = options.live ? turnText.stillWorking(language) : turnText.stillOnServer(language);
+    const status = runningLine(requestId, language, turnText.stillWorking(language));
     messages.value.push({
       id: "streaming",
       role: "assistant",
@@ -2613,6 +2782,8 @@ export const useGatewayStore = defineStore("gateway", () => {
     const status = data["status"];
     if (status !== "ok" && status !== "blocked" && status !== "error") return;
     const requestId = String(data["requestId"] ?? "");
+    // An older gateway says of a stopped turn's approvals nothing but this.
+    dropQuestionsOfTurn(requestId);
     const sessionId = [...detachedTurns].find(([, turn]) => turn.requestId === requestId)?.[0];
     if (!sessionId) return;
     detachedTurns.delete(sessionId);
@@ -2702,8 +2873,6 @@ export const useGatewayStore = defineStore("gateway", () => {
     streamingReasoning.value = "";
     streamingSubAgentReasoning.value = [];
     pendingRequestId.value = null;
-    pendingApproval.value = null;
-    pendingInputRequest.value = null;
     clearUserInputs();
     pendingIntervention.value = null;
     liveSwarmState.value = null;
@@ -2840,15 +3009,26 @@ export const useGatewayStore = defineStore("gateway", () => {
     return result;
   }
 
+  /** How long to wait for a transcript, the largest reply by far: longer once one did not come in time, as over a slow line. */
+  let transcriptWaitMs = RPC_TIMEOUT_MS;
+
   async function getSessionTranscript(
     sessionId: string,
     options: { limit?: number; beforeMessageId?: string } = {},
   ): Promise<GatewaySessionTranscript> {
-    return await rpc("session.get", {
-      sessionId,
-      ...(options.limit ? { limit: options.limit } : {}),
-      ...(options.beforeMessageId ? { beforeMessageId: options.beforeMessageId } : {}),
-    }) as GatewaySessionTranscript;
+    const askedAt = Date.now();
+    try {
+      const result = await rpc("session.get", {
+        sessionId,
+        ...(options.limit ? { limit: options.limit } : {}),
+        ...(options.beforeMessageId ? { beforeMessageId: options.beforeMessageId } : {}),
+      }, transcriptWaitMs) as GatewaySessionTranscript;
+      transcriptWaitMs = Math.max(RPC_TIMEOUT_MS, 2 * (Date.now() - askedAt));
+      return result;
+    } catch (error) {
+      if (error instanceof Error && error.message === RPC_TIMEOUT) transcriptWaitMs = Math.min(2 * transcriptWaitMs, MAX_TRANSCRIPT_WAIT_MS);
+      throw error;
+    }
   }
 
   async function loadSession(sessionId: string, allowArchived = false): Promise<void> {
@@ -2874,11 +3054,11 @@ export const useGatewayStore = defineStore("gateway", () => {
       const listedAt = Date.now();
       const result = await getSessionTranscript(sessionId, { limit: SESSION_TRANSCRIPT_PAGE_SIZE });
       if (currentSessionId.value !== sessionId) return; // concurrent switch won
-      if (!allowArchived && result.session.archivedAt) {
+      if (!allowArchived && !takesMessages(result.session)) {
         currentSessionId.value = previousSessionId;
         throw new Error("Archived sessions cannot be resumed");
       }
-      currentSessionId.value = result.session.archivedAt ? null : sessionId;
+      currentSessionId.value = takesMessages(result.session) ? sessionId : null;
       currentSessionTranscriptTotalMessages.value = result.totalMessages;
       currentSessionTranscriptNextBeforeMessageId.value = result.nextBeforeMessageId ?? null;
       currentSessionEffort.value = result.settings?.effort ?? "medium";
@@ -2887,6 +3067,7 @@ export const useGatewayStore = defineStore("gateway", () => {
       // The session's open questions replace whatever the page had — a reload's cards come back,
       // another session's go.
       rehydrateOpenUserInputs(sessionId, result.openUserInputs, listedAt, result.serverNow);
+      takeOverPrompts(result, listedAt, sessionId);
       // A read that shows the turn this page recovers has ended — another tab's message replaced
       // it, or it landed between two of the recovery's reads — ends it here, as that read would
       // have. Merged as a turn still running, the next turn's work became this one's, and the note
@@ -3135,8 +3316,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     connected.value = false;
     connecting.value = false;
     // Clear stale UI state so reconnect starts clean (open questions come back with the session)
-    pendingApproval.value = null;
-    pendingInputRequest.value = null;
+    openPrompts.value = [];
     clearUserInputs();
     pendingIntervention.value = null;
     notificationsSubscribed.value = false;
@@ -3167,10 +3347,13 @@ export const useGatewayStore = defineStore("gateway", () => {
       connecting.value = false;
       consecutiveReconnects = 0;
       connectionEpoch += 1;
+      // The end of the call it names may have been told while there was no connection.
+      auditLine = null;
       notePendingTurnActivity();
       startHeartbeat();
       const data = msg["data"] as Record<string, unknown>;
       sessions.value = (data["sessions"] as GatewaySession[]) ?? [];
+      takeOverPrompts(data, Date.now());
       if (pendingTurnRecovery.value) {
         const recoverySessionId = pendingTurnRecovery.value.sessionId;
         if (sessions.value.some((session) => session.id === recoverySessionId)) {
@@ -3180,18 +3363,24 @@ export const useGatewayStore = defineStore("gateway", () => {
           clearPendingTurnRecovery();
           failPendingTurn("Connection was restored, but the active session no longer exists.");
         }
-      } else if (currentSessionId.value && sessions.value.some((session) => session.id === currentSessionId.value && !session.archivedAt)) {
+      } else if (currentSessionId.value && sessions.value.some((session) => session.id === currentSessionId.value && takesMessages(session))) {
         // Read again even when nothing changed: the read is also what subscribes this new
         // connection to the session's open questions. Nothing on screen is rebuilt for it —
         // the merge keeps the page's own copy of every message the server still agrees on.
         void loadSession(currentSessionId.value).catch(() => {
+          // Cut off with its connection, which says nothing of the chat: the next one reads it.
+          if (!connected.value) return;
           currentSessionId.value = null;
           resetLocalSessionState();
         });
-      } else if (currentSessionId.value && !sessions.value.some((session) => session.id === currentSessionId.value)) {
+      } else if (currentSessionId.value && (messages.value.length === 0 || !sessions.value.some((session) => session.id === currentSessionId.value))) {
+        // Deleted, or put away elsewhere: a page that has nothing of it on screen would show an empty
+        // chat that takes no message.
         currentSessionId.value = null;
         resetLocalSessionState();
       }
+      // The subscription was the last connection's. One the page dropped itself, as dead, left it standing here.
+      notificationsSubscribed.value = false;
       void ensureNotificationSubscription();
       return;
     }
@@ -3303,12 +3492,19 @@ export const useGatewayStore = defineStore("gateway", () => {
       return;
     }
 
-    // Answered, denied or timed out: the banner and its sticky notice asked on until the turn ended.
-    if (type === "agent.approval_resolved") {
+    // What a turn waits for from the person, or from an approver: in any of their chats, whichever is
+    // on screen and whichever page started the turn. A gateway that does not say which chat it is
+    // sends only what this page's own turn asks.
+    if (type === "agent.approval_needed" || type === "agent.input_needed" || type === "agent.approval_pending" || type === "agent.user_input_pending") {
       const data = msg["data"] as Record<string, unknown> | undefined;
-      const approvalId = typeof data?.["approvalId"] === "string" ? data["approvalId"] : undefined;
-      if (approvalId && pendingApproval.value?.approvalId === approvalId) pendingApproval.value = null;
-      if (approvalId) notifications.dismiss(`approval:${approvalId}`);
+      const prompt = readPrompt({ type, data: isLiveTurnEvent(data) ? { sessionId: currentSessionId.value, ...data } : data }, Date.now());
+      if (prompt) receivePrompt(prompt);
+      return;
+    }
+
+    if (type === "agent.approval_resolved" || type === "agent.input_resolved") {
+      const data = msg["data"] as Record<string, unknown> | undefined;
+      closePrompt(data?.["approvalId"] ?? data?.["inputId"]);
       return;
     }
 
@@ -3343,86 +3539,6 @@ export const useGatewayStore = defineStore("gateway", () => {
           attachSwarmStateToMessage("streaming", swarmState);
           updateSwarmStatusFromState(swarmState, false);
         }
-      }
-      return;
-    }
-
-    // A call that waits for someone else's approval (a tool whose approval policy names other
-    // roles): said in the turn's status and a notice, with no answer button; agent.approval_resolved
-    // closes the notice.
-    if (type === "agent.approval_pending") {
-      const data = msg["data"] as Record<string, unknown>;
-      if (isLiveTurnEvent(data)) {
-        notePendingTurnActivity();
-        const approvalId = String(data["approvalId"]);
-        const toolName = String(data["toolName"]);
-        const roles = Array.isArray(data["approverRoles"]) ? (data["approverRoles"] as unknown[]).map(String) : [];
-        const status = turnText.waitingForApprover(liveLanguage(), toolName, roles);
-        updateStreamingStatus(status, { appendHistory: true });
-        notifications.pushLocalNotification({
-          id: `approval:${approvalId}`,
-          title: "Waiting for approval",
-          message: status,
-          level: "info",
-          category: "approval",
-          sticky: true,
-        });
-      }
-      return;
-    }
-
-    if (type === "agent.approval_needed") {
-      const data = msg["data"] as Record<string, unknown>;
-      if (isLiveTurnEvent(data)) {
-        notePendingTurnActivity();
-        const approvalId = String(data["approvalId"]);
-        const spokenApproval = readSpokenApproval(data["spokenApproval"]);
-        pendingApproval.value = {
-          approvalId,
-          requestId: String(data["requestId"]),
-          toolName: String(data["toolName"]),
-          args: (data["args"] ?? {}) as Record<string, unknown>,
-          timeoutMs: typeof data["timeoutMs"] === "number" ? data["timeoutMs"] : undefined,
-          expiresAt: typeof data["expiresAt"] === "string" ? String(data["expiresAt"]) : undefined,
-          ...(typeof data["reason"] === "string" && data["reason"] ? { reason: String(data["reason"]) } : {}),
-          ...(spokenApproval ? { spokenApproval } : {}),
-        };
-        notifications.pushLocalNotification({
-          id: `approval:${approvalId}`,
-          title: "Approval required",
-          message: `The agent is waiting for approval to run ${String(data["toolName"])}.`,
-          level: "warn",
-          category: "approval",
-          sticky: true,
-        });
-      }
-      return;
-    }
-
-    if (type === "agent.input_needed") {
-      const data = msg["data"] as Record<string, unknown>;
-      if (isLiveTurnEvent(data)) {
-        notePendingTurnActivity();
-        const inputId = String(data["inputId"]);
-        const rawChoices = data["choices"];
-        const expiresAt = askUserExpiresAt(data, Date.now());
-        pendingInputRequest.value = {
-          inputId,
-          requestId: String(data["requestId"]),
-          question: String(data["question"] ?? ""),
-          choices: Array.isArray(rawChoices) ? rawChoices.map(String) : undefined,
-          ...(expiresAt ? { expiresAt } : {}),
-          ...(typeof data["toolCallId"] === "string" ? { toolCallId: data["toolCallId"] } : {}),
-        };
-        // Past its deadline the server has answered for the user; a banner still asking would
-        // take an answer nothing is waiting for.
-        if (inputRequestExpiryTimer) clearTimeout(inputRequestExpiryTimer);
-        inputRequestExpiryTimer = expiresAt
-          ? setTimeout(() => {
-              inputRequestExpiryTimer = null;
-              if (pendingInputRequest.value?.inputId === inputId) pendingInputRequest.value = null;
-            }, Math.max(0, Date.parse(expiresAt) - Date.now()))
-          : null;
       }
       return;
     }
@@ -3469,9 +3585,6 @@ export const useGatewayStore = defineStore("gateway", () => {
       if (isLiveTurnEvent(data)) {
         notePendingTurnActivity();
         useShellStore().handleToolDone(data);
-        // The ask_user call returned, so its question is answered — from here, another tab, or
-        // by its timeout — and the banner is stale.
-        if (closesAskUser(pendingInputRequest.value, data)) pendingInputRequest.value = null;
         // A call that started before a mid-turn message was read finishes in the segment it
         // started in — its result, its step and anything it made — not in whichever bubble is
         // live when the result arrives.
@@ -3641,11 +3754,9 @@ export const useGatewayStore = defineStore("gateway", () => {
         clearPendingTurnRecovery();
         if (isBlocked && !stoppedHere) flashError(3000);
         else clearErrorFlash();
-        pendingApproval.value = null;
-        pendingInputRequest.value = null;
         // The turn is over, and so is what it suggested the operator do about it.
         pendingIntervention.value = null;
-        dropUserInputsOfTurn(String(data["requestId"]));
+        dropQuestionsOfTurn(String(data["requestId"]));
         appendSwarmRun(isBlocked ? "blocked" : "ok", swarmState);
         liveSwarmState.value = null;
         syntheticSwarmState.value = null;
@@ -3660,13 +3771,13 @@ export const useGatewayStore = defineStore("gateway", () => {
     }
   }
 
-  async function rpc(method: string, params?: Record<string, unknown>, timeoutMs = 30000): Promise<unknown> {
+  async function rpc(method: string, params?: Record<string, unknown>, timeoutMs = RPC_TIMEOUT_MS): Promise<unknown> {
     if (!ws || ws.readyState !== WebSocket.OPEN) throw new Error("Not connected");
     const id = Math.random().toString(36).slice(2);
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         pendingRpcs.delete(id);
-        reject(new Error("RPC timeout"));
+        reject(new Error(RPC_TIMEOUT));
       }, timeoutMs);
       pendingRpcs.set(id, {
         resolve,
@@ -3698,18 +3809,27 @@ export const useGatewayStore = defineStore("gateway", () => {
 
   /**
    * Answers an approval. `spoken`: said, not clicked; `differently`: a no whose message says what is to
-   * be different. False when the server did not take it: it had run out, or needs a click.
+   * be different. False when the server did not take it: it was over by then, or needs a click.
    */
   async function respondApproval(approvalId: string, approved: boolean, how: { spoken?: boolean; differently?: boolean } = {}): Promise<boolean> {
     if (!how.spoken) clickedApproval.value = approvalId;
     const result = await rpc("approval.respond", { approvalId, approved, ...how }).catch((error: unknown) => {
       if (clickedApproval.value === approvalId) clickedApproval.value = null;
+      checkConnection();
       throw error;
-    }) as { ok?: unknown } | undefined;
-    if (result?.ok === false) return false;
-    // The turn may have asked for the next one by now.
-    if (pendingApproval.value?.approvalId === approvalId) pendingApproval.value = null;
-    return true;
+    }) as { ok?: unknown; expired?: unknown; errors?: unknown } | undefined;
+    const late = result?.expired === true || isExpiredAnswer(readFieldErrors(result?.errors));
+    // One that needs a click stays on the screen.
+    if (result?.ok === false && !late) return false;
+    closePrompt(approvalId);
+    // Spoken, the voice bar says it.
+    if (late && !how.spoken) tellTooLate("approval", chatText.approvalWasOver(browserLanguage()));
+    return !late;
+  }
+
+  /** Nobody may believe they were heard when they were not. */
+  function tellTooLate(category: "approval" | "input", message: string): void {
+    notifications.pushLocalNotification({ title: chatText.answerTooLate(browserLanguage()), message, level: "warn", category });
   }
 
   /**
@@ -3717,18 +3837,14 @@ export const useGatewayStore = defineStore("gateway", () => {
    * given the agent an empty one, and says so rather than let the person believe they were heard.
    */
   async function respondInput(inputId: string, answer: string): Promise<boolean> {
-    const result = await rpc("input.respond", { inputId, answer }) as { ok?: unknown; errors?: unknown } | undefined;
-    if (pendingInputRequest.value?.inputId === inputId) pendingInputRequest.value = null;
-    if (result?.ok === false && isExpiredAnswer(readFieldErrors(result.errors))) {
-      notifications.pushLocalNotification({
-        title: "That answer came too late",
-        message: "The agent had already gone on without it.",
-        level: "warn",
-        category: "input",
-      });
-      return false;
-    }
-    return true;
+    const result = await rpc("input.respond", { inputId, answer }).catch((error: unknown) => {
+      checkConnection();
+      throw error;
+    }) as { ok?: unknown; errors?: unknown } | undefined;
+    closePrompt(inputId);
+    if (result?.ok !== false || !isExpiredAnswer(readFieldErrors(result.errors))) return true;
+    tellTooLate("input", chatText.questionWasOver(browserLanguage()));
+    return false;
   }
 
   function dismissIntervention(): void {
@@ -3843,9 +3959,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     streamingReasoning.value = "";
     streamingSubAgentReasoning.value = [];
     pendingRequestId.value = null;
-    pendingApproval.value = null;
-    pendingInputRequest.value = null;
-    dropUserInputsOfTurn(rid);
+    dropQuestionsOfTurn(rid);
     pendingIntervention.value = null;
     liveSwarmState.value = null;
     syntheticSwarmState.value = null;
@@ -3870,6 +3984,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     const next = { ...swarmRunsBySession.value };
     delete next[sessionId];
     swarmRunsBySession.value = next;
+    dropPromptsOfChat(sessionId);
     if (currentSessionId.value === sessionId) {
       currentSessionId.value = null;
       resetLocalSessionState();
@@ -3881,6 +3996,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     if (ws?.readyState === WebSocket.OPEN) {
       await rpc("session.archive", { sessionId });
     }
+    dropPromptsOfChat(sessionId);
     sessions.value = sessions.value.map((session) => session.id === sessionId
       ? { ...session, archivedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
       : session);
@@ -4246,18 +4362,7 @@ export const useGatewayStore = defineStore("gateway", () => {
 
     const sentTo = currentSessionId.value;
     try {
-      const reply = await rpc("chat.send", {
-        sessionId: currentSessionId.value,
-        message: text,
-        requestId,
-        displayContent: displayText,
-        attachments: attachmentsForRpc(attachments),
-        ...(enableThinking !== undefined && { enableThinking }),
-        // Answered for the ear: the opening of the answer is read aloud (core agent/spoken-turn.ts).
-        ...options.spoken,
-        // A time of day the person names is theirs: the gateway runs in UTC and knows no other.
-        ...browserTimeZone(),
-      }) as { accepted?: unknown; unreadSteering?: unknown } | undefined;
+      const reply = await requestTurn(sentTo, requestId, text, enableThinking, displayText, attachments, options.spoken);
       if (reply?.accepted === true) acceptedRequestId = requestId;
       // What the turn this one replaced never read, retired as this one started: this page's own
       // messages are marked already (supersedePendingTurn), but one sent into it from another tab
@@ -4266,12 +4371,55 @@ export const useGatewayStore = defineStore("gateway", () => {
       if (sentTo) restoreServerUnread(sentTo, reply?.unreadSteering, openerId);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
-      if (errorMessage === "RPC timeout" && connected.value && pendingRequestId.value === requestId) {
+      if (errorMessage === RPC_TIMEOUT && connected.value && pendingRequestId.value === requestId) {
         return;
       }
       failPendingTurn(errorMessage);
       throw error;
     }
+  }
+
+  /** Asks the gateway for a turn on this message. It replies once the turn runs, or was refused. */
+  async function requestTurn(
+    sessionId: string | null,
+    requestId: string,
+    text: string,
+    enableThinking: boolean | undefined,
+    displayContent: string,
+    attachments: ChatAttachment[] | undefined,
+    spoken?: SpokenMark,
+  ): Promise<{ accepted?: unknown; unreadSteering?: unknown } | undefined> {
+    return await rpc("chat.send", {
+      sessionId,
+      message: text,
+      requestId,
+      displayContent,
+      attachments: attachmentsForRpc(attachments),
+      ...(enableThinking !== undefined && { enableThinking }),
+      // Answered for the ear: the opening of the answer is read aloud (core agent/spoken-turn.ts).
+      ...spoken,
+      // A time of day the person names is theirs: the gateway runs in UTC and knows no other.
+      ...browserTimeZone(),
+    }) as { accepted?: unknown; unreadSteering?: unknown } | undefined;
+  }
+
+  /**
+   * Send a message into the chat it was written in, which is not on screen any more: its attachments took
+   * a moment, and another chat was opened. The turn runs there, as one does whose chat is left while it
+   * runs (detachPendingTurn), and is picked up when they go back to it.
+   */
+  async function sendIntoLeftChat(
+    sessionId: string,
+    text: string,
+    enableThinking: boolean | undefined,
+    displayContent: string,
+    attachments: ChatAttachment[],
+  ): Promise<void> {
+    const requestId = Math.random().toString(36).slice(2);
+    const reply = await requestTurn(sessionId, requestId, text, enableThinking, displayContent, attachments);
+    if (reply?.accepted !== true) throw new Error("The gateway did not take the message");
+    detachedTurns.set(sessionId, { requestId, connection: connectionEpoch });
+    restoreServerUnread(sessionId, reply.unreadSteering);
   }
 
   async function convertFileToMarkdown(file: File): Promise<FileToMarkdownResult> {
@@ -4779,6 +4927,13 @@ export const useGatewayStore = defineStore("gateway", () => {
   }
 
   const isLoading = computed(() => pendingRequestId.value !== null);
+  /**
+   * A reload would cost something (composables/appUpdate.ts): the turn that runs would be followed by
+   * its transcript only, without its steps and its live text; and what the person typed into a turn
+   * that never read it is on this page and nowhere else, until it goes out as the next one.
+   */
+  const reloadCosts = computed(() => isLoading.value
+    || messages.value.some(({ steer }) => steer?.state === "held" || steer?.state === "undelivered"));
   /** This session's open cards, the first asked first. */
   const sessionUserInputs = computed(() => openInputsFor(userInputs.value, currentSessionId.value));
   const hasOpenUserInput = computed(() => sessionUserInputs.value.length > 0);
@@ -4852,13 +5007,18 @@ export const useGatewayStore = defineStore("gateway", () => {
     selectedSwarmRunId,
     visibleSwarmState,
     isLoading,
+    reloadCosts,
     isStreaming,
     isError,
     turnLikelyStalled,
     liveProgress,
     pendingApproval,
+    awaitedApprover,
+    pendingApprovals,
     clickedApproval,
     pendingInputRequest,
+    openQuestions,
+    chatOnScreen,
     pendingIntervention,
     userInputs,
     sessionUserInputs,
@@ -4878,6 +5038,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     loadScenes,
     appendPendingUserMessage,
     sendMessage,
+    sendIntoLeftChat,
     steerTurn,
     steerRunningTurn,
     resendSteer,

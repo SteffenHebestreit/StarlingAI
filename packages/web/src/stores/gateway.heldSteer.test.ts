@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import { effectScope } from "vue";
+import { createMemoryHistory, createRouter } from "vue-router";
+import { holdAppUpdate, watchAppUpdate } from "@/composables/appUpdate";
 import { useGatewayStore } from "./gateway";
 
 /**
@@ -160,6 +163,44 @@ describe("a message the turn never read", () => {
     expect(next?.params?.["message"]).toBe("Only the strongest one.");
     expect(next?.params).not.toHaveProperty("spoken");
     expect(next?.params).not.toHaveProperty("heardReply");
+  });
+
+  it("is on this page and nowhere else: a new build does not reload it away, not even from a tab nobody looks at", async () => {
+    const reload = vi.fn();
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: { render: () => null } }] });
+    const onNewBuild = watchAppUpdate(router, { reload, load: vi.fn(), notify: vi.fn(), dismiss: () => false, hidden: () => true, used: () => true, typed: () => false, onHidden: () => undefined });
+    const { gateway, socket, requestId } = await startTurn();
+    const shell = effectScope();
+    shell.run(() => { holdAppUpdate(() => gateway.reloadCosts); });
+    const typeInto = async () => {
+      await gateway.steerRunningTurn("Only the strongest one.");
+      await settle();
+      return { id: String(steerBodies.at(-1)?.["clientMessageId"]), text: "Only the strongest one." };
+    };
+    const end = async (turn: string, status: Record<string, unknown>) => {
+      socket.push({ type: "status", data: { requestId: turn, response: "The standard shelf holds 80 kg.", ...status } });
+      await settle();
+    };
+    const sends = () => socket.sent.filter((frame) => frame.method === "chat.send");
+
+    const unread = await typeInto();
+    onNewBuild();
+    // Between the end of the turn that never read it and the next one, which it opens.
+    await end(requestId, { status: "ok", unconsumedSteering: [unread] });
+    expect(sends()).toHaveLength(2);
+    expect(reload).not.toHaveBeenCalled();
+
+    // A turn that failed sends nothing on: it stands there with its button until the person sends it.
+    const left = await typeInto();
+    await end(String(sends()[1]!.params!["requestId"]), { status: "error", error: "The model did not answer.", unconsumedSteering: [left] });
+    expect(gateway.isLoading).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+    await gateway.resendSteer(gateway.messages.find((message) => message.steer?.state === "undelivered")!.id);
+    await settle();
+    expect(reload).not.toHaveBeenCalled();
+    await end(String(sends()[2]!.params!["requestId"]), { status: "ok" });
+    expect(reload).toHaveBeenCalledTimes(1);
+    shell.stop();
   });
 
   it("carries what the person had heard of the answer they talked over", async () => {

@@ -17,8 +17,13 @@
  *    picks the moment itself: it can watch `appUpdatePending` and call `applyAppUpdate()` at an
  *    idle point (its start screen, between visitors); failing that, the new build loads with the
  *    next page change;
+ *  - something on the page would be lost or cut off (holdAppUpdate: a turn that runs, a message half
+ *    typed, a spoken conversation): no reload, not even in a tab nobody looks at, where the work goes
+ *    on, nor with a page change — and no notice, which only invites to one: a notice already up is
+ *    taken down. Decided again once that is over, but a notice the person has put away stays away;
  *  - a tab in the background: reload now, nobody is looking — also when a tab whose update is
- *    still waiting goes to the background later;
+ *    still waiting goes to the background later. Not while text somebody typed stands in a field of
+ *    it, in a dialog half filled in, say: the notice then waits for them to come back;
  *  - otherwise: an in-app notice with a Reload button, and the next page change loads the new
  *    build if the button was not used, so a stale bundle does not linger.
  *
@@ -28,7 +33,7 @@
  * a component loaded inside a page — one more reason for a long-lived bare page to apply the
  * update at its idle point.
  */
-import { computed, ref } from "vue";
+import { computed, onScopeDispose, ref, shallowReactive, watch } from "vue";
 import { START_LOCATION, type Router } from "vue-router";
 import { browserLanguage } from "./chatText";
 import type { TurnLanguage } from "./turnText";
@@ -38,8 +43,12 @@ export type AppUpdateStep = "reload" | "notify" | "defer";
 export interface AppUpdatePage {
   /** Someone has used the page since it loaded (trackUse): there may be something on screen to lose. */
   used: boolean;
+  /** Something on it would be lost or cut off (holdAppUpdate). */
+  held?: boolean;
   /** The tab is in the background (document.visibilityState is "hidden"). */
   hidden: boolean;
+  /** Text somebody typed stands in one of its fields (trackTyping). */
+  typed?: boolean;
   /** The meta of the route on screen. Only `layout` is read, as plain text. */
   meta: { readonly layout?: unknown } | null | undefined;
 }
@@ -47,8 +56,28 @@ export interface AppUpdatePage {
 /** What to do with a new build that has taken the page over (see the module comment). */
 export function appUpdateStep(page: AppUpdatePage): AppUpdateStep {
   if (!page.used) return "reload";
-  if (page.meta?.layout === "bare") return "defer";
-  return page.hidden ? "reload" : "notify";
+  if (page.held || page.meta?.layout === "bare") return "defer";
+  return page.hidden && !page.typed ? "reload" : "notify";
+}
+
+const holds = shallowReactive(new Set<() => boolean>());
+const held = computed(() => [...holds].some((holding) => holding()));
+
+/** For a component: while `holding()` is true, the page is not reloaded under its user, nor are they asked to. */
+export function holdAppUpdate(holding: () => boolean): void {
+  holds.add(holding);
+  onScopeDispose(() => { holds.delete(holding); });
+}
+
+/** Hold it until `work` is over, also when the page that began it is left meanwhile. */
+export async function holdAppUpdateDuring<T>(work: Promise<T>): Promise<T> {
+  const holding = (): boolean => true;
+  holds.add(holding);
+  try {
+    return await work;
+  } finally {
+    holds.delete(holding);
+  }
 }
 
 /** The events that count as using the page. Moving the pointer or scrolling does not. */
@@ -71,6 +100,32 @@ export function trackUse(target: Listenable): () => boolean {
   return () => used;
 }
 
+/** What an `input` event is about: a text field, or a control whose value nobody wrote. */
+interface TypedField {
+  isConnected: boolean;
+  value?: unknown;
+  type?: string;
+}
+const NOT_WRITTEN = /^(?:checkbox|radio|range|color|file|select)/;
+
+/**
+ * Start noting the fields somebody types into, and return whether text of theirs stands in one now:
+ * not in a field that was emptied, as by sending what it held, or that is gone, as with its dialog.
+ */
+export function trackTyping(target: Listenable): () => boolean {
+  const fields = new Set<TypedField>();
+  const typed = (): boolean => {
+    for (const field of fields) if (!field.isConnected || !field.value) fields.delete(field);
+    return fields.size > 0;
+  };
+  target.addEventListener("input", (event) => {
+    typed();
+    const field = event.target as unknown as TypedField;
+    if (typeof field.value === "string" && !NOT_WRITTEN.test(field.type ?? "")) fields.add(field);
+  }, { capture: true, passive: true });
+  return typed;
+}
+
 export interface AppUpdateNotice {
   /** The same id every time: a second update replaces the notice instead of stacking another. */
   id: string;
@@ -80,12 +135,14 @@ export interface AppUpdateNotice {
   action: { label: string; run: () => void };
 }
 
+const NOTICE_ID = "app-update";
+
 const pick = (lang: TurnLanguage, en: string, de: string): string => (lang === "de" ? de : en);
 
 /** The notice in the browser's language, with a button that runs `reload`. */
 export function appUpdateNotice(lang: TurnLanguage, reload: () => void): AppUpdateNotice {
   return {
-    id: "app-update",
+    id: NOTICE_ID,
     title: pick(lang, "New version available", "Neue Version verfügbar"),
     message: pick(lang,
       "A new version of this interface has been installed. Reload to use it — otherwise it loads when you open another page.",
@@ -101,10 +158,14 @@ export interface AppUpdateEffects {
   load(href: string): void;
   /** Put the notice on screen (the shell's toasts). */
   notify(notice: AppUpdateNotice): void;
+  /** Take the notice with this id down again. False when it was not up any more. */
+  dismiss(id: string): boolean;
   /** Whether the tab is in the background. */
   hidden(): boolean;
   /** Whether someone has used the page since it loaded (trackUse). */
   used(): boolean;
+  /** Whether text somebody typed stands in a field of the page (trackTyping). */
+  typed(): boolean;
   /** Call `listener` each time the tab goes to the background. */
   onHidden(listener: () => void): void;
   /** The language of the notice; the browser's by default. */
@@ -117,16 +178,18 @@ export interface AppUpdateWindow extends Listenable {
   document: Listenable & Pick<Document, "visibilityState">;
 }
 
-/** The effects on a real page; `notify` puts the notice on screen. Starts noting use at once. */
-export function browserUpdateEffects(win: AppUpdateWindow, notify: (notice: AppUpdateNotice) => void): AppUpdateEffects {
+/** The effects on a real page; `toasts` are the shell's. Starts noting use and typing at once. */
+export function browserUpdateEffects(win: AppUpdateWindow, toasts: Pick<AppUpdateEffects, "notify" | "dismiss">): AppUpdateEffects {
   const used = trackUse(win);
+  const typed = trackTyping(win);
   const hidden = (): boolean => win.document.visibilityState === "hidden";
   return {
     reload: () => win.location.reload(),
     load: (href) => win.location.assign(href),
-    notify,
+    ...toasts,
     hidden,
     used,
+    typed,
     onHidden: (listener) => win.document.addEventListener("visibilitychange", () => {
       if (hidden()) listener();
     }),
@@ -174,13 +237,29 @@ export function applyAppUpdate(): boolean {
 export function watchAppUpdate(router: Router, effects: AppUpdateEffects): () => void {
   pending.value = false;
   reloadNow = () => effects.reload();
+  /** The person was not told of the waiting build, or its notice was taken down unread. */
+  let untold = false;
   const step = (): AppUpdateStep => appUpdateStep({
     used: effects.used(),
+    held: held.value,
     hidden: effects.hidden(),
+    typed: effects.typed(),
     meta: router.currentRoute.value.meta,
   });
+  const decide = (): void => {
+    const next = step();
+    if (next === "reload") {
+      effects.reload();
+      return;
+    }
+    pending.value = true;
+    untold = next !== "notify";
+    if (next === "notify") {
+      effects.notify(appUpdateNotice((effects.language ?? browserLanguage)(), () => effects.reload()));
+    }
+  };
   router.beforeEach((to, from) => {
-    if (!pending.value || from === START_LOCATION || to.path === from.path) return true;
+    if (!pending.value || held.value || from === START_LOCATION || to.path === from.path) return true;
     // A full load of where the user was going, instead of the old bundle's view of it. The
     // navigation is held, never settled: a cancelled Back/Forward makes the router put the old
     // address back with history.go(), and in the browser that traversal stops this load.
@@ -191,15 +270,13 @@ export function watchAppUpdate(router: Router, effects: AppUpdateEffects): () =>
   effects.onHidden(() => {
     if (pending.value && step() === "reload") effects.reload();
   });
-  return () => {
-    const next = step();
-    if (next === "reload") {
-      effects.reload();
-      return;
+  watch(held, (holding) => {
+    if (!pending.value) return;
+    if (holding) {
+      if (effects.dismiss(NOTICE_ID)) untold = true;
+    } else if (untold || step() === "reload") {
+      decide();
     }
-    pending.value = true;
-    if (next === "notify") {
-      effects.notify(appUpdateNotice((effects.language ?? browserLanguage)(), () => effects.reload()));
-    }
-  };
+  });
+  return decide;
 }

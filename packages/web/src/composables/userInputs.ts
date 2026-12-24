@@ -2,10 +2,11 @@
  * Questions a running turn puts to the user in a structured form — the image settings card is
  * the first kind — kept as a map keyed by the request's id.
  *
- * A map, not a single slot like the ask_user banner: two specialists can each wait on the user
- * at once (a parallel delegation of two image_creators), and a slot would let the second
- * overwrite the first. The server keeps a request open across a lost connection until it
- * expires, so the map is rebuilt from the session on reload rather than trusted to survive it.
+ * A map, not a single slot: two specialists can each wait on the user at once (a parallel
+ * delegation of two image_creators), and a slot would let the second overwrite the first. The
+ * server keeps a request open across a lost connection until it expires, so the map is rebuilt
+ * from the session on reload rather than trusted to survive it. Approvals and ask_user questions
+ * are kept the same way, in turnPrompts.
  *
  * Each card sits under the step that is waiting — the generate_image row — rather than in a
  * banner outside the conversation. It is anchored by the tool call's id, so when a message the
@@ -292,9 +293,12 @@ export function dropTurnInputs(map: UserInputMap, requestId: string | null | und
 
 /**
  * The session's open requests as the server lists them, replacing what the page had. What the
- * user already did with one still open is kept; one the server no longer lists, or whose
- * deadline has passed, is gone — except one that arrived live after the list was asked for
- * (`listedAt`), which the list is too old to know about.
+ * user already did with one still open is kept, and one listed is open whatever this page's clock
+ * says of its deadline: a laptop's runs on while it sleeps, the server's timer does not. Only
+ * where `clockEnds` them, because an older server never says that one ran out, one past its time
+ * stays away: put back, it would run out again at once. One the server no longer lists is gone —
+ * except one that arrived live after the list was asked for (`listedAt`), which the list is too
+ * old to know about.
  */
 export function rehydrateUserInputs(
   map: UserInputMap,
@@ -302,12 +306,13 @@ export function rehydrateUserInputs(
   open: UserInputRequest[],
   now: number,
   listedAt: number = now,
+  clockEnds = false,
 ): UserInputMap {
   const next: UserInputMap = {};
   for (const request of open) {
     const existing = map[request.inputId];
     const merged = addUserInput(existing ? { [request.inputId]: existing } : {}, request, sessionId)[request.inputId];
-    if (merged && localDeadline(merged) > now) next[request.inputId] = merged;
+    if (merged && !(clockEnds && localDeadline(merged) <= now)) next[request.inputId] = merged;
   }
   for (const request of Object.values(map)) {
     if (next[request.inputId] || request.askedAt < listedAt) continue;
@@ -352,15 +357,6 @@ export function readFieldErrors(raw: unknown): UserInputFieldError[] {
       ? [{ field: typeof error["field"] === "string" ? error["field"] : "_form", message: error["message"] }]
       : [];
   });
-}
-
-/**
- * Whether the page must not treat a quiet turn as stalled. While the turn waits on the user, no
- * progress event comes — and the stall recovery's answer to silence is to drop the connection
- * and reconnect, which the server reads as the user walking away from the question.
- */
-export function holdsStallRecovery(map: UserInputMap, sessionId: string | null | undefined, now: number, askUserOpen: boolean): boolean {
-  return askUserOpen || openInputsFor(map, sessionId, now).length > 0;
 }
 
 export interface UserInputPlacement {
@@ -460,7 +456,7 @@ export function fieldErrorMap(errors: UserInputFieldError[] | undefined): Record
 
 /** True when the server said the request is gone — answered elsewhere, or past its deadline. */
 export function isExpiredAnswer(errors: UserInputFieldError[] | undefined): boolean {
-  return Boolean(errors?.some((error) => error.field === "inputId"));
+  return Boolean(errors?.some((error) => error.field === "inputId" || error.field === "approvalId"));
 }
 
 export function remainingMs(expiresAt: string | undefined, now: number): number | null {
@@ -473,29 +469,6 @@ export function remainingMs(expiresAt: string | undefined, now: number): number 
 export function formatCountdown(ms: number): string {
   const total = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
-}
-
-/**
- * When an ask_user question stops waiting: the server's own deadline when it sends one, else its
- * timeout counted from now. Undefined when it says neither — the banner then shows no countdown.
- */
-export function askUserExpiresAt(data: Record<string, unknown>, now: number): string | undefined {
-  const expiresAt = data["expiresAt"];
-  if (typeof expiresAt === "string" && !Number.isNaN(Date.parse(expiresAt))) return expiresAt;
-  const timeoutMs = data["timeoutMs"];
-  return typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
-    ? new Date(now + timeoutMs).toISOString()
-    : undefined;
-}
-
-/**
- * Whether a finished tool call is the ask_user the banner shows. Once that call is done the
- * question has been answered — here, in another tab, or by its timeout — and the banner is stale.
- */
-export function closesAskUser(question: { requestId: string; toolCallId?: string } | null, done: Record<string, unknown>): boolean {
-  if (!question || done["name"] !== "ask_user" || done["requestId"] !== question.requestId) return false;
-  const toolCallId = done["toolCallId"];
-  return !question.toolCallId || typeof toolCallId !== "string" || toolCallId === question.toolCallId;
 }
 
 /**

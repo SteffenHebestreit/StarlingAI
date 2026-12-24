@@ -2313,6 +2313,7 @@ import AppearanceSettings from "@/components/AppearanceSettings.vue";
 import VoiceStudio from "@/components/settings/VoiceStudio.vue";
 import { appVersion } from "@/appVersion";
 import { useProductStore } from "@/stores/product";
+import { holdAppUpdate } from "@/composables/appUpdate";
 import { confirmAction } from "@/composables/useConfirm";
 import { useEscapeToClose } from "@/composables/useEscapeToClose";
 import { useFocusTrap } from "@/composables/useFocusTrap";
@@ -4414,6 +4415,7 @@ const dialogsWithEdits = computed(() => {
 });
 
 const hasUnsaved = computed(() => dirtyCardIds.value.size > 0 || dialogsWithEdits.value.length > 0);
+holdAppUpdate(() => hasUnsaved.value);
 
 // Asked before the route changes. /settings and /agents are two routes served by this one
 // component instance: going from one to the other leaves a route, so the leave guard asks
