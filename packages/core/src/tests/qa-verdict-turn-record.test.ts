@@ -151,7 +151,7 @@ describe("the QA delivery verdict at runtime", () => {
     .filter((messages) => messages[0]?.content.startsWith("You are a concise QA reviewer"))
     .map((messages) => messages[1]!.content);
 
-  async function runImageTurn(opts: { artifacts: Array<Record<string, unknown>>; userWords?: string; sharedFinding?: [string, string]; beforeTurn?: () => void }): Promise<string[]> {
+  async function runImageTurn(opts: { artifacts: Array<Record<string, unknown>>; userWords?: string; sharedFinding?: [string, string]; earlierQuestion?: { words: string; finding: [string, string] }; answered?: string; beforeTurn?: () => void }): Promise<string[]> {
     getConfig().orchestration.qaDeliveryLoop = true;
     // The final answer, not a relayed specialist output, is what this checks.
     getConfig().orchestration.relaySingleDeliverable = false;
@@ -173,7 +173,9 @@ describe("the QA delivery verdict at runtime", () => {
       name: "delegate_to_agent",
       description: "Delegate to a specialist.",
       parameters: { type: "object", properties: {} },
-      execute: async () => {
+      execute: async (_args, context) => {
+        // What ask_user adds to the user's words.
+        if (opts.answered) context.turnUserWords?.midTurn.push(`(asked "Mit 3 oder 5 Palmen?") ${opts.answered}`);
         // What record_plan stores: the turn clears the plan slot when it starts.
         await persistTurnPlan(session.id, {
           objective: "Realistic beach sunset",
@@ -192,6 +194,11 @@ describe("the QA delivery verdict at runtime", () => {
         };
       },
     });
+    if (opts.earlierQuestion) {
+      session.addMessage({ role: "user", content: opts.earlierQuestion.words });
+      session.addMessage({ role: "assistant", content: "Das Waldbild ist fertig." });
+      await writeSharedFact(session.id, ...opts.earlierQuestion.finding);
+    }
     opts.beforeTurn?.();
     await runTurn({ session, userMessage: opts.userWords ?? "Render a realistic beach sunset.", ...(opts.userWords ? { userWords: opts.userWords } : {}) });
     return verdictPrompts();
@@ -240,6 +247,30 @@ describe("the QA delivery verdict at runtime", () => {
     expect(afterAnswer.indexOf(QA_SHARED_FINDINGS_LABEL)).toBeGreaterThan(afterAnswer.indexOf("[image_creator]"));
   });
 
+  it("tells the reviewer which findings an earlier turn left when the user asks for another value (session 2b3b3718)", async () => {
+    const { QA_EARLIER_LABEL, QA_SHARED_FINDINGS_LABEL } = await import("../agent/qa-source-block.js");
+    getConfig().orchestration.qaVerdictSeesSources = true;
+    const source = async (userWords: string, answered?: string) => (await runImageTurn({
+      artifacts: [],
+      userWords,
+      answered,
+      earlierQuestion: { words: "Erst ein Wald mit 9 Bäumen, mittags.", finding: ["forest_render_light", "Rendered at noon, overcast preset."] },
+      sharedFinding: ["sunset_render_light", "Rendered with a low sun at 4 degrees, golden-hour preset."],
+    })).at(-1)!.split("\nANSWER:\n")[1]!;
+    const [thisTurn, earlier] = (await source("Und jetzt ein Strand mit 3 Palmen.")).split(QA_EARLIER_LABEL);
+    expect(thisTurn).toContain(`${QA_SHARED_FINDINGS_LABEL}\n- sunset_render_light: Rendered with a low sun at 4 degrees, golden-hour preset.`);
+    expect(thisTurn).not.toContain("forest_render_light");
+    expect(earlier!.startsWith("\n- forest_render_light: Rendered at noon, overcast preset.\n")).toBe(true);
+    expect(earlier).not.toContain("sunset_render_light");
+    // "weiter" goes on with the question before: its findings are this turn's as well.
+    const goesOn = await source("weiter");
+    expect(goesOn).not.toContain(QA_EARLIER_LABEL);
+    expect(goesOn).toContain(`${QA_SHARED_FINDINGS_LABEL}\n- sunset_render_light: Rendered with a low sun at 4 degrees, golden-hour preset.\n- forest_render_light: Rendered at noon, overcast preset.\n`);
+    // A value can come with the answer to a question; the numbers in the question are the assistant's.
+    expect(await source("Jetzt lieber ein Strand.", "die 5")).toContain(QA_EARLIER_LABEL);
+    expect(await source("Jetzt lieber ein Strand.", "die erste Variante")).not.toContain(QA_EARLIER_LABEL);
+  });
+
   describe("a failing verdict contested with quotes (qaContest)", () => {
     const FINDING: [string, string] = ["sunset_render_light", "Rendered with a low sun at 4 degrees, golden-hour preset."];
     async function contestedTurn(contestReply: string, secondVerdict: string) {
@@ -284,6 +315,11 @@ describe("the QA delivery verdict at runtime", () => {
     it("asks the reviewer nothing more when the quote stands nowhere it could read", async () => {
       const { prompts, qaRow } = await contestedTurn("QUOTE: Rendered at dusk with a studio light rig and fog.", "PASS — evidence: never asked");
       expect(prompts).toHaveLength(1);
+      expect(qaRow).toMatchObject({ passed: false, status: "fail", qaContest: ["unquotable"] });
+    });
+
+    it("takes no quote of the reviewer's own instructions for the source", async () => {
+      const { qaRow } = await contestedTurn("QUOTE: every fact the ANSWER states is in the source", "PASS — evidence: never asked");
       expect(qaRow).toMatchObject({ passed: false, status: "fail", qaContest: ["unquotable"] });
     });
   });

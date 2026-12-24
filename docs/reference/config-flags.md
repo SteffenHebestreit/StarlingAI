@@ -21,7 +21,7 @@ Every public schema field, where it is declared, and how many production files r
 | `after` | packages/core/src/config/schema.ts:1799 | 389 |
 | `agents` | packages/core/src/config/schema.ts:1787 | 229 |
 | `alertmanager` | packages/core/src/config/schema.ts:1387 | 2 |
-| `all` | packages/core/src/config/schema.ts:1558 | 400 |
+| `all` | packages/core/src/config/schema.ts:1558 | 401 |
 | `allowedAgents` | packages/core/src/config/schema.ts:1578 | 32 |
 | `allowedPrivateHosts` | packages/core/src/config/schema.ts:1521 | 5 |
 | `allowedUserIds` | packages/core/src/config/schemas/channels.ts:11 | 5 |
@@ -262,7 +262,7 @@ Every public schema field, where it is declared, and how many production files r
 | `keywords` | packages/core/src/config/schemas/multimodal.ts:275 | 31 |
 | `kubeconfigPath` | packages/core/src/config/schema.ts:1321 | 1 |
 | `kubectlBinary` | packages/core/src/config/schema.ts:1319 | 1 |
-| `label` | packages/core/src/config/schema.ts:337 | 202 |
+| `label` | packages/core/src/config/schema.ts:337 | 203 |
 | `labeledAt` | packages/core/src/config/schema.ts:1146 | 1 |
 | `labeledBy` | packages/core/src/config/schema.ts:1145 | 1 |
 | `landscape` | packages/core/src/config/schemas/multimodal.ts:330 | 4 |
@@ -426,7 +426,7 @@ Every public schema field, where it is declared, and how many production files r
 | `provider` | packages/core/src/config/schema.ts:641 | 188 |
 | `providers` | packages/core/src/config/schema.ts:1471 | 139 |
 | `publicUrl` | packages/core/src/config/schema.ts:490 | 7 |
-| `qaContest` | packages/core/src/config/schemas/orchestration.ts:385 | 4 |
+| `qaContest` | packages/core/src/config/schemas/orchestration.ts:385 | 5 |
 | `qaDeliveryLoop` | packages/core/src/config/schemas/orchestration.ts:345 | 5 |
 | `qaDeliveryLoopEscalateToCoordinator` | packages/core/src/config/schemas/orchestration.ts:371 | 1 |
 | `qaDeliveryLoopMaxRounds` | packages/core/src/config/schemas/orchestration.ts:348 | 1 |

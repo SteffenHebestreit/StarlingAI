@@ -94,6 +94,8 @@ describe("the calculation check on a specialist's final answer", () => {
     vi.resetModules();
   });
 
+  /** What the last run logged of the calculation check. */
+  let rows: Array<Record<string, unknown>> = [];
   const run = async (agentName: string, replies: unknown[], opts: { service?: boolean; result?: ToolResult; results?: (args: Record<string, unknown>) => ToolResult; delegated?: ToolResult; context?: string; turnUserWords?: TurnUserWords } = {}) => {
     const { registerTool } = await import("../tools/registry.js");
     const fake = (name: string, result: ToolResult | ((args: Record<string, unknown>) => ToolResult)) => registerTool({ name, description: `Fake ${name}.`, parameters: { type: "object", properties: {} }, execute: async (args) => (typeof result === "function" ? result(args) : result) });
@@ -105,7 +107,7 @@ describe("the calculation check on a specialist's final answer", () => {
     service.connected = opts.service !== false;
     let made = 0;
     completeMock.mockImplementation(async () => replies[Math.min(made++, replies.length - 1)]);
-    const rows: Array<Record<string, unknown>> = [];
+    rows = [];
     const { subscribeToAudit } = await import("../audit/logger.js");
     const unsubscribe = subscribeToAudit((event) => { if (event.type === "guardrail_flagged") rows.push(event.data as Record<string, unknown>); });
     const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
@@ -140,6 +142,7 @@ describe("the calculation check on a specialist's final answer", () => {
     const results = ({ code }: Record<string, unknown>) => (code === routing.code ? ran : known);
     const right = `${DONE} Das sind 290,6 Minuten.`;
     expect(await run("calculator", [RUN, answer(right)], { results })).toEqual({ output: right, nudged: 0, calls: 2 });
+    expect(rows).toEqual([expect.objectContaining({ type: "figures_beside_calculation", settled: true, confirmed: 1, assumed: 0 })]);
     completeMock.mockClear();
     expect(await run("calculator", [RUN, answer(`${DONE} Das sind 262,0 Minuten.`), answer(DONE)], { results })).toEqual({ output: DONE, nudged: 1, calls: 3 });
   }, 90_000);

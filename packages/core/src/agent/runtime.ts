@@ -29,9 +29,9 @@ import { getToolsAsLLMDefs, executeTool, normalizeToolCall, autoApprovingCallbac
 import { isToolAllowed } from "../guardrails/tool-tiers.js";
 import { loadTurnPlan, clearTurnPlanForSession, decidePlanContinuation, renderPlanContinuationDirective } from "./turn-plan.js";
 import { runQaDeliveryLoop, parseQaVerdict, resolveQaVerdictStatus, qaRequiresEvidence, buildQaImproveInstruction, buildQaVerdictInstruction, QA_VERDICT_SYSTEM_PROMPT, buildQaContestBlock, buildQaContestInstruction, parseQaContestReply, locateQaContestQuotes, QA_CONTEST_SYSTEM_PROMPT, type QaContestOutcome, type QaContestResult, type QaVerdict, type QaVerdictStatus } from "./qa-delivery-loop.js";
-import { formatQaSourceBlock, QA_SOURCE_HEADER } from "./qa-source-block.js";
+import { formatQaSourceBlock, quotableQaSource } from "./qa-source-block.js";
 import { formatQaTurnRecord } from "./qa-turn-record.js";
-import { addedByPerson, type TurnUserWords } from "./delegation-user-words.js";
+import { addedByPerson, type TurnUserWords, typedByPerson } from "./delegation-user-words.js";
 import {
   buildDeliverableConsistencyCheckMessages,
   buildDeliverableConsistencyRepairInstruction,
@@ -83,7 +83,7 @@ import {
 import { mayDelegateTo } from "../tools/delegation-limits.js";
 import { CALCULATION_RETURNED_DIRECTIVE } from "./calculator.js";
 import { buildCalculationDelegation, CALCULATION_CALL_ID_PREFIX, calculationServiceConnected, CALCULATOR_AGENT, calculatorDelivered, judgeCalculatedDraft, ledgerOfTurn, resultsOfTurn, withEstimatedNote, withMissingCalculationNote, withUncalculatedNote } from "./calculation-guard.js";
-import { calculationRunner, recheckFigures, type RecheckOutcome } from "./calculation-recheck.js";
+import { calculationRunner, recheckFigures, standsIn, type PlacedFigure, type RecheckOutcome } from "./calculation-recheck.js";
 import { buildDirectiveDelegationContext, delegationRanAgent, delegationRanOnlyAgent, isDelegationToAgent, nameDirectedAgentOnDelegation, nestedCallRanAgent } from "./directive-agent.js";
 import { remainingWorkflowStepAgents, renderWorkflowStepContinuationDirective, renderWorkflowStepStartDirective, WORKFLOW_STEP_DISCOVERY_TOOL_NAMES } from "./workflow-step-pipeline.js";
 import { longRunningGenerationManager } from "./long-running-generation.js";
@@ -496,7 +496,7 @@ export type { RunTurnOptions, TurnOutput } from "./turn-types.js";
 import { appendNonDuplicatedContinuation } from "./answer-continuation.js";
 import {
   formatSharedFactsForFinalSynthesis,
-  sharedFindingLines,
+  sharedFindingsByTurn,
   getSharedFactsEvidenceForFinalSynthesis,
   formatRecoveryEvidenceForFinalUser,
   buildRecoveryEvidenceUserMessage,
@@ -2516,12 +2516,13 @@ async function _runTurn(
       tasks: carriedSwarmTasks,
     },
   };
-  // The QA verdict checks the answer against what the user typed this turn. The terminal guards
-  // are handed the gate as a plain function, so it is bound to this turn's words here, once.
+  // The QA verdict checks the answer against what the user typed this turn, and is told which of its
+  // figures a program worked out. The terminal guards are handed the gate as a plain function, so it
+  // is bound to this turn's words here, once.
   const runQaDeliveryGateForTurn: TerminalGuardContext["runQaDeliveryGate"] = (
     gateSession, gateProvider, gateSignal, answer, criteria, maxRounds, escalate, requireEvidence, plannedWorkNotRun,
   ) => runQaDeliveryGate(
-    gateSession, gateProvider, gateSignal, answer, criteria, maxRounds, escalate, requireEvidence, toolContext.turnUserWords, plannedWorkNotRun,
+    gateSession, gateProvider, gateSignal, answer, criteria, maxRounds, escalate, requireEvidence, toolContext.turnUserWords, plannedWorkNotRun, recomputedFigures,
   );
   let turnUsedSwarmTools = false;
   const getTurnSwarmState = (): SwarmState | undefined => selectPersistableSwarmState(
@@ -2768,6 +2769,9 @@ async function _runTurn(
   let calculationHeldRecheck: { recheck: RecheckOutcome | undefined } | undefined;
   // What the calculator returned for it.
   let calculationReturned: string | undefined;
+  // The figures the draft adds to a calculation and a program worked out again, for the QA verdict: no
+  // tool result states them (qa-source-block.ts).
+  let recomputedFigures: PlacedFigure[] = [];
   // Delegations to the calculator, the model's own among them. They bring no fact into the turn, so
   // they are not the research or the build it owes (delegatedBeyondCalculation).
   let _turnCalculatorDelegations = 0;
@@ -4723,12 +4727,13 @@ async function _runTurn(
             })
           : undefined;
         const settled = recheck !== undefined && recheck.left.length === 0;
+        recomputedFigures = recheck?.confirmed ?? [];
         if (calculated === true && calculationInHand) {
           logAudit("guardrail_flagged", {
             type: "figures_beside_calculation",
             figures: figures.length,
             settled,
-            ...(recheck ? { confirmed: recheck.confirmed, assumed: recheck.assumed.length, wrong: recheck.wrong.length, left: recheck.left.length } : {}),
+            ...(recheck ? { confirmed: recheck.confirmed.length, assumed: recheck.assumed.length, wrong: recheck.wrong.length, left: recheck.left.length } : {}),
           }, { sessionId: session.id, channel: session.channel, severity: settled ? "info" : "warn" });
         }
         if (calculated === true && calculationInHand && (settled || !calculationMayBeOrdered)) {
@@ -7079,6 +7084,7 @@ async function runQaDeliveryGate(
   requireEvidence = false,
   turnUserWords?: TurnUserWords,
   plannedWorkNotRun = false,
+  recomputedFigures: readonly PlacedFigure[] = [],
 ): Promise<{ answer: string; changed: boolean; rounds: number; passed: boolean; status: QaVerdictStatus; evidence?: string; artifactProbeStatus: ArtifactProbeStatus; artifactProbeCount: number; escalated: boolean; unverified: boolean; noVerdict?: boolean; flaws?: string[]; repairSkipped?: "answer_exceeds_repair_budget" | "plan_steps_not_run"; repairWithheld?: boolean; shippedFlaws?: string; contests?: QaContestOutcome[] }> {
   const verdictProvider = getChatProviderForTier("synthesis") ?? provider;
 
@@ -7240,9 +7246,18 @@ async function runQaDeliveryGate(
     // orchestration.qaVerdictSeesSources: what this turn's tools returned, after the answer, so the
     // evidence the PASS line asks for is in front of the reviewer ("" when off, or nothing fits).
     // With them the findings the answer's writer was given: they are its source as much as the results.
-    const sourceBlock = effectiveOrchestration().qaVerdictSeesSources === true
-      ? formatQaSourceBlock(session.getHistory(), { sharedFindings: await sharedFindingLines(session.id) })
-      : "";
+    // Those of earlier turns are named as such where the user asks for another value (QA_EARLIER_LABEL).
+    let sourceBlock = "";
+    if (effectiveOrchestration().qaVerdictSeesSources === true) {
+      const findings = await sharedFindingsByTurn(session.id);
+      sourceBlock = formatQaSourceBlock(session.getHistory(), {
+        userWords: typedByPerson(turnUserWords),
+        sharedFindings: findings.thisTurn,
+        earlierFindings: findings.earlier,
+        // A rewrite can use the number for something else: only where the text is still the one checked.
+        recomputedFigures: recomputedFigures.filter((figure) => standsIn(current, figure)),
+      });
+    }
     const input: ProseVerdictInput = { disputedEvidenceBlock, turnRecordBlock, sourceBlock };
     lastProseVerdict = input;
     return proseVerdict(current, crit, input);
@@ -7273,7 +7288,7 @@ async function runQaDeliveryGate(
       const { quotes, conceded } = parseQaContestReply(reply);
       if (quotes.length === 0) return { outcome: conceded ? "conceded" : "no_reply" };
       // Only what the reviewer could read: the answer and the source, without the source's instructions.
-      const located = locateQaContestQuotes(quotes, { answer: current, source: judged.sourceBlock.replace(QA_SOURCE_HEADER, "") });
+      const located = locateQaContestQuotes(quotes, { answer: current, source: quotableQaSource(judged.sourceBlock) });
       if (!located) return { outcome: "unquotable" };
       if (signal.aborted) return { outcome: "no_reply" };
       const verdict = await proseVerdict(current, crit, judged, buildQaContestBlock(flaws, located));

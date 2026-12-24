@@ -24,10 +24,11 @@ const completion = vi.hoisted(() => (content: string) => ({
 const completeMock = vi.hoisted(() => vi.fn(async () => completion("synthesized")));
 /** The routing tier: what each judge answers, told apart by its prompt. */
 const verdicts = vi.hoisted(() => ({ calculated: "VERDICT: yes", ungrounded: "VERDICT: no" }));
-/** The figures beside a calculation: the function the routing tier writes for them, and what its run says. */
-const beside = vi.hoisted(() => ({ code: "", said: "" }));
+/** The figures beside a calculation: which are examples ("F2: given"), the function the routing tier writes for them, and what its run says. */
+const beside = vi.hoisted(() => ({ origins: "", code: "", said: "" }));
 const routingCompleteMock = vi.hoisted(() => vi.fn(async (messages: Array<{ content?: string }>) => ({
   content: (messages[0]?.content ?? "").startsWith("You check whether an AI assistant did arithmetic") ? verdicts.calculated
+    : (messages[0]?.content ?? "").startsWith("An assistant's answer to a question states figures") ? beside.origins
     : (messages[0]?.content ?? "").startsWith("An assistant's answer rests on a calculation") ? beside.code
     : verdicts.ungrounded,
   tool_calls: [],
@@ -222,6 +223,7 @@ afterEach(async () => {
   specialist.output = "Der Akku kostet 389,00 € und der Versand 14,90 €.";
   verdicts.calculated = "VERDICT: yes";
   verdicts.ungrounded = "VERDICT: no";
+  beside.origins = "";
   beside.code = "";
   beside.said = "";
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -315,6 +317,53 @@ describe("figures the answer adds beside the calculator's result", () => {
       expect(output.response).not.toMatch(/nachgerechnet|have not been/);
       expect(outcome()).toEqual([expect.objectContaining({ settled: true, confirmed: 1, wrong: 0, left: 0 })]);
     }
+  }, 180_000);
+
+  /** What a turn with an acceptance criterion shows the QA reviewer of recomputed figures, one entry for each verdict. */
+  const shownToReviewer = async (draft: string) => {
+    const { session, runTurn } = await loadRuntime({ ...ON, qaDeliveryLoop: true, qaVerdictSeesSources: true });
+    const { persistTurnPlan } = await import("../agent/turn-plan.js");
+    const { QA_LISTS_FOOTER, QA_RECOMPUTED_FIGURES_LABEL } = await import("../agent/qa-source-block.js");
+    calculatorAnswer.during = () => { void persistTurnPlan(session.id, { objective: "Kredit", steps: [], acceptanceCriteria: ["Rate und Restschuld in Euro"], stopConditions: [], riskTier: "low", wide: false, createdAt: new Date().toISOString() }); };
+    completeMock.mockClear();
+    script(CALCULATE, draft);
+    await runTurn({ session, userMessage: REQUEST });
+    const asked = (completeMock.mock.calls as unknown as Array<[Array<{ content?: string }>]>).map(([messages]) => messages.map(({ content }) => content ?? "")).filter(([system]) => system!.startsWith("You are a concise QA reviewer"));
+    return asked.map(([, prompt]) => {
+      expect(prompt).toContain("212.713,33 €");
+      const [, listed = ""] = prompt!.split(`\n${QA_RECOMPUTED_FIGURES_LABEL}\n`);
+      return listed.split(`\n${QA_LISTS_FOOTER}`)[0]!.split("\n").filter(Boolean);
+    });
+  };
+  // The gate judges answers of more than 200 characters.
+  const LONG = `${FINAL} Insgesamt zahlst du 156.800 €.\n\nDie Rate bleibt gleich, weil mit jeder Zahlung der Zinsanteil sinkt und der Tilgungsanteil um denselben Betrag steigt; am Ende der Zinsbindung brauchst du eine Anschlussfinanzierung.`;
+  const PLACE = '- 156.800 in "… € offen. Insgesamt zahlst du 156.800 €."';
+
+  it("the QA verdict is told which of them the function worked out, each with its place, and only those", async () => {
+    for (const [returned, origins, more, told] of [
+      ['{"F1": 156800.004}', "", "", [PLACE]],
+      ['{"F1": 150000}', "", "", []],
+      // An example nobody worked out, and a figure the function came to another value for, also where it is the same number.
+      ['{"F1": 156800.004, "F2": "given"}', "F2: given", " Mit zum Beispiel 95.000 € mehr Eigenkapital wäre es weniger.", [PLACE]],
+      ['{"F1": 156800.004, "F2": 56800}', "", " Davon sind 95.000 € Zinsen.", [PLACE]],
+      ['{"F1": 156800.004, "F2": 56800}', "", " Davon sind 156.800 € Zinsen.", [PLACE]],
+    ] as const) {
+      beside.origins = origins;
+      beside.code = "def calculate():\n    return {'F1': 1306.6667 * 120}";
+      beside.said = `result: ${returned}\ncheck: none was written`;
+      expect((await shownToReviewer(LONG + more))[0], returned).toEqual(told);
+    }
+  }, 180_000);
+
+  it("and no more once a rewrite puts the figure somewhere else", async () => {
+    beside.code = "def calculate():\n    return {'F1': 1306.6667 * 120}";
+    beside.said = "result: {\"F1\": 156800.004}\ncheck: none was written";
+    let verdicts = 0;
+    completeMock.mockImplementation((async (messages: Array<{ content?: string }>) => completion(
+      !(messages[0]?.content ?? "").startsWith("You are a concise QA reviewer") ? LONG.replace("Insgesamt zahlst du 156.800 €", "Die Zinsen kosten dich 156.800 €")
+        : (verdicts += 1) === 1 ? "FAIL: Die Zinsen fehlen." : "PASS — evidence: 212.713,33 €",
+    )) as never);
+    expect(await shownToReviewer(LONG)).toEqual([[PLACE], []]);
   }, 180_000);
 
   it("a wrong one goes to the calculator, and is named with its right value when that has been ordered before", async () => {

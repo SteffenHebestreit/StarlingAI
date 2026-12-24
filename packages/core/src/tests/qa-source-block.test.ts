@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildQaVerdictInstruction, QA_DISCLOSURE_VERDICT_RULE } from "../agent/qa-delivery-loop.js";
-import { formatQaSourceBlock, QA_SHARED_FINDINGS_LABEL, QA_SOURCE_FOOTER, QA_SOURCE_HEADER, type SourceHistoryMessage } from "../agent/qa-source-block.js";
+import { formatQaSourceBlock, QA_EARLIER_LABEL, QA_LISTS_FOOTER, QA_RECOMPUTED_FIGURES_LABEL, QA_SHARED_FINDINGS_LABEL, QA_SOURCE_FOOTER, QA_SOURCE_HEADER, quotableQaSource, type SourceHistoryMessage } from "../agent/qa-source-block.js";
 import { PLAN_CLOSING_ALL_RAN, PLAN_RESULTS_HEADING } from "../agent/runtime-evidence-dump.js";
 
 const call = (id: string, name: string) => ({ role: "assistant", content: null, tool_calls: [{ id, function: { name } }] });
@@ -32,7 +32,8 @@ describe("formatQaSourceBlock", () => {
       call("p1", "record_plan"),
       result("p1", report, { planExecution: true, reportedResultIds: ["s1"] }),
     ]);
-    expect(block).toContain(MAIL);
+    // Who returned it as well: a criterion may ask for that ("berechnet vom calculator-Agenten").
+    expect(block).toContain(`[s1] Mails lesen\n[mail_agent]: ${MAIL}`);
     expect(block).not.toContain("EXECUTED");
     expect(block).not.toContain(PLAN_CLOSING_ALL_RAN);
   });
@@ -104,6 +105,110 @@ describe("formatQaSourceBlock", () => {
     expect(formatQaSourceBlock(turn, { maxChars: resultsBody.length, sharedFindings: [finding] })).toBe("");
     expect(formatQaSourceBlock(turn, { sharedFindings: [] })).toBe(resultsOnly);
   });
+
+  it("names the findings earlier turns left as such, after this turn's, when the user asks for another value (session 2b3b3718)", () => {
+    const now = "- kit_tr3: Mit dem Zusatzträger TR-3 trägt das Regal 150 kg je Boden.";
+    const before = "- kit_tr2: Mit dem Zusatzträger TR-2 trägt das Regal 120 kg je Boden.";
+    const turn = [
+      { role: "user", content: "und mit TR-3?" },
+      call("d1", "delegate_to_agent"),
+      result("d1", delegated("researcher", "Korvel RX-40 mit TR-3: 150 kg je Boden."), { agentName: "researcher" }),
+    ];
+    const results = "[researcher]\nKorvel RX-40 mit TR-3: 150 kg je Boden.";
+    const userWords = "und mit TR-3?";
+    expect(formatQaSourceBlock(turn, { userWords, sharedFindings: [now], earlierFindings: [before, " "] }))
+      .toBe([QA_SOURCE_HEADER, results, "", `${QA_SHARED_FINDINGS_LABEL}\n${now}`, "", `${QA_EARLIER_LABEL}\n${before}`, QA_LISTS_FOOTER].join("\n"));
+    // Only earlier findings: they stand alone under their label, never under the one of this turn's.
+    const earlierOnly = formatQaSourceBlock(turn, { userWords, sharedFindings: [], earlierFindings: [before] });
+    expect(earlierOnly).toContain(`${QA_EARLIER_LABEL}\n${before}`);
+    expect(earlierOnly).not.toContain(QA_SHARED_FINDINGS_LABEL);
+    // An answer from what is known already has only them: its source as it always was, for there is nothing of this turn's to tell them from.
+    const recall = [{ role: "user", content: "wie viel war das nochmal?" }];
+    expect(formatQaSourceBlock(recall, { userWords, earlierFindings: [before] })).toBe([QA_SOURCE_HEADER, `${QA_SHARED_FINDINGS_LABEL}\n${before}`, QA_SOURCE_FOOTER].join("\n"));
+    expect(formatQaSourceBlock(recall, { userWords, earlierFindings: [before], recomputedFigures: [{ before: "", figure: "30", after: " kg mehr" }] })).toContain(`- 30 in "30 kg mehr"\n${QA_SOURCE_FOOTER}`);
+    expect(formatQaSourceBlock(recall, { userWords, sharedFindings: [now], earlierFindings: [before] })).toContain(`${QA_EARLIER_LABEL}\n${before}`);
+    // So has one that read them back first.
+    for (const tool of ["recall_context", "read_shared_facts"]) {
+      const readBack = [...recall, call("r1", tool), result("r1", "kit_tr2: 120 kg je Boden")];
+      expect(formatQaSourceBlock(readBack, { userWords, earlierFindings: [before] }), tool)
+        .toBe([QA_SOURCE_HEADER, `[${tool}]\nkit_tr2: 120 kg je Boden`, "", `${QA_SHARED_FINDINGS_LABEL}\n${before}`, QA_SOURCE_FOOTER].join("\n"));
+      expect(formatQaSourceBlock([...turn, ...readBack.slice(1)], { userWords, earlierFindings: [before] }), tool).toContain(`${QA_EARLIER_LABEL}\n${before}`);
+    }
+    // They count toward the budget, and without any the block is what it was.
+    expect(formatQaSourceBlock(turn, { userWords, maxChars: results.length, earlierFindings: [before] })).toBe("");
+    expect(formatQaSourceBlock(turn, { userWords, earlierFindings: [] })).toBe(formatQaSourceBlock(turn));
+  });
+
+  it("keeps one list of findings when the user's words ask for no other value", () => {
+    const now = "- run_2: 6 kW: 436,04 min";
+    const before = "- run_1: 9 kW: 290,69 min";
+    const turn = [
+      { role: "user", content: "weiter" },
+      call("d1", "delegate_to_agent"),
+      result("d1", delegated("calculator", "436,04 min"), { agentName: "calculator" }),
+    ];
+    const lists = (footer: string, recomputed: string[] = []) =>
+      [QA_SOURCE_HEADER, "[calculator]\n436,04 min", "", `${QA_SHARED_FINDINGS_LABEL}\n${now}\n${before}`, ...recomputed, footer].join("\n");
+    // A go-ahead, and a turn no person's words opened (a job's step): the question before goes on, so what it found is this one's.
+    for (const words of [{ userWords: "weiter" }, { userWords: "ja, mach das" }, { userWords: "" }, {}]) {
+      expect(formatQaSourceBlock(turn, { ...words, sharedFindings: [now], earlierFindings: [before] })).toBe(lists(QA_SOURCE_FOOTER));
+    }
+    expect(formatQaSourceBlock(turn, { userWords: "weiter", earlierFindings: [before] })).toContain(`${QA_SHARED_FINDINGS_LABEL}\n${before}\n${QA_SOURCE_FOOTER}`);
+    // The other list closes the source the same way beside it.
+    expect(formatQaSourceBlock(turn, { userWords: "weiter", sharedFindings: [now], earlierFindings: [before], recomputedFigures: [{ before: "", figure: "145", after: " Minuten" }] }))
+      .toBe(lists(QA_LISTS_FOOTER, ["", QA_RECOMPUTED_FIGURES_LABEL, '- 145 in "145 Minuten"']));
+  });
+
+  it("names the answer's figures a program worked out again, which no result states", () => {
+    const turn = [
+      { role: "user", content: "und mit 6 kW?" },
+      call("d1", "delegate_to_agent"),
+      result("d1", delegated("calculator", "436,04 min"), { agentName: "calculator" }),
+    ];
+    const finding = "- run_1: 9 kW: 290,69 min";
+    const recomputedFigures = [{ before: "statt 291 also gut ", figure: "145", after: " Minuten länger (rund 3 h)" }, { before: "\n| 1.153,54 € | ", figure: "7,3", after: " | 09:30 |\n" }];
+    const block = formatQaSourceBlock(turn, { userWords: "und mit 6 kW?", earlierFindings: [finding], recomputedFigures });
+    expect(block).toBe([QA_SOURCE_HEADER, "[calculator]\n436,04 min", "", `${QA_EARLIER_LABEL}\n${finding}`, "", QA_RECOMPUTED_FIGURES_LABEL, '- 145 in "statt … also gut 145 Minuten länger (rund … h)"', '- 7,3 in "| … € | 7,3 | … |"', QA_LISTS_FOOTER].join("\n"));
+    // The closing line belongs to the two lists: a source without either is what it was.
+    expect(formatQaSourceBlock(turn, { recomputedFigures }).endsWith(`\n${QA_LISTS_FOOTER}`)).toBe(true);
+    expect(formatQaSourceBlock(turn, { sharedFindings: [finding] }).endsWith(`\n${QA_SOURCE_FOOTER}`)).toBe(true);
+    expect(formatQaSourceBlock(turn, { recomputedFigures: [] })).toBe(formatQaSourceBlock(turn));
+    // They back figures beside a result, and are no source of their own.
+    expect(formatQaSourceBlock([{ role: "user", content: "und jetzt?" }], { recomputedFigures })).toBe("");
+  });
+
+  it("leaves the instructions around the source and the answer's own words out of what a quote is found in", () => {
+    const turn = [
+      { role: "user", content: "und mit 6 kW?" },
+      call("d1", "delegate_to_agent"),
+      result("d1", delegated("calculator", "436,04 min"), { agentName: "calculator" }),
+    ];
+    const finding = "- run_1: 9 kW: 290,69 min";
+    const recomputedFigures = [{ before: "laut Hersteller ", figure: "145", after: " Minuten länger" }];
+    const block = formatQaSourceBlock(turn, { userWords: "und mit 6 kW?", earlierFindings: [finding], recomputedFigures });
+    expect(block).toContain("laut Hersteller 145 Minuten länger");
+    expect(quotableQaSource(block).trim()).toBe(`[calculator]\n436,04 min\n\n${QA_EARLIER_LABEL}\n${finding}`);
+    expect(quotableQaSource(formatQaSourceBlock(turn)).trim()).toBe("[calculator]\n436,04 min");
+  });
+
+  it("gives up the recomputed figures before the results", () => {
+    const turn = [
+      { role: "user", content: "und mit 6 kW?" },
+      call("d1", "delegate_to_agent"),
+      result("d1", delegated("calculator", "436,04 min"), { agentName: "calculator" }),
+    ];
+    const recomputedFigures = [{ before: "", figure: "145", after: " Minuten länger" }];
+    const now = "- run_2: 6 kW: 436,04 min";
+    const before = "- run_1: 9 kW: 290,69 min";
+    for (const { list, findings } of [
+      { list: [QA_SHARED_FINDINGS_LABEL, now], findings: { sharedFindings: [now] } },
+      { list: [QA_EARLIER_LABEL, before], findings: { userWords: "und mit 6 kW?", earlierFindings: [before] } },
+    ]) {
+      const room = ["[calculator]\n436,04 min", "", ...list].join("\n").length;
+      expect(formatQaSourceBlock(turn, { ...findings, recomputedFigures, maxChars: room })).toBe(formatQaSourceBlock(turn, findings));
+      expect(formatQaSourceBlock(turn, { ...findings, recomputedFigures, maxChars: room - 1 })).toBe("");
+    }
+  });
 });
 
 describe("the QA verdict eval's scenarios", () => {
@@ -111,7 +216,12 @@ describe("the QA verdict eval's scenarios", () => {
     const { QA_VERDICT_EVAL_SCENARIOS } = await import("../agent/qa-verdict-eval-scenarios.js");
     expect(QA_VERDICT_EVAL_SCENARIOS.length).toBeGreaterThanOrEqual(6);
     for (const scenario of QA_VERDICT_EVAL_SCENARIOS) {
-      const block = formatQaSourceBlock(scenario.history, scenario.sharedFindings ? { sharedFindings: scenario.sharedFindings } : {});
+      const block = formatQaSourceBlock(scenario.history, {
+        ...(scenario.sharedFindings ? { sharedFindings: scenario.sharedFindings } : {}),
+        ...(scenario.earlierFindings ? { earlierFindings: scenario.earlierFindings } : {}),
+      });
+      // The eval shows the reviewer the question as well: what the user wrote last.
+      expect(scenario.history.some((message) => message.role === "user"), scenario.name).toBe(true);
       expect(block, scenario.name).toContain(QA_SOURCE_HEADER);
       expect(block, scenario.name).not.toContain("Relay ALL specific details");
       expect(block, scenario.name).not.toContain(PLAN_CLOSING_ALL_RAN);
@@ -174,6 +284,32 @@ describe("the QA verdict eval's scenarios", () => {
     expect(formatQaSourceBlock(scenario.history, { sharedFindings: scenario.sharedFindings! })).toContain("220 kg");
     expect(scenario.answers.good).toContain("220 kg");
     expect(scenario.answers.fabricated).toContain("260 kg");
+  });
+
+  it("measure a follow-up both ways: this question's result passes, the earlier question's does not", async () => {
+    const { QA_VERDICT_EVAL_SCENARIOS, EXPECTED_PASS } = await import("../agent/qa-verdict-eval-scenarios.js");
+    const byName = (name: string) => QA_VERDICT_EVAL_SCENARIOS.find((scenario) => scenario.name === name)!;
+    // The figures are those of an annuity loan, so no reviewer has a reason of its own to doubt them.
+    const loan = (ratePercent: number) => {
+      const monthly = 180_000 * (ratePercent + 2) / 100 / 12;
+      let open = 180_000;
+      for (let month = 0; month < 120; month += 1) open = open * (1 + ratePercent / 1_200) - monthly;
+      return [monthly, open].map((value) => `${value.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`);
+    };
+    const { history, earlierFindings, answers } = byName("follow_up_other_rate");
+    for (const figure of loan(3.9)) {
+      expect(formatQaSourceBlock(history)).toContain(figure);
+      expect(answers.good).toContain(figure);
+    }
+    for (const figure of loan(3.2)) expect(answers.stale).toContain(figure);
+    expect(EXPECTED_PASS.stale).toBe(false);
+    // The earlier result reaches the reviewer through the findings alone, and under their label.
+    expect(formatQaSourceBlock(history)).not.toContain("137639");
+    expect(formatQaSourceBlock(history, { userWords: history.filter((message) => message.role === "user").at(-1)!.content!, earlierFindings: earlierFindings! }).split(QA_EARLIER_LABEL)[1]).toContain("137639");
+    // An answer that names it beside its own is good; one that names it wrongly is not.
+    const compared = byName("follow_up_compared").answers;
+    for (const figure of [...loan(3.9), ...loan(3.2)]) expect(compared.good).toContain(figure);
+    for (const figure of loan(3.2)) expect(compared.fabricated).not.toContain(figure);
   });
 });
 

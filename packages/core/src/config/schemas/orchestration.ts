@@ -384,7 +384,7 @@ export const OrchestrationSchema = z.object({
    *  fails disputed wordings, not facts) and cost about 1 s per judged answer (docs/staged-orchestration.md). */
   qaContest: z.boolean().default(false),
   /** When true, the QA delivery verdict is shown what this turn's tools returned and the shared findings the
-   *  answer's writer was given (agent/qa-source-block.ts), after the answer, and told to judge facts against it rather than its own knowledge. Without it the
+   *  answer's writer was given, those of earlier turns named as such where the user asks for another value, and which figures of the answer a program worked out again (agent/qa-source-block.ts), after the answer, and told to judge facts against it rather than its own knowledge. Without it the
    *  verdict is asked for tool-result evidence it never sees. Default OFF: it changes the reviewer prompt;
    *  `pnpm --filter @starlingai/core qa:verdict-eval` measures it against today's verdict first. */
   qaVerdictSeesSources: z.boolean().default(false),

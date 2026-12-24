@@ -88,7 +88,8 @@ prompt.
   `pnpm --filter @starlingai/core qa:verdict-eval` measures both prompts on
   synthetic scenarios (mail, research, attachment, calendar, disk usage, no
   results, a cost table with and without a recomputation in the sources, a
-  research plan of 45,000 characters, a figure only a shared finding holds). Two runs on 2026-10-18 (local orchestrator model, thinking off, 5
+  research plan of 45,000 characters, a figure only a shared finding holds, a
+  follow-up question whose first answer is still among the findings). Two runs on 2026-10-18 (local orchestrator model, thinking off, 5
   reps): correct answers passed 6 and 10 of 30 today, 20 and 23 of 30 with the
   sources; fabricated or incomplete answers failed 46 and 50 of 55 today, 47 and
   50 of 55 with them. Today's verdict passed an answer inventing two invoices
@@ -127,7 +128,41 @@ prompt.
   bad answer was argued into a pass. It cost about 1 s per judged answer, so it
   stays off. The shared findings did the work: without them the new scenario's
   correct answer failed 3 of 3 ("220 kg … invented"), with them it passed 3 of
-  3. Pure bounded loop in
+  3.
+  The source says where each part comes from. A finding does not name the
+  question it answered, so where the user's words of this turn name a value
+  ("und bei 4,5 %?") the findings of earlier turns stand under a label of their
+  own beside this turn's results: in session 2b3b3718 the right answer at 4.5 %
+  was failed for not giving the figures of 4.1 %. Where they name none
+  ("weiter", a go-ahead, a job's next step) the question before goes on and the
+  findings stay one list: of right answers for both values 87 % passed that way,
+  76 % under the label. A digit in the words tells, so "mach Variante 2" counts
+  as naming a value and "mit sechs Kilowatt" does not. Each result of a plan
+  keeps the name of the specialist that returned it, because a criterion may ask
+  for a figure from the calculator. The figures of the answer that no result
+  states, but which a program worked out again
+  ([calculation-recheck.ts](../packages/core/src/agent/calculation-recheck.ts)),
+  are listed with the words around them, other numbers there left out, and only
+  while the answer still has them in that place. A source with one of these two
+  lists closes with the reminder that any other figure is invented: without it
+  the reviewer noticed 37 % of the comparisons an answer made up, instead of
+  about 60 % before the lists.
+  Measured 2026-12-24, before and after: of the 18 answers of three chats with
+  follow-up questions, each held three times live and all of them right, 82 and
+  94 % passed, among them the three it had failed live, 0, 12 and 74 % before
+  and always now. On the eval's scenarios whose prompt changed the good answers
+  passed 77 and 98 % of the time and the bad ones failed 97 and 99 %. The
+  previous question's answer in place of the right one failed 100 % both times,
+  an answer with one figure falsified 94 and 92 %, one with a comparison nobody
+  worked out 64 and 66 %, and one that states as a fact what the user had only
+  heard 78 and 70 % (six answers, within the spread). A question that only goes
+  back to earlier results, also when it has them read back (`recall_context`,
+  `read_shared_facts`), is judged on the same source as before. These are
+  probabilities of the verdict's first word, averaged over two to seventeen
+  calls per answer: the same prompt gives another one whenever other requests
+  run beside it, and a borderline verdict turns on that, so a single call says
+  nothing.
+  Pure bounded loop in
   [qa-delivery-loop.ts](../packages/core/src/agent/qa-delivery-loop.ts)
   (fail-open, unit-tested); the runtime supplies a synthesis-tier verdict `check`
   and a `forceSynthesis` `improve`, wired into `_runTurn` **after** the existing

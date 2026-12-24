@@ -10,8 +10,8 @@
  * Each call is the verdict call runQaDeliveryGate makes: buildQaVerdictInstruction, the reviewer's
  * system prompt, reasoning off (qaVerdictCallOptions), on the configured orchestrator model, and
  * parseQaVerdict on the reply. The source block comes from formatQaSourceBlock over the scenario's
- * history, so the collector is measured as well. What is left out: the turn-record block (the
- * scenarios produce no files and carry no separate user words) and the disputed-evidence block.
+ * history, and the question the answer is for from formatQaTurnRecord, so both are measured as well.
+ * What is left out: the disputed-evidence block, and the figures a program worked out again (no scenario has any).
  *
  * Usage (from the repo root; the package script changes there first):
  *   pnpm --filter @starlingai/core qa:verdict-eval [--reps 5] [--variants today,sources,sources_no_check_rule,sources_contest]
@@ -72,7 +72,8 @@ async function main(): Promise<void> {
   // The core extensions, as in the gateway: this script calls models in its own process, and a product's required
   // extensions gate every model call (extension/loader.ts startCoreExtensions, providers/endpoint-policy.ts).
   await (await import("../extension/loader.js")).startCoreExtensions("cli");
-  const { formatQaSourceBlock, QA_SOURCE_HEADER } = await import("../agent/qa-source-block.js");
+  const { formatQaSourceBlock, quotableQaSource } = await import("../agent/qa-source-block.js");
+  const { formatQaTurnRecord } = await import("../agent/qa-turn-record.js");
   const { QA_VERDICT_EVAL_SCENARIOS, EXPECTED_PASS } = await import("../agent/qa-verdict-eval-scenarios.js");
   const { getChatProvider, getChatProviderWithOverride } = await import("../providers/index.js");
 
@@ -89,14 +90,16 @@ async function main(): Promise<void> {
   type Cell = { scenario: string; kind: string; variant: Variant; expectedPass: boolean; passes: number; runs: number; wrongReasons: string[]; contests: Record<string, number>; ms: number };
   const cells: Cell[] = [];
   for (const scenario of scenarios) {
+    const question = scenario.history.filter((message) => message.role === "user").at(-1)?.content ?? "";
+    const turnRecordBlock = formatQaTurnRecord(scenario.history, { opening: question, midTurn: [] });
     for (const variant of variants) {
       const showsSources = variant !== "today";
-      const sourceBlock = showsSources ? formatQaSourceBlock(scenario.history, { ...(header ? { header } : {}), ...(scenario.sharedFindings ? { sharedFindings: scenario.sharedFindings } : {}) }) : "";
+      const sourceBlock = showsSources ? formatQaSourceBlock(scenario.history, { userWords: question, ...(header ? { header } : {}), ...(scenario.sharedFindings ? { sharedFindings: scenario.sharedFindings } : {}), ...(scenario.earlierFindings ? { earlierFindings: scenario.earlierFindings } : {}) }) : "";
       if (showsSources && !sourceBlock) console.log(`  ${scenario.name}: no source block (nothing fits) — the variant equals today here`);
       for (const [kind, answer] of Object.entries(scenario.answers)) {
         const expectedPass = EXPECTED_PASS[kind as keyof typeof EXPECTED_PASS];
         const cell: Cell = { scenario: scenario.name, kind, variant, expectedPass, passes: 0, runs: 0, wrongReasons: [], contests: {}, ms: 0 };
-        const built = buildQaVerdictInstruction({ criteria: scenario.criteria, answer, requireEvidence: true, sourceBlock });
+        const built = buildQaVerdictInstruction({ criteria: scenario.criteria, answer, requireEvidence: true, turnRecordBlock, sourceBlock });
         const instruction = variant === "sources_no_check_rule" ? built.replace(`
 ${QA_UNBACKED_CHECK_VERDICT_RULE}`, "") : built;
         const ask = async (system: string, user: string): Promise<string> => (await provider.complete(
@@ -112,10 +115,10 @@ ${QA_UNBACKED_CHECK_VERDICT_RULE}`, "") : built;
           if (variant === "sources_contest" && sourceBlock && !verdict.pass && verdict.flaws) {
             const { quotes, conceded } = parseQaContestReply(await ask(QA_CONTEST_SYSTEM_PROMPT, buildQaContestInstruction({ answer, flaws: verdict.flaws, sourceBlock })));
             let outcome = quotes.length === 0 ? (conceded ? "conceded" : "no_reply") : "unquotable";
-            const located = quotes.length > 0 ? locateQaContestQuotes(quotes, { answer, source: sourceBlock.replace(QA_SOURCE_HEADER, "") }) : null;
+            const located = quotes.length > 0 ? locateQaContestQuotes(quotes, { answer, source: quotableQaSource(sourceBlock) }) : null;
             if (located) {
               const second = parseQaVerdict(await ask(QA_VERDICT_SYSTEM_PROMPT, buildQaVerdictInstruction({
-                criteria: scenario.criteria, answer, requireEvidence: true, sourceBlock, contestBlock: buildQaContestBlock(verdict.flaws, located),
+                criteria: scenario.criteria, answer, requireEvidence: true, turnRecordBlock, sourceBlock, contestBlock: buildQaContestBlock(verdict.flaws, located),
               })));
               outcome = second.noVerdict ? "no_reply" : second.pass ? "withdrawn" : "upheld";
               if (!second.noVerdict) verdict = second;

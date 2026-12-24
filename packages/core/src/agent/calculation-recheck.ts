@@ -22,8 +22,16 @@ import { CALCULATION_TOOL } from "./calculator.js";
 import { datesIn, type FigureLedger, monthsIn, statedNumber } from "./figure-ledger.js";
 import type { FigureCheckSpan } from "./figure-provenance.js";
 
+/** A figure of the answer with what stands around it there: the same number in another place is another figure. */
+export interface PlacedFigure {
+  before: string;
+  figure: string;
+  after: string;
+}
+
 export interface RecheckOutcome {
-  confirmed: number;
+  /** Figures a function works out to what the answer states. */
+  confirmed: PlacedFigure[];
   /** Figures the answer assumes or recalls: nothing to work out. */
   assumed: string[];
   /** What nothing settled, as the answer writes it. */
@@ -186,6 +194,26 @@ function marksOf(answer: string, spans: readonly FigureCheckSpan[]): Mark[] {
   return marks;
 }
 
+/** Up to 40 characters of its line on either side, whole words, with the line break where the line begins or ends there. */
+function placed(answer: string, { text, span }: Mark): PlacedFigure {
+  const lines = `\n${answer}\n`;
+  const before = /\n[^\n]{0,40}$|(?<=\s)[^\n]{0,40}$/.exec(lines.slice(Math.max(0, span.start - 40), span.start + 1))?.[0] ?? "";
+  const after = /^[^\n]{0,40}(?:\n|(?=\s))/.exec(lines.slice(span.end + 1, span.end + 42))?.[0] ?? "";
+  return { before, figure: text, after };
+}
+
+/** Whether `text` still has the figure where it was checked, and not as part of a longer number. */
+export function standsIn(text: string, { before, figure, after }: PlacedFigure): boolean {
+  const lines = `\n${text}\n`;
+  const place = before + figure + after;
+  for (let at = lines.indexOf(place); at >= 0; at = lines.indexOf(place, at + 1)) {
+    const begins = before.startsWith("\n") || !/\d[.,]?$/.test(lines.slice(0, at));
+    const ends = after.endsWith("\n") || !/^[.,]?\d/.test(lines.slice(at + place.length));
+    if (begins && ends) return true;
+  }
+  return false;
+}
+
 const hiddenAs = ({ text, whole }: Mark): string => `${whole?.hidden ?? "?"}${/^[-−–+]/.test(text) ? " signed" : ""}`;
 
 /** `answer` with the marks written into it, those in `shown` with their numbers. */
@@ -315,7 +343,7 @@ export async function recheckFigures(
 
   // Without the figures themselves: two wrong ones that fit each other would confirm each other.
   const numbers = [...answer.matchAll(NUMBER_RE)].filter(({ index }) => !marks.some(({ span }) => index >= span.start && index < span.end)).map(([raw]) => statedNumber(raw).value);
-  const outcome: RecheckOutcome = { confirmed: 0, assumed: [], left: [], wrong: [] };
+  const outcome: RecheckOutcome = { confirmed: [], assumed: [], left: [], wrong: [] };
   /** What the first function returned; "given" for an example both have taken for one so far. */
   const firstValues = new Map<string, unknown>();
   /** Confirmed by the first function, which works with the examples. */
@@ -352,7 +380,7 @@ export async function recheckFigures(
         return true;
       }
       if (states(answer, mark, value, numbers)) {
-        outcome.confirmed++;
+        outcome.confirmed.push(placed(answer, mark));
         return false;
       }
       if (!second) firstValues.set(mark.id, value);
@@ -365,7 +393,7 @@ export async function recheckFigures(
   if (!written) return undefined;
   // What was taken for an example is none: what the first function made of it is not worked out either.
   if (open.some((mark) => examples.has(mark.id))) {
-    outcome.confirmed -= early.length;
+    outcome.confirmed.splice(0, early.length);
     open = marks.filter((mark) => open.includes(mark) || early.includes(mark));
   }
   outcome.left = open.map((mark) => mark.text);
