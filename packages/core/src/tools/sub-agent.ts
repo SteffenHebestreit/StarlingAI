@@ -5679,8 +5679,8 @@ registerTool({
 
     // QUORUM EARLY-SYNTHESIS (orchestration.quorumEarlySynthesis, default-off): return as
     // soon as ceil(quorumFraction * N) slices SUCCEED (+ a straggler grace window), aborting
-    // the rest, instead of blocking on the slowest. Default-off path is the original
-    // Promise.all (wait-for-all), byte-for-byte.
+    // the rest, instead of blocking on the slowest; never one that has asked a person. Default-off
+    // path is the original Promise.all (wait-for-all), byte-for-byte.
     if (orch.quorumEarlySynthesis === true && dispatchTasks.length > 1) {
       const k = Math.max(1, Math.ceil((orch.quorumFraction ?? 0.6) * dispatchTasks.length));
       const results = await awaitQuorum<ToolResult>(

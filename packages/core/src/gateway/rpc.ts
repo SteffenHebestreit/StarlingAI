@@ -23,6 +23,7 @@ import { ownsRecord, principalIdentity, recordHasOwner, segmentFor } from "../ru
 import type { Identity } from "../runtime/accounts.js";
 import { trackAccountConnection, type AccountConnection } from "./account-connections.js";
 import { decideRoutePolicyChain, routePolicyChain } from "./route-policies.js";
+import { turnPrompts, type PromptResponder } from "./turn-prompts.js";
 import {
   callerMayStopComputerSession,
   callerMayUseComputerSession,
@@ -54,12 +55,11 @@ import { requesterApprovalCallback } from "../approval/routed.js";
 import { validTimeZone } from "../runtime/user-time.js";
 import { captureComputerSessionSnapshot } from "../agent/computer-adapters/runtime.js";
 import { resolveSessionWorkspaceOverride } from "./session-workspace.js";
-import { WantedDifferently } from "../guardrails/spoken-approval.js";
 import type { ApprovalRequest } from "../tools/registry.js";
 import { jobTaskParams, screenWorkflowParams, templateParamNames, workflowParamRefusalMessage } from "../guardrails/workflow-params.js";
 import { longRunningGenerationManager } from "../agent/long-running-generation.js";
 import { turnSteeringManager, unconsumedSteeringOf, type SteeringMessage } from "../agent/turn-steering.js";
-import { HUMAN_WAIT_RECHECK_MS, trackHumanWaits, userInputBroker, type UserInputCaller } from "../agent/user-input-broker.js";
+import { ANY_CHAT, HUMAN_WAIT_RECHECK_MS, trackHumanWaits, userInputBroker, type UserInputCaller } from "../agent/user-input-broker.js";
 import { clampUserInputTimeoutMs } from "../agent/user-input.js";
 import { typedUserWords } from "../agent/delegation-user-words.js";
 import { readSpokenTurn } from "../agent/spoken-turn.js";
@@ -207,11 +207,6 @@ function steeringSegmentText(transcript: readonly SessionTranscriptMessage[], co
   return before?.role === "assistant" ? before.content : "";
 }
 
-function formatApprovalTimeout(timeoutMs: number): string {
-  if (timeoutMs % 60_000 === 0) return `${timeoutMs / 60_000} min`;
-  return `${Math.round(timeoutMs / 1000)} s`;
-}
-
 export type RpcMethod =
   | "chat.send"
   | "chat.cancel"
@@ -257,24 +252,6 @@ interface RpcResponse {
 interface GatewayEvent {
   type: string;
   data: unknown;
-}
-
-interface PendingApproval {
-  /** The turn (chat.send requestId) that armed this prompt, so a turn timeout can drain only its own. */
-  requestId: string;
-  sessionId: string;
-  toolName: string;
-  /** A spoken yes may give it (guardrails/spoken-approval.ts). */
-  bySpeech: boolean;
-  resolve: (approved: boolean) => void;
-  reject: (err: Error) => void;
-  timeout: ReturnType<typeof setTimeout>;
-}
-
-interface PendingInputRequest {
-  requestId: string;
-  resolve: (answer: string) => void;
-  timeout: ReturnType<typeof setTimeout>;
 }
 
 const TURN_TIMEOUT_SYNTHESIS_GRACE_MS = 65_000;
@@ -416,8 +393,6 @@ export class RpcConnection implements AccountConnection {
   private auditUnsubscribe: (() => void) | null = null;
   private notificationsUnsubscribe: (() => void) | null = null;
   private abortControllers = new Map<string, AbortController>();
-  private pendingApprovals = new Map<string, PendingApproval>();
-  private pendingInputRequests = new Map<string, PendingInputRequest>();
   /** Authenticated user for this connection (JWT subject), set at WS connect.
    *  Sessions are attributed to this so document-RAG user scope + per-user RBAC
    *  match the same identity uploads use. Undefined only if the token had no sub. */
@@ -452,6 +427,9 @@ export class RpcConnection implements AccountConnection {
     this.policyCheckedRole = liveUser?.role;
     // Deleting, retiring or renaming the account closes this socket at once (account-connections).
     if (liveUser?.account) this.untrackAccount = trackAccountConnection(liveUser.account, this);
+    // What waits for this person in any chat, and what will: the page that heard of it may be gone, and
+    // the one it was reloaded to may show another chat.
+    this.follow(ANY_CHAT);
     this.sendEvent({ type: "hello-ok", data: {
       connId: this.connId,
       version: "0.1.0",
@@ -459,6 +437,8 @@ export class RpcConnection implements AccountConnection {
       // The methods this connection may call, as its role stands now (gateway/rpc-policy.ts): the
       // web offers only those controls. Every call is still checked when it arrives.
       methods: allowedRpcMethods(this.connRole, getConfig().auth?.enabled === true),
+      openPrompts: turnPrompts.listAsked(this.promptResponder()),
+      serverNow: Date.now(),
     }});
     log.info({ connId: this.connId }, "RPC connection established");
   }
@@ -611,6 +591,7 @@ export class RpcConnection implements AccountConnection {
     return {
       ...(this.connUserId ? { userId: this.connUserId } : {}),
       ...(identity ? { identity } : {}),
+      ...(this.connRole ? { role: this.connRole } : {}),
       isAdmin: this.isSessionAdmin(),
     };
   }
@@ -662,21 +643,27 @@ export class RpcConnection implements AccountConnection {
     return { effort: getConfig().effort?.default ?? "medium", imageSettingsPrompt: "ask", ...settings };
   }
 
-  /** Settle what a turn left waiting on this connection — approvals and ask_user questions — so the
-   *  tool parked on one unblocks now and its hold on the clocks ends with the turn. */
-  private settleTurnPrompts(requestId: string): void {
-    for (const [id, pending] of this.pendingApprovals) {
-      if (pending.requestId !== requestId) continue;
-      clearTimeout(pending.timeout);
-      this.pendingApprovals.delete(id);
-      pending.resolve(false);
-    }
-    for (const [id, pending] of this.pendingInputRequests) {
-      if (pending.requestId !== requestId) continue;
-      clearTimeout(pending.timeout);
-      this.pendingInputRequests.delete(id);
-      pending.resolve("");
-    }
+  /** This connection as one that answers what a turn waits for (gateway/turn-prompts.ts). */
+  private promptResponder(): PromptResponder {
+    return { connId: this.connId, caller: this.userInputCaller() };
+  }
+
+  /**
+   * From now on, what the chat's turns ask and leave unread comes to this page, whichever connection
+   * started the turn (ANY_CHAT: what waits for its person anywhere). Pushed, so the caller is checked
+   * again before each event, as for the audit stream: a role can change, and an account end, while
+   * the page stays open.
+   */
+  private follow(chat: string): void {
+    userInputBroker.attachSink(
+      chat,
+      this.connId,
+      (event) => this.pushAllowed() && this.sendEvent(event),
+      () => {
+        this.callerAccess();
+        return this.userInputCaller();
+      },
+    );
   }
 
   /**
@@ -821,6 +808,7 @@ export class RpcConnection implements AccountConnection {
         const sid = String(params["sessionId"] ?? this.activeSessionId ?? "");
         if (sid && !this.canAccessSession(sid)) throw new Error(`Session not found: ${sid}`);
         archiveSession(sid);
+        turnPrompts.stopSession(sid);
         if (this.activeSessionId === sid) this.activeSessionId = null;
         return { ended: true };
       }
@@ -829,6 +817,7 @@ export class RpcConnection implements AccountConnection {
         const sid = String(params["sessionId"] ?? this.activeSessionId ?? "");
         if (sid && !this.canAccessSession(sid)) throw new Error(`Session not found: ${sid}`);
         const archived = archiveSession(sid);
+        turnPrompts.stopSession(sid);
         if (this.activeSessionId === sid) this.activeSessionId = null;
         return { archived, sessionId: sid };
       }
@@ -837,8 +826,9 @@ export class RpcConnection implements AccountConnection {
         const sid = String(params["sessionId"] ?? this.activeSessionId ?? "");
         if (sid && !this.canAccessSession(sid)) throw new Error(`Session not found: ${sid}`);
         const deleted = deleteSession(sid);
-        // What its turns left unread goes with the chat (review of round 2, B #4).
+        // What its turns left unread goes with the chat (review of round 2, B #4), as does what they wait for.
         turnSteeringManager.dropUnread(sid);
+        turnPrompts.stopSession(sid);
         if (this.activeSessionId === sid) this.activeSessionId = null;
         return { deleted, sessionId: sid };
       }
@@ -860,12 +850,12 @@ export class RpcConnection implements AccountConnection {
         // Surface per-session effort/time-limit settings so the composer can hydrate
         // its controls; fall back to the configured default tier when unset.
         const settings = getSessionRecord(sid)?.getSettings() ?? {};
-        // A reloaded page gets the questions still waiting for it, and from now on the events of
-        // new ones and of steering a turn leaves unread: the turn's other events stay bound to the
-        // socket that started it.
+        // A reloaded page gets the approvals and questions still waiting for it, and from now on the
+        // events of new ones and of steering a turn leaves unread: the turn's other events stay bound
+        // to the socket that started it.
         const caller = this.userInputCaller();
         const mayAnswer = userInputBroker.canAnswerFor(sid, caller);
-        if (mayAnswer) userInputBroker.attachSink(sid, this.connId, (event) => this.sendEvent(event), caller);
+        if (mayAnswer) this.follow(sid);
         const liveTurn = liveChatTurnOf(sid);
         const unreadSteering = mayAnswer ? turnSteeringManager.unreadOf(sid) : [];
         return {
@@ -877,6 +867,9 @@ export class RpcConnection implements AccountConnection {
           activeTurn: turnSteeringManager.isTurnActive(sid) || liveTurn !== undefined,
           ...(liveTurn ? { activeTurnRequestId: liveTurn.requestId, activeTurnStartedAt: liveTurn.startedAt } : {}),
           openUserInputs: mayAnswer ? userInputBroker.listOpen(sid, caller) : [],
+          // Approvals, ask_user questions and the notices of calls that wait for another approver,
+          // each as the event that announced it.
+          openPrompts: turnPrompts.listOpen(sid, this.promptResponder()),
           // Messages a finished turn never read, whose final status went to a socket that was gone.
           // Only the owner's (or an admin's): they are the person's own words.
           ...(unreadSteering.length > 0 ? { unreadSteering } : {}),
@@ -952,47 +945,31 @@ export class RpcConnection implements AccountConnection {
       case "jobs.list":
         return listAllJobs().map((job) => ({ name: job.name, description: job.description, source: job.source }));
 
+      // Neither is scoped to the connection that started the turn: any page of the chat answers
+      // (gateway/turn-prompts.ts).
       case "approval.respond": {
-        const approvalId = String(params["approvalId"] ?? "");
-        const approved = Boolean(params["approved"]);
         // `spoken`: said, not clicked. `differently`: a no that came with what is to be different,
         // which the client hands to the turn as a message.
         const spoken = params["spoken"] === true;
-        const pending = this.pendingApprovals.get(approvalId);
-        // Said while it ran out: the page must not tell the person that it is done.
-        if (!pending) return spoken ? { ok: false, errors: [{ field: "approvalId", message: "expired" }] } : { ok: true };
-        if (spoken) {
-          const outcome = !approved ? "denied" : pending.bySpeech ? "approved" : "needs_click";
-          logAudit("approval_resolved", { approvalId, toolName: pending.toolName, outcome, spoken }, {
-            sessionId: pending.sessionId,
-            severity: outcome === "needs_click" ? "warn" : "info",
-          });
-          if (outcome === "needs_click") return { ok: false, errors: [{ field: "spoken", message: outcome }] };
-        }
-        clearTimeout(pending.timeout);
-        this.pendingApprovals.delete(approvalId);
-        this.sendEvent({
-          type: "agent.approval_resolved",
-          data: { requestId: pending.requestId, approvalId, outcome: approved ? "approved" : "denied" },
-        });
-        // Use reject when the user explicitly denies so the error message
-        // says "denied by user"; use resolve(true) for explicit approval.
-        if (approved) pending.resolve(true);
-        else pending.reject(params["differently"] === true ? new WantedDifferently() : new Error("Tool approval explicitly denied by user"));
-        return { ok: true };
+        const result = turnPrompts.respondApproval(
+          String(params["approvalId"] ?? ""),
+          { approved: Boolean(params["approved"]), spoken, differently: params["differently"] === true },
+          this.promptResponder(),
+        );
+        if (result === "taken") return { ok: true };
+        if (result === "needs_click") return { ok: false, errors: [{ field: "spoken", message: result }] };
+        // It had run out, or was answered on another page: the person must not be told that it is
+        // done. A click always read ok here, and a page that knows no more closes its card on that;
+        // `expired` says that the click did not count.
+        return spoken ? { ok: false, errors: [{ field: "approvalId", message: "expired" }] } : { ok: true, expired: true };
       }
 
       case "input.respond": {
-        const inputId = String(params["inputId"] ?? "");
-        const answer = String(params["answer"] ?? "");
-        const pendingInput = this.pendingInputRequests.get(inputId);
         // An answer to a question that already timed out used to report ok and vanish, and the
         // person believed they had been heard.
-        if (!pendingInput) return { ok: false, errors: [{ field: "inputId", message: "expired" }] };
-        clearTimeout(pendingInput.timeout);
-        this.pendingInputRequests.delete(inputId);
-        pendingInput.resolve(answer);
-        return { ok: true };
+        return turnPrompts.respondAnswer(String(params["inputId"] ?? ""), String(params["answer"] ?? ""), this.promptResponder()) === "taken"
+          ? { ok: true }
+          : { ok: false, errors: [{ field: "inputId", message: "expired" }] };
       }
 
       // Structured questions from tools at any depth (agent/user-input-broker.ts). Not scoped to
@@ -1312,7 +1289,7 @@ export class RpcConnection implements AccountConnection {
             // Stop means stop: an open question closes now, not when the aborted turn unwinds, and
             // a tool that asks after this hears "cancelled".
             userInputBroker.closeTurn(requestId, "aborted");
-            this.settleTurnPrompts(requestId);
+            turnPrompts.closeTurn(requestId);
             return true;
           },
         };
@@ -1325,12 +1302,19 @@ export class RpcConnection implements AccountConnection {
         const retiredUnread = turnSteeringManager.armTurn(session.id, steeringToken, requestId);
         const closeSteering = () => turnSteeringManager.closeTurn(session.id, steeringToken).map(({ id, text }) => ({ id, text }));
         // Tools of this turn may ask the person structured questions, at any depth; --auto has
-        // nobody to ask. The questions go to this socket and to any tab that loads the session.
+        // nobody to ask, though a step a person must approve still asks. All of it goes to this
+        // socket and to any page that loads the session.
         const interactiveTurn = !overrideFlags.autoApprove;
-        if (interactiveTurn) {
-          userInputBroker.openTurn(requestId, session.id, session.identity());
-          userInputBroker.attachSink(session.id, this.connId, (event) => this.sendEvent(event), this.userInputCaller());
-        }
+        if (interactiveTurn) userInputBroker.openTurn(requestId, session.id, session.identity());
+        const chatOwner = session.identity();
+        const sender = this.connIdentity();
+        const chatClosed = turnPrompts.openTurn(requestId, {
+          sessionId: session.id,
+          connId: this.connId,
+          ...(chatOwner ? { owner: chatOwner } : {}),
+          ...(sender ? { sender } : {}),
+        });
+        this.follow(session.id);
 
         let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
         let timedOut = false;
@@ -1366,8 +1350,10 @@ export class RpcConnection implements AccountConnection {
             timeoutHandle = null;
           }
           humanWaits.dispose();
-          // Questions still open when the turn ends have nobody left to act on the answer.
+          // What it still asks when the turn ends has nobody left to act on the answer. Withdrawn, the
+          // tool waiting for it goes on, and neither its timer nor its card outlives the turn.
           userInputBroker.closeTurn(requestId, timedOut ? "aborted" : "ended");
+          turnPrompts.closeTurn(requestId);
           this.abortControllers.delete(requestId);
           if (liveChatTurns.get(requestId) === liveTurn) {
             liveChatTurns.delete(requestId);
@@ -1451,12 +1437,6 @@ export class RpcConnection implements AccountConnection {
           timedOut = true;
           ac.abort();
           cleanupTurn();
-          // Settle + clear any approval/input prompts THIS turn armed, so their
-          // minutes-long timers and map entries don't leak past archival and the
-          // runtime await parked in the tool layer unblocks. Mirrors close()'s
-          // resolve(false)/resolve("") sweep; scoped to this requestId so a
-          // concurrent turn's prompts on the same connection are untouched.
-          this.settleTurnPrompts(requestId);
           // NOTE: activeSessionId is deliberately left pointing at this session. The
           // timeout parks it rather than ending it, so a follow-up with no explicit
           // sessionId ("continue") must still resolve here instead of failing with
@@ -1708,88 +1688,41 @@ export class RpcConnection implements AccountConnection {
           onComputerSessionState: (sessionState: { computerSessionId: string; state: string }) => {
             this.sendEvent({ type: "computer.session_state", data: { requestId, ...sessionState } });
           },
-          // The approval card of the person who sent this message: the one callback an approval
-          // policy accepts, and only for that person (`sender`) in a chat of their own with a role
-          // it admits (approval/routed.ts).
+          // The approval card of the person who sent this message (gateway/turn-prompts.ts): the one
+          // callback an approval policy accepts, and only for that person (`sender`) in a chat of
+          // their own with a role it admits (approval/routed.ts).
           // A /run of a scene that names an approval channel sends the scene's humanInLoopSteps to
           // that channel, as a REST run of the scene does (agent/scene-worker.ts), instead of to
-          // this socket; the socket is told where they went. The channel's request is one the
+          // the chat; this socket is told where they went. The channel's request is one the
           // dashboard lists, so any operator can answer it there, as for a REST run (who may answer
-          // is not narrowed here). The turn's other approvals come to this socket. Stopping the
-          // turn withdraws the channel's request. No durable-decision key: a chat turn does not
+          // is not narrowed here). The turn's other approvals come to the chat. The channel's
+          // request is withdrawn as they are: with the run that asks, the turn and the chat. No
+          // durable-decision key: a chat turn does not
           // resume after a restart, and the requestId a key would be built from is the client's.
           // Only the card carries the requester mark, so inside such a /run a tool with an approval
           // policy is routed to its approvers (approval/routed.ts), never to the channel and not to
           // this card.
-          approvalCallback: routeSceneStepsToChannel(runScene, requesterApprovalCallback(async (toolName, args, request?: ApprovalRequest) => {
-            const approvalId = randomUUID();
-            const approvalTimeoutMs = getConfig().gateway.approvalTimeoutMs;
-            const expiresAt = new Date(Date.now() + approvalTimeoutMs).toISOString();
-            this.sendEvent({
-              type: "agent.approval_needed",
-              // `reason`: why a step the tool alone would not ask about is asked (the consent check).
-              // `spokenApproval`: what to read aloud, where a spoken yes may answer.
-              data: {
-                requestId, toolName, args, approvalId, timeoutMs: approvalTimeoutMs, expiresAt,
-                ...(request?.reason ? { reason: request.reason } : {}),
-                ...(request?.spokenApproval ? { spokenApproval: request.spokenApproval } : {}),
-              },
-            });
-
-            return new Promise<boolean>((resolve, reject) => {
-              // Reject if the user does not respond — produces a
-              // distinguishable error rather than a silent false ("denied by user")
-              // so the approval-timeout intervention can explain what happened.
-              const timeout = setTimeout(() => {
-                this.pendingApprovals.delete(approvalId);
-                // The page's banner and its sticky notice asked on until the turn ended.
-                this.sendEvent({ type: "agent.approval_resolved", data: { requestId, approvalId, outcome: "timeout" } });
-                log.warn({ approvalId, toolName }, "Approval timed out — denying");
-                reject(new Error(`Tool '${toolName}' approval timed out (no response within ${formatApprovalTimeout(approvalTimeoutMs)})`));
-              }, approvalTimeoutMs);
-              this.pendingApprovals.set(approvalId, { requestId, sessionId, toolName, bySpeech: request?.spokenApproval !== undefined, resolve, reject, timeout });
-            });
-          }), {
-            signal: ac.signal,
+          approvalCallback: routeSceneStepsToChannel(runScene, requesterApprovalCallback((toolName, args, request?: ApprovalRequest) =>
+            turnPrompts.requestApproval(requestId, {
+              toolName,
+              args,
+              timeoutMs: getConfig().gateway.approvalTimeoutMs,
+              ...(request ? { request } : {}),
+            })), {
+            signal: AbortSignal.any([ac.signal, chatClosed]),
             onChannelRequest: (channelName) => {
               this.sendEvent({ type: "status", data: { requestId, status: "guardrail", message: `Approval requested via ${channelName}` } });
             },
           }),
           // A call that waits for someone else's approval (a tool whose approval policy does not
           // admit this caller): said here with no answer button, and cleared when it is decided.
-          onApprovalPending: (pending) => {
-            this.sendEvent({
-              type: "agent.approval_pending",
-              data: {
-                requestId,
-                approvalId: pending.approvalId,
-                toolName: pending.toolName,
-                approverRoles: pending.approverRoles,
-                distinctApprover: pending.distinctApprover,
-                expiresAt: pending.expiresAt,
-              },
-            });
-            return (outcome) => {
-              this.sendEvent({ type: "agent.approval_resolved", data: { requestId, approvalId: pending.approvalId, outcome } });
-            };
-          },
-          inputCallback: async (question, choices, requestedTimeoutMs) => {
-            const inputId = randomUUID();
-            // The deadline travels with the question, as it does for approvals, so the card can
-            // count down and close itself instead of outliving the wait.
-            const timeoutMs = clampUserInputTimeoutMs(requestedTimeoutMs);
-            const expiresAt = new Date(Date.now() + timeoutMs).toISOString();
-            this.sendEvent({ type: "agent.input_needed", data: { requestId, inputId, question, choices, timeoutMs, expiresAt } });
-
-            return new Promise<string>((resolve) => {
-              const timeout = setTimeout(() => {
-                this.pendingInputRequests.delete(inputId);
-                log.warn({ inputId }, "User input timed out — returning empty string");
-                resolve("");
-              }, timeoutMs);
-              this.pendingInputRequests.set(inputId, { requestId, resolve, timeout });
-            });
-          },
+          onApprovalPending: (pending) => turnPrompts.announceRouted(requestId, pending),
+          inputCallback: (question, choices, requestedTimeoutMs, signal) => turnPrompts.requestAnswer(requestId, {
+            question,
+            ...(choices ? { choices } : {}),
+            timeoutMs: clampUserInputTimeoutMs(requestedTimeoutMs),
+            ...(signal ? { signal } : {}),
+          }),
         })).then(output => {
           if (timedOut || completed) return;
           completed = true;
@@ -1959,26 +1892,17 @@ export class RpcConnection implements AccountConnection {
     for (const [id, controller] of this.abortControllers) {
       if (shouldAbortInFlightTurns) {
         controller.abort();
+        // As a Stop does: what it waits for from the person is withdrawn with it.
+        userInputBroker.closeTurn(id, "aborted");
+        turnPrompts.closeTurn(id);
         log.info({ connId: this.connId, turnId: id }, "Aborted in-flight turn on connection close");
       } else {
         log.info({ connId: this.connId, turnId: id }, "Preserved in-flight turn after connection close to allow session recovery");
       }
     }
     this.abortControllers.clear();
-    // Reject any pending approvals so tool calls unblock immediately
-    for (const [, pending] of this.pendingApprovals) {
-      clearTimeout(pending.timeout);
-      pending.resolve(false);
-    }
-    this.pendingApprovals.clear();
-    // Resolve any pending input requests with empty string so they unblock
-    for (const [, pending] of this.pendingInputRequests) {
-      clearTimeout(pending.timeout);
-      pending.resolve("");
-    }
-    this.pendingInputRequests.clear();
-    // Structured questions outlive the socket: they stay open until their own deadline, for a
-    // reloaded page or another tab to answer (session.get lists them).
+    // What a preserved turn asks outlives the socket: it stays open until its own deadline, for a
+    // reloaded page or another tab to answer (session.get lists it).
     userInputBroker.detachSink(this.connId);
     log.info({ connId: this.connId }, "RPC connection closed");
   }

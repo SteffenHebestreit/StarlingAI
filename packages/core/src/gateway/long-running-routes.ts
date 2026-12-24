@@ -22,14 +22,14 @@ import { authenticatedUser, callerIdentity, extractBearerToken, userHasRole, ver
 import { getConfig } from "../config/loader.js";
 import { longRunningGenerationManager, type LongRunningRequest } from "../agent/long-running-generation.js";
 import { getSessionRecord } from "../agent/session.js";
-import { rootSessionOf } from "../agent/session-ids.js";
+import { owningChatSessionId } from "../agent/session-ids.js";
 import { ownsRecord } from "../runtime/user-scope.js";
 
 /** Whether `user` may see and decide a long-running request under multi-user auth. */
 function mayHandleLongRunningRequest(user: AuthenticatedUser | null, request: LongRunningRequest): boolean {
   if (userHasRole(user, "admin")) return true;
   if (!request.parentSessionId) return false;
-  const chat = getSessionRecord(rootSessionOf(request.parentSessionId, ["sub:", "workflow:"]));
+  const chat = getSessionRecord(owningChatSessionId(request.parentSessionId));
   return chat !== undefined && ownsRecord(callerIdentity(user), chat.identity());
 }
 

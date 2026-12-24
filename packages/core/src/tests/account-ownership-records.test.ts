@@ -59,6 +59,8 @@ async function loadModules() {
   const { registerLongRunningRoutes } = await import("../gateway/long-running-routes.js");
   const { registerMissionRoutes } = await import("../gateway/mission-routes.js");
   const lrg = await import("../agent/long-running-generation.js");
+  const { turnPrompts } = await import("../gateway/turn-prompts.js");
+  const { whilePersonDecides } = await import("../agent/user-input-broker.js");
   const missions = await import("../swarm/mission-store.js");
   const budget = await import("../swarm/mission-budget.js");
   const scheduled = await import("../runtime/scheduled-tasks.js");
@@ -67,7 +69,7 @@ async function loadModules() {
   const rag = await import("../retrieval/document-rag.js");
   return {
     authModule, loader, sessions, registry, kb, registerKnowledgeBaseRoutes, registerLongRunningRoutes,
-    registerMissionRoutes, lrg, missions, budget, scheduled, tools, rag,
+    registerMissionRoutes, lrg, turnPrompts, whilePersonDecides, missions, budget, scheduled, tools, rag,
   };
 }
 
@@ -295,6 +297,26 @@ describe("the long-running dock", () => {
     const request = pause("chat-x", "researcher");
     const active = await app().request("/api/long-running/active", { headers: await bearer("admin", { role: "operator" }) });
     expect(ids((await active.json()) as Array<{ id: string }>)).toEqual([request]);
+  });
+
+  it("a run stopped there waits for no approval any more; one that goes on still does", async () => {
+    configure({ enabled: false });
+    const headers = await bearer("admin", { role: "operator" });
+    const answer = async (id: string, outcome: string) => (await app().request(`/api/long-running/${id}/respond`, { method: "POST", headers, body: JSON.stringify({ outcome }) })).status;
+    mods.turnPrompts.openTurn("turn-dock", { sessionId: "chat-x", connId: "page" });
+    let ended = "open";
+    void mods.whilePersonDecides({ sessionId: "chat-x" }, (signal) => mods.turnPrompts.requestApproval("turn-dock", {
+      toolName: "mail_send_draft", args: {}, timeoutMs: 300_000, request: { humanInLoopStep: false, signal },
+    })).catch((err: unknown) => { ended = (err as Error).message; });
+    expect(await answer(pause("chat-x", "researcher"), "continue")).toBe(200);
+    expect(ended).toBe("open");
+    // Another chat's run.
+    expect(await answer(pause("chat-y", "coder"), "stop")).toBe(200);
+    expect(ended).toBe("open");
+    // A run its specialist handed on, deeper in the same chat.
+    expect(await answer(pause("sub:chat-x:document_editor:1", "document_reader"), "stop")).toBe(200);
+    expect(ended).toContain("approval was withdrawn");
+    mods.turnPrompts.closeTurn("turn-dock");
   });
 });
 

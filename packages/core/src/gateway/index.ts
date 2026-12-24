@@ -40,6 +40,7 @@ import { registerHealthRoutes } from "./routes/health.js";
 import { handleFederationDelegateStream } from "./federation-stream.js";
 import { refuseRequestTarget, refuseUpgradeTarget, routableRequestUrl } from "./request-target.js";
 import { RpcConnection, steerChatTurn } from "./rpc.js";
+import { turnPrompts } from "./turn-prompts.js";
 import { probeDockerReachability } from "../agent/container-runner.js";
 import {
   buildSessionAuditMarkdownDetached,
@@ -91,7 +92,6 @@ import { getAgentMessageBacklog, readAllFacts } from "../swarm/memory.js";
 import { deriveSharedSessionId } from "../tools/memory.js";
 import { userWorkspaceRoot } from "../tools/workspace-path.js";
 import { turnSteeringManager } from "../agent/turn-steering.js";
-import { userInputBroker } from "../agent/user-input-broker.js";
 import { getLoadedDynamicTools, listPromotionCandidates, approvePromotion, rejectPromotion, getDynamicToolStats } from "../tools/dynamic-tools.js";
 import { listCapabilityGaps } from "../agent/self-improve.js";
 import { getWardenAlerts } from "../agent/warden.js";
@@ -3128,11 +3128,9 @@ export function createGateway() {
     // know, so it can stop showing a "cancelling…" state that will never resolve.
     const active = turnSteeringManager.isTurnActive(sessionId);
     const actor = caller?.username ?? "user";
-    // A question the turn is waiting on closes with the stop, on both paths: graceful would
-    // otherwise leave the tool parked on it until its own deadline, and the card open.
-    userInputBroker.stopRoot(sessionId);
 
     if (force) {
+      turnPrompts.stopSession(sessionId);
       const { requestDistributedSessionCancel } = await import("../swarm/control.js");
       const { commandId, abortedLocally } = await requestDistributedSessionCancel(sessionId, {
         reason: "user_cancel", actor,

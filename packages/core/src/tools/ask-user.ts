@@ -1,5 +1,5 @@
 import { registerTool } from "./registry.js";
-import { userInputBroker } from "../agent/user-input-broker.js";
+import { whilePersonDecides } from "../agent/user-input-broker.js";
 import { clampUserInputTimeoutMs } from "../agent/user-input.js";
 
 /**
@@ -74,19 +74,10 @@ registerTool({
     // tiny one expired before anyone could read the question.
     const timeoutMs = clampUserInputTimeoutMs(args["timeoutMs"]);
 
-    // The run clocks hold while the person reads and answers (agent/user-input-broker.ts). A Stop
-    // ends the hold at once: the question itself may outlive it until its own deadline, and a hold
-    // left open would freeze the next turn's clocks instead (review #17).
-    const endHumanWait = userInputBroker.beginHumanWait(context.sessionId);
-    context.signal?.addEventListener("abort", endHumanWait, { once: true });
-    let answer: string;
+    // The run clocks hold while the person reads and answers (agent/user-input-broker.ts).
+    const inputCallback = context.inputCallback;
     context.onPersonAsked?.();
-    try {
-      answer = (await context.inputCallback(question, choices?.length ? choices : undefined, timeoutMs)).trim();
-    } finally {
-      context.signal?.removeEventListener("abort", endHumanWait);
-      endHumanWait();
-    }
+    const answer = (await whilePersonDecides(context, (stopped) => inputCallback(question, choices?.length ? choices : undefined, timeoutMs, stopped))).trim();
     // An answer is the user's own words too, and often the one that settles what the opening
     // message left open, so specialists delegated to after it see it. The question rides along
     // because "yes" means nothing on its own — and it is the END of a question that says what "yes"

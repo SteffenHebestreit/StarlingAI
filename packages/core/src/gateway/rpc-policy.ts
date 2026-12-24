@@ -15,8 +15,8 @@
  * - `{ method, roles }` replaces the default for the methods it matches: exactly the listed roles
  *   pass, with the built-in chain viewer < operator < admin (policyAdmitsRole). This is how a fork
  *   opens a method to a sibling role of its own, e.g. a portal role below operator. A turn's
- *   approvals and questions go back to the socket that started it, so a role given chat.send needs
- *   chat.cancel, approval.respond, input.respond and userInput.* with it (docs/forking.md).
+ *   approvals and questions go back to the person who sent the message, so a role given chat.send
+ *   needs chat.cancel, approval.respond, input.respond and userInput.* with it (docs/forking.md).
  * - `{ method, denyRoles }` refuses the listed roles and leaves everyone else to the default.
  * `method` is an exact method name, `prefix.*` (every method under `prefix.`) or `*`. A malformed
  * entry in a manifest never fails the extension's load; it registers as one that refuses every

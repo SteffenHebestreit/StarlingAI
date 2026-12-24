@@ -30,6 +30,8 @@ import { logAudit } from "../audit/logger.js";
 import { childLogger } from "../logger.js";
 import type { ChatProvider } from "../providers/lmstudio.js";
 import { runWithCallAttribution } from "../runtime/request-context.js";
+import { agentRunsOf, type AgentRun } from "./session-ids.js";
+import { userInputBroker } from "./user-input-broker.js";
 
 const log = childLogger("turn-progress");
 
@@ -74,6 +76,8 @@ export type TurnProgressFacts =
     reason?: string;
     /** Steps still running beside it. */
     running: ProgressStep[];
+    /** Those of them whose specialist waits for an approval or an answer: moved here by the reporter. */
+    waiting?: ProgressStep[];
     /** The next step that has not started. Absent with nothing running: the plan is through. */
     next?: ProgressStep;
   }
@@ -90,12 +94,16 @@ export type TurnProgressFacts =
     finished: ProgressFinish[];
     /** Filled by the reporter when it sends the message. */
     running?: string[];
+    /** Filled by the reporter: who has asked for an approval or an answer and has none yet. */
+    waiting?: string[];
   }
   | {
     /**
      * Still on it: posted by the reporter itself when specialists are working and nothing has been
      * said for a while (a single long delegation told the person nothing between its first line and
-     * the answer: two minutes in the lab). Who is working, and their latest action.
+     * the answer: two minutes in the lab). Who is working, and their latest action. One that waits
+     * for a person is not working: in session 2cb4f4db five of these said that a document was being
+     * worked on, while its specialist waited for an approval nobody had seen.
      */
     kind: "working";
     working: Array<{ agent: string; doing?: string }>;
@@ -107,6 +115,8 @@ export type TurnProgressFacts =
     files: string[];
   };
 
+type StepFacts = Extract<TurnProgressFacts, { kind: "step" }>;
+
 export interface TurnProgressReporter {
   report(facts: TurnProgressFacts): void;
   /** The bridge line, after the delay, unless the turn ended or posted something else first. */
@@ -115,6 +125,8 @@ export interface TurnProgressReporter {
   personAsked(): void;
   /** A specialist started, acted or ended, at any depth: who is still working and what they do now. */
   noteSpecialist(event: { agentName: string; kind: string; toolName?: string }): void;
+  /** A run (`sessionId`) waits for a person, or goes on: it does not work meanwhile, nor do the runs above it. */
+  noteWait(event: { id: string; kind: "start" | "end"; sessionId: string }): void;
   /** Send what is still waiting, in its fixed wording, and stop. Milestones not yet sent are dropped: the answer comes next. */
   close(): Promise<void>;
 }
@@ -263,7 +275,9 @@ export function fixedProgressText(facts: TurnProgressFacts, language: string): s
       ? `${agentLabel(finish.agent)} ${de ? "ist fertig" : "is done"}${finish.files?.length ? ` (${finish.files.join(", ")})` : ""}`
       : `${agentLabel(finish.agent)} ${de ? "kam nicht durch" : "did not get through"}`);
     const running = (facts.running ?? []).map(agentLabel);
-    return `${told.join("; ")}.${running.length ? (de ? ` Gerade arbeiten noch: ${running.join(", ")}.` : ` Still working: ${running.join(", ")}.`) : ""}`;
+    const waiting = (facts.waiting ?? []).map(agentLabel);
+    return `${told.join("; ")}.${running.length ? (de ? ` Gerade arbeiten noch: ${running.join(", ")}.` : ` Still working: ${running.join(", ")}.`) : ""}`
+      + (waiting.length ? (de ? ` Wartet auf eine Freigabe oder Antwort: ${waiting.join(", ")}.` : ` Waiting for an approval or an answer: ${waiting.join(", ")}.`) : "");
   }
   if (facts.kind === "working") {
     const who = facts.working.map((entry) => {
@@ -287,8 +301,10 @@ export function fixedProgressText(facts: TurnProgressFacts, language: string): s
       : `Step ${facts.position} of ${facts.total} didn't work: ${what}${reason}.`);
   }
   if (facts.running.length > 0) parts.push(de ? `Gerade läuft: ${stepNames(facts.running)}.` : `Now running: ${stepNames(facts.running)}.`);
+  const waiting = facts.waiting ?? [];
+  if (waiting.length > 0) parts.push(de ? `Wartet auf eine Freigabe oder Antwort: ${stepNames(waiting)}.` : `Waiting for an approval or an answer: ${stepNames(waiting)}.`);
   if (facts.next) parts.push(de ? `Als Nächstes: ${sentence(facts.next.description)}.` : `Next: ${sentence(facts.next.description)}.`);
-  if (facts.running.length === 0 && !facts.next) {
+  if (facts.running.length === 0 && waiting.length === 0 && !facts.next) {
     parts.push(facts.outcome === "done"
       ? (de ? "Alle Schritte sind durch; ich stelle die Antwort zusammen." : "All steps are through; I'm putting the answer together.")
       : (de ? "Ich prüfe, wie ich damit umgehe." : "I'm working out how to deal with that."));
@@ -475,10 +491,19 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
   const latestAction = new Map<string, string>();
   let workingTimer: ReturnType<typeof setTimeout> | undefined;
   let workingSent = 0;
+  /** Open waits for a person, by id: the run that asked, then the ones above it, which wait for it. */
+  const waits = new Map<string, AgentRun[]>();
+  let lastWaitEndedAt = 0;
+
+  /** Whether the specialist has a run, of those it has, that waits for nobody. */
+  const atWork = (agent: string): boolean => {
+    const parked = new Set([...waits.values()].flat().filter((run) => run.agent === agent).map((run) => run.sessionId));
+    return (working.get(agent) ?? 0) > parked.size;
+  };
 
   /** Who is working, coordinators only when nobody else is: they are the ones handing out the work. */
   const workingNow = (): string[] => {
-    const all = [...working.keys()];
+    const all = [...working.keys()].filter(atWork);
     const doers = all.filter((agent) => !isCoordinator(agent));
     return doers.length > 0 ? doers : all;
   };
@@ -490,7 +515,9 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
     let worded: "model" | "fixed" = "fixed";
     let fallback: string | undefined;
     const startedAt = Date.now();
-    if (options.phrase && !closing) {
+    // Who waits for the person is said in the fixed words: the model is not told of it.
+    const phrased = !("waiting" in facts) || !facts.waiting?.length;
+    if (options.phrase && !closing && phrased) {
       const controller = new AbortController();
       phrasing.add(controller);
       const timer = setTimeout(() => controller.abort(), options.phrasingTimeoutMs);
@@ -518,6 +545,8 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
       bridgeQueued = false;
       return;
     }
+    // Asked while it was being worded: the person reads the card now, and "still on it" under it is wrong.
+    if (facts.kind === "working" && waits.size > 0 && !facts.working.some(({ agent }) => atWork(agent))) return;
     const stored = options.deliver({ kind: facts.kind, text });
     lastPostedAt = Date.now();
     logAudit("turn_progress_message", {
@@ -543,7 +572,13 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
     if (closing || pendingFinishes.length === 0) return;
     // A specialist says it ended before its result comes back, so the finished are gone from
     // `working` already; one still there is a second run of the same specialist.
-    enqueue({ kind: "milestone", finished: pendingFinishes.splice(0), running: [...working.keys()].filter((agent) => !isCoordinator(agent)) });
+    const waiting = [...new Set([...waits.values()].flatMap(([asked]) => asked ? [asked.agent] : []))];
+    enqueue({
+      kind: "milestone",
+      finished: pendingFinishes.splice(0),
+      running: [...working.keys()].filter((agent) => !isCoordinator(agent) && atWork(agent)),
+      ...(waiting.length > 0 ? { waiting } : {}),
+    });
   };
 
   /**
@@ -555,18 +590,20 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
   const workingQuietMs = (): number =>
     workingSent < maxWorking ? workingAfterMs : workingAfterMs * 2 ** Math.min(WORKING_DOUBLINGS_MAX, workingSent - maxWorking + 1);
 
+  /** Since when the person has heard nothing. An approval or an answer they gave counts as well. */
+  const quietSince = (): number => Math.max(startedAt, lastPostedAt, lastWaitEndedAt);
+
   /** "Still on it" once nothing has been said for workingQuietMs while someone works; then again. */
   const armWorking = (): void => {
     if (workingTimer || closing) return;
-    const due = Math.max(startedAt, lastPostedAt) + workingQuietMs();
-    workingTimer = setTimeout(onWorkingDue, Math.max(0, due - Date.now()));
+    workingTimer = setTimeout(onWorkingDue, Math.max(0, quietSince() + workingQuietMs() - Date.now()));
   };
 
   const onWorkingDue = (): void => {
     workingTimer = undefined;
-    // Nobody working: the next start arms it again.
-    if (closing || working.size === 0) return;
-    if (Date.now() - Math.max(startedAt, lastPostedAt) >= workingQuietMs()) {
+    // Nobody at work: the next start, or the end of a wait, arms it again.
+    if (closing || workingNow().length === 0) return;
+    if (Date.now() - quietSince() >= workingQuietMs()) {
       workingSent += 1;
       enqueue({
         kind: "working",
@@ -589,6 +626,13 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
     milestoneTimer = setTimeout(flushMilestone, at - now);
   };
 
+  /** A plan's step with those beside it as they stand: one whose specialist waits for the person does not run. */
+  const withWaiting = (facts: StepFacts): StepFacts => {
+    const parked = ({ agent }: ProgressStep): boolean => agent !== undefined && working.has(agent) && !atWork(agent);
+    const waiting = facts.running.filter(parked);
+    return waiting.length > 0 ? { ...facts, running: facts.running.filter((step) => !parked(step)), waiting } : facts;
+  };
+
   const report = (facts: TurnProgressFacts): void => {
     if (closed) return;
     if (facts.kind === "milestone") {
@@ -601,7 +645,7 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
       postedOtherThanBridge = true;
       if (bridgeTimer) { clearTimeout(bridgeTimer); bridgeTimer = undefined; }
     }
-    enqueue(facts);
+    enqueue(facts.kind === "step" ? withWaiting(facts) : facts);
   };
 
   return {
@@ -612,13 +656,21 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
         armWorking();
       } else if (event.kind === "tool_start" && event.toolName) {
         latestAction.set(event.agentName, event.toolName);
-      } else if (event.kind === "completed") {
+      } else if (event.kind === "completed" || event.kind === "ended") {
         const left = (working.get(event.agentName) ?? 0) - 1;
         if (left > 0) working.set(event.agentName, left);
         else {
           working.delete(event.agentName);
           latestAction.delete(event.agentName);
         }
+      }
+    },
+    noteWait({ id, kind, sessionId }) {
+      if (kind === "start") {
+        waits.set(id, agentRunsOf(sessionId));
+      } else if (waits.delete(id)) {
+        lastWaitEndedAt = Date.now();
+        armWorking();
       }
     },
     scheduleBridge(facts) {
@@ -646,4 +698,18 @@ export function createTurnProgressReporter(options: TurnProgressReporterOptions)
       closed = true;
     },
   };
+}
+
+/** The holds of a run's clocks during which a person has to act (agent/user-input-broker.ts): the others
+ *  are for work the run does itself, such as a render they configured. */
+const PERSON_WAIT_REASONS: ReadonlySet<string> = new Set(["person", "routed_approval"]);
+
+/** Tell the reporter which of the turn's runs wait for a person, until it closes. Another turn of the
+ *  chat, a stopped one, may still hold a wait of its own. */
+export function followPersonWaits(reporter: TurnProgressReporter, turnId: string | undefined): TurnProgressReporter {
+  const unfollow = userInputBroker.onHumanWait((wait) => {
+    if (wait.turnId !== turnId || !PERSON_WAIT_REASONS.has(wait.reason)) return;
+    reporter.noteWait({ id: wait.waitId, kind: wait.kind, sessionId: wait.requesterSessionId });
+  });
+  return { ...reporter, close: () => { unfollow(); return reporter.close(); } };
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { logAudit } from "../audit/logger.js";
 import { requestApprovalViaChannel, routeSceneStepsToChannel } from "../approval/index.js";
+import { ApprovalWithdrawn } from "../approval/store.js";
 import { archiveSession, createSession, type AgentSession, type SessionHistoryMessage } from "../agent/session.js";
 import { createFanOutExecutionRecords, readExecutionRecord, unbackedFiguresMasked } from "../agent/delegated-run-record.js";
 import { UNOBSERVED_FIGURE_MARKER } from "../agent/figure-provenance.js";
@@ -828,15 +829,14 @@ function resolveWorkflowApprovalCallback(
     return undefined;
   }
 
-  return async (toolName: string, args: Record<string, unknown>) => requestApprovalViaChannel(
-    scene.approvalChannel!,
-    toolName,
-    args,
-    scene.name,
-    scene.approvalTimeoutMs,
-    undefined,
-    ctx.signal,
-  );
+  return async (toolName, args, request) => {
+    const stopped = request?.signal ?? ctx.signal;
+    const approved = await requestApprovalViaChannel(
+      scene.approvalChannel!, toolName, args, scene.name, scene.approvalTimeoutMs, undefined, stopped,
+    );
+    if (stopped?.aborted) throw new ApprovalWithdrawn(toolName);
+    return approved;
+  };
 }
 
 /** As resolveWorkflowApprovalCallback, for a job's step: the step's own scene names its steps and channel. */
@@ -850,8 +850,8 @@ function resolveJobStepApprovalCallback(step: ResolvedJobStep, ctx: ToolContext)
   }, ctx.approvalCallback, { signal: ctx.signal });
 }
 
-function looksLikeApprovalBlockedWorkflowOutput(output: string): boolean {
-  return /(?:\b(?:approval (?:timed out|expired|was not granted|not granted|explicitly denied)|execution denied by user|requires human approval|no approval channel)\b|\[APPROVAL BLOCKED\])/i.test(output);
+export function looksLikeApprovalBlockedWorkflowOutput(output: string): boolean {
+  return /(?:\b(?:approval (?:timed out|expired|was not granted|not granted|was withdrawn|explicitly denied)|execution denied by user|requires human approval|no approval channel)\b|\[APPROVAL BLOCKED\])/i.test(output);
 }
 
 function looksLikeOperationalWorkflowBlocker(output: string): boolean {

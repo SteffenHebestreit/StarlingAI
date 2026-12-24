@@ -5,12 +5,16 @@ import {
   createTurnProgressReporter,
   delegationMilestone,
   fixedProgressText,
+  followPersonWaits,
   phrasingMessages,
   progressBridgeTargets,
   type ProgressPhraser,
   type TurnProgressKind,
   type TurnProgressFacts,
 } from "../agent/turn-progress.js";
+import { startTurnProgress } from "../agent/runtime.js";
+import { userInputBroker } from "../agent/user-input-broker.js";
+import { runWithRequestContext } from "../runtime/request-context.js";
 
 /**
  * PROGRESS MESSAGES: what a running turn tells the person while it works (agent/turn-progress.ts).
@@ -419,11 +423,198 @@ describe("still on it", () => {
     await reporter.close();
   });
 
+  // Session 2cb4f4db: five of these said that the contract was being worked on, while its specialist
+  // waited for an approval nobody had seen.
+  it("says nothing of a specialist that waits for a person, nor of those that wait for it", async () => {
+    const reporter = make();
+    const editor = "sub:sub:chat-1:mission_coordinator:1:document_editor:2";
+    reporter.noteSpecialist({ agentName: "mission_coordinator", kind: "started" });
+    reporter.noteSpecialist({ agentName: "document_editor", kind: "started" });
+    await vi.advanceTimersByTimeAsync(50_000);
+    reporter.noteWait({ id: "w1", kind: "start", sessionId: editor });
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(delivered).toEqual([]);
+
+    // Approved: a quiet minute from there, not from the start of the turn.
+    reporter.noteWait({ id: "w1", kind: "end", sessionId: editor });
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(delivered).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(delivered.map((m) => m.text)).toEqual(["Still on it: document editor is working."]);
+    await reporter.close();
+  });
+
+  it("names the ones that do work beside it, and a second run of the same specialist", async () => {
+    const reporter = make();
+    for (const agentName of ["document_editor", "document_editor", "researcher"]) reporter.noteSpecialist({ agentName, kind: "started" });
+    // Two calls of one run, each with its own card: one run waits.
+    for (const id of ["w1", "w2"]) reporter.noteWait({ id, kind: "start", sessionId: "sub:chat-1:document_editor:1" });
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(delivered.at(-1)?.text).toBe("Still on it: document editor is working; researcher is working.");
+    reporter.noteWait({ id: "w3", kind: "start", sessionId: "sub:chat-1:document_editor:2" });
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(delivered.at(-1)?.text).toBe("Still on it: researcher is working.");
+    await reporter.close();
+  });
+
+  it("does not count a run that failed or was stopped as one at work", async () => {
+    const reporter = make();
+    for (const agentName of ["researcher", "document_editor"]) reporter.noteSpecialist({ agentName, kind: "started" });
+    reporter.noteSpecialist({ agentName: "researcher", kind: "ended" });
+    reporter.noteWait({ id: "w1", kind: "start", sessionId: "sub:chat-1:document_editor:1" });
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(delivered).toEqual([]);
+    await reporter.close();
+  });
+
+  it("goes on for the specialists while the turn itself asks", async () => {
+    const reporter = make();
+    reporter.noteSpecialist({ agentName: "researcher", kind: "started" });
+    reporter.noteWait({ id: "w1", kind: "start", sessionId: "chat-1" });
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(delivered.map((m) => m.text)).toEqual(["Still on it: researcher is working."]);
+    await reporter.close();
+  });
+
+  it("does not come out under the question that was asked while it was being worded", async () => {
+    let word!: (text: string) => void;
+    const reporter = createTurnProgressReporter({
+      deliver, language: "English", phrasingTimeoutMs: 5_000, bridgeDelayMs: 0, workingAfterMs: 60_000,
+      phrase: () => new Promise((resolve) => { word = resolve; }),
+    });
+    reporter.noteSpecialist({ agentName: "document_editor", kind: "started" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    reporter.noteWait({ id: "w1", kind: "start", sessionId: "sub:chat-1:document_editor:1" });
+    word("I am still at the document.");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(delivered).toEqual([]);
+    await reporter.close();
+  });
+
   it("names the coordinator when it is the only one working", () => {
     expect(fixedProgressText({ kind: "working", working: [{ agent: "mission_coordinator" }], elapsedSeconds: 70 }, "German"))
       .toBe("Ich bin noch dran: mission coordinator arbeitet.");
     expect(fixedProgressText({ kind: "working", working: [{ agent: "researcher", doing: "web_fetch" }, { agent: "chart_designer", doing: "generate_chart_html" }, { agent: "coder", doing: "mcp__custom_tool" }], elapsedSeconds: 75 }, "German"))
       .toBe("Ich bin noch dran: researcher liest eine Webseite; chart designer zeichnet ein Diagramm; coder arbeitet.");
+  });
+});
+
+describe("following the waits of a turn", () => {
+  it("passes on those of its own runs in which a person has to act, until it closes", async () => {
+    const noted: string[] = [];
+    const close = vi.fn(async () => {});
+    const reporter = followPersonWaits({
+      report: () => {}, scheduleBridge: () => {}, personAsked: () => {}, noteSpecialist: () => {},
+      noteWait: ({ kind, sessionId }) => { noted.push(`${kind} ${sessionId}`); }, close,
+    }, "turn-2");
+    const wait = (agent: string, opts: { turnId?: string; reason?: string }) => userInputBroker.beginHumanWait(`sub:chat-1:${agent}:1`, opts);
+    const ends = [
+      wait("document_editor", { turnId: "turn-2" }),
+      wait("records_agent", { turnId: "turn-2", reason: "routed_approval" }),
+      // The run is at work itself, or belongs to the turn before.
+      wait("image_creator", { turnId: "turn-2", reason: "image_render" }),
+      wait("mail_agent", { turnId: "turn-1" }),
+    ];
+    ends[0]!();
+    expect(noted).toEqual(["start sub:chat-1:document_editor:1", "start sub:chat-1:records_agent:1", "end sub:chat-1:document_editor:1"]);
+    await reporter.close();
+    for (const end of ends) end();
+    expect(noted).toHaveLength(3);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a milestone while another specialist waits for the person", () => {
+  it("says so in fixed words, and does not count it as working", async () => {
+    vi.useFakeTimers();
+    const delivered: string[] = [];
+    const phrase = vi.fn(async () => "The researcher is done and nobody else is at it.");
+    const reporter = createTurnProgressReporter({
+      deliver: (message) => { delivered.push(message.text); }, language: "German", phrasingTimeoutMs: 1_000, bridgeDelayMs: 0,
+      milestoneAfterMs: 0, milestoneGapMs: 0, phrase,
+    });
+    for (const agentName of ["researcher", "document_editor", "chart_designer"]) reporter.noteSpecialist({ agentName, kind: "started" });
+    reporter.noteWait({ id: "w1", kind: "start", sessionId: "sub:chat-1:document_editor:1" });
+    reporter.noteSpecialist({ agentName: "researcher", kind: "completed" });
+    reporter.report({ kind: "milestone", finished: [{ agent: "researcher", outcome: "done" }] });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(delivered).toEqual(["researcher ist fertig. Gerade arbeiten noch: chart designer. Wartet auf eine Freigabe oder Antwort: document editor."]);
+    expect(phrase).not.toHaveBeenCalled();
+    await reporter.close();
+    vi.useRealTimers();
+  });
+});
+
+describe("a plan's step while another waits for the person", () => {
+  it("names that one as waiting, not as running, in fixed words", async () => {
+    vi.useFakeTimers();
+    const delivered: string[] = [];
+    const phrase = vi.fn(async () => "The chart is done and nobody else is at it.");
+    const reporter = createTurnProgressReporter({
+      deliver: (message) => { delivered.push(message.text); }, language: "English", phrasingTimeoutMs: 1_000, bridgeDelayMs: 0, phrase,
+    });
+    const signing = { id: "s3", description: "Sign the letter", agent: "document_editor" };
+    const table = { id: "s4", description: "Table of the dates", agent: "coder" };
+    for (const agentName of ["document_editor", "coder"]) reporter.noteSpecialist({ agentName, kind: "started" });
+    reporter.noteWait({ id: "w1", kind: "start", sessionId: "sub:chat-1:document_editor:1" });
+    const step = { ...STEP_DONE, next: undefined };
+    reporter.report({ ...step, running: [signing, table] });
+    reporter.report({ ...step, running: [signing] });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(delivered.map((text) => text.split("\n").at(-1))).toEqual([
+      expect.stringMatching(/Now running: Table of the dates\. Waiting for an approval or an answer: Sign the letter\.$/),
+      expect.stringMatching(/Waiting for an approval or an answer: Sign the letter\.$/),
+    ]);
+    expect(delivered[1]).not.toContain("Now running");
+    expect(phrase).not.toHaveBeenCalled();
+
+    // Decided: it runs again.
+    reporter.noteWait({ id: "w1", kind: "end", sessionId: "sub:chat-1:document_editor:1" });
+    reporter.report({ ...step, running: [signing] });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(phrase).toHaveBeenCalledTimes(1);
+    await reporter.close();
+    vi.useRealTimers();
+  });
+});
+
+describe("a plan's step that carries the name of a workflow", () => {
+  // The step names its workflow, the wait the specialist inside it: which step waits is not known, so none is said to.
+  it("stays among those that run while a specialist in it waits for the person", async () => {
+    vi.useFakeTimers();
+    const delivered: string[] = [];
+    const reporter = createTurnProgressReporter({
+      deliver: (message) => { delivered.push(message.text); }, language: "English", phrasingTimeoutMs: 1_000, bridgeDelayMs: 0,
+      phrase: async () => null,
+    });
+    reporter.noteSpecialist({ agentName: "document_editor", kind: "started" });
+    reporter.noteWait({ id: "w1", kind: "start", sessionId: "sub:chat-1:document_editor:1" });
+    reporter.report({ ...STEP_DONE, next: undefined, running: [{ id: "s3", description: "Sign the letter", agent: "letter_workflow" }] });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(delivered.at(-1)).toContain("Now running: Sign the letter.");
+    expect(delivered.at(-1)).not.toContain("Waiting for");
+    await reporter.close();
+    vi.useRealTimers();
+  });
+});
+
+describe("a turn's own reporter", () => {
+  it("follows the waits of its turn: nobody is still on it while the person is asked", async () => {
+    vi.useFakeTimers();
+    const posted: string[] = [];
+    const session = { id: "chat-1", addProgressMessage: (message: { kind: string; text: string }) => ({ id: "m", timestamp: "", ...message }) };
+    const reporter = runWithRequestContext({ turnId: "turn-2" }, () => startTurnProgress({
+      session, onProgressMessage: (message: { text: string }) => { posted.push(message.text); },
+    } as never, "English"))!;
+    reporter.noteSpecialist({ agentName: "document_editor", kind: "started" });
+    const decided = userInputBroker.beginHumanWait("sub:chat-1:document_editor:1", { turnId: "turn-2" });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(posted).toEqual([]);
+    decided();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(posted[0]).toMatch(/^Still on it: document editor/);
+    await reporter.close();
+    vi.useRealTimers();
   });
 });
 

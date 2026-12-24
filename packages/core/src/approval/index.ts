@@ -8,11 +8,11 @@
  * Used for scene runs with no WebSocket/dashboard connection (REST, webhook and
  * job runs, and a run_workflow with no caller to ask), and for the
  * humanInLoopSteps of a scene that declares a channel when a chat `/run` or
- * run_workflow starts it. Other webchat approvals are handled directly in rpc.ts.
+ * run_workflow starts it. A chat's other approvals are its own cards (gateway/turn-prompts.ts).
  */
 import { randomUUID } from "node:crypto";
 import { getConfig } from "../config/loader.js";
-import { cancelPendingApproval, createPendingApproval } from "./store.js";
+import { ApprovalWithdrawn, cancelPendingApproval, createPendingApproval } from "./store.js";
 import { durableApprovalsEnabled, lookupApprovalDecision } from "./durable-store.js";
 import { sendSlackApproval } from "./channels/slack.js";
 import { sendOutboundWebhookApproval } from "./channels/outbound-webhook.js";
@@ -26,8 +26,8 @@ const log = childLogger("approval");
 /**
  * Request human approval via the named channel.
  *
- * `signal` is the run that asks. Once it stops (Stop, a superseding message, a timeout, a cancelled
- * job), nothing waits for the answer: the call is refused, and a request still pending is
+ * `signal` is the run that asks. Once it stops (Stop, gracefully or not, a superseding message, a
+ * timeout, a cancelled job), nothing waits for the answer: the call is refused, and a request still pending is
  * withdrawn, so its link and the dashboard answer that it is no longer pending instead of taking a
  * decision that changes nothing.
  *
@@ -134,7 +134,7 @@ export interface SceneApprovalRoute {
 /**
  * The approval callback of a run of a scene that declares an approvalChannel and humanInLoopSteps:
  * each call it is asked about goes to that channel, and a run that is stopped stops waiting (the
- * call is refused and the request withdrawn). Undefined when the scene has no channel or no step to
+ * request is withdrawn, and the callback rejects with that). Undefined when the scene has no channel or no step to
  * ask about. The scene worker (REST, webhook and job runs) uses it for every approval of the run;
  * routeSceneStepsToChannel uses it for the scene's steps.
  *
@@ -147,12 +147,18 @@ export interface SceneApprovalRoute {
 export function sceneChannelApprovalCallback(scene: SceneApprovalRoute, opts: {
   idempotencyKey?: (toolName: string, args: Record<string, unknown>) => string | undefined;
   signal?: AbortSignal;
-} = {}): ((toolName: string, args: Record<string, unknown>) => Promise<boolean>) | undefined {
+} = {}): ApprovalCallback | undefined {
   const channel = scene.approvalChannel;
   if (!channel || !scene.humanInLoopSteps?.length) return undefined;
-  return async (toolName, args) => requestApprovalViaChannel(
-    channel, toolName, args, scene.name, scene.approvalTimeoutMs, opts.idempotencyKey?.(toolName, args), opts.signal,
-  );
+  return async (toolName, args, request) => {
+    // The run that asks, which can be stopped alone, and the turn or the job it belongs to.
+    const stopped = AbortSignal.any([request?.signal, opts.signal].filter((signal) => signal !== undefined));
+    const approved = await requestApprovalViaChannel(
+      channel, toolName, args, scene.name, scene.approvalTimeoutMs, opts.idempotencyKey?.(toolName, args), stopped,
+    );
+    if (stopped.aborted) throw new ApprovalWithdrawn(toolName);
+    return approved;
+  };
 }
 
 /**
@@ -173,7 +179,7 @@ export function routeSceneStepsToChannel(
   return async (toolName, args, request) => {
     if (!scene.humanInLoopSteps?.includes(toolName)) return fallback(toolName, args, request);
     opts.onChannelRequest?.(scene.approvalChannel!, toolName);
-    return viaChannel(toolName, args);
+    return viaChannel(toolName, args, request);
   };
 }
 

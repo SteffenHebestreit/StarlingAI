@@ -176,7 +176,7 @@ import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { executionRecordLine, noExecutionCompleted, readExecutionRecord, readMaskedRuns, stripDelegatedRunRecord, unbackedFiguresMasked } from "./delegated-run-record.js";
 import { spokenTurnGuidance } from "./spoken-turn.js";
 import { IN_REPLY_LANGUAGE, buildReplyLanguageRule, buildTurnReplyLanguageInstruction, defaultReplyLanguage, detectTurnUserLanguage, isFirstUserTurn, localizedFixedText } from "./reply-language.js";
-import { createTurnProgressReporter, modelPhraser, progressBridgeTargets, type TurnProgressFacts, type TurnProgressReporter } from "./turn-progress.js";
+import { createTurnProgressReporter, followPersonWaits, modelPhraser, progressBridgeTargets, type TurnProgressFacts, type TurnProgressReporter } from "./turn-progress.js";
 import { agentNameIsCoordinator } from "./coordinator-agents.js";
 import { TURN_STATUS } from "./turn-status-text.js";
 import { executeVisibleTool } from "./visible-tool.js";
@@ -1352,7 +1352,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnOutput> {
  * them live (onProgressMessage: a channel, a scene, a turn nested in a workflow), or
  * orchestration.progressMessages is off.
  */
-function startTurnProgress(opts: RunTurnOptions, language: string | undefined): TurnProgressReporter | undefined {
+export function startTurnProgress(opts: RunTurnOptions, language: string | undefined): TurnProgressReporter | undefined {
   const orchestration = effectiveOrchestration();
   if (!opts.onProgressMessage || orchestration.progressMessages === false) return undefined;
   const onProgressMessage = opts.onProgressMessage;
@@ -1360,7 +1360,7 @@ function startTurnProgress(opts: RunTurnOptions, language: string | undefined): 
   // load it timed out on 10 of 13 messages. Without a narration model (or under a model preset,
   // which drops the tiers) every message keeps its fixed wording.
   const narrator = orchestration.progressMessagePhrasing !== false ? getChatProviderForTier("narration") : null;
-  return createTurnProgressReporter({
+  return followPersonWaits(createTurnProgressReporter({
     deliver: ({ kind, text }) => {
       const stored = opts.session.addProgressMessage({ kind, text });
       onProgressMessage(stored);
@@ -1373,7 +1373,7 @@ function startTurnProgress(opts: RunTurnOptions, language: string | undefined): 
     isCoordinator: agentNameIsCoordinator,
     ...(opts.signal ? { signal: opts.signal } : {}),
     sessionId: opts.session.id,
-  });
+  }), currentRequestContext()?.turnId);
 }
 
 async function runTurnImpl(opts: RunTurnOptions, progress?: TurnProgressReporter): Promise<TurnOutput> {

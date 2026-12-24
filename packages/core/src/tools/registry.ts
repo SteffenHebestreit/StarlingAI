@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { ToolTier, getToolTier, isToolAllowed, type ToolApprovalPolicy } from "../guardrails/tool-tiers.js";
+import { ToolTier, callAsksForApproval, getToolTier, isToolAllowed, type ToolApprovalPolicy } from "../guardrails/tool-tiers.js";
 import type { LLMToolDef } from "../providers/lmstudio.js";
 import type { TurnUserWords } from "../agent/delegation-user-words.js";
 import type { CallerNotes } from "../agent/steering-checkpoint.js";
@@ -17,6 +17,7 @@ import { logAudit } from "../audit/logger.js";
 import { consentGate } from "../guardrails/consent-check.js";
 import { spokenApprovalOf, WANTED_DIFFERENTLY_METADATA, WantedDifferently, type SpokenApproval } from "../guardrails/spoken-approval.js";
 import { owningChatSessionId, rootSessionOf } from "../agent/session-ids.js";
+import { untilRunStops, whilePersonDecides } from "../agent/user-input-broker.js";
 import { enforceAfterToolCall, enforceBeforeToolCall } from "./enforcement-hooks.js";
 import { transformInboundToolArguments } from "../providers/llm-boundary.js";
 import { policyAdmitsRole } from "../gateway/route-policies.js";
@@ -25,6 +26,7 @@ import {
   requestRoutedApproval,
   type ApprovalPendingListener,
 } from "../approval/routed.js";
+import { ApprovalWithdrawn } from "../approval/store.js";
 
 const registryLog = childLogger("tool-registry");
 
@@ -188,6 +190,12 @@ export interface ApprovalRequest {
   reason?: string;
   /** What the call would do, when a spoken yes may approve it (guardrails/spoken-approval.ts). */
   spokenApproval?: SpokenApproval;
+  /** The yes is credited to the person who sent the message (a tool with an approval policy that admits
+   *  them): it must be theirs, not that of another who may answer for the chat. Called with the role
+   *  they give it in, before the callback answers. */
+  creditsSender?: (role: string | undefined) => void;
+  /** Aborted when the run that asks is stopped: what it asks goes with it. */
+  signal?: AbortSignal;
 }
 
 /** Callbacks made by autoApprovingCallback: their yes is no person's (guardrails/consent-check.ts). */
@@ -219,7 +227,11 @@ export function autoApprovingCallback(askPerson?: ApprovalCallback, humanInLoopS
     if (!askPerson) {
       throw new Error(`Tool '${toolName}' requires human approval (a humanInLoopSteps step, which auto-approval never answers) but no approval channel is available`);
     }
-    return askPerson(toolName, args, { humanInLoopStep: true, ...(request?.reason ? { reason: request.reason } : {}) });
+    return askPerson(toolName, args, {
+      humanInLoopStep: true,
+      ...(request?.reason ? { reason: request.reason } : {}),
+      ...(request?.signal ? { signal: request.signal } : {}),
+    });
   };
   autoApprovingCallbacks.add(callback);
   return callback;
@@ -267,7 +279,8 @@ export interface ToolContext {
    */
   workspaceScope?: "full" | "generated";
   approvalCallback?: ApprovalCallback;
-  inputCallback?: (question: string, choices?: string[], timeoutMs?: number) => Promise<string>;
+  /** `signal`: aborted when the run that asks is stopped, whose question goes with it. */
+  inputCallback?: (question: string, choices?: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<string>;
   /**
    * Put a structured question to the person behind this turn (agent/user-input.ts) and wait for
    * the answer. ALWAYS resolves, never throws: where nobody can be asked (a channel, a scene,
@@ -278,7 +291,7 @@ export interface ToolContext {
   requestUserInput?: <T>(request: UserInputRequest<T>) => Promise<UserInputOutcome<T>>;
   onSubAgentProgress?: (event: {
     agentName: string;
-    kind: "started" | "thinking" | "tool_start" | "tool_done" | "completed" | "reasoning";
+    kind: "started" | "thinking" | "tool_start" | "tool_done" | "completed" | "ended" | "reasoning";
     iteration: number;
     toolName?: string;
     toolCallId?: string;
@@ -1148,7 +1161,7 @@ async function approveUnderPolicy(
   const config = getConfig();
   const timeoutMs = config.approvals?.routedTimeoutMs ?? config.gateway.approvalTimeoutMs;
   const onPending = context.onApprovalPending ?? currentRequestContext()?.onApprovalPending;
-  const routed = await requestRoutedApproval({
+  const routed = await untilRunStops(context, (stopped) => requestRoutedApproval({
     toolName: name,
     args,
     sessionId: context.sessionId,
@@ -1157,9 +1170,9 @@ async function approveUnderPolicy(
     approverRoles: policy.approverRoles,
     distinctApprover: policy.distinctApprover === true,
     timeoutMs,
-    ...(context.signal ? { signal: context.signal } : {}),
+    signal: stopped,
     ...(onPending ? { onPending } : {}),
-  });
+  }));
   if (routed.approved && routed.decidedBy) {
     return {
       approval: {
@@ -1182,18 +1195,22 @@ async function approveUnderPolicy(
 
 /**
  * How a call the requester approved on their own card was approved, read once they answered: the
- * person who sent the message, as they are now. Refused when the policy no longer admits them (their
- * role changed while the card was open), so a handler never credits a role its approver had lost.
+ * person who sent the message, in the role they answered with (`givenAs`), which on a page they
+ * opened since can be another than the one the message was sent in; else as they are now. Refused when
+ * the policy does not admit that role (it changed while the card was open), so a handler never
+ * credits a role its approver had lost.
  */
 function requesterCardApproval(
   name: string,
   policy: ToolApprovalPolicy,
+  givenAs: string | undefined,
 ): { approval: NonNullable<ToolContext["approval"]> } | { refused: ToolResult } {
   const sender = currentRequestContext()?.sender?.();
-  if (!sender || !policyAdmits(policy, sender.role)) {
+  const role = givenAs ?? sender?.role;
+  if (!sender || !policyAdmits(policy, role)) {
     return { refused: { success: false, output: "", error: `Tool '${name}' was not run: the person who approved it no longer holds ${policy.approverRoles.join(" or ")}` } };
   }
-  return { approval: { via: "requester", ...(sender.identity ? { approvedBy: sender.identity } : {}), approverRole: sender.role } };
+  return { approval: { via: "requester", ...(sender.identity ? { approvedBy: sender.identity } : {}), approverRole: role } };
 }
 
 /**
@@ -1281,7 +1298,7 @@ export async function executeTool(
   }
 
   // Per-call approval:
-  //  1. Tier-level default (requiresPerCallApproval), OR
+  //  1. Tier-level default (requiresPerCallApproval, but for a call that only looks something up), OR
   //  2. Scene-declared humanInLoopSteps — ENFORCED UNCONDITIONALLY, cannot be bypassed (the
   //     callback is told, ApprovalRequest.humanInLoopStep, so a callback that approves by itself,
   //     autoApprovingCallback, asks a person for it), OR
@@ -1325,7 +1342,7 @@ export async function executeTool(
   }
 
   const sceneRequiresApproval = context.humanInLoopSteps?.includes(name) ?? false;
-  const tierRequiresApproval = def.requiresPerCallApproval || sceneRequiresApproval;
+  const tierRequiresApproval = callAsksForApproval(def, args) || sceneRequiresApproval;
   if (effectDemandsApproval && effectContractsMode === "shadow" && !tierRequiresApproval) {
     const wouldBlockTarget = safeEffectTarget(handler.effect!, args);
     logAudit("effect_approval_would_block", {
@@ -1364,6 +1381,7 @@ export async function executeTool(
   let handlerContext = context;
   let asksApprovalCallback = requiresApproval || consentAsks;
   let cardPolicy: ToolApprovalPolicy | undefined;
+  let cardGivenAs: string | undefined;
   if (requiresApproval && def.approval) {
     const gate = await approveUnderPolicy(name, args, context, def.approval);
     if ("refused" in gate) return gate.refused;
@@ -1380,25 +1398,38 @@ export async function executeTool(
   }
 
   if (asksApprovalCallback) {
-    if (context.approvalCallback) {
+    const { approvalCallback } = context;
+    if (approvalCallback) {
       // A step a scene declares, one the consent check asks about, one that reaches somebody else and
       // one with an approval policy are approved on the screen, whatever the tool.
-      const automatic = autoApprovingCallbacks.has(context.approvalCallback);
+      const automatic = autoApprovingCallbacks.has(approvalCallback);
       const screenOnly = automatic || sceneRequiresApproval || consentAsks || effectDemandsApproval || def.approval !== undefined;
       const spokenApproval = screenOnly ? undefined : await spokenApprovalOf(handler, args);
       let approved: boolean;
-      // One that approves by itself passes these on to the person (autoApprovingCallback).
-      if (!automatic || sceneRequiresApproval || consentAsks) context.onPersonAsked?.();
-      try {
-        approved = await context.approvalCallback(name, shownArgs, {
+      let runStopped = false;
+      const ask = async (stopped?: AbortSignal): Promise<boolean> => {
+        const yes = await approvalCallback(name, shownArgs, {
           humanInLoopStep: sceneRequiresApproval || consentAsks,
           ...(consent.kind === "ask_person" ? { reason: consent.question } : {}),
           ...(spokenApproval ? { spokenApproval } : {}),
+          ...(cardPolicy ? { creditsSender: (role: string | undefined) => { cardGivenAs = role; } } : {}),
+          ...(stopped ? { signal: stopped } : {}),
         });
+        runStopped = stopped?.aborted === true;
+        return yes;
+      };
+      // One that approves by itself passes these on to the person (autoApprovingCallback).
+      const asksPerson = !automatic || sceneRequiresApproval || consentAsks;
+      if (asksPerson) context.onPersonAsked?.();
+      try {
+        // The run's clocks hold meanwhile, as for a question: with them running, a specialist whose
+        // approval went unanswered for five minutes read as one that had been generating for five.
+        approved = await (asksPerson ? whilePersonDecides(context, ask) : ask(context.signal));
       } catch (err) {
-        // The approval callback may reject for two reasons:
+        // The approval callback may reject for three reasons:
         //   1. Timeout (no user response within the window) — message includes "timed out"
         //   2. Explicit user denial — message includes "denied by user"
+        //   3. The run was stopped meanwhile — message includes "was withdrawn"
         // Propagate the rejection message directly so interventions.ts can classify it.
         const message = err instanceof Error ? err.message : `Tool '${name}' approval failed`;
         // Neither: the call comes back changed. Like a question the tool puts back, it is no failure.
@@ -1417,6 +1448,11 @@ export async function executeTool(
           error: /denied by user/i.test(message) ? `${message}. ${USER_DECLINED}` : message,
         };
       }
+      // Whatever the answer: it was for a run that is over. An approval channel says no when its request
+      // is withdrawn, which nobody did, and one that does not follow the signal can say yes after the Stop.
+      if (runStopped) {
+        return { success: false, output: "", error: new ApprovalWithdrawn(name).message };
+      }
       if (!approved) {
         return { success: false, output: "", error: `Tool '${name}' execution denied by user. ${USER_DECLINED}` };
       }
@@ -1432,7 +1468,7 @@ export async function executeTool(
     }
   }
   if (cardPolicy) {
-    const answered = requesterCardApproval(name, cardPolicy);
+    const answered = requesterCardApproval(name, cardPolicy, cardGivenAs);
     if ("refused" in answered) return answered.refused;
     handlerContext = { ...context, approval: answered.approval };
   }

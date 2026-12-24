@@ -102,6 +102,9 @@ describe("timed-out session resumption", () => {
     // The watchdog fired: parked, not ended.
     expect(session.getSession(active.id)).toBeUndefined();
     expect(session.getSessionRecord(active.id)?.isArchived()).toBe(true);
+    // And listed so, for the page that is reloaded now: the next message continues it.
+    const summary = () => session.getSessionRecord(active.id)!.toSummary();
+    expect(summary()).toMatchObject({ archivedAt: expect.any(String), resumable: true });
 
     // The follow-up the user actually sent.
     await connection.handleMessage(JSON.stringify({
@@ -116,6 +119,7 @@ describe("timed-out session resumption", () => {
 
     // It is the SAME session, live again...
     expect(session.getSession(active.id)).toBeDefined();
+    expect(summary().resumable).toBeUndefined();
     expect(runTurn).toHaveBeenCalledTimes(2);
     const secondTurnArgs = (runTurn.mock.calls[1] as unknown[])[0] as { session: { id: string } };
     expect(secondTurnArgs.session.id).toBe(active.id);
@@ -151,6 +155,7 @@ describe("timed-out session resumption", () => {
 
     const ended = session.createSession({ channel: "webchat" });
     session.archiveSession(ended.id); // explicit end — "manual"
+    expect(session.getSessionRecord(ended.id)!.toSummary()).not.toHaveProperty("resumable");
     const connection = new RpcConnection(makeSocket(sent) as never);
 
     await connection.handleMessage(JSON.stringify({

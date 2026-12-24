@@ -76,7 +76,7 @@ describe("a spoken answer to an approval", () => {
     expect(turn.card["spokenApproval"]).toEqual(REMINDER.spokenApproval);
     expect(await turn.respond({ approved: true, spoken: true })).toEqual({ ok: true });
     expect(turn.outcome()).toBe(true);
-    expect(turn.audited()).toEqual([{ approvalId: turn.card["approvalId"], toolName: "schedule_task", outcome: "approved", spoken: true, severity: "info", sessionId: true }]);
+    expect(turn.audited()).toEqual([{ approvalId: turn.card["approvalId"], toolName: "schedule_task", kind: "card", outcome: "approved", waitedMs: expect.any(Number) as number, spoken: true, severity: "info", sessionId: true }]);
   });
 
   it("does not take a yes to anything else: the approval stays open for the click", async () => {
@@ -108,7 +108,10 @@ describe("a spoken answer to an approval", () => {
     const turn = await waiting("schedule_task", REMINDER);
     await turn.respond({ approved: false });
     expect(await turn.respond({ approved: true, spoken: true })).toEqual({ ok: false, errors: [{ field: "approvalId", message: "expired" }] });
-    expect(await turn.respond({ approved: true })).toEqual({ ok: true });
-    expect(turn.audited()).toEqual([]);
+    // A click reads ok, as it always did, and is told beside it that it did not count.
+    expect(await turn.respond({ approved: true })).toEqual({ ok: true, expired: true });
+    // Only the no is on record: it was the answer.
+    expect(turn.audited()).toEqual([expect.objectContaining({ toolName: "schedule_task", outcome: "denied", severity: "info" })]);
+    expect(turn.audited()[0]).not.toHaveProperty("spoken");
   });
 });

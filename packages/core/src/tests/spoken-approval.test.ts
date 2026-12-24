@@ -144,7 +144,9 @@ describe("the request the person is asked with", () => {
     const approvalCallback = vi.fn<ApprovalCallback>(async () => false);
     await inBerlin(() => executeTool(tool, args, { sessionId: "chat-1", workspacePath: "/workspace", approvalCallback, ...context }));
     expect(approvalCallback).toHaveBeenCalledTimes(1);
-    return approvalCallback.mock.calls[0]![2];
+    const { signal, ...request } = approvalCallback.mock.calls[0]![2]!;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    return request;
   }
 
   it("says what to read out for a call a spoken yes may approve, and nothing of the kind for others", async () => {
@@ -180,7 +182,8 @@ describe("the request the person is asked with", () => {
       sessionId: "chat-1", workspacePath: "/workspace", userId: "mira",
       approvalCallback: requesterApprovalCallback(async (_tool: string, _args: unknown, request?: ApprovalRequest) => { told.push(request); return false; }),
     }));
-    expect(told).toEqual([{ humanInLoopStep: false }]);
+    // And it is asked as one whose yes counts as theirs, so nobody else may give it.
+    expect(told).toEqual([{ humanInLoopStep: false, creditsSender: expect.any(Function) as unknown, signal: expect.any(AbortSignal) as unknown }]);
   });
 
   it("says nothing to read out to a turn that approves its own calls: nobody hears it", async () => {

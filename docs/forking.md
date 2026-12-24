@@ -280,11 +280,12 @@ Notes:
   needs along with `chat.send`: `session.create`, `chat.cancel` (Stop) and the
   answers a turn waits for, `approval.respond`, `input.respond` and
   `userInput.respond` / `userInput.hold` / `userInput.preview`. A turn's
-  approvals and questions go to the socket that started it, so without these
-  its turns cannot be stopped and every approval waits until it times out and
-  is denied. For the same reason `approval.respond` answers only the approvals
-  of turns started on the caller's own connection: limiting it to a sign-off
-  role does not route other users' approvals to that role. A role that may call
+  approvals and questions go to the person who sent the message, on any of
+  their pages, so without these its turns cannot be stopped and every approval
+  waits until it times out and is denied. For the same reason
+  `approval.respond` answers only what the caller's own chats and messages ask
+  (an admin may answer for others): limiting it to a sign-off role does not
+  route other users' approvals to that role. A role that may call
   `chat.send` may also use its inline overrides (`--agent`, `--iter`,
   `--timeout`, `--effort`, `/run`, `/job`); only `--auto` has a floor of its
   own (`gateway.overrides.autoApproveMinRole`, rank-based like the default).

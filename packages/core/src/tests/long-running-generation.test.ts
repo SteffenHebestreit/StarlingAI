@@ -172,6 +172,57 @@ describe("longRunningGenerationManager — operator stop latches the turn", () =
   });
 });
 
+// A run that waits for a person has no step to read the latch in: it is told (untilRunStops).
+describe("longRunningGenerationManager — isStopping and onStopping", () => {
+  const CHAT = "chat-1";
+  const SPECIALIST = `sub:${CHAT}:mail_agent:1`;
+  const WORKFLOW = `workflow:${CHAT}:weekly_report:uuid-1`;
+  const IN_WORKFLOW = `sub:${WORKFLOW}:researcher:2`;
+
+  beforeEach(() => longRunningGenerationManager.resetForTests());
+  afterEach(() => longRunningGenerationManager.resetForTests());
+
+  /** Which of the runs a stop of `run` is told to, and which it then stands for. */
+  function stopOf(run: string, how: "asked" | "in the dock" = "asked"): { told: string[]; standing: string[] } {
+    const runs = [CHAT, SPECIALIST, WORKFLOW, IN_WORKFLOW, "chat-2"];
+    const told: string[] = [];
+    const forget = runs.map((each) => longRunningGenerationManager.onStopping(each, () => told.push(each)));
+    if (how === "asked") longRunningGenerationManager.requestStop(run, "user_cancel:mira", "mira");
+    else {
+      longRunningGenerationManager.notifyLongRunning({ agentName: "a", runSessionId: run, reason: "still generating", elapsedMs: 400_000, completionTokens: 0, iterations: 1 });
+      longRunningGenerationManager.resolveRequest(longRunningGenerationManager.listPending()[0]!.id, "stop");
+    }
+    for (const off of forget) off();
+    return { told, standing: runs.filter((each) => longRunningGenerationManager.isStopping(each)) };
+  }
+
+  it.each(["asked", "in the dock"] as const)("a stop of the chat (%s) is one of everything it started, workflows included", (how) => {
+    const all = [CHAT, SPECIALIST, WORKFLOW, IN_WORKFLOW];
+    expect(stopOf(SPECIALIST, how)).toEqual({ told: all, standing: all });
+  });
+
+  it.each(["asked", "in the dock"] as const)("a stop of a workflow (%s) is not one of the chat, whose turn goes on", (how) => {
+    const all = [WORKFLOW, IN_WORKFLOW];
+    expect(stopOf(IN_WORKFLOW, how)).toEqual({ told: all, standing: all });
+  });
+
+  it("tells each stop once, and nobody who no longer listens", () => {
+    const heard: string[] = [];
+    const forget = longRunningGenerationManager.onStopping(SPECIALIST, () => heard.push("specialist"));
+    longRunningGenerationManager.requestStop(CHAT);
+    longRunningGenerationManager.requestStop(SPECIALIST);
+    expect(heard).toEqual(["specialist"]);
+    longRunningGenerationManager.clearStopRequested(CHAT);
+    expect(longRunningGenerationManager.isStopping(IN_WORKFLOW)).toBe(false);
+    longRunningGenerationManager.requestStop(CHAT);
+    expect(heard).toHaveLength(2);
+    forget();
+    longRunningGenerationManager.clearStopRequested(CHAT);
+    longRunningGenerationManager.requestStop(CHAT);
+    expect(heard).toHaveLength(2);
+  });
+});
+
 describe("longRunningGenerationManager.notifyLongRunning — non-blocking surfacing", () => {
   beforeEach(() => longRunningGenerationManager.resetForTests());
   afterEach(() => longRunningGenerationManager.resetForTests());

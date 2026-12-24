@@ -170,20 +170,31 @@ registerTool({
     }
 
     const request = { agentName, task, context, timeoutMs, originSessionId: ctx.sessionId };
-    const response = useStream
-      ? await delegateToRemotePeerStreaming(peerId, request, (event: FederationStreamProgress) => {
-          ctx.onSubAgentProgress?.({
-            agentName: `${peerId}/${event.agentName}`,
-            kind: event.kind as "started" | "thinking" | "tool_start" | "tool_done" | "completed",
-            iteration: event.iteration,
-            toolName: event.toolName,
-            // Namespaced by peer: two peers can mint the same local id.
-            ...(event.toolCallId ? { toolCallId: `${peerId}:${event.toolCallId}` } : {}),
-            summary: event.summary,
-            metadata: { federated: true, peerId },
-          });
-        })
-      : await delegateToRemotePeer(peerId, request);
+    // The peer's runs at work, by agent. Whoever counts them hears here that they are over when the peer
+    // does not say it: its connection broke, or it is of an older release and the run failed.
+    const atWork: string[] = [];
+    const onPeerProgress = (event: Omit<FederationStreamProgress, "type">): void => {
+      if (event.kind === "started") atWork.push(event.agentName);
+      else if ((event.kind === "completed" || event.kind === "ended") && atWork.includes(event.agentName)) {
+        atWork.splice(atWork.indexOf(event.agentName), 1);
+      }
+      ctx.onSubAgentProgress?.({
+        agentName: `${peerId}/${event.agentName}`,
+        kind: event.kind as "started" | "thinking" | "tool_start" | "tool_done" | "completed" | "ended",
+        iteration: event.iteration,
+        toolName: event.toolName,
+        // Namespaced by peer: two peers can mint the same local id.
+        ...(event.toolCallId ? { toolCallId: `${peerId}:${event.toolCallId}` } : {}),
+        summary: event.summary,
+        metadata: { federated: true, peerId },
+      });
+    };
+    const response = await (useStream
+      ? delegateToRemotePeerStreaming(peerId, request, onPeerProgress)
+      : delegateToRemotePeer(peerId, request)
+    ).finally(() => {
+      for (const name of [...atWork]) onPeerProgress({ agentName: name, kind: "ended", iteration: 0 });
+    });
 
     if (!response.ok) {
       return {

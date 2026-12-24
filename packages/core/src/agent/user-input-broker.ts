@@ -2,12 +2,14 @@
  * The structured user-input broker: one process-wide registry of open requests, keyed by the ROOT
  * chat session so a question raised four delegations deep reaches the tab the person is looking at.
  *
- * Why not the per-connection map ask_user uses: a request there died with its WebSocket (reload =
- * empty answer, and the model was told not to ask again), could only be answered from the socket
- * that received it, and settled nothing on Stop. Here a request belongs to the turn, not the
- * socket: it stays open across a disconnect until its own deadline, any tab of the session owner
- * (or an admin) can answer it, and the turn's end, a Stop, a supersede or the gateway watchdog
- * settle it.
+ * A request belongs to the turn, not to the socket: it stays open across a disconnect until its own
+ * deadline, any tab of the session owner (or an admin) can answer it, and the turn's end, a Stop, a
+ * supersede or the gateway watchdog settle it. Kept per connection, it died with its WebSocket
+ * (reload = empty answer, and the model was told not to ask again), could be answered only from the
+ * socket that received it, and settled nothing on Stop. Approvals and ask_user questions are kept
+ * the same way (gateway/turn-prompts.ts), and go to the connections attached here: those of the chat,
+ * and those of the person whichever chat they show (ANY_CHAT). To the latter goes also that a request
+ * of this broker's is open (onRequest).
  *
  * Every open request is also a HUMAN WAIT. The run clocks (the sub-agent deadline and supervisor,
  * the orchestrator turn deadline, the gateway watchdog) cannot see that a tool is parked on a
@@ -23,6 +25,7 @@ import { checkInput } from "../guardrails/input.js";
 import { currentRequestContext } from "../runtime/request-context.js";
 import { ownsRecord, recordHasOwner } from "../runtime/user-scope.js";
 import type { Identity } from "../runtime/accounts.js";
+import { longRunningGenerationManager } from "./long-running-generation.js";
 import { getSessionRecord } from "./session.js";
 import {
   DEFAULT_MAX_ANSWER_BYTES,
@@ -46,6 +49,9 @@ export const HUMAN_WAIT_RECHECK_MS = 30_000;
  *  tool of its run that asks late hears "cancelled" rather than "nobody to ask". */
 const ABORTED_TURN_MEMORY_MS = 10 * 60_000;
 
+/** For attachSink, in place of a chat's session id: the connection hears of what waits for its person in any chat. */
+export const ANY_CHAT = "*";
+
 const KIND_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const MAX_TITLE_CHARS = 200;
 const MAX_SUMMARY_CHARS = 200;
@@ -58,15 +64,31 @@ export interface UserInputCaller {
   /** The same caller whole (its account id or principal kind with its name): under multi-user auth
    *  a turn is its owner's by identity, not by name (ownsRecord). */
   identity?: Identity;
+  /** The role the connection holds now, where it has one. */
+  role?: string;
   isAdmin: boolean;
 }
 
-export type UserInputEmit = (event: { type: string; data: unknown }) => void;
+/** Hands an event to a connection; false when it did not take it (its socket is closed). */
+export type UserInputEmit = (event: { type: string; data: unknown }) => unknown;
 
-/** A connection a root's events go to, and who is behind it when the gateway said so. */
+/** What becomes of a request, as its chat's connections are told. */
+export type UserInputEvent =
+  | { type: "agent.user_input_needed"; data: UserInputNeededEvent }
+  | { type: "agent.user_input_resolved"; data: UserInputResolvedEvent };
+
+/** A connection a root's events go to, and who is behind it when the gateway said so: read when an
+ *  event goes out, as a role can change while the page stays open. */
 interface UserInputSink {
   emit: UserInputEmit;
-  caller?: UserInputCaller;
+  caller?: () => UserInputCaller;
+}
+
+/** Its owner (by identity under multi-user auth, ownsRecord: an account created again under an old
+ *  name answered the old one's questions), an admin, or anyone when there is no owner. */
+export function callerMayAnswer(owner: Identity | undefined, caller: UserInputCaller): boolean {
+  if (caller.isAdmin || !recordHasOwner(owner)) return true;
+  return ownsRecord(caller.identity ?? (caller.userId !== undefined ? { userId: caller.userId } : undefined), owner);
 }
 
 export type UserInputRespondResult = { ok: true } | { ok: false; errors: UserInputFieldError[] };
@@ -74,7 +96,7 @@ export type UserInputRespondResult = { ok: true } | { ok: false; errors: UserInp
 interface OpenTurn {
   rootSessionId: string;
   owner?: Identity;
-  /** A graceful Stop: open requests were settled, and new ones are answered "cancelled". */
+  /** Its chat was stopped or closed for good: open requests were settled, and new ones are answered "cancelled". */
   stopped: boolean;
 }
 
@@ -117,6 +139,7 @@ class UserInputBroker {
   private sinks = new Map<string, Map<string, UserInputSink>>();
   private waits = new Map<string, { requesterSessionId: string; startedAt: number; turnId?: string; reason: string }>();
   private waitListeners = new Set<(event: HumanWaitEvent) => void>();
+  private readonly requestListeners: Array<(event: UserInputEvent) => void> = [];
   /** Turns closed by a stop, a supersede or a timeout: turn id → its root and when it closed. */
   private abortedTurns = new Map<string, { rootSessionId: string; closedAt: number }>();
 
@@ -157,8 +180,8 @@ class UserInputBroker {
       && Date.now() - closed.closedAt <= ABORTED_TURN_MEMORY_MS;
   }
 
-  /** A graceful Stop for the session: settle every open request and refuse new ones, while the turn
-   *  itself winds down on its own. */
+  /** The session is stopped the hard way, archived or deleted (gateway/turn-prompts.ts stopSession): settle
+   *  every open request and refuse new ones. A graceful stop reaches them by their run (untilRunStops). */
   stopRoot(rootSessionId: string): number {
     for (const turn of this.turns.values()) {
       if (turn.rootSessionId === rootSessionId) turn.stopped = true;
@@ -170,9 +193,9 @@ class UserInputBroker {
    * Deliver this root's input events to a connection. Idempotent per (root, sink). `caller` is who
    * the connection is; a sink attached without one gets no event emitToOwner sends.
    */
-  attachSink(rootSessionId: string, sinkId: string, emit: UserInputEmit, caller?: UserInputCaller): void {
+  attachSink(rootSessionId: string, sinkId: string, emit: UserInputEmit, caller?: UserInputCaller | (() => UserInputCaller)): void {
     const forRoot = this.sinks.get(rootSessionId) ?? new Map<string, UserInputSink>();
-    forRoot.set(sinkId, { emit, ...(caller ? { caller } : {}) });
+    forRoot.set(sinkId, { emit, ...(caller ? { caller: typeof caller === "function" ? caller : () => caller } : {}) });
     this.sinks.set(rootSessionId, forRoot);
   }
 
@@ -184,7 +207,25 @@ class UserInputBroker {
    * what that person typed.
    */
   emitToOwner(rootSessionId: string, event: { type: string; data: unknown }): void {
-    this.emit(rootSessionId, event, (sink) => sink.caller !== undefined && this.canAnswerFor(rootSessionId, sink.caller));
+    this.sendTo(rootSessionId, event, (_sinkId, caller) => caller !== undefined && this.canAnswerFor(rootSessionId, caller));
+  }
+
+  /** Deliver an event to those of the root's connections `to` picks, by their id and who is behind
+   *  them. Returns how many took it: with none, nobody has seen it. */
+  sendTo(
+    rootSessionId: string,
+    event: { type: string; data: unknown },
+    to: (sinkId: string, caller: UserInputCaller | undefined) => boolean,
+  ): number {
+    let taken = 0;
+    for (const [sinkId, sink] of this.sinks.get(rootSessionId) ?? []) {
+      try {
+        if (to(sinkId, sink.caller?.()) && sink.emit(event) !== false) taken += 1;
+      } catch (err) {
+        log.warn({ err, type: event.type }, "User input sink failed");
+      }
+    }
+    return taken;
   }
 
   /** A connection went away. Its requests stay open: another tab, or this one reloaded, answers. */
@@ -195,8 +236,10 @@ class UserInputBroker {
     }
   }
 
-  hasSink(rootSessionId: string): boolean {
-    return (this.sinks.get(rootSessionId)?.size ?? 0) > 0;
+  /** Whether the root's events go to anybody, or to this connection. */
+  hasSink(rootSessionId: string, sinkId?: string): boolean {
+    const forRoot = this.sinks.get(rootSessionId);
+    return sinkId === undefined ? (forRoot?.size ?? 0) > 0 : forRoot?.has(sinkId) === true;
   }
 
   /** The owner check for a root: its owner, an admin, or anyone when the session has no owner
@@ -204,13 +247,19 @@ class UserInputBroker {
   canAnswerFor(rootSessionId: string, caller: UserInputCaller): boolean {
     const owner = [...this.turns.values()].find((turn) => turn.rootSessionId === rootSessionId)?.owner
       ?? getSessionRecord(rootSessionId)?.identity();
-    return this.ownerAllows(owner, caller);
+    return callerMayAnswer(owner, caller);
+  }
+
+  /** For as long as the process runs, `listener` hears of each request that opens and how it ends. The
+   *  data of one that opened stays current: its deadline moves while the person fills in the form. */
+  onRequest(listener: (event: UserInputEvent) => void): void {
+    this.requestListeners.push(listener);
   }
 
   /** Open requests of a root the caller may answer, for a page that was reloaded. */
   listOpen(rootSessionId: string, caller: UserInputCaller): UserInputNeededEvent[] {
     return [...this.pending.values()]
-      .filter((entry) => entry.event.sessionId === rootSessionId && this.ownerAllows(entry.owner, caller))
+      .filter((entry) => entry.event.sessionId === rootSessionId && callerMayAnswer(entry.owner, caller))
       .map((entry) => ({ ...entry.event }));
   }
 
@@ -298,7 +347,7 @@ class UserInputBroker {
           ...("reason" in outcome ? { reason: outcome.reason } : {}),
           ...(outcome.summary ? { summary: outcome.summary } : {}),
         };
-        this.emit(rootSessionId, { type: "agent.user_input_resolved", data: resolved });
+        this.emit({ type: "agent.user_input_resolved", data: resolved });
         logAudit("user_input_resolved", {
           inputId,
           kind: req.kind,
@@ -338,7 +387,7 @@ class UserInputBroker {
         ...(meta.sourceAgent ? { sourceAgent: meta.sourceAgent } : {}),
         ...(meta.toolCallId ? { toolCallId: meta.toolCallId } : {}),
       }, { sessionId: rootSessionId, severity: "info" });
-      this.emit(rootSessionId, { type: "agent.user_input_needed", data: { ...event } });
+      this.emit({ type: "agent.user_input_needed", data: event });
     });
   }
 
@@ -351,7 +400,7 @@ class UserInputBroker {
   async respond(inputId: string, answer: unknown, caller: UserInputCaller): Promise<UserInputRespondResult> {
     const entry = this.pending.get(inputId);
     if (!entry) return { ok: false, errors: EXPIRED };
-    if (!this.ownerAllows(entry.owner, caller)) {
+    if (!callerMayAnswer(entry.owner, caller)) {
       logAudit("rbac_denied", { surface: "user_input", inputId, ...(caller.userId ? { username: caller.userId } : {}) }, {
         sessionId: entry.event.sessionId,
         ...(caller.userId ? { userId: caller.userId } : {}),
@@ -396,7 +445,7 @@ class UserInputBroker {
    */
   hold(inputId: string, caller: UserInputCaller): { expiresAt: string } | null {
     const entry = this.pending.get(inputId);
-    if (!entry || !this.ownerAllows(entry.owner, caller)) return null;
+    if (!entry || !callerMayAnswer(entry.owner, caller)) return null;
     const ceiling = entry.createdAt + entry.event.timeoutMs + entry.holdTimeoutMs;
     const next = Math.min(Date.now() + entry.holdTimeoutMs, ceiling);
     if (next > entry.expiresAtMs) {
@@ -412,7 +461,7 @@ class UserInputBroker {
    *  id it never offered resolves to nothing and no path ever comes from the client. */
   async preview(inputId: string, candidateId: string, caller: UserInputCaller): Promise<UserInputPreview | null> {
     const entry = this.pending.get(inputId);
-    if (!entry || !entry.request.preview || !this.ownerAllows(entry.owner, caller)) return null;
+    if (!entry || !entry.request.preview || !callerMayAnswer(entry.owner, caller)) return null;
     try {
       return (await entry.request.preview(candidateId)) ?? null;
     } catch (err) {
@@ -425,9 +474,10 @@ class UserInputBroker {
 
   /**
    * Mark a person being waited on by a tool of `requesterSessionId`; call the result when done
-   * (idempotent). ask_user uses this directly, structured requests through request(), bounded
-   * work the person approved through holdTurnClocks. The wait names the turn it was opened under
-   * — the turn in the request context unless given — so it holds that turn's clocks only.
+   * (idempotent). Approvals and ask_user use this through whilePersonDecides, structured requests
+   * through request(), bounded work the person approved through holdTurnClocks. The wait names the
+   * turn it was opened under — the turn in the request context unless given — so it holds that
+   * turn's clocks only.
    */
   beginHumanWait(requesterSessionId: string, opts: { turnId?: string; reason?: string } = {}): () => void {
     const waitId = randomUUID();
@@ -473,13 +523,6 @@ class UserInputBroker {
     this.waitListeners.clear();
   }
 
-  /** Its owner (by identity under multi-user auth, ownsRecord: an account created again under an
-   *  old name answered the old one's questions), an admin, or anyone when the turn has no owner. */
-  private ownerAllows(owner: Identity | undefined, caller: UserInputCaller): boolean {
-    if (caller.isAdmin || !recordHasOwner(owner)) return true;
-    return ownsRecord(caller.identity ?? (caller.userId !== undefined ? { userId: caller.userId } : undefined), owner);
-  }
-
   private settleWhere(match: (entry: PendingUserInput) => boolean, reason: "turn_aborted"): number {
     const hits = [...this.pending.values()].filter(match);
     for (const entry of hits) {
@@ -488,13 +531,13 @@ class UserInputBroker {
     return hits.length;
   }
 
-  private emit(rootSessionId: string, event: { type: string; data: unknown }, only?: (sink: UserInputSink) => boolean): void {
-    for (const sink of this.sinks.get(rootSessionId)?.values() ?? []) {
-      if (only && !only(sink)) continue;
+  private emit(event: UserInputEvent): void {
+    this.sendTo(event.data.sessionId, { type: event.type, data: { ...event.data } }, () => true);
+    for (const listener of this.requestListeners) {
       try {
-        sink.emit(event);
+        listener(event);
       } catch (err) {
-        log.warn({ err, type: event.type }, "User input sink failed");
+        log.warn({ err, type: event.type }, "User input listener failed");
       }
     }
   }
@@ -518,20 +561,20 @@ export const userInputBroker = new UserInputBroker();
  * inherits it — so no delegation path has to thread it by hand. The tool call id is read when the
  * tool asks: executeTool puts it in the context around each call.
  */
-export function bindRequestUserInput(level: {
+export function bindRequestUserInput(level: Omit<AskingRun, "sessionId"> & {
   requesterSessionId: string;
   sourceAgent?: string;
-  signal?: AbortSignal;
 }): <T>(request: UserInputRequest<T>) => Promise<UserInputOutcome<T>> {
   const boundChannel = currentRequestContext()?.userInput;
   return (request) => {
     const ambient = currentRequestContext();
-    return userInputBroker.request(ambient?.userInput ?? boundChannel, request, {
-      requesterSessionId: level.requesterSessionId,
-      ...(level.sourceAgent ? { sourceAgent: level.sourceAgent } : {}),
-      ...(ambient?.toolCallId ? { toolCallId: ambient.toolCallId } : {}),
-      ...(level.signal ? { signal: level.signal } : {}),
-    });
+    return untilRunStops({ ...level, sessionId: level.requesterSessionId }, (signal) =>
+      userInputBroker.request(ambient?.userInput ?? boundChannel, request, {
+        requesterSessionId: level.requesterSessionId,
+        ...(level.sourceAgent ? { sourceAgent: level.sourceAgent } : {}),
+        ...(ambient?.toolCallId ? { toolCallId: ambient.toolCallId } : {}),
+        signal,
+      }));
   };
 }
 
@@ -580,6 +623,52 @@ export function trackHumanWaits(
     if (waitedMs > 0) onWaitEnded?.(waitedMs);
   });
   return { isWaiting: () => open.size > 0, dispose: unsubscribe };
+}
+
+/** The run that puts something to a person, as its tools' context names it. */
+export interface AskingRun {
+  sessionId: string;
+  /** Aborted by what ends the run at once: a Stop, a message that replaces it, its time limit. */
+  signal?: AbortSignal;
+  /** Aborted when its caller asks it to wrap up (ToolContext.windDownSignal). */
+  windDownSignal?: AbortSignal;
+}
+
+/**
+ * Run `ask` with a signal that is aborted as soon as the run that asks is stopped, in any of the ways
+ * it can be: at once, by its caller's request to wrap up, or by a graceful stop, of the run in the
+ * dock or of its chat (agent/long-running-generation.ts). A run reads the last two between its steps,
+ * and one that waits for a person has no step until it is answered: its card stayed open and held the
+ * turn until it ran out. It follows the run that asks and not the chat, whose turn may go on.
+ */
+export async function untilRunStops<T>(run: AskingRun, ask: (stopped: AbortSignal) => Promise<T>): Promise<T> {
+  const graceful = new AbortController();
+  const forget = longRunningGenerationManager.onStopping(run.sessionId, () => graceful.abort());
+  if (longRunningGenerationManager.isStopping(run.sessionId)) graceful.abort();
+  try {
+    return await ask(AbortSignal.any([graceful.signal, run.signal, run.windDownSignal].filter((signal) => signal !== undefined)));
+  } finally {
+    forget();
+  }
+}
+
+/**
+ * Run `ask`, which puts something to a person and waits for them, with the clocks of the run that
+ * asks held, and with the signal that ends the wait (untilRunStops). The hold ends with it at once:
+ * what does not follow the signal (a browser handoff) waits out its own deadline, and a hold left open
+ * would freeze the next turn's clocks instead (review #17).
+ */
+export async function whilePersonDecides<T>(run: AskingRun, ask: (stopped: AbortSignal) => Promise<T>): Promise<T> {
+  return untilRunStops(run, async (stopped) => {
+    const endHumanWait = userInputBroker.beginHumanWait(run.sessionId);
+    stopped.addEventListener("abort", endHumanWait, { once: true });
+    try {
+      return await ask(stopped);
+    } finally {
+      stopped.removeEventListener("abort", endHumanWait);
+      endHumanWait();
+    }
+  });
 }
 
 /**

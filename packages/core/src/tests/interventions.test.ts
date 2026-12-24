@@ -31,6 +31,11 @@ describe("tool intervention classification", () => {
     expect(notice?.severity).toBe("warn");
   });
 
+  it("does not step in for an approval of a run the person has stopped", () => {
+    const error = "Tool 'mail_send_draft' approval was withdrawn: its run was stopped or had ended before the person decided";
+    expect(classifyToolIntervention({ toolName: "mail_send_draft", success: false, error })).toBeNull();
+  });
+
   it("classifies empty successful results as suspicious returns", () => {
     const notice = classifyToolIntervention({
       toolName: "web_search",

@@ -54,6 +54,17 @@ export interface ApprovalDecider {
   role: string;
 }
 
+/**
+ * Nobody decided: the run that asked was stopped or had ended first, or its chat was closed. An
+ * approval callback rejects with it, so a stop does not read as the person's no.
+ */
+export class ApprovalWithdrawn extends Error {
+  constructor(toolName: string) {
+    super(`Tool '${toolName}' approval was withdrawn: its run was stopped or had ended before the person decided`);
+    this.name = "ApprovalWithdrawn";
+  }
+}
+
 /** How a pending approval ended. */
 export interface ApprovalDecision {
   approved: boolean;
