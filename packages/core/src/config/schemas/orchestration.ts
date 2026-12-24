@@ -684,7 +684,8 @@ export const OrchestrationSchema = z.object({
    *  the slowest slice: once a quorum of SUCCESSFUL slices has returned (ceil(quorumFraction *
    *  N)), the remaining stragglers get a short grace window and are then ABORTED, and synthesis
    *  proceeds on the quorum. Partial evidence the stragglers already published via share_finding
-   *  is preserved. If fewer than the quorum succeed, it waits for all (no premature abandon).
+   *  is preserved. If fewer than the quorum succeed, it waits for all (no premature abandon), and
+   *  a slice that has asked a person is never a straggler: it is waited for until it is done.
    *  Default OFF restores today's Promise.all (wait-for-all) exactly; pass^k before default-on. */
   quorumEarlySynthesis: z.boolean().default(false),
   /** Fraction of dispatched slices that must SUCCEED to form the quorum (K = ceil(fraction*N)).

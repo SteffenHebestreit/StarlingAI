@@ -181,7 +181,8 @@
     // vLLM "ReMoM" — quorum early-synthesis. parallel_delegate stops blocking on the slowest
     // slice: once ceil(0.6*N) slices SUCCEED, stragglers get an 8s grace then abort, and
     // synthesis proceeds on the quorum (partial share_finding evidence preserved). Cuts
-    // tail-latency on fan-outs; falls back to wait-for-all if fewer than the quorum succeed.
+    // tail-latency on fan-outs; falls back to wait-for-all if fewer than the quorum succeed,
+    // and always waits for a slice that has asked a person (an approval, a question).
     "quorumEarlySynthesis": true,
 
     // vLLM "Fusion" — disagreement-as-signal. After a fan-out where ≥2 slices succeeded, a

@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { classifyFrontDesk, parseReceptionistConfidence } from "../agent/receptionist.js";
 import { awaitQuorum } from "../agent/delegation-quorum.js";
+import { userInputBroker } from "../agent/user-input-broker.js";
 import {
   shouldCheckSubAgentDisagreement,
   parseDisagreementVerdict,
@@ -94,6 +95,75 @@ describe("awaitQuorum", () => {
     expect(results[0]!.ok).toBe(true);
     expect(results[1]!.id).toBe(-1); // onError, not onAbandon
     expect(results[2]!.id).toBe(-1);
+  });
+
+  /** A slice that asks a person a few steps in, and is done once they have answered, or the work they allowed is. */
+  const asking = (id: number, given: { answer?: () => void; finish?: () => void }, works = false) => async (signal: AbortSignal): Promise<R> => {
+    const until = (step: "answer" | "finish") => new Promise<void>((resolve) => { given[step] = resolve; signal.addEventListener("abort", () => resolve(), { once: true }); });
+    await Promise.resolve();
+    const answered = userInputBroker.beginHumanWait(`sub:chat:agent:${id}`);
+    await until("answer");
+    answered();
+    if (works) await until("finish");
+    return { ok: !signal.aborted, id };
+  };
+  const never = (signal: AbortSignal) => new Promise<R>((_resolve, reject) => { signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); });
+  const done = (id: number) => () => Promise.resolve<R>({ ok: true, id });
+  const settle = () => new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+
+  it("waits for a slice that has asked a person, and abandons one that has not beside it", async () => {
+    const forget = vi.fn();
+    const follow = vi.spyOn(userInputBroker, "onHumanWait").mockImplementationOnce((listener) => {
+      const unfollow = userInputBroker.onHumanWait(listener);
+      return () => { forget(); unfollow(); };
+    });
+    const given: { answer?: () => void } = {};
+    let back: R[] | undefined;
+    const all = awaitQuorum<R>([done(1), done(2), never, asking(4, given)], opts(2, immediate)).then((results) => { back = results; });
+    await settle();
+    expect(back).toBeUndefined();
+    expect(forget).not.toHaveBeenCalled();
+    given.answer!();
+    await all;
+    follow.mockRestore();
+    expect(back!.map((r) => r.id)).toEqual([1, 2, -2, 4]);
+    // It has heard enough.
+    expect(forget).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for one that has its answer until the work it was given it for is done", async () => {
+    const given: { answer?: () => void; finish?: () => void } = {};
+    let graceIsOver: (() => void) | undefined;
+    const all = awaitQuorum<R>([done(1), done(2), asking(3, given, true)], opts(2, (cb) => { graceIsOver = cb; }));
+    await settle();
+    given.answer!();
+    await settle();
+    graceIsOver!();
+    await settle();
+    given.finish!();
+    expect((await all).map((r) => r.id)).toEqual([1, 2, 3]);
+  });
+
+  it("counts a question asked further down, in a fan-out of the slice's own, and none asked elsewhere", async () => {
+    const given: { answer?: () => void } = {};
+    const nested = () => awaitQuorum<R>([done(5), asking(6, given)], opts(1, immediate)).then(([, asked]) => asked!);
+    let back: R[] | undefined;
+    const all = awaitQuorum<R>([done(1), nested, never], opts(1, immediate)).then((results) => { back = results; });
+    // Another run of the turn asks at the same time.
+    userInputBroker.beginHumanWait("sub:chat:other:1")();
+    await settle();
+    expect(back).toBeUndefined();
+    given.answer!();
+    await all;
+    expect(back!.map((r) => r.id)).toEqual([1, 6, -2]);
+  });
+
+  it("still ends a slice that waits for a person with its parent", async () => {
+    const parent = new AbortController();
+    const all = awaitQuorum<R>([done(1), asking(2, {})], { ...opts(1, immediate), parentSignal: parent.signal });
+    await settle();
+    parent.abort();
+    expect((await all)[1]).toEqual({ ok: false, id: 2 });
   });
 
   it("abandons every slice WITHOUT launching when the parent is already aborted (regression)", async () => {
