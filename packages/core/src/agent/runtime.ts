@@ -31,7 +31,7 @@ import { loadTurnPlan, clearTurnPlanForSession, decidePlanContinuation, renderPl
 import { runQaDeliveryLoop, parseQaVerdict, resolveQaVerdictStatus, qaRequiresEvidence, buildQaImproveInstruction, buildQaVerdictInstruction, QA_VERDICT_SYSTEM_PROMPT, buildQaContestBlock, buildQaContestInstruction, parseQaContestReply, locateQaContestQuotes, QA_CONTEST_SYSTEM_PROMPT, type QaContestOutcome, type QaContestResult, type QaVerdict, type QaVerdictStatus } from "./qa-delivery-loop.js";
 import { formatQaSourceBlock, QA_SOURCE_HEADER } from "./qa-source-block.js";
 import { formatQaTurnRecord } from "./qa-turn-record.js";
-import type { TurnUserWords } from "./delegation-user-words.js";
+import { addedByPerson, type TurnUserWords } from "./delegation-user-words.js";
 import {
   buildDeliverableConsistencyCheckMessages,
   buildDeliverableConsistencyRepairInstruction,
@@ -270,7 +270,7 @@ import {
   parseUngroundedClaimVerdict,
   UNGROUNDED_JUDGE_MIN_CHARS,
 } from "./ungrounded-claim-judge.js";
-import { draftSources } from "./draft-sources.js";
+import { draftSources, givenBefore } from "./draft-sources.js";
 import { repeatWasAskedFor } from "./repeated-answer-judge.js";
 
 // Re-export the originally-exported honesty helpers so existing imports from
@@ -2499,7 +2499,11 @@ async function _runTurn(
     _turnLoopRuns: [],
     // Always an object, even when no entry point supplied the opening words (a scene template):
     // mid-turn steering is typed by a person on every surface, and is pushed in below.
-    turnUserWords: { opening: opts.userWords ?? "", midTurn: [] },
+    turnUserWords: {
+      opening: opts.userWords ?? "",
+      midTurn: [],
+      given: () => ({ earlier: givenBefore(session.getHistory()), documents: buildDirectiveDelegationContext(session.getHistory(), {}).documents }),
+    },
     ...(turnEvidence ? { turnEvidence } : {}),
     // Undefined on a turn no agent was named for, and then the context carries no field at all.
     ...(directiveAgent ? { directiveAgent } : {}),
@@ -4705,7 +4709,13 @@ async function _runTurn(
           ? await recheckFigures(
               getChatProviderForTier("routing"),
               calculationRunner(toolContext),
-              { request: userMessage, answer: rawResponse, known: resultsOfTurn(session.getHistory()), ledger },
+              {
+                request: [userMessage, ...addedByPerson(toolContext.turnUserWords)].join("\n\n"),
+                ...toolContext.turnUserWords?.given?.(),
+                answer: rawResponse,
+                known: resultsOfTurn(session.getHistory()),
+                ledger,
+              },
               { signal },
             ).catch((err: unknown) => {
               log.debug({ err, sessionId: session.id }, "The figures beside a calculation could not be worked out");

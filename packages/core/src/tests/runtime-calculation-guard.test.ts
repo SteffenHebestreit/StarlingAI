@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TurnUserWords } from "../agent/delegation-user-words.js";
 
 /**
  * THE MODEL DOES NOT CALCULATE (orchestration.calculationGuard), in the main loop.
@@ -68,14 +69,14 @@ vi.mock("../audit/logger.js", () => ({ logAudit: auditMock }));
 
 /** Every call the turn made, with its arguments and what it was handed beside them. */
 const executed = vi.hoisted(() => [] as Array<{ name: string; args: Record<string, unknown>; documents?: string; quotesRequest?: boolean }>);
-const calculatorAnswer = vi.hoisted(() => ({ output: "", fails: false, turnedAway: false, metadata: {} as Record<string, unknown>, executions: undefined as Record<string, number> | undefined, during: undefined as (() => void) | undefined }));
+const calculatorAnswer = vi.hoisted(() => ({ output: "", fails: false, turnedAway: false, metadata: {} as Record<string, unknown>, executions: undefined as Record<string, number> | undefined, during: undefined as ((ctx: { turnUserWords?: TurnUserWords }) => void) | undefined }));
 /** The other specialists: what they return, or that they fail as delegate_to_agent does. */
 const specialist = vi.hoisted(() => ({ fails: false, output: "Der Akku kostet 389,00 € und der Versand 14,90 €." }));
 vi.mock("../tools/registry.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../tools/registry.js")>();
   return {
     ...actual,
-    executeTool: vi.fn(async (name: string, args: Record<string, unknown>, ctx: { delegationDocuments?: string; delegationQuotesRequest?: boolean; _turnAgentCounts?: Map<string, number> }) => {
+    executeTool: vi.fn(async (name: string, args: Record<string, unknown>, ctx: { delegationDocuments?: string; delegationQuotesRequest?: boolean; turnUserWords?: TurnUserWords; _turnAgentCounts?: Map<string, number> }) => {
       executed.push({ name, args, ...(ctx.delegationDocuments ? { documents: ctx.delegationDocuments } : {}), ...(ctx.delegationQuotesRequest ? { quotesRequest: true } : {}) });
       if (name === "mcp__calc__run_calculation") return { success: true, output: beside.said };
       // The report of a fan-out names its agents in the calls it made, never as its own.
@@ -96,7 +97,7 @@ vi.mock("../tools/registry.js", async (importOriginal) => {
         const ranBy = args["agentName"] === undefined ? "calculator" : agentName;
         const counts = (ctx._turnAgentCounts ??= new Map());
         counts.set(ranBy, (counts.get(ranBy) ?? 0) + 1);
-        if (ranBy === "calculator") calculatorAnswer.during?.();
+        if (ranBy === "calculator") calculatorAnswer.during?.(ctx);
         if (ranBy === "calculator" && calculatorAnswer.fails) {
           return { success: false, output: "", error: "TASK FAILED: the calculator timed out", metadata: { agentName: ranBy, delegationSucceeded: false, outcome: "failure" } };
         }
@@ -327,6 +328,45 @@ describe("figures the answer adds beside the calculator's result", () => {
     expect(output.response).toContain("Getilgt sind dann 69.248 €.");
     expect(output.response).toMatch(/Genau gerechnet: 67\.286,67 \(im Text: 69\.248\)|Calculated exactly: 67,286\.67 \(in the text: 69\.248\)/);
     expect(output.response).not.toMatch(/überschlagen|estimates/);
+  }, 90_000);
+
+  it("the function sees the documents of the turn: a price may stand only there", async () => {
+    const { session, runTurn } = await loadRuntime(ON);
+    beside.code = "def calculate():\n    return {'F1': 280000 - 212713.33 - 60000.50}";
+    beside.said = "result: {\"F1\": 7286.17}\ncheck: none was written";
+    calculatorAnswer.during = () => { session.addMessage({ role: "system", content: "[DOCUMENT CONTEXT]\nAngebot: Barpreis 60.000,50 €" }); };
+    script(CALCULATE, `${FINAL} Getilgt sind dann 7.286,17 € mehr als der Barpreis.`);
+    const output = await runTurn({ session, userMessage: REQUEST });
+
+    const asked = routingCompleteMock.mock.calls.map(([messages]) => messages.map(({ content }) => content ?? "")).filter(([system]) => system!.includes("You write one Python function"));
+    expect(asked.at(-1)![1]).toContain("From the documents the person gave:\n[DOCUMENT CONTEXT]\nAngebot: Barpreis 60.000,50 €");
+    expect(delegations()).toHaveLength(1);
+    expect(output.response).toContain("7.286,17 €");
+  }, 90_000);
+
+  it("the function for a follow-up question sees what was asked and returned before it, not the answer; the calculator's own run too", async () => {
+    const { session, runTurn } = await loadRuntime(ON);
+    const { turnSteeringManager } = await import("../agent/turn-steering.js");
+    script(CALCULATE, FINAL);
+    await runTurn({ session, userMessage: REQUEST });
+    calculatorAnswer.output = "Rate: 1.423,33 € im Monat. Restschuld nach 10 Jahren: 210.840,17 €.";
+    let given: ReturnType<NonNullable<TurnUserWords["given"]>> | undefined;
+    calculatorAnswer.during = (ctx) => {
+      session.addMessage({ role: "system", content: "[DOCUMENT CONTEXT]\nAngebot: 4,1 %" });
+      turnSteeringManager.enqueue(session.id, "Bitte nur die Restschuld.");
+      given = ctx.turnUserWords?.given?.();
+    };
+    beside.code = "def calculate():\n    return {'F1': 212713.33 - 210840.17}";
+    beside.said = "result: {\"F1\": 1873.16}\ncheck: none was written";
+    script(CALCULATE, "Bei 4,1 % sind noch 210.840,17 € offen, das sind 1.873,16 € weniger.");
+    const output = await runTurn({ session, userMessage: "Und bei 4,1 % Sollzins?" });
+
+    const before = `User: ${REQUEST}\n\nReturned by calculator: ${RESULT}`;
+    expect(given).toEqual({ earlier: before, documents: "[DOCUMENT CONTEXT]\nAngebot: 4,1 %" });
+    const asked = routingCompleteMock.mock.calls.map(([messages]) => messages.map(({ content }) => content ?? "")).filter(([system]) => system!.includes("You write one Python function"));
+    expect(asked.at(-1)![1]).toContain(`The conversation before the question:\n${before}\n\nFrom the documents the person gave:\n[DOCUMENT CONTEXT]\nAngebot: 4,1 %\n\nQuestion:\nUnd bei 4,1 % Sollzins?\n\nBitte nur die Restschuld.\n\nWhat the calculation returned:`);
+    expect(output.response).toContain("1.873,16 € weniger");
+    expect(delegations()).toHaveLength(2);
   }, 90_000);
 
   it("the calculation ordered for a wrong one fails: the held draft is not worked on again, and its note names the value", async () => {

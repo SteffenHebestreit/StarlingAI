@@ -8,17 +8,18 @@
  * short call writes a function for just these figures, the calculation service runs it, and the code
  * compares: nearly all turn out right, and the answer stands. The text is never changed here.
  *
- * Measured on 95 answers around a result, 38 of them with such figures (2026-12-23): 33 were settled, each
- * call in 5 to 10 s. The five wrong figures ("0.5177, roughly 51.87 %") were all left, and with them five
- * right ones, which costs a run of the calculator and no wrong answer. An answer nobody calculated for is
- * not for this check: its figures need the calculator's own way to a result and its check.
+ * Measured on 2026-12-23: after a first question 44 of 94 answers had such figures, and 5 went on to the
+ * calculator. After a follow-up ("and at 4.1 %?") it was 62 of 72, and 24, 23 and 23 went on in three runs,
+ * most of them with a figure that was wrong. The others cost a run of the calculator and no wrong answer.
+ * Each call took 5 to 10 s. An answer nobody calculated for is not for this check: its figures need
+ * the calculator's own way to a result and its check.
  */
 import type { ChatProvider } from "../providers/index.js";
 import type { LLMMessage } from "../providers/lmstudio.js";
 import { runWithCallAttribution } from "../runtime/request-context.js";
 import { executeTool, type ToolContext } from "../tools/registry.js";
 import { CALCULATION_TOOL } from "./calculator.js";
-import { datesIn, monthsIn, statedNumber, type FigureLedger } from "./figure-ledger.js";
+import { datesIn, type FigureLedger, monthsIn, statedNumber } from "./figure-ledger.js";
 import type { FigureCheckSpan } from "./figure-provenance.js";
 
 export interface RecheckOutcome {
@@ -44,8 +45,9 @@ export function calculationRunner(context: ToolContext): RunCalculation {
 
 /** More than this is a table worked out in the head, and the calculator's. */
 const MAX_FIGURES = 40;
-const REQUEST_CHARS = 1_500;
+const REQUEST_CHARS = 4_000;
 const KNOWN_CHARS = 8_000;
+const EARLIER_CHARS = 16_000;
 const ANSWER_CHARS = 10_000;
 const REPLY_TOKENS = 2_500;
 const ORIGINS_TOKENS = 1_200;
@@ -61,36 +63,61 @@ export const ORIGINS_SYSTEM = [
 export const RECHECK_SYSTEM = [
   "An assistant's answer rests on a calculation, but it also states figures the calculation did not return. In the answer below the number of each of them is hidden behind a mark: ⟦F1: ?⟧. You write one Python function that works these figures out from the values they depend on. A program runs it and compares.",
   "Define `def calculate():` without parameters. It returns a dict with one entry for every mark: {\"F1\": ..., \"F2\": ...}. Reply with the Python code only: no explanation, no comments.",
-  "Work out every figure that follows from other values, however simple. Take those values from the question, from what the calculation returned (it is right), from the rest of the answer and from constants of nature or the calendar, and do all arithmetic in code, with full precision and without rounding. Never write a value you worked out in your head into the code: an entry that is a plain number (\"F1\": 625 instead of 5**4) is refused.",
-  "Return each value in the unit the answer states it in: 65.4 for \"⟦F1: ?⟧ %\", 59000 for \"⟦F1: ?⟧ €\", 1.31 for \"⟦F1: ?⟧ Mio\". A mark stands for its number alone, not for the sentence or table row around it: in \"x = (14 + ⟦F3: ?⟧) / 6\" it is the square root taken before. \"Falls by ⟦F1: ?⟧ %\" is a positive number. Text is returned for a date (\"2027-03-22\"), a month (\"2027-03\"), and for a time or a length of time in several units, as its numbers with colons: \"4:51\" for \"⟦F1: ? hours ? minutes⟧\".",
+  "Work out every figure that follows from other values, however simple. Take those values from the question, from the conversation and the documents before it, from what the calculation returned (it is right), from the rest of the answer and from constants of nature or the calendar. In a German text 50.795 is 50795 and 1.245,42 is 1245.42. Do all arithmetic in code, with full precision and without rounding. Never write a value you worked out in your head into the code: an entry that is a plain number (\"F1\": 625 instead of 5**4) is refused.",
+  "Return each value in the unit the answer states it in: 65.4 for \"⟦F1: ?⟧ %\", 59000 for \"⟦F1: ?⟧ €\", 1.31 for \"⟦F1: ?⟧ Mio\". A mark stands for its number alone, not for the sentence or table row around it: in \"x = (14 + ⟦F3: ?⟧) / 6\" it is the square root taken before. \"Falls by ⟦F1: ?⟧ %\" is a positive number. A mark that says \"signed\" hides its plus or minus as well: \"change from 200 to 150 | ⟦F1: ? signed⟧ €\" is -50. Text is returned for a date (\"2027-03-22\"), a month (\"2027-03\"), and for a time or a length of time in several units, as its numbers with colons: \"4:51\" for \"⟦F1: ? hours ? minutes⟧\".",
   "A mark that shows its number, like ⟦F1: 0.32⟧, was assumed as an example or recalled as a fact. It gets the text \"given\", and the others are worked out from its number. Should it follow from other values after all, return what is right. Return None for a figure you cannot work out.",
   "Example: a question about 2,000 kWh, and \"at ⟦F1: 0.32⟧ € per kWh that is ⟦F2: ?⟧ €\":\n```python\ndef calculate():\n    kwh = 2000\n    price = 0.32\n    return {\"F1\": \"given\", \"F2\": kwh * price}\n```",
   "The modules math, statistics, decimal, fractions and datetime are there without an import.",
 ].join("\n");
 
-const again = (names: readonly string[]): string =>
-  `This is about ${names.join(", ")}; the other marks need no value. Read the place of each of these again and work it out in code, or return None where it follows from nothing but hidden marks.`;
+/** What the function is written from, besides what the calculation returned: nothing the assistant wrote itself, or
+ *  its guess would confirm the figure it made of it. */
+interface Given {
+  /** The person's words in this turn, or the order the calculator was given. */
+  request: string;
+  /** "And at 4.1 %?" is answered with what changed since the answer before, and its values stand only there. */
+  earlier?: string | undefined;
+  documents?: string | undefined;
+}
+
+const saidBefore = ({ earlier, documents }: Given): string => [
+  ["The conversation before the question", earlier?.trim().slice(-EARLIER_CHARS)],
+  ["From the documents the person gave", documents?.trim().slice(0, EARLIER_CHARS)],
+].flatMap(([what, text]) => (text ? [`${what}:\n${text}\n\n`] : [])).join("");
+
+/** Where a mark stands. Going by its name alone, the model gave both marks of "48.000 ÷ ⟦F2: ?⟧ = ⟦F3: ?⟧" the quotient. */
+function placeOf(marked: string, id: string): string {
+  const at = marked.indexOf(`⟦${id}: `);
+  return `${id}: ${marked.slice(Math.max(0, at - 120), at).split("\n").at(-1)!}${marked.slice(at, at + 90).split("\n", 1)[0]!}`;
+}
+
+const again = (marked: string, open: readonly string[], refused: readonly string[]): string => [
+  "This is about the marks in these places; the others need no value.",
+  ...open.map((id) => placeOf(marked, id)),
+  "Read each place again and work its mark out in code, or return None where it follows from nothing but hidden marks.",
+  ...(refused.length > 0 ? [`${refused.join(", ")}: a plain number stood in the code before, which is refused. Write how it is calculated, days and dates with datetime.`] : []),
+].join("\n");
 
 /** What the answer assumes or recalls ("at 30 ct") is asked for first, from the answer as it is: the function
  *  needs those numbers for what follows from them, and nothing is calculated here that could be bent. */
-export function buildOriginsMessages(input: { request: string; marked: string }): LLMMessage[] {
+export function buildOriginsMessages(input: Given & { marked: string }): LLMMessage[] {
   return [
     { role: "system", content: ORIGINS_SYSTEM },
-    { role: "user", content: `Question:\n${input.request.slice(0, REQUEST_CHARS)}\n\nThe answer:\n${input.marked.slice(0, ANSWER_CHARS)}` },
+    { role: "user", content: `${saidBefore(input)}Question:\n${input.request.slice(0, REQUEST_CHARS)}\n\nThe answer:\n${input.marked.slice(0, ANSWER_CHARS)}` },
   ];
 }
 
 /**
  * The model does not see the figures it works out. Shown them, it wrote them into the code or bent the
  * calculation to them: 5,840 kWh at 30 ct became `5840 * 0.30 / 10` to give the wrong 175.20 €. `open` are the
- * marks a second look is about.
+ * marks a second look is about, `refused` those the first function had as plain numbers.
  */
-export function buildRecheckMessages(input: { request: string; known: string; marked: string }, open: readonly string[] = []): LLMMessage[] {
+export function buildRecheckMessages(input: Given & { known: string; marked: string }, open: readonly string[] = [], refused: readonly string[] = []): LLMMessage[] {
   return [
     { role: "system", content: RECHECK_SYSTEM },
     {
       role: "user",
-      content: `Question:\n${input.request.slice(0, REQUEST_CHARS)}\n\nWhat the calculation returned:\n${input.known.slice(-KNOWN_CHARS)}\n\nThe answer:\n${input.marked.slice(0, ANSWER_CHARS)}${open.length > 0 ? `\n\n${again(open)}` : ""}`,
+      content: `${saidBefore(input)}Question:\n${input.request.slice(0, REQUEST_CHARS)}\n\nWhat the calculation returned:\n${input.known.slice(-KNOWN_CHARS)}\n\nThe answer:\n${input.marked.slice(0, ANSWER_CHARS)}${open.length > 0 ? `\n\n${again(input.marked, open, refused)}` : ""}`,
     },
   ];
 }
@@ -134,30 +161,39 @@ function wholesIn(answer: string): Whole[] {
   return [...dates, ...monthsIn(answer).map(({ start, end, date }) => ({ start, end, numbers: numbersOf(date), hidden: "? (a month)" })), ...times];
 }
 
-/** A minus in front of a figure or of its currency; "80–90 %", "35°–45°", "80 €–90 €" and "14 - 10" have none. */
-const MINUS_RE = /(?:^|[^\p{L}\p{N})\]}%°])(?<!\d\s?\p{Sc})([-−–]\p{Sc}?)$/u;
+/** A sign in front of a figure or of its currency; "80–90 %", "35°–45°", "80 €–90 €", "14 - 10" and
+ *  "23.–25.12." have none.
+ *  At the start of a cell or a bracket a space may follow it: "| + 1.414,70 € |". The dash of a list below a
+ *  table is none. */
+const SIGN_RE = /(?:^|[^\p{L}\p{N})\]}%°])(?<!\d\.|\d\s?\p{Sc})([-−–+]\p{Sc}?)$|[|(](?:[^\S\n]|[*_])*([-−–+]\s\p{Sc}?)$/u;
+function signBefore(text: string, start: number): string {
+  const [, sign, spaced] = SIGN_RE.exec(text.slice(Math.max(0, start - 8), start)) ?? [];
+  return sign ?? spaced ?? "";
+}
 
-/** Every open figure under a name of its own, with its minus, and one of several numbers as a whole. */
+/** Every open figure under a name of its own, with its sign, and one of several numbers as a whole. */
 function marksOf(answer: string, spans: readonly FigureCheckSpan[]): Mark[] {
   const wholes = wholesIn(answer);
   const marks: Mark[] = [];
   for (const open of spans) {
     const whole = wholes.find((written) => open.start >= written.start && open.start < written.end);
     const { start, end } = whole ?? open;
-    const minus = MINUS_RE.exec(answer.slice(Math.max(0, start - 5), start))?.[1] ?? "";
-    const span = { start: start - minus.length, end };
+    const sign = signBefore(answer, start);
+    const span = { start: start - sign.length, end };
     if (marks.some((mark) => mark.span.start === span.start)) continue;
     marks.push({ id: `F${marks.length + 1}`, text: answer.slice(span.start, span.end), span, ...(whole ? { whole } : {}) });
   }
   return marks;
 }
 
+const hiddenAs = ({ text, whole }: Mark): string => `${whole?.hidden ?? "?"}${/^[-−–+]/.test(text) ? " signed" : ""}`;
+
 /** `answer` with the marks written into it, those in `shown` with their numbers. */
 function withMarks(answer: string, marks: readonly Mark[], shown: (mark: Mark) => boolean): string {
   let text = "";
   let at = 0;
   for (const mark of marks) {
-    text += `${answer.slice(at, mark.span.start)}⟦${mark.id}: ${shown(mark) ? mark.text : mark.whole?.hidden ?? "?"}⟧`;
+    text += `${answer.slice(at, mark.span.start)}⟦${mark.id}: ${shown(mark) ? mark.text : hiddenAs(mark)}⟧`;
     at = mark.span.end;
   }
   return text + answer.slice(at);
@@ -200,25 +236,39 @@ const ROUGHLY: ReadonlyArray<{ before: RegExp; from: number; to: number }> = [
   { before: /(?<!\p{L})(?:fast|knapp|beinahe|nahezu|almost|nearly|just under)$/iu, from: 0.975, to: 1 },
 ];
 
-const sameSign = (mark: Mark, value: number): boolean => (value < 0) === /^[-−–]/.test(mark.text);
+const sameSign = (mark: Mark, value: number | string): boolean => (typeof value === "string" ? value.startsWith("-") : value < 0) === /^[-−–]/.test(mark.text);
 
-/** Whether `value` is what the answer states at `mark`, in its unit: a factor of 100 is a mistake here. */
-function states(answer: string, mark: Mark, value: unknown): boolean {
+const NUMBER_RE = /\d+(?:[.,]\d+)*/g;
+
+/** Whether a figure just beside its value is what two others that stand there add up to: 12,439.16 less 10,024.81
+ *  is 2,414.35, and with the cents behind them 2,414.37. Two digits that changed places add up to nothing, the
+ *  number of a list or the 1 of "1 year" is too small to count, and a count is wrong when it is one off. */
+function addsUp(mark: Mark, size: number, shown: readonly number[]): boolean {
+  const { value, low, high } = statedNumber(mark.text);
+  const off = Math.abs(size - value);
+  const amounts = shown.filter((one) => one >= 100 * off);
+  return off < Math.min(1e-4 * value, 1)
+    && amounts.some((one) => amounts.some((other) => [one + other, one - other].some((sum) => sum >= low - 1e-9 && sum <= high + 1e-9)));
+}
+
+/** Whether `value` is what the answer states at `mark`, in its unit: a factor of 100 is a mistake here. `shown`:
+ *  the other numbers of the answer. */
+function states(answer: string, mark: Mark, value: unknown, shown: readonly number[]): boolean {
   if (typeof value === "string") {
     const told = /^\d{4}-\d{2}-\d{2}/.test(value) ? [value.slice(0, 10), value.slice(5, 10), value.slice(0, 7)] : [value];
-    return mark.whole !== undefined && told.some((text) => numbersOf(text) === mark.whole!.numbers);
+    return mark.whole !== undefined && sameSign(mark, value) && told.some((text) => numbersOf(text) === mark.whole!.numbers);
   }
-  if (typeof value !== "number" || !sameSign(mark, value) || (mark.whole && !/^[-−–]?\d+\.\d+$/.test(mark.text))) return false;
+  if (typeof value !== "number" || !sameSign(mark, value) || (mark.whole && !/^[-−–+]?\d+\.\d+$/.test(mark.text))) return false;
   const size = Math.abs(value);
   const stated = statedNumber(mark.text);
   if (size >= stated.low && size <= stated.high) return true;
-  if (String(stated.value).replace(/^0\.0*|\D|0+$/g, "").length > 2) return false;
+  if (String(stated.value).replace(/^0\.0*|\D|0+$/g, "").length > 2) return addsUp(mark, size, shown);
   const before = answer.slice(Math.max(0, mark.span.start - 40), mark.span.start).replace(/[\s*_$€£]+$/, "");
   return ROUGHLY.some(({ before: cue, from, to }) => cue.test(before) && size >= from * stated.value && size <= to * stated.value);
 }
 
 /** Whether both functions came to this value, and near the stated one. Far from it, both may have read the
- *  place wrongly: 1,306.67 a month for "15,680 € a year". */
+ *  place wrongly: 1,306.67 a month for "15,680 € a year", 2.76 ct for the right 5.5 ct per kilometre. */
 function corrects(mark: Mark, value: unknown, first: unknown): value is number {
   if (typeof value !== "number" || typeof first !== "number" || mark.whole || !sameSign(mark, value)) return false;
   const stated = statedNumber(mark.text).value;
@@ -233,11 +283,14 @@ function corrects(mark: Mark, value: unknown, first: unknown): value is number {
 export async function recheckFigures(
   provider: ChatProvider | null | undefined,
   run: RunCalculation,
-  input: { request: string; answer: string; known: string; ledger: FigureLedger; skip?: readonly FigureCheckSpan[] },
+  input: Given & { answer: string; known: string; ledger: FigureLedger; skip?: readonly FigureCheckSpan[] },
   opts: { signal?: AbortSignal } = {},
 ): Promise<RecheckOutcome | undefined> {
   if (!provider) return undefined;
-  const { answer, ledger } = input;
+  const { answer, ledger, documents } = input;
+  // What a reply quotes ("> 1.423 € im Monat") may be the assistant's.
+  const own = (text: string): string => text.replace(/^(User\b[^:\n]*:)?[ \t]*>.*$/gm, "$1");
+  const given: Given = { request: own(input.request), earlier: own(input.earlier ?? ""), documents };
   const marks = marksOf(answer, ledger.openSpans(answer, input.skip));
   if (marks.length === 0 || marks.length > MAX_FIGURES) return undefined;
 
@@ -247,42 +300,58 @@ export async function recheckFigures(
     return (await runWithCallAttribution({ callSite: "routing_tier", agentName: "figure_recheck" }, () =>
       provider.complete(messages, [], signal, { maxTokens, temperature: 0 }))).content?.trim() ?? "";
   };
-  const examples = new Set(Array.from((await ask(buildOriginsMessages({ request: input.request, marked: withMarks(answer, marks, () => true) }), ORIGINS_TOKENS)).matchAll(/^\W*(F\d+)\W+given\b(?! *[\p{L}\d])/gimu), (match) => match[1]!));
+  /** The function the model writes, and what it returns. One that fails is written once more: "184.554,90" in it is
+   *  a pair of numbers to Python. */
+  const workOut = async (messages: LLMMessage[], repair = true): Promise<{ code: string; values: Record<string, unknown> } | undefined> => {
+    const reply = await ask(messages, REPLY_TOKENS);
+    const code = /```(?:python|py)?[ \t]*\n([\s\S]*?)(?:```|$(?![\s\S]))/.exec(reply)?.[1] ?? reply;
+    if (!/^def calculate\(/m.test(code)) return undefined;
+    const said = await run(code);
+    const failed = repair ? /^(?:Error: )?(No result\. (?!The service)[\s\S]{1,500})/.exec(said)?.[1] : undefined;
+    if (failed) return workOut([...messages, { role: "assistant", content: reply }, { role: "user", content: `${failed}\nReply with the corrected code.` }], false);
+    return { code, values: returnedValues(said) ?? {} };
+  };
+  const examples = new Set(Array.from((await ask(buildOriginsMessages({ ...given, marked: withMarks(answer, marks, () => true) }), ORIGINS_TOKENS)).matchAll(/^\W*(F\d+)\W+given\b(?! *[\p{L}\d])/gimu), (match) => match[1]!));
 
+  // Without the figures themselves: two wrong ones that fit each other would confirm each other.
+  const numbers = [...answer.matchAll(NUMBER_RE)].filter(({ index }) => !marks.some(({ span }) => index >= span.start && index < span.end)).map(([raw]) => statedNumber(raw).value);
   const outcome: RecheckOutcome = { confirmed: 0, assumed: [], left: [], wrong: [] };
   /** What the first function returned; "given" for an example both have taken for one so far. */
   const firstValues = new Map<string, unknown>();
   /** Confirmed by the first function, which works with the examples. */
   let early: Mark[] = [];
+  const refused: string[] = [];
   let written = false;
   let open = marks;
   for (const second of [false, true]) {
     // The first function needs the examples for what follows from them. The second sees no figure at all: called
     // an example, a wrong 850 € a month would pass, and with the 10,200 € a year made of it.
     const shown = (mark: Mark): boolean => !second && examples.has(mark.id);
-    const reply = await ask(buildRecheckMessages(
-      { request: input.request, known: input.known, marked: withMarks(answer, marks, shown) },
-      second ? open.map((mark) => mark.id) : [],
-    ), REPLY_TOKENS);
-    const code = /```(?:python|py)?[ \t]*\n([\s\S]*?)(?:```|$(?![\s\S]))/.exec(reply)?.[1] ?? reply;
-    if (!/^def calculate\(/m.test(code)) continue;
+    const work = await workOut(buildRecheckMessages(
+      { ...given, known: input.known, marked: withMarks(answer, marks, shown) },
+      second ? open.map((mark) => mark.id) : [], refused,
+    ));
+    if (!work) continue;
     written = true;
-    const values = returnedValues(await run(code)) ?? {};
+    const { code, values } = work;
     open = open.filter((mark) => {
       const value = values[mark.id];
       if (value === undefined) return true;
       const first = firstValues.get(mark.id);
       const held = onlyHeld(value, code, ledger);
       if (shown(mark)) {
-        firstValues.set(mark.id, value === null || states(answer, mark, value) ? "given" : value);
+        firstValues.set(mark.id, value === null || states(answer, mark, value, numbers) ? "given" : value);
         return true;
       }
-      if (examples.has(mark.id) && first === "given" && (value === null || value === "given" || (held && states(answer, mark, value)))) {
+      if (examples.has(mark.id) && first === "given" && (value === null || value === "given" || (held && states(answer, mark, value, numbers)))) {
         outcome.assumed.push(mark.text);
         return false;
       }
-      if (held) return true;
-      if (states(answer, mark, value)) {
+      if (held) {
+        refused.push(mark.id);
+        return true;
+      }
+      if (states(answer, mark, value, numbers)) {
         outcome.confirmed++;
         return false;
       }

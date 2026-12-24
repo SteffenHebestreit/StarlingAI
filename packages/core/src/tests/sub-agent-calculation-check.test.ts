@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TurnUserWords } from "../agent/delegation-user-words.js";
 import type { ToolResult } from "../tools/registry.js";
 
 const completeMock = vi.fn();
@@ -9,13 +10,13 @@ const completeMock = vi.fn();
 const judgeMock = vi.hoisted(() => vi.fn(async () => true as boolean | undefined));
 const service = vi.hoisted(() => ({ connected: true }));
 /** The routing tier, which writes the function for figures beside a run's result; none by default. */
-const routing = vi.hoisted(() => ({ code: undefined as string | undefined }));
+const routing = vi.hoisted(() => ({ code: undefined as string | undefined, asked: [] as string[] }));
 vi.mock("../providers/index.js", async (importActual) => {
   const actual = await importActual<typeof import("../providers/index.js")>();
   return {
     ...actual,
     getChatProviderForTier: (...args: Parameters<typeof actual.getChatProviderForTier>) => (args[0] === "routing" && routing.code !== undefined
-      ? { complete: async () => ({ content: routing.code, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" }) }
+      ? { complete: async (messages: Array<{ content: string }>) => (routing.asked.push(messages[1]!.content), { content: routing.code, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" }) }
       : actual.getChatProviderForTier(...args)),
   };
 });
@@ -86,13 +87,14 @@ describe("the calculation check on a specialist's final answer", () => {
     completeMock.mockReset();
     judgeMock.mockReset();
     routing.code = undefined;
+    routing.asked.length = 0;
     (await import("../config/loader.js")).resetConfigForTests();
     await (await import("../swarm/memory.js")).resetSharedMemoryForTests();
     rmSync(tempDir, { recursive: true, force: true });
     vi.resetModules();
   });
 
-  const run = async (agentName: string, replies: unknown[], opts: { service?: boolean; result?: ToolResult; results?: (args: Record<string, unknown>) => ToolResult; delegated?: ToolResult } = {}) => {
+  const run = async (agentName: string, replies: unknown[], opts: { service?: boolean; result?: ToolResult; results?: (args: Record<string, unknown>) => ToolResult; delegated?: ToolResult; context?: string; turnUserWords?: TurnUserWords } = {}) => {
     const { registerTool } = await import("../tools/registry.js");
     const fake = (name: string, result: ToolResult | ((args: Record<string, unknown>) => ToolResult)) => registerTool({ name, description: `Fake ${name}.`, parameters: { type: "object", properties: {} }, execute: async (args) => (typeof result === "function" ? result(args) : result) });
     fake("web_fetch", { success: true, output: "Eine Seite ohne Zahlen." });
@@ -107,7 +109,7 @@ describe("the calculation check on a specialist's final answer", () => {
     const { subscribeToAudit } = await import("../audit/logger.js");
     const unsubscribe = subscribeToAudit((event) => { if (event.type === "guardrail_flagged") rows.push(event.data as Record<string, unknown>); });
     const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
-    const result = await runSubAgentWithStats({ agentName, task: TASK, parentSessionId: `parent-${agentName}`, workspacePath: tempDir, approvalCallback: async () => true });
+    const result = await runSubAgentWithStats({ agentName, task: TASK, ...(opts.context ? { context: opts.context } : {}), ...(opts.turnUserWords ? { turnUserWords: opts.turnUserWords } : {}), parentSessionId: `parent-${agentName}`, workspacePath: tempDir, approvalCallback: async () => true });
     unsubscribe();
     if (opts.delegated && delegate) registerTool(delegate);
     return { output: result.output, nudged: rows.filter((row) => row["type"] === "sub_agent_calculated_in_head").length, calls: completeMock.mock.calls.length };
@@ -140,6 +142,33 @@ describe("the calculation check on a specialist's final answer", () => {
     expect(await run("calculator", [RUN, answer(right)], { results })).toEqual({ output: right, nudged: 0, calls: 2 });
     completeMock.mockClear();
     expect(await run("calculator", [RUN, answer(`${DONE} Das sind 262,0 Minuten.`), answer(DONE)], { results })).toEqual({ output: DONE, nudged: 1, calls: 3 });
+  }, 90_000);
+
+  it("the function is written from the order, the person's words and what was returned before, and from nothing else the assistant wrote", async () => {
+    routing.code = "def calculate():\n    return {'F1': 4.843 * 60}";
+    const ran: ToolResult = { ...RAN, output: "result: {\"F1\": 290.58}\ncheck: none was written" };
+    const results = ({ code }: Record<string, unknown>) => (code === routing.code ? ran : RAN);
+    const { shareFinding } = await import("../tools/memory.js");
+    await shareFinding("parent-calculator", "heater_offer", "Der Heizstab kostet laut Angebot 389 €.");
+    const context = "Assistant: Mit 6 kW waren es 7,264 Stunden.";
+    const right = `${DONE} Das sind 290,6 Minuten.`;
+    const turnUserWords = {
+      opening: "Mein Speicher ist auf 18 Grad.",
+      midTurn: ['(asked "Mit 9 kW kostet das 11,77 €. Soll ich mit Nachtstrom rechnen?") Ja, 21,5 Cent', "Der Strom kostet 28 Cent."],
+      given: () => ({ earlier: "User: Und mit 12 kW?\n\nReturned by calculator: 3,632 Stunden", documents: "[DOCUMENT CONTEXT]\nHeizstab 9 kW" }),
+    };
+    expect(await run("calculator", [RUN, answer(right)], { results, context, turnUserWords })).toEqual({ output: right, nudged: 0, calls: 2 });
+    expect(routing.asked).toHaveLength(2);
+    for (const asked of routing.asked) {
+      expect(asked.startsWith(`The conversation before the question:\nUser: Und mit 12 kW?\n\nReturned by calculator: 3,632 Stunden\n\nFrom the documents the person gave:\n[DOCUMENT CONTEXT]\nHeizstab 9 kW\n\nQuestion:\n${TASK}\n\nMein Speicher ist auf 18 Grad.\n\nDer Strom kostet 28 Cent.\n\n`)).toBe(true);
+      expect(asked).not.toMatch(/7,264|389 €|11,77/);
+    }
+
+    // Words the order repeats stand there once.
+    routing.asked.length = 0;
+    completeMock.mockClear();
+    expect(await run("calculator", [RUN, answer(right)], { results, turnUserWords: { opening: TASK, midTurn: [] } })).toEqual({ output: right, nudged: 0, calls: 2 });
+    expect(routing.asked[1]!.startsWith(`Question:\n${TASK}\n\nWhat the calculation returned:`)).toBe(true);
   }, 90_000);
 
   it("without a run of its own the calculator is sent back, not helped", async () => {

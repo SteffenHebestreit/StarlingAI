@@ -75,7 +75,8 @@ export function statedNumber(raw: string): { value: number; low: number; high: n
   const { digits, power, places, written } = valueOf(raw);
   const value = Number(`${digits || "0"}e${power - digits.length + 1}`);
   const step = 10 ** (places > 0 ? -places : power < 3 || YEAR_RE.test(raw) ? 0 : power - Math.max(digits.length, 2) + 1);
-  const slack = 1e-9 * value;
+  // Of 3692.307692 a billionth is more than its last digit.
+  const slack = Math.min(1e-9 * value, step / 100);
   // 9,960 is 10,000 to two digits, 9,600 is not.
   const below = digits === "1" && step > 1 ? step / 20 : step / 2;
   // 47.89 is not 47.88 cut off, it is the next number.

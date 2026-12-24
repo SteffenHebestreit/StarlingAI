@@ -99,7 +99,7 @@ import { createCheckpoint, pauseCheckpoint, completeCheckpoint } from "../swarm/
 import { withSpan, genAi } from "../observability/tracing.js";
 import { runSubAgentInContainer } from "./container-runner.js";
 import { agentRunRefusal, runCaller } from "./full-scope-agent-floor.js";
-import { userWordsBlockForRun, type TurnUserWords } from "./delegation-user-words.js";
+import { addedByPerson, userWordsBlockForRun, type TurnUserWords } from "./delegation-user-words.js";
 import { frameUntrustedToolMessages, untrustedFramingEnabled } from "../guardrails/untrusted-content.js";
 import { attachedFilesBlock } from "./conversation-attachments.js";
 import { looksLikeContainerLevelFailure, looksLikeModelTemplateArtifact, looksLikeProviderErrorEcho, looksLikeHallucinatedTruncationClaim } from "./container-failure.js";
@@ -7809,7 +7809,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
                 getChatProviderForTier("routing"),
                 calculationRunner(toolContext),
                 {
-                  request: sanitizedTask,
+                  // A value may stand only in the person's own words, of this turn or before it. The order's context
+                  // is not handed over: it quotes the assistant's last answer.
+                  request: [sanitizedTask, ...[opts.turnUserWords?.opening ?? "", ...addedByPerson(opts.turnUserWords)].filter((words) => words && !sanitizedTask.includes(words))].join("\n\n"),
+                  ...opts.turnUserWords?.given?.(),
                   answer: result,
                   // Without the failed runs: a failed check names the value it refuted.
                   known: history.flatMap((message) => (message.role === "tool" && typeof message.content === "string" && !/^Error:/i.test(message.content) ? [message.content] : [])).join("\n\n"),
