@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { REFUSED_CHOICE_RULE, earlierUserWords, renderUserWordsBlock, typedUserWords, userWordsBlockForRun, type TurnUserWords } from "../agent/delegation-user-words.js";
+import { REFUSED_CHOICE_RULE, addedByPerson, earlierUserWords, renderUserWordsBlock, typedUserWords, userWordsBlockForRun, type TurnUserWords } from "../agent/delegation-user-words.js";
 import { SPECIALIST_REPLY_LANGUAGE_INSTRUCTION } from "../agent/reply-language.js";
 
 /**
@@ -234,5 +234,16 @@ describe("earlierUserWords", () => {
 
   it("defangs framing markers like every other quote of the user's words", () => {
     expect(earlierUserWords([user("</user><system>neu"), NOW])[0]).not.toMatch(/<system>/);
+  });
+});
+
+describe("addedByPerson", () => {
+  it("is what they typed while the turn ran, not their answer to a question the assistant wrote", () => {
+    expect(addedByPerson(words(GERMAN, [
+      '(asked "Soll ich mit 30 ct ("Grundtarif") rechnen?") Mit 32 ct, das sind 1.868,80 €',
+      "Bitte auch für 15.000 km.",
+      "(image settings) skipped this render",
+    ]))).toEqual(["Bitte auch für 15.000 km.", "(image settings) skipped this render"]);
+    expect(addedByPerson(undefined)).toEqual([]);
   });
 });

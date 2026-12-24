@@ -4,7 +4,7 @@
  * (ungrounded-claim-judge.ts), which is told that everything else is from the model's memory. So it has to
  * be what the model itself had in view, and only what has a source.
  */
-import { CALCULATION_CALL_ID_PREFIX, calculationsOfTurn, holdsCalculation, ledgerOfTurn } from "./calculation-guard.js";
+import { CALCULATION_CALL_ID_PREFIX, CALCULATOR_AGENT, calculationsOfTurn, holdsCalculation, ledgerOfTurn } from "./calculation-guard.js";
 import { carriesUnverifiedCaveat } from "./citation-honesty.js";
 import { stripDelegatedRunRecord } from "./delegated-run-record.js";
 import { datesIn } from "./figure-ledger.js";
@@ -71,7 +71,9 @@ function sourcedBefore(history: readonly HistoryMessage[]): HistoryMessage[] {
     const { role, content, tool_calls: calls, metadata } = message;
     if (role === "assistant") {
       if ((calls?.length ?? 0) > 0 || metadata?.["turnFailed"] === true) continue;
-      if (answer === "none") answer = carriesUnverifiedCaveat(String(content ?? "")) ? "unverified" : "sourced";
+      // A follow-up of the turn may stand behind the answer.
+      if (carriesUnverifiedCaveat(String(content ?? ""))) answer = "unverified";
+      else if (answer === "none") answer = "sourced";
       if (answer === "unverified") continue;
     } else if (role === "tool" && answer !== "sourced" && holdsCalculation(metadata)) continue;
     if (startsTurn(message)) answer = "none";
@@ -80,12 +82,18 @@ function sourcedBefore(history: readonly HistoryMessage[]): HistoryMessage[] {
   return sourced;
 }
 
-/** What was said and reported before the current turn, in its order; the latest is kept when it is too long. */
-export function conversationBefore(history: readonly HistoryMessage[], digest = "", today = new Date()): string {
+/** What was said and reported before the current turn, in its order; the latest is kept when it is too long.
+ *  `only`: the messages asked for, when it is not all of them. */
+export function conversationBefore(
+  history: readonly HistoryMessage[],
+  digest = "",
+  today = new Date(),
+  only: (message: HistoryMessage) => boolean = () => true,
+): string {
   const said: string[] = [];
   let left = CONVERSATION_CHARS;
   let reportsLeft = REPORTS_CHARS;
-  for (const { role, content, metadata, timestamp } of sourcedBefore(history).reverse()) {
+  for (const { role, content, metadata, timestamp } of sourcedBefore(history).filter(only).reverse()) {
     if (left <= 0) break;
     const text = typeof content === "string" ? content.trim() : "";
     if (!text) continue;
@@ -109,6 +117,15 @@ export function conversationBefore(history: readonly HistoryMessage[], digest = 
   if (digest && left > 0) said.unshift(clip(digest, left));
   return said.join("\n\n");
 }
+
+/**
+ * What the figures of the next answer can be worked out from (calculation-recheck.ts): what the person wrote
+ * before the current turn, and what the calculator returned to it. Nothing the assistant wrote, and no other
+ * report: a plan's repeats the line of its step, and what was recalled from another chat is an answer again. A
+ * figure made of the assistant's guess would be confirmed by the guess.
+ */
+export const givenBefore = (history: readonly HistoryMessage[]): string => conversationBefore(history, "", new Date(), ({ role, metadata }) =>
+  role === "user" || metadata?.["agentName"] === CALCULATOR_AGENT);
 
 /** What a call hands over in words; its limits and flags are no figures of the calculation. */
 function wordsOfCall(call: unknown): string {

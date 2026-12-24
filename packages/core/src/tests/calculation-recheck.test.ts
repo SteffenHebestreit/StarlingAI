@@ -14,7 +14,7 @@ const code = (body: string) => `\`\`\`python\ndef calculate():\n    ${body}\n\`\
 
 /** One look per entry: what the model writes, and what the service says when it runs it. `given` are the marks
  *  the model takes for examples or facts when it is asked where the figures come from. */
-async function recheck(answer: string, looks: Array<{ reply: string; said?: string }>, extra: { given?: string[] } = {}) {
+async function recheck(answer: string, looks: Array<{ reply: string; said?: string }>, extra: { given?: string[]; request?: string; earlier?: string; documents?: string } = {}) {
   const ledger = new FigureLedger();
   ledger.receive(REQUEST);
   ledger.calculated(KNOWN);
@@ -28,7 +28,8 @@ async function recheck(answer: string, looks: Array<{ reply: string; said?: stri
   });
   const ran: string[] = [];
   const run = vi.fn(async (program: string) => { ran.push(program); return looks[ran.length - 1]?.said ?? "Error: nothing"; });
-  const outcome = await recheckFigures({ complete } as unknown as ChatProvider, run, { request: REQUEST, answer, known: KNOWN, ledger });
+  for (const text of [extra.earlier, extra.documents]) if (text) ledger.receive(text);
+  const outcome = await recheckFigures({ complete } as unknown as ChatProvider, run, { request: extra.request ?? REQUEST, answer, known: KNOWN, ledger, earlier: extra.earlier, documents: extra.documents });
   return { outcome, asked, ran, origins };
 }
 const result = (values: Record<string, unknown>) => `result: ${JSON.stringify(values, null, 1)}\ncheck: none was written`;
@@ -124,7 +125,7 @@ describe("figures beside a calculation", () => {
     expect(asked[0]![1]!.content).toContain("Bei ⟦F1: 30⟧ ct sind das ⟦F2: ?⟧ €.");
     // The 30 could be made of the 1.752 again.
     expect(asked[1]![1]!.content).toContain("Bei ⟦F1: ?⟧ ct sind das ⟦F2: ?⟧ €.");
-    expect(asked[1]![1]!.content).toContain("This is about F1;");
+    expect((asked[1]![1]!.content as string).split("\n\n").at(-1)).toMatch(/^This is about the marks in these places; the others need no value\.\nF1: Bei ⟦F1: \?⟧ ct sind das ⟦F2: \?⟧ €\.\nRead each place again/);
   });
 
   it("called an example, a result is worked out all the same", async () => {
@@ -182,13 +183,53 @@ describe("figures beside a calculation", () => {
     expect(outcome).toMatchObject({ confirmed: 0, left: ["850", "10.200"], wrong: [{ figure: "10.200", value: 10080 }] });
   });
 
-  it("a function that breaks down, a reply without one, and a figure without a value get a second look", async () => {
+  it("a function that fails is written once more, with what the service said, and what has no value gets a second look", async () => {
+    const failed = { reply: code("return {'F1': 280.000,00 - 212.713,33}"), said: "Error: No result. TypeError: 'F1' is no number in line 2" };
     const both = { reply: code("return {'F1': 280000 - 212713.33, 'F2': None}"), said: result({ F1: 67286.67, F2: null }) };
-    const { outcome, asked } = await recheck("Getilgt sind 67.287 €, das sind 24 %.", [{ reply: code("return {'F1': x}"), said: "Error: No result. NameError: name 'x' is not defined" }, both]);
-    expect(outcome).toMatchObject({ confirmed: 1, left: ["24"] });
+    const share = { reply: code("return {'F2': (280000 - 212713.33) / 280000 * 100}"), said: result({ F2: 24.031 }) };
+    const { outcome, asked } = await recheck("Getilgt sind 67.287 €, das sind 24 %.", [failed, both, share]);
+    expect(outcome).toMatchObject({ confirmed: 2, left: [] });
+    expect(asked.map((messages) => messages.map(({ role }) => role))).toEqual([["system", "user"], ["system", "user", "assistant", "user"], ["system", "user"]]);
+    expect(asked[1]!.slice(2).map(({ content }) => content)).toEqual([failed.reply, "No result. TypeError: 'F1' is no number in line 2\nReply with the corrected code."]);
+    expect(JSON.stringify(asked)).not.toMatch(/67\.287|24 %/);
+    // Failed again, it is left, and the second look has its own try.
+    const twice = await recheck("Getilgt sind 67.287 €, das sind 24 %.", [failed, failed, both]);
+    expect(twice.outcome).toMatchObject({ confirmed: 1, left: ["24"] });
+    expect(twice.asked).toHaveLength(3);
+  });
+
+  it.each(["Error: calculation service not reachable", "Error: No result. The service cannot isolate a calculation and runs none: x"])("nothing is written again for a service that is out of order: %s", async (said) => {
+    const { outcome, asked } = await recheck("Getilgt sind 67.287 €.", [{ reply: code("return {'F1': 280000 - 212713.33}"), said }, { reply: "Das geht nicht." }]);
+    expect(outcome).toMatchObject({ confirmed: 0, left: ["67.287"] });
     expect(asked).toHaveLength(2);
-    const { outcome: later } = await recheck("Getilgt sind 67.287 €, das sind 24 %.", [both, { reply: code("return {'F2': (280000 - 212713.33) / 280000 * 100}"), said: result({ F2: 24.031 }) }]);
-    expect(later).toMatchObject({ confirmed: 2, left: [] });
+  });
+
+  it("the second look is shown the place of each mark: by its name alone the divisor was given the quotient", async () => {
+    const answer = "Die Rate beträgt 1.306,67 €.\n\n1. **Summe der Anteile:** 8 + 5 + 4 = **17**\n2. **Je Anteil:** 280.000 ÷ **17** = **16.470,59 €**\n3. Fertig.";
+    const { outcome, asked } = await recheck(answer, [
+      { reply: code("shares = 8 + 5 + 4\n    return {'F1': shares, 'F2': 280000 / shares, 'F3': 280000 / shares}"), said: result({ F1: 17, F2: 16470.588, F3: 16470.588 }) },
+      { reply: code("return {'F2': 8 + 5 + 4}"), said: result({ F2: 17 }) },
+    ]);
+    expect(asked[0]![1]!.content).not.toContain("in these places");
+    expect(asked[1]![1]!.content).toContain("no value.\nF2: 2. **Je Anteil:** 280.000 ÷ **⟦F2: ?⟧** = **⟦F3: ?⟧ €**\nRead each place");
+    expect(outcome).toMatchObject({ confirmed: 3, left: [] });
+  });
+
+  it("and told which numbers were refused, because they stood in the program as they are", async () => {
+    const { outcome, asked } = await recheck("Vom 3. Mai 2015 bis zum 3. Mai 2026 sind es 4.018 Tage.", [
+      { reply: code("return {'F1': 4018}"), said: result({ F1: 4018 }) },
+      { reply: code("return {'F1': (date(2026, 5, 3) - date(2015, 5, 3)).days}"), said: result({ F1: 4018 }) },
+    ], { earlier: "User: vom 3. Mai 2015 bis zum 3. Mai 2026" });
+    expect((asked[1]![1]!.content as string).split("\n").at(-1)).toBe("F1: a plain number stood in the code before, which is refused. Write how it is calculated, days and dates with datetime.");
+    expect(outcome).toMatchObject({ confirmed: 1, left: [] });
+  });
+
+  it("only those: one the program had no value for was not refused", async () => {
+    const { asked } = await recheck("Das sind 3.111 € mehr, also 7.777 € in zwei Jahren.", [
+      { reply: code("return {'F1': 3111, 'F2': None}"), said: result({ F1: 3111, F2: null }) },
+      { reply: code("return {'F1': None, 'F2': None}"), said: result({ F1: null, F2: null }) },
+    ]);
+    expect((asked[1]![1]!.content as string).split("\n").at(-1)).toMatch(/^F1: a plain number stood in the code before/);
   });
 
   it("every place is a figure of its own: the same number can be two quantities", async () => {
@@ -253,7 +294,7 @@ describe("figures beside a calculation", () => {
       expect((await recheck(answer, [look({ F1: value }), look({ F1: value })])).outcome).toMatchObject({ confirmed: 0, left: [text], wrong: [] });
       expect((await recheck(answer, [look({ F1: -value })])).outcome).toMatchObject({ confirmed: 1, left: [] });
     }
-    for (const range of ["Das kostet 80 €–95 € im Monat.", "Das sind 80–95 % der Zeit.", "Das kostet $80–$95 im Monat.", "Die Neigung liegt bei 80°–95°."]) {
+    for (const range of ["Das kostet 80 €–95 € im Monat.", "Das sind 80–95 % der Zeit.", "Das kostet $80–$95 im Monat.", "Die Neigung liegt bei 80°–95°.", "Das sind 80 %–95 % der Zeit.", "Gerechnet wird (280.000 / 80)-95."]) {
       expect((await recheck(range, [look({ F1: 80, F2: 95 })])).outcome).toMatchObject({ confirmed: 2, left: [] });
     }
   });
@@ -297,6 +338,136 @@ describe("figures beside a calculation", () => {
     expect(outcome?.confirmed).toBe(right ? 1 : 0);
   });
 
+  it("the functions see the conversation before the question: what changed is worked out from a value that stands only there", async () => {
+    const earlier = "User: Und bei 3,1 %?\n\nReturned by calculator: Restschuld 214.128,03 €";
+    const answer = "Das sind 1.414,70 € weniger.";
+    const looks = [{ reply: code("return {'F1': 214128.03 - 212713.33}"), said: result({ F1: 1414.7 }) }];
+    const { outcome, asked, origins } = await recheck(answer, looks, { earlier });
+    expect(outcome).toMatchObject({ confirmed: 1, left: [] });
+    for (const shown of [origins[0]!, asked[0]![1]!.content as string]) expect(shown.startsWith(`The conversation before the question:\n${earlier}\n\nQuestion:\n${REQUEST}`)).toBe(true);
+    // Of a long one the end.
+    const long = await recheck(answer, looks, { earlier: `User: ${"und noch etwas ".repeat(2_000)}\n\n${earlier}` });
+    expect(long.asked[0]![1]!.content).toContain(`${earlier}\n\nQuestion:`);
+    const alone = await recheck(answer, looks);
+    expect((alone.asked[0]![1]!.content as string).startsWith(`Question:\n${REQUEST}\n\nWhat the calculation returned:`)).toBe(true);
+  });
+
+  it("and the documents: a price that stands only there", async () => {
+    const documents = "[DOCUMENT CONTEXT]\nBarpreis: 12.480 €";
+    const { outcome, asked, origins } = await recheck("Das sind 1.632 € mehr als der Barpreis.", [{ reply: code("return {'F1': 14112 - 12480}"), said: result({ F1: 1632 }) }], { documents });
+    expect(outcome).toMatchObject({ confirmed: 1, left: [] });
+    for (const shown of [origins[0]!, asked[0]![1]!.content as string]) expect(shown.startsWith(`From the documents the person gave:\n${documents}\n\nQuestion:`)).toBe(true);
+  });
+
+  it("not what a reply quotes: that may be the assistant's own estimate", async () => {
+    const looks = [{ reply: code("return {'F1': None}"), said: result({ F1: null }) }, { reply: code("return {'F1': None}"), said: result({ F1: null }) }];
+    const { asked, origins } = await recheck("Das sind 116 € mehr.", looks, {
+      request: "Danke! Und wie viel mehr ist das?\n\nAm 23.12. schrieb der Assistent:\n> Bei 4,1 % sind es rund 1.423 € im Monat.\n  > > Davor 1.307 €.",
+      earlier: "User: > Es sind etwa 1.299 €.\nUnd bei 4,1 %?\n\nUser (on 2026-12-22, no source for a value of today): > Rund 1.288 €.\nStimmt das, wenn 3 > 2 ist?",
+    });
+    for (const shown of [origins[0]!, asked[0]![1]!.content as string]) {
+      expect(shown).not.toMatch(/1\.423|1\.307|1\.299|1\.288/);
+      expect(shown).toContain("Und wie viel mehr ist das?");
+      expect(shown).toContain("User:\nUnd bei 4,1 %?");
+      expect(shown).toContain("Stimmt das, wenn 3 > 2 ist?");
+    }
+  });
+
+  it("a figure written with a sign is a signed one, and right only with its sign", async () => {
+    const look = (value: number) => ({ reply: code("return {'F1': new - old}"), said: result({ F1: value }) });
+    const row = "| Restschuld | 214.128,03 € | 212.713,33 € | **−1.414,70 €** |";
+    const earlier = "Returned by calculator: 214.128,03 €";
+    const right = await recheck(row, [look(-1414.7)], { earlier });
+    expect(right.asked[0]![1]!.content).toContain("| **⟦F1: ? signed⟧ €** |");
+    expect(right.outcome).toMatchObject({ confirmed: 1, left: [] });
+    const other = await recheck(row.replace("−", "+"), [look(-1414.7), look(-1414.7)], { earlier });
+    expect(other.outcome).toEqual({ confirmed: 0, assumed: [], left: ["+1.414,70"], wrong: [] });
+  });
+
+  it("in a cell or a bracket a space may follow the sign, and it is hidden too", async () => {
+    const look = (value: number) => ({ reply: code("return {'F1': new - old}"), said: result({ F1: value }) });
+    const earlier = "Returned by calculator: 214.128,03 €";
+    for (const text of ["| Restschuld | 212.713,33 € | + 1.414,70 € |", "Offen sind 212.713,33 € (+ 1.414,70 €)."]) {
+      const { outcome, asked } = await recheck(text, [look(-1414.7), look(-1414.7)], { earlier });
+      expect(asked[0]![1]!.content).toContain("⟦F1: ? signed⟧ €");
+      expect(outcome!.left).toEqual(["+ 1.414,70"]);
+      expect((await recheck(text.replace("+", "−"), [look(-1414.7)], { earlier })).outcome!.confirmed).toBe(1);
+    }
+    expect((await recheck("Das sind (280.000 - 1.414,70) Euro.", [look(1414.7)], { earlier })).asked[0]![1]!.content).toContain("(280.000 - ⟦F1: ?⟧)");
+  });
+
+  it("the dash of a list below a table is no minus", async () => {
+    const look = { reply: code("return {'F1': new - old}"), said: result({ F1: -1414.7 }) };
+    const { outcome, asked } = await recheck("| Restschuld | 212.713,33 € |\n\n- 1.414,70 € höhere Restschuld", [look, look], { earlier: "Returned by calculator: 214.128,03 €" });
+    expect(asked[0]![1]!.content).toContain("|\n\n- ⟦F1: ?⟧ € höhere Restschuld");
+    expect(outcome!.left).toEqual(["1.414,70"]);
+  });
+
+  it("two wrong figures that fit each other confirm none", async () => {
+    const look = { reply: code("return {'F1': a + b, 'F2': a + b - c}"), said: result({ F1: 4712.85, F2: 3406.18 }) };
+    const { outcome } = await recheck("Zusammen sind es 4.712,58 €. Ohne die Rate von 1.306,67 € sind es 3.405,91 €.", [look, look]);
+    expect(outcome).toMatchObject({ confirmed: 0, left: ["4.712,58", "3.405,91"] });
+  });
+
+  it("a minus behind the full stop of an abbreviation is one", async () => {
+    const look = { reply: code("return {'F1': (new - old) / old * 100}"), said: result({ F1: 5.3 }) };
+    const { outcome, asked } = await recheck("Umsatz 212.713,33 € (ggü. Vj.−5,3 %).", [look, look]);
+    expect(asked[0]![1]!.content).toContain("Vj.⟦F1: ? signed⟧ %");
+    expect(outcome!.left).toEqual(["−5,3"]);
+  });
+
+  it("the dash between two days is no minus", async () => {
+    const { outcome, asked } = await recheck("Dazu kommen die Tage Mi–Fr (23.–25.12.2036).", [{ reply: code("return {'F1': str(a), 'F2': str(b)}"), said: result({ F1: 23, F2: "2036-12-25" }) }]);
+    expect(asked[0]![1]!.content).toContain("(⟦F1: ?⟧.–⟦F2: ? (a date)⟧)");
+    expect(outcome).toMatchObject({ confirmed: 2, left: [] });
+  });
+
+  it("the sign of a length of time is hidden, and asked for", async () => {
+    const answer = "| Zeit | 7 h | **−2 h 25 min** |";
+    const look = (time: string) => ({ reply: code("return {'F1': f(a - b)}"), said: result({ F1: time }) });
+    const { outcome, asked } = await recheck(answer, [look("-2:25")]);
+    expect(asked[0]![1]!.content).toContain("**⟦F1: ? h ? min signed⟧**");
+    expect(outcome!.confirmed).toBe(1);
+    expect((await recheck(answer, [look("2:25"), look("2:25")])).outcome!.left).toEqual(["−2 h 25 min"]);
+  });
+
+  it.each<[string, string, number, boolean]>([
+    // the difference and the sum of amounts that are rounded themselves
+    ["the difference of two amounts beside it", "Von 212.713,33 € geht die Rate von 1.306,67 € ab, es bleiben 211.406,66 €.", 211406.684, true],
+    ["a cent off it", "Von 212.713,33 € geht die Rate von 1.306,67 € ab, es bleiben 211.406,65 €.", 211406.684, false],
+    ["two amounts that stand only in the result", "Eine Rate später sind es 211.406,66 €.", 211406.684, false],
+    ["five euros off it", "Von 280.000 € sind nach Abzug der 212.713,33 € 67.286,67 € getilgt.", 67291.67, false],
+    ["their sum", "Die 212.713,33 € und die Rate von 1.306,67 € sind zusammen 214.020,00 €.", 214020.6, true],
+    ["a sum that is a euro off", "Zusammen sind es 14.713 €.", 14712, false],
+    ["one more, beside the number of a list", "1. Offen waren 212.713 €\n2. Offen sind 212.714 €", 212713.33, false],
+    ["one more, beside one year", "Nach 1 Jahr sind es statt 212.713 € noch 212.714 €.", 212713.33, false],
+    ["two cents of a sum changed places", "Zusammen sind es 4.712,58 €.", 4712.85, false],
+    ["two digits of what was returned changed places", "Offen sind dann noch 212.713,53 €.", 212713.33, false],
+    ["ten euros off", "In zehn Jahren zahlen Sie 156.810,40 €.", 156800.4, false],
+    ["a count is exact", "Das sind 14.255 Tage.", 14254, false],
+    // roughly
+    ["about", "Getilgt sind rund 60.000 €.", 61200, true],
+    ["about, and too far from it", "Getilgt sind rund 60.000 €.", 62000, false],
+    ["almost", "Das kostet fast 10.000 € mehr.", 9810.3, true],
+    ["almost, and too far from it", "Das kostet fast 10.000 € mehr.", 9610.3, false],
+    ["over is exact: it may be a limit, or what a contract is about", "Getilgt sind über 60.000 €.", 61200, false],
+    ["more than as well", "You never pay more than $600 a year.", 614.66, false],
+    ["a plus and a full stop", "Prices went up in both years. The change is +24.3.", 24.3, true],
+  ])("how exact a figure has to be: %s", async (_what, answer, value, right) => {
+    const look = { reply: code("return {'F1': a - b}"), said: result({ F1: value }) };
+    expect((await recheck(answer, [look, look])).outcome?.confirmed).toBe(right ? 1 : 0);
+  });
+
+  it("what adds up may stand only in the answer, and is not near for a small amount or a count", async () => {
+    const look = (value: number) => ({ reply: code("return {'F1': a - b}"), said: result({ F1: value }) });
+    const rest = await recheck("Von 214.128,03 € geht die Rate von 1.306,67 € ab, es bleiben 212.821,36 €.", [look(212821.4)], { earlier: "Returned by calculator: 214.128,03 €" });
+    expect(rest.outcome).toMatchObject({ confirmed: 1, left: [] });
+    const small = await recheck("Von 1.306,67 € gehen 1.206,17 € ab, es bleiben 100,50 €.", [look(100.9), look(100.9)], { earlier: "Returned by calculator: 1.206,17 €" });
+    expect(small.outcome).toMatchObject({ confirmed: 0, left: ["100,50"] });
+    const count = await recheck("Von Port 49152 bis 65535 sind das 16.383 Ports.", [look(16384), look(16384)], { earlier: "User: Ports 49152 bis 65535" });
+    expect(count.outcome).toMatchObject({ confirmed: 0, left: ["16.383"], wrong: [{ figure: "16.383", value: 16384 }] });
+  });
+
   it("gives up without a model, without code, and for more figures than a remark has", async () => {
     const ledger = new FigureLedger();
     const input = { request: REQUEST, known: KNOWN, ledger };
@@ -330,4 +501,10 @@ describe("the values a stated figure can stand for", () => {
     expect(stated.low).toBeCloseTo(low, 3);
     expect(stated.high).toBeCloseTo(high, 3);
   });
+});
+
+it("a long decimal stands for itself", () => {
+  const { low, high } = statedNumber("3.692,307692");
+  expect(3692.30769230769).toBeGreaterThanOrEqual(low);
+  expect(3692.30769230769).toBeLessThanOrEqual(high);
 });

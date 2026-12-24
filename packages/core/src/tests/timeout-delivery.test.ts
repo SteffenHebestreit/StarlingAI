@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentSession, resetSessionsForTests } from "../agent/session.js";
+import { carriesUnverifiedCaveat } from "../agent/citation-honesty.js";
 import { buildTimeoutDeliveryMessage } from "../agent/runtime.js";
 
 afterEach(() => {
@@ -68,5 +69,15 @@ describe("buildTimeoutDeliveryMessage", () => {
     expect(out.response).not.toContain("complete prior answer");
     expect(out.response).toContain("10 min time budget");
     expect(out.response).not.toContain("effort:"); // medium is baseline → no tier note
+  });
+
+  it.each([[90_000, "low"], [150_000, "medium"], [5_400_000, "high"]])("is no source for the next turn: nothing checked it (%i ms)", (timeoutMs, effortTier) => {
+    const session = freshSession();
+    session.addMessage({ role: "user", content: "What do I pay at Ionity in a year?" });
+    expect(carriesUnverifiedCaveat(buildTimeoutDeliveryMessage(session, { effortTier, timeoutMs }).response)).toBe(true);
+    session.addMessage({ role: "assistant", content: "At 0.79 € per kWh it is 1,884 € in a year, and at home about 811 €, so charging there costs you much more." });
+    const recovered = buildTimeoutDeliveryMessage(session, { effortTier, timeoutMs });
+    expect(recovered.recoveredAssistantText).toBe(true);
+    expect(carriesUnverifiedCaveat(recovered.response)).toBe(true);
   });
 });

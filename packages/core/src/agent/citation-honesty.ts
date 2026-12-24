@@ -120,10 +120,11 @@ export function bannerLeadsInGerman(answer: string, userMessage = ""): boolean {
   return defaultReplyLanguage().trim().toLowerCase() === "german";
 }
 
-/** Whether an answer went out with one of the notes below that say nothing was looked up for it. Each note has
- *  one of these in either language, and the notes themselves are not added twice by them. */
+/** Whether an answer went out with one of the notes below that say nothing was looked up for it, or was cut off
+ *  before anything checked it (runtime.ts, buildTimeoutDeliveryMessage). Each note has one of these in either
+ *  language, and the notes themselves are not added twice by them. */
 export function carriesUnverifiedCaveat(answer: string): boolean {
-  return /NICHT mit aktuellen Online-Quellen|NOT verified against live web sources|did not finish normally|NICHT abgerufen|NOT fetched this turn/.test(answer);
+  return /NICHT mit aktuellen Online-Quellen|NOT verified against live web sources|did not finish normally|NICHT abgerufen|NOT fetched this turn|This turn (?:hit|was stopped at) its .{1,12} time budget/.test(answer);
 }
 
 /**
