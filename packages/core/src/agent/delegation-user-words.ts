@@ -30,6 +30,11 @@ export interface TurnUserWords {
 export const addedByPerson = (words: TurnUserWords | undefined): string[] =>
   (words?.midTurn ?? []).filter((entry) => !entry.startsWith('(asked "'));
 
+/** Everything the person typed this turn. An answer to ask_user stands without its question, whose words and numbers
+ *  are the assistant's. */
+export const typedByPerson = (words: TurnUserWords | undefined): string =>
+  [words?.opening ?? "", ...(words?.midTurn ?? []).map((entry) => entry.replace(/^\(asked "[\s\S]*"\) /, ""))].join("\n");
+
 /** Long pastes keep their head and tail; the middle is the part least likely to hold the ask. */
 const OPENING_MAX_CHARS = 1_200;
 const MID_TURN_MAX_CHARS = 400;

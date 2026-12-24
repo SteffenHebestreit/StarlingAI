@@ -7828,7 +7828,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
               agentName: opts.agentName,
               figures: figures.length,
               settled: true,
-              confirmed: recheck.confirmed,
+              confirmed: recheck.confirmed.length,
               assumed: recheck.assumed.length,
             }, { sessionId: subSessionId, severity: "info" });
           } else if (calculated) {
