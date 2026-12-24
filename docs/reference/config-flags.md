@@ -18,7 +18,7 @@ Every public schema field, where it is declared, and how many production files r
 | `adaptive` | packages/core/src/config/schemas/decisions.ts:76 | 15 |
 | `addHosts` | packages/core/src/config/schema.ts:925 | 2 |
 | `admin` | packages/core/src/config/schema.ts:579 | 73 |
-| `after` | packages/core/src/config/schema.ts:1799 | 389 |
+| `after` | packages/core/src/config/schema.ts:1799 | 390 |
 | `agents` | packages/core/src/config/schema.ts:1787 | 229 |
 | `alertmanager` | packages/core/src/config/schema.ts:1387 | 2 |
 | `all` | packages/core/src/config/schema.ts:1558 | 401 |
@@ -125,7 +125,7 @@ Every public schema field, where it is declared, and how many production files r
 | `customInstructions` | packages/core/src/config/schema.ts:423 | 7 |
 | `customInstructionSections` | packages/core/src/config/schema.ts:432 | 3 |
 | `dailyUsd` | packages/core/src/config/schema.ts:730 | 2 |
-| `default` | packages/core/src/config/schema.ts:1534 | 340 |
+| `default` | packages/core/src/config/schema.ts:1534 | 341 |
 | `defaultAlertmanager` | packages/core/src/config/schema.ts:1384 | 1 |
 | `defaultContainerized` | packages/core/src/config/schema.ts:2137 | 6 |
 | `defaultGithub` | packages/core/src/config/schema.ts:1406 | 1 |
@@ -158,7 +158,7 @@ Every public schema field, where it is declared, and how many production files r
 | `detectWriteChurnOverwrite` | packages/core/src/config/schemas/orchestration.ts:481 | 2 |
 | `deviceGroups` | packages/core/src/config/schemas/multimodal.ts:130 | 1 |
 | `digest` | packages/core/src/config/schema.ts:2388 | 79 |
-| `dir` | packages/core/src/config/schema.ts:2377 | 76 |
+| `dir` | packages/core/src/config/schema.ts:2377 | 77 |
 | `disabled` | packages/core/src/config/schema.ts:1052 | 124 |
 | `disabledGroups` | packages/core/src/config/schema.ts:2406 | 3 |
 | `disabledTools` | packages/core/src/config/schema.ts:2408 | 3 |
@@ -191,7 +191,7 @@ Every public schema field, where it is declared, and how many production files r
 | `enforcementHooks` | packages/core/src/config/schema.ts:2355 | 6 |
 | `engramApiKey` | packages/core/src/config/schemas/retrieval.ts:94 | 3 |
 | `engramBaseUrl` | packages/core/src/config/schemas/retrieval.ts:92 | 3 |
-| `env` | packages/core/src/config/schema.ts:912 | 139 |
+| `env` | packages/core/src/config/schema.ts:912 | 140 |
 | `errorMatches` | packages/core/src/config/schema.ts:1798 | 3 |
 | `evidence` | packages/core/src/config/schema.ts:2050 | 137 |
 | `evidenceAnchoringLengthScaled` | packages/core/src/config/schemas/orchestration.ts:324 | 1 |
@@ -233,7 +233,7 @@ Every public schema field, where it is declared, and how many production files r
 | `host` | packages/core/src/config/schema.ts:476 | 158 |
 | `http` | packages/core/src/config/schema.ts:995 | 87 |
 | `humanInLoopSteps` | packages/core/src/config/schema.ts:1579 | 23 |
-| `id` | packages/core/src/config/schema.ts:548 | 416 |
+| `id` | packages/core/src/config/schema.ts:548 | 417 |
 | `idleMinutes` | packages/core/src/config/schemas/browser.ts:28 | 1 |
 | `ignoreCase` | packages/core/src/config/schema.ts:1653 | 2 |
 | `image` | packages/core/src/config/schema.ts:919 | 134 |
@@ -313,7 +313,7 @@ Every public schema field, where it is declared, and how many production files r
 | `maxPixels` | packages/core/src/config/schemas/multimodal.ts:341 | 1 |
 | `maxRenderMs` | packages/core/src/config/schemas/multimodal.ts:143 | 3 |
 | `maxResponseChars` | packages/core/src/config/schema.ts:1965 | 2 |
-| `maxRetries` | packages/core/src/config/schema.ts:93 | 5 |
+| `maxRetries` | packages/core/src/config/schema.ts:93 | 6 |
 | `maxScanBytes` | packages/core/src/config/schema.ts:688 | 3 |
 | `maxSeconds` | packages/core/src/config/schemas/multimodal.ts:326 | 1 |
 | `maxSessionDurationMs` | packages/core/src/config/schema.ts:1694 | 1 |
@@ -353,11 +353,11 @@ Every public schema field, where it is declared, and how many production files r
 | `moderateToolOutputs` | packages/core/src/config/schema.ts:1507 | 1 |
 | `monthlyUsd` | packages/core/src/config/schema.ts:731 | 2 |
 | `mounts` | packages/core/src/config/schema.ts:922 | 19 |
-| `name` | packages/core/src/config/schema.ts:2387 | 535 |
+| `name` | packages/core/src/config/schema.ts:2387 | 536 |
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:116 | 8 |
 | `network` | packages/core/src/config/schema.ts:923 | 65 |
-| `node` | packages/core/src/config/schema.ts:1294 | 325 |
+| `node` | packages/core/src/config/schema.ts:1294 | 326 |
 | `normalizeDelegationToEnglish` | packages/core/src/config/schemas/orchestration.ts:631 | 3 |
 | `notes` | packages/core/src/config/schema.ts:1033 | 83 |
 | `oneLiner` | packages/core/src/config/schema.ts:1142 | 3 |
@@ -379,7 +379,7 @@ Every public schema field, where it is declared, and how many production files r
 | `password` | packages/core/src/config/schema.ts:1027 | 56 |
 | `passwordHash` | packages/core/src/config/schema.ts:537 | 6 |
 | `passwordSelector` | packages/core/src/config/schema.ts:1031 | 5 |
-| `path` | packages/core/src/config/schemas/decisions.ts:130 | 383 |
+| `path` | packages/core/src/config/schemas/decisions.ts:130 | 384 |
 | `pattern` | packages/core/src/config/schema.ts:1651 | 78 |
 | `patterns` | packages/core/src/config/schema.ts:1561 | 35 |
 | `pdf` | packages/core/src/config/schemas/render.ts:18 | 39 |

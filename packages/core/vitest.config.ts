@@ -12,6 +12,8 @@ export default defineConfig({
     // Servers a test starts bind loopback only, live run or not. And no test
     // reads or writes the default workspace (/workspace, the schema default of
     // workspacePath): it looks absent, as on CI, and a test that reaches it fails.
+    // Gives the run one temp folder of its own and removes it, with whatever the tests left in it.
+    globalSetup: ["src/tests/vitest.global-setup.ts"],
     setupFiles: ["src/tests/vitest.setup.ts"],
     testTimeout: 60000,
     hookTimeout: 30000,
