@@ -14,12 +14,12 @@
  */
 import { archiveSession, getAllSessions } from "../agent/session.js";
 import { cancelAccountJobs } from "../agent/jobs.js";
-import { userInputBroker } from "../agent/user-input-broker.js";
 import { isSessionTurnActive } from "../agent/warden.js";
 import { sameAccountId } from "../runtime/accounts.js";
 import { disableAccountScheduledTasks } from "../runtime/scheduled-task-runner.js";
 import { childLogger } from "../logger.js";
 import { closeAccountConnections, endAccountBindings } from "./account-connections.js";
+import { turnPrompts } from "./turn-prompts.js";
 
 const log = childLogger("gateway:account-lifecycle");
 
@@ -41,7 +41,7 @@ export interface AccountEndSummary {
 
 /**
  * Ends everything `account` has running or bound, in this order: its open sockets; its live
- * sessions (a running turn stopped, a question it waits on closed, the session archived as an
+ * sessions (a running turn stopped, what it asks the person withdrawn, the session archived as an
  * explicit end); its queued and running jobs; its schedules; its MCP sessions and A2A tasks. Each
  * step runs whether or not an earlier one failed, and a failure is named in the summary.
  */
@@ -68,7 +68,7 @@ export async function endAccountActivity(account: string, reason: AccountEndReas
         await requestDistributedSessionCancel(session.id, { reason: code, actor });
         summary.turnsStopped += 1;
       }
-      userInputBroker.stopRoot(session.id);
+      turnPrompts.stopSession(session.id);
       if (archiveSession(session.id, "manual")) summary.sessionsArchived += 1;
     } catch (err) {
       log.error({ err, account, sessionId: session.id }, "Could not end a session of an ended account");

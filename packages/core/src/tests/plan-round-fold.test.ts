@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ToolContext, ToolResult } from "../tools/registry.js";
+import type { ApprovalRequest, ToolContext, ToolResult } from "../tools/registry.js";
 
 /**
  * THE PLAN ROUND FOLD (orchestration.planRoundFold, finding 2026-10-05).
@@ -39,6 +39,8 @@ const { getConfig } = await import("../config/loader.js");
 const { readNestedToolCalls, nestedCallContribution, DELEGATION_WAIT_TOOL_NAMES } = await import("../agent/turn-tool-contribution.js");
 const { buildModelVisibleToolResult } = await import("../agent/tool-result-format.js");
 const { decidePlanContinuation } = await import("../agent/turn-plan.js");
+const { userInputBroker } = await import("../agent/user-input-broker.js");
+const { longRunningGenerationManager } = await import("../agent/long-running-generation.js");
 
 const SESSION = "plan-round-fold";
 
@@ -248,6 +250,29 @@ describe("record_plan folds the plan round", () => {
     const approved = await record({ ...PLAN, riskTier: "high" }, { approvalCallback: async () => true });
     expect(dispatched.map((d) => d.name)).toEqual(["delegate_to_agent", "delegate_to_agent"]);
     expect(approved.metadata?.["planExecution"]).toBe(true);
+  });
+
+  it.each(["stopped", "stopped gracefully"])("holds the turn's clocks while the plan is up for approval, and says when the turn was %s instead", async (how) => {
+    getConfig().orchestration.planApproval = true;
+    let withdraw!: () => void;
+    const stop = new AbortController();
+    const approvalCallback = vi.fn((_tool: string, _args: Record<string, unknown>, _request?: ApprovalRequest) => new Promise<boolean>((_resolve, reject) => {
+      withdraw = () => { reject(new Error("Tool 'record_plan' approval was withdrawn: its run was stopped or had ended before the person decided")); };
+    }));
+    const pending = record({ ...PLAN, riskTier: "high" }, { approvalCallback, signal: stop.signal });
+    await vi.waitFor(() => expect(userInputBroker.openHumanWaits().map((wait) => wait.requesterSessionId)).toEqual([SESSION]));
+    const [, , request] = approvalCallback.mock.calls[0]!;
+    expect(request).toEqual({ humanInLoopStep: false, signal: expect.any(AbortSignal) as unknown });
+    expect(request!.signal!.aborted).toBe(false);
+    if (how === "stopped") stop.abort();
+    else longRunningGenerationManager.requestStop(SESSION, "user_cancel:mira", "mira");
+    expect(request!.signal!.aborted).toBe(true);
+    withdraw();
+    const stopped = await pending;
+    expect(userInputBroker.openHumanWaits()).toEqual([]);
+    expect(dispatched).toEqual([]);
+    expect(stopped.output).toBe("The run was stopped before the operator decided on this plan, so I have NOT executed it.");
+    longRunningGenerationManager.resetForTests();
   });
 
   it("leaves a doomed low-effort plan to the orchestrator: the budget note asks it to decide first", async () => {

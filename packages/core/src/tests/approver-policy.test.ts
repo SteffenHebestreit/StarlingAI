@@ -235,8 +235,11 @@ describe("a tool whose approval policy names its approvers", () => {
 
     expect(result.success).toBe(true);
     // The card is asked as every approval callback is, with whether the call is a scene's
-    // humanInLoopSteps step (approval-bypass-fixes): it is not.
-    expect(card).toHaveBeenCalledWith(EXPORT_TOOL, { record: "r1" }, { humanInLoopStep: false });
+    // humanInLoopSteps step (approval-bypass-fixes): it is not; and with when its run is stopped.
+    // Beside that only what tells the policy in which role the card was answered.
+    expect(card).toHaveBeenCalledWith(EXPORT_TOOL, { record: "r1" }, {
+      humanInLoopStep: false, signal: expect.any(AbortSignal), creditsSender: expect.any(Function),
+    });
     expect(mods.approvals.listPendingApprovals()).toEqual([]);
     expect(handled).toEqual([{
       tool: EXPORT_TOOL,

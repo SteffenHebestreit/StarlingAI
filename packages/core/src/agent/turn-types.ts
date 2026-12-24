@@ -72,7 +72,7 @@ export interface RunTurnOptions {
    *  exclusion (orchestration.excludeDelegationWaitFromTurnBudget) holds at BOTH timeout layers. */
   onDelegationWaitMs?: (ms: number) => void;
   approvalCallback?: ApprovalCallback;
-  inputCallback?: (question: string, choices?: string[], timeoutMs?: number) => Promise<string>;
+  inputCallback?: (question: string, choices?: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<string>;
   signal?: AbortSignal;
   /** Steering token of a turn the gateway armed before calling runTurn (turn-steering.ts), so
    *  messages sent while the turn starts up are kept. Unset: the turn opens its own. */

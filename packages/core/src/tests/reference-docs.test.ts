@@ -24,8 +24,10 @@ describe("reference-docs renderers", () => {
     expect(md).toContain("| `read_file` |");
     // shell_exec is tier 2: per-call approval + sandbox — the doc must say so.
     const shellRow = md.split("\n").find((l) => l.startsWith("| `shell_exec` |"));
-    expect(shellRow).toContain("per-call");
+    expect(shellRow).toContain("| per-call |");
     expect(shellRow).toContain("required");
+    // One whose look-up asks nobody says which call that is.
+    expect(md).toContain("| `pdf_signature_setup` | per-call, except `action: status` | — |");
   });
 
   it("every mapped tool appears exactly once", () => {

@@ -550,6 +550,54 @@ describe("federation transitive peer discovery", () => {
   });
 });
 
+// Whoever counts the runs at work (agent/turn-progress.ts) took a peer's run for one at work until the
+// turn was over, and the chat went on saying so while the turn waited for a person.
+describe("delegate_to_remote_agent says that each of the peer's runs is over", () => {
+  let tempDir = "";
+
+  beforeEach(() => {
+    tempDir = writeFederationConfig();
+    vi.resetModules();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    delete process.env["SAI_CONFIG_PATH"];
+    rmSync(tempDir, { recursive: true, force: true });
+    (await import("../config/loader.js")).resetConfigForTests();
+  });
+
+  const run = (agentName: string, kind: string) => ({ type: "progress", agentName, kind, iteration: 0 });
+  const final = { type: "completed", output: "Two sources found.", remoteSessionId: "fed:ops:abc:123", stats: {} };
+
+  it.each([
+    ["when its connection breaks", [run("researcher", "started"), run("researcher", "started"), run("researcher", "completed")], "breaks", ["started", "started", "completed", "ended"]],
+    ["when the stream ends without a final frame", [run("researcher", "started")], "ends", ["started", "ended"]],
+    ["when the run failed on a peer of an older release, which does not say it", [run("researcher", "started"), final], "ends", ["started", "ended"]],
+    ["not a second time when the peer did", [run("researcher", "started"), run("researcher", "ended"), final], "ends", ["started", "ended"]],
+  ] as const)("%s", async (_when, frames, how, expected) => {
+    const left = [...frames];
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const next = left.shift();
+        if (next) controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(next)}\n\n`));
+        else if (how === "breaks") controller.error(new Error("ECONNRESET"));
+        else controller.close();
+      },
+    }), { status: 200, headers: { "content-type": "text/event-stream" } })));
+    await import("../tools/federation.js");
+    const { getTool } = await import("../tools/registry.js");
+    const said: Array<{ agentName: string; kind: string }> = [];
+
+    await getTool("delegate_to_remote_agent")!.execute(
+      { peerId: "ops", agentName: "researcher", task: "Find sources on choir halls." },
+      { sessionId: "chat-1", workspacePath: tempDir, onSubAgentProgress: ({ agentName, kind }) => { said.push({ agentName, kind }); } },
+    ).catch(() => undefined);
+
+    expect(said).toEqual(expected.map((kind) => ({ agentName: "ops/researcher", kind })));
+  });
+});
+
 describe("federation tool guards", () => {
   let tempDir: string | null = null;
 

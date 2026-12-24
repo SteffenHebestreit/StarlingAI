@@ -70,6 +70,9 @@ function answerStream(text: string) {
   })();
 }
 
+/** What the turn hands over with a question: whether it is a scene's step, and its own abort signal, so a stopped turn takes the question with it. */
+const asked = (humanInLoopStep: boolean) => ({ humanInLoopStep, signal: expect.any(AbortSignal) });
+
 /** Every message the given provider.stream call was sent, as one text. */
 const promptOf = (callIndex: number): string =>
   ((streamMock.mock.calls[callIndex]?.[0] ?? []) as Array<{ content?: unknown }>)
@@ -137,7 +140,7 @@ describe("--auto still asks a person for a humanInLoopSteps step", () => {
     await runTurn({ session, userMessage: "Run the scene.", autoApprove: true, humanInLoopSteps: [STEP_TOOL], approvalCallback });
 
     expect(approvalCallback).toHaveBeenCalledTimes(1);
-    expect(approvalCallback).toHaveBeenCalledWith(STEP_TOOL, {}, { humanInLoopStep: true });
+    expect(approvalCallback).toHaveBeenCalledWith(STEP_TOOL, {}, asked(true));
     expect(ran).toEqual([STEP_TOOL, TIER_TOOL]);
   });
 
@@ -184,7 +187,7 @@ describe("--auto still asks a person for a humanInLoopSteps step", () => {
     await runTurn({ session, userMessage: "Run the workflow.", autoApprove: true, approvalCallback });
 
     expect(approvalCallback).toHaveBeenCalledTimes(1);
-    expect(approvalCallback).toHaveBeenCalledWith(TIER_TOOL, { id: "nested" }, { humanInLoopStep: true });
+    expect(approvalCallback).toHaveBeenCalledWith(TIER_TOOL, { id: "nested" }, asked(true));
     expect(nested[0]?.success).toBe(false);
     expect(nested[0]?.error).toContain("execution denied by user");
     expect(ran).toEqual([STEP_TOOL]);
@@ -198,8 +201,8 @@ describe("--auto still asks a person for a humanInLoopSteps step", () => {
     await runTurn({ session, userMessage: "Run the scene.", humanInLoopSteps: [STEP_TOOL], approvalCallback });
 
     expect(approvalCallback.mock.calls.map(([tool, , request]) => [tool, request])).toEqual([
-      [STEP_TOOL, { humanInLoopStep: true }],
-      [TIER_TOOL, { humanInLoopStep: false }],
+      [STEP_TOOL, asked(true)],
+      [TIER_TOOL, asked(false)],
     ]);
     expect(ran).toEqual([STEP_TOOL, TIER_TOOL]);
   });

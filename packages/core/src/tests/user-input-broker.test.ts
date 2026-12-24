@@ -321,6 +321,18 @@ describe("user input broker", () => {
     tracker.dispose();
   });
 
+  it("a wait for a person listens for a stop of its run no longer than it is open, however it ends", async () => {
+    const { longRunningGenerationManager } = await import("../agent/long-running-generation.js");
+    const listening = () => longRunningGenerationManager.listenerCount("lrg:stopped");
+    const run = { sessionId: `sub:${ROOT}:mail_agent:1` };
+    const before = listening();
+    let during = 0;
+    await broker.whilePersonDecides(run, async () => { during = listening(); });
+    expect(during).toBe(before + 1);
+    await expect(broker.whilePersonDecides(run, async () => { throw new Error("denied by user"); })).rejects.toThrow("denied by user");
+    expect(listening()).toBe(before);
+  });
+
   let requestContext: typeof import("../runtime/request-context.js") | undefined;
   function requestContextFor<T>(turnId: string, fn: () => T): T {
     return requestContext!.runWithRequestContext({ userInput: { rootSessionId: ROOT, turnId, mode: "interactive" } }, fn);

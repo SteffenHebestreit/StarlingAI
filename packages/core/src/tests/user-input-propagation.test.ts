@@ -94,8 +94,8 @@ describe("structured user input inside delegated runs", () => {
   });
 
   /** Registers the probe under generate_image's name (only tier-mapped names register) and opens
-   *  the chat turn; the "person" answers after `answerAfterMs`. */
-  async function setup(answerAfterMs = 0) {
+   *  the chat turn; the "person" answers after `answerAfterMs`, or not at all. */
+  async function setup(answerAfterMs: number | null = 0) {
     await import("../tools/sub-agent.js");
     const [{ registerTool, getTool }, { userInputBroker }, requestContext] = await Promise.all([
       import("../tools/registry.js"),
@@ -128,7 +128,7 @@ describe("structured user input inside delegated runs", () => {
     userInputBroker.openTurn(TURN, ROOT, { userId: "alice" });
     userInputBroker.attachSink(ROOT, "tab-1", (event) => {
       events.push(event as { type: string; data: Record<string, unknown> });
-      if (event.type !== "agent.user_input_needed") return;
+      if (event.type !== "agent.user_input_needed" || answerAfterMs === null) return;
       const inputId = String((event.data as Record<string, unknown>)["inputId"]);
       setTimeout(() => {
         void userInputBroker.respond(inputId, { tier: "quality" }, { userId: "alice", isAdmin: false });
@@ -198,6 +198,26 @@ describe("structured user input inside delegated runs", () => {
     expect(prompts.some((text) => text.includes(TIMEOUT_SYNTHESIS))).toBe(false);
     expect(result.success).toBe(true);
     expect(result.output).toContain("Rendered the harbour at dusk with the settings the user chose.");
+  }, 30_000);
+
+  it.each([
+    ["its chat is stopped gracefully", async () => {
+      (await import("../agent/long-running-generation.js")).longRunningGenerationManager.requestStop(ROOT, "user_cancel", "alice");
+    }],
+    ["its caller asks it to wrap up", async (caller: AbortController) => { caller.abort(); }],
+  ])("a specialist waits no longer for the person when %s", async (_when, stop) => {
+    const { getTool, inTurn } = await setup(null);
+    completeMock.mockImplementation(async (messages: Message[]) => paint(messages));
+    const caller = new AbortController();
+
+    const ctx: ToolContext = { sessionId: ROOT, workspacePath: tempDir, swarmState: freshSwarmState(), windDownSignal: caller.signal };
+    const run = inTurn(() => getTool("delegate_to_agent")!.execute({ agentName: "painter", task: "Paint the harbour at dusk." }, ctx));
+    await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(["agent.user_input_needed"]), 10_000);
+    await stop(caller);
+    await run;
+
+    expect(probeOutcome).toMatchObject({ outcome: "cancelled" });
+    expect(events.map((event) => event.type)).toEqual(["agent.user_input_needed", "agent.user_input_resolved"]);
   }, 30_000);
 
   it("a run with no chat behind it gets auto / no_channel at once, never a hang", async () => {

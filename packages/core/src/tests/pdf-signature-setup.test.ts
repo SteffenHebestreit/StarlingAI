@@ -133,6 +133,26 @@ describe("pdf_signature_setup keeps the caller's own signing profile in the cred
     expect(status.output).not.toContain(profile()!["password"]!);
   });
 
+  it("asks before it changes the signature, and not to look whether there is one", async () => {
+    // In session 2cb4f4db the look itself waited five minutes for a yes, before anything was signed.
+    const { executeTool } = await import("../tools/registry.js");
+    const asked: unknown[] = [];
+    const call = (args: Record<string, unknown>, extra: Record<string, unknown> = {}) => executeTool("pdf_signature_setup", args, {
+      ...ctx, approvalCallback: async (_tool: string, shown: Record<string, unknown>) => { asked.push(shown["action"]); return false; }, ...extra,
+    });
+    expect(await call({ action: "status" })).toMatchObject({ success: true, output: expect.stringMatching(/no signature/i) as string });
+    expect(asked).toEqual([]);
+
+    for (const action of ["create", "import", "picture", "remove", "STATUS", " status", undefined, ["status"]]) {
+      expect((await call({ action })).success, String(action)).toBe(false);
+    }
+    expect(asked).toEqual(["create", "import", "picture", "remove", "STATUS", " status", undefined, ["status"]]);
+
+    // A scene that names the tool as a step for a person is asked about the look too.
+    expect((await call({ action: "status" }, { humanInLoopSteps: ["pdf_signature_setup"] })).success).toBe(false);
+    expect(asked).toHaveLength(9);
+  });
+
   it("imports the person's own .p12 only with the password that opens it", async () => {
     const wrong = await run({ action: "import", p12_path: "uploads/mine.p12", password: "not-it" });
     expect(wrong).toMatchObject({ success: false, error: "The password does not open this certificate file." });

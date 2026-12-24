@@ -34,7 +34,7 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { childLogger } from "../logger.js";
-import { rootSessionOf } from "./session-ids.js";
+import { parentSessionOf, rootSessionOf } from "./session-ids.js";
 import { logAudit } from "../audit/logger.js";
 
 const log = childLogger("agent:long-running");
@@ -120,6 +120,9 @@ export interface LongRunningEvents {
    *  timers — which cannot poll, they only wake when they fire — suspend themselves the
    *  moment the operator chooses, instead of at their next (possibly fatal) expiry. */
   "lrg:unbounded": (rootSessionId: string) => void;
+  /** A graceful stop now stands for this root. For a run that waits for a person: it has no step to
+   *  poll {@link LongRunningGenerationManager.isStopRequested} in until it is answered. */
+  "lrg:stopped": (rootSessionId: string) => void;
 }
 
 // ── Manager ───────────────────────────────────────────────────────────────────
@@ -399,7 +402,7 @@ class LongRunningGenerationManager extends EventEmitter {
     // already pending in the same turn so the operator isn't asked again.
     if (outcome === "stop") {
       const root = rootOf(request.runSessionId);
-      this._stopRequestedRoots.add(root);
+      this._latchStop(root);
       for (const sibling of [...this._requests.values()]) {
         if (sibling.id === requestId || sibling.state !== "pending") continue;
         if (rootOf(sibling.runSessionId) !== root) continue;
@@ -513,9 +516,7 @@ class LongRunningGenerationManager extends EventEmitter {
    *   nothing at all because of the idempotent early return. A human cancel is always recorded.
    */
   requestStop(runSessionId: string, reason = "progress_verifier", actor = "progress_verifier"): void {
-    const root = rootOf(runSessionId);
-    const alreadyLatched = this._stopRequestedRoots.has(root);
-    if (!alreadyLatched) this._stopRequestedRoots.add(root);
+    const alreadyLatched = !this._latchStop(rootOf(runSessionId));
     logAudit("long_running_generation_stopped", {
       agentName: actor,
       runSessionId,
@@ -534,6 +535,32 @@ class LongRunningGenerationManager extends EventEmitter {
   /** Has the operator chosen `stop` for this turn already? */
   isStopRequested(runSessionId: string): boolean {
     return this._stopRequestedRoots.has(rootOf(runSessionId));
+  }
+
+  /** Does a stop stand for this run, or for one it was started from? A workflow has a root of its own:
+   *  a stop of the workflow is not one of the chat, and one of the chat is one of the workflow too. */
+  isStopping(runSessionId: string): boolean {
+    for (let run: string | null = runSessionId; run !== null;) {
+      const root = rootOf(run);
+      if (this._stopRequestedRoots.has(root)) return true;
+      run = parentSessionOf(root, ["workflow:"]);
+    }
+    return false;
+  }
+
+  /** Call `listener` when a stop comes to stand for this run ({@link isStopping}). Returns how to stop listening. */
+  onStopping(runSessionId: string, listener: () => void): () => void {
+    const heard = (): void => { if (this.isStopping(runSessionId)) listener(); };
+    this.on("lrg:stopped", heard);
+    return () => { this.off("lrg:stopped", heard); };
+  }
+
+  /** Latch a stop for a root and tell it. False when one stands there already. */
+  private _latchStop(root: string): boolean {
+    if (this._stopRequestedRoots.has(root)) return false;
+    this._stopRequestedRoots.add(root);
+    this.emit("lrg:stopped", root);
+    return true;
   }
 
   getRequest(requestId: LongRunningRequestId): LongRunningRequest | undefined {

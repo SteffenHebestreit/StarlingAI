@@ -116,4 +116,44 @@ describe("sub-agent progress events pair up", () => {
     const cached = events.find(e => e.kind === "tool_done" && e.toolCallId === "s2");
     expect(cached?.metadata).toMatchObject({ notExecuted: true, cached: true });
   });
+
+  /**
+   * EVERY RUN THAT SAYS IT STARTED SAYS ONCE THAT IT IS OVER.
+   *
+   * Seven exits of a run said "completed" and the others nothing. A specialist whose model call had
+   * failed counted as one at work for the rest of the turn, and the chat said "Still on it: researcher
+   * is working" every minute while all it waited for was the person's approval of something else.
+   */
+  it("says of a run however it ended that it is over, and that it completed only of one that did", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "starlingai-progress-ending-"));
+    const configPath = join(tempDir, "starlingai.json");
+    writeFileSync(configPath, JSON.stringify({
+      workspacePath: tempDir,
+      subAgents: { researcher: { description: "Finds sources on the web.", systemPrompt: "Research the question.", tools: [], maxIterations: 3 } },
+    }), "utf8");
+    process.env["SAI_CONFIG_PATH"] = configPath;
+    vi.resetModules();
+    const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
+    const kindsOf = async (agentName: string, signal?: AbortSignal): Promise<string[]> => {
+      const kinds: string[] = [];
+      await runSubAgentWithStats({
+        agentName, task: "Find sources on the Strix Halo NPU.", parentSessionId: "parent-progress-ending", workspacePath: tempDir,
+        ...(signal ? { signal } : {}),
+        onProgress: (event) => { if (["started", "completed", "ended"].includes(event.kind)) kinds.push(event.kind); },
+      }).catch(() => undefined);
+      return kinds;
+    };
+    try {
+      completeMock.mockResolvedValue(DONE);
+      expect(await kindsOf("researcher"), "answered").toEqual(["started", "completed"]);
+      completeMock.mockRejectedValue(new Error("400 the model server refused the request"));
+      expect(await kindsOf("researcher"), "model call failed").toEqual(["started", "ended"]);
+      expect(await kindsOf("nobody"), "not configured").toEqual(["started", "ended"]);
+      const stopped = new AbortController();
+      completeMock.mockImplementation(async () => { stopped.abort(); throw Object.assign(new Error("aborted"), { name: "AbortError" }); });
+      expect(await kindsOf("researcher", stopped.signal), "stopped").toEqual(["started", "ended"]);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

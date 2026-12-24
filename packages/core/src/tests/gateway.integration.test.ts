@@ -176,11 +176,13 @@ describe("gateway HTTP bridge", () => {
 
     vi.resetModules();
 
-    const [{ createGateway }, auth, longRunning, { userInputBroker }] = await Promise.all([
+    const [{ createGateway }, auth, longRunning, { bindRequestUserInput, userInputBroker, whilePersonDecides }, { turnPrompts }, { runWithRequestContext }] = await Promise.all([
       import("../gateway/index.js"),
       import("../gateway/auth.js"),
       import("../agent/long-running-generation.js"),
       import("../agent/user-input-broker.js"),
+      import("../gateway/turn-prompts.js"),
+      import("../runtime/request-context.js"),
     ]);
 
     const gateway = createGateway();
@@ -193,11 +195,15 @@ describe("gateway HTTP bridge", () => {
       longRunning.longRunningGenerationManager.clearStopRequested(sessionId);
       // A question the turn is parked on closes with the stop, not at its own deadline minutes later.
       userInputBroker.openTurn("stop-route-turn", sessionId);
-      const parked = userInputBroker.request(
-        { rootSessionId: sessionId, turnId: "stop-route-turn", mode: "interactive" },
-        { kind: "image_settings", title: "Image settings", payload: {}, validate: () => ({ ok: true, value: null }) },
-        { requesterSessionId: sessionId },
+      const parked = runWithRequestContext(
+        { userInput: { rootSessionId: sessionId, turnId: "stop-route-turn", mode: "interactive" } },
+        () => bindRequestUserInput({ requesterSessionId: sessionId })({ kind: "image_settings", title: "Image settings", payload: {}, validate: () => ({ ok: true, value: null }) }),
       );
+      // So does an approval, and nobody is said to have declined it.
+      turnPrompts.openTurn("stop-route-turn", { sessionId, connId: "a-page" });
+      const approval = whilePersonDecides({ sessionId }, (signal) => turnPrompts.requestApproval("stop-route-turn", {
+        toolName: "mail_send_draft", args: {}, timeoutMs: 60_000, request: { humanInLoopStep: false, signal },
+      })).then(() => "given", (err: unknown) => (err as Error).message);
 
       // An unauthenticated caller must not be able to stop anyone's run.
       const anon = await fetch(`${baseUrl}/api/sessions/${sessionId}/stop`, { method: "POST" });
@@ -219,6 +225,22 @@ describe("gateway HTTP bridge", () => {
       expect(body["active"]).toBe(false);
       expect(longRunning.longRunningGenerationManager.isStopRequested(sessionId)).toBe(true);
       await expect(parked).resolves.toMatchObject({ outcome: "cancelled", reason: "turn_aborted" });
+      expect(await approval).toMatch(/approval was withdrawn/);
+
+      // The turn then builds from what it has (tools/sub-agent.ts), and what that asks is put to the person.
+      const wedged = turnPrompts.requestApproval("stop-route-turn", { toolName: "mail_send_draft", args: {}, timeoutMs: 60_000 })
+        .then(() => "given", (err: unknown) => (err as Error).message);
+      expect(turnPrompts.listOpen(sessionId, { connId: "a-page", caller: { isAdmin: true } })).toHaveLength(1);
+
+      // Forced is for a run that hangs, and does not follow its signal either.
+      const forced = await fetch(`${baseUrl}/api/sessions/${sessionId}/stop`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ force: true }),
+      });
+      expect(await forced.json()).toMatchObject({ mode: "force" });
+      expect(await wedged).toMatch(/approval was withdrawn/);
+      turnPrompts.closeTurn("stop-route-turn");
 
       longRunning.longRunningGenerationManager.clearStopRequested(sessionId);
       userInputBroker.resetForTests();

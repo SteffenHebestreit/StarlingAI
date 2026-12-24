@@ -70,11 +70,12 @@ async function loadModules() {
   const oidcAccounts = await import("../gateway/oidc-accounts.js");
   const userScope = await import("../runtime/user-scope.js");
   const tools = await import("../tools/registry.js");
+  const { turnPrompts } = await import("../gateway/turn-prompts.js");
   await import("../tools/schedule.js");
   const audit = await import("../audit/logger.js");
   return {
     authModule, loader, sessions, registry, tombstones, registerUserRoutes, registerAccountRoutes, jobs, runner,
-    scheduled, warden, connections, channels, oidcAccounts, userScope, tools, audit,
+    scheduled, warden, connections, channels, oidcAccounts, userScope, tools, audit, turnPrompts,
   };
 }
 
@@ -152,7 +153,14 @@ async function busy(who: Identity) {
   const socket = { revoked: [] as string[], revoke(reason: string) { this.revoked.push(reason); stop(); } };
   const stop = mods.connections.trackAccountConnection(who.account!, socket);
   untrack.push(stop);
-  return { turnChat, idleChat, turn, running, scheduleId, socket };
+  // Its turn waits for an approval of theirs.
+  const turnId = `turn-${who.userId}`;
+  mods.turnPrompts.openTurn(turnId, { sessionId: turnChat.id, connId: "a-page", owner: who, sender: who });
+  untrack.push(() => mods.turnPrompts.closeTurn(turnId));
+  const approval = { is: "open" };
+  mods.turnPrompts.requestApproval(turnId, { toolName: "mail_send_draft", args: {}, timeoutMs: 60_000 })
+    .then(() => { approval.is = "given"; }, (err: unknown) => { approval.is = (err as Error).message; });
+  return { turnChat, idleChat, turn, running, scheduleId, socket, approval };
 }
 
 async function queuedJob(who: Identity) {
@@ -172,8 +180,9 @@ describe("deleting a builtin account", () => {
     const body = await reply.json() as { ended: Record<string, unknown> };
     expect(body.ended).toMatchObject({ socketsClosed: 1, sessionsArchived: 2, turnsStopped: 1, jobsCancelled: 2, schedulesDisabled: 1, failed: [] });
 
-    // Her turn stopped, and both chats ended as an explicit end.
+    // Her turn stopped, what it waited for is withdrawn, and both chats ended as an explicit end.
     expect(hers.turn.signal.aborted).toBe(true);
+    expect(hers.approval.is).toMatch(/approval was withdrawn/);
     for (const chat of [hers.turnChat, hers.idleChat]) {
       expect(mods.sessions.getSession(chat.id)).toBeUndefined();
       expect(mods.sessions.getSessionRecord(chat.id)?.getArchivedReason()).toBe("manual");
@@ -189,6 +198,7 @@ describe("deleting a builtin account", () => {
 
     // Bob's go on.
     expect(his.turn.signal.aborted).toBe(false);
+    expect(his.approval.is).toBe("open");
     expect(mods.sessions.getSession(his.turnChat.id)).toBeDefined();
     expect(mods.sessions.getSession(his.idleChat.id)).toBeDefined();
     expect((await mods.jobs.getJob(hisQueued.id))?.status).toBe("queued");

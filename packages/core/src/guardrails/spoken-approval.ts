@@ -9,7 +9,7 @@
  * and everything not named here stays a click. A spoken no counts for every approval.
  *
  * Decided here, for each call and before the person is asked, never by the page: the gateway refuses a
- * spoken yes for any other approval (gateway/rpc.ts approval.respond).
+ * spoken yes for any other approval (gateway/turn-prompts.ts respondApproval).
  */
 import { childLogger } from "../logger.js";
 import type { ToolHandler } from "../tools/registry.js";

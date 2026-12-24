@@ -141,6 +141,8 @@ export interface SessionSummary {
   createdAt: string;
   updatedAt: string;
   archivedAt?: string;
+  /** Archived, but only parked (isResumableArchive): the next chat.send continues it. */
+  resumable?: true;
   turns: number;
   messageCount: number;
   lastMessageAt?: string;
@@ -880,6 +882,7 @@ export class AgentSession {
       createdAt: this.createdAt.toISOString(),
       updatedAt: this.updatedAt.toISOString(),
       archivedAt: this.archivedAt?.toISOString(),
+      ...(this.archivedAt && isResumableArchive(this.archivedReason) ? { resumable: true as const } : {}),
       turns: this.turnCount,
       messageCount: this.history.length,
       lastMessageAt: this.history.at(-1)?.timestamp,

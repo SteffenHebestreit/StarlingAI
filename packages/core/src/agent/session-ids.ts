@@ -59,6 +59,30 @@ export function rootSessionOf(sessionId: string, prefixes: readonly string[] = [
   }
 }
 
+export interface AgentRun {
+  sessionId: string;
+  /** As its session id names it: `ephemeral:<name>` for an agent made on the fly. */
+  agent: string;
+}
+
+/**
+ * The specialists' runs a session id stands under: its own first, then the one that handed it the
+ * work, and so on up. A workflow on the way names a scene, not an agent; a turn's own id gives none.
+ */
+export function agentRunsOf(sessionId: string): AgentRun[] {
+  const runs: AgentRun[] = [];
+  let current = sessionId;
+  for (;;) {
+    const parent = parentSessionOf(current, ["sub:", "workflow:"]);
+    if (parent === null || parent === current) return runs;
+    // `sub:<parent>:<agent>:<stamp>`
+    const own = current.startsWith("sub:") ? current.slice("sub:".length + parent.length + 1) : "";
+    const stampAt = own.lastIndexOf(":");
+    if (stampAt > 0) runs.push({ sessionId: current, agent: own.slice(0, stampAt) });
+    current = parent;
+  }
+}
+
 /** The chat a nested session id belongs to: `sub:<parent>:<agent>:<ts>` and
  *  `workflow:<parent>:<name>:<uuid>` embed their parent, at any depth. */
 export function owningChatSessionId(sessionId: string): string {

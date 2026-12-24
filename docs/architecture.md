@@ -170,7 +170,7 @@ Every registered tool invocation passes through the guarded execution path befor
 
 The **Warden agent** (`agent/warden.ts`) subscribes to the live audit stream and detects erratic behavior: `tool_storm`, `repeated_failures`, `tool_escape_attempt`, `rate_limit_flood`, `turn_slo_breach`, and infrastructure failures such as `docker_daemon_unreachable`. It can intervene in work owned by its process, revoke computer-session auto-approval, reinforce circuit breakers, and escalate to an operator. Per-agent and global concurrency semaphores provide FIFO backpressure inside one process; the target capacity broker makes those limits provider-aware and cross-process.
 
-The **human-in-the-loop approval system** (`approval/`) adds oversight beyond guardrails and the Warden. Compile-time tool policy and per-scene `humanInLoopSteps` gate selected calls or delegation chains through Slack Block Kit, outbound webhook, synchronous webhook, or WebSocket response. Not every Tier-2 interaction requires per-call approval; effect contracts in the target architecture make approval depend on the resolved destination and business effect rather than a tool name alone.
+The **human-in-the-loop approval system** (`approval/`) adds oversight beyond guardrails and the Warden. Compile-time tool policy and per-scene `humanInLoopSteps` gate selected calls or delegation chains through Slack Block Kit, outbound webhook, synchronous webhook, or WebSocket response. In a chat the request belongs to the turn and not to the socket its message came over (`gateway/turn-prompts.ts`): any page of that person shows and answers it, also after a reload. Not every Tier-2 interaction requires per-call approval; effect contracts in the target architecture make approval depend on the resolved destination and business effect rather than a tool name alone.
 
 **Intervention diagnostics** (`agent/interventions.ts`) classify every tool-call intervention into one of nine categories and stream the result to the WebSocket as an `intervention` event, giving operators a real-time feed of why the guardrail stack intervened.
 
@@ -583,6 +583,7 @@ packages/
       gateway/              index.ts — Hono HTTP server, routing, middleware
                             auth.ts — JWT authentication + IP rate limiting
                             rpc.ts — WebSocket JSON-RPC handler
+                            turn-prompts.ts — approvals and questions a turn waits for
                             agui.ts — AG-UI SSE streaming endpoint
       guardrails/           input.ts — prompt injection scanner
                             output.ts — secret scanner and redactor

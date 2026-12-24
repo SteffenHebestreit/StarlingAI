@@ -28,6 +28,7 @@ import {
   createToolDevSession,
   markApproved,
   markRejected,
+  markReopened,
   type ToolDevSession,
 } from "./tool-dev-session.js";
 import { deployApprovedTool, rollbackDynamicTool, getLoadedDynamicTools, type DynamicToolDefinition } from "../tools/dynamic-tools.js";
@@ -353,6 +354,12 @@ export function rejectImprovement(
     { toolName: session.toolName, devSessionId: session.id, rejectedBy },
     "Self-improvement deployment rejected",
   );
+}
+
+/** Nobody decided on the submission, or the person wants the tool changed first: it is in development again. */
+export function reopenImprovement(session: ToolDevSession): void {
+  markReopened(session.id);
+  updateGapStatusForSession(session.id, "developing");
 }
 
 export function markImprovementSubmitted(sessionId: string): void {

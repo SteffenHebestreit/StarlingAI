@@ -2369,9 +2369,10 @@ export function isLiveStateTool(name: string): boolean {
   return own.startsWith("browser_") || own.startsWith("computer_") || name.startsWith("mcp__blender__");
 }
 
-function isApprovalGateFailure(text: string | undefined): boolean {
+/** Whether a call failed because nobody gave its approval: a refusal, not a failure of the work. */
+export function isApprovalGateFailure(text: string | undefined): boolean {
   if (!text) return false;
-  return /\b(?:approval (?:timed out|expired|failed|was not granted|not granted|explicitly denied)|execution denied by user|requires human approval|no approval channel)\b/i.test(text);
+  return /\b(?:approval (?:timed out|expired|failed|was not granted|not granted|was withdrawn|explicitly denied)|execution denied by user|requires human approval|no approval channel)\b/i.test(text);
 }
 
 function buildApprovalRetryBlockedMessage(toolName: string, priorFailure: string): string {
@@ -2949,7 +2950,9 @@ export interface SubAgentRunOptions {
 
 export interface SubAgentProgressEvent {
   agentName: string;
-  kind: "started" | "thinking" | "tool_start" | "tool_done" | "completed" | "reasoning";
+  /** A run says "started", and once it is over "completed" or, when it failed, was stopped or ran out
+   *  of time, "ended": that one is for whoever counts the runs at work, and no page is told of it. */
+  kind: "started" | "thinking" | "tool_start" | "tool_done" | "completed" | "ended" | "reasoning";
   iteration: number;
   toolName?: string;
   toolCallId?: string;
@@ -3103,6 +3106,16 @@ interface ArithmeticHold {
 }
 
 /**
+ * Whether a run has said that it completed. Seven of its exits say so, and the others (a model call
+ * that failed, a timeout, a Stop, a refusal) said nothing: the run counted as one at work for the rest
+ * of the turn, and the chat went on reporting "still on it" while it only waited for the person.
+ * The wrapper says "ended" for those, as ArithmeticHold's the one point every exit passes.
+ */
+interface RunEnding {
+  saidCompleted: boolean;
+}
+
+/**
  * The held answer in place of an exit the corrective iteration ended in: its output and outcome,
  * with the usage and iteration count the run actually spent. The exit's own completion audit and
  * ledger row stay as written; this row explains the substitution.
@@ -3165,12 +3178,21 @@ export async function runSubAgentWithStats(opts: SubAgentRunOptions): Promise<Su
         },
         async () => {
           const hold: ArithmeticHold = { settled: false };
-          let exit: SubAgentRunResult;
+          const ending: RunEnding = { saidCompleted: false };
+          let exit: SubAgentRunResult | undefined;
+          opts.onProgress?.({
+            agentName: opts.agentName,
+            kind: "started",
+            iteration: 0,
+            summary: `Started delegated work in ${opts.agentName}.`,
+          });
           try {
-            exit = await runSubAgentWithStatsInner(opts, hold);
+            exit = await runSubAgentWithStatsInner(opts, hold, ending);
           } catch (err) {
             if (hold.answer && !hold.settled) return releaseArithmeticHold(hold, undefined, err);
             throw err;
+          } finally {
+            if (!ending.saidCompleted) opts.onProgress?.({ agentName: opts.agentName, kind: "ended", iteration: exit?.stats.iterations ?? 0 });
           }
           return hold.answer && !hold.settled ? releaseArithmeticHold(hold, exit) : exit;
         },
@@ -3187,17 +3209,10 @@ export async function runSubAgentWithStats(opts: SubAgentRunOptions): Promise<Su
   );
 }
 
-async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHold: ArithmeticHold = { settled: false }): Promise<SubAgentRunResult> {
+async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHold: ArithmeticHold, ending: RunEnding): Promise<SubAgentRunResult> {
   const config = getConfig();
   const agentCfg = opts.inlineConfig ?? config.subAgents[opts.agentName];
   const runStartedAt = Date.now();
-
-  opts.onProgress?.({
-    agentName: opts.agentName,
-    kind: "started",
-    iteration: 0,
-    summary: `Started delegated work in ${opts.agentName}.`,
-  });
 
   if (!agentCfg) {
     return {
@@ -4239,7 +4254,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       approvalCallback: opts.approvalCallback,
       // Bound from the request context this run inherited, so it reaches every in-process depth
       // whichever delegation path started the run; container runs never get here and have none.
-      requestUserInput: bindRequestUserInput({ requesterSessionId: subSessionId, sourceAgent: opts.agentName, signal }),
+      requestUserInput: bindRequestUserInput({
+        requesterSessionId: subSessionId, sourceAgent: opts.agentName, signal,
+        ...(opts.windDownSignal ? { windDownSignal: opts.windDownSignal } : {}),
+      }),
       humanInLoopSteps: opts.humanInLoopSteps,
       // The child's own delegations report to the same progress sink as the parent's, so a nested
       // specialist's start, finish and tool calls reach the dashboard instead of stopping one level down.
@@ -4320,6 +4338,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     const history: LLMMessage[] = [{ role: "user", content: userContent }];
 
     let iterations = 0;
+    const sayCompleted = (summary: string): void => {
+      ending.saidCompleted = true;
+      opts.onProgress?.({ agentName: opts.agentName, kind: "completed", iteration: iterations, summary });
+    };
     let toolCount = 0;
     let successfulToolCount = 0;
     // Burns seen in THIS run. Counted here rather than in the provider because the
@@ -5323,12 +5345,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         },
         "Single-delegation passthrough — returning delegated body verbatim",
       );
-      opts.onProgress?.({
-        agentName: opts.agentName,
-        kind: "completed",
-        iteration: iterations,
-        summary: `Returned single-delegation result directly from ${opts.agentName}.`,
-      });
+      sayCompleted(`Returned single-delegation result directly from ${opts.agentName}.`);
       return withArtifacts({ output: result, stats });
     };
 
@@ -5637,12 +5654,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           artifactCount: artifacts.length,
           timeoutMs: turnTimeoutMs,
         }, "warn");
-        opts.onProgress?.({
-          agentName: opts.agentName,
-          kind: "completed",
-          iteration: iterations,
-          summary: `Interrupted ${opts.agentName} — ${truncated.length} written file(s) look structurally incomplete.`,
-        });
+        sayCompleted(`Interrupted ${opts.agentName} — ${truncated.length} written file(s) look structurally incomplete.`);
         return withArtifacts({ output, stats });
       }
       const output =
@@ -5665,12 +5677,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         artifactCount: artifacts.length,
         timeoutMs: turnTimeoutMs,
       }, "info");
-      opts.onProgress?.({
-        agentName: opts.agentName,
-        kind: "completed",
-        iteration: iterations,
-        summary: `Completed ${opts.agentName} — deliverables already written; skipped final synthesis.`,
-      });
+      sayCompleted(`Completed ${opts.agentName} — deliverables already written; skipped final synthesis.`);
       return withArtifacts({ output, stats });
     };
 
@@ -5801,12 +5808,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           { synthesizedAfterTimeout: true, timeoutMs: turnTimeoutMs, timeoutGraceMs: graceTimeoutMs },
           semanticOutcome === "success" ? "info" : "warn",
         );
-        opts.onProgress?.({
-          agentName: opts.agentName,
-          kind: "completed",
-          iteration: iterations,
-          summary: `Completed delegated work in ${opts.agentName} after timeout-aware synthesis.`,
-        });
+        sayCompleted(`Completed delegated work in ${opts.agentName} after timeout-aware synthesis.`);
         return withArtifacts({ output: result, stats });
       } catch (synthErr) {
         log.warn({ synthErr, agentName: opts.agentName }, "Timeout synthesis failed");
@@ -5946,12 +5948,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           { synthesizedAtSoftDeadline: true, softDeadlineBudgetMs: budgetMs, timeoutMs: turnTimeoutMs },
           semanticOutcome === "success" ? "info" : "warn",
         );
-        opts.onProgress?.({
-          agentName: opts.agentName,
-          kind: "completed",
-          iteration: iterations,
-          summary: `Completed delegated work in ${opts.agentName} via pre-deadline synthesis.`,
-        });
+        sayCompleted(`Completed delegated work in ${opts.agentName} via pre-deadline synthesis.`);
         return withArtifacts({ output: result, stats });
       } catch (synthErr) {
         log.warn({ synthErr, agentName: opts.agentName }, "Pre-deadline synthesis failed");
@@ -7884,12 +7881,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         });
 
         log.info({ agentName: opts.agentName, iterations }, "Sub-agent completed");
-        opts.onProgress?.({
-          agentName: opts.agentName,
-          kind: "completed",
-          iteration: iterations,
-          summary: `Completed delegated work in ${opts.agentName}.`,
-        });
+        sayCompleted(`Completed delegated work in ${opts.agentName}.`);
         return withArtifacts({ output: result, stats });
       }
 
@@ -10175,12 +10167,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             completedFromArtifact ? "info" : "warn",
           );
           log.info({ agentName: opts.agentName, iterations, completedFromArtifact }, "Sub-agent synthesized after max iterations");
-          opts.onProgress?.({
-            agentName: opts.agentName,
-            kind: "completed",
-            iteration: iterations,
-            summary: `Completed delegated work in ${opts.agentName}.`,
-          });
+          sayCompleted(`Completed delegated work in ${opts.agentName}.`);
           return withArtifacts({ output: result, stats });
         }
       } catch (synthErr) {

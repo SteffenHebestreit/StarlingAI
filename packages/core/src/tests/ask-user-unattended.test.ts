@@ -3,18 +3,19 @@ import { NO_ANSWER_OUTPUT, unattendedInputCallback } from "../tools/ask-user.js"
 import { getTool } from "../tools/registry.js";
 import { DELEGATION_WAIT_TOOL_NAMES, STATE_DEPENDENT_TOOL_NAMES } from "../agent/turn-tool-contribution.js";
 import { trackHumanWaits } from "../agent/user-input-broker.js";
+import { longRunningGenerationManager } from "../agent/long-running-generation.js";
 
 describe("ask_user — a question is not a pure function of its arguments", () => {
   it("names the no-answer condition instead of returning an empty output", async () => {
     // The gateway resolves a timed-out prompt with "".
-    const result = await getTool("ask_user")!.execute({ question: "Which region?" }, { inputCallback: async () => "" } as never);
+    const result = await getTool("ask_user")!.execute({ question: "Which region?" }, { sessionId: "sess-ask", inputCallback: async () => "" } as never);
     expect(result.success).toBe(true);
     expect(result.output).toBe(NO_ANSWER_OUTPUT);
     expect(result.output.length).toBeGreaterThan(40);
   });
 
   it("returns the user's answer untouched when one arrives", async () => {
-    const result = await getTool("ask_user")!.execute({ question: "Which region?" }, { inputCallback: async () => "Bavaria" } as never);
+    const result = await getTool("ask_user")!.execute({ question: "Which region?" }, { sessionId: "sess-ask", inputCallback: async () => "Bavaria" } as never);
     expect(result.output).toBe("Bavaria");
   });
 
@@ -36,20 +37,28 @@ describe("ask_user — a question is not a pure function of its arguments", () =
     tracker.dispose();
   });
 
-  it("stops holding the run clocks the moment the turn is stopped, though the question may linger", async () => {
+  it.each(["turn is stopped", "chat is stopped gracefully", "caller asks it to wrap up"])("stops holding the run clocks the moment its %s, though the question may linger", async (how) => {
     // Review #17: a question left open by a stopped turn held — and was then credited to — the
     // clocks of the next turn on the same chat.
-    const tracker = trackHumanWaits("sess-ask-stop");
-    const stop = new AbortController();
+    const run = "sub:sess-ask-stop:mail_agent:1";
+    const tracker = trackHumanWaits(run);
+    const [stop, wrapUp] = [new AbortController(), new AbortController()];
     let answer!: (text: string) => void;
-    const inputCallback = () => new Promise<string>((resolve) => { answer = resolve; });
-    const asked = getTool("ask_user")!.execute({ question: "Go?" }, { sessionId: "sess-ask-stop", inputCallback, signal: stop.signal } as never);
+    const inputCallback = vi.fn((_question: string, _choices?: string[], _timeoutMs?: number, _signal?: AbortSignal) => new Promise<string>((resolve) => { answer = resolve; }));
+    const asked = getTool("ask_user")!.execute({ question: "Go?" }, { sessionId: run, inputCallback, signal: stop.signal, windDownSignal: wrapUp.signal } as never);
     expect(tracker.isWaiting()).toBe(true);
-    stop.abort();
+    // The surface that shows the question is told of the stop, to take it down.
+    const stopped = inputCallback.mock.calls[0]![3]!;
+    expect(stopped.aborted).toBe(false);
+    if (how === "turn is stopped") stop.abort();
+    else if (how === "caller asks it to wrap up") wrapUp.abort();
+    else longRunningGenerationManager.requestStop("sess-ask-stop", "user_cancel:mira", "mira");
+    expect(stopped.aborted).toBe(true);
     expect(tracker.isWaiting()).toBe(false);
     answer("");
     await asked;
     tracker.dispose();
+    longRunningGenerationManager.resetForTests();
   });
 
   it("holds request_human_assist's model-chosen wait to the same bounds, since every clock holds for it", async () => {

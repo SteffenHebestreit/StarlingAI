@@ -85,6 +85,8 @@ export function classifyToolIntervention(input: ToolInterventionInput): Interven
 
   // Nothing to step in for: the call is made again as they want it.
   if (input.heldBack) return null;
+  // Nor here: they stopped the run that asked.
+  if (!input.success && /approval was withdrawn/i.test(normalizedError)) return null;
 
   if (!input.success) {
     if (/(approval|denied by user|requires human approval|no approval channel)/i.test(normalizedError)) {

@@ -73,7 +73,7 @@ describe("run_workflow asks a scene's approvalChannel for its humanInLoopSteps",
    * run_workflow on a config with the stub as the `physician` channel. Every run the workflow starts
    * asks for the scene step and then for another tool; `decisions` records the answers.
    */
-  async function loadRunWorkflow(channel: ChannelStub, opts: { outbound?: boolean } = {}) {
+  async function loadRunWorkflow(channel: ChannelStub, opts: { outbound?: boolean; runStopped?: AbortSignal } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "sai-run-workflow-approval-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
     const prescribe = { allowedAgents: ["pharmacist"], humanInLoopSteps: [STEP_TOOL] };
@@ -110,7 +110,7 @@ describe("run_workflow asks a scene's approvalChannel for its humanInLoopSteps",
     const askBoth = async (approvalCallback: ApprovalCallback | undefined): Promise<void> => {
       for (const [tool, args, humanInLoopStep] of [[STEP_TOOL, STEP_ARGS, true], [OTHER_TOOL, OTHER_ARGS, false]] as const) {
         if (!approvalCallback) { decisions.push({ tool, approved: "no callback" }); continue; }
-        decisions.push({ tool, approved: await approvalCallback(tool, { ...args }, { humanInLoopStep }).catch((err: Error) => err.message) });
+        decisions.push({ tool, approved: await approvalCallback(tool, { ...args }, { humanInLoopStep, ...(opts.runStopped ? { signal: opts.runStopped } : {}) }).catch((err: Error) => err.message) });
       }
     };
     const runTurn = vi.fn(async (turn: { approvalCallback?: ApprovalCallback }) => {
@@ -180,25 +180,31 @@ describe("run_workflow asks a scene's approvalChannel for its humanInLoopSteps",
     expect(workflow.decisions).toEqual([{ tool: STEP_TOOL, approved: true }, { tool: OTHER_TOOL, approved: true }]);
   });
 
-  // The turn that called run_workflow is stopped while the physician has not answered: the request
-  // is withdrawn, so its link and the dashboard no longer offer a decision that changes nothing.
-  it("withdraws the channel's request when the calling turn is stopped", async () => {
+  // Stopped while the physician has not answered, the turn that called run_workflow or the workflow's
+  // run alone: the request is withdrawn, so its link and the dashboard no longer offer a decision that
+  // changes nothing.
+  it.each([
+    ["the calling turn is stopped", "turn", true],
+    ["the run that asked is stopped", "run", true],
+    ["the run that asked is stopped, and all it asks goes to the channel", "run", false],
+  ] as const)("withdraws the channel's request when %s", async (_when, stopped, callerAnswers) => {
     const channel = await startChannelStub(true);
     cleanups.push(() => channel.close());
-    const workflow = await loadRunWorkflow(channel, { outbound: true });
+    const stops = { turn: new AbortController(), run: new AbortController() };
+    const workflow = await loadRunWorkflow(channel, { outbound: true, runStopped: AbortSignal.any([stops.turn.signal, stops.run.signal]) });
     const store = await import("../approval/store.js");
     const caller = vi.fn<ApprovalCallback>(async () => true);
-    const turn = new AbortController();
 
-    const result = workflow.run({ name: "prescribe", workflowType: "scene" }, { approvalCallback: caller, signal: turn.signal });
+    const result = workflow.run({ name: "prescribe", workflowType: "scene" }, { ...(callerAnswers ? { approvalCallback: caller } : {}), signal: stops.turn.signal });
     await vi.waitFor(() => expect(channel.calls).toHaveLength(1));
     const approvalId = channel.calls[0]!.approvalId!;
     expect(store.getPendingApproval(approvalId)).toMatchObject({ toolName: STEP_TOOL, sceneName: "prescribe" });
 
-    turn.abort();
+    stops[stopped].abort();
     await result;
 
-    expect(workflow.decisions[0]).toEqual({ tool: STEP_TOOL, approved: false });
+    // Not a no: nobody said one.
+    expect(workflow.decisions[0]).toEqual({ tool: STEP_TOOL, approved: expect.stringContaining("approval was withdrawn") });
     expect(store.getPendingApproval(approvalId)).toBeUndefined();
     expect(store.resolveApproval(approvalId, true), "a late approval found the request still pending").toBe(false);
   });

@@ -260,7 +260,7 @@ Messages that trigger the scanner are rejected with a `blocked` status event. Th
 
 ### Layer 2 — Tool Tier Check
 
-Runs before any tool is executed. Enforces the tier table above. A per-call approval request blocks execution until it is approved or denied, and a denied call is logged. Where the request goes depends on the run: a chat turn shows an approval card on the requester's own socket; a scene or job run sends it to the scene's approval channel (Slack or a webhook). A tool with an approval policy decides this itself (next section).
+Runs before any tool is executed. Enforces the tier table above. A per-call approval request blocks execution until it is approved or denied, and a denied call is logged. A tool's entry can name calls that only look something up (`lookups`: exact values of one parameter); these run without asking. Today that is `pdf_signature_setup` with `action: status`, which says whether a signature is set up. Where the request goes depends on the run: a chat turn shows an approval card on every page of the person who sent the message, also after a reload ([What a turn waits for](api.md#what-a-turn-waits-for)); a scene or job run sends it to the scene's approval channel (Slack or a webhook). A tool with an approval policy decides this itself (next section).
 
 ### Who may approve a call: approval policies
 
@@ -284,7 +284,7 @@ The requester is the person who sent the message: the signed-in caller of the ch
 - the turn is not running with `--auto`; and
 - the callback is the chat's own approval card. A callback that answers by itself never grants such a call: `--auto`, the legacy A2A route's `autoApprove`, a scene's approval channel.
 
-Their role is read again when they answer the card. A requester who no longer holds an approver role then does not grant the call.
+Their role is read again when they answer the card, as the page they answer it on holds it then. A requester who no longer holds an approver role does not grant the call.
 
 Every other call is **routed**:
 
@@ -310,7 +310,7 @@ Calls of tools without a policy run with their context unchanged, except that a 
 3. A tool that claims `requiresSandbox` without a sandboxed execution path is refused.
 4. The tool's own `refuse` (argument checks).
 5. The effect retry guard (an identical retry of a mutation whose outcome is unknown).
-6. The approval gate: tier `requiresPerCallApproval`, a scene's `humanInLoopSteps`, or the effect policy under `guardrails.effectContracts: "enforce"`.
+6. The approval gate: tier `requiresPerCallApproval` (without the entry's `lookups`), a scene's `humanInLoopSteps`, or the effect policy under `guardrails.effectContracts: "enforce"`.
 
 Steps 2 and 4 come before the approval gate, so nobody is asked to approve a call that would then be refused.
 

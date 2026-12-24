@@ -730,15 +730,22 @@ function buildTurn(group: readonly AuditRow[], params: LatencyParams): TurnConte
         }
         break;
       }
-      case "user_input_requested": {
-        const inputId = ident(row.data["inputId"]);
-        if (inputId) waitRequests.set(inputId, at);
+      // What the turn asked a person: a question, an approval on its card, one another approver gives.
+      case "user_input_requested":
+      case "approval_requested":
+      case "approval_routed_requested": {
+        const askedId = ident(row.data["inputId"]) ?? ident(row.data["approvalId"]);
+        if (askedId) waitRequests.set(askedId, at);
         break;
       }
-      case "user_input_resolved": {
-        const inputId = ident(row.data["inputId"]);
+      case "user_input_resolved":
+      case "approval_resolved":
+      case "approval_routed_resolved": {
+        // A spoken yes that has to be clicked ended nothing.
+        if (row.data["outcome"] === "needs_click") break;
+        const askedId = ident(row.data["inputId"]) ?? ident(row.data["approvalId"]);
         const waited = num(row.data["waitedMs"]);
-        const requestedAt = inputId ? waitRequests.get(inputId) : undefined;
+        const requestedAt = askedId ? waitRequests.get(askedId) : undefined;
         const waitStart = waited !== null ? at - waited : requestedAt;
         if (waitStart !== undefined) humanWaits.push({ startMs: waitStart, endMs: at });
         break;

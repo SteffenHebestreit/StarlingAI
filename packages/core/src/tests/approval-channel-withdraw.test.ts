@@ -88,7 +88,7 @@ describe("a stopped run withdraws its channel request", () => {
 
     job.abort();
 
-    await expect(decision).resolves.toBe(false);
+    await expect(decision).rejects.toThrow("Tool 'create_prescription' approval was withdrawn");
     expect(store.getPendingApproval(approvalId)).toBeUndefined();
     expect(store.listPendingApprovals()).toEqual([]);
     expect(store.resolveApproval(approvalId, true), "a late approval found the request pending").toBe(false);

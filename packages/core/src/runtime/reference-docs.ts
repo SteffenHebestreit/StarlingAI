@@ -12,7 +12,7 @@
  * Renderers must stay DETERMINISTIC for a given tree: stable sort orders, no
  * timestamps, LF line endings.
  */
-import { listToolTierDefs, ToolTier } from "../guardrails/tool-tiers.js";
+import { listToolTierDefs, ToolTier, type ToolTierDef } from "../guardrails/tool-tiers.js";
 import { DEPLOYMENT_MODES, evaluateDeploymentReadiness, type DeploymentMode } from "./deployment-mode.js";
 
 const GENERATED_HEADER = (source: string): string =>
@@ -25,6 +25,12 @@ const TIER_SEMANTICS: Record<number, { title: string; meaning: string }> = {
   [ToolTier.THREE_PRIVILEGED]: { title: "Tier 3 — privileged", meaning: "Privileged operations; admin approval plus audit entry." },
   [ToolTier.FOUR_BLOCKED]: { title: "Tier 4 — blocked", meaning: "Never executable under any circumstances; cannot be enabled by config." },
 };
+
+function approvalCell(def: ToolTierDef): string {
+  if (!def.requiresPerCallApproval) return "—";
+  if (!def.lookups) return "per-call";
+  return `per-call, except ${def.lookups.values.map((value) => `\`${def.lookups!.parameter}: ${value}\``).join(", ")}`;
+}
 
 export function renderToolTiersMarkdown(): string {
   const defs = listToolTierDefs();
@@ -41,7 +47,7 @@ export function renderToolTiersMarkdown(): string {
     const semantics = TIER_SEMANTICS[tier]!;
     lines.push(`## ${semantics.title}`, "", semantics.meaning, "", "| Tool | Approval | Sandbox | Description |", "| --- | --- | --- | --- |");
     for (const d of rows) {
-      lines.push(`| \`${d.name}\` | ${d.requiresPerCallApproval ? "per-call" : "—"} | ${d.requiresSandbox ? "required" : "—"} | ${d.description.replace(/\|/g, "\\|")} |`);
+      lines.push(`| \`${d.name}\` | ${approvalCell(d)} | ${d.requiresSandbox ? "required" : "—"} | ${d.description.replace(/\|/g, "\\|")} |`);
     }
     lines.push("");
   }

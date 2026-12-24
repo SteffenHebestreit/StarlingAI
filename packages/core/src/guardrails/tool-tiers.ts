@@ -38,6 +38,12 @@ export interface ToolTierDef {
   requiresSandbox: boolean;
   /** Only with requiresPerCallApproval. Core tools declare none; see ToolApprovalPolicy. */
   approval?: ToolApprovalPolicy;
+  /**
+   * Only with requiresPerCallApproval, and only in the map below: the calls of an asking tool that
+   * change nothing, named by the exact values of one parameter. They look up something of the
+   * caller's own and are not asked about (callAsksForApproval).
+   */
+  lookups?: { parameter: string; values: readonly string[] };
 }
 
 // Central registry of all tool names → tier definition
@@ -1232,6 +1238,8 @@ const TOOL_TIER_MAP: Readonly<Record<string, ToolTierDef>> = Object.freeze({
     tier: ToolTier.TWO_EXECUTE,
     description: "Set up, show or remove the caller's own PDF signing certificate and signature picture in the credential store",
     requiresPerCallApproval: true,
+    // An agent asked to sign looks first whether a signature is set up. It says yes or no and whose.
+    lookups: { parameter: "action", values: ["status"] },
     requiresSandbox: false,
   },
   // Active scanning tools — Tier 3, per-call approval, require authorized scope
@@ -2158,6 +2166,18 @@ export function isToolAllowed(toolName: string): boolean {
 
 export function requiresSandbox(toolName: string): boolean {
   return getToolTier(toolName).requiresSandbox;
+}
+
+/**
+ * Whether the tier asks a person before this very call. Fails closed: only an exact value a lookup
+ * names is let through, never one that is missing or written otherwise, and never a call to a tool
+ * with an approval policy.
+ */
+export function callAsksForApproval(def: ToolTierDef, args: Record<string, unknown>): boolean {
+  if (!def.requiresPerCallApproval) return false;
+  if (!def.lookups || def.approval) return true;
+  const value = args[def.lookups.parameter];
+  return typeof value !== "string" || !def.lookups.values.includes(value);
 }
 
 export function requiresApproval(toolName: string): boolean {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { SwarmState } from "../tools/registry.js";
+import type { ApprovalCallback, SwarmState } from "../tools/registry.js";
 import type { InterventionNotice } from "./interventions.js";
 import { createSession, getSession, type AgentSession } from "./session.js";
 import { archiveSession } from "./session.js";
@@ -648,7 +648,7 @@ function buildApprovalCallback(
   /** Stable per-step scope (e.g. "step2") so two distinct gated steps that call
    *  the same tool with the same args don't share a durable approval decision. */
   approvalScope?: string,
-): ((toolName: string, args: Record<string, unknown>) => Promise<boolean>) | undefined {
+): ApprovalCallback | undefined {
   // Stable key (job + step + tool + args) so a durable decision made before a
   // restart is honoured when this step re-runs, instead of re-prompting the
   // human — and two distinct gated steps never share one decision.
@@ -663,7 +663,7 @@ function buildApprovalCallback(
   });
   if (!viaChannel) return undefined;
 
-  return async (toolName: string, args: Record<string, unknown>) => {
+  return async (toolName, args, request) => {
     counters.approvalsRequested += 1;
     await safeProgressUpdate(job.id, {
       stage: "approval",
@@ -691,21 +691,23 @@ function buildApprovalCallback(
       ...(owner ? { owner } : {}),
     });
 
-    const approved = await viaChannel(toolName, args);
-
-    await safeProgressUpdate(job.id, {
-      stage: approved ? "running" : "approval",
-      message: approved ? `Approval granted for ${toolName}` : `Approval denied or cancelled for ${toolName}`,
-      currentTool: toolName,
-      approvalsRequested: counters.approvalsRequested,
-      toolCallsRequested: counters.toolCallsRequested,
-      toolCallsCompleted: counters.toolCallsCompleted,
-      subAgentsStarted: counters.subAgentsStarted,
-      lastEventAt: new Date().toISOString(),
-      lastEventType: approved ? "approval_resolved" : "approval_cancelled",
-    });
-
-    return approved;
+    let approved = false;
+    try {
+      approved = await viaChannel(toolName, args, request);
+      return approved;
+    } finally {
+      await safeProgressUpdate(job.id, {
+        stage: approved ? "running" : "approval",
+        message: approved ? `Approval granted for ${toolName}` : `Approval denied or cancelled for ${toolName}`,
+        currentTool: toolName,
+        approvalsRequested: counters.approvalsRequested,
+        toolCallsRequested: counters.toolCallsRequested,
+        toolCallsCompleted: counters.toolCallsCompleted,
+        subAgentsStarted: counters.subAgentsStarted,
+        lastEventAt: new Date().toISOString(),
+        lastEventType: approved ? "approval_resolved" : "approval_cancelled",
+      });
+    }
   };
 }
 
