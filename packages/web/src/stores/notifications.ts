@@ -24,7 +24,7 @@ export interface BrowserNotificationItem {
   source: "server" | "local";
 }
 
-interface NotificationInput {
+export interface NotificationInput {
   id?: string;
   title: string;
   message: string;
@@ -69,9 +69,13 @@ export const useNotificationStore = defineStore("notifications", () => {
     timers.delete(id);
   }
 
-  function dismiss(id: string): void {
+  /** Take one down. False when it was not up any more. */
+  function dismiss(id: string): boolean {
     clearTimer(id);
-    items.value = items.value.filter((item) => item.id !== id);
+    const left = items.value.filter((item) => item.id !== id);
+    if (left.length === items.value.length) return false;
+    items.value = left;
+    return true;
   }
 
   function notifyBrowser(item: BrowserNotificationItem): void {

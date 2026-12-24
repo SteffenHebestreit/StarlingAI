@@ -447,29 +447,35 @@
     </SidePanel>
 
     <Teleport to="body">
-      <Transition name="approval">
+      <!-- Several can wait at once. Keyed, so that the next one is seen to come, not to have been there. -->
+      <Transition name="approval" mode="out-in">
         <div v-if="gateway.pendingApproval"
+             :key="gateway.pendingApproval.approvalId"
              role="alertdialog" aria-live="assertive"
              class="approval-banner">
           <div class="approval-banner__header">
-            <span class="approval-banner__eyebrow">{{ chatText.approvalRequired(uiLanguage) }}</span>
-            <span v-if="approvalCountdownLabel" class="approval-banner__timer">{{ approvalCountdownLabel }}</span>
+            <span class="approval-banner__eyebrow">
+              {{ chatText.approvalRequired(uiLanguage) }}
+              <template v-if="gateway.pendingApprovals.length > 1"> · {{ chatText.approvalsWaiting(uiLanguage, gateway.pendingApprovals.length) }}</template>
+            </span>
+            <span v-if="gateway.pendingApproval.deadline" class="approval-banner__timer">{{ countdownLabel(gateway.pendingApproval.deadline) }}</span>
           </div>
+          <p v-if="gateway.pendingApproval.askedOf !== undefined" class="approval-banner__copy">{{ chatText.askedOf(uiLanguage, gateway.pendingApproval.askedOf) }}</p>
           <p v-if="gateway.pendingApproval.reason" class="approval-banner__copy">{{ gateway.pendingApproval.reason }}</p>
           <p class="approval-banner__copy">
-            The agent wants to call
+            {{ chatText.approvalAsksToCall(uiLanguage) }}
             <code class="approval-banner__tool">{{ gateway.pendingApproval.toolName }}</code>
-            with these arguments:
+            {{ chatText.approvalWithArguments(uiLanguage) }}
           </p>
           <pre class="approval-banner__args">{{ JSON.stringify(gateway.pendingApproval.args, null, 2) }}</pre>
           <p v-if="voiceConversationMode" class="approval-banner__copy">
             {{ approvalBySpeech ? chatText.approvalBySpeech(uiLanguage) : chatText.approvalNeedsClick(uiLanguage) }}
           </p>
           <div class="approval-banner__actions">
-            <button @click="approveAction(true)" class="btn-grad approval-banner__button">
+            <button :disabled="!approvalReady" @click="approveAction(true)" class="btn-grad approval-banner__button">
               {{ chatText.approve(uiLanguage) }}
             </button>
-            <button @click="approveAction(false)" class="btn-ghost approval-banner__button approval-banner__button--deny">
+            <button :disabled="!approvalReady" @click="approveAction(false)" class="btn-ghost approval-banner__button approval-banner__button--deny">
               {{ chatText.deny(uiLanguage) }}
             </button>
           </div>
@@ -489,21 +495,26 @@
                   style="background: linear-gradient(90deg,#38bdf8,#818cf8); -webkit-background-clip:text; -webkit-text-fill-color:transparent;">
               {{ chatText.question(uiLanguage) }}
             </span>
-            <span v-if="inputRequestCountdownLabel" class="ml-auto text-xs tabular-nums text-gray-400">{{ inputRequestCountdownLabel }}</span>
+            <span v-if="gateway.pendingInputRequest.deadline" class="ml-auto text-xs tabular-nums text-gray-400">{{ countdownLabel(gateway.pendingInputRequest.deadline) }}</span>
           </div>
+          <p v-if="gateway.pendingInputRequest.askedOf !== undefined" class="text-sm text-gray-400 mb-2">{{ chatText.askedOf(uiLanguage, gateway.pendingInputRequest.askedOf) }}</p>
           <p class="text-sm text-gray-200 mb-3">{{ gateway.pendingInputRequest.question }}</p>
           <div v-if="gateway.pendingInputRequest.choices?.length" class="flex flex-wrap gap-2 mb-3">
             <button
               v-for="choice in gateway.pendingInputRequest.choices"
               :key="choice"
-              @click="submitInputChoice(choice)"
+              :disabled="!questionReady"
+              @click="submitInputAnswer(choice)"
               class="btn-ghost px-4 py-2 rounded-xl text-sm font-medium"
               style="border-color: rgba(56,189,248,0.35); color: #7dd3fc;">
               {{ choice }}
             </button>
           </div>
           <div class="flex gap-2">
+            <!-- A field of its own for each question: typing on while the next one takes the card's place
+                 would write the rest of the sentence under that one, and Enter would send it. -->
             <input
+              :key="gateway.pendingInputRequest.inputId"
               v-model="inputRequestText"
               type="text"
               :placeholder="chatText.answerPlaceholder(uiLanguage)"
@@ -512,7 +523,7 @@
               class="flex-1 rounded-xl bg-gray-800/60 border border-white/10 px-3 py-2 text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:border-sky-500/50" />
             <button
               @click="submitInputFreeText"
-              :disabled="!inputRequestText.trim()"
+              :disabled="!questionReady || !inputRequestText.trim()"
               class="btn-grad px-4 py-2 rounded-xl text-sm font-semibold disabled:opacity-40">
               {{ chatText.send(uiLanguage) }}
             </button>
@@ -1431,6 +1442,7 @@ import { useScenesStore } from "@/stores/scenes";
 import { useMultimodalStore } from "@/stores/multimodal";
 import { useComputerStore } from "@/stores/computer";
 import { useShellStore } from "@/stores/shell";
+import { useNotificationStore } from "@/stores/notifications";
 import type { GatewaySessionTranscriptMessage, InterventionAction, EffortTier } from "@/stores/gateway";
 import { marked } from "marked";
 import { useVoice, type RecordingOutcome } from "@/speech/useVoice";
@@ -1450,7 +1462,9 @@ import ImageSettingsModal from "@/components/input/ImageSettingsModal.vue";
 import { resolveChatStarters, startersVisible } from "@/composables/chatStarters";
 import { extensionChatStarters } from "@/extensions/registry";
 import { readImageSettingsPayload } from "@/composables/imageSettings";
-import { formatCountdown, remainingMs } from "@/composables/userInputs";
+import { holdAppUpdate, holdAppUpdateDuring } from "@/composables/appUpdate";
+import { useAnswerDraft, useCardAnswer } from "@/composables/cardAnswer";
+import { formatCountdown } from "@/composables/userInputs";
 import { stepsFor } from "@/composables/turnSteps";
 import { followFocusedStep, latestTurn } from "@/composables/turnSegments";
 import { useEscapeToClose } from "@/composables/useEscapeToClose";
@@ -1611,27 +1625,11 @@ const expandedMessageHistory = ref(false);
 const approvalNowMs = ref(Date.now());
 let approvalClockId: number | null = null;
 
-const approvalRemainingMs = computed(() => {
-  const expiresAt = gateway.pendingApproval?.expiresAt;
-  if (!expiresAt) return null;
-  const expiresAtMs = new Date(expiresAt).getTime();
-  if (!Number.isFinite(expiresAtMs)) return null;
-  return Math.max(0, expiresAtMs - approvalNowMs.value);
-});
-
-const approvalCountdownLabel = computed(() => {
-  const remaining = approvalRemainingMs.value;
-  if (remaining === null) return "";
-  if (remaining <= 0) return "Expiring now";
-  return `Expires in ${formatApprovalCountdown(remaining)}`;
-});
-
-// The ask_user banner counts down to the server's deadline too; past it, the server stops waiting
-// for an answer and the store takes the banner away.
-const inputRequestCountdownLabel = computed(() => {
-  const left = remainingMs(gateway.pendingInputRequest?.expiresAt, approvalNowMs.value);
-  return left === null ? "" : `Expires in ${formatCountdown(left)}`;
-});
+/** What an approval or a question says of its time. Once it is up, the gateway's word that it is over may be a moment away. */
+function countdownLabel(deadline: number): string {
+  const left = deadline - approvalNowMs.value;
+  return left > 0 ? chatText.expiresIn(uiLanguage, formatCountdown(left)) : chatText.expiringNow(uiLanguage);
+}
 
 /** The settings card whose full form is open, with its payload read — or null. */
 const configuringImageRequest = computed(() => {
@@ -1645,14 +1643,6 @@ function toggleImageSettingsPrompt(): void {
   void gateway.updateSessionSettings({
     imageSettingsPrompt: gateway.currentSessionImageSettingsPrompt === "auto" ? "ask" : "auto",
   });
-}
-
-function formatApprovalCountdown(value: number): string {
-  const totalSeconds = Math.max(0, Math.ceil(value / 1_000));
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  if (minutes <= 0) return `${seconds}s`;
-  return `${minutes}m ${seconds.toString().padStart(2, "0")}s`;
 }
 
 /** Live estimate of context window usage based on last known prompt tokens + current input. */
@@ -2760,6 +2750,7 @@ const {
   lastReply,
   micLevel,
   recording: recordingState,
+  busy: voiceBusy,
   notice: voiceNotice,
   approvalBySpeech,
 } = voice;
@@ -3276,8 +3267,15 @@ function onComposerKeydown(event: KeyboardEvent) {
   void sendMessage();
 }
 
-/** Sends what the composer holds. False when it did not go out, or did not reach the running turn: then the page says why. */
-async function sendMessage(): Promise<boolean> {
+/**
+ * Sends what the composer holds. False when it did not go out, or did not reach the running turn: then the page says why.
+ * Its attachments are read first, or a chat is opened for it: a reload in that time would lose it.
+ */
+function sendMessage(): Promise<boolean> {
+  return holdAppUpdateDuring(sendFromComposer());
+}
+
+async function sendFromComposer(): Promise<boolean> {
   const trimmedText = inputText.value.trim();
   const hasImages = pendingImageContexts.value.length > 0;
   const hasDocs = pendingDocumentContexts.value.length > 0;
@@ -3358,6 +3356,8 @@ async function sendMessage(): Promise<boolean> {
   let pendingUserMessageId: string | undefined;
   let attachmentsGivenBack = false;
   try {
+    // The chat it is for: another can be opened while its attachments are read.
+    const chat = gateway.currentSessionId ?? await gateway.createSession();
     const attachments: ChatAttachment[] = [];
 
     // Documents: persist into the session's workspace so the runtime ingests them
@@ -3365,12 +3365,11 @@ async function sendMessage(): Promise<boolean> {
     // retrieval (search_documents) instead of the whole file's text inlined.
     if (pendingDocs.length > 0) {
       wakeStatus.value = chatText.uploadingDocuments(uiLanguage, pendingDocs.length);
-      const sid = gateway.currentSessionId ?? "shared";
       for (const d of pendingDocs) {
         // A document that did not arrive stops the send: the message is about it. It used to go
         // out without it, the reason passing through the status line and gone before the turn
         // began.
-        const meta = await gateway.persistAttachment(d.file, sid).catch((err: unknown) => { throw namedFailure(d.filename, err); });
+        const meta = await gateway.persistAttachment(d.file, chat).catch((err: unknown) => { throw namedFailure(d.filename, err); });
         attachments.push({
           filename: meta.filename,
           relativePath: meta.relativePath,
@@ -3388,10 +3387,9 @@ async function sendMessage(): Promise<boolean> {
     let imageContext = "";
     if (pendingImages.length > 0) {
       wakeStatus.value = chatText.analysingImages(uiLanguage, pendingImages.length);
-      const sid = gateway.currentSessionId ?? "shared";
       const [dataUrls, stored, analyses] = await Promise.all([
         Promise.all(pendingImages.map(p => fileToDataUrl(p.file))),
-        Promise.all(pendingImages.map(p => gateway.persistAttachment(p.file, sid).catch(() => null))),
+        Promise.all(pendingImages.map(p => gateway.persistAttachment(p.file, chat).catch(() => null))),
         Promise.all(pendingImages.map(p => gateway.analyzeImageFile(p.file).catch((err: unknown) => { throw namedFailure(p.filename, err); }))),
       ]);
       for (let i = 0; i < pendingImages.length; i++) {
@@ -3414,7 +3412,6 @@ async function sendMessage(): Promise<boolean> {
       }).join("\n\n");
     }
 
-    pendingUserMessageId = await gateway.appendPendingUserMessage(displayContent, attachments);
     // Document text is NOT inlined — the runtime retrieves it from engram on demand.
     // When there's no user text, give the turn a short instruction so it isn't empty.
     const docNote = pendingDocs.length > 0 && !trimmedText
@@ -3422,6 +3419,13 @@ async function sendMessage(): Promise<boolean> {
       : "";
     const fullText = [imageContext, trimmedText, docNote].filter(Boolean).join("\n\n");
     wakeStatus.value = "";
+    if (gateway.currentSessionId !== chat) {
+      // Sent into the one on screen, it would also stop the turn that runs there.
+      await gateway.sendIntoLeftChat(chat, fullText, thinkingMode.value, displayContent, attachments);
+      showSteeringNote(chatText.sentIntoLeftChat(uiLanguage));
+      return true;
+    }
+    pendingUserMessageId = await gateway.appendPendingUserMessage(displayContent, attachments);
     await gateway.sendMessage(fullText, thinkingMode.value, displayContent, attachments, { userMessageId: pendingUserMessageId, spoken: voice.spokenMark(trimmedText) });
     return true;
   } catch (error) {
@@ -3435,7 +3439,7 @@ async function sendMessage(): Promise<boolean> {
       pendingDocumentContexts.value = [...pendingDocs, ...pendingDocumentContexts.value];
       attachmentsGivenBack = true;
     }
-    giveBackUnsentText(trimmedText, error, pendingUserMessageId !== undefined);
+    giveBackUnsentText(trimmedText, error, pendingUserMessageId !== undefined, displayContent);
     return false;
   } finally {
     analysing.value = false;
@@ -3443,15 +3447,24 @@ async function sendMessage(): Promise<boolean> {
   }
 }
 
+/** This page was left: its field, and the note under it, are on no screen any more. */
+let pageLeft = false;
+onBeforeUnmount(() => { pageLeft = true; });
+
 /**
  * A send that failed must not take the words with it: the composer was cleared as the send
  * began. They go back unless something new was typed meanwhile, and below that when they are
  * nowhere else. A failure after the message reached the chat is also shown there, as an error
- * under it.
+ * under it. Before that it is said in the corner, with the message (`shown`), when the field is
+ * not on screen: the page was left, or a question of the agent's covers it.
  */
-function giveBackUnsentText(text: string, error: unknown, inChat: boolean): void {
+function giveBackUnsentText(text: string, error: unknown, inChat: boolean, shown = text): void {
   if (text && !(inChat && inputText.value.trim())) appendToComposer(text);
-  showSteeringNote(failureNote(chatText.notSent, error), "error");
+  const why = failureNote(chatText.notSent, error);
+  showSteeringNote(why, "error");
+  if (!inChat && (pageLeft || gateway.pendingInputRequest)) {
+    useNotificationStore().pushLocalNotification({ title: why, message: shown, level: "error", sticky: true });
+  }
 }
 
 /**
@@ -3479,28 +3492,50 @@ async function triggerJob(name: string) {
   await scenesStore.runJob(name);
 }
 
+/** The card stays open for another try: a lost connection ends no question. */
+function tellNotSent(error: unknown): void {
+  const noAccess = forbiddenReason(error instanceof Error ? error.message : String(error));
+  useNotificationStore().pushLocalNotification({
+    title: chatText.answerNotSent(uiLanguage),
+    message: noAccess === null ? chatText.answerNotSentHint(uiLanguage) : chatText.noAccess(uiLanguage, noAccess),
+    level: "warn",
+  });
+}
+const { ready: approvalReady, answer: answerApproval } = useCardAnswer(() => gateway.pendingApproval?.approvalId, tellNotSent);
+const { ready: questionReady, answer: answerQuestion } = useCardAnswer(() => gateway.pendingInputRequest?.inputId, tellNotSent);
+
+// The cards are on this page: elsewhere in the dashboard, what waits is said in the corner.
+onMounted(() => { gateway.chatOnScreen = true; });
+onUnmounted(() => { gateway.chatOnScreen = false; });
+
 async function approveAction(approved: boolean) {
-  if (!gateway.pendingApproval) return;
-  await gateway.respondApproval(gateway.pendingApproval.approvalId, approved);
+  const approval = gateway.pendingApproval;
+  if (approval) await answerApproval(() => gateway.respondApproval(approval.approvalId, approved));
 }
 
-const inputRequestText = ref("");
+// What was typed for a question that was over before they had answered it can still go to the agent, as
+// a message: it goes into the message field, below what stands there.
+const { text: inputRequestText, typed: answerTyped, take: takeAnswer } = useAnswerDraft(
+  () => gateway.pendingInputRequest,
+  () => gateway.openQuestions,
+  // One that is being read may not open after all, and the one before it stays.
+  () => (gateway.currentSessionTranscriptLoading ? null : gateway.currentSessionId),
+  appendToComposer,
+);
 
-async function submitInputChoice(choice: string) {
-  if (!gateway.pendingInputRequest) return;
-  inputRequestText.value = "";
-  await gateway.respondInput(gateway.pendingInputRequest.inputId, choice);
+// A reload would lose what is typed or attached, and cut off who is speaking.
+holdAppUpdate(() => composerHasContent.value || answerTyped.value || multimodalBusy.value || voiceBusy.value);
+
+async function submitInputAnswer(answer: string) {
+  const request = gateway.pendingInputRequest;
+  if (!request || !answer) return;
+  const putBack = takeAnswer(request.inputId);
+  // Not when it did not get through, nor when it came too late.
+  const heard = await answerQuestion(() => gateway.respondInput(request.inputId, answer));
+  if (!heard) putBack();
 }
 
-async function submitInputFreeText() {
-  if (!gateway.pendingInputRequest) return;
-  const answer = inputRequestText.value.trim();
-  if (!answer) return;
-  inputRequestText.value = "";
-  const heard = await gateway.respondInput(gateway.pendingInputRequest.inputId, answer);
-  // Too late to be read: keep what they wrote, so it can still go to the agent as a message.
-  if (!heard && !inputText.value.trim()) inputText.value = answer;
-}
+const submitInputFreeText = () => submitInputAnswer(inputRequestText.value.trim());
 
 // Same IME / Shift+Enter rules as the composer: bare Enter submits, modified
 // Enter inserts a newline (here it'd just lose the keystroke since the input

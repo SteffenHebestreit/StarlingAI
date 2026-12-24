@@ -18,6 +18,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from "vue
 import { useGatewayStore, type ChatMessage, type SpokenMark, type VoiceTiming } from "@/stores/gateway";
 import { useMultimodalStore } from "@/stores/multimodal";
 import { browserLanguage, chatText } from "@/composables/chatText";
+import { turnLanguage, turnText } from "@/composables/turnText";
 import { playEarcon, unlockAudio, webAudioSink, type Earcon } from "./audioOutput";
 import { approvalQuestion, contentWasHeard, type ApprovalQuestion } from "./approvalQuestion";
 import { browserVoice } from "./browserVoice";
@@ -135,6 +136,11 @@ export function useVoice(options: UseVoiceOptions) {
   const micLevel = ref(0);
   const recording = ref<"idle" | "recording" | "processing">("idle");
   const notice = ref("");
+  /** From a turn's start until its answer was read out, or it is clear that nothing is. */
+  const answerDue = ref(false);
+  /** Somebody speaks, or will as soon as the running turn has ended: a reload would cut that off. */
+  const busy = computed(() => conversation.value || recording.value !== "idle" || activity.value !== null || preparingReply.value
+    || (speakEnabled.value && answerDue.value));
 
   const phrases = new PhraseBook();
   const player = new SpeechPlayer({
@@ -408,14 +414,29 @@ export function useVoice(options: UseVoiceOptions) {
   function followTurn(): void {
     if (!gateway.isLoading || !audible()) return;
     turn ??= turnRecord(null);
+    answerDue.value = true;
     stopNarrator();
     narratorTimer = window.setInterval(tickNarrator, 1_000);
   }
 
+  let approverNamed: { of: TurnRecord; approvalId: string } | null = null;
+  /**
+   * Whom the turn waits for, in place of the person: who only listens would not know whom to ask. Once for
+   * each, as soon as it can be said: the wait may have begun before the voice followed this turn.
+   */
+  function nameApprover(current: TurnRecord): void {
+    const awaited = gateway.awaitedApprover;
+    if (!awaited || speechUpdates.value !== "voice" || activity.value || openQuestion()) return;
+    if (approverNamed?.of === current && approverNamed.approvalId === awaited.approvalId) return;
+    approverNamed = { of: current, approvalId: awaited.approvalId };
+    sayProgress({ text: turnText.waitingForApprover(turnLanguage(current.language), awaited.toolName, awaited.approverRoles), kind: "approver" });
+  }
+
   function tickNarrator(): void {
     if (!turn || !audible() || speechUpdates.value === "off" || talk.userHasFloor || telling) return;
+    nameApprover(turn);
     const streaming = gateway.messages.find((message) => message.id === "streaming");
-    const cue = turn.narrator.observe({ now: Date.now(), steps: streaming?.steps ?? [], waitingFor: waitingFor() });
+    const cue = turn.narrator.observe({ now: Date.now(), steps: streaming?.steps ?? [], waitingFor: waitingFor(), held: gateway.awaitedApprover !== null });
     const unread = unreadQuestion();
     if (turn.quiet && cue?.kind !== "needsInput" && !unread) return;
     acknowledge(turn, streaming?.steps?.length ?? 0, cue !== null || unread !== null);
@@ -569,6 +590,7 @@ export function useVoice(options: UseVoiceOptions) {
 
   function onTurnStart(): void {
     turn = turnRecord(spokenMessage);
+    answerDue.value = true;
     spokenMessage = null;
     // A new request: whatever was still being said belongs to the last one.
     stopSpeaking();
@@ -611,7 +633,7 @@ export function useVoice(options: UseVoiceOptions) {
 
   watch(() => gateway.isLoading, (loading, was) => {
     if (loading && !was) onTurnStart();
-    else if (!loading && was) void onTurnEnd();
+    else if (!loading && was) void onTurnEnd().finally(() => { if (!turn) answerDue.value = false; });
   });
 
   watch(() => gateway.currentSessionId, (_id, before) => {
@@ -952,6 +974,7 @@ export function useVoice(options: UseVoiceOptions) {
     lastReply,
     micLevel,
     recording,
+    busy,
     notice,
     approvalBySpeech,
     toggleSpeak,

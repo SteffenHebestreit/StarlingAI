@@ -81,6 +81,22 @@ describe("TurnNarrator", () => {
     ]);
   });
 
+  it("does not say that it is at work while somebody else has to approve, and has its reminders left for the work after that", () => {
+    const narrator = new TurnNarrator(0);
+    const observe = (from: number, to: number, held: boolean, steps: NarratedStep[] = []) => {
+      const said: Array<[number, string]> = [];
+      for (let second = from; second <= to; second += 1) {
+        const cue = narrator.observe({ now: second * 1_000, steps, held });
+        if (cue) said.push([second, cue.kind]);
+      }
+      return said;
+    };
+    expect(observe(0, 299, true)).toEqual([]);
+    // Work beside the wait is news all the same.
+    expect(observe(300, 599, true, [tool("a", "web_search")])).toEqual([[300, "milestone"]]);
+    expect(observe(600, 700, false, [tool("a", "web_search")])).toEqual([[629, "stillWorking"], [689, "stillWorking"]]);
+  });
+
   it("calls the user at once for a question, once per question, and counts the silence from the answer", () => {
     const narrator = new TurnNarrator(0);
     const waiting = (second: number) =>

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { nextTick, reactive, ref } from "vue";
+import { nextTick, reactive, ref, watch } from "vue";
 import type { SpeechTiming } from "./speechPlayer";
 import type { SpokenApproval } from "./approvalQuestion";
 import type { ConversationPhase, Interjection as Kind } from "./voiceConversation";
@@ -87,6 +87,7 @@ function invent() {
     pendingInputRequest: null as null | { inputId: string; question: string; choices?: string[] },
     sessionUserInputs: [] as Array<{ inputId: string }>,
     pendingIntervention: null as null | { reasonCode: string },
+    awaitedApprover: null as null | { approvalId: string; toolName: string; approverRoles: string[] },
     transcripts: {} as Record<string, { text: string; language?: string; confidence?: number }>,
     kind: "message" as Kind,
     /** A verdict that is still to come. */
@@ -742,6 +743,74 @@ describe("lines about the work", () => {
     expect(world.heard).toEqual([]);
   });
 
+  it("name the approver a call waits for, once each, and tell of no work until they have decided", async () => {
+    const t = await talking();
+    await t.say("Bezahl die Rechnung vom Saal");
+    await t.pass(2_000);
+    world.heard.length = 0;
+    t.gateway.awaitedApprover = { approvalId: "r1", toolName: "pay_invoice", approverRoles: ["treasurer"] };
+    await t.pass(270_000);
+    expect(world.heard).toEqual(["Pay invoice, wartet auf die Freigabe durch treasurer …"]);
+    // Their own approval beside it is still announced.
+    t.gateway.pendingApproval = { approvalId: "a1" };
+    await t.pass(1_000);
+    expect(world.heard).toHaveLength(2);
+    t.gateway.pendingApproval = null;
+    t.gateway.awaitedApprover = { approvalId: "r2", toolName: "pay_invoice", approverRoles: ["director"] };
+    await t.pass(20_000);
+    expect(world.heard.slice(2)).toEqual(["Pay invoice, wartet auf die Freigabe durch director …"]);
+    // Decided: from here on the turn works, and says so after a while.
+    t.gateway.awaitedApprover = null;
+    await t.pass(29_000);
+    expect(world.heard).toHaveLength(3);
+    await t.pass(3_000);
+    expect(world.heard.slice(3)).toEqual([expect.stringMatching(/arbeite|dran|dabei/)]);
+  });
+
+  it("name the approver of a wait that began before the voice was on or after an approval of their own, and not once it is over", async () => {
+    const awaited = (approvalId: string) => ({ approvalId, toolName: "pay_invoice", approverRoles: ["treasurer"] });
+    const line = "Pay invoice, wartet auf die Freigabe durch treasurer …";
+    // The page was loaded again in the middle of it.
+    const t = setup({ messages: [{ id: "u-1", role: "user", content: "Bezahl bitte die Rechnung vom Saal" }, { id: "streaming", role: "assistant", content: "", steps: [] }], isLoading: true });
+    t.gateway.awaitedApprover = awaited("r1");
+    await t.pass(30_000);
+    await t.voice.toggleConversation();
+    await t.pass(2_000);
+    expect(world.heard).toEqual([line]);
+
+    world.heard.length = 0;
+    t.gateway.pendingApproval = { approvalId: "a1" };
+    t.gateway.awaitedApprover = awaited("r2");
+    await t.pass(20_000);
+    expect(world.heard).toHaveLength(1);
+    expect(world.heard).not.toContain(line);
+    t.gateway.pendingApproval = null;
+    await t.pass(2_000);
+    expect(world.heard.slice(1)).toEqual([line]);
+
+    // It begins and ends while something is read out.
+    world.heard.length = 0;
+    world.holding.add(STEP);
+    t.gateway.liveProgress = { text: STEP, kind: "step" };
+    await t.pass();
+    t.gateway.awaitedApprover = awaited("r3");
+    await t.pass(3_000);
+    t.gateway.awaitedApprover = null;
+    world.clip!.end();
+    await t.pass(5_000);
+    expect(world.heard).toEqual([STEP]);
+
+    // Only tones were wanted when it began.
+    world.heard.length = 0;
+    t.voice.speechUpdates.value = "tones";
+    t.gateway.awaitedApprover = awaited("r4");
+    await t.pass(5_000);
+    expect(world.heard).toEqual([]);
+    t.voice.speechUpdates.value = "voice";
+    await t.pass(2_000);
+    expect(world.heard).toEqual([line]);
+  });
+
   it("do not follow what they were told of their words with a word that the request was heard", async () => {
     const t = await talking();
     await t.say("Such mir ein Zelt");
@@ -1172,6 +1241,61 @@ it("is called off when the button is pressed again while the browser asks for th
   expect(t.voice.conversation.value).toBe(false);
   expect(world.mic!.closed).toBe(true);
   expect(world.screenOn).toBe(false);
+});
+
+describe("whether somebody speaks, or is about to", () => {
+  it("is so from the start of a turn until its answer was read out, with the replies read aloud", async () => {
+    const t = setup();
+    t.voice.speakEnabled.value = true;
+    await t.pass();
+    expect(t.voice.busy.value).toBe(false);
+    t.gateway.isLoading = true;
+    await t.pass();
+    expect(t.voice.busy.value).toBe(true);
+    // Not for a moment between the end of the turn and the first word of its answer.
+    const seen: boolean[] = [];
+    const watching = watch(t.voice.busy, (busy) => { seen.push(busy); }, { flush: "sync" });
+    world.holding.add("Morgen bleibt es trocken.");
+    await t.answer(PROSE);
+    expect(world.clip?.text).toBe("Morgen bleibt es trocken.");
+    expect(t.voice.busy.value).toBe(true);
+    expect(seen).toEqual([]);
+    world.clip!.end();
+    world.holding.clear();
+    await t.pass(1_000);
+    expect(world.heard.join(" ")).toBe(PROSE);
+    expect(t.voice.busy.value).toBe(false);
+    watching();
+    world.leave();
+  });
+
+  it("ends with a turn that leaves nothing to read, and is no matter while nothing is read aloud", async () => {
+    const t = setup();
+    t.voice.speakEnabled.value = true;
+    t.gateway.isLoading = true;
+    await t.pass();
+    t.gateway.isLoading = false;
+    await t.pass(1_000);
+    expect(t.voice.busy.value).toBe(false);
+    t.voice.speakEnabled.value = false;
+    t.gateway.isLoading = true;
+    await t.pass();
+    expect(t.voice.busy.value).toBe(false);
+    world.leave();
+  });
+
+  it("is so for the whole of a spoken conversation, and while the mic button records", async () => {
+    const t = await talking();
+    expect(t.voice.busy.value).toBe(true);
+    await t.voice.toggleConversation();
+    await t.pass();
+    expect(t.voice.busy.value).toBe(false);
+    void t.voice.startRecording();
+    await t.pass();
+    expect(t.voice.recording.value).toBe("recording");
+    expect(t.voice.busy.value).toBe(true);
+    world.leave();
+  });
 });
 
 it("records nothing after all when the page is left while the browser asks for the mic button's microphone", async () => {

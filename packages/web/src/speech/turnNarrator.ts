@@ -3,7 +3,7 @@
  * nothing until its answer; a longer one names each new kind of work it reaches — at most one line
  * every ten seconds in its first minute and every twenty after that — and, when it has had nothing
  * new to say for a while, that it is still at it. A question or an approval it waits on is announced
- * at once.
+ * at once; while it waits for somebody else's, it does not say that it is at work.
  *
  * Driven by snapshots of the turn's steps and a clock, so it decides without timers of its own.
  */
@@ -84,6 +84,8 @@ export interface NarratorSnapshot {
   steps: readonly NarratedStep[];
   /** What the turn waits on the user for, keyed so each question is announced once. */
   waitingFor?: { key: string; approval: boolean } | null;
+  /** A call of the turn waits for somebody else's approval. */
+  held?: boolean;
 }
 
 export class TurnNarrator {
@@ -95,6 +97,8 @@ export class TurnNarrator {
   private pending: { milestone: Milestone; at: number } | null = null;
   private reminders = 0;
   private waitingKey: string | null = null;
+  /** When it was last seen to wait for somebody else. */
+  private heldAt = 0;
 
   constructor(startedAt: number, options: Partial<NarratorOptions> = {}) {
     this.startedAt = startedAt;
@@ -148,7 +152,8 @@ export class TurnNarrator {
       return { kind: "milestone", milestone };
     }
 
-    const silence = now - (this.lastSpokenAt ?? this.startedAt);
+    if (snapshot.held) this.heldAt = now;
+    const silence = now - Math.max(this.lastSpokenAt ?? this.startedAt, this.heldAt);
     const reminderAfter = this.options.stillWorkingAfterMs * (this.reminders === 0 ? 1 : 2);
     if (silence >= reminderAfter && this.reminders < this.options.maxReminders) {
       this.reminders += 1;

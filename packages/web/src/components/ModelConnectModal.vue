@@ -211,6 +211,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useModelPresetStore, type PresetScope } from "@/stores/modelPreset";
+import { holdAppUpdate } from "@/composables/appUpdate";
 import { confirmAction } from "@/composables/useConfirm";
 import { useEscapeToClose } from "@/composables/useEscapeToClose";
 import { useFocusTrap } from "@/composables/useFocusTrap";
@@ -329,6 +330,8 @@ function close(): void {
 // happen by accident no longer closes it then — a click beside the dialog does nothing, and
 // Escape asks first. The Close and Cancel buttons still close at once.
 const signInUnderway = computed(() => started.value && !connected.value);
+// The provider's tab puts this one in the background, where a waiting new build would load at once.
+holdAppUpdate(() => signInUnderway.value);
 
 function onBackdropClick(): void {
   if (!signInUnderway.value) close();
