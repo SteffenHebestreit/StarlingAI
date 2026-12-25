@@ -145,15 +145,17 @@ export class AvatarPlayer {
    * given again.
    */
   static async create(canvas: HTMLCanvasElement, files: AvatarFiles): Promise<AvatarPlayer | null> {
-    const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, powerPreference: "low-power" });
-    if (!gl) throw new Error("This browser offers no WebGL2");
+    // The context comes last: a browser has only a few, and takes the oldest back for one more.
     const pictures = await decodeAll(files);
+    const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, powerPreference: "low-power" });
     try {
+      if (!gl) throw new Error("This browser offers no WebGL2");
       return new AvatarPlayer(gl, files, pictures);
     } catch (error) {
       // A context that is lost answers every question with nothing, and says that it is lost a task later.
       await new Promise((resolve) => setTimeout(resolve));
-      if (gl.isContextLost()) return null;
+      if (gl?.isContextLost()) return null;
+      gl?.getExtension("WEBGL_lose_context")?.loseContext();
       throw error;
     } finally {
       for (const image of Object.values(pictures) as ImageBitmap[]) image.close();

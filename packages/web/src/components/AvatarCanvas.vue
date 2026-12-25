@@ -10,7 +10,7 @@
  * `ai-state` as OrbCanvas.vue and fills its parent the same way. What stands in the slot is shown
  * where there is no avatar, where it is long in coming, or where this browser cannot draw it.
  */
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { AvatarVoice } from "@/avatar/avatarActor";
 import { AvatarStage } from "@/avatar/avatarStage";
 import { heardNow } from "@/speech/audioOutput";
@@ -30,6 +30,8 @@ const props = defineProps<{
 const emit = defineEmits<{ shown: [shown: boolean] }>();
 
 const gateway = useGatewayStore();
+/** The gateway's address may be corrected while signing in. */
+const folder = computed(() => props.src ?? `${gatewayRestBaseUrl(gateway.wsUrl)}/api/avatar/`);
 const host = ref<HTMLElement | null>(null);
 /** Without an avatar, as far as is known. */
 const absent = ref(false);
@@ -41,7 +43,7 @@ function begin(): void {
   stage?.dispose();
   stage = new AvatarStage({
     host: host.value!,
-    folder: props.src ?? `${gatewayRestBaseUrl(gateway.wsUrl)}/api/avatar/`,
+    folder: folder.value,
     voice: () => (props.voice ?? pageVoice)(),
     onShown: (shown) => {
       absent.value = !shown;
@@ -53,12 +55,13 @@ function begin(): void {
 }
 
 onMounted(begin);
-watch(() => props.src, begin);
+watch(folder, begin);
 watch(() => props.aiState, (state) => { if (stage) stage.state = state; });
 watch(() => props.label, (words) => { if (stage) stage.label = words; });
 onBeforeUnmount(() => stage?.dispose());
 </script>
 
-<style scoped>
-.avatar-canvas { position: relative; width: 100%; height: 100%; }
+<style>
+/* Whoever puts it into a page may give it a size and a place of its own. */
+:where(.avatar-canvas) { position: relative; width: 100%; height: 100%; }
 </style>

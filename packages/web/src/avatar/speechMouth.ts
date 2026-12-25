@@ -96,7 +96,9 @@ class BandLevels {
     const samples = this.stream.read(this.taken, to);
     this.taken = to;
     let [x1, x2, y1, y2] = this.before;
-    for (const x of samples) {
+    for (const sample of samples) {
+      // One that is no number would stay in the filter for good.
+      const x = Number.isFinite(sample) ? sample : 0;
       const y = this.gain * (x - x2) - this.back[0] * y1 - this.back[1] * y2;
       [x2, x1, y2, y1] = [x1, x, y1, y];
       this.energy += y * y;

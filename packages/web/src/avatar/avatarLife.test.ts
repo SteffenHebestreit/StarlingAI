@@ -58,8 +58,7 @@ describe("AvatarLife", () => {
       if (wakesAt <= now) continue;
       // Until then every frame would be the same one.
       const { closed, yaw, pitch, roll, brow } = frames[index]!;
-      const next = frames[index + 1];
-      if (next && next.now < wakesAt) expect(next).toMatchObject({ closed, yaw, pitch, roll, brow });
+      for (const next of frames.slice(index + 1).filter((frame) => frame.now < wakesAt)) expect(next).toMatchObject({ closed, yaw, pitch, roll, brow });
     }
   });
 

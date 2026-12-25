@@ -92,6 +92,13 @@ describe("SpeechMouth", () => {
     expect(mouth.openAt(quieter, 25)).toBeGreaterThan(0.7);
   });
 
+  it.each([Number.NaN, Infinity])("shuts after a clip that has %d among its samples, as after any other", (broken) => {
+    const samples = voice([0.5, 1_200, 0.3], [0.5, 1_200, 0]);
+    samples[4_000] = broken;
+    expect(opening(samples, 0.4)).toBeGreaterThan(0.7);
+    expect(opening(samples, 0.75)).toBe(0);
+  });
+
   it("measures a clip's first word by the clips before it", () => {
     const mouth = new SpeechMouth();
     const quiet = voice([0.5, 1_200, 0.02]);

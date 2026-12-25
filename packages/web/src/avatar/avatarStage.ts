@@ -43,9 +43,9 @@ const RETRY_MS = 30_000;
 // Its foot dissolves into the page.
 const PICTURE = "position:absolute;left:50%;bottom:0;transform:translateX(-50%);pointer-events:none;opacity:0;transition:opacity 260ms ease-out;"
   + "mask-image:linear-gradient(#000 78%,transparent 99%);";
-/** On a ground of its own, to be read on every page. */
-const WORDS = "position:absolute;left:50%;bottom:2%;transform:translateX(-50%);pointer-events:none;max-width:100%;padding:.35em .75em;border-radius:99px;"
-  + "background:rgba(9,16,26,.84);color:#fff;font:600 11px/1.2 system-ui,sans-serif;letter-spacing:.03em;white-space:nowrap;";
+/** On a ground of its own, to be read on every page, in as many lines as they need. */
+const WORDS = "position:absolute;left:50%;bottom:2%;transform:translateX(-50%);pointer-events:none;box-sizing:border-box;width:max-content;max-width:100%;"
+  + "padding:.35em .75em;border-radius:1em;background:rgba(9,16,26,.84);color:#fff;font:600 11px/1.2 system-ui,sans-serif;letter-spacing:.03em;text-align:center;";
 
 export class AvatarStage {
   private readonly actor = new AvatarActor();
@@ -77,8 +77,9 @@ export class AvatarStage {
     this.words.style.cssText = WORDS;
     this.words.hidden = true;
     host.append(this.canvas, this.words);
-    this.inView = new IntersectionObserver(([entry]) => {
-      this.visible = entry!.isIntersecting;
+    // A page that is busy tells of several changes at once, the last one last.
+    this.inView = new IntersectionObserver((entries) => {
+      this.visible = entries.at(-1)!.isIntersecting;
       this.wake();
     });
     this.inView.observe(host);
@@ -201,6 +202,7 @@ export class AvatarStage {
     const { clientWidth, clientHeight } = this.options.host;
     this.side = Math.min(clientWidth, clientHeight);
     this.canvas.style.width = this.canvas.style.height = `${this.side}px`;
+    this.words.style.fontSize = `${Math.max(11, Math.round(this.side / 40))}px`;
     this.wake();
   }
 

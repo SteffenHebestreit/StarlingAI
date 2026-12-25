@@ -780,6 +780,21 @@ describe("heardNow", () => {
     expect(second()).toBe(1);
   });
 
+  it("is silent soon after the clock of a context that says it runs has stopped, as when its loudspeakers are gone, also when the voice is given up", async () => {
+    context.outputLatency = 0.2;
+    const clip = await start(SpeechStream.of(sound(0, 5), RATE));
+    context.pass(1.2 + AHEAD);
+    expect(second()).toBe(1);
+    context.pass(0.2, false);
+    expect(second()).toBe(1);
+    context.pass(0.2, false);
+    expect(heardNow()).toBeNull();
+    context.pass(15, false);
+    await flush();
+    expect(clip.failure).toBe("The sound broke off");
+    expect(heardNow()).toBeNull();
+  });
+
   it("is silent while a voice has run out and the rest of it is still being made", async () => {
     const voice = new SpeechStream(RATE);
     voice.push(sound(0, 1));

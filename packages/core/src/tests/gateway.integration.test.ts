@@ -683,6 +683,7 @@ describe("gateway HTTP bridge", () => {
     // auth disabled (the single-operator default): there are no accounts, so the
     // client must land on the token tab — the endpoint must say so WITHOUT a token.
     writeFileSync(configPath, JSON.stringify({
+      workspacePath: tempDir,
       gateway: { port, jwtSecret: "z".repeat(32) },
       auth: { enabled: false, users: [] },
     }), "utf8");
@@ -706,6 +707,8 @@ describe("gateway HTTP bridge", () => {
       const res = await fetch(`${baseUrl}/api/auth/mode`);
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ authEnabled: false, provider: "builtin" });
+      // So is the avatar, for an interface that shows who speaks before anybody has signed in. This installation has none.
+      expect((await fetch(`${baseUrl}/api/avatar/avatar.json`)).status).toBe(204);
       // OIDC login is refused when the provider isn't 'oidc'.
       const oidc = await fetch(`${baseUrl}/api/auth/oidc/login`, { redirect: "manual" });
       expect(oidc.status).toBe(404);

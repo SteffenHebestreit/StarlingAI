@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { REST, bustView, degreesOf, placeIn, readAvatarMeta, type Box } from "./avatarFormat";
+import { bustView, degreesOf, placeIn, readAvatarMeta, type Box } from "./avatarFormat";
 import { avatarMeta } from "./avatar.fixture";
 
 /** The same avatar with one part of it changed. */
@@ -88,7 +88,7 @@ describe("a state on the avatar's scales", () => {
   });
 
   it("moves the head by the field of its direction only", () => {
-    const state = { ...REST, yaw: 4, pitch: -2, brow: 1 };
+    const state = { open: 0, colour: 0, closed: 0, yaw: 4, pitch: -2, roll: 0, brow: 1 };
     expect(Object.fromEntries(["yaw+", "yaw-", "pitch+", "pitch-", "roll+", "brow"].map((name) => [name, degreesOf(name, state)])))
       .toEqual({ "yaw+": 4, "yaw-": 0, "pitch+": 0, "pitch-": 2, "roll+": 0, brow: 0 });
   });
