@@ -43,8 +43,8 @@ const RETRY_MS = 30_000;
 // Its foot dissolves into the page.
 const PICTURE = "position:absolute;left:50%;bottom:0;transform:translateX(-50%);pointer-events:none;opacity:0;transition:opacity 260ms ease-out;"
   + "mask-image:linear-gradient(#000 78%,transparent 99%);";
-/** On a ground of its own, to be read on every page, in as many lines as they need. */
-const WORDS = "position:absolute;left:50%;bottom:2%;transform:translateX(-50%);pointer-events:none;box-sizing:border-box;width:max-content;max-width:100%;"
+/** On a ground of its own, to be read on every page, in as many lines as they need: also where the page around it keeps its own text in one. */
+const WORDS = "position:absolute;left:50%;bottom:2%;transform:translateX(-50%);pointer-events:none;box-sizing:border-box;width:max-content;max-width:100%;white-space:normal;"
   + "padding:.35em .75em;border-radius:1em;background:rgba(9,16,26,.84);color:#fff;font:600 11px/1.2 system-ui,sans-serif;letter-spacing:.03em;text-align:center;";
 
 export class AvatarStage {
