@@ -50,8 +50,12 @@ describe("loadAvatar", () => {
     expect(asked).toContain("/a/avatar.json");
   });
 
-  it.each([204, 404])("finds none where the server answers %i", async (status) => {
-    answers["avatar.json"] = () => new Response(null, { status });
+  it.each([
+    ["204", () => new Response(null, { status: 204 })],
+    ["404", () => new Response(null, { status: 404 })],
+    ["404 and a page that says so", () => new Response("<!doctype html>", { status: 404, headers: { "content-type": "text/html" } })],
+  ])("finds none where the server answers %s", async (_, answer) => {
+    answers["avatar.json"] = answer;
     expect(await files.loadAvatar(FOLDER)).toBeNull();
     expect(asked).toEqual([`${FOLDER}avatar.json`]);
   });

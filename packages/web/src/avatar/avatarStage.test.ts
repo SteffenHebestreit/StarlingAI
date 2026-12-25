@@ -250,6 +250,17 @@ describe("AvatarStage", () => {
     expect(words().hidden).toBe(true);
   });
 
+  it("keeps these words legible: large in a large place, never too small, and in lines whatever the page around it says", () => {
+    put();
+    const sizes = [[1_200, 900], [300, 300], [2_000, 96]].map(([clientWidth, clientHeight]) => {
+      Object.assign(host, { clientWidth, clientHeight });
+      resized();
+      return words().style.fontSize;
+    });
+    expect(sizes).toEqual(["23px", "11px", "11px"]);
+    expect(words().style.cssText).toContain("white-space:normal");
+  });
+
   it("tells once that there is no avatar, and asks for none again", async () => {
     world.load = async () => null;
     put();
