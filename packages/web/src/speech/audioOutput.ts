@@ -77,6 +77,9 @@ const REFILL_LIMIT_MS = 8_000;
 
 const BROKE_OFF = "The sound broke off";
 
+/** A context's clock that has not moved for so long stands still; most move it a hundred times a second, over Bluetooth every tenth of one. */
+const STILL_MS = 300;
+
 /** The place in a voice that is heard at a moment. */
 export interface HeardNow {
   readonly stream: SpeechStream;
@@ -346,9 +349,17 @@ export const webAudioSink: SpeechSink = {
 /** What the context has played last: late loudspeakers still have its end to come. */
 let before: Stretch | null = null;
 
+/** Where the context's clock was seen last, and since when. */
+let clock = { at: -1, since: 0 };
+
+/** Whether nothing comes out of the context: stopped, by a call on a phone, or without a device, when it says that it runs and its clock stands still. */
+function standsStill({ state, currentTime }: AudioContext): boolean {
+  if (clock.at !== currentTime) clock = { at: currentTime, since: performance.now() };
+  return state !== "running" || performance.now() - clock.since > STILL_MS;
+}
+
 function heardOf(stretch: Stretch | null): HeardNow | null {
-  // A context that was stopped, by a call on a phone, stands still in the middle of a word.
-  if (!stretch || stretch.ctx.state !== "running") return null;
+  if (!stretch || standsStill(stretch.ctx)) return null;
   const { ctx, stream, from, start, end } = stretch;
   // What the context plays now leaves the loudspeakers later, over Bluetooth by a quarter of a second. Safari does not tell.
   const now = ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0);

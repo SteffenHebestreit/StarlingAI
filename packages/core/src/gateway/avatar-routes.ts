@@ -24,7 +24,10 @@ const TYPES: Readonly<Record<string, string>> = {
 /** A plain name: no folder, no dot at the front, nothing that Windows reads as another file (a colon, a short name's tilde, a dot or a space at the end). */
 const NAME = /^[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9_-]+)*\.(?:json|webp|bin)$/i;
 
-/** Every file as it was read last. Nobody signs in here: a thousand readers that stall must not hold a thousand copies. */
+/**
+ * Every file as it was read last. Nobody signs in here: a thousand readers that stall must not hold a thousand copies, nor may a name
+ * in a thousand spellings, which are one file on Windows and macOS.
+ */
 const copies = new Map<string, { tag: string; bytes: Promise<Uint8Array> }>();
 const PIECE = 64 * 1024;
 
@@ -59,10 +62,11 @@ export function registerAvatarRoutes(app: Hono): void {
     const tag = `"${file.size.toString(36)}-${Math.trunc(file.mtimeMs).toString(36)}"`;
     c.header("ETag", tag);
     if (c.req.header("If-None-Match") === tag) return c.body(null, 304);
-    let copy = copies.get(path);
-    if (copy?.tag !== tag) copies.set(path, copy = { tag, bytes: readFile(path) });
+    const key = path.toLowerCase();
+    let copy = copies.get(key);
+    if (copy?.tag !== tag) copies.set(key, copy = { tag, bytes: readFile(path) });
     const bytes = await copy.bytes.catch((error: unknown) => {
-      copies.delete(path);
+      copies.delete(key);
       throw error;
     });
     c.header("Content-Type", TYPES[extname(name).toLowerCase()]!);

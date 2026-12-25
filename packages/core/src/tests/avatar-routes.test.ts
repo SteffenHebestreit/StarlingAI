@@ -1,5 +1,6 @@
 /** The files of an installation's avatar (gateway/avatar-routes.ts), on a bare Hono app. */
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -7,6 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as configLoader from "../config/loader.js";
 import { registerAvatarRoutes } from "../gateway/avatar-routes.js";
 import { PRODUCT } from "../product/index.js";
+
+const said = vi.hoisted(() => vi.fn());
+vi.mock("../logger.js", async (original) => ({ ...(await original<typeof import("../logger.js")>()), childLogger: () => ({ info: said }) }));
+vi.mock("node:fs/promises", async (original) => {
+  const files = await original<typeof import("node:fs/promises")>();
+  return { ...files, readFile: vi.fn(files.readFile) };
+});
 
 const baseConfig = configLoader.getConfig();
 let app: Hono;
@@ -62,6 +70,21 @@ describe("GET /api/avatar/:file", () => {
     expect((await ask("avatar.json")).status).toBe(204);
   });
 
+  it("says in the log where it looked for one, and says it once", async () => {
+    said.mockClear();
+    await ask("avatar.json");
+    await ask("avatar.json");
+    expect(said.mock.calls.map(([{ folder: where }]) => where)).toEqual([folder]);
+  });
+
+  it("reads a file anew that could not be read", async () => {
+    put("avatar.json", "{}");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(readFile).mockRejectedValueOnce(new Error("the disk is busy"));
+    expect((await ask("avatar.json")).status).toBe(500);
+    expect((await ask("avatar.json")).status).toBe(200);
+  });
+
   it("hands a large file out in pieces, and holds no copy of it for a reader that stalls", async () => {
     const large = Uint8Array.from({ length: 300_000 }, (_, at) => at % 251);
     put("flows.bin", large);
@@ -74,6 +97,14 @@ describe("GET /api/avatar/:file", () => {
     expect(pieces[0]!.buffer, "the two read from one copy").toBe(first.value!.buffer);
   });
 
+  it("holds one copy of a file, however its name is spelled", async () => {
+    put("flows.bin", "fields");
+    // Where the disk tells the two names apart, a second one for the same file.
+    try { linkSync(join(folder, "flows.bin"), join(folder, "FLOWS.BIN")); } catch { /* it does not */ }
+    const [one, other] = [await (await ask("flows.bin")).body!.getReader().read(), await (await ask("FLOWS.BIN")).body!.getReader().read()];
+    expect(other.value!.buffer).toBe(one.value!.buffer);
+  });
+
   it.each([
     "..%2Fsecret.json", "%2e%2e%2Fsecret.json", "..%5Csecret.json", "%2e%2e", "avatar.json%00", "avatar.json::$DATA", "avatar.json.", "avatar.json%20",
     ".hidden.json", "notes.txt", "avatar", "AVATAR~1.JSON", "inner%2Favatar.json", "%252e%252e%252Fsecret.json",
@@ -82,6 +113,8 @@ describe("GET /api/avatar/:file", () => {
     for (const own of ["avatar.json", ".hidden.json", "notes.txt", "avatar"]) put(own, "secret");
     mkdirSync(join(folder, "inner"));
     writeFileSync(join(folder, "inner", "avatar.json"), "secret");
+    // Windows opens avatar.json by these names, other disks would have to hold a file that is called so.
+    if (/~|\.$|%20$/.test(name)) put(decodeURIComponent(name), "secret");
     const answer = await ask(name);
     expect(answer.status).toBe(404);
     expect(await answer.text()).not.toContain("secret");

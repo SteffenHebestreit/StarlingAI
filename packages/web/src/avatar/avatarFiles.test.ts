@@ -59,6 +59,7 @@ describe("loadAvatar", () => {
   it.each([
     ["a description that is none", "avatar.json", () => json({ ...avatarMeta(), version: 9 }), "version 9"],
     ["an address the server answers with the app's page", "avatar.json", () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } }), `${FOLDER}avatar.json is not there`],
+    ["a picture for which it does the same", "cutout-eyes.webp", () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } }), `${FOLDER}cutout-eyes.webp is not there`],
     ["a file the server may not read", "avatar.json", () => new Response("", { status: 403 }), "avatar.json: the server answers 403"],
     ["fields that came in part", "flows.bin", () => new Response(new ArrayBuffer(FLOWS - 8)), `flows.bin has ${FLOWS - 8} bytes, not ${FLOWS}`],
     ["a picture that is missing", "cutout-eyes.webp", () => new Response("", { status: 404 }), "cutout-eyes.webp: the server answers 404"],

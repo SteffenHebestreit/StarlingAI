@@ -28,6 +28,8 @@ const broken = (name: string) => (error: unknown): never => {
 async function ask(folder: string, name: string): Promise<Response> {
   const answer = await fetch(folder + encodeURIComponent(name)).catch(broken(name));
   if (answer.status >= 500) throw new AvatarUnreachable(`${name}: the server answers ${answer.status}`);
+  // A web server answers with the app's page for any address it does not know.
+  if (answer.ok && answer.headers.get("content-type")?.includes("html")) throw new Error(`${folder}${name} is not there: the server answers with a page`);
   return answer;
 }
 
@@ -36,8 +38,6 @@ async function load(folder: string): Promise<AvatarFiles | null> {
   // The core says with an empty answer (204) that this installation has none.
   if (description.status === 404 || description.status === 204) return null;
   if (!description.ok) throw new Error(`avatar.json: the server answers ${description.status}`);
-  // A web server answers with the app's page for any address it does not know.
-  if (!description.headers.get("content-type")?.includes("json")) throw new Error(`${folder}avatar.json is not there: the server answers with something else`);
   const meta = readAvatarMeta(JSON.parse(await description.text().catch(broken("avatar.json"))));
 
   const file = async (name: string): Promise<Blob> => {

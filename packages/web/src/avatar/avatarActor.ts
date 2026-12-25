@@ -25,14 +25,18 @@ const NOTHING = 0.02;
 
 const isFace = (voice: AvatarVoice): voice is AvatarFace => voice !== null && typeof voice === "object" && "open" in voice;
 
-/** What an interface says is heard, without what would do harm: a face at rest is silence, a sound without a place in it is not known. */
+/** What an interface says is heard, without what would do harm: a face at rest and a clip that is not there yet are silence, a sound without a place in it is not known. */
 export function heard(voice: AvatarVoice): AvatarVoice {
+  if (!voice || voice === "unknown") return voice;
   if (isFace(voice)) return Object.values(voice).some((value) => Math.abs(value) > NOTHING) ? voice : null;
-  return voice && voice !== "unknown" && !Number.isFinite(voice.second) ? "unknown" : voice;
+  if (!voice.stream) return null;
+  return Number.isFinite(voice.second) ? voice : "unknown";
 }
 
 /** Of the way from shut to open, per second: a voice that is cut off shuts the mouth in a moment, not in one frame. */
 const MOUTH_SPEED = 10;
+/** Of the way from one end to the other, per second, for the rest that a face has added: a head is heavier than a mouth. */
+const LETS_GO = 3;
 /** Between two sentences the avatar stays in its part for so long. */
 const PAUSE_MS = 600;
 
@@ -50,6 +54,8 @@ export class AvatarActor {
   private readonly life: AvatarLife;
   private open = 0;
   private colour = 0;
+  /** What a face adds, and what is left of that after it. */
+  private readonly added = { closed: 0, brow: 0, yaw: 0, pitch: 0, roll: 0 };
   private last: number | null = null;
   private spokeAt = -Infinity;
   /** Since when a voice of unknown sound is heard. */
@@ -86,10 +92,12 @@ export class AvatarActor {
     if (voice && !(face && this.open <= NOTHING)) this.spokeAt = now;
     const speaking = now - this.spokeAt < PAUSE_MS;
     const state = { ...this.life.at(now, speaking ? "speaking" : mood), open: this.open, colour: this.colour };
-    for (const [name, from, to] of face ? ADDED : []) {
-      if (name === "closed" || !this.life.calm) state[name] = within(state[name] + orNone(face![name]), from, to);
+    for (const [name, from, to] of ADDED) {
+      const { added } = this;
+      added[name] = face ? within(orNone(face[name]), from, to) : towards(added[name], 0, LETS_GO * (to - from) * seconds);
+      if (name === "closed" || !this.life.calm) state[name] = within(state[name] + added[name], from, to);
     }
-    this.busy = speaking || face !== null || this.open > 0 || this.colour !== 0;
+    this.busy = speaking || face !== null || this.open > 0 || this.colour !== 0 || Object.values(this.added).some((left) => left !== 0);
     return state;
   }
 

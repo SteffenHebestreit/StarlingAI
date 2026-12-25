@@ -18,7 +18,7 @@ Every public schema field, where it is declared, and how many production files r
 | `adaptive` | packages/core/src/config/schemas/decisions.ts:76 | 15 |
 | `addHosts` | packages/core/src/config/schema.ts:925 | 2 |
 | `admin` | packages/core/src/config/schema.ts:579 | 77 |
-| `after` | packages/core/src/config/schema.ts:1799 | 397 |
+| `after` | packages/core/src/config/schema.ts:1799 | 398 |
 | `agents` | packages/core/src/config/schema.ts:1787 | 229 |
 | `alertmanager` | packages/core/src/config/schema.ts:1387 | 2 |
 | `all` | packages/core/src/config/schema.ts:1558 | 410 |

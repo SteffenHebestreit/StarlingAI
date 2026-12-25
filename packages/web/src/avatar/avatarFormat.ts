@@ -29,8 +29,6 @@ export interface AvatarState {
   brow: number;
 }
 
-export const REST: Readonly<AvatarState> = { open: 0, colour: 0, closed: 0, yaw: 0, pitch: 0, roll: 0, brow: 0 };
-
 /** Left, top, right and bottom in pixels of the picture; right and bottom are outside. */
 export type Box = [left: number, top: number, right: number, bottom: number];
 

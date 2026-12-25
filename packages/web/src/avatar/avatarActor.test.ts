@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SpeechStream } from "../speech/speechStream";
 import { AvatarActor, heard, type AvatarFace, type AvatarVoice } from "./avatarActor";
+import type { AvatarState } from "./avatarFormat";
 
 const RATE = 16_000;
 const FRAME = 1_000 / 30;
@@ -66,6 +67,32 @@ describe("AvatarActor", () => {
     expect(poses({ pitch: 3, brow: 0.5, yaw: 40, closed: 1 }, true).at(-1)).toMatchObject({ pitch: 0, brow: 0, yaw: 0, closed: 1 });
   });
 
+  it("lets go of what a face has added as of the mouth, and rests after it", () => {
+    const actor = new AvatarActor(() => 0.5);
+    const held = act(actor, 0, 1, () => ({ open: 0.3, pitch: 6, roll: 4, brow: 0.6, closed: 0.8 })).at(-1)!;
+    const after = act(actor, 1_000, 0.8, () => null);
+    for (const [name, step] of [["pitch", 2], ["roll", 2], ["brow", 0.12], ["closed", 0.12]] as const) {
+      const way = [held, ...after].map((state) => state[name]);
+      expect(Math.max(...way.slice(1).map((value, index) => Math.abs(value - way[index]!))), `${name} jumps`).toBeLessThan(step);
+      expect(Math.abs(way.at(-1)!), `${name} stays`).toBeLessThan(held[name] / 3);
+    }
+    expect(act(actor, 1_800, 4, () => null).some(({ now, nextAt }) => nextAt > now)).toBe(true);
+  });
+
+  it("holds its head like somebody who speaks while it speaks, and between two sentences", () => {
+    const actor = new AvatarActor(() => 0.5);
+    let now = 0;
+    const tilt = (seconds: number, voice: AvatarVoice) => {
+      let state: AvatarState | null = null;
+      for (const end = now + seconds * 1_000; now < end; now += FRAME) state = actor.at(now, voice, "listening");
+      return Math.abs(state!.roll);
+    };
+    expect(tilt(4, null)).toBeGreaterThan(2);
+    expect(tilt(2, "unknown")).toBeLessThan(1.3);
+    expect(tilt(0.5, null)).toBeLessThan(1.3);
+    expect(tilt(1.5, null)).toBeGreaterThan(2);
+  });
+
   it("nods with a shut mouth without taking itself for speaking", () => {
     const actor = new AvatarActor(() => 0.5);
     let state = actor.at(0, null, "listening");
@@ -73,6 +100,15 @@ describe("AvatarActor", () => {
     // The tilt of somebody who listens; who speaks holds the head straighter.
     expect(Math.abs(state.roll)).toBeGreaterThan(2);
     expect(state.pitch).toBeGreaterThan(3);
+  });
+
+  it("does not rest before it has let go of a nod", () => {
+    // Nothing of its own moves so soon.
+    const actor = new AvatarActor(() => 0.5);
+    act(actor, 0, 0.3, () => ({ open: 0, pitch: 6 }));
+    const after = act(actor, 300, 1, () => null);
+    expect(after.filter(({ now, nextAt }) => nextAt > now).every(({ pitch }) => pitch === 0)).toBe(true);
+    expect(after.at(-1)!.nextAt).toBeGreaterThan(after.at(-1)!.now);
   });
 
   it("stays in its part between two sentences, and needs no drawing once it rests", () => {
@@ -91,6 +127,7 @@ it.each<[string, AvatarVoice, AvatarVoice]>([
   ["a voice whose sound the page never gets", "unknown", "unknown"],
   ["a sound and the place in it", { stream, second: 1 }, { stream, second: 1 }],
   ["a sound without a place in it", { stream, second: Number.NaN }, "unknown"],
+  ["a clip that is not there yet", { stream: null!, second: 0 }, null],
   ["a mouth", { open: 0.3 }, { open: 0.3 }],
   ["a mouth that is shut", { open: 0 }, null],
   ["the level of a silent player", { open: 0.01, colour: 0 }, null],

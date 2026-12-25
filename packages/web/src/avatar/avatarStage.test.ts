@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { avatarMeta } from "./avatar.fixture";
 import type { AvatarVoice } from "./avatarActor";
 import { readAvatarMeta, type AvatarState } from "./avatarFormat";
+import { AvatarLife, type AvatarMood } from "./avatarLife";
 import { SpeechStream } from "../speech/speechStream";
 
 const world = vi.hoisted(() => ({
@@ -41,7 +42,14 @@ const { AvatarUnreachable } = await import("./avatarFiles");
 const { AvatarStage } = await import("./avatarStage");
 type Options = ConstructorParameters<typeof AvatarStage>[0];
 
-class Element extends EventTarget {
+/** How many listeners and observers there are. */
+let watching = 0;
+class Watched extends EventTarget {
+  override addEventListener(...listener: Parameters<EventTarget["addEventListener"]>) { watching += 1; super.addEventListener(...listener); }
+  override removeEventListener(...listener: Parameters<EventTarget["removeEventListener"]>) { watching -= 1; super.removeEventListener(...listener); }
+}
+
+class Element extends Watched {
   style: Record<string, string> = {};
   children: Element[] = [];
   parent: Element | null = null;
@@ -59,7 +67,7 @@ class Element extends EventTarget {
 /** The page: whether it is looked at, and the two that tell the stage of its place. */
 let page: EventTarget & { hidden: boolean; createElement: () => Element };
 let calmer: EventTarget & { matches: boolean };
-let inView: (is: boolean) => void;
+let inView: (...is: boolean[]) => void;
 let resized: () => void;
 let host: Element;
 let shown: boolean[];
@@ -83,8 +91,9 @@ beforeEach(() => {
   // It blinks 4.25 s after the first drawing, moves its head 2.1 s after it and 7 s after that.
   vi.spyOn(Math, "random").mockReturnValue(0.5);
   Object.assign(world, { load: async () => files, decoding: Promise.resolve(), asked: [], voice: null, drawn: [], players: [] });
-  page = Object.assign(new EventTarget(), { hidden: false, createElement: () => new Element() });
-  calmer = Object.assign(new EventTarget(), { matches: false });
+  watching = 0;
+  page = Object.assign(new Watched(), { hidden: false, createElement: () => new Element() });
+  calmer = Object.assign(new Watched(), { matches: false });
   host = new Element();
   shown = [];
   vi.stubGlobal("window", globalThis);
@@ -93,8 +102,16 @@ beforeEach(() => {
   vi.stubGlobal("matchMedia", () => calmer);
   vi.stubGlobal("requestAnimationFrame", (draw: (now: number) => void) => setTimeout(() => draw(performance.now()), 1_000 / 60));
   vi.stubGlobal("cancelAnimationFrame", (frame: number) => clearTimeout(frame));
-  vi.stubGlobal("IntersectionObserver", class { constructor(told: (entries: unknown[]) => void) { inView = (is) => told([{ isIntersecting: is }]); } observe() {} disconnect() { inView = () => {}; } });
-  vi.stubGlobal("ResizeObserver", class { constructor(told: () => void) { resized = told; } observe() {} disconnect() { resized = () => {}; } });
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(told: (entries: unknown[]) => void) { inView = (...is) => told(is.map((isIntersecting) => ({ isIntersecting }))); }
+    observe() { watching += 1; }
+    disconnect() { watching -= 1; }
+  });
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(told: () => void) { resized = told; }
+    observe() { watching += 1; }
+    disconnect() { watching -= 1; }
+  });
 });
 afterEach(() => {
   for (const stage of stages.splice(0)) stage.dispose();
@@ -169,6 +186,16 @@ describe("AvatarStage", () => {
     expect(await drawnIn(200)).toBeGreaterThan(3);
   });
 
+  it("believes the last of what it is told at once of its place, by a page that was busy", async () => {
+    put();
+    inView(false, true);
+    await pass(100);
+    expect(shown).toEqual([true]);
+    inView(true, false);
+    world.voice = "unknown";
+    expect(await drawnIn(1_000)).toBe(0);
+  });
+
   it("is drawn as large as its place, at no more than one and a half pixels to one of the page", async () => {
     vi.stubGlobal("devicePixelRatio", 3);
     put();
@@ -181,19 +208,24 @@ describe("AvatarStage", () => {
     expect(world.drawn.at(-1)!.pixels).toBe(300);
   });
 
-  it("follows what goes on, in the orb's words", async () => {
+  it.each<[string, AvatarMood]>([
+    ["listening", "listening"], ["waiting", "waiting"], ["activity", "working"], ["output", "working"], ["criticalError", "rest"],
+  ])("follows what goes on, in the orb's words: %s", async (word, mood) => {
     const stage = put();
     await pass(100);
     stage.state = "listening";
     await pass(1_500);
-    const { roll } = world.drawn.at(-1)!.state;
-    expect(Math.abs(roll)).toBeGreaterThan(2);
-    stage.state = "criticalError";
+    stage.state = word;
     await pass(2_500);
-    expect(Math.abs(world.drawn.at(-1)!.state.roll), "a word that is none of them is rest").toBeLessThan(1);
+    // The pose of that mood, where chance has no say.
+    const life = new AvatarLife(() => 0.5);
+    life.at(0, mood);
+    const pose = Array.from({ length: 200 }, (_, at) => life.at(4_000 + at * 33, mood))[100]!;
+    const { yaw, pitch, roll } = world.drawn.at(-1)!.state;
+    expect(Math.hypot(yaw - pose.yaw, pitch - pose.pitch, roll - pose.roll)).toBeLessThan(0.3);
   });
 
-  it("holds its head still for a viewer who asked for less movement, from then on", async () => {
+  it("holds its head still for a viewer who asked for less movement, from the beginning or from then on", async () => {
     put();
     await pass(3_500);
     expect(world.drawn.at(-1)!.state.yaw).not.toBe(0);
@@ -201,6 +233,11 @@ describe("AvatarStage", () => {
     tell(calmer, "change");
     await pass(8_000);
     expect(world.drawn.at(-1)!.state.yaw).toBe(0);
+    for (const stage of stages.splice(0)) stage.dispose();
+    world.drawn = [];
+    put();
+    expect(await drawnIn(8_000)).toBeGreaterThan(0);
+    expect(world.drawn.every(({ state }) => state.yaw === 0)).toBe(true);
   });
 
   it("says at its foot what the interface calls it, once it is there", async () => {
@@ -290,10 +327,23 @@ describe("AvatarStage", () => {
   ])("leaves nothing behind when it is taken away %s", async (_, after) => {
     const stage = put();
     await pass(after);
+    expect(watching).toBeGreaterThan(4);
     stage.dispose();
     expect(host.children).toEqual([]);
     expect(world.players[0]!.disposed).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+    expect(watching).toBe(0);
+  });
+
+  it("asks for no files any more once it is taken away", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    world.load = async () => { throw new AvatarUnreachable("avatar.json: the server answers 502"); };
+    const stage = put();
+    await pass(100);
+    stage.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    await pass(60_000);
+    expect(world.asked).toHaveLength(1);
   });
 
   it.each(["its files are on the way", "its pictures are decoded"])("leaves nothing behind when it is taken away while %s", async (when) => {
