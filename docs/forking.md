@@ -39,6 +39,7 @@ list, and two forks of this repo never collide with each other:
 | Config shard | `config/<zone>/<NN>-<slug>[-topic].jsonc` |
 | Workspace overlay | `workspace/<kind>/<NN>-<slug>[-topic].jsonc` |
 | Grouped config | `config/<slug>/…`, `workspace/<slug>/…` |
+| Avatars | `packages/web/public/avatars/<name>/` (upstream ships none, see [avatar.md](avatar.md)) |
 | Compose overlay | `docker-compose.<slug>.yml` |
 | Fork documentation | `docs/<slug>/…` |
 | Anything else at the repo root | declare it in `product.json` `rootAllowlist` |
@@ -118,8 +119,10 @@ Three upstream files forks reliably get wrong, and what to do instead:
   `.env` only), so ship a fork-owned `<slug>.env.example` and declare it in
   `rootAllowlist.files`.
 - **Root `.gitignore`** — upstream-owned. To ignore your renamed state directory,
-  commit a *self-ignoring* `<stateDirName>/.gitignore` containing `*` and
-  `!.gitignore` instead of editing the root file.
+  commit a *self-ignoring* `.gitignore` containing `*` and `!.gitignore` instead of
+  editing the root file. It covers only the folder it is in, so put one into
+  `<stateDirName>/` and one into `workspace/<stateDirName>/`, and if you use
+  `pnpm gateway:dev`, into the same two under `packages/core/`.
 - **`pnpm-lock.yaml`** — generated; never hand-merge it. Upstream marks it
   `-merge` in `.gitattributes`, so resolve conflicts by regenerating:
   `git checkout --theirs pnpm-lock.yaml && pnpm install`.
@@ -303,7 +306,7 @@ Notes:
 - `denyRoles: [...]` refuses the listed roles with 403 and passes everyone
   else on, callers without a token included. Use it to keep a low role off a
   whole prefix without breaking what sits under it: public routes
-  (`/api/product`, `/api/avatar`, `/api/auth/mode`, the OIDC callback), routes that take
+  (`/api/product`, `/api/avatar/*`, `/api/auth/mode`, the OIDC callback), routes that take
   `?token=` or a cookie (served sites, the live-app proxy), and routes that take
   a scoped capability token. It checks every session token a request presents
   (Authorization header, `?token=`, the served-site cookies), so moving the
