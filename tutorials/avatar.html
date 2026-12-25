@@ -167,8 +167,8 @@
     script.onload = script.onerror = function () {
       var there = customElements.get('ai-avatar');
       avatar.querySelector('p').textContent = there
-        ? 'This installation has no avatar yet. docs/avatar.md in the repository says where its files go.'
-        : 'The avatar comes from the dashboard, and there is no answer from ' + dashboard + '.';
+        ? 'There is no avatar to show. docs/avatar.md in the repository says where its files go. If they are there, the browser\'s console says what is wrong.'
+        : 'The avatar comes with the dashboard, and ' + script.src + ' did not load. Only a built dashboard has it, not pnpm dev.';
       if (there) avatar.voice = function () { return heard ? 'unknown' : null; };
     };
     document.head.appendChild(script);
@@ -182,10 +182,11 @@
 
     /** Whether the browser's own voice is heard: the page never gets its sound. */
     var heard = false;
-    document.querySelector('form.avatar-controls').addEventListener('submit', function (event) {
+    var form = document.querySelector('form.avatar-controls');
+    if (!window.speechSynthesis) form.remove();
+    form.addEventListener('submit', function (event) {
       event.preventDefault();
-      if (!window.speechSynthesis) return;
-      var text = event.target.querySelector('input');
+      var text = form.querySelector('input');
       var words = new SpeechSynthesisUtterance(text.value);
       // The sentence that is there is English, one of the reader's own most likely is not.
       words.lang = text.value === text.defaultValue ? 'en' : navigator.language;

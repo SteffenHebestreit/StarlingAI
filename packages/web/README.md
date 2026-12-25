@@ -46,7 +46,7 @@ The Vite dev config proxies `/api` and `/ws` to the gateway at `http://localhost
 ## Build
 
 ```bash
-pnpm build            # runs vue-tsc type-check and vite build
+pnpm build            # runs vue-tsc type-check and vite build, also of dist/ai-avatar.js (docs/avatar.md)
 pnpm preview          # preview the built bundle locally
 pnpm check            # type-check only
 pnpm lint             # eslint

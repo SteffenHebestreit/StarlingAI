@@ -102,6 +102,8 @@ function makeForkOwnedMatcher() {
     if (path === "product.json") return true;
     if (rootFiles.has(path)) return true;
     if (rootDirs.some((d) => path === d || path.startsWith(`${d}/`))) return true;
+    // Upstream ships no avatar, so whatever is here is the fork's, by any name (docs/avatar.md).
+    if (path.startsWith("packages/web/public/avatars/")) return true;
     if (!names.length) return false;
 
     for (const name of names) {
