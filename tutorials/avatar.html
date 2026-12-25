@@ -130,14 +130,18 @@
       <div class="section">
         <div class="section-title">Put it into your interface</div>
         <p>
-          A page of your own takes it as a component, with the same states as the orb. What stands inside is
-          shown where an installation has no avatar:
+          A page of your own takes it as a component, with the same states as the orb. It fills its parent, so
+          the parent needs a height. What stands inside is shown where an installation has no avatar, and has
+          to say as well that this is an AI:
         </p>
         <div class="code-block">
           <div class="code-block-header"><span class="code-lang">vue</span><button class="copy-btn">Copy</button></div>
-          <pre><code>&lt;AvatarCanvas :ai-state="state" label="AI assistant"&gt;
-  &lt;OrbCanvas :ai-state="state" /&gt;
-&lt;/AvatarCanvas&gt;</code></pre>
+          <pre><code>&lt;div class="relative h-96 w-full"&gt;
+  &lt;AvatarCanvas :ai-state="state" label="AI assistant"&gt;
+    &lt;OrbCanvas :ai-state="state" /&gt;
+    &lt;p class="absolute inset-x-0 bottom-2 text-center text-sm"&gt;AI assistant&lt;/p&gt;
+  &lt;/AvatarCanvas&gt;
+&lt;/div&gt;</code></pre>
         </div>
         <p>
           StarlingAI comes without an avatar. <code>docs/avatar.md</code> in the repository says which files
@@ -167,7 +171,7 @@
     script.onload = script.onerror = function () {
       var there = customElements.get('ai-avatar');
       avatar.querySelector('p').textContent = there
-        ? 'There is no avatar to show. docs/avatar.md in the repository says where its files go. If they are there, the browser\'s console says what is wrong.'
+        ? 'There is no avatar to show. docs/avatar.md in the repository says where its files go. If they are there, the browser\'s console or the gateway\'s log says what is wrong.'
         : 'The avatar comes with the dashboard, and ' + script.src + ' did not load. Only a built dashboard has it, not pnpm dev.';
       if (there) avatar.voice = function () { return heard ? 'unknown' : null; };
     };
