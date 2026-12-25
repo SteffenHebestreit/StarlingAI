@@ -303,7 +303,7 @@ Notes:
 - `denyRoles: [...]` refuses the listed roles with 403 and passes everyone
   else on, callers without a token included. Use it to keep a low role off a
   whole prefix without breaking what sits under it: public routes
-  (`/api/product`, `/api/auth/mode`, the OIDC callback), routes that take
+  (`/api/product`, `/api/avatar`, `/api/auth/mode`, the OIDC callback), routes that take
   `?token=` or a cookie (served sites, the live-app proxy), and routes that take
   a scoped capability token. It checks every session token a request presents
   (Authorization header, `?token=`, the served-site cookies), so moving the
@@ -481,6 +481,8 @@ region) go in `shellComponents`: the app shell keeps them mounted whatever
 page is open, each behind its own error boundary — see
 [the web extensions README](../packages/web/src/extensions/README.md).
 Branding (name/tagline/accent) comes from `GET /api/product` automatically.
+A page of yours can show the core's orb (`components/OrbCanvas.vue`), or an
+avatar in its place ([avatar.md](avatar.md)).
 
 ### 5. Add workspace content
 

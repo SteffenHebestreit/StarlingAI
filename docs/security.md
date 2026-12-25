@@ -426,6 +426,7 @@ That check leaves `/api` to its router, so a proxy of your own that forwards pat
 - [ ] Use `dmPolicy: "pairing"` or `"allowlist"` on all channels — never leave channels `"open"` in production
 - [ ] Mount `/data` as a named Docker volume with restricted host permissions
 - [ ] Do not expose ports 8765 or 5432 to the public internet — reverse proxy with TLS
+- [ ] Keep only the avatar's own files in `workspace/.starlingai/avatar/` ([avatar.md](avatar.md)): `/api/avatar/` hands out every `.json`, `.webp` and `.bin` in there without a token
 - [ ] Prefer publishing only the web entrypoint on port 3001 and let its Nginx proxy forward `/api` and `/ws` to the gateway
 - [ ] Keep every proxy's temp files off disk: the web container's `/var/cache/nginx` is a tmpfs ([above](#dashboard-proxy-no-request-data-on-disk)), and a TLS proxy in front needs the same
 - [ ] If nothing calls the deprecated `POST /a2a/agents/:name`, set `a2a.legacyAgentRoute: false`

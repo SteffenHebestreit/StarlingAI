@@ -159,3 +159,11 @@ What that leaves to the page:
 
 A `nav` entry for a bare page leads out of the dashboard with no way back; add
 one only if that is what you want.
+
+## The orb, or an avatar in its place
+
+`components/OrbCanvas.vue` draws the orb of the chat on any page: give it the
+state (`ai-state="listening"`) and a parent with a size.
+`components/AvatarCanvas.vue` takes the same state and shows an avatar instead,
+whose mouth follows the voice. `docs/avatar.md` has its props and says where the
+avatar's files go.

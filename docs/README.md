@@ -36,6 +36,7 @@ Derived from code at build time — **do not edit by hand.** Regenerate with `pn
 |-----|----------------|
 | [channel-setup.md](channel-setup.md) | Step-by-step channel configuration |
 | [forking.md](forking.md) | Forking / self-hosting the project |
+| [avatar.md](avatar.md) | An avatar in place of the orb, for an interface of your own |
 | [fork-boilerplate-plan.md](fork-boilerplate-plan.md) | Boilerplate plan for a downstream fork |
 
 ## Architecture decision records (`adr/`)
