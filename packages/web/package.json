@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "vue-tsc --noEmit && vite build && vite build -c vite.avatar.config.ts",
     "preview": "vite preview",
     "check": "vue-tsc --noEmit",
     "test": "vitest run",

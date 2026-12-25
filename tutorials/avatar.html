@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Avatar — StarlingAI</title>
+  <link rel="stylesheet" href="assets/style.css" />
+  <style>
+    .avatar-frame {
+      height: min(460px, 62vh, 100vw);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: radial-gradient(circle at 50% 35%, var(--surface2), var(--bg) 75%);
+      overflow: hidden;
+    }
+    .avatar-frame ai-avatar { display: block; height: 100%; }
+    .avatar-frame ai-avatar p {
+      display: grid; place-content: center; height: 100%; margin: 0; padding: 0 2rem;
+      text-align: center; color: var(--muted);
+    }
+    .avatar-frame:has(ai-avatar:not([shown])) ~ .avatar-controls { visibility: hidden; }
+    .avatar-controls { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .85rem; }
+    .avatar-controls input {
+      flex: 1 1 16rem; min-width: 0; padding: .5rem .75rem; font: inherit;
+      color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    }
+    .avatar-controls button {
+      padding: .5rem .9rem; font: inherit; font-size: .88rem; cursor: pointer;
+      color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    }
+    .avatar-controls button:hover, .avatar-controls button[aria-pressed="true"] { border-color: var(--primary); }
+    .avatar-controls button[aria-pressed="true"] { background: var(--surface2); }
+  </style>
+</head>
+<body>
+<div class="sidebar-overlay"></div>
+
+<div class="layout">
+  <!-- ── Sidebar ─────────────────────────────────────────── -->
+  <aside class="sidebar">
+    <div class="sidebar-logo">
+      <img class="logo-icon logo-icon-image" src="assets/swarmLogo.svg" alt="StarlingAI logo" />
+      <a href="index.html">StarlingAI</a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-section">
+        <div class="nav-section-title">Getting Started</div>
+        <a class="nav-link" href="index.html"><span class="nav-icon">🏠</span> Overview</a>
+        <a class="nav-link" href="setup.html"><span class="nav-icon">🔧</span> Project Setup</a>
+      </div>
+      <div class="nav-section">
+        <div class="nav-section-title">Configuration</div>
+        <a class="nav-link" href="agents.html"><span class="nav-icon">🤖</span> Agents</a>
+        <a class="nav-link" href="scenes.html"><span class="nav-icon">🎬</span> Scenes</a>
+        <a class="nav-link" href="multimodal.html"><span class="nav-icon">🎙️</span> Multimodal</a>
+        <a class="nav-link" href="document-rag.html"><span class="nav-icon">📚</span> Document RAG</a>
+        <a class="nav-link" href="pentest.html"><span class="nav-icon">🔐</span> Pentest</a>
+        <a class="nav-link active" href="avatar.html"><span class="nav-icon">🙂</span> Avatar</a>
+      </div>
+      <div class="nav-section">
+        <div class="nav-section-title">Channels</div>
+        <a class="nav-link" href="channels/index.html"><span class="nav-icon">📡</span> All Channels</a>
+        <a class="nav-link nav-indent" href="channels/telegram.html"><span class="nav-icon">✈️</span> Telegram</a>
+        <a class="nav-link nav-indent" href="channels/slack.html"><span class="nav-icon">💬</span> Slack</a>
+        <a class="nav-link nav-indent" href="channels/discord.html"><span class="nav-icon">🎮</span> Discord</a>
+        <a class="nav-link nav-indent" href="channels/whatsapp.html"><span class="nav-icon">📱</span> WhatsApp</a>
+        <a class="nav-link nav-indent" href="channels/email.html"><span class="nav-icon">📧</span> Email</a>
+      </div>
+    </nav>
+  </aside>
+
+  <!-- ── Main ────────────────────────────────────────────── -->
+  <div class="main">
+    <header class="topbar">
+      <button class="hamburger" aria-label="Toggle sidebar">☰</button>
+      <nav class="breadcrumb">
+        <a href="index.html">Home</a>
+        <span class="sep">›</span>
+        <span class="current">Avatar</span>
+      </nav>
+    </header>
+
+    <div class="content">
+      <!-- Hero -->
+      <div class="page-hero">
+        <h1>🙂 Avatar</h1>
+        <p class="tagline">A face for an interface of your own, in the place where StarlingAI's chat has its orb.</p>
+      </div>
+
+      <!-- Showcase -->
+      <div class="section">
+        <div class="avatar-frame">
+          <ai-avatar label="AI assistant"><p></p></ai-avatar>
+        </div>
+        <div class="avatar-controls" role="group" aria-label="What the avatar is doing">
+          <button type="button" data-state="default" aria-pressed="true">At rest</button>
+          <button type="button" data-state="listening" aria-pressed="false">Listening</button>
+          <button type="button" data-state="activity" aria-pressed="false">Working</button>
+          <button type="button" data-state="waiting" aria-pressed="false">Waiting for you</button>
+        </div>
+        <form class="avatar-controls">
+          <input type="text" aria-label="What the avatar says" value="Good morning. I am an AI assistant. What can I do for you?" />
+          <button type="submit">Say it</button>
+        </form>
+      </div>
+
+      <!-- What it is for -->
+      <div class="section">
+        <div class="section-title">What it is for</div>
+        <p>
+          StarlingAI's own chat keeps the orb. When you build an interface of your own, a reception desk or a
+          kiosk for example, an avatar can stand there instead. It blinks and moves its head, you can tell
+          whether it listens, works or waits for an answer, and its mouth follows the voice. The browser draws
+          all of that from a few pictures. No model runs for it.
+        </p>
+        <p>
+          Here it speaks with your browser's own voice. That voice never lets a page hear its sound, so the
+          mouth only keeps the pace of speech. With StarlingAI's speech service it follows the sound itself.
+        </p>
+        <div class="callout">
+          <div class="callout-icon">💡</div>
+          <div class="callout-body">
+            People have to know that they are talking to an AI, and a face makes that easy to forget. This is
+            why the avatar has a line at its foot that says so. You choose the words.
+          </div>
+        </div>
+      </div>
+
+      <!-- How to use it -->
+      <div class="section">
+        <div class="section-title">Put it into your interface</div>
+        <p>
+          A page of your own takes it as a component, with the same states as the orb. What stands inside is
+          shown where an installation has no avatar:
+        </p>
+        <div class="code-block">
+          <div class="code-block-header"><span class="code-lang">vue</span><button class="copy-btn">Copy</button></div>
+          <pre><code>&lt;AvatarCanvas :ai-state="state" label="AI assistant"&gt;
+  &lt;OrbCanvas :ai-state="state" /&gt;
+&lt;/AvatarCanvas&gt;</code></pre>
+        </div>
+        <p>
+          StarlingAI comes without an avatar. <code>docs/avatar.md</code> in the repository says which files
+          one consists of, where they go, and how it follows a voice of your own.
+        </p>
+      </div>
+
+      <footer class="site-footer" style="margin-top:2rem;padding:1rem 0;border-top:1px solid var(--border);">
+        <a href="pentest.html" style="color:var(--muted);">← Pentest</a>
+        <a href="channels/index.html" style="color:var(--primary);">Next: Channels →</a>
+      </footer>
+    </div>
+  </div>
+</div>
+
+<script src="assets/app.js"></script>
+<script>
+  (function () {
+    'use strict';
+    var avatar = document.querySelector('ai-avatar');
+    var buttons = Array.from(document.querySelectorAll('[data-state]'));
+
+    // The dashboard has both the script and the avatar's files. It runs beside this page.
+    var dashboard = 'http://' + (location.hostname || 'localhost') + ':3001';
+    var script = document.createElement('script');
+    script.src = dashboard + '/ai-avatar.js';
+    script.onload = script.onerror = function () {
+      var there = customElements.get('ai-avatar');
+      avatar.querySelector('p').textContent = there
+        ? 'This installation has no avatar yet. docs/avatar.md in the repository says where its files go.'
+        : 'The avatar comes from the dashboard, and there is no answer from ' + dashboard + '.';
+      if (there) avatar.voice = function () { return heard ? 'unknown' : null; };
+    };
+    document.head.appendChild(script);
+
+    buttons.forEach(function (button) {
+      button.addEventListener('click', function () {
+        avatar.setAttribute('state', button.dataset.state);
+        buttons.forEach(function (one) { one.setAttribute('aria-pressed', String(one === button)); });
+      });
+    });
+
+    /** Whether the browser's own voice is heard: the page never gets its sound. */
+    var heard = false;
+    document.querySelector('form.avatar-controls').addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (!window.speechSynthesis) return;
+      var text = event.target.querySelector('input');
+      var words = new SpeechSynthesisUtterance(text.value);
+      // The sentence that is there is English, one of the reader's own most likely is not.
+      words.lang = text.value === text.defaultValue ? 'en' : navigator.language;
+      words.onstart = function () { heard = true; };
+      words.onend = words.onerror = function () { heard = false; };
+      speechSynthesis.cancel();
+      speechSynthesis.speak(words);
+    });
+  })();
+</script>
+</body>
+</html>
