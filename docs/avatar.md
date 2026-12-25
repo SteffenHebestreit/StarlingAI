@@ -10,14 +10,18 @@ No avatar comes with this repository. This is about how to use one you have.
 
 ```vue
 <script setup lang="ts">
+import { ref } from "vue";
 import AvatarCanvas from "@/components/AvatarCanvas.vue";
 import OrbCanvas from "@/components/OrbCanvas.vue";
+
+const state = ref("default"); // your interface sets it: listening, activity, output or waiting
 </script>
 
 <template>
   <div class="relative h-96 w-full">
     <AvatarCanvas :ai-state="state" label="AI assistant">
       <OrbCanvas :ai-state="state" />
+      <p class="absolute inset-x-0 bottom-2 text-center text-sm">AI assistant</p>
     </AvatarCanvas>
   </div>
 </template>
@@ -28,7 +32,7 @@ It fills its parent, which needs a height for that (a `min-height` is not enough
 | Prop | What it does |
 |------|--------------|
 | `ai-state` | What goes on, in the orb's words. `listening`: it tilts its head. `activity` and `output`: it looks down, as at its work. `waiting`: it raises its brows. At any other word it rests. The mouth follows the voice and not this, `speaking` included |
-| `label` | What stands at its foot: that this is an AI. People who talk to one have to be told so at the first contact at the latest (EU AI Act, Article 50), and a face makes that easy to forget. That is why this prop is required. The line comes and goes with the avatar, so what you put inside the component has to say it as well. Leave it empty only where your page says it in another place |
+| `label` | What stands at its foot: that this is an AI. People who talk to one have to be told so at the first contact at the latest (EU AI Act, Article 50), and a face makes that easy to forget. That is why this prop is required. The line comes and goes with the avatar, so what you put inside the component has to say it as well, like the `<p>` above. Leave it empty only where your page says it in another place |
 | `src` | The address of the folder with the avatar's files. Without it: the avatar of the installation |
 | `voice` | What is heard right now, where your interface speaks with a voice of its own |
 
@@ -36,7 +40,7 @@ It fills its parent, which needs a height for that (a `min-height` is not enough
 
 ### The mouth
 
-Without `voice` the avatar follows what the page plays through `src/speech/` (`webAudioSink` and `browserVoice`). It opens the mouth by how loud the voice is between 700 and 2000 Hz, where open vowels are. This fits the rhythm of any language, but it does not form the shapes of single sounds.
+Without `voice` the avatar follows what the page plays through `src/speech/`. With `webAudioSink` it opens the mouth by how loud the voice is between 700 and 2000 Hz, where open vowels are. This fits the rhythm of any language, but it does not form the shapes of single sounds. With `browserVoice`, whose sound no page gets, the mouth only keeps the pace of speech.
 
 An interface that has its own player passes in a function. The avatar asks it with every drawing:
 
@@ -88,13 +92,13 @@ The format is *picture-avatar*, version 1. The tool that makes such files is not
 
 A box is `[left, top, right, bottom]` in pixels of the picture; `right` and `bottom` are the first ones outside. File names are plain names in the same folder: the letters a to z, digits, `-`, `_` and dots, beginning with a letter or a digit. The gateway hands out only `.json`, `.webp` and `.bin`, so the pictures are WebP there.
 
-| Field | What it says |
-|-------|--------------|
+| Key | What it says |
+|-----|--------------|
 | `picture` | The avatar at rest, and its width and height in pixels. The page shows a square: all of a square picture, else the part round the head and below it |
 | `head` | The box of the head, from the top of the hair to the collar |
 | `mouth`, `eyes` | `box` is the part of the picture that changes. The file is a grid of `columns` × `rows` tiles without gaps, each as large as the box; the eyes have one row. `open` and `closed` say what the columns show, from 0 (shut lips, open eyes) up to 1. `colour` says it for the rows, from round lips (-1) to wide ones (1), and one row is 0 |
 | `feather` | Over how many pixels a mouth or an eye fades into the picture at the edge of its box |
-| `flows` | `names` are the fields in `file`, in their order; all seven are needed. `box` is the part of the picture they cover, `step` the pixels from one sample to the next, `size` the samples across and down: the box divided by `step`, rounded up |
+| `flows` | How the picture bends when the head or the brows move: one field for each movement. `names` are the fields in `file`, in their order; all seven are needed. `box` is the part of the picture they cover, `step` the pixels from one sample to the next, `size` the samples across and down: the box divided by `step`, rounded up |
 | `cutout` | Optional: the same three pictures without their backdrop, `{ "picture": "cutout.webp", "mouth": "cutout-mouth.webp", "eyes": "cutout-eyes.webp" }`. The page shows these where there are some, and the avatar then stands on the page's own ground. The opaque ones are not read then and need not be there |
 
 - **The pictures.** The page adds to the picture how a tile differs from the one at rest. So the first tile of the eyes, and the first one in the row of mouths whose `colour` is 0, have to show the same as the picture.
