@@ -56,6 +56,7 @@ class FakeContext {
   currentTime = 0;
   sampleRate = RATE;
   baseLatency = 0;
+  outputLatency: number | undefined;
   destination = {};
   suspend = vi.fn();
   sources: FakeSource[] = [];
@@ -157,12 +158,15 @@ vi.stubGlobal("window", {
   setTimeout: (run: () => void, ms: number) => setTimeout(run, ms),
   clearTimeout: (timer: ReturnType<typeof setTimeout>) => { clearTimeout(timer); },
 });
-const { EARCONS, audioContext, playEarcon, unlockAudio, webAudioSink: sink } = await import("./audioOutput");
+const { EARCONS, audioContext, heardNow, playEarcon, unlockAudio, webAudioSink: sink } = await import("./audioOutput");
 
+/** When a test begins, on a clock that never goes back: what was heard last would be heard once more. */
+let begin = 0;
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
   tasks.length = 0;
-  Object.assign(context, { sources: [], state: "running", currentTime: 100, decoding: Promise.resolve(), silence: 0, tellsEnds: true, baseLatency: 0 });
+  begin = Math.ceil(context.currentTime) + 100;
+  Object.assign(context, { sources: [], state: "running", currentTime: begin, decoding: Promise.resolve(), silence: 0, tellsEnds: true, baseLatency: 0, outputLatency: undefined });
 });
 let playing: AbortController[] = [];
 afterEach(async () => {
@@ -411,7 +415,7 @@ describe("webAudioSink", () => {
     await start(SpeechStream.of(sound(0, 30), RATE));
     context.pass(31);
     slow.mockRestore();
-    expect(context.sources[0]!.begin).toBe(100_070);
+    expect(context.sources[0]!.begin).toBe(begin * RATE + 70);
     expect(context.heard).toEqual([[0, 30]]);
   });
 });
@@ -509,7 +513,7 @@ describe("a clip that is still being made", () => {
   it("is started so far ahead that a context which plays in large blocks is not late", async () => {
     context.baseLatency = 0.05;
     await start();
-    expect(context.sources[0]!.begin).toBe(100_070);
+    expect(context.sources[0]!.begin).toBe(begin * RATE + 70);
   });
 
   it("is given up when no more of it comes, and tells how far it came of what was expected, and the silence", async () => {
@@ -684,6 +688,109 @@ describe("a clip that is still being made", () => {
     stream.push(sound(1, 3));
     context.pass(20);
     expect(context.heard).toEqual([[0, 1]]);
+  });
+});
+
+describe("heardNow", () => {
+  const second = () => (heardNow() ? Math.round(heardNow()!.second * 100) / 100 : null);
+
+  it("tells which second of which voice is heard, and nothing while none is", async () => {
+    expect(heardNow()).toBeNull();
+    const voice = SpeechStream.of(sound(0, 5), RATE);
+    await start(voice);
+    // Handed over, and not heard yet.
+    expect(heardNow()).toBeNull();
+    context.pass(AHEAD);
+    expect(second()).toBe(0);
+    context.pass(1.5);
+    expect(second()).toBe(1.5);
+    expect(heardNow()!.stream).toBe(voice);
+    sink.pause();
+    expect(heardNow()).toBeNull();
+    context.pass(3);
+    sink.resume();
+    context.pass(0.5 + AHEAD);
+    // It goes on a moment before the place it was held at.
+    expect(second()).toBe(1.6);
+    context.pass(3.5);
+    expect(heardNow()).toBeNull();
+    await flush();
+    expect(heardNow()).toBeNull();
+  });
+
+  it("is silent once the last sound is out, before the browser has told so", async () => {
+    context.tellsEnds = false;
+    await start(SpeechStream.of(sound(0, 1), RATE));
+    context.pass(0.9 + AHEAD);
+    expect(second()).toBe(0.9);
+    context.pass(0.2);
+    expect(heardNow()).toBeNull();
+  });
+
+  it("counts from the clip's own beginning, whose silence is left out", async () => {
+    context.silence = 0.6;
+    await start();
+    context.pass(0.25 + AHEAD);
+    expect(second()).toBe(0.75);
+  });
+
+  it.each([["loudspeakers that say how late they are", { outputLatency: 0.2 }], ["a browser that knows only its own delay", { baseLatency: 0.2 }]])(
+    "tells what has left the loudspeakers, with %s", async (_, latency) => {
+      Object.assign(context, latency);
+      await start();
+      const begun = AHEAD + context.baseLatency;
+      context.pass(begun + 0.1);
+      expect(heardNow()).toBeNull();
+      context.pass(1.1);
+      expect(second()).toBe(1);
+    });
+
+  it("goes on over late loudspeakers until the last sound has left them", async () => {
+    context.outputLatency = 0.25;
+    await start(SpeechStream.of(sound(0, 1), RATE));
+    context.pass(1 + AHEAD);
+    await flush();
+    expect(second()).toBe(0.75);
+    context.pass(0.2);
+    expect(second()).toBe(0.95);
+    context.pass(0.1);
+    expect(heardNow()).toBeNull();
+  });
+
+  it("does so when the voice is held, and tells nothing of what was never played", async () => {
+    context.outputLatency = 0.25;
+    await start(SpeechStream.of(sound(0, 5), RATE));
+    context.pass(2 + AHEAD);
+    sink.pause();
+    context.pass(0.2);
+    expect(second()).toBe(1.95);
+    context.pass(0.1);
+    expect(heardNow()).toBeNull();
+    sink.resume();
+    context.pass(0.25 + AHEAD);
+    expect(second()).toBe(1.6);
+  });
+
+  it("is silent while the context stands still, as during a call on a phone, and goes on with it", async () => {
+    await start(SpeechStream.of(sound(0, 5), RATE));
+    context.pass(1 + AHEAD);
+    context.state = "interrupted";
+    expect(heardNow()).toBeNull();
+    context.state = "running";
+    expect(second()).toBe(1);
+  });
+
+  it("is silent while a voice has run out and the rest of it is still being made", async () => {
+    const voice = new SpeechStream(RATE);
+    voice.push(sound(0, 1));
+    await start(voice);
+    context.pass(0.5 + AHEAD);
+    expect(second()).toBe(0.5);
+    context.pass(1);
+    expect(heardNow()).toBeNull();
+    voice.push(sound(1, 3));
+    context.pass(0.5 + AHEAD);
+    expect(second()).toBe(1.5);
   });
 });
 

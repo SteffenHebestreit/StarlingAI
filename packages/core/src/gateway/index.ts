@@ -34,6 +34,7 @@ import { registerAccountRoutes } from "./account-routes.js";
 import { registerAccountMigrationRoutes } from "./account-migration-routes.js";
 import { registerSecurityConfigRoutes } from "./security-config-routes.js";
 import { registerVoiceRoutes } from "./voice-routes.js";
+import { registerAvatarRoutes } from "./avatar-routes.js";
 import { registerCheckpointRoutes } from "./checkpoint-routes.js";
 import { mountFederationRoutes } from "./federation-router.js";
 import { registerHealthRoutes } from "./routes/health.js";
@@ -3146,6 +3147,9 @@ export function createGateway() {
 
   // ── Voice conversation: what was said over the assistant, and how long an exchange took ─────
   registerVoiceRoutes(app);
+
+  // ── The avatar that an interface of one's own can show in place of the orb ─────
+  registerAvatarRoutes(app);
 
   // ── Site credentials + guardrails config routes — extracted to ./security-config-routes.ts ──
   registerSecurityConfigRoutes(app);

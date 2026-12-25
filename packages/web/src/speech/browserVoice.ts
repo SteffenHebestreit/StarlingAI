@@ -31,6 +31,8 @@ interface Speaking {
   before: number;
   /** Where in the current piece the last word began. */
   at: number;
+  /** Whether it is heard: a browser takes a moment to begin. */
+  sounding: boolean;
   paused: boolean;
   /** Cuts the utterance short. */
   interrupt: () => void;
@@ -39,6 +41,9 @@ interface Speaking {
 }
 
 let speaking: Speaking | null = null;
+
+/** Whether the browser's voice is heard at this moment. */
+export const browserVoiceSounds = (): boolean => speaking?.sounding ?? false;
 
 /** Speaks one piece from its character `at` on; resolves when it ends, is interrupted, or `signal` aborts; rejects when it cannot be said. */
 function speakPiece(piece: string, language: string, state: Speaking, signal: AbortSignal): Promise<"ended" | "interrupted"> {
@@ -52,9 +57,14 @@ function speakPiece(piece: string, language: string, state: Speaking, signal: Ab
     if (voice) utterance.voice = voice;
     let finished = false;
     let watchdog: number | undefined;
+    const begins = () => { if (!finished) state.sounding = true; };
+    // Where the browser tells neither of its beginning nor of a word, it counts as heard after a second.
+    const untold = window.setTimeout(begins, 1_000);
     const finish = (how: "ended" | "interrupted" | Error) => {
       if (finished) return;
       finished = true;
+      state.sounding = false;
+      window.clearTimeout(untold);
       window.clearTimeout(watchdog);
       signal.removeEventListener("abort", interrupt);
       state.interrupt = () => undefined;
@@ -75,12 +85,14 @@ function speakPiece(piece: string, language: string, state: Speaking, signal: Ab
         synth.cancel();
       }, 4_000 + spokenLength(rest, language) * 120);
     };
+    utterance.onstart = begins;
     utterance.onend = () => finish("ended");
     // "not-allowed" before the page was clicked, a voice that is gone: nothing was said. Cut short by
     // somebody else's cancel(), the utterance is over like any other.
     utterance.onerror = ({ error }) => finish(error === "interrupted" || error === "canceled" ? "ended" : new Error(`The browser's voice failed: ${error}`));
     utterance.onboundary = ({ charIndex }) => {
       if (finished) return;
+      begins();
       state.at = from + charIndex;
       watch(text.slice(charIndex));
     };
@@ -100,6 +112,7 @@ export const browserVoice: FallbackVoice = {
       total: pieces.reduce((sum, piece) => sum + piece.length, 0),
       before: 0,
       at: 0,
+      sounding: false,
       paused: false,
       interrupt: () => undefined,
       wake: () => undefined,

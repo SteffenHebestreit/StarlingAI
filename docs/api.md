@@ -53,6 +53,12 @@ Scene webhooks are the main exception: `POST /api/scenes/:name/run` can authenti
 
 ## REST Endpoints
 
+### Avatar
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET` | `/api/avatar/:file` | a file of the avatar that an interface of one's own can show ([avatar.md](avatar.md)), from the workspace's state folder. No token, and readable by a page on any origin. `avatar.json` answers `204` where the installation has no avatar, any other file `404` |
+
 ### Live App Proxy
 
 | Method | Path | Notes |
