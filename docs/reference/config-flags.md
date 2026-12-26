@@ -11,7 +11,7 @@ Every public schema field, where it is declared, and how many production files r
 | `a2a` | packages/core/src/config/schema.ts:609 | 23 |
 | `accessKeyId` | packages/core/src/config/schema.ts:669 | 2 |
 | `accessToken` | packages/core/src/config/schemas/channels.ts:51 | 10 |
-| `account` | packages/core/src/config/schemas/channels.ts:71 | 195 |
+| `account` | packages/core/src/config/schemas/channels.ts:71 | 196 |
 | `acquireTimeoutMs` | packages/core/src/config/schema.ts:2072 | 1 |
 | `action` | packages/core/src/config/schema.ts:1802 | 113 |
 | `activeModelPreset` | packages/core/src/config/schema.ts:2105 | 3 |
@@ -343,7 +343,7 @@ Every public schema field, where it is declared, and how many production files r
 | `minSamples` | packages/core/src/config/schemas/decisions.ts:80 | 6 |
 | `minStepsToAuthor` | packages/core/src/config/schema.ts:1842 | 2 |
 | `minVramMb` | packages/core/src/config/schema.ts:1065 | 1 |
-| `mode` | packages/core/src/config/schema.ts:681 | 173 |
+| `mode` | packages/core/src/config/schema.ts:681 | 174 |
 | `model` | packages/core/src/config/schema.ts:1510 | 389 |
 | `modelModeration` | packages/core/src/config/schema.ts:1506 | 4 |
 | `modelPresets` | packages/core/src/config/schema.ts:2102 | 3 |
@@ -591,7 +591,7 @@ Every public schema field, where it is declared, and how many production files r
 | `trustModelRouting` | packages/core/src/config/schema.ts:445 | 2 |
 | `trustProxyHeader` | packages/core/src/config/schema.ts:651 | 1 |
 | `turnTimeoutMs` | packages/core/src/config/schema.ts:486 | 23 |
-| `type` | packages/core/src/config/schema.ts:1216 | 677 |
+| `type` | packages/core/src/config/schema.ts:1216 | 678 |
 | `unbackedActionClaims` | packages/core/src/config/schemas/orchestration.ts:1010 | 1 |
 | `ungroundedFactualAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:166 | 2 |
 | `untrustedContentFrame` | packages/core/src/config/schema.ts:1505 | 1 |
