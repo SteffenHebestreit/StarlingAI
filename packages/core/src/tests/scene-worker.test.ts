@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import type { RunTurnOptions } from "../agent/turn-types.js";
 import { PRODUCT } from "../product/index.js";
@@ -558,6 +561,33 @@ async function waitForHealth(url: string): Promise<void> {
 
   throw new Error(`Gateway did not become ready: ${url}`);
 }
+
+describe("a process that runs nothing but the scene job worker", () => {
+  it("lives on while the worker waits for a job, and ends once the worker is stopped", () => {
+    const dir = mkdtempSync(join(tmpdir(), "scene-worker-alone-"));
+    // Like a standalone worker without a job while Postgres is restarted: no connection is open, since the job
+    // store is in memory. The timer that stops the worker holds no process, so it fires only if the worker does.
+    const script = join(dir, "worker-alone.mjs");
+    writeFileSync(script, `
+      import { startSceneJobWorker, stopSceneJobWorker } from ${JSON.stringify(new URL("../agent/scene-worker.ts", import.meta.url).href)};
+      await startSceneJobWorker();
+      setTimeout(async () => { await stopSceneJobWorker(); console.log("stopped when told to"); }, 1_500).unref();
+    `, "utf8");
+    const tsx = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+    try {
+      const run = spawnSync(process.execPath, ["--import", tsx, script], {
+        cwd: dir,
+        env: { ...process.env, DATABASE_URL: "", LOG_LEVEL: "silent", SAI_SESSION_STORE: join(dir, "sessions.json") },
+        encoding: "utf8",
+        timeout: 100_000,
+      });
+      expect(run.stdout, run.stderr).toContain("stopped when told to");
+      expect(run.status).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+});
 
 async function waitForJobStatus(
   getJob: (id: string) => Promise<{ status: string; toolCallsExecuted?: number; progress: { stage: string; toolCallsRequested: number; toolCallsCompleted: number } } | undefined>,
