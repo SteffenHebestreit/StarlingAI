@@ -2035,9 +2035,10 @@
           {{ channelRuntimeSupport.reason ?? 'Channel runtime is not implemented yet' }} You can save credentials now, but the adapter will not start until runtime support is added.
         </div>
         <div v-if="channelForm.loadingDetails" class="rounded-xl border border-purple-500/10 bg-gray-950/50 px-3 py-2 text-sm text-gray-500">
-          Loading channel status…
+          Loading the saved settings… Save stays off until they are here.
         </div>
-        <div v-else-if="channelForm.details?.status" class="channel-detail-panel">
+        <div v-else-if="!channelForm.details" class="text-sm text-red-400" role="alert">{{ channelForm.error }}</div>
+        <div v-else-if="channelForm.details.status" class="channel-detail-panel">
           <div class="flex items-center justify-between gap-3 flex-wrap">
             <div>
               <div class="text-sm text-gray-200">Operator View</div>
@@ -2124,9 +2125,7 @@
           </div>
           <div>
             <label class="field-label">Allowed User IDs <span class="text-gray-500 font-normal">(comma-separated, optional)</span></label>
-            <input :value="(channelForm.config.allowedUserIds ?? []).join(', ')"
-              @input="channelForm.config.allowedUserIds = ($event.target as HTMLInputElement).value.split(',').map(s => Number(s.trim())).filter(n => Number.isInteger(n))"
-              type="text" class="input-box" placeholder="Leave empty to allow all Telegram users" />
+            <input v-model="channelForm.lists.allowedUserIds" type="text" class="input-box" placeholder="Leave empty to allow all Telegram users" />
           </div>
         </template>
 
@@ -2140,6 +2139,13 @@
           </select>
         </div>
 
+        <div v-if="channelForm.type !== 'telegram' && (channelForm.config.dmPolicy === 'allowlist' || channelForm.config.dmPolicy === 'pairing')">
+          <label for="channel-allow-from" class="field-label">Allowed Senders <span class="text-gray-500 font-normal">(comma-separated{{ channelForm.config.dmPolicy === 'pairing' ? ', let in without a code' : '' }})</span></label>
+          <input id="channel-allow-from" v-model="channelForm.lists.allowFrom" type="text" class="input-box"
+            :placeholder="channelForm.type === 'email' ? 'you@example.com, colleague@example.com' : 'Sender IDs, comma-separated'" />
+          <p v-if="channelForm.config.dmPolicy === 'allowlist' && listOf(channelForm.lists.allowFrom).length === 0" class="text-xs text-amber-300 mt-1">Nobody can write to the bot until a sender stands here.</p>
+        </div>
+
         <!-- Slack fields -->
         <template v-if="channelForm.type === 'slack'">
           <div>
@@ -2149,10 +2155,6 @@
           <div>
             <label class="field-label">Signing Secret</label>
             <input v-model="channelForm.config.signingSecret" type="password" class="input-box" autocomplete="off" placeholder="Signing secret from Slack Basic Info" />
-          </div>
-          <div>
-            <label class="field-label">App Token <span class="text-gray-500 font-normal">(xapp-... optional)</span></label>
-            <input v-model="channelForm.config.appToken" type="password" class="input-box" autocomplete="off" placeholder="xapp-... (Socket Mode only)" />
           </div>
         </template>
 
@@ -2164,9 +2166,7 @@
           </div>
           <div>
             <label class="field-label">Guild IDs <span class="text-gray-500 font-normal">(comma-separated, optional)</span></label>
-            <input :value="(channelForm.config.guildIds ?? []).join(', ')"
-              @input="channelForm.config.guildIds = ($event.target as HTMLInputElement).value.split(',').map(s => s.trim()).filter(Boolean)"
-              type="text" class="input-box" placeholder="Leave empty for all guilds + DMs" />
+            <input v-model="channelForm.lists.guildIds" type="text" class="input-box" placeholder="Leave empty for all guilds + DMs" />
           </div>
         </template>
 
@@ -2237,11 +2237,11 @@
         </template>
       </div>
 
-      <div v-if="channelForm.error" class="px-5 pb-2 text-sm text-red-400">{{ channelForm.error }}</div>
+      <div v-if="channelForm.error && channelForm.details" class="px-5 pb-2 text-sm text-red-400">{{ channelForm.error }}</div>
 
       <div class="modal-footer">
         <button type="button" @click="closeChannelForm" class="btn-ghost px-4 py-2 rounded-xl text-sm">Cancel</button>
-        <button type="button" @click="submitChannelForm" :disabled="channelsStore.loading" class="btn-grad px-5 py-2 rounded-xl text-sm">
+        <button type="button" @click="submitChannelForm" :disabled="channelsStore.loading || !channelForm.details" class="btn-grad px-5 py-2 rounded-xl text-sm">
           {{ channelsStore.loading ? 'Saving…' : 'Save' }}
         </button>
       </div>
@@ -2307,6 +2307,7 @@ import { useAgentsStore, type AgentInfo } from "@/stores/agents";
 import { useMultimodalStore, type MultimodalConfig } from "@/stores/multimodal";
 import { buildMultimodalPatch, embeddingKeyPlaceholder, keyAsSaved, keysNeedingReentry, modelEndpointKeysAsSaved, tierKeyFollowsMove } from "@/composables/multimodalSettings";
 import { useConfigAssistantStore, type ConfigAssistantFeedbackOutcome, type ConfigAssistantMode, type FlowMemoryOutcome, type FlowMemoryScope } from "@/stores/configAssistant";
+import { channelLists, listOf, withChannelLists } from "@/composables/channelLists";
 import ToggleSwitch from "@/components/ToggleSwitch.vue";
 import ChannelIcon from "@/components/ChannelIcon.vue";
 import AppearanceSettings from "@/components/AppearanceSettings.vue";
@@ -3646,7 +3647,7 @@ function formatJobTriggerSummary(triggers: JobTriggerInput[] | undefined): strin
 
 const CHANNEL_DEFS = [
   { type: "telegram", label: "Telegram", description: "Grammy bot with optional user allowlist", fields: ["botToken", "allowedUserIds"] },
-  { type: "slack", label: "Slack", description: "Connect your Slack workspace", fields: ["botToken", "signingSecret", "appToken"] },
+  { type: "slack", label: "Slack", description: "Connect your Slack workspace", fields: ["botToken", "signingSecret"] },
   { type: "discord", label: "Discord", description: "Connect your Discord server", fields: ["token", "guildIds"] },
   { type: "whatsapp", label: "WhatsApp", description: "Meta Cloud API webhook", fields: ["verifyToken", "appSecret", "accessToken", "phoneNumberId"] },
   { type: "email", label: "Email", description: "IMAP polling + SMTP replies", fields: ["imapHost", "imapUser", "imapPassword", "smtpHost", "smtpUser", "smtpPassword", "smtpFrom"] },
@@ -3668,6 +3669,8 @@ const channelForm = reactive({
   label: "" as string,
   fields: [] as string[],
   config: {} as ChannelConfig,
+  /** What stands in the fields of its lists, which `config` gets at Save (composables/channelLists.ts). */
+  lists: channelLists({}),
   details: null as ChannelDetail | null,
   loadingDetails: false,
   error: "",
@@ -3725,29 +3728,53 @@ function formatHealthTitle(channel: ReturnType<typeof getChannelStatus>): string
   return parts.join(" • ");
 }
 
+function showChannelConfig(config: ChannelConfig) {
+  channelForm.config = { ...DEFAULT_CHANNEL_CONFIG, ...config };
+  channelForm.lists = channelLists(channelForm.config);
+  rememberDialog("channel", [channelForm.config, channelForm.lists]);
+}
+
+function channelFormUntouched(): boolean {
+  return dialogUntouched("channel", [channelForm.config, channelForm.lists]);
+}
+
+/** Counts the openings of the dialog: the saved settings are for the one that asked for them. */
+let channelFormOpening = 0;
+
 async function openChannelForm(def: typeof CHANNEL_DEFS[number]) {
+  const opening = ++channelFormOpening;
   channelForm.error = "";
   channelForm.type = def.type;
   channelForm.label = def.label;
   channelForm.fields = [...def.fields];
-  channelForm.config = { ...DEFAULT_CHANNEL_CONFIG };
+  showChannelConfig(DEFAULT_CHANNEL_CONFIG);
   channelForm.details = null;
   channelForm.loadingDetails = true;
   channelForm.open = true;
-  rememberDialog("channel", channelForm.config);
 
   const detail = await channelsStore.fetchDetails(def.type);
+  // The dialog is open for another channel by now, or once more for this one: that one waits for its own.
+  if (opening !== channelFormOpening) return;
   if (detail) {
     channelForm.details = detail;
-    channelForm.config = { ...DEFAULT_CHANNEL_CONFIG, ...detail.config };
     // The saved settings arrive after the dialog opened: they are what "untouched" means.
-    rememberDialog("channel", channelForm.config);
+    showChannelConfig(detail.config);
+  } else {
+    // What is saved here counts in place of the saved settings and of the file's. Saved without them, an empty
+    // list of allowed users replaced the real one, and the bot answered everybody.
+    channelForm.error = "The saved settings of this channel could not be read. Save stays off, because it would replace them with what is shown here. Close this window, press Reload in the Channels card, and open it again.";
   }
   channelForm.loadingDetails = false;
 }
 
 async function submitChannelForm() {
   channelForm.error = "";
+  try {
+    channelForm.config = withChannelLists(channelForm.type, channelForm.config, channelForm.lists);
+  } catch (err) {
+    channelForm.error = errorText(err);
+    return;
+  }
   await channelsStore.save(channelForm.type, channelForm.config);
   await channelsStore.fetchDeadLetterCount();
   await runtime.fetch();
@@ -3770,7 +3797,7 @@ function closeChannelForm() {
 useEscapeToClose(() => channelForm.open, closeChannelForm);
 
 function dismissChannelForm() {
-  if (dialogUntouched("channel", channelForm.config)) closeChannelForm();
+  if (channelFormUntouched()) closeChannelForm();
 }
 
 function formatRuntimeName(name: string | undefined): string {
@@ -4410,7 +4437,7 @@ const dialogsWithEdits = computed(() => {
   if (siteForm.open && !dialogUntouched("site", siteForm)) names.push("the site credentials dialog");
   if (sceneForm.open && !dialogUntouched("scene", sceneForm)) names.push("the scene dialog");
   if (jobForm.open && !dialogUntouched("job", jobForm)) names.push("the job dialog");
-  if (channelForm.open && !dialogUntouched("channel", channelForm.config)) names.push(`the ${channelForm.label} channel dialog`);
+  if (channelForm.open && !channelFormUntouched()) names.push(`the ${channelForm.label} channel dialog`);
   return names;
 });
 
