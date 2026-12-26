@@ -14,7 +14,7 @@ import { getConfig } from "../config/loader.js";
 import { holdsRedactionMark } from "../config/credential-fields.js";
 import { getEffectiveChannelConfig } from "../credentials/channels.js";
 import { listPairedSenders, pairSender } from "../credentials/pairings.js";
-import { checkChannelIngress, checkDmPolicy, resolveToken, getOrCreateChannelSession, recordChannelSenderRefused, runChannelTurn } from "./base.js";
+import { checkChannelIngress, checkDmPolicy, logPairingCode, PAIRING_REQUIRED, resolveToken, getOrCreateChannelSession, recordChannelSenderRefused, runChannelTurn } from "./base.js";
 import { dispatchChannelTriggeredJob } from "./job-triggers.js";
 import { setChannelRunning, setChannelStopped, setChannelHealthCheck } from "./registry.js";
 import { childLogger } from "../logger.js";
@@ -142,7 +142,7 @@ export async function handleSlackEvent(c: Context): Promise<Response> {
         await slackSend(botToken, channelId, "Invalid pairing code.");
       }
     } else {
-      await slackSend(botToken, channelId, `This bot requires pairing. Send: /pair ${PAIRING_CODE}`);
+      await slackSend(botToken, channelId, PAIRING_REQUIRED);
     }
     return c.json({ ok: true });
   }
@@ -196,5 +196,6 @@ export function startSlackChannel(): void {
     const data = await res.json() as { ok: boolean; error?: string };
     return data.ok ? { healthy: true } : { healthy: false, error: data.error };
   });
-  log.info(`Slack channel active (Events API) — pairing code: ${PAIRING_CODE}`);
+  log.info("Slack channel active (Events API)");
+  logPairingCode("Slack", slackConfig, PAIRING_CODE);
 }

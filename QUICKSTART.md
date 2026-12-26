@@ -25,6 +25,8 @@ Stop everything later with `docker compose down`.
 
 If you had given `filesystem` a folder of your own on the MCP page, add it there again, however you installed StarlingAI: the page kept only what differed from the shipped server, and that server is gone.
 
+If you use a [message channel](docs/channel-setup.md): a bot no longer sends the pairing code to whoever writes to it. The code stands in the gateway's log alone, and everybody who was paired pairs once more. The email channel answered strangers, whatever its settings said, and now keeps to its `dmPolicy`. The shipped configuration sets `allowlist`, in a file made before v0.54.1 with the one address ops@example.com: enter the addresses that may write to the bot in its place, or empty that list and choose `pairing` (whoever stands in the list is let in without a code). Do it on the Settings page under Channels, or in the file if the channel was never saved on that page: what is saved there counts in place of the file. The channel also never got past the first unread mail, and answered that one again every few minutes. Now it answers every unread mail of the senders it lets in, however old: before you update, mark as read what needs no answer any more.
+
 ### From source (developers)
 
 To run from source with the full Node toolchain (Node 22 + pnpm):

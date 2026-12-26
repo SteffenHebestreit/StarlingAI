@@ -16,7 +16,7 @@ import { getConfig } from "../config/loader.js";
 import { holdsRedactionMark } from "../config/credential-fields.js";
 import { getEffectiveChannelConfig } from "../credentials/channels.js";
 import { listPairedSenders, pairSender } from "../credentials/pairings.js";
-import { checkChannelIngress, checkDmPolicy, resolveToken, getOrCreateChannelSession, deleteChannelSession, recordChannelSenderRefused, runChannelTurn } from "./base.js";
+import { checkChannelIngress, checkDmPolicy, logPairingCode, PAIRING_REQUIRED, resolveToken, getOrCreateChannelSession, deleteChannelSession, recordChannelSenderRefused, runChannelTurn } from "./base.js";
 import { dispatchChannelTriggeredJob } from "./job-triggers.js";
 import { setChannelHealthCheck, setChannelRunning, setChannelStopped } from "./registry.js";
 import { childLogger } from "../logger.js";
@@ -147,7 +147,7 @@ export async function handleWhatsappEvent(c: Context): Promise<Response> {
               await waSend(accessToken, phoneNumberId, senderId, "Invalid pairing code.");
             }
           } else {
-            await waSend(accessToken, phoneNumberId, senderId, `Send: /pair ${PAIRING_CODE} to authorize this bot.`);
+            await waSend(accessToken, phoneNumberId, senderId, PAIRING_REQUIRED);
           }
           continue;
         }
@@ -204,5 +204,6 @@ export function startWhatsappChannel(): void {
     }
     return { healthy: true };
   });
-  log.info(`WhatsApp channel active — pairing code: ${PAIRING_CODE}`);
+  log.info("WhatsApp channel active");
+  logPairingCode("WhatsApp", waConfig, PAIRING_CODE);
 }

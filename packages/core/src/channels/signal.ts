@@ -7,6 +7,8 @@ import { listPairedSenders, pairSender } from "../credentials/pairings.js";
 import {
   checkChannelIngress,
   checkDmPolicy,
+  logPairingCode,
+  PAIRING_REQUIRED,
   deleteChannelSession,
   getOrCreateChannelSession,
   recordChannelSenderRefused,
@@ -103,7 +105,8 @@ export async function startSignalChannel(): Promise<(() => Promise<void>) | null
 
   setChannelHealthCheck("signal", async () => checkSignalAccount(signalCliPath, account));
   schedulePoll(0);
-  log.info(`Signal channel active — pairing code: ${PAIRING_CODE}`);
+  log.info("Signal channel active");
+  logPairingCode("Signal", signalConfig, PAIRING_CODE);
 
   return async () => {
     stopped = true;
@@ -141,7 +144,7 @@ async function handleSignalMessage(
         await sendSignalMessage(signalCliPath, account, message.senderId, "Invalid pairing code.");
       }
     } else {
-      await sendSignalMessage(signalCliPath, account, message.senderId, `This bot requires pairing. Send: /pair ${PAIRING_CODE}`);
+      await sendSignalMessage(signalCliPath, account, message.senderId, PAIRING_REQUIRED);
     }
     return;
   }

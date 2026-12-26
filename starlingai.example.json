@@ -1002,7 +1002,7 @@
       "smtpPassword": "$EMAIL_SMTP_PASSWORD",
       "smtpFrom": "StarlingAI <bot@example.com>",
       "dmPolicy": "allowlist",
-      "allowFrom": ["ops@example.com"]
+      "allowFrom": []
     },
     "signal": {
       "enabled": false,

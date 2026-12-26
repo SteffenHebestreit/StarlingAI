@@ -91,8 +91,8 @@ export function registerChannelRoutes(app: Hono): void {
       case "slack":
         return [
           "Verify botToken and signingSecret are set and that Slack auth.test succeeds.",
-          "If using Events API, confirm the public callback URL is reachable and still matches Slack app settings.",
-          "If using Socket Mode, confirm appToken is present and reinstall the app after scope changes.",
+          "Confirm the public callback URL is reachable and still matches the Request URL in the Slack app settings.",
+          "Reinstall the app after scope changes.",
         ];
       case "discord":
         return [

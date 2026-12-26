@@ -65,7 +65,9 @@
         <div class="callout-icon">ℹ️</div>
         <div class="callout-body">
           You'll need to be a Workspace Admin (or have permission to install apps) to complete this setup.
-          The app must be publicly accessible for the Events API — or use Socket Mode for local-only setups.
+          Slack sends every message to your gateway, so the gateway has to be reachable from the internet: under
+          an address of your own with TLS, or through a tunnel for a first try. Slack's Socket Mode is not
+          supported.
         </div>
       </div>
 
@@ -125,60 +127,6 @@
           <div class="step-line"></div>
           <div class="step-number">3</div>
           <div class="step-body">
-            <div class="step-title">Enable Events (choose one mode) <span class="step-done-badge">Done</span></div>
-
-            <p>StarlingAI supports two event delivery modes. Choose based on your setup:</p>
-
-            <div class="tab-group" id="tabs-slack-mode">
-              <div class="tab-list">
-                <button class="tab-btn" data-tab="socket">Socket Mode (local)</button>
-                <button class="tab-btn" data-tab="events">Events API (public URL)</button>
-              </div>
-              <div class="tab-panel" data-tab="socket">
-                <div style="padding:1rem;">
-                  <p><strong>Socket Mode</strong> — the bot connects out to Slack. No public URL needed. Best for local setups.</p>
-                  <ol>
-                    <li>Go to <strong>Socket Mode</strong> in the left sidebar</li>
-                    <li>Toggle <strong>Enable Socket Mode</strong> on</li>
-                    <li>Create an App-Level Token with the scope <code>connections:write</code></li>
-                    <li>Copy the token — it starts with <code>xapp-</code></li>
-                  </ol>
-                  <p>Also enable event subscriptions:</p>
-                  <ol>
-                    <li>Go to <strong>Event Subscriptions</strong> in the sidebar</li>
-                    <li>Toggle <strong>Enable Events</strong> on</li>
-                    <li>Under <strong>Subscribe to bot events</strong>, add: <code>message.im</code>, <code>message.channels</code>, <code>message.groups</code></li>
-                  </ol>
-                </div>
-              </div>
-              <div class="tab-panel" data-tab="events">
-                <div style="padding:1rem;">
-                  <p><strong>Events API</strong> — Slack pushes events to your public URL. Requires StarlingAI to be reachable from the internet (e.g. via ngrok or a VPS).</p>
-                  <ol>
-                    <li>Go to <strong>Event Subscriptions</strong> in the left sidebar</li>
-                    <li>Toggle <strong>Enable Events</strong> on</li>
-                    <li>Set the <strong>Request URL</strong> to:
-                      <div class="code-block" style="margin:.5rem 0;">
-                        <div class="code-block-header"><span class="code-lang">url</span><button class="copy-btn">Copy</button></div>
-                        <pre><code>https://your-host/channels/slack/events</code></pre>
-                      </div>
-                    </li>
-                    <li>Slack will verify the URL (StarlingAI handles the challenge automatically)</li>
-                    <li>Under <strong>Subscribe to bot events</strong>, add: <code>message.im</code>, <code>message.channels</code>, <code>message.groups</code></li>
-                  </ol>
-                </div>
-              </div>
-            </div>
-
-            <button class="step-mark-btn">Mark as done</button>
-          </div>
-        </div>
-
-        <!-- Step 4 -->
-        <div class="step" data-step="sl4">
-          <div class="step-line"></div>
-          <div class="step-number">4</div>
-          <div class="step-body">
             <div class="step-title">Install to workspace <span class="step-done-badge">Done</span></div>
 
             <ol>
@@ -199,10 +147,10 @@
           </div>
         </div>
 
-        <!-- Step 5 -->
-        <div class="step" data-step="sl5">
+        <!-- Step 4 -->
+        <div class="step" data-step="sl4">
           <div class="step-line"></div>
-          <div class="step-number">5</div>
+          <div class="step-number">4</div>
           <div class="step-body">
             <div class="step-title">Configure in dashboard <span class="step-done-badge">Done</span></div>
 
@@ -218,13 +166,50 @@
               <tbody>
                 <tr><td>Bot Token</td><td>Your <code>xoxb-...</code> token</td></tr>
                 <tr><td>Signing Secret</td><td>From Basic Information</td></tr>
-                <tr><td>App Token</td><td><code>xapp-...</code> token (Socket Mode only)</td></tr>
               </tbody>
             </table>
 
             <ol start="5">
               <li>Set <code>dmPolicy</code> to your preference</li>
               <li>Click <strong>Save</strong></li>
+            </ol>
+
+            <button class="step-mark-btn">Mark as done</button>
+          </div>
+        </div>
+
+        <!-- Step 5 -->
+        <div class="step" data-step="sl5">
+          <div class="step-line"></div>
+          <div class="step-number">5</div>
+          <div class="step-body">
+            <div class="step-title">Let Slack send events <span class="step-done-badge">Done</span></div>
+
+            <p>
+              Slack pushes each message to a public HTTPS address. Without one, a tunnel to the gateway will do for
+              a first try. Keep it running, and use the address it shows as <code>your-host</code> below:
+            </p>
+            <div class="code-block">
+              <div class="code-block-header"><span class="code-lang">bash</span><button class="copy-btn">Copy</button></div>
+              <pre><code>ngrok http 8765</code></pre>
+            </div>
+
+            <p>
+              Slack calls the address as soon as you enter it, and the gateway answers only when the channel is
+              on and has the signing secret (step 4):
+            </p>
+            <ol>
+              <li>Go to <strong>Event Subscriptions</strong> in the left sidebar</li>
+              <li>Toggle <strong>Enable Events</strong> on</li>
+              <li>Set the <strong>Request URL</strong> to:
+                <div class="code-block" style="margin:.5rem 0;">
+                  <div class="code-block-header"><span class="code-lang">url</span><button class="copy-btn">Copy</button></div>
+                  <pre><code>https://your-host/channels/slack/events</code></pre>
+                </div>
+              </li>
+              <li>Slack will verify the URL (StarlingAI handles the challenge automatically)</li>
+              <li>Under <strong>Subscribe to bot events</strong>, add: <code>message.im</code>, <code>message.channels</code>, <code>message.groups</code></li>
+              <li>Click <strong>Save Changes</strong>, and install the app again if Slack asks for it</li>
             </ol>
 
             <button class="step-mark-btn">Mark as done</button>
@@ -241,7 +226,8 @@
               <li>In Slack, find the app in your workspace (search for its name)</li>
               <li>Click <strong>Messages</strong> to open a DM with the bot</li>
               <li>Send a message — the bot should reply</li>
-              <li>If using pairing mode, send <code>/pair CODE</code> first</li>
+              <li>If using pairing mode, send <code>/pair CODE</code> first. The code stands in the gateway's log:
+                <code>docker compose logs gateway | grep -i "pairing code"</code></li>
             </ol>
 
             <div class="callout success">

@@ -54,6 +54,20 @@ export function checkDmPolicy(
   return "deny";
 }
 
+/**
+ * What a sender is told who has to pair first. The code stands in the gateway's log alone, for whoever
+ * runs it to hand on: this answer used to hold the code itself, so anybody who wrote to the bot could pair.
+ */
+export const PAIRING_REQUIRED = "This bot requires pairing. Send: /pair CODE. Whoever runs the bot has the code: it is in the gateway's log.";
+
+/**
+ * Writes the code that somebody new pairs with into the gateway's log, the one place where it is told. As a
+ * warning: with LOG_LEVEL=warn it stood nowhere, and nobody could pair.
+ */
+export function logPairingCode(channel: string, { dmPolicy }: ChannelBaseConfig, code: string): void {
+  if (dmPolicy === "pairing") log.warn(`${channel} pairing code: ${code} (somebody new sends "/pair CODE" with it)`);
+}
+
 /** Resolve a $ENV_VAR token reference */
 export function resolveToken(value: string | undefined): string {
   if (!value) return "";

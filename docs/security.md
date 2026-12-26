@@ -427,7 +427,7 @@ That check leaves `/api` to its router, so a proxy of your own that forwards pat
 - [ ] Set `SAI_JWT_SECRET` explicitly — do not rely on the auto-generated file in production (setup writes a random one to `.env`, and replaces a template placeholder such as the `your-256-bit-…` example older `.env.example` files carried)
 - [ ] Set `gateway.publicUrl` in `starlingai.json` — required for channel webhook verification
 - [ ] If the dashboard calls the gateway across origins, add the dashboard origin to `gateway.corsAllowedOrigins`
-- [ ] Use `dmPolicy: "pairing"` or `"allowlist"` on all channels — never leave channels `"open"` in production
+- [ ] Use `dmPolicy: "pairing"` or `"allowlist"` on every channel that has the setting — never leave channels `"open"` in production — and enter the users of a Telegram bot in `allowedUserIds`: that channel has no `dmPolicy`, and while the list is empty the bot answers everybody
 - [ ] Mount `/data` as a named Docker volume with restricted host permissions
 - [ ] Do not expose ports 8765 or 5432 to the public internet — reverse proxy with TLS
 - [ ] Keep only the avatar's own files in `workspace/.starlingai/avatar/` ([avatar.md](avatar.md)): `/api/avatar/` hands out every `.json`, `.webp` and `.bin` in there without a token

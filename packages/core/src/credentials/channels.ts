@@ -79,10 +79,10 @@ export function deleteChannelConfig(type: ChannelType): void {
 }
 
 export function getEffectiveChannelConfig<T extends Record<string, unknown>>(type: ChannelType, baseConfig: T): T & StoredChannelConfig {
-  return {
-    ...baseConfig,
-    ...(getStoredChannelConfig(type) ?? {}),
-  };
+  const stored: Record<string, unknown> = { ...getStoredChannelConfig(type) };
+  // The dashboard saves a number whose field was emptied as "". Taken for the limit per sender, it let nobody in.
+  for (const [key, value] of Object.entries(baseConfig)) if (typeof value === "number" && !(Number(stored[key]) > 0)) delete stored[key];
+  return { ...baseConfig, ...stored };
 }
 
 export function getChannelConfigSource(type: ChannelType): "config" | "store" {

@@ -35,18 +35,23 @@ const imap = vi.hoisted(() => ({ messages: [] as Mail[], seen: [] as number[], p
 vi.mock("imapflow", async () => ({
   // An event emitter, as the library's class is: an "error" nobody listens to throws.
   ImapFlow: class extends (await import("node:events")).EventEmitter {
+    usable = true;
+    mailbox = { uidValidity: 1 };
     async connect() {}
     async getMailboxLock() { return { release() {} }; }
-    async *fetch() {
-      for (const mail of imap.messages) {
-        yield { uid: mail.uid, flags: [], envelope: { from: [{ address: mail.from }], subject: `about ${mail.uid}` }, source: Buffer.from(`Subject: x\r\n\r\n${mail.text}`) };
-        if (imap.lostAfter === mail.uid) this.emit("error", new Error("read ECONNRESET"));
+    async search() { return imap.messages.map((mail) => mail.uid).filter((uid) => !imap.seen.includes(uid)); }
+    async *fetch(uids: number[], { source }: { source?: true }) {
+      for (const { uid, from, text } of imap.messages.filter((mail) => uids.includes(mail.uid))) {
+        const header = `From: ${from}\r\nSubject: about ${uid}\r\n\r\n`;
+        yield source ? { uid, source: Buffer.from(header + text) } : { uid, headers: Buffer.from(header) };
+        if (imap.lostAfter === uid) this.emit("error", new Error("read ECONNRESET"));
       }
     }
-    async messageFlagsAdd(range: { uid: number }, flags: string[]) {
-      if (flags.includes("\\Seen")) imap.seen.push(range.uid);
+    async messageFlagsAdd(uids: number[], flags: string[]) {
+      if (flags.includes("\\Seen")) imap.seen.push(...uids);
+      return true;
     }
-    async logout() { imap.polled?.(); }
+    async logout() { if (imap.seen.length === imap.messages.length) imap.polled?.(); }
   },
 }));
 
@@ -241,11 +246,13 @@ describe("Telegram", () => {
 });
 
 describe("email", () => {
+  let mailboxes = 0;
   async function pollOnce(messages: Mail[]): Promise<void> {
     imap.messages = messages;
     channelConfig.value = {
-      enabled: true,
-      imapHost: "imap.example.test", imapUser: "bot@example.test", imapPassword: "pw",
+      enabled: true, dmPolicy: "open",
+      // A mailbox of its own for every poll: the channel remembers for the whole process what it has handled.
+      imapHost: "imap.example.test", imapUser: `bot-${++mailboxes}@example.test`, imapPassword: "pw",
       smtpHost: "smtp.example.test", smtpUser: "bot@example.test", smtpPassword: "pw",
       pollIntervalMs: 3_600_000,
     };

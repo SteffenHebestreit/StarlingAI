@@ -151,7 +151,7 @@
           <a class="nav-card ch-slack" href="slack.html">
             <div class="card-icon">💬</div>
             <div class="card-title">Slack</div>
-            <div class="card-desc">Create a Slack App, configure bot scopes and Events API or Socket Mode.</div>
+            <div class="card-desc">Create a Slack App, configure bot scopes and let it send events to your gateway.</div>
             <div class="card-arrow" style="color:var(--ch-slack);">Setup guide →</div>
           </a>
 
@@ -210,6 +210,7 @@
               <td>
                 Users must send <code>/pair CODE</code> to authorize. The pairing code is printed
                 to gateway logs at startup. Once paired, the user is remembered permanently.
+                Senders in <code>allowFrom</code> need no code.
               </td>
               <td><span class="tag tag-green">Default — recommended</span></td>
             </tr>

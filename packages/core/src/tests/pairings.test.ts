@@ -37,4 +37,23 @@ describe("channel pairing persistence", () => {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  // Up to v0.54.0 a bot told its code to whoever wrote to it: who paired then may be anybody.
+  it("counts nobody who paired while the bots still told their code", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-pairings-"));
+    try {
+      process.env["SAI_MASTER_KEY"] = "m".repeat(32);
+      process.env["SAI_CRED_STORE"] = join(tempDir, "credentials.enc");
+      vi.resetModules();
+      const store = await import("../credentials/store.js");
+      const pairings = await import("../credentials/pairings.js");
+      store.setCredential("channel:slack:paired", JSON.stringify(["U-stranger"]));
+
+      expect(pairings.isSenderPaired("slack", "U-stranger")).toBe(false);
+      pairings.pairSender("slack", "U-known");
+      expect(pairings.listPairedSenders("slack")).toEqual(["U-known"]);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
