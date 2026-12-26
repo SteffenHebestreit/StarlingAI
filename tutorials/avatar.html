@@ -110,12 +110,13 @@
         <p>
           StarlingAI's own chat keeps the orb. When you build an interface of your own, a reception desk or a
           kiosk for example, an avatar can stand there instead. It blinks and moves its head, you can tell
-          whether it listens, works or waits for an answer, and its mouth follows the voice. The browser draws
-          all of that from a few pictures. No model runs for it.
+          whether it listens, works or waits for an answer, and its lips form the words it says. The browser
+          draws all of that from a few pictures. No model runs for it.
         </p>
         <p>
-          Here it speaks with your browser's own voice. That voice never lets a page hear its sound, so the
-          mouth only keeps the pace of speech. With StarlingAI's speech service it follows the sound itself.
+          Here it speaks with your browser's own voice, whose sound no page ever gets. Most of those voices tell
+          when a word begins, and the lips go by that. Google's voices in Chrome do not, so the lips go by the
+          usual pace of speech there. With StarlingAI's speech service they go by the sound itself.
         </p>
         <div class="callout">
           <div class="callout-icon">💡</div>
@@ -173,7 +174,6 @@
       avatar.querySelector('p').textContent = there
         ? 'There is no avatar to show. docs/avatar.md in the repository says where its files go. If they are there, the browser\'s console or the gateway\'s log says what is wrong.'
         : 'The avatar comes with the dashboard, and ' + script.src + ' did not load. Only a built dashboard has it, not pnpm dev.';
-      if (there) avatar.voice = function () { return heard ? 'unknown' : null; };
     };
     document.head.appendChild(script);
 
@@ -184,8 +184,6 @@
       });
     });
 
-    /** Whether the browser's own voice is heard: the page never gets its sound. */
-    var heard = false;
     var form = document.querySelector('form.avatar-controls');
     if (!window.speechSynthesis) form.remove();
     form.addEventListener('submit', function (event) {
@@ -194,8 +192,7 @@
       var words = new SpeechSynthesisUtterance(text.value);
       // The sentence that is there is English, one of the reader's own most likely is not.
       words.lang = text.value === text.defaultValue ? 'en' : navigator.language;
-      words.onstart = function () { heard = true; };
-      words.onend = words.onerror = function () { heard = false; };
+      if (avatar.follow) avatar.follow(words);
       speechSynthesis.cancel();
       speechSynthesis.speak(words);
     });

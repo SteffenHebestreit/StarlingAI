@@ -1,6 +1,6 @@
 # Avatar
 
-An avatar is a figure that the browser draws from a few pictures. It blinks, moves its head, shows whether it listens, works or waits for an answer, and opens its mouth while a voice is heard. No model runs for it.
+An avatar is a figure that the browser draws from a few pictures. It blinks, moves its head, shows whether it listens, works or waits for an answer, and its lips form the words that a voice says. No model runs for it.
 
 StarlingAI's own interface has none: there the orb stands for the assistant. The avatar is for [an interface of your own](forking.md#4-add-your-domain-frontend-as-a-web-extension), which can show one in the orb's place. The page **Avatar** of the tutorials (`http://localhost:3002/avatar.html`) shows the one in the state folder of your installation, once there is one.
 
@@ -40,20 +40,27 @@ It fills its parent, which needs a height for that (a `min-height` is not enough
 
 ### The mouth
 
-Without `voice` the avatar follows what the page plays through `src/speech/`. With `webAudioSink` it opens the mouth by how loud the voice is between 700 and 2000 Hz, where open vowels are. This fits the rhythm of any language, but it does not form the shapes of single sounds. With `browserVoice`, whose sound no page gets, the mouth only keeps the pace of speech.
+Without `voice` the avatar follows what the page says through `src/speech/`. The text tells which sounds its lips have to form, and the voice when:
+
+- With `webAudioSink` each sound of the text is looked for in the voice while it plays. If you call it yourself, say what the clip says: `play(clip, signal, { said: { text, language } })`.
+- With `browserVoice`, whose sound no page gets, the lips go by the words the browser tells of. Some voices tell of none, Google's in Chrome for example. The lips keep the usual pace of speech there, and in a long sentence they may be a little ahead of the voice or behind it.
+
+German and English are read by rules of their own, any other language with Latin letters letter by letter. That is rough for a language like French, which writes much that it does not say: with a voice that tells of no word the lips can be a second off at the end of a sentence. For a text in other letters the mouth only opens as far as the voice is loud between 700 and 2000 Hz, where open vowels are. Without the sound it moves at the pace of speech.
 
 An interface that has its own player passes in a function. The avatar asks it with every drawing:
 
 ```vue
-<AvatarCanvas :ai-state="state" label="AI assistant" :voice="() => (playing ? 'unknown' : null)" />
+<AvatarCanvas :ai-state="state" label="AI assistant" :voice="() => (playing ? { text, language: 'en', second: audio.currentTime } : null)" />
 ```
 
 | It returns | The mouth |
 |------------|-----------|
 | `null` | is shut: nobody speaks |
-| `"unknown"` | moves at the pace of speech: a voice is heard, and the page does not have its sound |
+| `{ text, language, stream, second }` | forms the words of `text` where they are heard. `stream` is a `SpeechStream` (`src/speech/speechStream.ts`) with the voice, which may still be arriving, and `second` the place in it that is heard. `text` is what it says from its beginning to its end. In German and English numbers, dates, amounts and the usual abbreviations may stand as they are written |
+| `{ text, language, second }` | forms the words of `text` at the usual pace of speech, for a voice whose sound the page does not have |
+| `{ stream, second }` | opens as far as the voice is loud |
+| `"unknown"` | moves at the pace of speech: a voice is heard, and the page knows nothing about it |
 | `{ open, colour }` | stands as you say: `open` from 0 to 1, `colour` from round lips (-1) to wide ones (1), 0 where you leave it out. `{ open: 0 }` alone is the same as `null` |
-| `{ stream, second }` | follows the sound: a `SpeechStream` (`src/speech/speechStream.ts`) and the second of it that is heard |
 
 An interface that knows its sentence beforehand can move the rest of the face as well, a nod at a stressed word or a blink in a pause. Beside `open`, give `yaw`, `pitch` and `roll` in degrees (the face to the viewer's right, down, and tilted to the right), `brow` (raised) or `closed` (the eyelids) from 0 to 1. They come on top of what the avatar does by itself, and the head turns by 9 degrees at most, because further round it shows that it is one picture.
 
