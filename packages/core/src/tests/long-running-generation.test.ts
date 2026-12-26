@@ -196,14 +196,27 @@ describe("longRunningGenerationManager — isStopping and onStopping", () => {
     return { told, standing: runs.filter((each) => longRunningGenerationManager.isStopping(each)) };
   }
 
-  it.each(["asked", "in the dock"] as const)("a stop of the chat (%s) is one of everything it started, workflows included", (how) => {
+  it("a stop of the chat is one of everything it started, workflows included", () => {
     const all = [CHAT, SPECIALIST, WORKFLOW, IN_WORKFLOW];
-    expect(stopOf(SPECIALIST, how)).toEqual({ told: all, standing: all });
+    expect(stopOf(CHAT)).toEqual({ told: all, standing: all });
   });
 
-  it.each(["asked", "in the dock"] as const)("a stop of a workflow (%s) is not one of the chat, whose turn goes on", (how) => {
+  it("a stop of a workflow is not one of the chat, whose turn goes on", () => {
     const all = [WORKFLOW, IN_WORKFLOW];
-    expect(stopOf(IN_WORKFLOW, how)).toEqual({ told: all, standing: all });
+    expect(stopOf(WORKFLOW)).toEqual({ told: all, standing: all });
+  });
+
+  // The turn goes on to its answer without them, and what it asks on the way is still the person's to decide.
+  it("a stop of one specialist in the dock is one of its turn's specialists, and not of the run they work for", () => {
+    expect(stopOf(IN_WORKFLOW, "in the dock")).toEqual({ told: [IN_WORKFLOW], standing: [IN_WORKFLOW] });
+    longRunningGenerationManager.resetForTests();
+    expect(stopOf(SPECIALIST, "in the dock")).toEqual({ told: [SPECIALIST], standing: [SPECIALIST] });
+    expect(longRunningGenerationManager.isStopping(`sub:${CHAT}:researcher:3`)).toBe(true);
+    // The chat stopped after it is one of them all, and the next turn begins with none.
+    const all = [CHAT, SPECIALIST, WORKFLOW, IN_WORKFLOW];
+    expect(stopOf(CHAT)).toEqual({ told: all, standing: all });
+    longRunningGenerationManager.clearStopRequested(CHAT);
+    expect([CHAT, SPECIALIST, WORKFLOW].map((run) => longRunningGenerationManager.isStopping(run))).toEqual([false, false, false]);
   });
 
   it("tells each stop once, and nobody who no longer listens", () => {

@@ -153,6 +153,9 @@ class LongRunningGenerationManager extends EventEmitter {
    *  sub-agents that prompt the operator again (the ask→stop→ask loop).
    *  Cleared at the start of each turn via clearStopRequested(). */
   private _stopRequestedRoots = new Set<string>();
+  /** Those of them that were stopped as a whole ({@link requestStop}), and not by "Stop now" on one of
+   *  their specialists in the dock. */
+  private _stoppedTurns = new Set<string>();
 
   constructor() {
     super();
@@ -402,7 +405,7 @@ class LongRunningGenerationManager extends EventEmitter {
     // already pending in the same turn so the operator isn't asked again.
     if (outcome === "stop") {
       const root = rootOf(request.runSessionId);
-      this._latchStop(root);
+      this._latchStop(root, "specialists");
       for (const sibling of [...this._requests.values()]) {
         if (sibling.id === requestId || sibling.state !== "pending") continue;
         if (rootOf(sibling.runSessionId) !== root) continue;
@@ -503,25 +506,26 @@ class LongRunningGenerationManager extends EventEmitter {
   }
 
   /**
-   * Ask a run to wind down from code (not the operator dock) — used by the
-   * progress verifier when a max-effort run stalls or drifts. Sets the same
-   * per-turn latch an operator `stop` would, so the sub-agent loop's existing
-   * `isStopRequested` poll synthesises the best-available result on its next
-   * iteration and hands it back to the orchestrator. Idempotent.
-   */
-  /**
+   * Stop the whole turn this session belongs to, gracefully (POST /api/sessions/:id/stop): its runs find
+   * the latch at their next step (`isStopRequested`), build the best result from what they have and hand
+   * it back. What the turn asks a person is withdrawn, the assistant's own approvals included. That is
+   * more than "Stop now" on a run in the dock, which leaves those open: do not wind down one run with it.
+   * Idempotent.
+   *
    * @param actor who asked for the stop. Defaults to the automated stall detector, which is
    *   what this was hardcoded to — so the user-facing stop button in the dashboard filed its
    *   cancellations under `progress_verifier`, and a re-stop after an automated one logged
    *   nothing at all because of the idempotent early return. A human cancel is always recorded.
    */
   requestStop(runSessionId: string, reason = "progress_verifier", actor = "progress_verifier"): void {
-    const alreadyLatched = !this._latchStop(rootOf(runSessionId));
+    const root = rootOf(runSessionId);
+    const alreadyStopped = this._stoppedTurns.has(root);
+    this._latchStop(root, "turn");
     logAudit("long_running_generation_stopped", {
       agentName: actor,
       runSessionId,
       reason,
-      ...(alreadyLatched ? { alreadyStopped: true } : {}),
+      ...(alreadyStopped ? { alreadyStopped: true } : {}),
     }, { severity: "info" });
   }
 
@@ -530,6 +534,7 @@ class LongRunningGenerationManager extends EventEmitter {
    *  next. */
   clearStopRequested(rootSessionId: string): void {
     this._stopRequestedRoots.delete(rootSessionId);
+    this._stoppedTurns.delete(rootSessionId);
   }
 
   /** Has the operator chosen `stop` for this turn already? */
@@ -537,12 +542,18 @@ class LongRunningGenerationManager extends EventEmitter {
     return this._stopRequestedRoots.has(rootOf(runSessionId));
   }
 
-  /** Does a stop stand for this run, or for one it was started from? A workflow has a root of its own:
-   *  a stop of the workflow is not one of the chat, and one of the chat is one of the workflow too. */
+  /**
+   * Is this run to end for a stop, of its own or of one it was started from? A workflow has a root of its
+   * own: a stop of the workflow is not one of the chat, and one of the chat is one of the workflow too.
+   *
+   * "Stop now" on a specialist in the dock is for the specialists of that turn. The run they work for
+   * goes on to its answer, and what it asks is still the person's to decide: the approval of a reminder
+   * asked for beside the research was withdrawn before anybody saw it.
+   */
   isStopping(runSessionId: string): boolean {
     for (let run: string | null = runSessionId; run !== null;) {
       const root = rootOf(run);
-      if (this._stopRequestedRoots.has(root)) return true;
+      if ((run === root ? this._stoppedTurns : this._stopRequestedRoots).has(root)) return true;
       run = parentSessionOf(root, ["workflow:"]);
     }
     return false;
@@ -555,12 +566,12 @@ class LongRunningGenerationManager extends EventEmitter {
     return () => { this.off("lrg:stopped", heard); };
   }
 
-  /** Latch a stop for a root and tell it. False when one stands there already. */
-  private _latchStop(root: string): boolean {
-    if (this._stopRequestedRoots.has(root)) return false;
+  /** Latch a stop for a root, of its specialists or of the turn with them, and tell it when none so far stood there. */
+  private _latchStop(root: string, of: "specialists" | "turn"): void {
+    if ((of === "turn" ? this._stoppedTurns : this._stopRequestedRoots).has(root)) return;
     this._stopRequestedRoots.add(root);
+    if (of === "turn") this._stoppedTurns.add(root);
     this.emit("lrg:stopped", root);
-    return true;
   }
 
   getRequest(requestId: LongRunningRequestId): LongRunningRequest | undefined {
@@ -582,6 +593,7 @@ class LongRunningGenerationManager extends EventEmitter {
     this._unboundedRuns.clear();
     this._unboundedRoots.clear();
     this._stopRequestedRoots.clear();
+    this._stoppedTurns.clear();
     this.removeAllListeners();
   }
 }

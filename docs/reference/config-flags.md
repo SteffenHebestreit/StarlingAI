@@ -33,7 +33,7 @@ Every public schema field, where it is declared, and how many production files r
 | `anonymizer` | packages/core/src/config/schema.ts:1764 | 3 |
 | `ansibleBinary` | packages/core/src/config/schema.ts:1323 | 1 |
 | `ansiblePlaybookBinary` | packages/core/src/config/schema.ts:1324 | 1 |
-| `api` | packages/core/src/config/schema.ts:105 | 166 |
+| `api` | packages/core/src/config/schema.ts:105 | 167 |
 | `apiKey` | packages/core/src/config/schema.ts:91 | 50 |
 | `apiUrl` | packages/core/src/config/schema.ts:1299 | 1 |
 | `approvalChannel` | packages/core/src/config/schema.ts:1593 | 10 |

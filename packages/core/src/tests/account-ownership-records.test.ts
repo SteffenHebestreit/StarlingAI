@@ -304,18 +304,26 @@ describe("the long-running dock", () => {
     const headers = await bearer("admin", { role: "operator" });
     const answer = async (id: string, outcome: string) => (await app().request(`/api/long-running/${id}/respond`, { method: "POST", headers, body: JSON.stringify({ outcome }) })).status;
     mods.turnPrompts.openTurn("turn-dock", { sessionId: "chat-x", connId: "page" });
-    let ended = "open";
-    void mods.whilePersonDecides({ sessionId: "chat-x" }, (signal) => mods.turnPrompts.requestApproval("turn-dock", {
-      toolName: "mail_send_draft", args: {}, timeoutMs: 300_000, request: { humanInLoopStep: false, signal },
-    })).catch((err: unknown) => { ended = (err as Error).message; });
+    /** `run` asks for an approval; how that ended. */
+    const asks = (run: string) => {
+      const approval = { ended: "open" };
+      void mods.whilePersonDecides({ sessionId: run }, (signal) => mods.turnPrompts.requestApproval("turn-dock", {
+        toolName: "mail_send_draft", args: {}, timeoutMs: 300_000, request: { humanInLoopStep: false, signal },
+      })).catch((err: unknown) => { approval.ended = (err as Error).message; });
+      return approval;
+    };
+    const specialists = asks("sub:chat-x:document_editor:1");
+    const assistants = asks("chat-x");
     expect(await answer(pause("chat-x", "researcher"), "continue")).toBe(200);
-    expect(ended).toBe("open");
+    expect(specialists.ended).toBe("open");
     // Another chat's run.
     expect(await answer(pause("chat-y", "coder"), "stop")).toBe(200);
-    expect(ended).toBe("open");
-    // A run its specialist handed on, deeper in the same chat.
+    expect(specialists.ended).toBe("open");
+    // A run the specialist handed on, deeper in the same chat.
     expect(await answer(pause("sub:chat-x:document_editor:1", "document_reader"), "stop")).toBe(200);
-    expect(ended).toContain("approval was withdrawn");
+    expect(specialists.ended).toContain("approval was withdrawn");
+    // The assistant goes on to its answer, and what it asks itself still stands.
+    expect(assistants.ended).toBe("open");
     mods.turnPrompts.closeTurn("turn-dock");
   });
 });

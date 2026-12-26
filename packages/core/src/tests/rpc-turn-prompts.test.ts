@@ -625,6 +625,23 @@ describe("a graceful stop ends the wait of the runs it names", () => {
     expect(tab.eventsOf("agent.input_needed")).toHaveLength(2);
   });
 
+  it("of the turn's specialists, when the row of one is stopped, and what the assistant itself asks is still asked", async () => {
+    // A reminder asked for beside a long research: "Stop now" on the research withdrew its approval before anybody saw it.
+    const { chat, tab, cards, bySpecialist, byTurn } = await start();
+    const [stopped, beside] = [bySpecialist.asksApproval("mail_send_draft"), byTurn.asksApproval("calendar_create_event")];
+    await stopInDock(`sub:${chat.id}:researcher:1798000000002`);
+    expect(await stopped.is()).toBe(WITHDRAWN("mail_send_draft"));
+    const [next, question] = [byTurn.asksApproval("schedule_task"), byTurn.asksQuestion("Welcher Raum?")];
+    expect(cards()).toEqual(["mail_send_draft", "calendar_create_event", "schedule_task"]);
+    for (const { approvalId } of tab.eventsOf("agent.approval_needed").slice(1)) await tab.approve(approvalId);
+    expect([await beside.is(), await next.is(), await question.is()]).toEqual([true, true, "open"]);
+    expect(await bySpecialist.asksApproval("records_export").is()).toBe(WITHDRAWN("records_export"));
+    // Then the chat is stopped, too.
+    mods.longRunningGenerationManager.requestStop(chat.id, "user_cancel:mira", "mira");
+    expect(await question.is()).toBe("");
+    expect(await byTurn.asksApproval("records_export").is()).toBe(WITHDRAWN("records_export"));
+  });
+
   it("of all the chat's, when the chat is stopped: its specialists and the workflow it started", async () => {
     const { chat, cards, inWorkflow, bySpecialist, byTurn } = await start();
     const waiting = [inWorkflow, bySpecialist, byTurn].map((run) => run.asksApproval("mail_send_draft"));
