@@ -186,7 +186,8 @@ export function resourceGuardIdentity(ctx: Pick<ToolContext, "userId" | "identit
 export interface ApprovalRequest {
   /** The call is a step the scene names in humanInLoopSteps. A person answers it, under --auto too. */
   humanInLoopStep: boolean;
-  /** Why a person is asked when the tool alone would not ask: the consent check found no message of theirs that covers the step. */
+  /** Why a person is asked when the tool alone would not ask: the consent check found no message of theirs that covers the
+   *  step. Or why they are asked once more: the last try failed. */
   reason?: string;
   /** What the call would do, when a spoken yes may approve it (guardrails/spoken-approval.ts). */
   spokenApproval?: SpokenApproval;

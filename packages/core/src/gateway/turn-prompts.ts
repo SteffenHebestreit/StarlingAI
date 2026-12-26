@@ -204,7 +204,8 @@ class TurnPrompts {
         turn,
         event: {
           type: "agent.approval_needed",
-          // `reason`: why a step the tool alone would not ask about is asked (the consent check).
+          // `reason`: why a step the tool alone would not ask about is asked (the consent check), or the
+          // same one again (its last try failed).
           // `spokenApproval`: what to read aloud, where a spoken yes may answer.
           data: {
             requestId: turnId, sessionId: turn.sessionId, toolName, args, approvalId, timeoutMs,

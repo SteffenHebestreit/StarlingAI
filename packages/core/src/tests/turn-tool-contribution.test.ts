@@ -8,6 +8,7 @@ import {
   toolResultContribution,
   readNestedToolCalls,
 } from "../agent/turn-tool-contribution.js";
+import { LIVE_SERVICE_READS } from "../agent/live-service-reads.js";
 
 /**
  * THE TAIL, DEFINED ONCE.
@@ -159,6 +160,15 @@ describe("tools whose result is not a function of their arguments", () => {
   it("exempts the ones whose repeat call is the point", () => {
     expect(STATE_DEPENDENT_TOOL_NAMES.has("execute_plan")).toBe(true);
     expect(STATE_DEPENDENT_TOOL_NAMES.has("delegate_to_agent")).toBe(true);
+  });
+
+  it("exempts the reads of a mailbox, a calendar and an address book, which another call or a new mail changes", async () => {
+    await Promise.all([import("../tools/mail.js"), import("../tools/calendar.js"), import("../tools/contacts.js")]);
+    const { getTool } = await import("../tools/registry.js");
+    for (const name of LIVE_SERVICE_READS) {
+      expect(getTool(name)?.name).toBe(name);
+      expect(STATE_DEPENDENT_TOOL_NAMES.has(name)).toBe(true);
+    }
   });
 
   it("does not exempt an ordinary lookup, which the cache is for", () => {
