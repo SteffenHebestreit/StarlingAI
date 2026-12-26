@@ -591,6 +591,36 @@ describe("an answer that is not taken", () => {
     expect(said()[0]).toBe("That answer came too late: The agent had already gone on without it.");
   });
 
+  it("remembers how each was answered, which a voice asks for: by a click here, or anywhere", async () => {
+    waiting = [approval("a1"), approval("a2"), approval("a3"), approval("a4")];
+    const { gateway, event } = await openPage();
+    const ended = (approvalId: string, outcome: string) => event({ type: "agent.approval_resolved", data: { requestId: TURN, sessionId: CHAT, approvalId, outcome } });
+    expect(gateway.approvalAnswer("a1")).toBeNull();
+    await gateway.respondApproval("a1", false);
+    expect(gateway.approvalAnswer("a1")).toEqual({ approved: false, clicked: true });
+    // The gateway tells every page, the one it was clicked on, too.
+    await ended("a1", "denied");
+    expect(gateway.approvalAnswer("a1")).toEqual({ approved: false, clicked: true });
+    await gateway.respondApproval("a2", true, { spoken: true });
+    await ended("a2", "approved");
+    expect(gateway.approvalAnswer("a2")).toEqual({ approved: true, clicked: false });
+    // The click before last is not forgotten.
+    expect(gateway.approvalAnswer("a1")).toEqual({ approved: false, clicked: true });
+    await ended("a3", "timeout");
+    expect(gateway.approvalAnswer("a3")).toBeNull();
+    // Somebody else was quicker: what they said counts, whether the page hears of it before the reply or not at all.
+    answerWith = { ok: false, expired: true };
+    const click = gateway.respondApproval("a4", false);
+    void ended("a4", "approved");
+    expect(await click).toBe(false);
+    expect(gateway.approvalAnswer("a4")).toEqual({ approved: true, clicked: false });
+    await gateway.respondApproval("a5", false);
+    expect(gateway.approvalAnswer("a5")).toBeNull();
+    refusal = "Forbidden";
+    await expect(gateway.respondApproval("a6", false)).rejects.toThrow("Forbidden");
+    expect(gateway.approvalAnswer("a6")).toBeNull();
+  });
+
   it("leaves the card where a spoken yes needs a click", async () => {
     waiting = [approval("a1")];
     const { gateway } = await openPage();

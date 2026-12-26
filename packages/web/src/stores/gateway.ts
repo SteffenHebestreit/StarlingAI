@@ -1032,8 +1032,15 @@ export const useGatewayStore = defineStore("gateway", () => {
   /** The agent's questions that wait for an answer, in any chat. */
   const openQuestions = computed(() => openPrompts.value.filter((prompt) => prompt.kind === "question"));
   const pendingInputRequest = computed(() => openQuestions.value.find((prompt) => prompt.sessionId === currentSessionId.value) ?? null);
-  /** The approval answered last with a click. */
-  const clickedApproval = ref<string | null>(null);
+  /** How the latest approvals were answered: by a click on this page, or anywhere, as the gateway tells. */
+  const approvalAnswers = new Map<string, { approved: boolean; clicked: boolean }>();
+  const MAX_APPROVAL_ANSWERS = 50;
+  function noteApprovalAnswer(id: string, answer: { approved: boolean; clicked: boolean }): void {
+    approvalAnswers.set(id, answer);
+    while (approvalAnswers.size > MAX_APPROVAL_ANSWERS) approvalAnswers.delete(approvalAnswers.keys().next().value!);
+  }
+  /** How this approval was answered; null when it was not, or this page does not know. */
+  const approvalAnswer = (id: string): { approved: boolean; clicked: boolean } | null => approvalAnswers.get(id) ?? null;
   /** The notice the open intervention banner put up, closed with the banner. */
   let interventionNoticeId: string | null = null;
   watch(pendingIntervention, (next) => {
@@ -3504,7 +3511,15 @@ export const useGatewayStore = defineStore("gateway", () => {
 
     if (type === "agent.approval_resolved" || type === "agent.input_resolved") {
       const data = msg["data"] as Record<string, unknown> | undefined;
-      closePrompt(data?.["approvalId"] ?? data?.["inputId"]);
+      const approvalId = data?.["approvalId"];
+      if (typeof approvalId === "string") {
+        const approved = data?.["outcome"] === "approved";
+        const known = approvalAnswer(approvalId);
+        // The gateway's word counts: a click here can have come too late.
+        if (approved || data?.["outcome"] === "denied") noteApprovalAnswer(approvalId, { approved, clicked: known?.clicked === true && known.approved === approved });
+        else approvalAnswers.delete(approvalId);
+      }
+      closePrompt(approvalId ?? data?.["inputId"]);
       return;
     }
 
@@ -3812,13 +3827,17 @@ export const useGatewayStore = defineStore("gateway", () => {
    * be different. False when the server did not take it: it was over by then, or needs a click.
    */
   async function respondApproval(approvalId: string, approved: boolean, how: { spoken?: boolean; differently?: boolean } = {}): Promise<boolean> {
-    if (!how.spoken) clickedApproval.value = approvalId;
+    const click = { approved, clicked: true };
+    if (!how.spoken) noteApprovalAnswer(approvalId, click);
+    // A click that was not taken is no answer. What the gateway told of it since stays.
+    const forgetClick = (): void => { if (approvalAnswers.get(approvalId) === click) approvalAnswers.delete(approvalId); };
     const result = await rpc("approval.respond", { approvalId, approved, ...how }).catch((error: unknown) => {
-      if (clickedApproval.value === approvalId) clickedApproval.value = null;
+      forgetClick();
       checkConnection();
       throw error;
     }) as { ok?: unknown; expired?: unknown; errors?: unknown } | undefined;
     const late = result?.expired === true || isExpiredAnswer(readFieldErrors(result?.errors));
+    if (late) forgetClick();
     // One that needs a click stays on the screen.
     if (result?.ok === false && !late) return false;
     closePrompt(approvalId);
@@ -5015,7 +5034,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     pendingApproval,
     awaitedApprover,
     pendingApprovals,
-    clickedApproval,
+    approvalAnswer,
     pendingInputRequest,
     openQuestions,
     chatOnScreen,

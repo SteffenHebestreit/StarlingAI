@@ -492,10 +492,17 @@ export function useVoice(options: UseVoiceOptions) {
     if (asked && !asked.heard && activity.value?.label !== QUESTION) readAgain();
   }
 
+  /**
+   * It is put to somebody else, and an admin sees it in their chat. The card says whose it is; read out it
+   * would sound like the admin's own, and what they say next would answer it in the other person's name. So
+   * an approval takes a yes only as a click. A no turns the call down for them, as "Deny" on the card does.
+   */
+  const isAnothers = (prompt: { askedOf?: string }): boolean => prompt.askedOf !== undefined;
+
   /** The approval the turn waits for as it is read out; null when it is one for the screen, or nothing is read to anybody. */
   function approvalAloud(): QuestionAloud | null {
     const pending = gateway.pendingApproval;
-    if (!pending?.spokenApproval || !conversation.value || speechUpdates.value === "off") return null;
+    if (!pending?.spokenApproval || isAnothers(pending) || !conversation.value || speechUpdates.value === "off") return null;
     if (asked?.id === pending.approvalId) return asked;
     const language = turn?.language ?? preferredLanguage();
     const approval = approvalQuestion(pending.spokenApproval, language, new Date());
@@ -509,7 +516,7 @@ export function useVoice(options: UseVoiceOptions) {
       return approval === asked && !asked?.again ? null : approval;
     }
     const request = gateway.pendingInputRequest;
-    if (!request || (request.inputId === asked?.id && !asked.again) || !(conversation.value || speechUpdates.value === "voice")) return null;
+    if (!request || isAnothers(request) || (request.inputId === asked?.id && !asked.again) || !(conversation.value || speechUpdates.value === "voice")) return null;
     const language = detectLanguage(request.question) ?? turn?.language ?? preferredLanguage();
     return { id: request.inputId, text: spokenQuestion(request.question, request.choices, language), language };
   }
@@ -763,6 +770,7 @@ export function useVoice(options: UseVoiceOptions) {
     }
     if (gateway.pendingInputRequest) {
       const id = gateway.pendingInputRequest.inputId;
+      if (isAnothers(gateway.pendingInputRequest)) return { id, kind: "screen", known: true, anothers: true };
       noteQuestionHeard();
       return { id, kind: "spoken", known: speechUpdates.value === "off" || (asked?.id === id && asked.heard) };
     }
@@ -782,7 +790,7 @@ export function useVoice(options: UseVoiceOptions) {
         ...(saying ? { saying } : {}),
         ...(before ? { before } : {}),
         ...(during === "work" && turn?.request ? { request: turn.request } : {}),
-        // What was read out; nothing for one that is only on the screen.
+        // The approval or question as it was read out; nothing for one that is only on the screen.
         ...(approval !== undefined ? { approval: asked?.id === approval ? asked.text : "" } : {}),
       },
       { signal },
@@ -803,7 +811,14 @@ export function useVoice(options: UseVoiceOptions) {
       heard: () => (activity.value ? player.heard() : ""),
       waiting: () => answerWaiting(),
     },
-    turn: { running: () => gateway.isLoading, question: openQuestion, clicked: (approvalId) => gateway.clickedApproval === approvalId },
+    turn: {
+      running: () => gateway.isLoading,
+      question: openQuestion,
+      answered: (approvalId) => {
+        const answer = gateway.approvalAnswer(approvalId);
+        return answer && { answer: answer.approved ? "approve" : "refuse", here: answer.clicked };
+      },
+    },
     submit: async (text, { language, heardReply, timing }) => {
       spokenMessage = { text, language: language ?? preferredLanguage(), ...(heardReply !== undefined ? { heardReply } : {}), timing };
       return await options.submit(text);
@@ -830,13 +845,14 @@ export function useVoice(options: UseVoiceOptions) {
         tone("heard");
         return;
       }
-      if (kind === "failed") {
-        if (detail) notice.value = detail;
+      if (kind === "failed" || kind === "tooLate") {
+        const why = kind === "tooLate" ? chatText.approvalNotTaken(browserLanguage()) : detail;
+        if (why) notice.value = why;
         tone("error");
       }
       // They were told of their words: no word that the request was heard is needed after that.
       if (turn) turn.acknowledged = true;
-      if (speechUpdates.value === "voice") say(({ added: "understood", approved: "approved", refused: "refused", onScreen: "onScreen", failed: "notTaken" } as const)[kind], turn?.language ?? preferredLanguage());
+      if (speechUpdates.value === "voice") say(({ added: "understood", approved: "approved", refused: "refused", onScreen: "onScreen", tooLate: "notTaken", failed: "notTaken" } as const)[kind], turn?.language ?? preferredLanguage());
     },
     onPhase: (next) => { phase.value = next; },
     now: () => Date.now(),
