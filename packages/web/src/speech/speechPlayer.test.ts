@@ -793,6 +793,16 @@ describe("SpeechPlayer", () => {
       expect(await say(texts[2]!, 5)).toBeCloseTo(chars / 15, 5);
     });
 
+    it("tells with every clip what it says, as the voice was given it", async () => {
+      const { requests, played, player } = streaming();
+      void player.speak({ text: "Um 14:30 Uhr sind es 20 °C.", language: "de", priority: "ack" });
+      await flush();
+      requests.at(-1)!.stream.push(voice(2));
+      await flush();
+      expect(played.at(-1)!.options.said).toEqual({ text: requests.at(-1)!.text, language: "de" });
+      expect(requests.at(-1)!.text).not.toMatch(/\d/);
+    });
+
     it("waits for more of it after one that ran out, which counts as silence, and for less again when none does", async () => {
       const timings: SpeechTiming[] = [];
       const { requests, played, player } = streaming({ onTiming: (timing) => { timings.push(timing); } });

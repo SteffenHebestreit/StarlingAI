@@ -718,6 +718,21 @@ describe("heardNow", () => {
     expect(heardNow()).toBeNull();
   });
 
+  it("tells with it what the voice says, when it was told", async () => {
+    const said = { text: "Guten Morgen.", language: "de" };
+    await start(SpeechStream.of(sound(0, 1), RATE), { said });
+    context.pass(0.5 + AHEAD);
+    expect(heardNow()).toMatchObject(said);
+    // Late loudspeakers still have the end of it to come.
+    context.outputLatency = 0.3;
+    sink.pause();
+    expect(heardNow()).toMatchObject(said);
+    context.outputLatency = 0;
+    sink.resume();
+    context.pass(0.1 + AHEAD);
+    expect(heardNow()).toMatchObject(said);
+  });
+
   it("is silent once the last sound is out, before the browser has told so", async () => {
     context.tellsEnds = false;
     await start(SpeechStream.of(sound(0, 1), RATE));

@@ -13,8 +13,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { AvatarVoice } from "@/avatar/avatarActor";
 import { AvatarStage } from "@/avatar/avatarStage";
-import { heardNow } from "@/speech/audioOutput";
-import { browserVoiceSounds } from "@/speech/browserVoice";
+import { pageVoice } from "@/avatar/pageVoice";
 import { gatewayRestBaseUrl, useGatewayStore } from "@/stores/gateway";
 
 const props = defineProps<{
@@ -36,8 +35,6 @@ const host = ref<HTMLElement | null>(null);
 /** Without an avatar, as far as is known. */
 const absent = ref(false);
 let stage: AvatarStage | null = null;
-
-const pageVoice = (): AvatarVoice => heardNow() ?? (browserVoiceSounds() ? "unknown" : null);
 
 function begin(): void {
   stage?.dispose();

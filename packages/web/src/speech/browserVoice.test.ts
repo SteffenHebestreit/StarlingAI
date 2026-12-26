@@ -7,7 +7,7 @@ class FakeUtterance {
   onstart: (() => void) | null = null;
   onend: (() => void) | null = null;
   onerror: ((event: { error: string }) => void) | null = null;
-  onboundary: ((event: { charIndex: number }) => void) | null = null;
+  onboundary: ((event: { charIndex: number; charLength?: number; name?: string }) => void) | null = null;
   constructor(readonly text: string) {}
 }
 
@@ -24,7 +24,7 @@ vi.stubGlobal("window", {
   setTimeout: (run: () => void, ms: number) => setTimeout(run, ms),
   clearTimeout: (timer: ReturnType<typeof setTimeout>) => { clearTimeout(timer); },
 });
-const { browserVoice, browserVoiceSounds } = await import("./browserVoice");
+const { browserVoice, browserVoiceNow } = await import("./browserVoice");
 
 const settle = async () => { for (let round = 0; round < 5; round += 1) await Promise.resolve(); };
 const FIRST = "Dieser Satz ist ein ganz normaler Satz mit etwas Inhalt. ".repeat(3).trim();
@@ -33,7 +33,7 @@ const TEXT = `${FIRST} ${SECOND}`;
 
 describe("browserVoice", () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     spoken.length = 0;
     synth.cancel.mockClear();
   });
@@ -191,40 +191,60 @@ describe("browserVoice", () => {
   it("is heard from the beginning or the first word that the browser tells of, and no longer than each piece", async () => {
     const outcome = browserVoice.speak(TEXT, "de", new AbortController().signal);
     vi.advanceTimersByTime(900);
-    expect(browserVoiceSounds()).toBe(false);
+    expect(browserVoiceNow()).toBeNull();
     spoken[0]!.onstart!();
-    expect(browserVoiceSounds()).toBe(true);
+    expect(browserVoiceNow()).not.toBeNull();
     browserVoice.pause();
     await settle();
-    expect(browserVoiceSounds()).toBe(false);
+    expect(browserVoiceNow()).toBeNull();
     // Told late, of a voice that was cut off.
     spoken[0]!.onstart!();
     vi.advanceTimersByTime(5_000);
-    expect(browserVoiceSounds()).toBe(false);
+    expect(browserVoiceNow()).toBeNull();
     browserVoice.resume();
     await settle();
-    expect(browserVoiceSounds()).toBe(false);
+    expect(browserVoiceNow()).toBeNull();
     spoken[1]!.onboundary!({ charIndex: 0 });
-    expect(browserVoiceSounds()).toBe(true);
+    expect(browserVoiceNow()).not.toBeNull();
     // Told late as well, and it is the next one that is heard.
     spoken[0]!.onstart!();
-    expect(browserVoiceSounds()).toBe(true);
+    expect(browserVoiceNow()).not.toBeNull();
     spoken[1]!.onend!();
     await settle();
     spoken[2]!.onend!();
     await outcome;
-    expect(browserVoiceSounds()).toBe(false);
+    expect(browserVoiceNow()).toBeNull();
+  });
+
+  it("tells what is said and which word it has come to, after a pause in what is left of the text", async () => {
+    const outcome = browserVoice.speak(SECOND, "de", new AbortController().signal);
+    spoken[0]!.onboundary!({ charIndex: 0, name: "sentence" });
+    expect(browserVoiceNow()).toMatchObject({ text: SECOND, language: "de", words: [] });
+    spoken[0]!.onboundary!({ charIndex: 4, charLength: 4 });
+    expect(browserVoiceNow()!.words!.map(([place, , length]) => [place, length])).toEqual([[4, 4]]);
+    browserVoice.pause();
+    browserVoice.resume();
+    await settle();
+    spoken[1]!.onboundary!({ charIndex: 0 });
+    expect(browserVoiceNow()).toMatchObject({ text: SECOND.slice(4) });
+    expect(browserVoiceNow()!.words!.map(([place]) => place)).toEqual([0]);
+    spoken[1]!.onend!();
+    await outcome;
   });
 
   it("counts as heard after a second where the browser tells of nothing", async () => {
     const outcome = browserVoice.speak(SECOND, "de", new AbortController().signal);
     vi.advanceTimersByTime(990);
-    expect(browserVoiceSounds()).toBe(false);
+    expect(browserVoiceNow()).toBeNull();
     vi.advanceTimersByTime(20);
-    expect(browserVoiceSounds()).toBe(true);
+    expect(browserVoiceNow()).not.toBeNull();
+    // It was only slow to begin.
+    vi.advanceTimersByTime(500);
+    spoken[0]!.onstart!();
+    expect(browserVoiceNow()!.second).toBe(0);
     vi.advanceTimersByTime(60_000);
     await outcome;
-    expect(browserVoiceSounds()).toBe(false);
+    expect(browserVoiceNow()).toBeNull();
   });
 
   it("ends when it is stopped, playing or held", async () => {

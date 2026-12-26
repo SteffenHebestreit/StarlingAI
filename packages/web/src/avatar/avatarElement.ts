@@ -7,6 +7,7 @@
  * another origin loads that without any permission. It shows the avatar of the installation the script
  * came from, and has the attribute `shown` while it does; else it shows what stands in the element.
  */
+import { heardOf, type UtteranceHeard } from "../speech/utteranceHeard";
 import type { AvatarVoice } from "./avatarActor";
 import { AvatarStage } from "./avatarStage";
 
@@ -15,9 +16,19 @@ const FOLDER = new URL("/api/avatar/", (document.currentScript as HTMLScriptElem
 
 class AvatarElement extends HTMLElement {
   static readonly observedAttributes = ["state", "label"];
-  /** What is heard right now. */
+  /** What is heard right now of a player of the page's own. */
   voice: () => AvatarVoice = () => null;
+  /** What was last spoken of all that it follows. */
+  private followed: UtteranceHeard | null = null;
   private stage: AvatarStage | null = null;
+
+  /** Its lips say what the browser's own voice says in `utterance`. To be called before that is spoken. */
+  follow(utterance: SpeechSynthesisUtterance): void {
+    // By then all of it is set, whatever the page still changes now. And it may be spoken more than once.
+    utterance.addEventListener("start", () => {
+      this.followed = heardOf(utterance, utterance.lang || utterance.voice?.lang || document.documentElement.lang || navigator.language);
+    });
+  }
 
   connectedCallback(): void {
     const root = this.shadowRoot ?? this.attachShadow({ mode: "open" });
@@ -26,7 +37,7 @@ class AvatarElement extends HTMLElement {
     this.stage = new AvatarStage({
       host,
       folder: FOLDER,
-      voice: () => this.voice(),
+      voice: () => this.followed?.now ?? this.voice(),
       onShown: (shown) => {
         instead.hidden = shown;
         this.toggleAttribute("shown", shown);

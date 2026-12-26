@@ -85,10 +85,13 @@ export interface HeardNow {
   readonly stream: SpeechStream;
   /** Seconds from the stream's beginning. */
   readonly second: number;
+  /** What it says, where that was told with the clip. */
+  readonly text?: string;
+  readonly language?: string;
 }
 
 /** A stretch of a voice on the context's clock, in seconds: from `start` to `end` it plays the stream from `from` on. */
-interface Stretch { ctx: AudioContext; stream: SpeechStream; from: number; start: number; end: number }
+interface Stretch { ctx: AudioContext; stream: SpeechStream; said: PlayOptions["said"]; from: number; start: number; end: number }
 
 /** A clip's sound from where it was started on, until it is held or runs out. */
 interface Run {
@@ -175,9 +178,9 @@ class Clip {
   stretch(): Stretch | null {
     const { run, sound } = this;
     if (!run || run.start === null || !sound) return null;
-    const { ctx, stream } = sound;
+    const { ctx, stream, options } = sound;
     const start = run.start / ctx.sampleRate;
-    return { ctx, stream, from: run.from, start, end: start + run.given / ctx.sampleRate };
+    return { ctx, stream, said: options.said, from: run.from, start, end: start + run.given / ctx.sampleRate };
   }
 
   private place(): number {
@@ -360,10 +363,10 @@ function standsStill({ state, currentTime }: AudioContext): boolean {
 
 function heardOf(stretch: Stretch | null): HeardNow | null {
   if (!stretch || standsStill(stretch.ctx)) return null;
-  const { ctx, stream, from, start, end } = stretch;
+  const { ctx, stream, said, from, start, end } = stretch;
   // What the context plays now leaves the loudspeakers later, over Bluetooth by a quarter of a second. Safari does not tell.
   const now = ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0);
-  return now < start || now >= end ? null : { stream, second: from + now - start };
+  return now < start || now >= end ? null : { stream, second: from + now - start, ...said };
 }
 
 /** What the listener hears of the voice at this moment, for a mouth that moves with it; null while it is silent. */

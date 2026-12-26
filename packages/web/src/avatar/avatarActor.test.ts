@@ -30,6 +30,14 @@ describe("AvatarActor", () => {
     expect(after.at(-1)!.open).toBe(0);
   });
 
+  it("forms the words of a voice whose text is known, with its sound or without", () => {
+    for (const voice of [{}, { words: [[0, 0]] as const }, { stream }]) {
+      const speaking = act(new AvatarActor(() => 0.5), 0, 1, (second) => ({ text: "Du", language: "de", second, ...voice }));
+      expect(Math.min(...speaking.map(({ colour }) => colour)), Object.keys(voice).join()).toBeLessThan(-0.7);
+      expect(Math.max(...speaking.map(({ open }) => open)), Object.keys(voice).join()).toBeGreaterThan(0.25);
+    }
+  });
+
   it("moves its mouth to the browser's voice, whose sound nobody has", () => {
     const actor = new AvatarActor(() => 0.5);
     const speaking = act(actor, 5_000, 4, () => "unknown");
@@ -128,6 +136,8 @@ it.each<[string, AvatarVoice, AvatarVoice]>([
   ["a sound and the place in it", { stream, second: 1 }, { stream, second: 1 }],
   ["a sound without a place in it", { stream, second: Number.NaN }, "unknown"],
   ["a clip that is not there yet", { stream: null!, second: 0 }, null],
+  ["a text without its sound", { text: "Du", second: 1 }, { text: "Du", second: 1 }],
+  ["no text and no sound", { text: "", second: 1 }, null],
   ["a mouth", { open: 0.3 }, { open: 0.3 }],
   ["a mouth that is shut", { open: 0 }, null],
   ["the level of a silent player", { open: 0.01, colour: 0 }, null],

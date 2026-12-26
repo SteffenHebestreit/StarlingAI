@@ -2,10 +2,9 @@
  * The avatar's part in what goes on: the mouth follows the voice, the rest follows its mood.
  * Free of the page: it is told the time and what is heard, and says what to draw and when next.
  */
-import type { HeardNow } from "../speech/audioOutput";
 import type { AvatarState } from "./avatarFormat";
 import { AvatarLife, type AvatarMood } from "./avatarLife";
-import { SpeechMouth, inventedOpening } from "./speechMouth";
+import { VoiceMouth, type HeardVoice } from "./voiceMouth";
 
 /**
  * A face as an interface gives it that knows what its own voice says. `open` and `colour` are the
@@ -14,22 +13,19 @@ import { SpeechMouth, inventedOpening } from "./speechMouth";
  */
 export type AvatarFace = Pick<AvatarState, "open"> & Partial<AvatarState>;
 
-/**
- * What is heard now: a place in a sound the page has, the face to it, or "unknown" for a voice whose
- * sound the page never gets, like the browser's own. Null while nobody speaks.
- */
-export type AvatarVoice = HeardNow | AvatarFace | "unknown" | null;
+/** What is heard now: a voice of which the page knows something, the face to it, or "unknown" for one it knows nothing of. Null while nobody speaks. */
+export type AvatarVoice = HeardVoice | AvatarFace | "unknown" | null;
 
 /** Less than this of anything is nothing: a level read off a player is 0 in silence, or not quite. */
 const NOTHING = 0.02;
 
 const isFace = (voice: AvatarVoice): voice is AvatarFace => voice !== null && typeof voice === "object" && "open" in voice;
 
-/** What an interface says is heard, without what would do harm: a face at rest and a clip that is not there yet are silence, a sound without a place in it is not known. */
+/** What an interface says is heard, without what would do harm: a face at rest and a clip that is not there yet are silence, a voice without a place in it is not known. */
 export function heard(voice: AvatarVoice): AvatarVoice {
   if (!voice || voice === "unknown") return voice;
   if (isFace(voice)) return Object.values(voice).some((value) => Math.abs(value) > NOTHING) ? voice : null;
-  if (!voice.stream) return null;
+  if (!voice.stream && !voice.text) return null;
   return Number.isFinite(voice.second) ? voice : "unknown";
 }
 
@@ -50,7 +46,7 @@ const within = (value: number, from: number, to: number): number => Math.min(to,
 const orNone = (value: number | undefined): number => (Number.isFinite(value) ? value! : 0);
 
 export class AvatarActor {
-  private readonly mouth = new SpeechMouth();
+  private readonly mouth = new VoiceMouth();
   private readonly life: AvatarLife;
   private open = 0;
   private colour = 0;
@@ -58,7 +54,7 @@ export class AvatarActor {
   private readonly added = { closed: 0, brow: 0, yaw: 0, pitch: 0, roll: 0 };
   private last: number | null = null;
   private spokeAt = -Infinity;
-  /** Since when a voice of unknown sound is heard. */
+  /** Since when a voice is heard of which nothing is known. */
   private began: number | null = null;
   private busy = false;
 
@@ -77,17 +73,16 @@ export class AvatarActor {
     this.last = now;
     this.began = voice === "unknown" ? this.began ?? now : null;
     const face = isFace(voice) ? voice : null;
-    if (face) {
+    if (isFace(voice)) {
       // Whoever gives the mouth knows how it moves.
-      this.open = within(orNone(face.open), 0, 1);
-      this.colour = within(orNone(face.colour), -1, 1);
+      this.open = within(orNone(voice.open), 0, 1);
+      this.colour = within(orNone(voice.colour), -1, 1);
     } else {
-      let open = 0;
-      if (this.began !== null) open = inventedOpening((now - this.began) / 1_000);
-      else if (voice && typeof voice === "object" && "stream" in voice) open = this.mouth.openAt(voice.stream, voice.second);
+      const told = voice === "unknown" ? { second: (now - this.began!) / 1_000 } : voice;
+      const { open, colour } = told ? this.mouth.at(told) : { open: 0, colour: 0 };
       this.open = towards(this.open, open, MOUTH_SPEED * seconds);
-      // The sound does not tell the shape of the lips (speechMouth.ts). From round to wide is twice the way.
-      this.colour = towards(this.colour, 0, 2 * MOUTH_SPEED * seconds);
+      // From round to wide is twice the way.
+      this.colour = towards(this.colour, colour, 2 * MOUTH_SPEED * seconds);
     }
     if (voice && !(face && this.open <= NOTHING)) this.spokeAt = now;
     const speaking = now - this.spokeAt < PAUSE_MS;
