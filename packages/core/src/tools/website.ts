@@ -16,6 +16,7 @@ import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { containedWorkspaceRealPath, pathExists, resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "./workspace-path.js";
 import { inlineLocalImagesInHtml } from "./inline-images.js";
 import { coerceJsonArrayArg } from "./json-arg-coercion.js";
+import { markWrittenNote, refuseMarkOverSecret } from "./redaction-mark.js";
 
 const log = childLogger("tool:website");
 
@@ -46,6 +47,23 @@ interface AssetSpec {
 function inOutputDir(fullPath: string, workspacePath: string): string {
   if (!containedWorkspaceRealPath(fullPath, workspacePath)) throw new Error("Path escapes workspace boundary");
   return fullPath;
+}
+
+/**
+ * The refusal of a site or a deck in which one file would put the mark over a secret (tools/redaction-mark.ts).
+ * Asked before the first file is written: refused in the middle, it would be half the old one and half the new.
+ */
+function refuseAnyMarkOverSecret(
+  dir: { resolved: string; relativePath: string },
+  workspacePath: string,
+  files: Array<{ path: string; given: unknown }>,
+): string | null {
+  for (const { path, given } of files) {
+    const file = { resolved: join(dir.resolved, path), relativePath: posix.join(dir.relativePath.replace(/\\/g, "/"), path) };
+    const refusal = refuseMarkOverSecret(file, workspacePath, JSON.stringify(given));
+    if (refusal) return `${refusal} None of the other files was written either.`;
+  }
+  return null;
 }
 
 registerTool({
@@ -177,6 +195,13 @@ registerTool({
       return fail("pages must include exactly one page at path 'index.html' (the site landing page)");
     }
 
+    const onEveryPage = [title, description, footer, navItems];
+    const secretLost = refuseAnyMarkOverSecret(resolvedDir, ctx.workspacePath, [
+      ...pages.pages.map((page) => ({ path: page.path, given: [onEveryPage, page] })),
+      ...assets.assets.map((asset) => ({ path: asset.path, given: asset })),
+    ]);
+    if (secretLost) return fail(secretLost);
+
     // Write theme.css once (shared across pages)
     const css = buildThemeCss(theme);
     try {
@@ -252,7 +277,7 @@ registerTool({
 
     return {
       success: true,
-      output: `Site with ${writtenPages.length} page(s) and ${writtenAssets.length} asset(s) written to ${resolvedDir.relativePath}. Open ${indexRelative}.`,
+      output: `Site with ${writtenPages.length} page(s) and ${writtenAssets.length} asset(s) written to ${resolvedDir.relativePath}. Open ${indexRelative}.${markWrittenNote(JSON.stringify([onEveryPage, pages.pages, assets.assets]))}`,
       metadata: {
         artifactKind: "website",
         outputPath: resolvedDir.relativePath,
@@ -377,6 +402,9 @@ registerTool({
     if (!overwrite && await pathExists(indexPath)) {
       return fail(`Refusing to overwrite existing deck at ${resolvedDir.relativePath}/index.html`);
     }
+    const given = [title, slides.slides];
+    const secretLost = refuseAnyMarkOverSecret(resolvedDir, ctx.workspacePath, ["index.html", "notes.md"].map((path) => ({ path, given })));
+    if (secretLost) return fail(secretLost);
 
     const rawHtml = renderRevealDeck({ title, slides: slides.slides, theme, revealVersion, transition });
     // Inline co-located local images so the deck is self-contained and renders
@@ -420,7 +448,7 @@ registerTool({
 
     return {
       success: true,
-      output: `reveal.js deck with ${slides.slides.length} slide(s) written to ${resolvedDir.relativePath}. Open ${indexRelative}.${extraArtifacts.length > 0 ? ` Per-slide speaker notes written to ${notesRelative}.` : ""}`,
+      output: `reveal.js deck with ${slides.slides.length} slide(s) written to ${resolvedDir.relativePath}. Open ${indexRelative}.${extraArtifacts.length > 0 ? ` Per-slide speaker notes written to ${notesRelative}.` : ""}${markWrittenNote(JSON.stringify(given))}`,
       metadata: {
         artifactKind: "website",
         outputPath: resolvedDir.relativePath,

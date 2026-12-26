@@ -14,6 +14,7 @@ import { childLogger } from "../logger.js";
 import { registerTool, type ToolResult } from "./registry.js";
 import { overwriteGuard, resolveWorkspaceWritePath } from "./workspace-path.js";
 import { extensionNote, withRequiredExtension } from "./output-extension.js";
+import { markWrittenNote, refuseMarkOverSecret } from "./redaction-mark.js";
 
 const log = childLogger("tool:artifact-emitters");
 
@@ -97,7 +98,8 @@ registerTool({
       return fail("output_file must resolve inside the workspace");
     }
 
-    const overwriteError = await overwriteGuard(resolved.resolved, resolved.relativePath, overwrite);
+    const overwriteError = await overwriteGuard(resolved.resolved, resolved.relativePath, overwrite)
+      ?? refuseMarkOverSecret(resolved, ctx.workspacePath, document);
     if (overwriteError) return fail(overwriteError);
 
     try {
@@ -110,7 +112,7 @@ registerTool({
     log.info({ outputFile: resolved.relativePath, bytes: document.length }, "generate_svg wrote artifact");
     return {
       success: true,
-      output: `SVG saved to ${resolved.relativePath}.${extensionNote(outputName, ".svg")}`,
+      output: `SVG saved to ${resolved.relativePath}.${extensionNote(outputName, ".svg")}${markWrittenNote(document)}`,
       metadata: {
         artifactKind: "image",
         outputPath: resolved.relativePath,

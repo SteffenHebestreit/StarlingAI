@@ -4648,7 +4648,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       const oldText = typeof args["old_string"] === "string" ? args["old_string"] : "";
       const newText = typeof args["new_string"] === "string" ? args["new_string"] : "";
       writtenFileText.set(path, before !== undefined && oldText && before.includes(oldText)
-        ? (args["replace_all"] === true ? before.split(oldText).join(newText) : before.replace(oldText, newText))
+        ? (args["replace_all"] === true ? before.split(oldText).join(newText) : before.replace(oldText, () => newText))
         : `${before ?? ""}\n${newText}`);
     };
     /** A file one of the run's sandbox calls named, as a path ending in its name or as the name. */

@@ -45,6 +45,7 @@ const PptxGenJS = require("pptxgenjs") as new () => {
 import { childLogger } from "../logger.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { overwriteGuard, resolvePathWithinWorkspace } from "./workspace-path.js";
+import { markWrittenNote, refuseMarkOverSecret } from "./redaction-mark.js";
 import { PRODUCT } from "../product/index.js";
 
 const log = childLogger("tool:office-output");
@@ -180,7 +181,9 @@ registerTool({
     const resolvedRes = await resolveOutputFile(args, ctx, ".docx", title || "document");
     if (!resolvedRes.ok) return fail(resolvedRes.error);
 
-    const refusal = await overwriteGuard(resolvedRes.resolved, resolvedRes.relativePath, overwrite);
+    const given = JSON.stringify([title, blocks.length > 0 ? blocks : content]);
+    const refusal = await overwriteGuard(resolvedRes.resolved, resolvedRes.relativePath, overwrite)
+      ?? refuseMarkOverSecret(resolvedRes, ctx.workspacePath, given);
     if (refusal) return fail(refusal);
 
     const renderableBlocks = blocks.length > 0
@@ -238,7 +241,7 @@ registerTool({
 
     return {
       success: true,
-      output: `DOCX saved to ${resolvedRes.relativePath} (${buffer.byteLength} bytes). ${describeDocxContents(written, skipped)}`,
+      output: `DOCX saved to ${resolvedRes.relativePath} (${buffer.byteLength} bytes). ${describeDocxContents(written, skipped)}${markWrittenNote(given)}`,
       metadata: {
         artifactKind: "document",
         outputPath: resolvedRes.relativePath,
@@ -583,7 +586,9 @@ registerTool({
     const resolvedRes = await resolveOutputFile(args, ctx, ".pptx", title || "deck");
     if (!resolvedRes.ok) return fail(resolvedRes.error);
 
-    const refusal = await overwriteGuard(resolvedRes.resolved, resolvedRes.relativePath, overwrite);
+    const given = JSON.stringify(slides);
+    const refusal = await overwriteGuard(resolvedRes.resolved, resolvedRes.relativePath, overwrite)
+      ?? refuseMarkOverSecret(resolvedRes, ctx.workspacePath, given);
     if (refusal) return fail(refusal);
 
     const pptx = new PptxGenJS();
@@ -652,7 +657,7 @@ registerTool({
 
     return {
       success: true,
-      output: `PPTX with ${slides.length} slide(s) saved to ${resolvedRes.relativePath} (${buffer.byteLength} bytes).`,
+      output: `PPTX with ${slides.length} slide(s) saved to ${resolvedRes.relativePath} (${buffer.byteLength} bytes).${markWrittenNote(given)}`,
       metadata: {
         artifactKind: "document",
         outputPath: resolvedRes.relativePath,

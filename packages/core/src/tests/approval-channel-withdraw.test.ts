@@ -52,7 +52,7 @@ describe("a stopped run withdraws its channel request", () => {
     (await import("../config/loader.js")).resetConfigForTests();
   });
 
-  async function load() {
+  async function load(secret = "outbound-secret-0123456789") {
     const stub = await startOutboundStub();
     cleanups.push(() => stub.close());
     const dir = mkdtempSync(join(tmpdir(), "sai-approval-withdraw-"));
@@ -61,7 +61,7 @@ describe("a stopped run withdraws its channel request", () => {
       workspacePath: dir,
       gateway: { jwtSecret: "t".repeat(32), publicUrl: "http://127.0.0.1:9" },
       approvalChannels: {
-        physician: { type: "outbound_webhook", url: stub.url, secret: "outbound-secret-0123456789", timeoutMs: 60_000 },
+        physician: { type: "outbound_webhook", url: stub.url, secret, timeoutMs: 60_000 },
       },
     }), "utf8");
     process.env["SAI_CONFIG_PATH"] = join(dir, "starlingai.json");
@@ -106,6 +106,17 @@ describe("a stopped run withdraws its channel request", () => {
     // Stopping the run after the decision withdraws nothing and changes nothing.
     run.abort();
     expect(store.listPendingApprovals()).toEqual([]);
+  });
+
+  // Whoever wrote the settings back wrote the mark of a cut-out secret, which everybody knows, in the secret's place.
+  it.each(["[REDACTED:secret]", "$SAI_LOST_APPROVAL_SECRET"])("asks nobody, and refuses, where the channel's secret is the public mark: %s", async (secret) => {
+    process.env["SAI_LOST_APPROVAL_SECRET"] = "[REDACTED:secret]";
+    cleanups.push(() => { delete process.env["SAI_LOST_APPROVAL_SECRET"]; });
+    const { stub, approvals, store } = await load(secret);
+
+    await expect(approvals.requestApprovalViaChannel("physician", "create_prescription", {}, "prescribe")).resolves.toBe(false);
+    expect(store.listPendingApprovals()).toEqual([]);
+    expect(stub.calls).toEqual([]);
   });
 
   it("asks nobody for a run that has already stopped", async () => {

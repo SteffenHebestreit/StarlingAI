@@ -91,3 +91,16 @@ export function isSecretConfigKey(key: string): boolean {
 export function isSecretReference(value: unknown): boolean {
   return typeof value === "string" && /^\s*(?:\$|secret:)/i.test(value);
 }
+
+/** What guardrails/output.ts and audit/logger.ts leave where they cut a secret out: [REDACTED:secret], [REDACTED:openai_key]. */
+const REDACTION_MARK = /\[REDACTED:[\w-]+\]/;
+
+/**
+ * Whether `text` holds the mark that stands where a secret was cut out. An agent that reads a file
+ * reads the mark in the key's place, and writes back what it read. The mark is the same on every
+ * installation and stands in this repository: it is no key, and it may not take the place of one. A
+ * plain [REDACTED] is a word somebody chose, as in a letter made anonymous.
+ */
+export function holdsRedactionMark(text: string): boolean {
+  return REDACTION_MARK.test(text);
+}

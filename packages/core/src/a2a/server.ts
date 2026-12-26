@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { timingSafeEqual } from "node:crypto";
 
 import { getConfig } from "../config/loader.js";
+import { holdsRedactionMark } from "../config/credential-fields.js";
 import { runSubAgentWithStats, type SubAgentRunOptions } from "../agent/sub-agent.js";
 import { authenticatedUser, callerIdentity, verifyToken, extractBearerToken, userHasRole, type AuthenticatedUser } from "../gateway/auth.js";
 import { verifyInboundA2aToken } from "../gateway/oidc.js";
@@ -394,7 +395,7 @@ async function authorizeInbound(req: IncomingMessage): Promise<AuthResult> {
   // Custom A2A bearer overrides everything when set.
   if (config.a2a.inboundBearerToken) {
     const expected = resolveSecret(config.a2a.inboundBearerToken);
-    return constantTimeEquals(token, expected)
+    return !holdsRedactionMark(expected) && constantTimeEquals(token, expected)
       ? { ok: true, caller: "a2a-shared-bearer" }
       : { ok: false, caller: "anonymous" };
   }

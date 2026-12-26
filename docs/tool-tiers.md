@@ -336,7 +336,7 @@ Runs after a tool returns its result, before the result is passed back to the LL
 
 ### Layer 4 — Output Redactor
 
-Runs on the final LLM response before it is sent to the user. Any content that matches the secret scanner patterns is replaced with `[REDACTED]`. This is a last-resort layer — the output scanner should catch most issues earlier.
+Runs on the final LLM response before it is sent to the user. Any content that matches the secret scanner patterns is replaced by a mark such as `[REDACTED:secret]`. This is a last-resort layer — the output scanner should catch most issues earlier.
 
 ---
 

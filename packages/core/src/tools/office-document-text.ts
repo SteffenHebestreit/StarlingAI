@@ -16,7 +16,8 @@
  *   plain paragraph
  *
  * A paragraph whose numbering points nowhere gets no marker, as Word shows it. A .pptx reads as
- * `## Slide N` and the slide's text lines. Deterministic and in-process: no conversion service.
+ * `## Slide N` and the slide's text lines, and where the slide has speaker notes, `Speaker notes:`
+ * and their lines. Deterministic and in-process: no conversion service.
  *
  * The files are the user's, read in the gateway, so the reading is bounded: an entry inflates to
  * at most ZIP_ENTRY_MAX_BYTES and a document to ZIP_DOCUMENT_MAX_BYTES in all, and every element is
@@ -50,6 +51,8 @@ interface ZipEntry { name: string; method: number; compressedSize: number; local
 
 class ZipReader {
   readonly entries: ZipEntry[];
+  /** The first entry of each name: to walk through all of them for each slide took seconds in a very long deck. */
+  private readonly byName = new Map<string, ZipEntry>();
   private readonly view: Buffer;
   private inflatedBudget: number;
 
@@ -57,6 +60,7 @@ class ZipReader {
     this.view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     this.inflatedBudget = limits.documentBytes;
     this.entries = this.readEntries();
+    for (const entry of this.entries) if (!this.byName.has(entry.name)) this.byName.set(entry.name, entry);
   }
 
   private readEntries(): ZipEntry[] {
@@ -85,7 +89,7 @@ class ZipReader {
 
   /** One entry as UTF-8 text, or null when the container has no such entry. */
   text(name: string): string | null {
-    const entry = this.entries.find((candidate) => candidate.name === name);
+    const entry = this.byName.get(name);
     if (!entry) return null;
     const view = this.view;
     const start = entry.localHeader + 30 + view.readUInt16LE(entry.localHeader + 26) + view.readUInt16LE(entry.localHeader + 28);
@@ -348,6 +352,29 @@ function docxText(zip: ZipReader): string {
 
 // ─── PPTX ────────────────────────────────────────────────────────────────────
 
+/** The text of each paragraph in `xml`, a slide or a shape. Notes can hold line ends within a paragraph. */
+function* paragraphTexts(xml: string): Generator<string> {
+  for (const paragraph of elements(xml, "a:p")) {
+    const text = [...paragraph.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map(([, run]) => decodeXml(run ?? "")).join("");
+    const lines = text.replace(/\r\n?/g, "\n").trim();
+    if (lines) yield lines;
+  }
+}
+
+/**
+ * The speaker notes of a slide. Its relations name the part they are in, whose number is not the slide's:
+ * PowerPoint counts these parts in the order they were made. Beside the notes the part holds the page number.
+ */
+function* speakerNotes(zip: ZipReader, slideName: string): Generator<string> {
+  const relations = zip.text(`${slideName.replace("/slides/", "/slides/_rels/")}.rels`) ?? "";
+  const relation = [...elements(relations, "Relationship")].find((each) => attrOf(each, "Type")?.endsWith("/notesSlide"));
+  const target = attrOf(relation, "Target");
+  if (!target) return;
+  for (const shape of elements(zip.text(`ppt/notesSlides/${target.split("/").at(-1)}`) ?? "", "p:sp")) {
+    if (attrOf(startTag(shape, "p:ph"), "type") === "body") yield* paragraphTexts(shape);
+  }
+}
+
 function pptxText(zip: ZipReader): string {
   const slides = zip.entries
     .map((entry) => ({ entry, n: Number(/^ppt\/slides\/slide(\d+)\.xml$/.exec(entry.name)?.[1] ?? Number.NaN) }))
@@ -356,11 +383,9 @@ function pptxText(zip: ZipReader): string {
   const lines: string[] = [];
   for (const { entry, n } of slides) {
     lines.push(`## Slide ${n}`);
-    const xml = zip.text(entry.name) ?? "";
-    for (const paragraph of elements(xml, "a:p")) {
-      const text = [...paragraph.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map(([, run]) => decodeXml(run ?? "")).join("").trim();
-      if (text) lines.push(text);
-    }
+    for (const text of paragraphTexts(zip.text(entry.name) ?? "")) lines.push(text);
+    const notes = [...speakerNotes(zip, entry.name)];
+    if (notes.length > 0) lines.push("Speaker notes:", notes.join("\n"));
   }
   return lines.join("\n");
 }

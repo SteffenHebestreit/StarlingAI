@@ -106,6 +106,18 @@ describe("read_file reads what generate_docx and generate_pptx wrote", () => {
     expect((await read.execute({ path, offset: 4, limit: 2 }, ctx)).output).toBe("4\t## Slide 2\n5\tRegeln");
   }, 30_000);
 
+  // An agent that was not shown the speaker notes wrote a deck anew without them, or over a secret in them.
+  it("shows the speaker notes under the slide they belong to", async () => {
+    const written = await (await tool("generate_pptx")).execute({
+      output_file: "talk.pptx",
+      slides: [{ layout: "title", title: "Kickoff" }, { title: "Regeln", bullets: ["Schutzbrille"], notes: "Erst fragen, wer \"Regel 1\" & 2 kennt.\nDann zeigen." }],
+    }, ctx);
+    expect(written.success).toBe(true);
+
+    expect((await (await tool("read_file")).execute({ path: String(written.metadata?.["outputPath"]) }, ctx)).output)
+      .toBe("## Slide 1\nKickoff\n## Slide 2\nRegeln\nSchutzbrille\nSpeaker notes:\nErst fragen, wer \"Regel 1\" & 2 kennt.\nDann zeigen.");
+  }, 30_000);
+
   it("tells a writer refused an overwrite to keep the file it has, not to write a copy", async () => {
     const generate = await tool("generate_docx");
     const first = await generate.execute({ output_file: "Brief.docx", content: "Hallo" }, ctx);
@@ -154,6 +166,25 @@ describe("officeDocumentText: bounded for files the gateway reads", () => {
     expect(officeDocumentText(bytes, ".docx", limits)).toBe("1. Schutzbrille\n2. Kabel");
   });
 
+  it("finds the notes of a slide by its relations, as PowerPoint numbers them in the order they were made", async () => {
+    const { officeDocumentText } = await import("../tools/office-document-text.js");
+    const slide = (n: number, notes?: string) => [
+      { name: `ppt/slides/slide${n}.xml`, data: `<p:sld><a:p><a:r><a:t>Folie ${n}</a:t></a:r></a:p></p:sld>` },
+      { name: `ppt/slides/_rels/slide${n}.xml.rels`, data: "<Relationships><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>"
+        + (notes ? `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="${notes}"/>` : "") + "</Relationships>" },
+    ];
+    const shape = (type: string, ...paragraphs: string[]) => `<p:sp><p:nvSpPr><p:nvPr><p:ph type="${type}"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody>${paragraphs.map((text) => `<a:p><a:r><a:t>${text}</a:t></a:r></a:p>`).join("")}</p:txBody></p:sp>`;
+    const page = (n: number, ...notes: string[]) => ({ name: `ppt/notesSlides/notesSlide${n}.xml`, data: `<p:notes><p:cSld><p:spTree>${shape("sldImg")}${shape("body", ...notes)}${shape("sldNum", "7")}</p:spTree></p:cSld></p:notes>` });
+    const deck = zip([...slide(1, "../notesSlides/notesSlide2.xml"), ...slide(2), ...slide(3, "/ppt/notesSlides/notesSlide1.xml"), ...slide(4, "../notesSlides/notesSlide3.xml"), page(1, "Zuerst gemacht.", "Zweiter Absatz."), page(2, "Danach gemacht."), page(3, "")]);
+
+    expect(officeDocumentText(deck, ".pptx")).toBe([
+      "## Slide 1", "Folie 1", "Speaker notes:", "Danach gemacht.",
+      "## Slide 2", "Folie 2",
+      "## Slide 3", "Folie 3", "Speaker notes:", "Zuerst gemacht.", "Zweiter Absatz.",
+      "## Slide 4", "Folie 4",
+    ].join("\n"));
+  });
+
   it("stops an entry that inflates past its limit (a zip bomb)", async () => {
     const { officeDocumentText } = await import("../tools/office-document-text.js");
     const bomb = zip([{ name: "word/document.xml", data: documentXml(paragraph(" ".repeat(8192))) }]);
@@ -181,5 +212,18 @@ describe("officeDocumentText: bounded for files the gateway reads", () => {
     const text = officeDocumentText(bytes, ".docx");
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(text).toBe("Ende");
+  });
+
+  it("reads a deck of very many slides in one pass, not one per slide", async () => {
+    const { officeDocumentText } = await import("../tools/office-document-text.js");
+    // Each slide asks for its own part and for its relations: a search through all entries for each compares
+    // about 6e9 names.
+    const slides = Array.from({ length: 65_000 }, (_, n) => ({ name: `ppt/slides/slide${n + 1}.xml`, data: "<p:sld><a:p><a:t>x</a:t></a:p></p:sld>", stored: true }));
+    const deck = zip(slides);
+
+    const started = Date.now();
+    const text = officeDocumentText(deck, ".pptx");
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(text).toMatch(/^## Slide 1\nx\n## Slide 2\nx\n[\s\S]*\n## Slide 65000\nx$/);
   });
 });

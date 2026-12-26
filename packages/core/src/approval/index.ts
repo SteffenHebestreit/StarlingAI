@@ -16,6 +16,7 @@ import { ApprovalWithdrawn, cancelPendingApproval, createPendingApproval } from 
 import { durableApprovalsEnabled, lookupApprovalDecision } from "./durable-store.js";
 import { sendSlackApproval } from "./channels/slack.js";
 import { sendOutboundWebhookApproval } from "./channels/outbound-webhook.js";
+import { holdsRedactionMark } from "../config/credential-fields.js";
 import { sendSyncWebhookApproval } from "./channels/sync-webhook.js";
 import { logAudit } from "../audit/logger.js";
 import { childLogger } from "../logger.js";
@@ -90,6 +91,11 @@ export async function requestApprovalViaChannel(
           return false;
         }
         secret = envVal;
+      }
+      // Everybody knows the mark: taken for the secret, it lets whoever has a request's id approve it.
+      if (holdsRedactionMark(secret)) {
+        log.error({ channel: channelName }, "Where the approval webhook's secret was stands the mark of a secret that was cut out — denying. Enter the secret again.");
+        return false;
       }
       const { id, promise } = createPendingApproval({
         toolName, args, sceneName, secret, idempotencyKey,

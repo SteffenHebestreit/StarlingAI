@@ -11,6 +11,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Context } from "hono";
 import { getConfig } from "../config/loader.js";
+import { holdsRedactionMark } from "../config/credential-fields.js";
 import { getEffectiveChannelConfig } from "../credentials/channels.js";
 import { listPairedSenders, pairSender } from "../credentials/pairings.js";
 import { checkChannelIngress, checkDmPolicy, resolveToken, getOrCreateChannelSession, recordChannelSenderRefused, runChannelTurn } from "./base.js";
@@ -24,8 +25,9 @@ const log = childLogger("channel:slack");
 // Startup pairing code
 const PAIRING_CODE = Math.random().toString(36).slice(2, 10).toUpperCase();
 
-/** Verify Slack request signature */
+/** Verify Slack request signature. The mark of a cut-out secret in the signing secret's place is public and lets nobody in. */
 function verifySlackSignature(signingSecret: string, timestamp: string, rawBody: string, signature: string): boolean {
+  if (holdsRedactionMark(signingSecret)) return false;
   const base = `v0:${timestamp}:${rawBody}`;
   const expected = "v0=" + createHmac("sha256", signingSecret).update(base).digest("hex");
   try {

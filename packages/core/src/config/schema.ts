@@ -1220,6 +1220,12 @@ export const SlackApprovalChannelSchema = z.object({
   timeoutMs: z.number().int().default(600_000),
 });
 
+/** A secret of 16 characters or more, or the environment variable that holds it ("$NAME"), whose name may be shorter. */
+const SecretOrEnvNameSchema = z.string().refine(
+  (secret) => secret.startsWith("$") || secret.length >= 16,
+  'must have at least 16 characters, or name an environment variable ("$NAME")',
+);
+
 /**
  * Outbound webhook — POSTs a JSON approval request to any URL.
  * The payload contains pre-formed `approveUrl` and `denyUrl` links (to a confirmation page)
@@ -1232,7 +1238,7 @@ export const OutboundWebhookApprovalChannelSchema = z.object({
   /** URL to POST the approval request payload to */
   url: z.string().url(),
   /** Shared secret — included in the outbound payload and expected back on the callback */
-  secret: z.string().min(16),
+  secret: SecretOrEnvNameSchema,
   /** Extra headers on the outbound POST (e.g. Authorization for n8n) */
   headers: z.record(z.string(), z.string()).optional(),
   /** Timeout in ms before auto-deny (default 10 min) */
@@ -1573,7 +1579,7 @@ export const SceneConfigSchema = z.object({
   routing: RoutingTaxonomySchema.optional(),
   /** GENERATED routing taxonomy — the seeded labels, overridable by `routing`. */
   routingGenerated: RoutingTaxonomyGeneratedSchema.optional(),
-  webhookKey: z.string().min(16).optional(),   // shared secret for unauthenticated webhook calls
+  webhookKey: SecretOrEnvNameSchema.optional(),   // shared secret for unauthenticated webhook calls
   params: z.record(z.string(), SceneParamSchema).optional(),    // named {{param|default}} template vars
   allowedAgents: z.array(z.string()).optional(),    // restrict which sub-agents this scene may use
   humanInLoopSteps: z.array(z.string()).optional(), // tool names that require user approval in this scene
@@ -1616,7 +1622,7 @@ export const JobStepSchema = z.object({
 
 export const ApiJobTriggerSchema = z.object({
   type: z.literal("api"),
-  webhookKey: z.string().min(16).optional(),
+  webhookKey: SecretOrEnvNameSchema.optional(),
   params: z.record(z.string(), z.string()).optional(),
 });
 
