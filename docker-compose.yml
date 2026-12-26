@@ -136,7 +136,10 @@ services:
       # spawns (container-runner, serve_app) inherit this via process.env, and the
       # MCP docker/docker-exec transports forward it explicitly (mcp/client.ts).
       - DOCKER_HOST=tcp://docker-socket-proxy:2375
-      - DOCKER_API_VERSION=1.55
+      # Every Docker Engine from 25 on speaks 1.44, and Engine 29 refused anything older when it came
+      # out. The docker CLI negotiates no version when one is given here, and an Engine refuses one
+      # newer than its own: the gateway, which looks for Docker first, then did not start.
+      - DOCKER_API_VERSION=1.44
       - SAI_WORKSPACE_CONFIG_PATH=/workspace/workspace
       - SAI_N8N_SSH_PASSWORD=${SAI_N8N_SSH_PASSWORD:-}
       - SAI_WIN_WORKSTATION_RDP_CREDENTIALS=${SAI_WIN_WORKSTATION_RDP_CREDENTIALS:-}
@@ -251,7 +254,7 @@ services:
       - /tmp
     environment:
       - NODE_ENV=production
-      - DOCKER_API_VERSION=1.55
+      - DOCKER_API_VERSION=1.44
       # Seed the bind allow-list from the SAME host path the gateway uses to build
       # workspace binds (resolveDockerWorkspaceMountSource), so the two cannot drift.
       # Extra prefixes (comma/newline separated) via SAI_PROXY_ALLOWED_BIND_SOURCES.

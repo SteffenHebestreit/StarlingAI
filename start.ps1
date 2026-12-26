@@ -34,6 +34,13 @@ if (-not (Succeeds { docker info })) {
 }
 Ok "Docker is ready"
 
+# Host path for sandbox/sub-container bind mounts (mirrors scripts/sai.mjs).
+$env:SAI_WORKSPACE_MOUNT_SOURCE = $PSScriptRoot
+# The docker-socket-proxy takes a bind only from a drive or a Linux path (scripts/workspace-mount-warning.mjs).
+if ($PSScriptRoot -match '^\\\\') {
+  Warn "This folder is on a network path ($PSScriptRoot), and the gateway runs no container with a folder from there: every shell command, script, git call and served app fails. Move it to a local drive such as C:. To keep it inside WSL, start it there, with a Docker Engine that is installed there too."
+}
+
 # -- 2. Port preflight - name conflicts up front instead of a raw bind error ---
 # Non-fatal: a busy port is expected if StarlingAI is already running.
 Section "Checking ports"
@@ -86,9 +93,6 @@ if (Test-Path -LiteralPath "docker-compose.override.yml" -PathType Leaf) {
   $composeFiles += @("-f", "docker-compose.override.yml")
   Ok "docker-compose.override.yml found - loaded last, after docker-compose.yml"
 }
-
-# Host path for sandbox/sub-container bind mounts (mirrors scripts/sai.mjs).
-$env:SAI_WORKSPACE_MOUNT_SOURCE = $PSScriptRoot
 
 # -- 5. Build + start ---------------------------------------------------------
 Section "Building and starting StarlingAI"

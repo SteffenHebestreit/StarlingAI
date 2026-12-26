@@ -56,9 +56,17 @@ if [ ! -f .env ] || [ ! -f starlingai.json ]; then
   fi
 else
   ok "Already configured (.env present) — skipping setup"
-  # A service added since the setup needs its token, or it restarts without end.
-  docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/internal-tokens.mjs
 fi
+# On Linux an .env from a setup before v0.54.1 is root's, and nobody else can read it.
+if [ ! -r .env ]; then
+  docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/folder-owner.mjs
+fi
+if [ ! -r .env ]; then
+  warn "You cannot read .env: it belongs to another user, and so does this folder. Run this, then start again:  sudo chown \"$(id -un)\" .env"
+  exit 1
+fi
+# A service added since the setup needs its token, or it restarts without end.
+docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/internal-tokens.mjs
 
 # ── 4. Compose file stack (Ollama overlay + opt-in RAG/GPU) ───────────────────
 backend="$(sed -n 's/^SAI_MODEL_BACKEND=//p' .env | head -n1 | tr -d '[:space:]')"
@@ -101,7 +109,9 @@ section "Building and starting StarlingAI"
 printf "${gray}First run builds the images and can take several minutes. Later starts are fast.${reset}\n"
 # The gateway starts these two itself, on demand, so `up` builds neither.
 docker compose "${compose_files[@]}" --profile build-only build agent-worker sandbox
-docker compose "${compose_files[@]}" "${profile_args[@]}" up -d --build
+# profile_args is empty by default, and the Bash macOS ships (3.2) takes an empty list for an unset
+# variable, which `set -u` ends the script at.
+docker compose "${compose_files[@]}" ${profile_args[@]+"${profile_args[@]}"} up -d --build
 ok "All services are starting"
 
 # ── 6. Wait for the gateway to be healthy BEFORE opening the browser ─────────

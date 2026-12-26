@@ -4,7 +4,7 @@ Get a general-purpose AI agent swarm running locally in minutes. StarlingAI orch
 
 ## Prerequisites
 
-- **[Docker Desktop](https://www.docker.com/products/docker-desktop/)** (Windows/macOS) or Docker Engine (Linux) — **the only prerequisite.**
+- **[Docker Desktop](https://www.docker.com/products/docker-desktop/)** (Windows/macOS) or Docker Engine 25 or later (Linux) — **the only prerequisite.**
 - A model — your choice, picked in the setup wizard: an OpenAI-compatible endpoint you run (LM Studio, vLLM, llama.cpp…), an Anthropic API key, or a local model via Ollama that the wizard downloads for you.
 
 No Node, no pnpm, no config files to edit by hand — the guided setup runs inside Docker.
@@ -21,6 +21,10 @@ The launcher checks Docker, runs the guided wizard in a throwaway `node:22-alpin
 
 Stop everything later with `docker compose down`.
 
+**Updating.** Get the new version (`git pull`) and run the launcher again; it rebuilds the images. It keeps the `starlingai.json` the wizard made, so a change of the shipped configuration does not reach it. One of them you should make by hand in a file made before v0.54.1: remove the MCP server `mcp.servers.filesystem`, and `mcp__filesystem__read_file` and `mcp__filesystem__list_directory` from the tools of `code_analyst`. That server is handed the whole checkout and can read `.env` and the credential store. Afterwards run `docker compose restart gateway`, as after every change you make in that file by hand: on Linux many editors put a new file in its place, and the running gateway goes on reading the old one. The MCP page must then no longer list `filesystem`. If you never changed `starlingai.json`, copy `starlingai.example.json` over it instead and run the launcher once more. Do not delete it: without it the launcher runs the whole wizard again, which replaces the model's address and key in `.env` and takes out a single sign-on set up there.
+
+If you had given `filesystem` a folder of your own on the MCP page, add it there again, however you installed StarlingAI: the page kept only what differed from the shipped server, and that server is gone.
+
 ### From source (developers)
 
 To run from source with the full Node toolchain (Node 22 + pnpm):
@@ -30,6 +34,8 @@ pnpm install
 pnpm sai setup        # check prerequisites, generate .env secrets (once)
 pnpm sai start        # build config, build images, start core services, print login token
 ```
+
+Keep the checkout on a local drive: from a Windows network path (`\\server\…`, `\\wsl.localhost\…`) it does not start.
 
 `pnpm sai start` compiles `config/` + `workspace/` into the generated `starlingai.json` artifact, builds images on first run, starts the stack, waits for health, and prints a dashboard login token. Repo-local launchers are available too: use `./sai ...` in Bash/WSL, or `./sai ...` / `.\sai ...` from the repository root in Windows PowerShell.
 

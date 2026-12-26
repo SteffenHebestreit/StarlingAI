@@ -1755,6 +1755,15 @@ describe("workspaceMountSourceWarning — the start says when the checkout lies 
     expect(workspaceMountSourceWarning(undefined)).toBeNull();
   });
 
+  it("warns for a checkout on a Windows network path, which the proxy takes no bind from", () => {
+    for (const source of ["\\\\wsl.localhost\\Ubuntu\\home\\u\\starlingai", "\\\\wsl$\\Ubuntu\\srv\\starlingai", "\\\\nas\\share\\starlingai"]) {
+      expect(isAllowedBindSource(`${source}\\workspace`, parseAllowedPrefixes(source)), source).toBe(false);
+      expect(workspaceMountSourceWarning(source), source).toBe(
+        `The checkout is on a network path (${source}), and the docker-socket-proxy lets no container have a folder from there: every shell command, script, git call and served app fails. Move it to a local drive such as C:. To keep it inside WSL, start it there, with a Docker Engine that is installed there too.`,
+      );
+    }
+  });
+
   it("is given by sai start and by start.sh once they have set the workspace mount source", () => {
     const root = new URL("../../../../", import.meta.url);
     const sai = readFileSync(new URL("scripts/sai.mjs", root), "utf8").replace(/\r\n/g, "\n");
@@ -1763,6 +1772,9 @@ describe("workspaceMountSourceWarning — the start says when the checkout lies 
     const launcher = readFileSync(new URL("start.sh", root), "utf8").replace(/\r\n/g, "\n");
     const pattern = REFUSED.map((dir) => `${dir}/*`).join("|");
     expect(launcher).toMatch(new RegExp(`export SAI_WORKSPACE_MOUNT_SOURCE="\\$PWD"\\n(?:#.*\\n)*case "\\$PWD/" in\\n\\s*${pattern.replace(/[|*]/g, "\\$&")}\\)\\n\\s*warn `));
+    // start.ps1 runs on Windows, where only a network path is refused.
+    const windows = readFileSync(new URL("start.ps1", root), "utf8").replace(/\r\n/g, "\n");
+    expect(windows).toMatch(/\$env:SAI_WORKSPACE_MOUNT_SOURCE = \$PSScriptRoot\n(?:#.*\n)*if \(\$PSScriptRoot -match '\^\\\\\\\\'\) \{\n\s*Warn /);
   });
 });
 

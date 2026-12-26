@@ -196,6 +196,12 @@ async function cmdStart() {
   ensureDockerDaemon();
   ok("Docker available (daemon reachable)");
 
+  // Workspace mount source (WSL path translation). First, because on a network path cmd.exe runs none
+  // of the scripts below in this folder.
+  process.env.SAI_WORKSPACE_MOUNT_SOURCE = resolveWorkspaceMount();
+  const workspaceWarning = workspaceMountSourceWarning(process.env.SAI_WORKSPACE_MOUNT_SOURCE);
+  if (workspaceWarning) warn(workspaceWarning);
+
   // First-run .env
   if (!existsSync(".env")) {
     warn(".env not found — running first-time setup...");
@@ -220,11 +226,6 @@ async function cmdStart() {
   // satisfy, so a stored site/channel/webhook does not silently turn into
   // "not found" at runtime. Warn-only — optional integrations may be unset.
   await run("node", ["scripts/check-env-refs.mjs"]);
-
-  // Workspace mount source (WSL path translation)
-  process.env.SAI_WORKSPACE_MOUNT_SOURCE = resolveWorkspaceMount();
-  const workspaceWarning = workspaceMountSourceWarning(process.env.SAI_WORKSPACE_MOUNT_SOURCE);
-  if (workspaceWarning) warn(workspaceWarning);
 
   // Compose file stack: overlays this run adds; composeFileArgs below puts docker-compose.yml in
   // front and docker-compose.override.yml, when there is one, last.

@@ -66,7 +66,7 @@ Sub-tasks run **in parallel** over dependency-aware task graphs; delegation dept
 ## Quick Start
 
 > [!TIP]
-> **The only prerequisite is [Docker](https://www.docker.com/products/docker-desktop/).** No Node, no pnpm, no config files to hand-edit — the guided setup runs inside Docker.
+> **The only prerequisite is [Docker](https://www.docker.com/products/docker-desktop/)** (on Linux Docker Engine 25 or later). No Node, no pnpm, no config files to hand-edit — the guided setup runs inside Docker.
 
 1. Install Docker and start it (wait for the whale to go green).
 2. Download or clone StarlingAI, then **double-click the launcher**:
