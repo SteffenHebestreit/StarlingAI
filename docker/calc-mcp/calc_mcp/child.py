@@ -413,12 +413,53 @@ def differs(value, other) -> bool:  # noqa: ANN001
         return str(value) != str(other)
 
 
-def mistaken(source: str, whole: bool):  # noqa: ANN201
+def tenfold(mistake: list, in_result, nth: int, value):  # noqa: ANN001, ANN201
+    """The given value ten times as large. All that `* 10` does to a list is to make it longer, and a check() that goes
+    through the given rows does not meet the new ones: for that the parts of a ratio were refused, and the total of an
+    invoice. So the numbers in a list get ten times as large, but for those the result shows (`in_result`), and in a
+    table one column at a time, the `nth` with any left: with ten times the month beside ten times the amount the rows
+    would be about other months. After the last column the first number of each does so alone, since 20:30:50 are the
+    shares of 2:3:5. After that, or without a number, the list does get longer, for what is counted in it.
+
+    What was done stands in `mistake` afterwards, since only the running program shows what a parameter is given. A
+    third entry in it says that a list got longer, and how long it was."""
+    import copy
+    import decimal
+    import numbers
+    import re
+
+    def larger(part):  # noqa: ANN001, ANN202
+        if isinstance(part, str):  # an amount may be given as "120.50"
+            return str(decimal.Decimal(part) * 10) if re.fullmatch(r"[-+]?\d+(\.\d+)?", part) else None
+        return part * 10 if isinstance(part, numbers.Number) and not isinstance(part, bool) else None
+
+    if not isinstance(value, (list, tuple)):
+        return value * 10
+    columns: dict[tuple, list] = {}
+    for path, _, part in values_in(value):
+        if (new := larger(part)) is not None and not in_result(part):
+            columns.setdefault(path[1::2], []).append((path, new))  # the way to it without the numbers of the rows
+    alone = [(column, places[:1]) for column, places in columns.items() if len(places) > 1]
+    ways = [*columns.items(), *alone][:SERIES_TRIED - 1]  # and one more, to get longer
+    if nth >= len(ways):
+        mistake[2:] = [len(value)]
+        return value * 10
+    column, places = ways[nth]
+    value = copy.deepcopy(value)
+    for path, new in places:
+        value = put(value, path, new)
+    name = mistake[1] + "".join(f"[][{step}]" if isinstance(step, int) else f"[].{step}" for step in column)
+    mistake[0] = f"numbers in {name}, each * 10" if nth < len(columns) else f"first number in {name} * 10"
+    return value
+
+
+def mistaken(source: str, whole: bool, space: dict, in_result):  # noqa: ANN001, ANN201
     """The program with one mistake at a time outside check(): a given value ten times as large wherever it is used,
     as when ct are taken for EUR, then times for divided by, plus for minus, a number ten times as large, a single
     digit one larger. Not `whole`: only its functions. Before the program what the mistake makes of the expression, and
     the expression."""
     import ast
+    import functools
 
     opposite = {ast.Mult: ast.Div, ast.Div: ast.Mult, ast.Add: ast.Sub, ast.Sub: ast.Add}
     program = ast.parse(source)
@@ -427,8 +468,15 @@ def mistaken(source: str, whole: bool):  # noqa: ANN201
         program.body = functions
     for function in functions:
         for name in [node.arg for node in ast.walk(function.args) if isinstance(node, ast.arg)]:
-            function.body[:0] = ast.parse(f"{name} = {name} * 10").body
-            yield (f"{name} * 10", name), compile(program, "<calculation>", "exec", dont_inherit=True)
+            function.body[:0] = ast.parse(f"{name} = __tenfold__({name})").body
+            # More ways than these would take the time from the other mistakes. In another function a list only gets
+            # longer: check() may look up the same rate there, and both would agree on the wrong one.
+            for nth in range(SERIES_TRIED) if function.name == "calculate" else [SERIES_TRIED]:
+                mistake = [f"{name} * 10", name]
+                space["__tenfold__"] = functools.partial(tenfold, mistake, in_result, nth)
+                yield mistake, compile(program, "<calculation>", "exec", dont_inherit=True)
+                if mistake[0] == f"{name} * 10":  # no list, or one that got longer: there is no other way
+                    break
             del function.body[0]
     for around in [node for function in functions for node in ast.walk(function) if not isinstance(node, ast.UnaryOp)]:
         # 0 h 291 min, which another divisor makes of 4 h 51 min, is no mistake.
@@ -587,6 +635,14 @@ def unnoticed(source: str, space: dict, result, given: dict, took: float):  # no
         return {row(name): str(value) for name, value in values.items() if column(name) in apart}
 
     before = cases({name: value for _, name, value in values_in(result)})
+    # 1,200 km in the place of 120, with the litres for them beside it, is another case too: a check() that takes the km
+    # from the row has missed no mistake. So a number in a given list stays as it is when the result shows it. That the
+    # rows are numbered 1, 2, 3 does not show the 3 h that somebody worked.
+    shown = {number(value) for col, places in everything.items() if col not in counted & apart for _, _, value in places} - {math.nan}
+    lists = {name for name, value in {**defaults(space["calculate"], given), **given}.items() if isinstance(value, (list, tuple))}
+    read = lists & {node.id for function in ast.walk(ast.parse(source)) if isinstance(function, ast.FunctionDef) and function.name == "check"
+                    for node in ast.walk(function) if isinstance(node, ast.Name)}  # by check()
+    rows = {len(places) for col, places in everything.items() if None in col}  # how many a table or a series shows
     missed: set[tuple] = set()
     mistakes: list[tuple[str, str]] = []
 
@@ -608,12 +664,20 @@ def unnoticed(source: str, space: dict, result, given: dict, took: float):  # no
         # of pint anew takes longer than one trial may: then only the functions run again.
         start, right = time.monotonic(), compile(source, "<calculation>", "exec", dont_inherit=True)
         whole = attempt(lambda: exec(right, dict(space)) is None) and time.monotonic() - start < 0.05  # noqa: S102
-        for mistake, program in mistaken(source, whole):
+        for mistake, program in mistaken(source, whole, space, lambda part: number(part) in shown):
             def again():  # noqa: ANN202
                 # In the place of the right one: a check() that only calls calculate() again agrees with this too.
                 exec(program, space)  # noqa: S102, B023
                 other = call(space["calculate"], (), copy.deepcopy(given))
                 values = {name: value for _, name, value in values_in(other)}
+                # A list ten times as long makes rows nobody gave. They are another case too: a check() that goes
+                # through the given ones does not meet them. One that only adds up the result does not look for any: it
+                # passed three equal parts for a ratio of 2:3:5. In another function the list may have another name.
+                # But a result that does not show as many rows as were given may lack one, and a check() that looks up
+                # the shown ones does not notice: the sum of the open invoices passed without the first of them.
+                looks = mistake[1] in read if mistake[1] in lists else read  # noqa: B023
+                if rows.intersection(mistake[2:]) and looks and len(values) > sum(map(len, everything.values())):  # noqa: B023
+                    return other, set()
                 now = cases(values)
                 same = all(now.get(one, about) == about for one, about in before.items())
                 return other, {col for col, places in columns.items() if any(
@@ -624,7 +688,7 @@ def unnoticed(source: str, space: dict, result, given: dict, took: float):  # no
             other, hit = attempt(again) or (None, set())
             if not hit <= missed and passes(lambda: other):  # noqa: B023
                 missed |= hit
-                mistakes.append(mistake)
+                mistakes.append(tuple(mistake[:2]))
     except _TimeUp:
         cut = True
     yield found(cut)

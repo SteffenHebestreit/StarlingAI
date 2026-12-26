@@ -5,6 +5,8 @@ import os
 import re
 import textwrap
 import time
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -356,6 +358,312 @@ def test_a_given_value_that_is_wrong_wherever_it_is_used():
     assert told == {"check": "passed", "unchecked": ["eur", "eur_per_day"], "mistake": ["kwh * 10", "kwh"]}
 
 
+@pytest.mark.parametrize("source, given, result", [
+    ("""
+        def calculate(total, ratio):
+            part = total / sum(ratio)
+            return {"part": part, "shares": [part * r for r in ratio]}
+        def check(result, total, ratio):
+            assert isclose(sum(result["shares"]), total)
+            for share, r in zip(result["shares"], ratio):
+                assert isclose(share / r, result["part"])
+     """, {"total": 48000, "ratio": [5, 4, 3]}, {"part": 4000, "shares": [20000, 16000, 12000]}),
+    ("""
+        def calculate(costs_eur, areas_m2):
+            per_m2 = costs_eur / sum(areas_m2)
+            return {"eur_per_m2": per_m2, "flats": [{"m2": m2, "eur": m2 * per_m2} for m2 in areas_m2]}
+        def check(result, costs_eur, areas_m2):
+            assert isclose(sum(flat["eur"] for flat in result["flats"]), costs_eur)
+            for flat, m2 in zip(result["flats"], areas_m2):
+                assert isclose(flat["eur"] / m2, result["eur_per_m2"])
+     """, {"costs_eur": 5500, "areas_m2": [50, 80, 120]},
+     {"eur_per_m2": 22, "flats": [{"m2": 50, "eur": 1100}, {"m2": 80, "eur": 1760}, {"m2": 120, "eur": 2640}]}),
+    ("""
+        def calculate(items):
+            rows = [{"item": name, "eur": eur * pieces} for name, eur, pieces in items]
+            return {"total_eur": sum(row["eur"] for row in rows), "items": rows}
+        def check(result, items):
+            for row, (name, eur, pieces) in zip(result["items"], items):
+                assert row["item"] == name and isclose(row["eur"] / pieces, eur)
+            assert isclose(result["total_eur"], sum(row["eur"] for row in result["items"]))
+     """, {"items": [["sand", 3.5, 4], ["gravel", 5.25, 2]]},
+     {"total_eur": 24.5, "items": [{"item": "sand", "eur": 14}, {"item": "gravel", "eur": 10.5}]}),
+    ("""
+        def calculate(*hours):
+            return {"hours": sum(hours), "percent": [100 * h / sum(hours) for h in hours]}
+        def check(result, *hours):
+            for percent, h in zip(result["percent"], hours):
+                assert isclose(percent / 100 * result["hours"], h)
+     """, {"hours": [2, 3, 6.5, 1]}, {"hours": 12.5, "percent": [16, 24, 52, 8]}),
+], ids=["ratio", "floor areas", "invoice", "star arguments"])
+def test_a_list_that_was_given_does_not_get_longer(source, given, result):
+    """`ratio * 10` is a list of thirty. The check() here goes through the three that were given and meets no more, so the
+    right program had no result: "check() also passes with a wrong value for part, shares"."""
+    assert calc(source, given) == {"result": result, "check": "passed"}
+
+
+def test_a_table_that_both_functions_look_up_in_does_not_get_other_numbers():
+    """With another rate in the one function that calculate() and check() use, both agree on the wrong price."""
+    source = """
+        def rate_for(country, rates):
+            return next(percent for name, percent in rates if name == country)
+        def calculate(orders, rates):
+            rows = [{"order": order, "gross_eur": net * (1 + rate_for(country, rates) / 100)} for order, country, net in orders]
+            return {"orders": rows, "total_eur": sum(row["gross_eur"] for row in rows)}
+        def check(result, orders, rates):
+            for row, (order, country, net) in zip(result["orders"], orders):
+                assert row["order"] == order and isclose(row["gross_eur"] / net, 1 + rate_for(country, rates) / 100)
+            assert isclose(result["total_eur"], sum(row["gross_eur"] for row in result["orders"]))
+    """
+    told = calc(source, {"orders": [["A1", "DE", 100], ["A2", "AT", 250]], "rates": [["DE", 19], ["AT", 20]]})
+    assert told == {"check": "passed", "result": {"orders": [{"order": "A1", "gross_eur": 119}, {"order": "A2", "gross_eur": 300}], "total_eur": 419}}
+
+
+def test_a_list_by_default_does_not_get_longer_either():
+    source = """
+        def calculate(total, shares=(2, 3, 7)):
+            unit = total / sum(shares)
+            return {"unit": unit, "parts": [unit * share for share in shares]}
+        def check(result, total, shares=(2, 3, 7)):
+            assert isclose(sum(result["parts"]), total)
+            for part, share in zip(result["parts"], shares):
+                assert isclose(part / share, result["unit"])
+    """
+    assert calc(source, {"total": 1200}) == {"result": {"unit": 100, "parts": [200, 300, 700]}, "check": "passed"}
+
+
+@pytest.mark.parametrize("source, given, unchecked, mistake", [
+    ("""
+        def calculate(amount_eur, ratio):
+            return {"shares_eur": [amount_eur / len(ratio) for _ in ratio]}
+        def check(result, amount_eur, ratio):
+            assert isclose(sum(result["shares_eur"]), amount_eur)
+     """, {"amount_eur": 1250, "ratio": [2, 3, 5]}, ["shares_eur"], ["ratio * 10", "ratio"]),
+    ("""
+        def calculate(costs_eur, flats):
+            persons = sum(living for _, _, living in flats)
+            return {"flats": [{"flat": name, "eur": costs_eur * living / persons} for name, area, living in flats]}
+        def check(result, costs_eur, flats):
+            assert [row["flat"] for row in result["flats"]] == [name for name, _, _ in flats]
+            assert isclose(sum(row["eur"] for row in result["flats"]), costs_eur)
+     """, {"costs_eur": 4860, "flats": [["ground floor", 92, 2], ["first floor", 78, 4], ["attic", 54, 1]]},
+     ["flats[].eur"], ["first number in flats[][2] * 10", "flats"]),
+    ("""
+        def calculate(invoices, paid):
+            unpaid = [{"no": no, "eur": eur} for no, eur in invoices[1:] if no not in paid]
+            return {"open": unpaid, "sum_eur": sum(row["eur"] for row in unpaid)}
+        def check(result, invoices, paid):
+            assert not {row["no"] for row in result["open"]} & set(paid)
+            assert isclose(sum(row["eur"] for row in result["open"]), result["sum_eur"])
+     """, {"invoices": [["R-101", 250], ["R-102", 980], ["R-103", 75], ["R-104", 320]], "paid": ["R-103"]},
+     ["sum_eur"], ["invoices * 10", "invoices"]),
+], ids=["equal parts for a ratio", "heating by persons instead of by area", "the first invoice forgotten"])
+def test_a_check_that_adds_up_the_result_reaches_no_share_and_no_total(source, given, unchecked, mistake):
+    """All three are wrong, and came back as checked. The first check() does not read the list at all, the second one only
+    the names in it, for which any persons will do, and the third one another list."""
+    told = calc(source, given)
+    assert told["unchecked"] == unchecked and told["mistake"] == mistake
+
+
+OPEN_INVOICES = """
+        def calculate(invoices, paid):
+            unpaid = [{"no": no, "eur": eur} for no, eur in invoices[1:] if no not in paid]
+            return {"open": unpaid, "sum_eur": sum(row["eur"] for row in unpaid)}
+        def check(result, invoices, paid):
+            given = dict(invoices)
+            for row in result["open"]:
+                assert row["no"] not in paid and given[row["no"]] == row["eur"]
+            assert isclose(sum(row["eur"] for row in result["open"]), result["sum_eur"])
+"""
+
+
+@pytest.mark.parametrize("source, given, told", [
+    (OPEN_INVOICES, {"invoices": [["R-101", 250], ["R-102", 980], ["R-103", 75], ["R-104", 320]], "paid": ["R-103"]},
+     {"unchecked": ["sum_eur"], "mistake": ["invoices * 10", "invoices"]}),
+    (OPEN_INVOICES, {"invoices": [["R-101", 250]], "paid": []}, {"unchecked": ["sum_eur"], "mistake": ["invoices * 10", "invoices"]}),
+    ("""
+        def calculate(shifts):
+            days = [{"day": day, "hours": end - start - rest / 60} for day, start, end, rest in shifts if end - start >= 6]
+            return {"days": days, "hours": sum(row["hours"] for row in days)}
+        def check(result, shifts):
+            given = {day: (end - start) * 60 - rest for day, start, end, rest in shifts}
+            for row in result["days"]:
+                assert isclose(row["hours"] * 60, given[row["day"]])
+            assert isclose(sum(row["hours"] for row in result["days"]), result["hours"])
+     """, {"shifts": [["Mon", 8, 16.5, 30], ["Tue", 9, 13, 0], ["Wed", 8, 17, 45]]},
+     {"result": {"days": [{"day": "Mon", "hours": 8}, {"day": "Wed", "hours": 8.25}]},
+      "unchecked": ["hours"], "mistake": ["shifts * 10", "shifts"]}),
+], ids=["the first invoice forgotten", "the only invoice forgotten", "a short day forgotten"])
+def test_a_check_that_looks_up_the_shown_rows_misses_the_one_that_is_not(source, given, told):
+    """These read the given list, but only for the rows of the result. So the sum of the open invoices came back as
+    checked with 1300 instead of 1550, the only one with 0, and the hours with 16.25 instead of 20.25."""
+    assert calc(source, given) == {"check": "passed", **told}
+
+
+@pytest.mark.parametrize("source, given, unchecked, mistake", [
+    ("""
+        def calculate(weights):
+            return {"sum": sum(weights), "mean": statistics.fmean(weights)}
+        def check(result, weights):
+            assert isclose(result["mean"] * len(weights), result["sum"])
+     """, {"weights": [3.5, 4, 7.25]}, ["sum", "mean"], ["numbers in weights, each * 10", "weights"]),
+    ("""
+        def calculate(legs):
+            rows = [{"leg": name, "km": math.hypot(east, north)} for name, east, north in legs]
+            return {"km": sum(row["km"] for row in rows), "legs": rows}
+        def check(result, legs):
+            assert isclose(result["km"], sum(row["km"] for row in result["legs"]))
+     """, {"legs": [["out", 6, 8], ["back", 5, 12]]}, ["km", "legs[].km"], ["numbers in legs[][1], each * 10", "legs"]),
+    ("""
+        def calculate(days):
+            km = [day["km"] for day in days]
+            return {"km": sum(km), "km_per_day": statistics.fmean(km)}
+        def check(result, days):
+            assert isclose(result["km_per_day"] * len(days), result["km"])
+     """, {"days": [{"day": 4, "km": 12.5}, {"day": 6, "km": 20}]}, ["km", "km_per_day"], ["numbers in days[].km, each * 10", "days"]),
+], ids=["numbers", "rows", "rows with names"])
+def test_a_list_ten_times_as_large_is_shown_as_it_was_tried(source, given, unchecked, mistake):
+    assert calc(source, given) == {"check": "passed", "unchecked": unchecked, "mistake": mistake}
+
+
+@pytest.mark.parametrize("value, nth, larger", [
+    (7, 0, 70),
+    ([5, 4.5, Decimal("1.2"), Fraction(1, 3)], 0, [50, 45, Decimal("12"), Fraction(10, 3)]),
+    ((5, 4), 0, (50, 40)),
+    ([["Mara", 2, True, None], ("Jonas", [3, 5]), {"eur": 4, "paid": False}], 0, [["Mara", 20, True, None], ("Jonas", [30, 50]), {"eur": 4, "paid": False}]),
+    ([["Mara", 2, True, None], ("Jonas", [3, 5]), {"eur": 4, "paid": False}], 1, [["Mara", 2, True, None], ("Jonas", [3, 5]), {"eur": 40, "paid": False}]),
+    ([{"trips": [[1, 120], [2, 85]]}, {"trips": [[3, 40]]}], 1, [{"trips": [[1, 1200], [2, 850]]}, {"trips": [[3, 400]]}]),
+    ([[2024, 80], [2023, 99.5]], 0, [[20240, 80], [2023, 99.5]]),  # the result shows 2023
+    ([[2024, 80], [2023, 99.5]], 2, [[2024, 800], [2023, 99.5]]),  # there is no third column
+    ([[2024, 80], [2023, 99.5]], 3, [[2024, 80], [2023, 99.5]] * 10),
+    ([list(range(1, 21)), list(range(1, 21))], 10, [[*range(1, 11), 110, *range(12, 21)]] * 2),
+    ([list(range(1, 21)), list(range(1, 21))], 11, [list(range(1, 21))] * 20),  # tried in the end, however many columns
+    ([["Jan", "120.50"], ["Feb", "7"]], 0, [["Jan", "1205.00"], ["Feb", "70"]]),
+    (["08:15", "16:45"], 0, ["08:15", "16:45"] * 10),  # that is no number, nor are the next two
+    ([True, None], 0, [True, None] * 10),
+    ([2023], 0, [2023] * 10),
+    ([], 0, []),
+])
+def test_ten_times_a_value(value, nth, larger):
+    from calc_mcp.child import tenfold
+
+    before = repr(value)
+    assert tenfold(["values * 10", "values"], {2023}.__contains__, nth, value) == larger
+    assert repr(value) == before  # the function that handed it on still has the right one
+
+
+def test_a_list_without_a_number_gets_longer_where_that_makes_no_rows():
+    """The hours of a week were left out for `days * 10`: that makes days nobody gave, which check() does not meet. The
+    same list has another name in the function that makes the rows."""
+    source = """
+        def minutes(clock):
+            hours, rest = clock.split(":")
+            return int(hours) * 60 + int(rest)
+        def table(shifts):
+            return [{"day": day, "minutes": minutes(end) - minutes(start)} for day, start, end in shifts]
+        def calculate(days):
+            rows = table(days)
+            return {"hours": sum(row["minutes"] for row in rows) / 60, "days": rows}
+        def check(result, days):
+            for row, (_, start, end) in zip(result["days"], days):
+                start, end = (datetime.datetime.strptime(clock, "%H:%M") for clock in (start, end))
+                assert start + timedelta(minutes=row["minutes"]) == end
+            assert isclose(result["hours"] * 60, sum(row["minutes"] for row in result["days"]))
+    """
+    told = calc(source, {"days": [["Mon", "08:15", "16:45"], ["Tue", "07:30", "15:10"]]})
+    assert told == {"check": "passed", "result": {
+        "hours": 16.1666666666667, "days": [{"day": "Mon", "minutes": 510}, {"day": "Tue", "minutes": 460}]}}
+    source = """
+        def calculate(votes):
+            yes, no = votes.count("yes"), votes.count("no")
+            return {"yes": yes, "no": no, "yes_percent": 100 * yes / (yes + no)}
+        def check(result, votes):
+            assert isclose(result["yes_percent"] / 100 * (result["yes"] + result["no"]), result["yes"])
+    """
+    told = calc(source, {"votes": ["yes", "no", "yes", "yes", "no"]})
+    assert told["unchecked"] == ["yes", "no"] and told["mistake"] == ["votes * 10", "votes"]
+    # More rows because of a number are a mistake as before: this check() does not look at how many years there are.
+    source = """
+        def calculate(capital, years):
+            rests = [capital * 1.02 ** year for year in range(1, years + 1)]
+            return {"final": rests[-1], "rests": rests}
+        def check(result, capital, years):
+            for before, after in zip([capital, *result["rests"]], result["rests"]):
+                assert isclose(after / before, 1.02)
+            assert result["final"] == result["rests"][-1]
+    """
+    assert calc(source, {"capital": 5000, "years": 3})["unchecked"] == ["final"]
+
+
+def test_a_number_in_a_list_may_make_the_rows():
+    """Two plans to pay by instalments, and the last one of each is forgotten: 34 instead of 36. With ten times the months
+    there are more rows too, but not because the list got longer, and the wrong number came back as checked."""
+    source = """
+        def calculate(plans):
+            longest = max(months for _, months in plans)
+            rows = [{"month": month, "due": sum(month < months for _, months in plans)} for month in range(1, longest + 1)]
+            return {"rows": rows, "instalments": sum(row["due"] for row in rows)}
+        def check(result, plans):
+            assert sum(row["due"] for row in result["rows"]) == result["instalments"]
+    """
+    told = calc(source, {"plans": [["phone", 24], ["sofa", 12]]})
+    assert told == {"check": "passed", "unchecked": ["instalments", "rows[].due"], "mistake": ["numbers in plans[][1], each * 10", "plans"]}
+
+
+@pytest.mark.parametrize("label, amount", [
+    ("month", float), ("f'{month}/2026'", float), ("datetime.date(2026, month, 1)", float), ("month", str),
+], ids=["number", "text", "date", "amounts as text"])
+def test_the_amounts_in_a_given_table_get_larger_without_the_months(label, amount):
+    """Asked for the expenses of each month the program adds up all months until then. With ten times the month beside ten
+    times the amount the rows were about other months, so nothing was asked, and 621.40 came back for 300.40."""
+    source = f"""
+        def calculate(expenses):
+            rows = [{{"month": {label}, "eur": sum(float(eur) for other, eur in expenses if other <= month)}} for month, _ in expenses]
+            return {{"rows": rows, "total_eur": sum(row["eur"] for row in rows)}}
+        def check(result, expenses):
+            assert isclose(sum(row["eur"] for row in result["rows"]), result["total_eur"])
+    """
+    told = calc(source, {"expenses": [[month, amount(eur)] for month, eur in ((1, 120.5), (2, 80), (3, 99.9))]})
+    assert told == {"check": "passed", "unchecked": ["total_eur", "rows[].eur"], "mistake": ["numbers in expenses[][1], each * 10", "expenses"]}
+
+
+@pytest.mark.parametrize("returns, asks", [
+    ("[{'item': name, 'price': price, 'pieces': pieces, 'eur': price * pieces} for name, price, pieces in items]",
+     "all(isclose(row['eur'] / row['pieces'], row['price']) for row in result)"),
+    ("[[name, price, pieces, price * pieces] for name, price, pieces in items]", "all(isclose(eur / pieces, price) for _, price, pieces, eur in result)"),
+    ("{name: {'price': float(price), 'pieces': pieces, 'eur': price * pieces} for name, price, pieces in items}",
+     "all(isclose(one['eur'] / one['pieces'], one['price']) for one in result.values())"),
+    ("{'prices': [price for _, price, _ in items], 'pieces': [n for *_, n in items], 'eur': [price * n for _, price, n in items]}",
+     "all(isclose(eur / n, price) for price, n, eur in zip(result['prices'], result['pieces'], result['eur']))"),
+], ids=["rows", "rows without names", "by name", "columns"])
+def test_a_check_may_take_a_given_number_from_the_result(returns, asks):
+    """With ten times the price in the row, and the amount beside it worked out with that price, a check() that divides the
+    one by the other is right to pass. The program got no result for it."""
+    source = f"def calculate(items):\n    return {returns}\ndef check(result, items):\n    assert {asks}"
+    told = calc(source, {"items": [["sand", 3.5, 1], ["gravel", 5, 2], ["lime", 0.8, 3]]})
+    assert told["check"] == "passed" and "unchecked" not in told, told
+
+
+def test_how_many_numbers_a_list_has_is_asked_about_too():
+    """Ten times as large they are as many as before. And 8 h of work are not on show because there is a day 8."""
+    source = """
+        def calculate(hours):
+            return {"days": len(hours), "hours": sum(hours), "mean": sum(hours) / len(hours)}
+        def check(result, hours):
+            assert isclose(result["mean"] * result["days"], result["hours"])
+    """
+    hours = {"hours": [8, 7, 9, 8, 6, 8, 5, 7, 3, 4]}
+    assert calc(source, hours) == {"check": "passed", "unchecked": ["days", "hours", "mean"], "mistake": ["hours * 10", "hours"]}
+    source = """
+        def calculate(hours):
+            rows = [{"day": day, "until_then": 0.5 + sum(hours[:day])} for day in range(1, len(hours) + 1)]
+            return {"days": rows, "hours": rows[-1]["until_then"]}
+        def check(result, hours):
+            assert result["days"][-1]["until_then"] == result["hours"]
+    """
+    assert calc(source, hours)["mistake"] == ["numbers in hours, each * 10", "hours"]
+
+
 def test_a_function_both_use_is_part_of_the_calculation():
     source = """
         def year(eur, months):
@@ -560,14 +868,15 @@ def test_an_amount_written_as_text_is_a_figure_in_a_table_too():
 def test_a_ranking_in_another_order_is_asked_about_where_a_row_kept_its_place():
     """With ten times the months B and C change places. A stays the dearest, with another total."""
     source = """
-        def calculate(offers, months):
-            rows = sorted(({"name": name, "eur": once + monthly * months} for name, once, monthly in offers), key=lambda row: row["eur"])
+        OFFERS = [["A", 41, 45], ["B", 299, 30], ["C", 649, 18]]
+        def calculate(months):
+            rows = sorted(({"name": name, "eur": once + monthly * months} for name, once, monthly in OFFERS), key=lambda row: row["eur"])
             return {"rows": rows, "saving": rows[-1]["eur"] - rows[0]["eur"]}
-        def check(result, offers, months):
+        def check(result, months):
             eur = [row["eur"] for row in result["rows"]]
             assert eur == sorted(eur) and isclose(max(eur) - result["saving"], min(eur))
     """
-    told = calc(source, {"months": 24, "offers": [["A", 41, 45], ["B", 299, 30], ["C", 649, 18]]})
+    told = calc(source, {"months": 24})
     assert told["unchecked"] == ["rows[].eur"] and told["mistake"] == ["months * 10", "months"]
 
 
