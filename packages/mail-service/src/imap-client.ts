@@ -1,4 +1,6 @@
-import { ImapFlow } from "imapflow";
+import { setTimeout as pause } from "node:timers/promises";
+import { HTTPException } from "hono/http-exception";
+import { ImapFlow, type FetchMessageObject, type FetchQueryObject, type ListResponse } from "imapflow";
 import { GmailQueryParser } from "./query-parser.js";
 import { log } from "./logger.js";
 import type { MailAccountConfig } from "./types.js";
@@ -11,6 +13,12 @@ import type { RawMailMessage } from "./email-parser.js";
  * even on a slow link. Past it we fall back to UID order and log that we did.
  */
 const PREPASS_MAX_UIDS = 10_000;
+
+/** Longest a move or a delete waits for an earlier one of the same mail, which may hang on a silent server. */
+const LONGEST_WAIT_MS = 60_000;
+
+/** The mails being moved or deleted at the moment, each with the last request for it. */
+const inWork = new Map<string, Promise<unknown>>();
 
 interface MailboxInfo {
   path: string;
@@ -165,6 +173,12 @@ function previewText(raw: string, isHtml: boolean): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 240);
 }
 
+/** A folder as the server lists it. */
+type MailboxEntry = Pick<ListResponse, "path" | "pathAsListed" | "name" | "specialUse" | "specialUseSource" | "flags" | "delimiter">;
+
+/** The trees a server keeps its folders in, each by its prefix: the account's own, other people's, and public ones. */
+type Namespaces = Partial<Record<"personal" | "other" | "shared", Array<{ prefix: string }> | false>>;
+
 interface MoveResult {
   destination: string;
 }
@@ -182,7 +196,9 @@ interface MailboxDeleteResult {
 
 export class MailAccountClient {
   private client: ImapFlow | null = null;
-  private mailboxList: Array<{ path: string; name: string; specialUse?: string | null; delimiter: string }> = [];
+  private mailboxList: MailboxEntry[] = [];
+  /** Whether the server answered the last command with a refusal, NO or BAD. */
+  private refused = false;
 
   constructor(private readonly account: MailAccountConfig) {}
 
@@ -200,17 +216,14 @@ export class MailAccountClient {
     }
   }
 
-  async search(query: string, mailboxes: string[] = ["INBOX"], limit = 50): Promise<RawMailMessage[]> {
+  async search(query: string, mailboxes: string[] = [], limit = 50): Promise<RawMailMessage[]> {
     await this.connect();
     try {
-      const { imapQueries, mailboxHints } = GmailQueryParser.parse(query);
-      const resolvedHints = this.resolveMailboxHints(mailboxHints);
-      const allMailboxes = [...new Set([...mailboxes, ...resolvedHints])];
       const results: RawMailMessage[] = [];
       const seen = new Set<string>();
 
-      for (const imapQuery of imapQueries) {
-        for (const mailbox of allMailboxes) {
+      for (const { mailbox, imapQueries } of this.searchesFor(query, mailboxes)) {
+        for (const imapQuery of imapQueries) {
           const messages = await this.fetchFromMailbox(mailbox, imapQuery, limit);
           for (const message of messages) {
             const dedupeKey = message.envelope?.messageId || `${message.mailbox}:${message.uid}`;
@@ -241,18 +254,15 @@ export class MailAccountClient {
    * preview, which timed out the tool on heavy threads. envelope/bodyStructure are
    * tiny, and the text body is tens of KB at most.
    */
-  async searchSummaries(query: string, mailboxes: string[] = ["INBOX"], limit = 50, counts?: MailboxSearchCount[]): Promise<MailSearchSummary[]> {
+  async searchSummaries(query: string, mailboxes: string[] = [], limit = 50, counts?: MailboxSearchCount[]): Promise<MailSearchSummary[]> {
     await this.connect();
     try {
-      const { imapQueries, mailboxHints } = GmailQueryParser.parse(query);
-      const resolvedHints = this.resolveMailboxHints(mailboxHints);
-      const allMailboxes = [...new Set([...mailboxes, ...resolvedHints])];
       const results: MailSearchSummary[] = [];
       const seen = new Set<string>();
       // A query can split into several IMAP searches; a message two of them match counts once.
       const matched = new Map<string, { uids: Set<number>; exists: number | null }>();
-      for (const imapQuery of imapQueries) {
-        for (const mailbox of allMailboxes) {
+      for (const { mailbox, imapQueries } of this.searchesFor(query, mailboxes)) {
+        for (const imapQuery of imapQueries) {
           const onMatched = (uids: number[], exists: number | null): void => {
             const entry = matched.get(mailbox) ?? { uids: new Set<number>(), exists: null };
             for (const uid of uids) entry.uids.add(uid);
@@ -275,6 +285,36 @@ export class MailAccountClient {
     } finally {
       await this.disconnect();
     }
+  }
+
+  /**
+   * The uids a search matched. The library answers `false` when the server refuses the search or the
+   * connection is lost in it. Read as "nothing matched", that told the user they had no unread mail.
+   */
+  private async searchUids(mailbox: string, imapQuery: Record<string, unknown>): Promise<number[]> {
+    this.refused = false;
+    const uids = await this.client!.search(imapQuery, { uid: true });
+    if (Array.isArray(uids)) return uids;
+    const searched = `${mailbox} of ${this.account.id}`;
+    throw new Error(this.refused
+      ? `The mail server refused to search ${searched}, so it is not known which messages match.`
+      : `${this.noAnswer()} while ${searched} was being searched, so it is not known which messages match. Try again.`);
+  }
+
+  /**
+   * The messages with these uids. Once the server has said goodbye or the connection is closed, the library
+   * sends no FETCH and ends without an error, as if there were no such message: a search that had matched 30
+   * was answered as one that had matched none.
+   */
+  private async *fetchMessages(uids: string | number[], query: FetchQueryObject): AsyncGenerator<FetchMessageObject> {
+    let none = true;
+    for await (const message of this.client!.fetch(uids, query, { uid: true })) {
+      none = false;
+      yield message;
+    }
+    // The library's types do not name the two properties.
+    const { state, states } = this.client as ImapFlow & { state?: number; states?: { SELECTED?: number } };
+    if (none && state !== states?.SELECTED) throw new Error("The connection to the mail server was lost before the messages could be read. Try again.");
   }
 
   /**
@@ -303,7 +343,7 @@ export class MailAccountClient {
     }
 
     const dated: Array<{ uid: number; time: number }> = [];
-    for await (const message of this.client!.fetch(uids, { uid: true, envelope: true }, { uid: true })) {
+    for await (const message of this.fetchMessages(uids, { uid: true, envelope: true })) {
       const raw = (message.envelope as { date?: unknown } | undefined)?.date;
       const time = raw ? new Date(raw as string).getTime() : Number.NaN;
       // A missing/unparsable Date header sorts oldest rather than winning the
@@ -325,18 +365,18 @@ export class MailAccountClient {
   ): Promise<MailSearchSummary[]> {
     const lock = await this.client!.getMailboxLock(mailbox);
     try {
-      const uids = await this.client!.search(imapQuery, { uid: true });
+      const uids = await this.searchUids(mailbox, imapQuery);
       const exists = this.client!.mailbox ? this.client!.mailbox.exists : undefined;
-      assertSearchConsistent(mailbox, imapQuery, uids ? uids.length : 0, exists);
-      onMatched?.(uids || [], typeof exists === "number" ? exists : null);
-      if (!uids || uids.length === 0) return [];
+      assertSearchConsistent(mailbox, imapQuery, uids.length, exists);
+      onMatched?.(uids, typeof exists === "number" ? exists : null);
+      if (uids.length === 0) return [];
       const recentUids = await this.selectNewestUids(uids, limit);
 
       // Pass 1 — envelope + bodyStructure only (no source): from/to/cc/subject/date,
       // attachment count, and which part holds the text body.
       interface Meta { uid: number; envelope: Record<string, unknown> | undefined; attachmentCount: number; textPart?: string; textEncoding?: string; textCharset?: string; textIsHtml: boolean }
       const metas: Meta[] = [];
-      for await (const message of this.client!.fetch(recentUids, { uid: true, envelope: true, bodyStructure: true }, { uid: true })) {
+      for await (const message of this.fetchMessages(recentUids, { uid: true, envelope: true, bodyStructure: true })) {
         const leaf = firstTextLeaf(message.bodyStructure as unknown as BodyNode);
         metas.push({
           uid: message.uid,
@@ -354,7 +394,7 @@ export class MailAccountClient {
       const distinctParts = [...new Set(metas.map((m) => m.textPart).filter((p): p is string => Boolean(p)))];
       const previewByUid = new Map<number, string>();
       if (distinctParts.length > 0) {
-        for await (const message of this.client!.fetch(recentUids, { uid: true, bodyParts: distinctParts }, { uid: true })) {
+        for await (const message of this.fetchMessages(recentUids, { uid: true, bodyParts: distinctParts })) {
           const meta = metas.find((m) => m.uid === message.uid);
           if (!meta?.textPart) continue;
           const buf = message.bodyParts?.get(meta.textPart);
@@ -389,7 +429,7 @@ export class MailAccountClient {
     try {
       const lock = await this.client!.getMailboxLock(mailbox);
       try {
-        for await (const message of this.client!.fetch(String(uid), { uid: true, envelope: true, source: true }, { uid: true })) {
+        for await (const message of this.fetchMessages(String(uid), { uid: true, envelope: true, source: true })) {
           return {
             accountId: this.account.id,
             mailbox,
@@ -415,10 +455,20 @@ export class MailAccountClient {
     }
   }
 
-  async createMailbox(path: string): Promise<MailboxInfo> {
+  /**
+   * The folder at this path, made when there is none. One of the same name somewhere else is not it, or no
+   * "Projects" could be made beside "Archive/Projects". But "Trash" is the one the server marks as the trash.
+   */
+  async createMailbox(wanted: string): Promise<MailboxInfo> {
     await this.connect();
     try {
-      const existing = this.findMailbox(path);
+      // For "Projects/", with the separator behind it, some servers make a mere parent of other folders. No mail
+      // goes into that, so a move that was to make its folder failed, however often it was tried.
+      const { delimiter } = this.namespace;
+      let path = wanted;
+      while (delimiter && path.endsWith(delimiter) && path !== delimiter) path = path.slice(0, -delimiter.length);
+      const marked = this.ownMailboxes().filter((entry) => entry.specialUseSource === "extension");
+      const existing = this.matchMailboxes(path, marked)[0];
       if (existing) {
         return {
           path: existing.path,
@@ -430,7 +480,7 @@ export class MailAccountClient {
 
       const created = await this.client!.mailboxCreate(path);
       this.mailboxList = await this.client!.list();
-      const mailbox = this.findMailbox(created.path) ?? this.findMailbox(path);
+      const mailbox = this.matchMailboxes(created.path)[0] ?? this.matchMailboxes(path)[0];
       return {
         path: mailbox?.path ?? created.path,
         name: mailbox?.name ?? created.path.split(mailbox?.delimiter ?? "/").pop() ?? created.path,
@@ -471,44 +521,166 @@ export class MailAccountClient {
     }
   }
 
-  async moveMessage(mailbox: string, uid: number, destinationMailbox: string): Promise<MoveResult> {
-    await this.connect();
-    try {
+  /** Null when the folder holds no such mail: it was moved or deleted before, or it is in another one. */
+  async moveMessage(mailbox: string, uid: number, destinationMailbox: string): Promise<MoveResult | null> {
+    return this.inTurn(mailbox, uid, async () => {
+      const destination = await this.findDestination(destinationMailbox, `${mailbox}#${uid}`);
       const lock = await this.client!.getMailboxLock(mailbox);
       try {
-        const result = await this.client!.messageMove([uid], destinationMailbox, { uid: true });
-        return { destination: result && typeof result === "object" && "path" in result ? String(result.path) : destinationMailbox };
+        if (!(await this.holds(uid))) return null;
+        return { destination: await this.moveSelected(mailbox, uid, destination) };
       } finally {
         lock.release();
       }
-    } finally {
-      await this.disconnect();
-    }
+    });
   }
 
-  async deleteMessage(mailbox: string, uid: number, permanent = false): Promise<DeleteResult> {
-    await this.connect();
-    try {
+  /** Null like moveMessage. */
+  async deleteMessage(mailbox: string, uid: number, permanent = false): Promise<DeleteResult | null> {
+    return this.inTurn(mailbox, uid, async () => {
       const lock = await this.client!.getMailboxLock(mailbox);
       try {
-        const trashMailbox = permanent ? null : this.findMailboxByRole("trash");
-        if (trashMailbox && trashMailbox !== mailbox) {
-          const result = await this.client!.messageMove([uid], trashMailbox, { uid: true });
+        if (!(await this.holds(uid))) return null;
+        const trashMailbox = permanent ? null : this.findTrash(`${mailbox}#${uid}`);
+        // "Trash" can be short for "INBOX.Trash". Taken for another folder than the trash, its mails were not
+        // deleted, only moved from the trash into the trash.
+        const selected = this.client!.mailbox ? this.client!.mailbox.path : mailbox;
+        if (trashMailbox && trashMailbox !== selected) {
           return {
             deleted: true,
             movedToTrash: true,
-            destination: result && typeof result === "object" && "path" in result ? String(result.path) : trashMailbox,
+            destination: await this.moveSelected(mailbox, uid, trashMailbox),
           };
         }
 
-        await this.client!.messageDelete([uid], { uid: true });
-        return { deleted: true, movedToTrash: false };
+        const deleted = await this.expungeSelected(uid);
+        if (deleted) return { deleted: true, movedToTrash: false };
+        const message = `${mailbox}#${uid} of ${this.account.id}`;
+        throw new Error(deleted === false
+          ? `The mail server refused to delete message ${message}: it is still there, perhaps marked as deleted.`
+          : `${this.noAnswer()} while message ${message} was being deleted: it may or may not be gone. Look in ${mailbox} before trying again.`);
       } finally {
         lock.release();
       }
+    });
+  }
+
+  /**
+   * Connects for a move or a delete, once an earlier one of the same mail has ended. A caller that gave up on a
+   * batch gives it again while the service is still at it: both then found the mail there, and on a server
+   * without MOVE both copied it.
+   */
+  private async inTurn<T>(mailbox: string, uid: number, work: () => Promise<T>): Promise<T> {
+    const mail = JSON.stringify([this.account.id, mailbox, uid]);
+    const earlier = inWork.get(mail);
+    const mine = (async () => {
+      if (earlier) await Promise.race([earlier.catch(() => undefined), pause(LONGEST_WAIT_MS, undefined, { ref: false })]);
+      await this.connect();
+      try {
+        return await work();
+      } finally {
+        await this.disconnect();
+      }
+    })();
+    inWork.set(mail, mine);
+    try {
+      return await mine;
     } finally {
-      await this.disconnect();
+      if (inWork.get(mail) === mine) inWork.delete(mail);
     }
+  }
+
+  /**
+   * Whether the selected folder holds this mail. Asked before it is moved or deleted: the server skips a uid
+   * it does not have and answers OK, and that was reported as done.
+   */
+  private async holds(uid: number): Promise<boolean> {
+    let there = false;
+    for await (const message of this.fetchMessages(String(uid), { uid: true })) there ||= message.uid === uid;
+    return there;
+  }
+
+  /**
+   * The folder a deleted mail goes to, null for an account without one, whose mails are deleted for good.
+   * Refused when the only trash in sight is somebody else's: the mail would lie open to them there, and the
+   * account may have one of its own under a name nobody here knows.
+   */
+  private findTrash(message: string): string | null {
+    const own = this.findMailboxByRole("trash");
+    const theirs = this.foldersOfMail().find((entry) => entry.specialUse === "\\Trash");
+    if (own || !theirs) return own;
+    throw new HTTPException(409, {
+      message: `Message ${message} was not deleted: no trash folder of the account ${this.account.id} itself was found, only ${theirs.path}, which others can read. Move the message to the account's own trash folder, or delete it for good.`,
+    });
+  }
+
+  /**
+   * Moves one mail out of the selected folder and answers where it went.
+   *
+   * The library answers a move the server refused, and one the connection was lost in, with `false`.
+   * Where the server has no MOVE it copies the mail and deletes it whatever became of the copy: a mail
+   * whose copy was refused was gone for good. So those two steps are taken here, the second one only
+   * once the server has confirmed the first.
+   */
+  private async moveSelected(mailbox: string, uid: number, destination: string): Promise<string> {
+    const client = this.client!;
+    const message = `${mailbox}#${uid} of ${this.account.id}`;
+    if (client.capabilities.has("MOVE")) {
+      const moved = await this.outcome(client.messageMove([uid], destination, { uid: true }));
+      if (moved) return moved.destination;
+      throw new Error(moved === false
+        ? `The mail server refused to move message ${message} to ${destination}: it is still in ${mailbox}.`
+        : `${this.noAnswer()} while message ${message} was being moved to ${destination}: it may or may not have been moved. Look in both mailboxes before trying again.`);
+    }
+
+    const copied = await this.outcome(client.messageCopy([uid], destination, { uid: true }));
+    if (!copied) {
+      throw new Error(copied === false
+        ? `The mail server refused to copy message ${message} to ${destination}, so it was not moved: it is still in ${mailbox}.`
+        : `${this.noAnswer()} while message ${message} was being copied to ${destination}: it is still in ${mailbox}, and a copy may be in ${destination}. Look there before trying again.`);
+    }
+    const deleted = await this.expungeSelected(uid);
+    if (deleted) return copied.destination;
+    throw new Error(deleted === false
+      ? `Message ${message} was copied to ${destination}, but the mail server refused to delete it from ${mailbox}: it is now in both. Do not move it again.`
+      : `Message ${message} was copied to ${destination}. ${this.noAnswer()} while it was being deleted from ${mailbox}: it may be in both. Do not move it again; look in ${mailbox} and delete it there if it is still listed.`);
+  }
+
+  /**
+   * Deletes one mail of the selected folder for good, and answers like `outcome`. The mark is set on its own
+   * first: the library does not look at whether the server took it, and the EXPUNGE after a refused one is
+   * answered with OK and removes nothing.
+   */
+  private async expungeSelected(uid: number): Promise<boolean | undefined> {
+    const client = this.client!;
+    if (!(await this.outcome(client.messageFlagsAdd([uid], ["\\Deleted"], { uid: true })))) {
+      // No EXPUNGE was sent. As long as the connection stands, the mail is known to be still there.
+      return client.usable ? false : undefined;
+    }
+    const expunged = await this.outcome(client.messageDelete([uid], { uid: true }));
+    if (!expunged) return expunged;
+    // Where the rights forbid a deletion, Dovecot answers both commands with OK and keeps the mail.
+    return this.holds(uid).then((there) => !there, () => undefined);
+  }
+
+  /**
+   * What became of a command that the library answers with `false` whatever went wrong: its result, `false`
+   * when the server refused it, undefined when nobody knows. Nobody does when the connection was lost, for
+   * which the library throws if that was before the command went out, nor when it could not read the answer:
+   * the server may have done the work.
+   */
+  private async outcome<T>(command: Promise<T | false>): Promise<T | false | undefined> {
+    this.refused = false;
+    const result = await command.catch((err: unknown) => {
+      log.warn({ err, accountId: this.account.id }, "IMAP command failed");
+      return undefined;
+    });
+    return result || (this.refused ? false : undefined);
+  }
+
+  /** Why nobody knows what became of a command, as the sentence about it begins. */
+  private noAnswer(): string {
+    return this.client!.usable ? "The mail server gave no readable answer" : "The connection to the mail server was lost";
   }
 
   private async connect(): Promise<void> {
@@ -528,9 +700,11 @@ export class MailAccountClient {
       // here uses either extension.
       disableAutoEnable: true,
     });
-    // imapflow reports a lost connection as an event, and unheard it ends the service. The command
-    // the loss interrupts fails on its own.
+    // imapflow reports a lost connection as an event, and unheard it ends the service. SEARCH, MOVE, COPY,
+    // STORE and EXPUNGE do not fail when it is lost in them: they answer `false`, as they do when the server
+    // refuses them, so whoever sends one looks at its answer.
     this.client.on("error", (err) => log.warn({ err, accountId: this.account.id }, "IMAP connection lost"));
+    this.client.on("response", ({ response }) => { this.refused = /^(?:NO|BAD)$/i.test(response); });
     await this.client.connect();
     this.mailboxList = await this.client.list();
   }
@@ -542,15 +716,106 @@ export class MailAccountClient {
     this.mailboxList = [];
   }
 
+  /**
+   * What a query searches for in which folder: in those listed, or the inbox when there are none, and in those
+   * the query names. A name counts for the alternative it stands in. Taken for all of "from:ben OR (in:sent
+   * to:ben)", it left the inbox out, and what Ben had written was missing without a word.
+   */
+  private searchesFor(query: string, listed: string[]): Array<{ mailbox: string; imapQueries: Array<Record<string, unknown>> }> {
+    const whole = GmailQueryParser.parse(query);
+    const mailboxes = new Set([...(listed.length > 0 ? listed : ["INBOX"]), ...this.resolveMailboxHints(whole.mailboxHints)]);
+    const pathOf = (name: string): string | undefined => this.resolveMailboxHints([name])[0];
+    return [...mailboxes].map((mailbox) => {
+      // Each of these is opened by its path. Read as a name, "Trash" can be another folder, the one the server
+      // marks as the trash: "in:Trash/" was then asked of no folder at all.
+      const here = this.matchMailboxes(mailbox)[0]?.path ?? mailbox;
+      const { imapQueries } = GmailQueryParser.parse(query, (name) => pathOf(name) === here);
+      // A query about other folders alone asks nothing of this one. When it is listed, it is searched all the same.
+      return { mailbox, imapQueries: imapQueries.length === 0 && listed.includes(mailbox) ? whole.imapQueries : imapQueries };
+    });
+  }
+
+  /** The folders a search names (in:sent, in:Projects), each by its role or as a move would find it. */
   private resolveMailboxHints(hints: string[]): string[] {
     return hints
-      .map((hint) => this.findMailboxByRole(hint) ?? hint)
+      .map((hint) => this.findMailboxByRole(hint)
+        // To look into a folder of others shows nobody anything, so its name alone will do.
+        ?? [this.ownMailboxes(), this.foldersOfMail()].flatMap((byName) => this.matchMailboxes(hint, byName))[0]?.path
+        ?? hint)
       .filter((value, index, array) => array.indexOf(value) === index);
   }
 
-  private findMailbox(path: string): { path: string; name: string; specialUse?: string | null; delimiter: string } | null {
-    const normalized = path.toLowerCase();
-    return this.mailboxList.find((entry) => entry.path.toLowerCase() === normalized || entry.name.toLowerCase() === normalized) ?? null;
+  /** The folders that hold mail. A server also lists those that are there only as the parent of others. */
+  private foldersOfMail(): MailboxEntry[] {
+    return this.mailboxList.filter((entry) => ![...entry.flags].some((flag) => flag.toLowerCase() === "\\noselect"));
+  }
+
+  /**
+   * The account's own folders. A server lists beside them those that other people share and the public ones,
+   * and what is put into one of these others can read. A folder belongs to the tree whose prefix fits it
+   * longest; INBOX is always the account's own.
+   */
+  private ownMailboxes(): MailboxEntry[] {
+    // The library's types do not name the property.
+    const { personal, other, shared } = (this.client as (ImapFlow & { namespaces?: Namespaces }) | null)?.namespaces ?? {};
+    const fit = (entry: MailboxEntry, ...trees: Array<Namespaces["other"]>): number =>
+      Math.max(-1, ...trees.flatMap((tree) => tree || []).filter(({ prefix }) => entry.pathAsListed.startsWith(prefix)).map(({ prefix }) => prefix.length));
+    return this.foldersOfMail().filter((entry) => entry.path === "INBOX" || fit(entry, personal) >= fit(entry, other, shared));
+  }
+
+  /** What the paths of the account's own folders begin with, and what separates their parts. */
+  private get namespace(): { prefix?: string; delimiter?: string | null } {
+    // The library's types do not name the property.
+    return (this.client as (ImapFlow & { namespace?: { prefix?: string; delimiter?: string | null } }) | null)?.namespace ?? {};
+  }
+
+  /**
+   * The listed folders a path can mean, by the closest match there is: the path itself, the path below the
+   * prefix, either in another case, one of the folders `byName` that bears it as its name. The path goes
+   * first, or a mail for "Projects" would land in "Archive/Projects", which is listed before it.
+   */
+  private matchMailboxes(path: string, byName: readonly MailboxEntry[] = []): MailboxEntry[] {
+    // On some servers every folder lies below a prefix ("INBOX."), which the library puts before a path
+    // that lacks it.
+    const { prefix = "", delimiter } = this.namespace;
+    // INBOX is one folder in any case (RFC 3501), and another one than "INBOX.INBOX" below the prefix.
+    const paths = [path.toUpperCase() === "INBOX" ? "INBOX" : path, `${prefix}${path}`];
+    const inAnyCase = paths.map((one) => one.toLowerCase());
+    const folders = this.foldersOfMail();
+    const closest = [
+      folders.filter((entry) => entry.path === paths[0]),
+      folders.filter((entry) => entry.path === paths[1]),
+      folders.filter((entry) => inAnyCase.includes(entry.path.toLowerCase())),
+      byName.filter((entry) => entry.name.toLowerCase() === inAnyCase[0]),
+    ];
+    const found = closest.find((entries) => entries.length > 0);
+    if (found) return found;
+    // "Invoices/" is the folder "Invoices", also when it is made under that name: the separator behind it
+    // only announces folders below it.
+    return delimiter && path.endsWith(delimiter) ? this.matchMailboxes(path.slice(0, -delimiter.length), byName) : [];
+  }
+
+  /**
+   * The path of the folder a message is to be moved to. Looked up before the move is sent: the server
+   * refuses a folder it does not have, and that was reported like a move that worked. A folder of others is
+   * meant only by its whole path: a private mail for "Invoices" would lie open in the one a colleague shares.
+   */
+  private async findDestination(wanted: string, message: string): Promise<string> {
+    const paths = (found: MailboxEntry[]): string => found.map((entry) => entry.path).join(", ");
+    const found = this.matchMailboxes(wanted, this.ownMailboxes());
+    if (found.length === 1) return found[0]!.path;
+    if (found.length > 1) throw new HTTPException(404, {
+      message: `The account ${this.account.id} has several mailboxes named ${wanted}, so message ${message} was not moved. Name the one you mean by its whole path: ${paths(found)}.`,
+    });
+    // A server may take a path that it does not list, such as those from before a move to another server.
+    const unlisted = await this.client!.status(wanted, { uidValidity: true }).catch(() => undefined);
+    if (unlisted?.uidValidity !== undefined) return unlisted.path;
+    if (!this.client!.usable) throw new Error(`${this.noAnswer()} before message ${message} of ${this.account.id} was moved: it is still where it was. Try again.`);
+    const theirs = this.matchMailboxes(wanted, this.foldersOfMail());
+    throw new HTTPException(404, {
+      message: `The account ${this.account.id} has no mailbox ${wanted}${theirs.length > 0 ? " of its own" : ""}, so message ${message} was not moved. Name one it has, or set createDestination to have it made.${
+        theirs.length > 0 ? ` Others can read what is in ${paths(theirs)}: name it by its whole path only when the message is meant for them too.` : ""}`,
+    });
   }
 
   private findMailboxByRole(role: string): string | null {
@@ -562,23 +827,26 @@ export class MailAccountClient {
       archive: "\\Archive",
       all: "\\All",
     };
+    const own = this.ownMailboxes();
     const specialUse = specialUseMap[role.toLowerCase()];
     if (specialUse) {
-      const mailbox = this.mailboxList.find((entry) => entry.specialUse === specialUse);
+      // The library gives each role to one folder of the whole list. When that is somebody else's, the
+      // account's own one still bears the mark the server gave it.
+      const mailbox = own.find((entry) => entry.specialUse === specialUse) ?? own.find((entry) => entry.flags.has(specialUse));
       if (mailbox) return mailbox.path;
     }
 
     const variants: Record<string, string[]> = {
       sent: ["sent", "sent items", "sent messages", "sent mail", "gesendet", "gesendete objekte", "gesendete elemente"],
       drafts: ["drafts", "draft", "entwürfe"],
-      trash: ["trash", "deleted", "deleted items", "papierkorb"],
+      trash: ["trash", "deleted", "deleted items", "papierkorb", "gelöschte objekte", "gelöschte elemente"],
       junk: ["junk", "spam", "junk-e-mail"],
       archive: ["archive", "archiv"],
       inbox: ["inbox"],
     };
-    const candidates = variants[role.toLowerCase()] ?? [role.toLowerCase()];
+    const candidates = variants[role.toLowerCase()] ?? [];
     for (const candidate of candidates) {
-      const mailbox = this.mailboxList.find((entry) => entry.name.toLowerCase() === candidate || entry.path.toLowerCase() === candidate);
+      const mailbox = own.find((entry) => entry.name.toLowerCase() === candidate || entry.path.toLowerCase() === candidate);
       if (mailbox) return mailbox.path;
     }
     return null;
@@ -587,8 +855,8 @@ export class MailAccountClient {
   private async fetchFromMailbox(mailbox: string, imapQuery: Record<string, unknown>, limit = 50): Promise<RawMailMessage[]> {
     const lock = await this.client!.getMailboxLock(mailbox);
     try {
-      const uids = await this.client!.search(imapQuery, { uid: true });
-      if (!uids || uids.length === 0) return [];
+      const uids = await this.searchUids(mailbox, imapQuery);
+      if (uids.length === 0) return [];
       // Only fetch the most recent `limit` messages. Without this cap a broad
       // query (e.g. an empty "ALL" search) fetched the FULL raw source of EVERY
       // message in the mailbox, hanging past the 20s tool timeout on a real inbox
@@ -597,7 +865,7 @@ export class MailAccountClient {
       // decided by date, not UID tail — see selectNewestUids.
       const recentUids = await this.selectNewestUids(uids, limit);
       const messages: RawMailMessage[] = [];
-      for await (const message of this.client!.fetch(recentUids, { uid: true, envelope: true, source: true }, { uid: true })) {
+      for await (const message of this.fetchMessages(recentUids, { uid: true, envelope: true, source: true })) {
         messages.push({
           accountId: this.account.id,
           mailbox,

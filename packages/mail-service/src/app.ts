@@ -7,6 +7,7 @@ import { log } from "./logger.js";
 import { sendDraft } from "./smtp-client.js";
 import type { DraftAttachment, DraftRecord, MailAccountConfig, MailSummary, MessageRef } from "./types.js";
 import { DraftStore } from "./draft-store.js";
+import { GmailQueryParser } from "./query-parser.js";
 import { calendarRoutes } from "./calendar-routes.js";
 import { contactsRoutes } from "./contacts-routes.js";
 import { accountAllowsUser, getAccount, mailCaller, type MailCaller } from "./account-access.js";
@@ -146,6 +147,81 @@ async function replyThread(accounts: MailAccountConfig[], ref: MessageRef, calle
   return { inReplyTo: messageId, references: [...parsed.references.filter((id) => id !== messageId), messageId] };
 }
 
+/** Why something failed. A command the mail server refused is only "Command failed" as an error: its own words stand beside that. */
+function reason(err: unknown): string {
+  const { responseText, message } = (err ?? {}) as { responseText?: string; message?: string };
+  return responseText || message || String(err);
+}
+
+/** The error with more said behind it, or as it is when there is nothing to say. */
+function withMore(err: unknown, said: readonly string[]): unknown {
+  if (said.length === 0) return err;
+  const failure = reason(err).replace(/\.?$/, ".");
+  return new HTTPException(err instanceof HTTPException ? err.status : 500, { message: [failure, ...said].join(" "), cause: err });
+}
+
+/** A move or a delete of several messages, and what has become of them so far. */
+class Batch {
+  /** The messages by account, each once: named twice, it would be missing the second time. */
+  readonly accounts: Array<{ account: MailAccountConfig; items: MessageRef[] }> = [];
+  /** The messages done, each with where it went. */
+  readonly results: Array<MessageRef & Record<string, unknown>> = [];
+  /** The messages that were not where the caller had seen them. */
+  readonly missing: MessageRef[] = [];
+  private readonly total: number;
+
+  /** Authorizes every account before a message of any is touched, or a batch would stop at a foreign one half done. */
+  constructor(private readonly verb: "moved" | "deleted", items: readonly MessageRef[], accounts: MailAccountConfig[], caller: MailCaller) {
+    const byAccount = new Map<string, { account: MailAccountConfig; items: Map<string, MessageRef> }>();
+    for (const item of items) {
+      const account = getAccount(accounts, item.accountId, caller);
+      const group = byAccount.get(account.id) ?? { account, items: new Map() };
+      group.items.set(`${item.uid} ${item.mailbox}`, item);
+      byAccount.set(account.id, group);
+    }
+    for (const group of byAccount.values()) this.accounts.push({ account: group.account, items: [...group.items.values()] });
+    this.total = this.accounts.reduce((sum, group) => sum + group.items.length, 0);
+  }
+
+  /** Notes what became of a message: where it went, or null when it was not there. The others go on. */
+  note(item: MessageRef, outcome: Record<string, unknown> | null): void {
+    if (outcome) this.results.push({ ...item, ...outcome });
+    else this.missing.push(item);
+  }
+
+  /**
+   * Ends the batch at the step that failed, and says with its error what became of the other messages. Told
+   * about the one alone, a caller takes the whole batch for undone and gives it again. `failed` is how many
+   * messages the step was about: none when it was to make the folder for them.
+   */
+  stop(failed: 0 | 1 = 1): (err: unknown) => never {
+    return (err) => {
+      const done = this.results.length;
+      const rest = this.total - done - this.missing.length - failed;
+      throw withMore(err, [
+        ...(done > 0 ? [`Before that, ${done} of the ${this.total} messages had been ${this.verb}: ${named(this.results)}.`] : []),
+        ...(this.missing.length > 0 ? [notThere(this.missing)] : []),
+        ...(this.total === rest ? [`No message was ${this.verb}.`] : rest > 0 ? ["The remaining messages were not touched."] : []),
+      ]);
+    };
+  }
+
+  /** What the caller is told of the messages at the end: a 404 when not one of them was there. */
+  answer(): { count: number; results: Batch["results"]; missing: MessageRef[] } {
+    if (this.results.length === 0) throw new HTTPException(404, { message: `${notThere(this.missing)} Nothing was ${this.verb}.` });
+    return { count: this.results.length, results: this.results, missing: this.missing };
+  }
+}
+
+/** Messages as an answer names them. */
+function named(messages: readonly MessageRef[]): string {
+  return messages.map(({ accountId, mailbox, uid }) => `${mailbox}#${uid} of ${accountId}`).join(", ");
+}
+
+function notThere(messages: readonly MessageRef[]): string {
+  return `${named(messages)} ${messages.length === 1 ? "is" : "are"} not there: moved or deleted before, or in another mailbox.`;
+}
+
 const CategorizeRequestSchema = z.object({
   items: z.array(z.object({
     accountId: z.string().min(1),
@@ -243,12 +319,21 @@ export function createApp(opts: { accounts: MailAccountConfig[]; store: DraftSto
       ? [...new Map(body.accountIds.map((id) => getAccount(opts.accounts, id, user)).map((account) => [account.id, account])).values()]
       : opts.accounts.filter((account) => accountAllowsUser(account, user));
 
+    // A query nobody can read is refused here, before the first account is asked and blamed for it.
+    GmailQueryParser.parse(body.query);
+
     const summaries: MailSummary[] = [];
     const counts: MailboxSearchCount[] = [];
     for (const account of targetAccounts) {
       const client = new MailAccountClient(account);
       // Envelope/bodyStructure-based listing — no full RFC822 download (B17).
-      const items = await client.searchSummaries(body.query, body.mailboxes ?? ["INBOX"], body.limit, counts);
+      const items = await client.searchSummaries(body.query, body.mailboxes, body.limit, counts).catch((err: unknown) => {
+        // A list without this account would read as the whole. The caller learns how to get at the others.
+        const others = targetAccounts.filter((other) => other !== account).map((other) => other.id);
+        throw withMore(err, others.length === 0 ? [] : [
+          `The account ${account.id} could not be searched, so nothing is listed for the others either. To search them without it, name them in accountIds: ${others.join(", ")}.`,
+        ]);
+      });
       for (const item of items) {
         const category = await opts.store.getCategory({ accountId: item.accountId, mailbox: item.mailbox, uid: item.uid });
         summaries.push({ ...item, categories: category ? [category.category] : [], note: category?.note });
@@ -296,67 +381,34 @@ export function createApp(opts: { accounts: MailAccountConfig[]; store: DraftSto
 
   app.post("/api/messages/move", async (c) => {
     const body = MessageMoveSchema.parse(await c.req.json());
-    const grouped = new Map<string, typeof body.items>();
-    for (const item of body.items) {
-      const items = grouped.get(item.accountId) ?? [];
-      items.push(item);
-      grouped.set(item.accountId, items);
-    }
-
-    // Authorize every account before mutating any of them, so a mixed-account
-    // batch can't move earlier groups before a later restricted account 403s.
-    const user = mailCaller((name) => c.req.header(name));
-    for (const accountId of grouped.keys()) {
-      getAccount(opts.accounts, accountId, user);
-    }
-
-    const results: Array<Record<string, unknown>> = [];
-    for (const [accountId, items] of grouped.entries()) {
-      const account = getAccount(opts.accounts, accountId, user);
+    const batch = new Batch("moved", body.items, opts.accounts, mailCaller((name) => c.req.header(name)));
+    for (const { account, items } of batch.accounts) {
       const client = new MailAccountClient(account);
-      if (body.createDestination) {
-        await client.createMailbox(body.destinationMailbox);
-      }
+      // The folder made or found is the one the messages go to, also where others bear its name.
+      const destination = !body.createDestination ? body.destinationMailbox
+        : (await client.createMailbox(body.destinationMailbox).catch((err: unknown) => {
+          const failure = `Creating the mailbox ${body.destinationMailbox} in the account ${account.id} failed: ${reason(err)}`;
+          return batch.stop(0)(new Error(failure, { cause: err }));
+        })).path;
       for (const item of items) {
-        const moved = await client.moveMessage(item.mailbox, item.uid, body.destinationMailbox);
-        results.push({ ...item, destinationMailbox: moved.destination });
+        const moved = await client.moveMessage(item.mailbox, item.uid, destination).catch(batch.stop());
+        batch.note(item, moved && { destinationMailbox: moved.destination });
       }
     }
-
-    return c.json({ ok: true, count: results.length, destinationMailbox: body.destinationMailbox, results });
+    return c.json({ ok: true, destinationMailbox: body.destinationMailbox, ...batch.answer() });
   });
 
   app.post("/api/messages/delete", async (c) => {
     const body = MessageDeleteSchema.parse(await c.req.json());
-    const grouped = new Map<string, typeof body.items>();
-    for (const item of body.items) {
-      const items = grouped.get(item.accountId) ?? [];
-      items.push(item);
-      grouped.set(item.accountId, items);
-    }
-
-    // Authorize every account before mutating any of them, so a mixed-account
-    // batch can't delete earlier groups before a later restricted account 403s.
-    const user = mailCaller((name) => c.req.header(name));
-    for (const accountId of grouped.keys()) {
-      getAccount(opts.accounts, accountId, user);
-    }
-
-    const results: Array<Record<string, unknown>> = [];
-    for (const [accountId, items] of grouped.entries()) {
-      const account = getAccount(opts.accounts, accountId, user);
+    const batch = new Batch("deleted", body.items, opts.accounts, mailCaller((name) => c.req.header(name)));
+    for (const { account, items } of batch.accounts) {
       const client = new MailAccountClient(account);
       for (const item of items) {
-        const deleted = await client.deleteMessage(item.mailbox, item.uid, body.permanent);
-        results.push({
-          ...item,
-          movedToTrash: deleted.movedToTrash,
-          destinationMailbox: deleted.destination ?? null,
-        });
+        const deleted = await client.deleteMessage(item.mailbox, item.uid, body.permanent).catch(batch.stop());
+        batch.note(item, deleted && { movedToTrash: deleted.movedToTrash, destinationMailbox: deleted.destination ?? null });
       }
     }
-
-    return c.json({ ok: true, count: results.length, permanent: body.permanent, results });
+    return c.json({ ok: true, permanent: body.permanent, ...batch.answer() });
   });
 
   app.post("/api/messages/categorize", async (c) => {
@@ -430,7 +482,7 @@ export function createApp(opts: { accounts: MailAccountConfig[]; store: DraftSto
     if (err instanceof z.ZodError) {
       return c.json({ error: err.issues.map((issue) => `${issue.path.join(".") || "request"}: ${issue.message}`).join("; ") }, 400);
     }
-    return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+    return c.json({ error: reason(err) }, 500);
   });
 
   return app;

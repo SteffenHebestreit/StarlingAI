@@ -54,6 +54,21 @@ components:
         mailbox: { type: string }
         uid: { type: integer, minimum: 1 }
       required: [accountId, mailbox, uid]
+    MessageBatchResult:
+      type: object
+      properties:
+        ok: { type: boolean }
+        count: { type: integer }
+        results:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/MessageActionItem'
+              - type: object
+                properties:
+                  destinationMailbox: { type: [string, 'null'], description: 'The folder the message lies in now; null when it is gone for good.' }
+                  movedToTrash: { type: boolean, description: 'For a deletion: false when the message is gone for good.' }
+        missing: { type: array, items: { $ref: '#/components/schemas/MessageActionItem' } }
     MessageSummary:
       type: object
       description: Sort-friendly row returned by /api/messages/search.
@@ -227,7 +242,10 @@ paths:
       description: |
         Searches the given accounts/mailboxes for messages matching `query`.
         When `accountIds` is omitted, every configured account is searched.
-        When `mailboxes` is omitted, `INBOX` is used.
+        The folders searched are those in `mailboxes`, or `INBOX` when there are
+        none, and those the query names (`in:sent`). A name counts for the
+        alternative it stands in: `from:ben OR (in:sent to:ben)` searches `INBOX`
+        too, `in:sent to:ben` only the sent folder.
       requestBody:
         required: true
         content:
@@ -271,7 +289,8 @@ paths:
         `items` can span multiple source mailboxes and accounts; they are
         grouped per-account before the move is issued. When
         `createDestination` is true, the destination folder is created on
-        each touched account if missing.
+        each touched account if there is none at that path. A folder that
+        other people share, or a public one, is found only by its path.
       requestBody:
         required: true
         content:
@@ -286,7 +305,11 @@ paths:
                 destinationMailbox: { type: string }
                 createDestination: { type: boolean, default: false }
               required: [items, destinationMailbox]
-      responses: { '200': { description: Moved } }
+      responses:
+        '200':
+          description: Moved; `missing` names the messages that were not there.
+          content: { application/json: { schema: { $ref: '#/components/schemas/MessageBatchResult' } } }
+        '404': { description: 'None of the messages was there, or the account has no such folder' }
 
   /api/messages/delete:
     post:
@@ -307,7 +330,12 @@ paths:
                   default: false
                   description: When true, bypass Trash and expunge immediately.
               required: [items]
-      responses: { '200': { description: Deleted } }
+      responses:
+        '200':
+          description: Deleted; `missing` names the messages that were not there.
+          content: { application/json: { schema: { $ref: '#/components/schemas/MessageBatchResult' } } }
+        '404': { description: None of the messages was there }
+        '409': { description: The only trash folder found is one other people can read }
 
   /api/messages/categorize:
     post:

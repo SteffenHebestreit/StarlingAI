@@ -11,14 +11,14 @@ Every public schema field, where it is declared, and how many production files r
 | `a2a` | packages/core/src/config/schema.ts:609 | 23 |
 | `accessKeyId` | packages/core/src/config/schema.ts:669 | 2 |
 | `accessToken` | packages/core/src/config/schemas/channels.ts:51 | 10 |
-| `account` | packages/core/src/config/schemas/channels.ts:71 | 194 |
+| `account` | packages/core/src/config/schemas/channels.ts:71 | 195 |
 | `acquireTimeoutMs` | packages/core/src/config/schema.ts:2072 | 1 |
 | `action` | packages/core/src/config/schema.ts:1802 | 113 |
 | `activeModelPreset` | packages/core/src/config/schema.ts:2105 | 3 |
 | `adaptive` | packages/core/src/config/schemas/decisions.ts:76 | 15 |
 | `addHosts` | packages/core/src/config/schema.ts:925 | 2 |
 | `admin` | packages/core/src/config/schema.ts:579 | 79 |
-| `after` | packages/core/src/config/schema.ts:1805 | 407 |
+| `after` | packages/core/src/config/schema.ts:1805 | 408 |
 | `agents` | packages/core/src/config/schema.ts:1793 | 229 |
 | `alertmanager` | packages/core/src/config/schema.ts:1393 | 2 |
 | `all` | packages/core/src/config/schema.ts:1564 | 419 |
@@ -75,7 +75,7 @@ Every public schema field, where it is declared, and how many production files r
 | `calculationGuard` | packages/core/src/config/schemas/orchestration.ts:194 | 4 |
 | `callTimeoutMs` | packages/core/src/config/schema.ts:894 | 3 |
 | `candidateTopK` | packages/core/src/config/schemas/retrieval.ts:105 | 2 |
-| `capabilities` | packages/core/src/config/schema.ts:1151 | 52 |
+| `capabilities` | packages/core/src/config/schema.ts:1151 | 53 |
 | `capabilityCacheTtlMs` | packages/core/src/config/schema.ts:801 | 1 |
 | `capacity` | packages/core/src/config/schema.ts:2067 | 14 |
 | `captureMessageAs` | packages/core/src/config/schema.ts:1663 | 2 |
@@ -95,7 +95,7 @@ Every public schema field, where it is declared, and how many production files r
 | `clientId` | packages/core/src/config/schema.ts:594 | 6 |
 | `clientSecret` | packages/core/src/config/schema.ts:596 | 7 |
 | `cloudFallback` | packages/core/src/config/schema.ts:137 | 7 |
-| `command` | packages/core/src/config/schema.ts:910 | 81 |
+| `command` | packages/core/src/config/schema.ts:910 | 82 |
 | `completes` | packages/core/src/config/schema.ts:1131 | 17 |
 | `completionPer1m` | packages/core/src/config/schema.ts:721 | 1 |
 | `composer` | packages/core/src/config/schema.ts:1760 | 23 |
@@ -231,7 +231,7 @@ Every public schema field, where it is declared, and how many production files r
 | `holdoutRate` | packages/core/src/config/schema.ts:1864 | 2 |
 | `honestSynthesisOnPartialEvidence` | packages/core/src/config/schemas/orchestration.ts:660 | 1 |
 | `host` | packages/core/src/config/schema.ts:476 | 162 |
-| `http` | packages/core/src/config/schema.ts:995 | 87 |
+| `http` | packages/core/src/config/schema.ts:995 | 89 |
 | `humanInLoopSteps` | packages/core/src/config/schema.ts:1585 | 23 |
 | `id` | packages/core/src/config/schema.ts:548 | 420 |
 | `idleMinutes` | packages/core/src/config/schemas/browser.ts:28 | 1 |
@@ -331,7 +331,7 @@ Every public schema field, where it is declared, and how many production files r
 | `mcpServer` | packages/core/src/config/schemas/multimodal.ts:16 | 3 |
 | `mechanism` | packages/core/src/config/schemas/models.ts:37 | 21 |
 | `memoryMb` | packages/core/src/config/schema.ts:1054 | 5 |
-| `message` | packages/core/src/config/schema.ts:1813 | 451 |
+| `message` | packages/core/src/config/schema.ts:1813 | 452 |
 | `messages` | packages/core/src/config/schemas/models.ts:98 | 134 |
 | `method` | packages/core/src/config/schema.ts:1281 | 113 |
 | `midTurnSteering` | packages/core/src/config/schemas/orchestration.ts:956 | 4 |
@@ -353,7 +353,7 @@ Every public schema field, where it is declared, and how many production files r
 | `moderateToolOutputs` | packages/core/src/config/schema.ts:1513 | 1 |
 | `monthlyUsd` | packages/core/src/config/schema.ts:731 | 2 |
 | `mounts` | packages/core/src/config/schema.ts:922 | 20 |
-| `name` | packages/core/src/config/schema.ts:2393 | 551 |
+| `name` | packages/core/src/config/schema.ts:2393 | 552 |
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:116 | 8 |
 | `network` | packages/core/src/config/schema.ts:923 | 66 |
@@ -493,7 +493,7 @@ Every public schema field, where it is declared, and how many production files r
 | `selector` | packages/core/src/config/schema.ts:1761 | 29 |
 | `semanticUngroundedFactualGuard` | packages/core/src/config/schemas/orchestration.ts:183 | 1 |
 | `sendOff` | packages/core/src/config/schemas/models.ts:41 | 3 |
-| `servers` | packages/core/src/config/schema.ts:1005 | 36 |
+| `servers` | packages/core/src/config/schema.ts:1005 | 37 |
 | `serverSideScopeFilter` | packages/core/src/config/schemas/retrieval.ts:162 | 1 |
 | `serviceName` | packages/core/src/config/schema.ts:763 | 3 |
 | `serviceUrl` | packages/core/src/config/schema.ts:1424 | 2 |
@@ -509,7 +509,7 @@ Every public schema field, where it is declared, and how many production files r
 | `signalCliPath` | packages/core/src/config/schemas/channels.ts:73 | 4 |
 | `signingSecret` | packages/core/src/config/schemas/channels.ts:35 | 6 |
 | `silenceTimeoutMs` | packages/core/src/config/schemas/multimodal.ts:277 | 3 |
-| `silent` | packages/core/src/config/schema.ts:1661 | 55 |
+| `silent` | packages/core/src/config/schema.ts:1661 | 56 |
 | `sizes` | packages/core/src/config/schemas/multimodal.ts:328 | 21 |
 | `skillMatchThreshold` | packages/core/src/config/schema.ts:450 | 2 |
 | `sleepTimeConsolidation` | packages/core/src/config/schema.ts:1914 | 2 |
@@ -529,7 +529,7 @@ Every public schema field, where it is declared, and how many production files r
 | `stagedArtifactBuildDirective` | packages/core/src/config/schemas/orchestration.ts:526 | 1 |
 | `stagedArtifactBuilds` | packages/core/src/config/schemas/orchestration.ts:498 | 1 |
 | `steeringCheckpoints` | packages/core/src/config/schemas/orchestration.ts:968 | 1 |
-| `steps` | packages/core/src/config/schema.ts:1683 | 129 |
+| `steps` | packages/core/src/config/schema.ts:1683 | 130 |
 | `stopPhrases` | packages/core/src/config/schemas/multimodal.ts:276 | 3 |
 | `store` | packages/core/src/config/schema.ts:2011 | 207 |
 | `stub` | packages/core/src/config/schema.ts:1770 | 35 |

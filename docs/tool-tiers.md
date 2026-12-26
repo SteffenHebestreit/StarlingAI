@@ -132,9 +132,9 @@ All writes are confined to the configured `workspacePath`. The agent cannot writ
 | `mail_save_attachment` | Save a mail attachment into the workspace after a fail-closed virus scan | None |
 | `mail_list_unread` | List unread messages in a mailbox | None |
 | `mail_create_mailbox` | Create a mailbox folder | None |
-| `mail_delete_mailbox` | Delete an empty mailbox folder | None |
+| `mail_delete_mailbox` | Delete an empty mailbox folder | Per-call |
 | `mail_move` | Move messages to a different mailbox folder | None |
-| `mail_delete` | Delete messages (move to Trash or permanent) | None |
+| `mail_delete` | Delete messages (move to Trash or permanent) | Per-call |
 | `mail_prepare_draft` | Create a draft message for review before sending | None |
 | `mail_update_draft` | Update a saved draft | None |
 | `mail_get_draft` | Read a saved draft | None |
@@ -142,14 +142,14 @@ All writes are confined to the configured `workspacePath`. The agent cannot writ
 | `mail_send_draft` | Send an approved draft — requires human approval | Per-call |
 | `calendar_list_calendars` | List CalDAV calendars for a mail account | None |
 | `calendar_list_events` | List events in a calendar within a date range | None |
-| `calendar_create_event` | Create a new calendar event | None |
-| `calendar_update_event` | Update an existing calendar event | None |
-| `calendar_delete_event` | Delete a calendar event | None |
+| `calendar_create_event` | Create a new calendar event | Per-call |
+| `calendar_update_event` | Update an existing calendar event | Per-call |
+| `calendar_delete_event` | Delete a calendar event | Per-call |
 | `contacts_list_address_books` | List CardDAV address books for a mail account | None |
 | `contacts_search` | Search or list contacts in an address book | None |
-| `contacts_create` | Create a new contact | None |
-| `contacts_update` | Update an existing contact | None |
-| `contacts_delete` | Delete a contact | None |
+| `contacts_create` | Create a new contact | Per-call |
+| `contacts_update` | Update an existing contact | Per-call |
+| `contacts_delete` | Delete a contact | Per-call |
 
 ### Tier 2 — Execute (Execution-Tier, Approval Depends On Tool)
 

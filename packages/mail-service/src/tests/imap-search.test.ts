@@ -20,20 +20,23 @@ vi.mock("imapflow", async () => ({
   // An event emitter, as the library's class is: an "error" nobody listens to throws.
   ImapFlow: class extends (await import("node:events")).EventEmitter {
     mailbox = { exists: state.exists };
+    usable = true;
     constructor(options: Record<string, unknown>) {
       super();
       state.options.push(options);
     }
     async connect() {}
-    async list() { return state.mailboxes; }
+    async list() { return state.mailboxes.map((mailbox) => ({ pathAsListed: mailbox.path, flags: new Set<string>(), ...mailbox })); }
     async append(path: string, content: Buffer, flags?: string[]) {
       state.appended.push({ path, content, flags });
       return { destination: path, uid: 1 };
     }
     async getMailboxLock() { return { release: () => undefined }; }
     async search() {
-      if (state.connectionLost) this.emit("error", new Error("read ECONNRESET"));
-      return state.searchResult;
+      if (!state.connectionLost) return state.searchResult;
+      this.usable = false;
+      this.emit("error", new Error("read ECONNRESET"));
+      return false;
     }
     async *fetch() { /* no messages */ }
     async logout() {}
@@ -61,10 +64,12 @@ describe("searching a mailbox", () => {
     expect(state.options[0]).toMatchObject({ disableAutoEnable: true });
   });
 
-  it("hears a connection error the library reports as an event, which would end the service otherwise", async () => {
+  // The library catches the error itself and answers the search with `false`. That was read as "nothing
+  // found", so a connection lost in the search told the user they had no unread mail.
+  it("fails when the connection is lost, which the library reports as an event that would end the service unheard", async () => {
     state.connectionLost = true;
     try {
-      await expect(new MailAccountClient(account).searchSummaries("is:unread", ["INBOX"], 5)).resolves.toEqual([]);
+      await expect(new MailAccountClient(account).searchSummaries("is:unread", ["INBOX"], 5)).rejects.toThrow(/connection to the mail server was lost while INBOX of work was being searched/);
     } finally {
       state.connectionLost = false;
     }
