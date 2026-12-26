@@ -35,7 +35,8 @@ const SECRET_PATTERNS: SecretPattern[] = [
   // Private keys
   { name: "pem_private", pattern: /-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----[\s\S]+?-----END (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/g, redact: true },
   // Connection strings
-  { name: "connection_string", pattern: /(postgres|postgresql|mysql|mongodb|redis):\/\/[^:]+:[^@]+@[^\s"']+/gi, redact: true },
+  // Within one word: over line ends, a log full of redis://host:port held the gateway up for minutes.
+  { name: "connection_string", pattern: /(postgres|postgresql|mysql|mariadb|mongodb|rediss?)(?:\+[\w-]+)?:\/\/[^:\s"'<>]*:[^@\s"'<>]+@[^\s"']+/gi, redact: true },
   // Generic high-entropy strings (likely tokens)
   { name: "high_entropy_token", pattern: /\b[A-Za-z0-9+/]{40,}={0,2}\b/g, redact: false }, // Don't auto-redact — too many false positives
 ];
@@ -54,8 +55,8 @@ const SECRET_PATTERNS: SecretPattern[] = [
 // Env-var NAMES whose value is a secret worth redacting, and in the config the names of an MCP
 // server's variables and of headers (Authorization, X-Api-Key, Cookie). Value must also clear a
 // minimum length so short/non-secret config (ports, "true", model ids) is untouched. An author is
-// nobody's secret: GIT_AUTHOR_NAME is how a git server is told who commits.
-const SECRET_ENV_NAME_RE = /(SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|PRIVATE[_-]?KEY|API[_-]?KEY|APIKEY|ACCESS[_-]?KEY|[_-]KEY$|CREDENTIAL|AUTH(?!ORS?(?:[_-]|$))|^COOKIE$)/i;
+// nobody's secret: GIT_AUTHOR_NAME is how a git server is told who commits. Nor is a tokenizer.
+const SECRET_ENV_NAME_RE = /(SECRET|TOKEN(?!I[SZ])|PASSWORD|PASSWD|PASSPHRASE|PRIVATE[_-]?KEY|API[_-]?KEY|APIKEY|ACCESS[_-]?KEY|[_-]KEY$|CREDENTIAL|AUTH(?!ORS?(?:[_-]|$))|^COOKIE$)/i;
 const MIN_SECRET_VALUE_LEN = 8;
 /**
  * Names that LOOK secret to SECRET_ENV_NAME_RE but hold an IDENTIFIER, not a
@@ -71,15 +72,55 @@ const MIN_SECRET_VALUE_LEN = 8;
  * eval fixture failing on `echo hello_starlingai` -> `hello_[REDACTED:secret]`.
  */
 const IDENTIFIER_ENV_NAME_RE = /(^|_)(ACCESS_KEY_ID|KEY_ID|CLIENT_ID|TENANT_ID|APP_ID|USER_ID|ACCOUNT_ID)$/i;
+/**
+ * The last word of a name that speaks of a login and holds a setting of it: where it is
+ * (OAUTH_ISSUER_URL), how it works (AUTH_METHOD, X-Token-Type). Taken for secrets, the first cut the
+ * address out of the link a person signs in with, and AUTH_METHOD=password cut the word "password" out
+ * of every answer.
+ */
+const SETTING_WORDS = "URL|URI|BASEURL|ENDPOINT|ISSUER|AUTHORITY|AUDIENCE|PROVIDER|AUTHENTICATOR|CALLBACK|REDIRECT|METHOD|MODE|TYPE|SCHEME|FLOW|"
+  + "STRATEGY|POLICY|FORMAT|ALGORITHM|ALG|VERSION|SCOPE|NAME|ID|HEADER|PREFIX|PATH|FILE|DIR|TTL|TIMEOUT|EXPIRY|EXPIRATION|ENABLED|REQUIRED|LOGLEVEL";
+/** Whose login it is, or of what (X-Auth-User, AUTH0_DOMAIN): a setting too, unless it is a password. E2E_PASSWORD_USER holds that of the user. */
+const OWNER_WORDS = "USER|USERNAME|EMAIL|ROLE|GROUP|SERVER|HOST|HOSTNAME|PORT|DOMAIN|REALM|TENANT|REGION|RESOURCE|BACKEND";
+const SETTING_NAME_RE = new RegExp(`^(?!.*SECRET)(?:(?:.*[_-])?(?:${SETTING_WORDS})|(?!.*PASS(?:W|PHRASE)).*[_-](?:${OWNER_WORDS}))S?$`, "i");
+/** What a header says before its secret: "Bearer <token>". */
+const AUTH_SCHEME = /^\s*(?:Bearer|Basic|Token)\s+/i;
+/** An address that lets its reader in: a user's name and password before the host, or a query or a fragment, which may hold a key. */
+const ADDRESS_WITH_LOGIN_RE = /:\S*[^\s/]@|^[a-z][a-z0-9+.-]*:\/\/(?:[^?#]*\?|\S*#\S*=)/i;
+/**
+ * A key by its looks, 20 characters or more: hex, or capitals, small letters and digits mixed, or a
+ * JWT. GITHUB_TOKEN_USER may hold the token of a user as well as the user's name.
+ */
+const LOOKS_LIKE_KEY_RE = /^(?:[0-9a-f]{20,}|[0-9A-F]{20,}|(?=.*\d)(?=.*[a-z])(?=.*[A-Z])[\w+/=~.-]{20,}|eyJ[\w-]+\.[\w.-]+)$/;
+/** Where a file with credentials lies (GOOGLE_APPLICATION_CREDENTIALS=/etc/cloud.json): no secret itself. */
+const CREDENTIALS_NAME_RE = /credentials$/i;
+const FILE_PATH_RE = /^(?:~?\.{0,2}\/|[a-z]:[\\/])\S*\.[a-z0-9]{2,8}$/i;
 // Values that match a secret-looking env name but are obviously not secrets, and the placeholders the
 // shipped configuration holds where a credential goes, which anybody can read there: the key LM Studio
 // ignores, and the password of the desktop that listens on localhost only. Taken as a secret, the last
 // one would be cut out of the product's own name in every answer.
 const NON_SECRET_VALUES = new Set(["true", "false", "none", "null", "undefined", "changeme", "disabled", "enabled", "default", "lm-studio", "starling"]);
 
-/** Whether an environment variable's or a header's name says that its value is a secret. */
-function isSecretName(name: string): boolean {
-  return SECRET_ENV_NAME_RE.test(name) && !IDENTIFIER_ENV_NAME_RE.test(name); // an identifier is no credential
+/** Whether an environment variable or a header holds a secret, by its name. */
+function namesSecret(name: string, value: string): boolean {
+  if (!SECRET_ENV_NAME_RE.test(name) || IDENTIFIER_ENV_NAME_RE.test(name)) return false; // an identifier is no credential
+  return !SETTING_NAME_RE.test(name) || letsIn(name, value.trim());
+}
+
+/** Whether a value lets its holder in, although its name ends like a setting's. */
+function letsIn(name: string, value: string): boolean {
+  if (ADDRESS_WITH_LOGIN_RE.test(value) || LOOKS_LIKE_KEY_RE.test(value) || /^[{[]/.test(value)) return true;
+  // API_KEY_HEADER=X-Api-Key is the name of a header, AUTH_HEADER="Bearer <token>" is one, the way mcp-remote is told.
+  if (/HEADERS?$/i.test(name)) return !/^[a-z]+(?:[-_][a-z]+)*$/i.test(value);
+  // BASIC_AUTH_USERS=casey:password
+  if (/USER(?:NAME)?S?$/i.test(name)) return value.includes(":");
+  // A token behind its scheme; AUTH_FLOW="Token exchange" is words.
+  const token = value.replace(AUTH_SCHEME, "");
+  return token !== value && !/^[A-Z]?[a-z ]+$/.test(token);
+}
+
+function namesCredentialsFile(name: string, value: string): boolean {
+  return CREDENTIALS_NAME_RE.test(name) && FILE_PATH_RE.test(value.trim());
 }
 
 let _secretValuesCache: string[] | null = null;
@@ -92,10 +133,10 @@ function collectSecretValues(): string[] {
   const values = new Set<string>();
   for (const [name, value] of Object.entries(process.env)) {
     if (!value) continue;
-    const v = value.trim();
+    const v = value.trim().replace(AUTH_SCHEME, "");
     if (v.length < MIN_SECRET_VALUE_LEN) continue;
     if (NON_SECRET_VALUES.has(v.toLowerCase())) continue;
-    if (isSecretName(name)) values.add(v);
+    if (namesSecret(name, value) && !namesCredentialsFile(name, v)) values.add(v);
   }
   _secretValuesCache = [...values].sort((a, b) => b.length - a.length);
   return _secretValuesCache;
@@ -109,10 +150,11 @@ export function refreshSecretValueCache(): void {
 
 /**
  * Credential-store entries that hold no secret: what a login is called and how its page is
- * filled, not its password. Everything else in the store is a secret (passwords, channel tokens,
- * OAuth token sets, `secret:` values).
+ * filled, not its password, and what a scene made in the dashboard is called and does, not its
+ * webhook key. Everything else in the store is a secret (passwords, channel tokens, OAuth token
+ * sets, `secret:` values).
  */
-const NON_SECRET_STORE_ENTRY = /:(?:username|loginUrl|urls|selectors|notes|allowedUsers)$/;
+const NON_SECRET_STORE_ENTRY = /:(?:username|loginUrl|urls|selectors|notes|allowedUsers)$|^scene:[^:]+:(?:description|task)$/;
 /** Inside a JSON value kept in the store (a token set, a channel's settings): the fields that are secrets, beside the config's credential names. */
 const SECRET_JSON_FIELD = /token|secret|password|passwd|passphrase|api_?key|private/i;
 
@@ -137,9 +179,6 @@ function addSecretStrings(value: unknown, into: Set<string>, field?: string): vo
   }
 }
 
-/** What a header says before its secret: "Bearer <token>". */
-const AUTH_SCHEME = /^\s*(?:Bearer|Basic|Token)\s+/i;
-
 /**
  * The config holds keys in plain text, typed into the dashboard or written in a shard. Its credential
  * fields count (config/credential-fields.ts). Of a header map and an MCP server's environment only what
@@ -152,7 +191,9 @@ function addConfigSecrets(value: unknown, into: Set<string>, path: readonly stri
     const at = [...path, key];
     if (typeof entry !== "string") {
       addConfigSecrets(entry, into, at);
-    } else if (isCredentialFieldName(key) || (isSecretName(key) && isCredentialConfigPath(at))) {
+    } else if (namesCredentialsFile(key, entry)) {
+      continue;
+    } else if (isCredentialFieldName(key) || (namesSecret(key, entry) && isCredentialConfigPath(at))) {
       addSecretStrings(entry.replace(AUTH_SCHEME, ""), into);
     }
   }
