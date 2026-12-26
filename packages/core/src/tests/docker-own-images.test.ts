@@ -1,6 +1,6 @@
 /**
- * The images this project builds itself, the sandbox and an agent's worker, run from the host or not
- * at all (tools/docker-safety.ts ownImageFlags).
+ * The images this project builds itself, the sandbox, an agent's worker and the MCP server for the
+ * person's own Blender, run from the host or not at all (tools/docker-safety.ts ownImageFlags).
  *
  * `docker run` fetches an image the host does not have. A sandbox image that was never built, or
  * was pruned, therefore came from whoever holds its name in a registry, and ran the model's code
@@ -9,27 +9,45 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { connectMcpServer } from "../mcp/client.js";
 import { assertSafeDockerRunArgs, ownImageFlags } from "../tools/docker-safety.js";
+import { isForksOwn } from "./support/forks-own.js";
+
+// Neither docker nor an MCP server runs here: the transport keeps what it would have started, and the
+// clean-up after the failed connection finds a docker that does nothing.
+const started = vi.hoisted(() => [] as string[][]);
+vi.mock("@modelcontextprotocol/sdk/client/stdio.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@modelcontextprotocol/sdk/client/stdio.js")>()),
+  StdioClientTransport: class {
+    constructor(params: { command: string; args: string[] }) { started.push([params.command, ...params.args]); }
+    async start(): Promise<void> { throw new Error("not started in tests"); }
+    async close(): Promise<void> { /* nothing to close */ }
+  },
+}));
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  execFile: (...args: unknown[]) => (args.at(-1) as (err: null, stdout: string, stderr: string) => void)(null, "", ""),
+}));
 
 const src = fileURLToPath(new URL("../", import.meta.url));
 const root = fileURLToPath(new URL("../../../../", import.meta.url));
 
-/** The runs whose image comes from a registry: a docker-transport MCP server's and a served app's. */
-const MAY_PULL = ["mcp/client.ts", "tools/serve-app.ts"];
+/** The run that names none of them: a served app's, on node's image or one the operator chose. */
+const MAY_PULL = ["tools/serve-app.ts"];
 
 describe("the images this project builds itself", () => {
   it("are started from the host or not at all, by every docker run in the sources", () => {
     const runs: Array<{ file: string; pulls: boolean }> = [];
     for (const entry of readdirSync(src, { recursive: true, encoding: "utf8" })) {
       const file = entry.replace(/\\/g, "/");
-      if (!file.endsWith(".ts") || file.startsWith("tests/") || file.endsWith(".test.ts")) continue;
+      if (!file.endsWith(".ts") || file.startsWith("tests/") || file.endsWith(".test.ts") || isForksOwn(`packages/core/src/${file}`)) continue;
       for (const [line] of readFileSync(src + entry, "utf8").matchAll(/"run",(?: "-d",)? "--rm",.*/g)) {
         runs.push({ file, pulls: !line.includes("...ownImageFlags(") });
       }
     }
     expect(runs.filter((run) => !run.pulls).map((run) => run.file).sort()).toEqual([
-      "agent/container-runner.ts", "tools/git.ts", "tools/run-test-suite.ts", "tools/shell.ts", "tools/shell.ts",
+      "agent/container-runner.ts", "mcp/client.ts", "tools/git.ts", "tools/run-test-suite.ts", "tools/shell.ts", "tools/shell.ts",
     ]);
     expect(runs.filter((run) => run.pulls).map((run) => run.file).sort()).toEqual(MAY_PULL);
   });
@@ -39,6 +57,19 @@ describe("the images this project builds itself", () => {
     for (const image of ["registry.example.com/starlingai/sandbox:1", "acme/sandbox:1", "node:22-alpine", "starlingai-tools/x"]) {
       expect(ownImageFlags(image), image).toEqual([]);
     }
+  });
+
+  // docker asked a registry for the Blender server's image where it had never been built, under a name nobody
+  // holds there: whoever took it would have run next to the person's Blender and got to run code in it.
+  it("are not pulled for a docker-transport MCP server either, which gets every other image as docker does", async () => {
+    const run = async (image: string): Promise<string[]> => {
+      await expect(connectMcpServer("blender", { transport: "docker", image, args: [], mounts: [], addHosts: [], autoStart: true })).rejects.toThrow("not started in tests");
+      return started.at(-1)!;
+    };
+    expect((await run("starlingai/blender-mcp:dev")).slice(0, 5)).toEqual(["docker", "run", "--rm", "--pull=never", "-i"]);
+    const other = await run("mcp/playwright:latest");
+    expect(other).toContain("mcp/playwright:latest");
+    expect(other.filter((arg) => arg.startsWith("--pull"))).toEqual([]);
   });
 
   it("are built by the launchers too, which `docker compose up` leaves out", () => {
