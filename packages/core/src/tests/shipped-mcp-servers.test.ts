@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import JSON5 from "json5";
 import { describe, expect, it } from "vitest";
+import { isForksOwn } from "./support/forks-own.js";
 
 /**
  * No MCP server the repository ships is handed the checkout: /workspace itself, or a directory above
@@ -27,6 +28,7 @@ interface ShippedServer {
 function configFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((entry) => {
     const path = join(dir, entry);
+    if (isForksOwn(relative(REPO, path))) return [];
     if (statSync(path).isDirectory()) return entry === "runtime" ? [] : configFiles(path);
     // *.local.jsonc files are an installation's own and are not shipped; shards from 60 on are a fork's.
     const forks = Number(/^(\d\d)-/.exec(entry)?.[1] ?? 0) >= 60;

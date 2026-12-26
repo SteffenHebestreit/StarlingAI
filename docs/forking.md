@@ -76,42 +76,101 @@ upstream's `config-flags.md` (and never conflicts with it on a sync).
 
 Fork the repo, then commit a `product.json` at the repo root:
 
-```jsonc
+```json
 {
   "name": "MFA-AI",
   "slug": "mfa-ai",
   "tagline": "Medizinische Fachangestellte",
   "stateDirName": ".mfa-ai",
-  "configFileName": "mfa-ai.json",
   "envPrefix": "MFA_AI",
-  "legacyStateDirNames": [".starlingai"],   // read fallbacks after the rename
+  "legacyStateDirNames": [".starlingai"],
   "legacyEnvPrefixes": ["STARLINGAI"],
   "theme": { "accent": "sky" }
 }
 ```
+
+It is plain JSON: with a comment in it no agent process starts. The two `legacy…`
+lists carry over little: variables under the old prefix still count, but of the
+state only the avatar and the plugins are still found under the old folder name.
+Accounts, schedules, memory, skills and the rest are read under the new name alone,
+so an installation that has already run has to rename its state folders before its
+first start with this file. For the Docker stack see below. Without Docker they are
+the `.starlingai` in the workspace, in your home directory and in the folder the
+gateway is started from.
 
 Upstream ships no `product.json` (defaults apply), so this file never
 conflicts. Everything follows it: config resolution, state directories,
 `<PREFIX>_*` env vars, startup banners, MCP/A2A agent cards, document
 metadata, and `GET /api/product` for the web shell.
 
-A fork that adds its own repo-root files or runtime directories can declare
-them in `product.json` too, so `pnpm check`'s root-layout gate passes without
-editing the upstream script:
+The shipped Docker stack does not hand it to the gateway, whose image holds no
+`product.json`: there it goes by StarlingAI's name and state folder, and
+`requiredExtensions` holds nobody back. Name the file of the mounted checkout in
+your own `docker-compose.override.yml`, which every launcher loads:
 
-```jsonc
+```yaml
+services:
+  gateway:
+    environment: &product
+      - SAI_PRODUCT_FILE=/workspace/product.json
+  harness-lab:
+    environment: *product
+```
+
+The second entry is for the nightly [harness lab](harness-lab.md#nightly-runs), which
+works on the gateway's state but does not get what an override gives the gateway:
+it would file its proposals in the old folder, where the dashboard does not look.
+The entry starts no lab where there is none.
+
+**A Docker stack that has already run** keeps its accounts, schedules, memory and
+skills in `workspace/.starlingai`. (One that last ran with a version before v0.49.0
+needs one start without the override first: that start gathers each account's own
+memory and skills there.) From its first start with this override the gateway looks
+for them in `workspace/.mfa-ai` only. Without the folder renamed, the schedules no
+longer run, memory and skills are empty, everybody who signs in by single sign-on
+gets a new, empty account, and somebody whose account was retired is let in again. So
+before that start:
+
+```bash
+pnpm sai stop
+# Only if workspace/.mfa-ai is there already:
+mv workspace/.mfa-ai workspace/.starlingai/set-aside
+# In any case:
+mv workspace/.starlingai workspace/.mfa-ai
+# Only after the first mv, for the .gitignore described below:
+mv workspace/.mfa-ai/set-aside/.gitignore workspace/.mfa-ai/
+```
+
+Where `workspace/.mfa-ai` is there already, the second `mv` alone would put the old
+folder inside it, without an error, and the gateway would not find it. If `set-aside`
+is not empty in the end, the gateway has already run under the new name, and what it
+wrote then lies in there. It no longer reads that: see whether you need any of it
+before you delete it. Until then leave it where it is, because under another name in
+`workspace/` the agents' file tools can read it. On Linux the old folder belongs to
+root: put `sudo` before each `mv`. The `.starlingai` at the root of the checkout stays
+as it is, because `docker-compose.yml` names it for the credential store and the audit
+log.
+
+Before your next commit, see that the renamed folder has the `.gitignore` described
+below. The one at the root of the checkout covers `.starlingai` alone, so without its
+own the accounts and the agents' memory are open to a commit.
+
+A fork that adds its own repo-root files or runtime directories can declare
+them in `product.json` too, beside the fields above, so `pnpm check`'s
+root-layout gate passes without editing the upstream script. Nested paths work
+too: a folder such as `scripts/myfork` keeps your tooling out of upstream's
+`scripts/`.
+
+```json
 {
-  // ...identity fields above...
   "rootAllowlist": {
     "files": ["DEVPLAN.md", "docker-compose.myfork.yml"],
-    // Nested paths work too — the natural home for fork repo tooling, so your
-    // scripts don't have to live in upstream's scripts/.
     "directories": ["uploads", "scripts/myfork"]
   }
 }
 ```
 
-Three upstream files forks reliably get wrong, and what to do instead:
+What forks reliably get wrong, and what to do instead:
 
 - **`.env.example`** — upstream appends to it at EOF, so a fork that adds its own
   vars conflicts on almost every sync. Nothing parses this file (`.env` is written
@@ -123,6 +182,11 @@ Three upstream files forks reliably get wrong, and what to do instead:
   editing the root file. It covers only the folder it is in, so put one into
   `<stateDirName>/` and one into `workspace/<stateDirName>/`, and if you use
   `pnpm gateway:dev`, into the same two under `packages/core/`.
+- **`configFileName`** — leave it out of `product.json`. The build would write the
+  compiled configuration under that name, with the keys of your `*.local.jsonc`
+  shards in it, while Compose, the gateway image, the launchers and the root
+  `.gitignore` all name `starlingai.json`: the stack would have no configuration to
+  start with, and the file would be open to a commit.
 - **`pnpm-lock.yaml`** — generated; never hand-merge it. Upstream marks it
   `-merge` in `.gitattributes`, so resolve conflicts by regenerating:
   `git checkout --theirs pnpm-lock.yaml && pnpm install`.
@@ -133,7 +197,7 @@ Don't delete upstream tool files — deletions are the worst rebase-conflict
 source. Disable them in your config instead:
 
 ```jsonc
-// mfa-ai.json
+// config/tooling/60-mfa-ai.jsonc
 { "tools": { "disabledGroups": ["pentest", "infrastructure"], "disabledTools": [] } }
 ```
 
@@ -239,18 +303,18 @@ Notes:
   the call. A refusal is audited as `tool_call_refused` with the tool, the role
   and your extension's name, never the arguments. A check inside `execute()`
   runs only after the person approved the call; put role checks in the hook or
-  in `refuse`. The hook runs in the processes that load extensions: the gateway
-  and its embedded scene worker. A standalone scene worker
-  (`scene-worker-main.ts`) loads none, so neither your tools nor your hook
-  exist there. It declares your roles, though, and registers your
-  `authProvider` when you declare one, and nothing else of your extension, so a
-  job of an account holding one of your roles runs there with that role; if your
-  module does not import there or its manifest is refused, your roles are not
-  declared there either, and those jobs fail. To read the roles it imports your
-  module, so its top-level code runs there too (`boot` does not): keep work out
-  of it, and make your `authProvider`'s `getUserById` answer without `boot`. A hook that is not a function refuses every
-  call, and a tool whose `refuse` is not a function is not registered. Both
-  are logged at boot, and the extension still loads, with its roles.
+  in `refuse`. The hook runs in every process that loads extensions: the
+  gateway with its embedded scene worker, a standalone scene worker
+  (`scene-worker-main.ts`) and the MCP stdio server. A standalone worker runs
+  jobs with everything your extension declares, your tools, hooks, roles and
+  `authProvider`, and runs your `boot` too. `ctx.host` names the process
+  (`"gateway"`, `"scene-worker"`, `"mcp-stdio"`, or `"cli"` for a developer
+  script): leave what must happen only once, such as timers, imports and
+  migrations, to the gateway. If your extension does not load there, your roles
+  are not declared there and the jobs of accounts holding one fail. A hook that
+  is not a function refuses every call, and a tool whose `refuse` is not a
+  function is not registered. Both are logged at boot, and the extension still
+  loads, with its roles.
 - A tool's `effect` block (ADR-005) is honoured like a built-in's, so an
   irreversible external mutation falls under `guardrails.effectContracts`.
 - A failing extension is logged + audited and skipped; it cannot take the
@@ -611,8 +675,13 @@ Then, whenever you want upstream's latest:
 ```bash
 pnpm upstream:check --fetch --remote upstream   # drift report (exit 1 = commit drift)
 git rebase upstream/develop                      # conflict-free if you stayed on fork-owned surfaces
+pnpm docs:reference                              # write the reference docs again and commit what changed
 pnpm -r check && pnpm build                       # verify
 ```
+
+`docs/<slug>/reference/config-flags.md` names lines of upstream's files, so it changes with them, and CI
+compares it with the sources. If your fork had its own flags in `docs/reference/config-flags.md`, take
+upstream's version of that file first and then run the command.
 
 The report covers two independent things. **Commit drift** is how far the
 histories have diverged. **Surface drift** is the list of upstream-shipped files

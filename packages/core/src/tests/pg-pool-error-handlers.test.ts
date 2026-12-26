@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { isForksOwn } from "./support/forks-own.js";
 
 /**
  * Every node-postgres Pool in production code listens for "error". A pool emits it when the server
@@ -20,7 +21,7 @@ function sources(dir: string): string[] {
   for (const entry of readdirSync(dir)) {
     const path = join(dir, entry);
     if (statSync(path).isDirectory()) {
-      if (entry === "tests" || entry === "e2e" || entry === "node_modules") continue;
+      if (entry === "tests" || entry === "e2e" || entry === "node_modules" || isForksOwn(`packages/core/src/${relative(SRC, path)}`)) continue;
       out.push(...sources(path));
     } else if (entry.endsWith(".ts") && !entry.endsWith(".test.ts")) {
       out.push(path);

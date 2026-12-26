@@ -221,8 +221,13 @@
         <template v-if="addForm.transport === 'docker-exec'">
           <label class="mcp-form__field">
             <span>Container name or id <span class="text-red-400" aria-hidden="true">*</span></span>
-            <input id="mcp-add-container" v-model="addForm.container" required aria-required="true" placeholder="my-running-container" />
+            <input id="mcp-add-container" v-model="addForm.container" required aria-required="true" aria-describedby="mcp-add-container-hint" placeholder="my-running-container" />
           </label>
+          <p id="mcp-add-container-hint" class="mcp-section__hint">
+            Not a container that could take over the host: {{ product.name }}'s Docker proxy refuses one that is privileged,
+            has capabilities beyond NET_RAW and NET_ADMIN added, has the host's network or devices, or mounts a system
+            folder or the Docker socket.
+          </p>
           <label class="mcp-form__field">
             <span>Args (one per line)</span>
             <textarea v-model="addForm.argsText" rows="2" placeholder="mcp&#10;run" />

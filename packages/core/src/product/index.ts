@@ -13,7 +13,6 @@
  *     "slug": "mfa-ai",
  *     "tagline": "Medizinische Fachangestellte",
  *     "stateDirName": ".mfa-ai",
- *     "configFileName": "mfa-ai.json",
  *     "envPrefix": "MFA_AI",
  *     "legacyStateDirNames": [".starlingai"],
  *     "legacyEnvPrefixes": ["STARLINGAI"],

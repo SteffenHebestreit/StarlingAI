@@ -74,20 +74,21 @@ Single source of truth for every identity string, loaded synchronously at
 module init from `product.json` at the repo root (falling back to built-in
 StarlingAI defaults when absent — upstream itself ships **no** product.json):
 
-```jsonc
-// product.json (fork-owned; upstream has none)
+```json
 {
   "name": "MFA-AI",
   "slug": "mfa-ai",
   "tagline": "Medizinische Fachangestellte",
   "stateDirName": ".mfa-ai",
-  "configFileName": "mfa-ai.json",
   "envPrefix": "MFA_AI",
-  "legacyStateDirNames": [".starlingai"],   // migration fallbacks
+  "legacyStateDirNames": [".starlingai"],
   "legacyEnvPrefixes": ["STARLINGAI"],
-  "webTheme": { "accent": "sky", … }
+  "theme": { "accent": "sky" }
 }
 ```
+
+The file is the fork's (upstream has none) and plain JSON.
+[forking.md](forking.md#1-fork-and-rename) says how to use it.
 
 Exports: `PRODUCT` (the resolved identity), `productEnv("PLUGINS_DIR")`
 (checks `<PREFIX>_PLUGINS_DIR` then legacy prefixes), path helpers for

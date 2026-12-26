@@ -75,7 +75,7 @@ Every public schema field, where it is declared, and how many production files r
 | `calculationGuard` | packages/core/src/config/schemas/orchestration.ts:194 | 4 |
 | `callTimeoutMs` | packages/core/src/config/schema.ts:894 | 3 |
 | `candidateTopK` | packages/core/src/config/schemas/retrieval.ts:105 | 2 |
-| `capabilities` | packages/core/src/config/schema.ts:1151 | 51 |
+| `capabilities` | packages/core/src/config/schema.ts:1151 | 52 |
 | `capabilityCacheTtlMs` | packages/core/src/config/schema.ts:801 | 1 |
 | `capacity` | packages/core/src/config/schema.ts:2067 | 14 |
 | `captureMessageAs` | packages/core/src/config/schema.ts:1663 | 2 |
@@ -226,7 +226,7 @@ Every public schema field, where it is declared, and how many production files r
 | `headers` | packages/core/src/config/schema.ts:942 | 125 |
 | `helmBinary` | packages/core/src/config/schema.ts:1326 | 1 |
 | `hideAccessSecrets` | packages/core/src/config/schema.ts:1458 | 1 |
-| `hint` | packages/core/src/config/schema.ts:1806 | 55 |
+| `hint` | packages/core/src/config/schema.ts:1806 | 56 |
 | `historyLimit` | packages/core/src/config/schemas/channels.ts:22 | 5 |
 | `holdoutRate` | packages/core/src/config/schema.ts:1864 | 2 |
 | `honestSynthesisOnPartialEvidence` | packages/core/src/config/schemas/orchestration.ts:660 | 1 |
@@ -352,7 +352,7 @@ Every public schema field, where it is declared, and how many production files r
 | `moderateInputs` | packages/core/src/config/schema.ts:1512 | 1 |
 | `moderateToolOutputs` | packages/core/src/config/schema.ts:1513 | 1 |
 | `monthlyUsd` | packages/core/src/config/schema.ts:731 | 2 |
-| `mounts` | packages/core/src/config/schema.ts:922 | 19 |
+| `mounts` | packages/core/src/config/schema.ts:922 | 20 |
 | `name` | packages/core/src/config/schema.ts:2393 | 549 |
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:116 | 8 |

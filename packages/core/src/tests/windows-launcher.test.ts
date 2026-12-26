@@ -2,6 +2,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+// @ts-expect-error — plain .mjs, no types
+import { PRODUCT } from "../../../../scripts/product.mjs";
 
 /**
  * start.bat runs start.ps1 with the PowerShell every Windows has, 5.1, and that one never got through it.
@@ -14,10 +16,14 @@ import { describe, expect, it } from "vitest";
 
 const root = fileURLToPath(new URL("../../../../", import.meta.url));
 
+/** What a fork built on this repository declares as its own (docs/forking.md): it answers for those itself. */
+const forksOwn: string[] = [...(PRODUCT.rootAllowlist?.files ?? []), ...(PRODUCT.rootAllowlist?.directories ?? [])];
+
 function scriptsUnder(dir: string, deep: boolean): string[] {
   return readdirSync(join(root, dir), { recursive: deep, encoding: "utf8" })
     .filter((name) => /\.(?:ps1|bat|cmd)$/i.test(name) && !name.includes("node_modules"))
-    .map((name) => join(dir, name));
+    .map((name) => join(dir, name))
+    .filter((file) => !forksOwn.some((own) => `${file.replace(/\\/g, "/")}/`.startsWith(`${own}/`)));
 }
 
 describe("the scripts Windows runs", () => {
