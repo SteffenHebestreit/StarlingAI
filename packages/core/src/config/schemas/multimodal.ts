@@ -5,6 +5,9 @@ const OptionalEndpointUrlSchema = z.preprocess(
   z.union([z.literal(""), z.string().url()]),
 );
 
+/** A later shard can take a model id back: "" is none, as for the embedding model and the tiers. */
+const emptyIsNone = (value: unknown): unknown => value === "" ? undefined : value;
+
 export const MultimodalServiceSchema = z.object({
   baseUrl: z.string().url(),
   apiKey: z.string().optional(),
@@ -74,7 +77,7 @@ export const MultimodalImageGenerationSchema = MultimodalServiceSchema.extend({
    */
   api: z.enum(["automatic1111-compatible", "comfyui", "openai-compatible"]).default("automatic1111-compatible"),
   /** The default model: the FAST tier where a backend offers more than one. */
-  model: z.string().min(1).optional(),
+  model: z.preprocess(emptyIsNone, z.string().min(1).optional()),
   /**
    * The slow, higher-fidelity tier, when the backend has one.
    *
@@ -84,7 +87,7 @@ export const MultimodalImageGenerationSchema = MultimodalServiceSchema.extend({
    * chip, drops that station's chat throughput by roughly 70% while it runs, and serialises
    * cluster-wide. A turn that picks it is spending everyone else's latency.
    */
-  qualityModel: z.string().min(1).optional(),
+  qualityModel: z.preprocess(emptyIsNone, z.string().min(1).optional()),
   /**
    * Wall clock for the quality tier. Separate from `timeoutMs` so the fast tier is not made
    * to hang for minutes on a stalled request.
@@ -106,7 +109,7 @@ export const MultimodalImageGenerationSchema = MultimodalServiceSchema.extend({
    * 1024x1024 against 10 s fast and 322-335 s quality (measured 2026-10-26), and it edits by
    * reference (see `referenceEditModels`).
    */
-  balancedModel: z.string().min(1).optional(),
+  balancedModel: z.preprocess(emptyIsNone, z.string().min(1).optional()),
   /** Wall clock for the balanced tier's reference render (16 steps at 1024x1024); the quality tier's when unset. */
   balancedTimeoutMs: z.number().int().min(10_000).max(600_000).optional(),
   /** Generation defaults for the BALANCED tier, where they differ from the fast tier's. */

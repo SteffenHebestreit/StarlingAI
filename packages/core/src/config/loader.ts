@@ -783,10 +783,14 @@ function mergeEnvOverrides(raw: Record<string, unknown>): Record<string, unknown
   // base URL would otherwise carry that URL twice, and the copy that nobody moved is the one
   // that breaks. An A1111 or ComfyUI deployment keeps its own endpoint untouched, and an
   // explicitly configured baseUrl always wins over this.
+  //
+  // And only with a picture model named: setup takes the shipped names back ("") where the server
+  // has none of them (scripts/setup-models.mjs), and image generation is then off and says so.
   if (primaryModelUrl) {
     const mm = (raw["multimodal"] as Record<string, unknown> | undefined) ?? {};
     const img = (mm["imageGeneration"] as Record<string, unknown> | undefined);
-    if (img && img["api"] === "openai-compatible" && !String(img["baseUrl"] ?? "").trim()) {
+    const named = img && ["model", "qualityModel", "balancedModel"].some((key) => String(img[key] ?? "").trim());
+    if (img && named && img["api"] === "openai-compatible" && !String(img["baseUrl"] ?? "").trim()) {
       raw["multimodal"] = { ...(mm as object), imageGeneration: { ...img, baseUrl: primaryModelUrl } };
     }
   }
