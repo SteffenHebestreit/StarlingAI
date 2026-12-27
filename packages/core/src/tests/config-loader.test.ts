@@ -707,12 +707,7 @@ describe("config loader mutable overlay", () => {
   });
 
   it("ships a pentest coordinator prompt that forbids false start claims", () => {
-    const rootConfigPath = resolve(process.cwd(), "../../starlingai.example.json");
-    const raw = JSON5.parse(readFileSync(rootConfigPath, "utf8")) as {
-      subAgents?: Record<string, { systemPrompt?: string }>;
-    };
-
-    const prompt = raw.subAgents?.["pentest_coordinator"]?.systemPrompt ?? "";
+    const prompt = loadWorkspaceSubAgents()["pentest_coordinator"]?.systemPrompt ?? "";
 
     expect(prompt).toContain("your next response MUST be a tool call, not a status update");
     expect(prompt).toContain("Never say the pentest has started");

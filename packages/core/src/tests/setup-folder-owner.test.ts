@@ -90,7 +90,7 @@ describe("what setup writes belongs to the owner of the folder (scripts/folder-o
     );
     const handed = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as unknown);
     expect(handed).toEqual(
-      [".env", PRODUCT.configFileName, PRODUCT.stateDirName, state("dashboard-token.txt")].map((file) => [join(dir, file), 1000, 1001]),
+      [".env", join("workspace", "agents", "01-setup.local.jsonc"), PRODUCT.stateDirName, state("dashboard-token.txt")].map((file) => [join(dir, file), 1000, 1001]),
     );
   });
 

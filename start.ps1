@@ -51,10 +51,13 @@ foreach ($p in 3001, 3002, 8765) {
 }
 
 # -- 3. First-run guided setup (inside Docker - no host Node needed) -----------
-if (-not (Test-Path ".env") -or -not (Test-Path "starlingai.json")) {
+$configured = Test-Path ".env"
+# An .env the setup has not written, copied from .env.example, say, on a machine that never started.
+if ($configured -and -not (Test-Path "starlingai.json") -and -not (Select-String -Path ".env" -Pattern '^SAI_MODEL_BACKEND=' -Quiet)) { $configured = $false }
+if (-not $configured) {
   Section "First-run setup"
   Write-Host "Launching the guided setup wizard..."
-  & docker run --rm -it -v "${PSScriptRoot}:/work" -w /work node:22-alpine node scripts/setup-wizard.mjs
+  & docker run --rm -it --add-host=host.docker.internal:host-gateway -v "${PSScriptRoot}:/work" -w /work node:22-alpine node scripts/setup-wizard.mjs
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path ".env")) {
     Warn "Setup did not complete. Run the launcher again to retry."
     Read-Host "Press Enter to close"; exit 1
@@ -63,6 +66,12 @@ if (-not (Test-Path ".env") -or -not (Test-Path "starlingai.json")) {
   Ok "Already configured (.env present) - skipping setup"
   # A service added since the setup needs its token, or it restarts without end.
   & docker run --rm -v "${PSScriptRoot}:/work" -w /work node:22-alpine node scripts/internal-tokens.mjs
+}
+# starlingai.json, from config/ and workspace/, on every start: an update brings its configuration along.
+& docker run --rm --add-host=host.docker.internal:host-gateway -v "${PSScriptRoot}:/work" -w /work node:22-alpine node scripts/launcher-config.mjs
+if ($LASTEXITCODE -ne 0) {
+  Warn "Without a configuration nothing can start. Correct what is named above, then run the launcher again."
+  Read-Host "Press Enter to close"; exit 1
 }
 
 # -- 4. Compose file stack (Ollama overlay + opt-in RAG/GPU) -------------------

@@ -46,10 +46,15 @@ for p in 3001 3002 8765; do
 done
 
 # ── 3. First-run guided setup (inside Docker — no host Node needed) ───────────
-if [ ! -f .env ] || [ ! -f starlingai.json ]; then
+configured=1
+[ -f .env ] || configured=""
+# An .env the setup has not written, copied from .env.example, say, on a machine that never started.
+if [ ! -f starlingai.json ] && [ -r .env ] && ! grep -q '^SAI_MODEL_BACKEND=' .env; then configured=""; fi
+if [ -z "$configured" ]; then
   section "First-run setup"
   echo "Launching the guided setup wizard..."
-  docker run --rm -it -v "$PWD:/work" -w /work node:22-alpine node scripts/setup-wizard.mjs
+  # It asks the model server what it has: on Linux only this option gives it the name of this computer.
+  docker run --rm -it --add-host=host.docker.internal:host-gateway -v "$PWD:/work" -w /work node:22-alpine node scripts/setup-wizard.mjs
   if [ ! -f .env ]; then
     warn "Setup did not complete. Run the launcher again to retry."
     exit 1
@@ -67,6 +72,8 @@ if [ ! -r .env ]; then
 fi
 # A service added since the setup needs its token, or it restarts without end.
 docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/internal-tokens.mjs
+# starlingai.json, from config/ and workspace/, on every start: an update brings its configuration along.
+docker run --rm --add-host=host.docker.internal:host-gateway -v "$PWD:/work" -w /work node:22-alpine node scripts/launcher-config.mjs
 
 # ── 4. Compose file stack (Ollama overlay + opt-in RAG/GPU) ───────────────────
 backend="$(sed -n 's/^SAI_MODEL_BACKEND=//p' .env | head -n1 | tr -d '[:space:]')"

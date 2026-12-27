@@ -36,11 +36,8 @@ const allowedFiles = new Set([
   // (evaluation-cli.ts defaults to ./agent-eval.jsonc, scene harness to ./scene-eval.jsonc).
   "agent-eval.jsonc",
   "scene-eval.jsonc",
-  PRODUCT.exampleConfigFileName,
   PRODUCT.configFileName,
-  // Upstream default names stay allowed in forks (the upstream example config
-  // ships in the tree even when product.json renames the active one).
-  "starlingai.example.json",
+  // The upstream name stays allowed in forks, whose product.json renames the file.
   "starlingai.json",
   "product.json",
   // Fork-owned compose overlay (docs/forking.md §6) — upstream ships none.

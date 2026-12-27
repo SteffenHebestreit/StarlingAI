@@ -13,19 +13,24 @@
  * start.sh runs it as a program on a deployment whose .env it cannot read:
  *   node scripts/folder-owner.mjs
  *
- * Node built-ins only: scripts/setup-wizard.mjs imports this inside a bare node:22-alpine container.
+ * Node built-ins and the copy of json5 only: scripts/setup-wizard.mjs and scripts/launcher-config.mjs
+ * import this inside a bare node:22-alpine container.
  */
 import { chownSync, lstatSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DIGEST_FILE } from "./config-build.mjs";
 import { REPLACED_KEYS_FILE } from "./master-key.mjs";
 import { PRODUCT } from "./product.mjs";
+import { SETUP_SHARD } from "./setup-models.mjs";
 
-/** What setup writes, as paths in the folder it runs in. */
+/** What setup and the launcher's build of the configuration write, as paths in the folder they run in. */
 export const SETUP_FILES = [
   ".env",
   PRODUCT.configFileName,
+  SETUP_SHARD,
   PRODUCT.stateDirName,
+  DIGEST_FILE,
   join(PRODUCT.stateDirName, "dashboard-token.txt"),
   join(PRODUCT.stateDirName, REPLACED_KEYS_FILE),
 ];
