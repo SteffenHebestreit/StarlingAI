@@ -19,10 +19,11 @@ import { PRODUCT } from "../product/index.js";
  * poll, and no mail after it was read again.
  */
 
-const bot = vi.hoisted(() => ({ commands: new Map<string, (ctx: unknown) => Promise<void>>(), on: new Map<string, (ctx: unknown) => Promise<void>>() }));
+const bot = vi.hoisted(() => ({ tokens: [] as string[], sent: [] as unknown[][], commands: new Map<string, (ctx: unknown) => Promise<void>>(), on: new Map<string, (ctx: unknown) => Promise<void>>() }));
 vi.mock("grammy", () => ({
   Bot: class {
-    api = { getMe: async () => ({}) };
+    constructor(token: string) { bot.tokens.push(token); }
+    api = { getMe: async () => ({}), sendMessage: async (chat: number, text: string) => { bot.sent.push([chat, text]); } };
     command(name: string, handler: (ctx: unknown) => Promise<void>) { bot.commands.set(name, handler); }
     on(event: string, handler: (ctx: unknown) => Promise<void>) { bot.on.set(event, handler); }
     start() { return Promise.resolve(); }
@@ -186,6 +187,31 @@ async function startTelegram(): Promise<(ctx: unknown) => Promise<void>> {
 const refusals = () => audits.filter((row) => row.event === "channel_sender_refused");
 
 describe("Telegram", () => {
+  // The dashboard's form says that a token may be given as "$NAME". The bot was started with those very letters.
+  it("reads a token saved in the dashboard as the name of an environment variable", async () => {
+    configure(false);
+    vi.stubEnv("SAI_TEST_TELEGRAM", "123:from-the-environment");
+    channelConfig.value = { enabled: true, botToken: "$SAI_TEST_TELEGRAM", allowedUserIds: [] };
+    await (await mods.telegram.startTelegramBot())!();
+    expect(bot.tokens.at(-1)).toBe("123:from-the-environment");
+
+    vi.stubEnv("SAI_TEST_TELEGRAM", "");
+    expect(await mods.telegram.startTelegramBot()).toBeNull();
+    vi.unstubAllEnvs();
+  });
+
+  // The standalone scene worker listens on no channel, and its jobs send over it.
+  it("sends a message from a process where no bot listens, and none when the channel is off", async () => {
+    configure(false);
+    channelConfig.value = { enabled: true, botToken: "123:test", allowedUserIds: [] };
+    expect(await mods.telegram.sendTelegramMessage(42, "The report is ready.")).toEqual({ ok: true });
+    expect(bot.sent).toEqual([[42, "The report is ready."]]);
+
+    channelConfig.value = { enabled: false, botToken: "123:test" };
+    expect(await mods.telegram.sendTelegramMessage(42, "Hello?")).toEqual({ ok: false, error: expect.stringContaining("not enabled") });
+    expect(bot.sent).toHaveLength(1);
+  });
+
   it("refuses a sender whose id is an account's username: no session, no turn, no reply", async () => {
     configure(true);
     const onText = await startTelegram();

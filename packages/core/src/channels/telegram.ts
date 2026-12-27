@@ -3,7 +3,7 @@ import { createSession, endSession } from "../agent/session.js";
 import { runTurn } from "../agent/runtime.js";
 import { getConfig } from "../config/loader.js";
 import { getEffectiveChannelConfig } from "../credentials/channels.js";
-import { channelSenderRefusal, checkChannelIngress, recordChannelSenderRefused, type ChannelBaseConfig } from "./base.js";
+import { channelSenderRefusal, checkChannelIngress, recordChannelSenderRefused, resolveToken, type ChannelBaseConfig } from "./base.js";
 import { principalIdentity } from "../runtime/user-scope.js";
 import { dispatchChannelTriggeredJob } from "./job-triggers.js";
 import { childLogger } from "../logger.js";
@@ -39,8 +39,16 @@ function newTelegramSession(chatId: number, fromId: number | undefined): string 
   return session.id;
 }
 
-// Exported bot API reference for the send_telegram tool
+// The API of the bot that listens in this process, for the send_telegram tool
 let _botApi: Bot<Context>["api"] | null = null;
+
+/** The bot's API for sending. A process where no bot listens, as the standalone scene worker, has it from the config. */
+function apiForSending(): Bot<Context>["api"] | null {
+  if (_botApi) return _botApi;
+  const { enabled, botToken } = getEffectiveChannelConfig("telegram", getConfig().channels.telegram);
+  const token = resolveToken(botToken);
+  return enabled && token ? new Bot<Context>(token).api : null;
+}
 
 /** Send a message to a Telegram chat. Returns true on success. */
 export async function sendTelegramMessage(
@@ -48,11 +56,10 @@ export async function sendTelegramMessage(
   text: string,
   parseMode: "Markdown" | "HTML" | undefined = "Markdown",
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!_botApi) {
-    return { ok: false, error: "Telegram bot is not running" };
-  }
   try {
-    await _botApi.sendMessage(chatId, text, parseMode ? { parse_mode: parseMode } : {});
+    const api = apiForSending();
+    if (!api) return { ok: false, error: "The Telegram channel is not enabled, or its bot token is missing" };
+    await api.sendMessage(chatId, text, parseMode ? { parse_mode: parseMode } : {});
     return { ok: true };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -64,13 +71,16 @@ export async function startTelegramBot(): Promise<(() => Promise<void>) | null> 
   const config = getConfig();
   const tgConfig = getEffectiveChannelConfig("telegram", config.channels.telegram);
 
-  if (!tgConfig.enabled || !tgConfig.botToken) {
+  // The config file's token has its variable filled in when it is read; one saved in the dashboard is as it was typed.
+  const botToken = resolveToken(tgConfig.botToken);
+
+  if (!tgConfig.enabled || !botToken) {
     log.info("Telegram channel disabled (no token configured)");
     return null;
   }
 
   const allowedUserIds = new Set(tgConfig.allowedUserIds ?? []);
-  const bot = new Bot<Context>(tgConfig.botToken);
+  const bot = new Bot<Context>(botToken);
 
   bot.command("start", async (ctx) => {
     const userId = ctx.from?.id;
