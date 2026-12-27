@@ -85,9 +85,9 @@ if [ "$backend" = "ollama" ]; then
 fi
 # Document-RAG (engram + reranker) is opt-in — the reranker reserves a GPU, so it
 # is OFF unless SAI_ENABLE_RAG is set. Add the GPU overlay only when a GPU exists.
-rag="$(sed -n 's/^SAI_ENABLE_RAG=//p' .env | head -n1 | tr -d '[:space:]')"
+rag="$(sed -n 's/^SAI_ENABLE_RAG=//p' .env | head -n1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
 case "$rag" in
-  1|true|yes|on|TRUE|Yes|On)
+  1|true|yes|on)
     profile_args+=(--profile rag)
     if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
       compose_files+=(-f docker-compose.gpu.yml); ok "Document-RAG enabled — GPU detected (reranker on GPU)"
@@ -105,6 +105,15 @@ fi
 
 # Host path for sandbox/sub-container bind mounts (mirrors scripts/sai.mjs).
 export SAI_WORKSPACE_MOUNT_SOURCE="$PWD"
+# Inside WSL, Docker Desktop's engine has another name for this folder than its command line
+# (scripts/workspace-mount-warning.mjs).
+if grep -qi microsoft /proc/version 2>/dev/null && [ "$(docker info --format '{{.OperatingSystem}}')" = "Docker Desktop" ]; then
+  export SAI_PROXY_WORKSPACE_SOURCE="$PWD"
+  case "$PWD" in
+    /mnt/[a-z]/*) export SAI_WORKSPACE_MOUNT_SOURCE="/run/desktop/mnt/host/${PWD#/mnt/}" ;;
+    *) warn "This folder is in the file system of WSL ($PWD), and Docker Desktop's engine cannot see it there: every shell command, script, git call and served app fails. Move it to a Windows drive (/mnt/c/...), or install a Docker Engine in WSL and use that." ;;
+  esac
+fi
 # The gateway runs no container with a folder from there (scripts/workspace-mount-warning.mjs).
 case "$PWD/" in
   /etc/*|/root/*|/proc/*|/sys/*|/boot/*|/dev/*)
@@ -116,6 +125,10 @@ section "Building and starting StarlingAI"
 printf "${gray}First run builds the images and can take several minutes. Later starts are fast.${reset}\n"
 # The gateway starts these two itself, on demand, so `up` builds neither.
 docker compose "${compose_files[@]}" --profile build-only build agent-worker sandbox
+# The server for the Blender open on this computer (docs/blender.md) is a third one.
+case "$(sed -n 's/^SAI_BLENDER_DESKTOP=//p' .env | head -n1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on) docker compose "${compose_files[@]}" --profile blender build blender-mcp ;;
+esac
 # profile_args is empty by default, and the Bash macOS ships (3.2) takes an empty list for an unset
 # variable, which `set -u` ends the script at.
 docker compose "${compose_files[@]}" ${profile_args[@]+"${profile_args[@]}"} up -d --build

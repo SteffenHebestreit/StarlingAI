@@ -25,7 +25,7 @@ Stop everything later with `docker compose down`.
 
 **Settings of your own** go on the dashboard's Settings page, or into `workspace/zz-own.local.jsonc`, in the form of the files in `config/` and `workspace/` and with only what you change. It is read last, git ignores it, and the launcher builds it in on its next start. A list in it replaces the shipped list as a whole. Do not edit `starlingai.json` itself.
 
-**Updating.** Get the new version (`git pull`) and run the launcher again; it builds the configuration and the images anew.
+**Updating.** Get the new version (`git pull`) and run the launcher again; it builds the configuration and the images anew. Jobs that are running at that moment go on afterwards.
 
 **Updating from v0.54.1 or older.** Up to then setup copied an example into `starlingai.json` that had fallen far behind: 30 of the 50 agents, no jobs, neither the calculator nor the PDF server. If you never changed that file, the launcher now replaces it. If you did, the launcher says so and leaves it alone: put your changes into `workspace/zz-own.local.jsonc`, delete `starlingai.json` and run the launcher once more. Until you do, look in your file for the MCP server `mcp.servers.filesystem`, and for `mcp__filesystem__read_file` and `mcp__filesystem__list_directory` in the tools of `code_analyst`, and take them out: that server is handed the whole checkout and can read `.env` and the credential store. Then run `docker compose restart gateway`; the MCP page must no longer list `filesystem`.
 
@@ -45,7 +45,7 @@ pnpm sai setup        # check prerequisites, generate .env secrets (once)
 pnpm sai start        # build config, build images, start core services, print login token
 ```
 
-Keep the checkout on a local drive: from a Windows network path (`\\server\…`, `\\wsl.localhost\…`) it does not start.
+Keep the checkout on a local drive: from a Windows network path (`\\server\…`, `\\wsl.localhost\…`) it does not start. Inside WSL with Docker Desktop it has to be on a Windows drive (`/mnt/c/…`), because Docker Desktop's engine does not see the file system of WSL.
 
 `pnpm sai start` compiles `config/` + `workspace/` into the generated `starlingai.json` artifact, builds images on first run, starts the stack, waits for health, and prints a dashboard login token. Repo-local launchers are available too: use `./sai ...` in Bash/WSL, or `./sai ...` / `.\sai ...` from the repository root in Windows PowerShell.
 

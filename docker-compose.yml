@@ -267,8 +267,10 @@ services:
       # The workspace mount source, read-only, where the proxy looks up a bind source under it
       # (bind-policy.mjs workspaceBindRefusal): one that passes through a symlink is refused, as
       # the daemon would follow it on the host. Without SAI_WORKSPACE_MOUNT_SOURCE it is the
-      # project directory, unused: the proxy then allows no bind under a workspace.
-      - ${SAI_WORKSPACE_MOUNT_SOURCE:-.}:/host-workspace:ro
+      # project directory, unused: the proxy then allows no bind under a workspace. Inside WSL with
+      # Docker Desktop, Compose has another name for that folder than the engine: the launchers and
+      # `sai start` give it as SAI_PROXY_WORKSPACE_SOURCE (scripts/workspace-mount-warning.mjs).
+      - ${SAI_PROXY_WORKSPACE_SOURCE:-${SAI_WORKSPACE_MOUNT_SOURCE:-.}}:/host-workspace:ro
     networks:
       - starlingai-internal   # internal-only; NEVER add starlingai-public or a ports: mapping
     healthcheck:

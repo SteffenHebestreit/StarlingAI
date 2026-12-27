@@ -16,22 +16,20 @@
  */
 import { execFileSync, execSync, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { release } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { stampBuildRevision } from "./build-provenance.mjs";
+import { BUILD_REVISION_LABEL, oldImagesWarning, stampBuildRevision } from "./build-provenance.mjs";
 import { PRODUCT } from "./product.mjs";
 import { COMPANIONS_FILE, companionCompose, readCompanionStacks, servicesToKeepRunning } from "./companion-stacks.mjs";
-import { BASE_COMPOSE_FILE, OVERRIDE_COMPOSE_FILE, composeFileArgs } from "./compose-files.mjs";
+import { BASE_COMPOSE_FILE, OLLAMA_COMPOSE_FILE, OVERRIDE_COMPOSE_FILE, composeFileArgs, stackNames } from "./compose-files.mjs";
 import { backfillInternalTokens } from "./internal-tokens.mjs";
-import { workspaceMountSourceWarning } from "./workspace-mount-warning.mjs";
+import { workspaceMountSource, workspaceMountSourceWarning, wslFolderWarning } from "./workspace-mount-warning.mjs";
 
 // The environment `sai` was started with, before loadDotEnv adds this stack's .env to it. A companion
 // stack's compose reads its own .env, and a variable of ours of the same name would override it.
 const HOST_ENV = { ...process.env };
-// The gateway's network, which a companion's joined service goes onto (docker-compose.yml: the
-// project's `<slug>-internal` network).
-const GATEWAY_NETWORK = `${PRODUCT.slug}_${PRODUCT.slug}-internal`;
 
 const BOLD = "\x1b[1m";
 const GREEN = "\x1b[32m";
@@ -196,10 +194,12 @@ async function cmdStart() {
   ensureDockerDaemon();
   ok("Docker available (daemon reachable)");
 
-  // Workspace mount source (WSL path translation). First, because on a network path cmd.exe runs none
-  // of the scripts below in this folder.
-  process.env.SAI_WORKSPACE_MOUNT_SOURCE = resolveWorkspaceMount();
-  const workspaceWarning = workspaceMountSourceWarning(process.env.SAI_WORKSPACE_MOUNT_SOURCE);
+  // Workspace mount source. First, because on a network path cmd.exe runs none of the scripts below in
+  // this folder.
+  const desktopFromWsl = isDockerDesktopFromWsl();
+  process.env.SAI_WORKSPACE_MOUNT_SOURCE = workspaceMountSource(process.cwd(), desktopFromWsl);
+  if (desktopFromWsl) process.env.SAI_PROXY_WORKSPACE_SOURCE = process.cwd();
+  const workspaceWarning = workspaceMountSourceWarning(process.env.SAI_WORKSPACE_MOUNT_SOURCE) ?? wslFolderWarning(process.cwd(), desktopFromWsl);
   if (workspaceWarning) warn(workspaceWarning);
 
   // First-run .env
@@ -230,6 +230,11 @@ async function cmdStart() {
   // Compose file stack: overlays this run adds; composeFileArgs below puts docker-compose.yml in
   // front and docker-compose.override.yml, when there is one, last.
   const composeOverlays = [];
+  // The setup's local model, as in the launchers: without it the gateway asked a server that nobody had started.
+  if (process.env.SAI_MODEL_BACKEND === "ollama") {
+    composeOverlays.push(OLLAMA_COMPOSE_FILE);
+    ok("Local model backend (Ollama) — the model is pulled at the first start");
+  }
 
   // Document-RAG stack (engram + reranker) is behind the `rag` profile, OFF by
   // default so a plain start works on any machine (the reranker reserves an NVIDIA
@@ -298,7 +303,8 @@ async function cmdStart() {
       : "Laya decision sidecar enabled — no GPU, it runs on CPU (tens to hundreds of ms per decision)");
   }
   if (wantBlender) ok("Blender worker enabled — 3D model repair, print export (3MF/STL) and previews, on the CPU");
-  if (/^(1|true|yes|on)$/i.test(process.env.SAI_BLENDER_DESKTOP || "")) {
+  const wantOwnBlender = /^(1|true|yes|on)$/i.test(process.env.SAI_BLENDER_DESKTOP || "");
+  if (wantOwnBlender) {
     ok(`Blender on this computer connected through its MCP add-on (port ${process.env.SAI_BLENDER_DESKTOP_PORT || "9876"}); its tools are the admin's alone`);
   }
   if (wantComfy) {
@@ -317,7 +323,7 @@ async function cmdStart() {
   if (wipeVolumes) {
     // A companion's container on the gateway's network keeps `down` from removing it; its own data
     // is not this stack's to wipe, so it goes down without its volumes.
-    await stopCompanionStacks();
+    await stopCompanionStacks(composeFiles);
     hdr("Wiping existing volumes...");
     try { execSync(dc("down", "-v").join(" "), { stdio: "inherit" }); } catch { /* ok */ }
     ok("Volumes wiped");
@@ -334,6 +340,11 @@ async function cmdStart() {
   // the stack ran an image older than the code under test.
   stampBuildRevision(process.env, gitOutput);
 
+  const stack = readStack(composeFiles);
+  let oldImages = null;
+  // The server for the Blender open on this computer is one more image that only the gateway starts.
+  const buildOwnBlender = (...buildArgs) => run(["docker", "compose", ...composeFiles, "--profile", "blender", "build", ...buildArgs, "blender-mcp"]);
+
   // Build images
   if (wantBuild) {
     hdr(`Building images${noCache ? " (no cache)" : ""}...`);
@@ -343,16 +354,22 @@ async function cmdStart() {
     // build pass because they're profile-gated. Build them explicitly so the
     // gateway can spawn them on demand.
     await run(["docker", "compose", ...composeFiles, "--profile", "build-only", "build", ...buildArgs]);
+    if (wantOwnBlender && !wantBlender) await buildOwnBlender(...buildArgs);
     ok("Images built");
   } else {
-    try {
-      execSync(`docker image inspect ${PRODUCT.slug}/gateway:dev`, { stdio: "ignore" });
-      execSync(`docker image inspect ${PRODUCT.slug}/agent-worker:dev`, { stdio: "ignore" });
-    } catch {
+    const revision = imageRevision(stack.gatewayImage);
+    if (revision === null || imageRevision(stack.agentWorkerImage) === null) {
       hdr("First run — building images...");
       await run(dc("build"));
       await run(["docker", "compose", ...composeFiles, "--profile", "build-only", "build"]);
       ok("Images built");
+    } else {
+      oldImages = oldImagesWarning(revision, gitOutput);
+      if (oldImages) warn(oldImages);
+    }
+    if (wantOwnBlender && imageRevision(stack.blenderMcpImage) === null) {
+      hdr("Building the image for the Blender on this computer...");
+      await buildOwnBlender();
     }
   }
 
@@ -363,18 +380,18 @@ async function cmdStart() {
   if (companions.length > 0) {
     hdr("Starting companion stacks...");
     await run(dc("up", "--no-start"));
-    for (const stack of companions) {
+    for (const companion of companions) {
       const exitCode = process.exitCode;
       try {
         // Built first, without the network override it does not need, then started without a build.
-        if (wantBuild) await runCompanion(stack, ["build"], { override: false });
+        if (wantBuild) await runCompanion(companion, stack.internalNetwork, ["build"], { override: false });
         // With a restart policy on what keeps running, it comes back with the stack after Docker restarts.
-        const keepRunning = companionServicesToKeepRunning(stack);
-        await runCompanion(stack, ["up", "-d", "--wait"], { keepRunning });
-        ok(`${stack.name} up${stack.join ? ` — the gateway reaches its ${stack.join.service} as ${stack.join.alias}` : ""}${keepRunning.length ? `; ${keepRunning.join(", ")} restart with Docker` : ""}`);
+        const keepRunning = companionServicesToKeepRunning(companion);
+        await runCompanion(companion, stack.internalNetwork, ["up", "-d", "--wait"], { keepRunning });
+        ok(`${companion.name} up${companion.join ? ` — the gateway reaches its ${companion.join.service} as ${companion.join.alias}` : ""}${keepRunning.length ? `; ${keepRunning.join(", ")} restart with Docker` : ""}`);
       } catch (err) {
         process.exitCode = exitCode;
-        warn(`${stack.name} did not start (${err instanceof Error ? err.message : String(err)}); the stack starts without it`);
+        warn(`${companion.name} did not start (${err instanceof Error ? err.message : String(err)}); the stack starts without it`);
       }
     }
   }
@@ -415,6 +432,8 @@ async function cmdStart() {
     sai health                    Check service health
     docker compose logs -f        Follow logs
 `);
+  // Once more, where it is still to be seen after the wait.
+  if (oldImages) warn(oldImages);
 }
 
 // Flat-file agent state that lives on the host bind mount (NOT in a docker
@@ -501,7 +520,8 @@ async function cmdStop() {
     strict: false,
   });
 
-  const composeOverlays = [];
+  // Ollama's file always: without its container `down` cannot remove the network. With --volumes its models go too.
+  const composeOverlays = [OLLAMA_COMPOSE_FILE];
   const allProfiles = ["--profile", "pentest", "--profile", "computer-desktop", "--profile", "rag", "--profile", "laya", "--profile", "comfyui", "--profile", "blender", "--profile", "harness-lab"];
   // The e2e test services (`pnpm e2e:env up`) run in this project on the stack's networks;
   // `down` has to remove them too, or it cannot remove those networks.
@@ -518,7 +538,7 @@ async function cmdStop() {
   ensureInternalSecrets(); // compose `down` interpolates the same `${VAR:?}` tokens
   // First the companion stacks: one on the gateway's network keeps `down` from removing it. Their
   // data is their own, so --volumes leaves it.
-  await stopCompanionStacks();
+  await stopCompanionStacks(composeFiles);
   const downArgs = values.volumes ? ["down", "-v"] : ["down"];
   await run(["docker", "compose", ...composeFiles, ...allProfiles, ...downArgs]);
 
@@ -533,7 +553,7 @@ async function cmdStop() {
     wipeFlatFileMemory();
     hdr("Clearing uploaded attachment files (document-RAG source files)...");
     wipeUploadedFiles();
-    ok("Clean slate: containers, networks, DB volumes (incl. engram RAG + reranker cache), flat-file memory + audit log, and uploaded files removed.");
+    ok("Clean slate: containers, networks, DB volumes (incl. engram RAG + reranker cache), the models Ollama downloaded, flat-file memory + audit log, and uploaded files removed.");
     info(`Preserved: credentials, JWT secret, dashboard token — delete ${PRODUCT.stateDirName} by hand for a full factory reset.`);
   } else {
     ok("All containers and networks removed. Data volumes preserved.");
@@ -996,18 +1016,27 @@ function ensureInternalSecrets() {
   if (added.length) ok(`Generated missing internal service token(s): ${added.map(({ key }) => key).join(", ")}`);
 }
 
-function resolveWorkspaceMount() {
-  const cwd = process.cwd();
-  // WSL path translation
-  const wslMatch = cwd.match(/^\/mnt\/([a-zA-Z])\/(.*)/);
-  if (wslMatch) {
-    return `/run/desktop/mnt/host/${wslMatch[1].toLowerCase()}/${wslMatch[2]}`;
+/** Whether this runs inside WSL and its Docker is Docker Desktop, whose engine is not in that Linux. */
+function isDockerDesktopFromWsl() {
+  if (process.platform !== "linux" || !/microsoft/i.test(release())) return false;
+  return execFileSync("docker", ["info", "--format", "{{.OperatingSystem}}"], { encoding: "utf8" }).trim() === "Docker Desktop";
+}
+
+/** The names of this stack's images and of the gateway's network, as Compose reads its files. */
+function readStack(composeFiles) {
+  const config = execFileSync("docker", ["compose", ...composeFiles, "--profile", "build-only", "--profile", "blender", "config", "--format", "json"], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], maxBuffer: 16 * 1024 * 1024,
+  });
+  return stackNames(JSON.parse(config));
+}
+
+/** The commit an image is labelled with, "" when it has no such label, null when there is no such image. */
+function imageRevision(image) {
+  try {
+    return execFileSync("docker", ["image", "inspect", "--format", `{{with .Config.Labels}}{{index . "${BUILD_REVISION_LABEL}"}}{{end}}`, image], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return null;
   }
-  const gitBashMatch = cwd.match(/^\/([a-zA-Z])\/(.*)/);
-  if (gitBashMatch) {
-    return `/run/desktop/mnt/host/${gitBashMatch[1].toLowerCase()}/${gitBashMatch[2]}`;
-  }
-  return cwd;
 }
 
 async function waitForHealth() {
@@ -1067,8 +1096,8 @@ function loadCompanionStacks() {
  * in its compose file's directory: run from this checkout, on another drive than the stack's build
  * context, compose's build failed before building anything ("failed to execute bake").
  */
-function runCompanion(stack, args, { override = true, keepRunning = [] } = {}) {
-  return run([...companionCompose(stack, GATEWAY_NETWORK, { override, keepRunning }), ...args], undefined, { env: HOST_ENV, cwd: dirname(resolve(stack.compose)) });
+function runCompanion(stack, network, args, { override = true, keepRunning = [] } = {}) {
+  return run([...companionCompose(stack, network, { override, keepRunning }), ...args], undefined, { env: HOST_ENV, cwd: dirname(resolve(stack.compose)) });
 }
 
 /** Says so when the compose files include docker-compose.override.yml (scripts/compose-files.mjs). */
@@ -1094,11 +1123,14 @@ function companionServicesToKeepRunning(stack) {
 }
 
 /** Takes the declared companion stacks down, without their volumes; one that fails is reported, not fatal. */
-async function stopCompanionStacks() {
-  for (const stack of loadCompanionStacks()) {
+async function stopCompanionStacks(composeFiles) {
+  const companions = loadCompanionStacks();
+  if (companions.length === 0) return;
+  const { internalNetwork } = readStack(composeFiles);
+  for (const stack of companions) {
     const exitCode = process.exitCode;
     try {
-      await runCompanion(stack, ["down"]);
+      await runCompanion(stack, internalNetwork, ["down"]);
       ok(`${stack.name} stopped (its data kept)`);
     } catch (err) {
       process.exitCode = exitCode;

@@ -7,7 +7,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -136,6 +136,7 @@ const buildProvenance = buildProvenanceModule as {
   BUILD_DIRTY_LABEL: string;
   IMAGE_INSPECT_FORMAT: string;
   stampBuildRevision: (env: Record<string, string | undefined>, git: GitAnswers) => void;
+  oldImagesWarning: (revision: string, git: GitAnswers) => string | null;
   imageFromInspect: (id: string, inspected: string | null) => unknown;
   imageOfContainer: (docker: DockerRunner, container: string | null) => unknown;
 };
@@ -795,6 +796,20 @@ describe("e2e provenance — the gateway image's build labels, from git to the r
     }
   });
 
+  // `sai start` builds the configuration at every start and the images only with --build: after a `git pull` the
+  // old code ran with the new configuration, and nothing said so.
+  it("tells sai start of images that are older than what they are built from", () => {
+    const asked = `diff --name-only ${SHA} HEAD -- packages docker tutorials pnpm-lock.yaml`;
+    const warning = buildProvenance.oldImagesWarning(SHA, git({ [asked]: "packages/core/src/index.ts" }));
+    expect(warning).toContain("built from 01234567");
+    expect(warning).toContain("pnpm sai start --build");
+    expect(buildProvenance.oldImagesWarning(SHA, git({ [asked]: "" }))).toBeNull();
+    // A commit this checkout does not know, and an image without the label.
+    expect(buildProvenance.oldImagesWarning(SHA, git({}))).toBeNull();
+    expect(buildProvenance.oldImagesWarning("", () => "packages/core/src/index.ts")).toBeNull();
+    for (const folder of ["packages", "docker", "tutorials", "pnpm-lock.yaml"]) expect(existsSync(join(root, folder)), folder).toBe(true);
+  });
+
   it("reads the image's build time and labels as docker image inspect prints them", () => {
     // The stack's gateway image on 2026-10-08, built before the labels: compose's own labels only.
     const unlabelled = `"${CREATED}"\t{"com.docker.compose.project":"starlingai","com.docker.compose.service":"gateway","com.docker.compose.version":"5.5.1"}`;
@@ -879,7 +894,7 @@ describe("e2e provenance — the gateway image's build labels, from git to the r
 
   it("is stamped by sai start before any image is built, and read by e2e:env status", () => {
     const sai = readFileSync(join(root, "scripts", "sai.mjs"), "utf8");
-    expect(sai).toMatch(/^import \{ stampBuildRevision \} from "\.\/build-provenance\.mjs";$/m);
+    expect(sai).toMatch(/^import \{ [^}]*\bstampBuildRevision \} from "\.\/build-provenance\.mjs";$/m);
     const start = functionSource(sai, "async function cmdStart(");
     const stamp = start.indexOf("stampBuildRevision(process.env, ");
     expect(stamp).toBeGreaterThan(-1);

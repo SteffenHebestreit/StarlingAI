@@ -458,7 +458,7 @@ describe("docker-compose.yml — the proxy sees the workspace mount source where
   const service = compose.slice(compose.indexOf("\n  docker-socket-proxy:\n"), compose.indexOf("\n  computer-remote:\n"));
 
   it("binds SAI_WORKSPACE_MOUNT_SOURCE into the proxy read-only at the view the proxy reads", () => {
-    expect(service).toMatch(/\n {6}- \$\{SAI_WORKSPACE_MOUNT_SOURCE:-\.\}:\/host-workspace:ro\n/);
+    expect(service).toMatch(/\n {6}- \$\{SAI_PROXY_WORKSPACE_SOURCE:-\$\{SAI_WORKSPACE_MOUNT_SOURCE:-\.\}\}:\/host-workspace:ro\n/);
     expect(service).toContain("\n      - SAI_WORKSPACE_MOUNT_SOURCE=${SAI_WORKSPACE_MOUNT_SOURCE:-}\n");
     expect(WORKSPACE_VIEW).toBe("/host-workspace");
   });

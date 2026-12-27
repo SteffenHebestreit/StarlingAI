@@ -52,6 +52,16 @@ describe("the images this project builds itself", () => {
     expect(runs.filter((run) => run.pulls).map((run) => run.file).sort()).toEqual(MAY_PULL);
   });
 
+  // Set in .env, "then start StarlingAI" was all the guide of it said, and the image was built with the worker alone.
+  it("are built with the start where the person's own Blender is connected", () => {
+    for (const [file, on] of [["start.sh", /'s\/\^SAI_BLENDER_DESKTOP=\/\/p' \.env.*tr '\[:upper:\]' '\[:lower:\]'.*\n.*--profile blender build blender-mcp/], ["start.ps1", /'\^SAI_BLENDER_DESKTOP=.*\n.*--profile blender build blender-mcp/]] as const) {
+      expect(readFileSync(root + file, "utf8").replace(/\r\n/g, "\n"), file).toMatch(on);
+    }
+    const sai = readFileSync(root + "scripts/sai.mjs", "utf8").replace(/\r\n/g, "\n");
+    expect(sai).toContain("if (wantOwnBlender && !wantBlender) await buildOwnBlender(...buildArgs);");
+    expect(sai).toMatch(/if \(wantOwnBlender && imageRevision\(stack\.blenderMcpImage\) === null\) \{\n.*\n\s+await buildOwnBlender\(\);/);
+  });
+
   it("are told by their name; an image of the operator's own is fetched as docker does", () => {
     for (const image of ["starlingai/sandbox:latest", "starlingai/agent-worker:dev"]) expect(ownImageFlags(image), image).toEqual(["--pull=never"]);
     for (const image of ["registry.example.com/starlingai/sandbox:1", "acme/sandbox:1", "node:22-alpine", "starlingai-tools/x"]) {

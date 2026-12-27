@@ -10,6 +10,8 @@
 import { existsSync } from "node:fs";
 
 export const BASE_COMPOSE_FILE = "docker-compose.yml";
+/** The local model (Ollama), for an .env with SAI_MODEL_BACKEND=ollama: the setup writes that. */
+export const OLLAMA_COMPOSE_FILE = "docker-compose.ollama.yml";
 export const OVERRIDE_COMPOSE_FILE = "docker-compose.override.yml";
 
 /**
@@ -26,4 +28,20 @@ export function composeFileArgs(overlays = [], { exists = existsSync } = {}) {
   const files = [BASE_COMPOSE_FILE, ...overlays];
   if (exists(OVERRIDE_COMPOSE_FILE)) files.push(OVERRIDE_COMPOSE_FILE);
   return files.flatMap((file) => ["-f", file]);
+}
+
+/**
+ * What `sai` needs the names of, from the stack as Compose puts it together (`docker compose config --format
+ * json`). `sai` made them up from the product's slug. The shipped files name everything after StarlingAI, so
+ * in a renamed fork it looked for images that never exist and built all of them at every start, and it put the
+ * companion stacks on a network that is not there.
+ */
+export function stackNames(config) {
+  const image = (service) => config.services[service].image;
+  return {
+    gatewayImage: image("gateway"),
+    agentWorkerImage: image("agent-worker"),
+    blenderMcpImage: image("blender-mcp"),
+    internalNetwork: config.networks["starlingai-internal"].name,
+  };
 }

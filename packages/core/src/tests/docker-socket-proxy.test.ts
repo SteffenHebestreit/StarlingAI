@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 // @ts-expect-error — plain .mjs, no types
 import { isAllowedBindSource, parseAllowedPrefixes } from "../../../../docker/docker-socket-proxy/bind-policy.mjs";
 // @ts-expect-error — plain .mjs, no types
-import { workspaceMountSourceWarning } from "../../../../scripts/workspace-mount-warning.mjs";
+import { workspaceMountSource, workspaceMountSourceWarning, wslFolderWarning } from "../../../../scripts/workspace-mount-warning.mjs";
 import {
   normalizeApiPath, isCreateRoute, isPassRoute, isImagePullRoute, isAttachRoute,
   sanitizeCreateBody, sanitizeExecBody, splitBindEntry, imagePull, imageComposeProject, imageInspectPath, platformOf,
@@ -1764,14 +1764,29 @@ describe("workspaceMountSourceWarning — the start says when the checkout lies 
     }
   });
 
+  // Docker Desktop's command line in WSL and its engine name one folder differently: with either name for both,
+  // the gateway's containers got no workspace.
+  it("gives the engine its own name for a folder on a Windows drive inside WSL, and says so when it has none", () => {
+    expect(workspaceMountSource("/mnt/f/StarlingAI", true)).toBe("/run/desktop/mnt/host/f/StarlingAI");
+    expect(wslFolderWarning("/mnt/f/StarlingAI", true)).toBeNull();
+    // A Docker Engine of its own, in WSL or on a Linux with a disk at /mnt/d, has the folder as it is.
+    for (const folder of ["/mnt/d/starlingai", "/home/u/starlingai", "F:\\StarlingAI"]) {
+      expect([workspaceMountSource(folder, false), wslFolderWarning(folder, false)], folder).toEqual([folder, null]);
+    }
+    for (const folder of ["/home/u/starlingai", "/mnt/wsl/starlingai"]) {
+      expect(workspaceMountSource(folder, true)).toBe(folder);
+      expect(wslFolderWarning(folder, true)).toContain(`in the file system of WSL (${folder})`);
+    }
+  });
+
   it("is given by sai start and by start.sh once they have set the workspace mount source", () => {
     const root = new URL("../../../../", import.meta.url);
     const sai = readFileSync(new URL("scripts/sai.mjs", root), "utf8").replace(/\r\n/g, "\n");
-    expect(sai).toContain('import { workspaceMountSourceWarning } from "./workspace-mount-warning.mjs";');
-    expect(sai).toMatch(/process\.env\.SAI_WORKSPACE_MOUNT_SOURCE = resolveWorkspaceMount\(\);\n\s*const workspaceWarning = workspaceMountSourceWarning\(process\.env\.SAI_WORKSPACE_MOUNT_SOURCE\);\n\s*if \(workspaceWarning\) warn\(workspaceWarning\);/);
+    expect(sai).toContain('import { workspaceMountSource, workspaceMountSourceWarning, wslFolderWarning } from "./workspace-mount-warning.mjs";');
+    expect(sai).toMatch(/process\.env\.SAI_WORKSPACE_MOUNT_SOURCE = workspaceMountSource\(process\.cwd\(\), desktopFromWsl\);\n.*\n\s*const workspaceWarning = workspaceMountSourceWarning\(process\.env\.SAI_WORKSPACE_MOUNT_SOURCE\) \?\? wslFolderWarning\(process\.cwd\(\), desktopFromWsl\);\n\s*if \(workspaceWarning\) warn\(workspaceWarning\);/);
     const launcher = readFileSync(new URL("start.sh", root), "utf8").replace(/\r\n/g, "\n");
     const pattern = REFUSED.map((dir) => `${dir}/*`).join("|");
-    expect(launcher).toMatch(new RegExp(`export SAI_WORKSPACE_MOUNT_SOURCE="\\$PWD"\\n(?:#.*\\n)*case "\\$PWD/" in\\n\\s*${pattern.replace(/[|*]/g, "\\$&")}\\)\\n\\s*warn `));
+    expect(launcher).toMatch(new RegExp(`export SAI_WORKSPACE_MOUNT_SOURCE="\\$PWD"\\n(?:#.*\\n)*if [^]*?\\nfi\\n(?:#.*\\n)*case "\\$PWD/" in\\n\\s*${pattern.replace(/[|*]/g, "\\$&")}\\)\\n\\s*warn `));
     // start.ps1 runs on Windows, where only a network path is refused.
     const windows = readFileSync(new URL("start.ps1", root), "utf8").replace(/\r\n/g, "\n");
     expect(windows).toMatch(/\$env:SAI_WORKSPACE_MOUNT_SOURCE = \$PSScriptRoot\n(?:#.*\n)*if \(\$PSScriptRoot -match '\^\\\\\\\\'\) \{\n\s*Warn /);
