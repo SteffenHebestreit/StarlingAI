@@ -369,7 +369,7 @@ describe("a schedule of an ended account", () => {
     mods.runner._resetScheduledTaskRuntimeForTests();
     mods.scheduled._setScheduledTasksPathForTests(join(workspace, PRODUCT.stateDirName, "scheduled-tasks.json"));
     expect(existsSync(join(workspace, PRODUCT.stateDirName, "scheduled-tasks.json"))).toBe(true);
-    mods.runner.rehydrateScheduledTasks();
+    await mods.runner.rehydrateScheduledTasks();
     expect(mods.runner.activeScheduledTaskCount()).toBe(1);
   });
 });

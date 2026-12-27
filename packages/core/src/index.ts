@@ -296,7 +296,7 @@ export async function main() {
   syncConfiguredJobTriggers(config.gateway.turnTimeoutMs);
   // Re-activate runtime-created standing-agent schedules persisted to disk so they
   // survive a restart (boot-only — config reload re-syncs config triggers, not these).
-  rehydrateScheduledTasks();
+  await rehydrateScheduledTasks();
 
   // Start the scene-job worker after the API is ready unless an external worker is managing the queue.
   if (embeddedSceneWorkerEnabled) {

@@ -33,6 +33,7 @@ export class SceneJobsDatabase {
   private diskFull = false;
   private waiting: Array<() => void> = [];
   private readonly next: Array<{ statement: RegExp; then: () => void }> = [];
+  private readonly late: Array<{ statement: RegExp; ms: number }> = [];
 
   /** Every statement fails with `error` from now on. */
   refuse(error: () => Error = connectionRefused): void {
@@ -69,8 +70,18 @@ export class SceneJobsDatabase {
     this.next.push({ statement, then });
   }
 
+  /** The next statement like `statement` arrives `ms` late, after what is sent on other connections meanwhile. */
+  delayNext(statement: RegExp, ms: number): void {
+    this.late.push({ statement, ms });
+  }
+
   async query(client: string, text: string, values: unknown[] = []): Promise<Result> {
     const sql = text.replace(/\s+/g, " ").trim();
+    const late = this.late.findIndex(({ statement }) => statement.test(sql));
+    if (late >= 0) {
+      const { ms } = this.late.splice(late, 1)[0]!;
+      await new Promise((arrive) => { setTimeout(arrive, ms); });
+    }
     if (this.swallowing) await new Promise<void>((arrive) => { this.waiting.push(arrive); });
     const refusal = this.refusal ?? (this.cutOffClients.has(client) ? connectionRefused : undefined);
     if (refusal) {

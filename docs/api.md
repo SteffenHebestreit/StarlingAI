@@ -66,7 +66,7 @@ Scene webhooks are the main exception: `POST /api/scenes/:name/run` can authenti
 | `ANY` | `/api/app/:id/*` | reverse-proxy to a running `serve_app` container (auth: `?token=` once → cookie, or `Authorization: Bearer`) |
 | `ANY` | `/api/app/:id` | redirects to `/api/app/:id/` (preserves `?token=`) |
 
-The `backend_coder` agent builds a Node/Express app under `generated/<dir>` and launches it with the `serve_app` tool, which runs it as a dedicated container (`sai-app-<id>`) on the gateway's docker network (`SAI_APP_NETWORK`, default `starlingai-public`). The gateway forwards authenticated requests to the container by name and injects a `<base href="/api/app/<id>/">` into HTML so relative asset and `/api/...` URLs resolve under the subpath. The first navigation carries `?token=<jwt>`, mirrored into a path-scoped `HttpOnly` cookie so sub-resource requests authenticate. Static sites/decks do **not** use this — they are served by `/api/workspace/preview`. `serve_app` is Tier 3 (per-call approval); apps are in-process state and do not survive a gateway restart. Env: `SAI_APP_NODE_IMAGE` (default `node:22-alpine`), `SAI_APP_PORT` (3000), `SAI_APP_HEALTH_TIMEOUT_MS` (180000), `SAI_APP_MAX` (5).
+The `backend_coder` agent builds a Node/Express app under `generated/<dir>` and launches it with the `serve_app` tool, which runs it as a dedicated container (`sai-app-<id>`) on the gateway's docker network (`SAI_APP_NETWORK`, default `starlingai-app`). The gateway forwards authenticated requests to the container by name and injects a `<base href="/api/app/<id>/">` into HTML so relative asset and `/api/...` URLs resolve under the subpath. The first navigation carries `?token=<jwt>`, mirrored into a path-scoped `HttpOnly` cookie so sub-resource requests authenticate. Static sites/decks do **not** use this — they are served by `/api/workspace/preview`. `serve_app` is Tier 3 (per-call approval); apps are in-process state and do not survive a gateway restart. Env: `SAI_APP_NODE_IMAGE` (default `node:22-alpine`), `SAI_APP_PORT` (3000), `SAI_APP_HEALTH_TIMEOUT_MS` (180000), `SAI_APP_MAX` (5).
 
 ### Sites
 
@@ -270,9 +270,11 @@ Polling `GET /api/scenes/jobs/:jobId` returns the current job record:
 
 `GET /api/scenes/jobs` returns recent jobs ordered by most recently updated first. Use `?limit=50` to cap the result set and `?status=running` to filter by a specific lifecycle state.
 
-`POST /api/scenes/jobs/:jobId/cancel` returns the updated job record. Queued jobs become `cancelled` immediately. Running jobs enter `cancelling` until the worker aborts the turn and marks the job `cancelled`.
+`POST /api/scenes/jobs/:jobId/cancel` returns the updated job record. Queued jobs become `cancelled` immediately. Running jobs enter `cancelling` until the worker aborts the turn and marks the job `cancelled`. A job that has ended stays as it is.
 
-For split deployments, run a standalone worker with `pnpm --filter @starlingai/core worker:scene` and set `SAI_DISABLE_EMBEDDED_SCENE_WORKER=1` on the gateway process.
+**When the gateway stops.** With a database (`DATABASE_URL`), a job that is running when the gateway is stopped, by an update for example, goes back to `queued` and is started again as soon as a gateway is up. A workflow goes on with the step that was cut off; steps that were done are not repeated. A single scene starts anew in the same session, where it sees what it has already done, and an action it had just begun can happen twice. After a crash, or when the database stops before the gateway, this takes about two minutes, until the job counts as abandoned. A job that takes its gateway down is given up after three starts, one that is cut off by an ordinary stop after about nine. Without a database the queue is in the gateway's memory: running and waiting jobs end with it.
+
+For split deployments, run a standalone worker with `pnpm --filter @starlingai/core worker:scene` and set `SAI_DISABLE_EMBEDDED_SCENE_WORKER=1` on the gateway process. The worker listens on no message channel; that stays with the gateway.
 
 If a scene exceeds `gateway.turnTimeoutMs`, the job fails and its scene session is archived.
 

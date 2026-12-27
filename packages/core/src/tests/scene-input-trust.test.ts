@@ -145,6 +145,7 @@ describe("the input guardrail trusts only the scene worker's own task text", () 
     // A message on the session of a running scene that the scene did not write: blocked, as in a chat.
     expect(await mods.turnPrepare.prepareInputGuardrails(INJECTION, scene, events())).toMatchObject({
       blocked: true,
+      blockedByGuardrail: true,
       response: expect.stringContaining("I can't process that message"),
     });
     // The scene worker's own task: noted, not blocked.

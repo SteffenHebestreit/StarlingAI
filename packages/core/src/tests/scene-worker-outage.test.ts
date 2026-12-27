@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,9 +26,9 @@ import { SceneJobsDatabase, connectionRefused, connectionTerminated, startingUp 
  * database do.
  */
 /** What the runs do, by their task: how long they take, how they end, whether they hear that they are to stop,
- *  whether their answer stands by then, so that they come back with it all the same, and whether a guardrail
- *  blocks them. */
-const WORK: Record<string, { lasts: number; ends: string | Error; deaf?: true; answered?: true; refused?: true }> = {
+ *  whether their answer stands by then, so that they come back with it all the same, whether a guardrail
+ *  blocks them, and whether they give up for another reason. */
+const WORK: Record<string, { lasts: number; ends: string | Error; deaf?: true; answered?: true; refused?: true; givesUp?: true }> = {
   "Write the report and mail it.": { lasts: 60_000, ends: "The report is written and mailed." },
   "Ask the lab for the values.": { lasts: 60_000, ends: new Error("The lab server answered 503") },
   "Read the scanned page.": { lasts: 60_000, ends: "The page says \u0000." },
@@ -39,6 +40,7 @@ const WORK: Record<string, { lasts: number; ends: string | Error; deaf?: true; a
   "Copy the old tapes.": { lasts: 900_000, ends: "The tapes are copied.", deaf: true },
   "Count the visitors.": { lasts: 95_000, ends: "412 people came.", deaf: true, answered: true },
   "Read out the door codes.": { lasts: 60_000, ends: "I can't read those out.", refused: true },
+  "Sum up the news.": { lasts: 60_000, ends: "LLM error: Error: fetch failed", givesUp: true },
 };
 /** A run that is told to stop needs a moment for it: its tool returns, and it ends as a blocked one, without
  *  its result. */
@@ -50,13 +52,16 @@ const workflow = (...tasks: string[]): Partial<CreateSceneJobInput> => ({
 
 /** The tasks of the runs that were started, in all workers. */
 const started: string[] = [];
+/** Raises, from within the latest run of a task, an error that nobody catches: Node announces it. */
+const raiseIn = new Map<string, () => void>();
+const announceUncaught = (): void => { process.emit("uncaughtExceptionMonitor", new Error("Nobody catches this")); };
 const runTurn = vi.hoisted(() => ({ now: undefined as unknown as (opts: RunTurnOptions) => Promise<unknown> }));
 vi.mock("../agent/runtime.js", () => ({ runTurn: (opts: RunTurnOptions) => runTurn.now(opts) }));
 
 /** The reports of scheduled tasks. */
 const reports = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock("../runtime/follow-up.js", () => ({
-  settleScheduledRun: async (_job: unknown, end: Record<string, unknown>) => { reports.push(end); },
+  settleScheduledRun: async (job: { scheduleId?: string }, end: Record<string, unknown>) => { if (job.scheduleId) reports.push(end); },
 }));
 
 /** What the worker logs; the other modules log nothing here. */
@@ -79,7 +84,8 @@ beforeEach(() => {
   database = new SceneJobsDatabase();
   runTurn.now = async ({ userMessage, signal, onToolResult }) => {
     started.push(userMessage);
-    const { lasts, ends, deaf, answered, refused } = WORK[userMessage]!;
+    raiseIn.set(userMessage, AsyncResource.bind(announceUncaught));
+    const { lasts, ends, deaf, answered, refused, givesUp } = WORK[userMessage]!;
     await new Promise<void>((over) => {
       const stop = (): void => {
         clearTimeout(done);
@@ -92,8 +98,10 @@ beforeEach(() => {
     if (ends instanceof Error) throw ends;
     const stopped = !answered && (signal?.aborted ?? false);
     return {
-      response: stopped ? "Request cancelled or timed out" : ends, blocked: stopped || refused === true,
-      toolCallsExecuted: 1, guardrailEvents: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      response: stopped ? "Request cancelled or timed out" : ends, blocked: stopped || refused === true || givesUp === true,
+      ...(refused && !stopped ? { blockedByGuardrail: true } : {}),
+      // What a turn that gave up says is there as well (agent/turn-prepare.ts, blocked).
+      toolCallsExecuted: 1, guardrailEvents: givesUp ? [{ type: "blocked", details: ends }] : [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
     };
   };
   // Not removed after the test: the session store may still write into it. It goes with the run's temp folder.
@@ -118,6 +126,7 @@ afterEach(async () => {
   vi.resetModules();
   process.off("unhandledRejection", onStrayRejection);
   for (const list of [started, reports, logged, strayRejections]) list.length = 0;
+  raiseIn.clear();
   for (const name of ["SAI_CONFIG_PATH", "SAI_SESSION_STORE", "DATABASE_URL", "SAI_SCENE_WORKER_CONCURRENCY"]) delete process.env[name];
 });
 
@@ -168,10 +177,11 @@ async function openGateway() {
       await pass(5_000);
       database.cutOff(name);
     },
-    /** An error that nobody catches stops it (src/index.ts): Node announces the error, the worker is told to
-     *  stop, as by an update, and the process ends ten seconds later, whatever still runs. */
-    breakDown: async (): Promise<void> => {
-      process.emit("uncaughtExceptionMonitor", new Error("Nobody catches this"));
+    /** An error that nobody catches stops it (src/index.ts), raised by the run of `task` or by no run: Node
+     *  announces the error, the worker is told to stop, as by an update, and the process ends ten seconds later,
+     *  whatever still runs. */
+    breakDown: async (task?: string): Promise<void> => {
+      (task ? raiseIn.get(task)! : announceUncaught)();
       void worker.stopSceneJobWorker();
       await pass(10_000);
       database.cutOff(name);
@@ -436,7 +446,8 @@ describe("a scene job whose gateway alone is cut off from the database for more 
     expect(first!.active()).toBe(0);
     await pass(3_600_000);
     expect(rowOf(job)).toMatchObject({ status: "cancelled" });
-    expect(first!.notifications).toEqual(["Job cancelled: daily-report was cancelled. Scene job cancelled by operator"]);
+    // Told by the one it was cancelled at, and not once more by the one that had its run.
+    expect([first!.notifications, second!.notifications]).toEqual([[], ["Job cancelled: daily-report was cancelled."]]);
     expect(reports).toEqual([{ kind: "cancelled" }]);
     expect(started).toHaveLength(1);
   });
@@ -463,7 +474,7 @@ describe("a scene job whose gateway alone is cut off from the database for more 
     expect(first!.active()).toBe(0);
     await pass(3_600_000);
     expect(started).toHaveLength(1);
-    expect([first!.notifications, reports]).toEqual([[], []]);
+    expect([first!.notifications, reports]).toEqual([[], [{ kind: "cancelled" }]]);
   });
 
   it.each([
@@ -564,7 +575,7 @@ describe("a scene job whose gateway alone is cut off from the database for more 
     await pass(20_000);
     expect(rowOf(job)).toMatchObject({ status: end });
     expect([first!.active(), second!.active()]).toEqual([0, 0]);
-    expect([...first!.notifications, ...second!.notifications]).toHaveLength(1);
+    expect([first!, second!, other!].flatMap(({ notifications }) => notifications)).toHaveLength(1);
     expect(reports).toHaveLength(1);
   });
 
@@ -595,18 +606,19 @@ describe("a scene job whose gateway alone is cut off from the database for more 
     await gateway!.start();
     await pass(3_000);
     const job = await gateway!.queue({ task, scheduleId: "schedule-of-mira" });
-    // The runs end 60 seconds after they began, the third because its worker is stopped just before that.
-    await pass(58_000);
-    if (end === "cancelled") void gateway!.worker.stopSceneJobWorker();
-    await pass(1_500);
+    // The runs end 60 seconds after they began, the third because a person cancels it just before that.
+    await pass(54_000);
+    if (end === "cancelled") await gateway!.jobs.cancelJob(job.id);
+    await pass(4_000);
+    gateway!.notifications.length = 0;
     let claimed: unknown;
     database.onNext(/^SELECT \* /, () => {
       Object.assign(rowOf(job), { claimed_by: "scene-worker-elsewhere" });
       claimed = structuredClone(rowOf(job));
     });
-    await pass(1_500);
+    await pass(3_000);
     expect(gateway!.active()).toBe(0);
-    expect(claimed).toMatchObject({ status: "running" });
+    expect(claimed).toMatchObject({ status: end === "cancelled" ? "cancelling" : "running" });
     expect(rowOf(job)).toEqual(claimed);
     expect([gateway!.notifications, reports]).toEqual([[], []]);
   });
@@ -748,6 +760,235 @@ describe("a scene job whose gateway dies each time it runs", () => {
     expect(rowOf(job)).toMatchObject({ status: "failed", error: GIVEN_UP });
     expect([...first!.notifications, ...second!.notifications]).toEqual([`Job failed: daily-report failed. ${GIVEN_UP}`]);
     expect(reports).toEqual([{ kind: "failed", error: GIVEN_UP }]);
+  });
+});
+
+describe("a scene job whose gateway is stopped on purpose, as by an update", () => {
+  const startsOf = (job: SceneJob) => (rowOf(job)["payload"] as { starts?: number }).starts;
+
+  it("goes back into the queue and is run again by the next gateway at once, which keeps on with its session", async () => {
+    const [gateway, next] = await gateways(2);
+    await gateway!.start();
+    const job = await gateway!.queue({ task: "Watch the kiln all day.", scheduleId: "schedule-of-mira" });
+    await pass(600_000);
+    await gateway!.makeWay();
+    expect(rowOf(job)).toMatchObject({
+      status: "queued", claimed_by: null, heartbeat_at: null,
+      progress: { stage: "queued", message: "Stopped together with the gateway. It goes on as soon as a worker is back", lastEventType: "job_released" },
+    });
+    expect(startsOf(job)).toBe(0.25);
+    // Nobody has cancelled it, and it has not ended: a schedule that runs once would have been removed for that.
+    expect([gateway!.notifications, reports]).toEqual([[], []]);
+    expect(logged).toContainEqual(["info", "The scene job was stopped together with its worker and is back in the queue"]);
+    // What the first run has done stands there.
+    expect(gateway!.sessions.getSession(job.sessionId)?.isArchived()).toBe(false);
+
+    // The next gateway's scheduler asks for that: its tick would start another run beside this one.
+    expect(await next!.jobs.openScheduleIds()).toEqual(["schedule-of-mira"]);
+    await next!.start();
+    await pass(1_000);
+    expect(started).toEqual(["Watch the kiln all day.", "Watch the kiln all day."]);
+    expect(await next!.jobs.openScheduleIds()).toEqual(["schedule-of-mira"]);
+    await pass(3_600_000);
+    expect(await next!.jobs.openScheduleIds()).toEqual([]);
+    expect(rowOf(job)).toMatchObject({ status: "completed", response: "The kiln has cooled down.", claimed_by: next!.workerId });
+    expect(next!.notifications).toEqual(["Job completed: daily-report finished successfully."]);
+    expect(reports).toEqual([{ kind: "completed", response: "The kiln has cooled down.", blocked: false }]);
+  });
+
+  it("goes on with the step of a workflow that was cut off, and repeats none that was done, not even the one that ended with the gateway", async () => {
+    const [gateway, second, last] = await gateways(3);
+    await gateway!.start();
+    const job = await gateway!.queue(workflow("Book the room.", "Count the visitors.", "Invite the guests."));
+    // The second step hears nothing of the stop, and comes to its end five seconds after it.
+    await pass(150_000);
+    await gateway!.makeWay();
+    expect(stepsNoted(job)).toEqual(["The room is booked.", "412 people came."]);
+    expect(rowOf(job)).toMatchObject({ status: "queued" });
+    expect(startsOf(job)).toBe(0);
+
+    await second!.start();
+    await pass(30_000);
+    await second!.makeWay();
+    expect(startsOf(job)).toBe(0.25);
+    await last!.start();
+    await pass(61_000);
+    expect(started).toEqual(["Book the room.", "Count the visitors.", "Invite the guests.", "Invite the guests."]);
+    expect(rowOf(job)).toMatchObject({ status: "completed", response: expect.stringContaining("The guests are invited.") });
+  });
+
+  it("is over when its answer stood by then", async () => {
+    const [gateway] = await gateways(1);
+    await gateway!.start();
+    const scene = await gateway!.queue({ task: "Count the visitors." });
+    const steps = await gateway!.queue({ ...workflow("Count the visitors."), sceneName: "visitors" });
+    await pass(90_000);
+    await gateway!.makeWay();
+    expect(rowOf(scene)).toMatchObject({ status: "completed", response: "412 people came." });
+    expect(rowOf(steps)).toMatchObject({ status: "completed", response: "## Step 1\n\n412 people came." });
+  });
+
+  it.each([
+    ["before its worker has heard of that", 0],
+    ["and its run is about to stop", 5_000],
+  ])("is cancelled and not run again when a person had cancelled it: the stop comes %s", async (_when, laterMs) => {
+    const [gateway, next] = await gateways(2);
+    await gateway!.start();
+    await pass(1_000);
+    const job = await gateway!.queue({ task: "Watch the kiln all day.", scheduleId: "schedule-of-mira" });
+    await pass(60_000);
+    await gateway!.jobs.cancelJob(job.id);
+    await pass(laterMs);
+    await gateway!.makeWay();
+    expect(rowOf(job)).toMatchObject({ status: "cancelled", error: "Scene job cancelled by operator" });
+    expect(reports).toEqual([{ kind: "cancelled" }]);
+    await next!.start();
+    await pass(300_000);
+    expect(started).toHaveLength(1);
+  });
+
+  it("counts as stopped on purpose also when the note of that is slower than the end of its run", async () => {
+    const [gateway] = await gateways(1);
+    await gateway!.start();
+    const job = await gateway!.queue({ task: "Watch the kiln all day." });
+    await pass(60_000);
+    database.delayNext(/jsonb_build_object\('starts'/, STOPS_AFTER_MS + 1_000);
+    await gateway!.makeWay();
+    expect(rowOf(job)).toMatchObject({ status: "queued" });
+    expect(startsOf(job)).toBe(0.25);
+  });
+
+  it("stays in the queue when a sign of life arrives that was sent before", async () => {
+    const [gateway] = await gateways(1);
+    await gateway!.start();
+    const job = await gateway!.queue({ task: "Watch the kiln all day." });
+    await pass(60_000);
+    database.delayNext(/SET heartbeat_at = NOW\(\) WHERE/, 5_000 + STOPS_AFTER_MS + 1_000);
+    await pass(5_000);
+    await gateway!.makeWay();
+    expect(rowOf(job)).toMatchObject({ status: "queued", claimed_by: null });
+  });
+
+  it("is over, with its session and for its schedule, when a person cancels it before it goes on", async () => {
+    const [gateway] = await gateways(1);
+    await gateway!.start();
+    const job = await gateway!.queue({ task: "Watch the kiln all day.", scheduleId: "schedule-of-mira" });
+    await pass(60_000);
+    void gateway!.worker.stopSceneJobWorker();
+    await pass(5_000);
+    expect(gateway!.sessions.getSession(job.sessionId)).toBeDefined();
+    expect(await gateway!.jobs.cancelJob(job.id)).toMatchObject({ status: "cancelled" });
+    expect(reports).toEqual([{ kind: "cancelled" }]);
+    expect(gateway!.sessions.getSession(job.sessionId)).toBeUndefined();
+    expect(await gateway!.jobs.openScheduleIds()).toEqual([]);
+  });
+
+  it("keeps its session when another worker has put it back into the queue already", async () => {
+    const [gateway] = await gateways(1);
+    await gateway!.start();
+    const job = await gateway!.queue({ task: "Watch the kiln all day." });
+    await pass(60_000);
+    database.onNext(/jsonb_build_object\('starts'/, () => { Object.assign(rowOf(job), { status: "queued", claimed_by: null }); });
+    await gateway!.makeWay();
+    expect(rowOf(job)).toMatchObject({ status: "queued", claimed_by: null });
+    expect(gateway!.sessions.getSession(job.sessionId)).toBeDefined();
+    expect(logged).toContainEqual(["info", "The scene job was stopped together with its worker and is back in the queue"]);
+  });
+
+  it("keeps its session when the database is stopped before it, and goes on two minutes later", async () => {
+    const [gateway, next] = await gateways(2);
+    await gateway!.start();
+    const job = await gateway!.queue({ task: "Watch the kiln all day." });
+    await pass(60_000);
+    gateway!.cutOff();
+    await gateway!.makeWay();
+    expect(rowOf(job)).toMatchObject({ status: "running" });
+    expect(gateway!.sessions.getSession(job.sessionId)).toBeDefined();
+    await next!.start();
+    await pass(200_000);
+    expect(started).toHaveLength(2);
+  });
+
+  it("does not end as timed out because it is slow to stop", async () => {
+    const [gateway] = await gateways(1);
+    await gateway!.start();
+    const job = await gateway!.queue({ task: "Watch the kiln all day.", turnTimeoutMs: 61_000 });
+    await pass(60_000);
+    await gateway!.makeWay();
+    expect(rowOf(job)).toMatchObject({ status: "queued" });
+  });
+
+  it("is left alone when another worker has it by then", async () => {
+    const [gateway] = await gateways(1);
+    await gateway!.start();
+    const job = await gateway!.queue({ task: "Watch the kiln all day." });
+    await pass(61_000);
+    Object.assign(rowOf(job), { claimed_by: "scene-worker-elsewhere" });
+    const elsewhere = structuredClone(rowOf(job));
+    await gateway!.makeWay();
+    expect(rowOf(job)).toMatchObject({ status: "running", claimed_by: "scene-worker-elsewhere", payload: elsewhere["payload"] });
+    expect(gateway!.notifications).toEqual([]);
+  });
+
+  it("counts as started in full only when its own run raised the error that stopped the gateway", async () => {
+    const [first, second, third, last] = await gateways(4);
+    const culprit = await first!.queue({ task: "Watch the kiln all day." });
+    const beside = await first!.queue({ task: "Tidy the archive.", sceneName: "archive" });
+    for (const [round, gateway] of [first!, second!, third!].entries()) {
+      await gateway.start();
+      await pass(30_000);
+      await gateway.breakDown("Watch the kiln all day.");
+      expect([startsOf(culprit), startsOf(beside)]).toEqual([round + 1, (round + 1) / 4]);
+    }
+    await last!.start();
+    await pass(3_600_000);
+    expect(rowOf(culprit)).toMatchObject({ status: "failed", error: expect.stringContaining("started at least 3 times") });
+    expect(rowOf(beside)).toMatchObject({ status: "completed", response: "The archive is tidy." });
+  });
+});
+
+describe("a scene job that a person cancels", () => {
+  it.each([
+    ["has just ended", { status: "completed", response: "The kiln has cooled down." }, "completed"],
+    ["was just claimed", { status: "running", claimed_by: "scene-worker-elsewhere" }, "cancelling"],
+    ["was just put back into the queue", { status: "queued", claimed_by: null }, "cancelled"],
+  ])("is not written over when it %s", async (_what, meanwhile, status) => {
+    const [gateway] = await gateways(1);
+    const job = await gateway!.queue({ task: "Watch the kiln all day." });
+    if (meanwhile.status !== "running") Object.assign(rowOf(job), { status: "running", claimed_by: "scene-worker-elsewhere" });
+    database.onNext(/^SELECT \* /, () => { Object.assign(rowOf(job), meanwhile); });
+    expect(await gateway!.jobs.cancelJob(job.id)).toMatchObject({ status });
+    expect(rowOf(job)).toMatchObject({ ...meanwhile, status });
+    expect(gateway!.notifications).toHaveLength(status === "completed" ? 0 : 1);
+  });
+
+  it("is told of that once, however often they press the button", async () => {
+    const [gateway] = await gateways(1);
+    const job = await gateway!.queue({ task: "Watch the kiln all day." });
+    await gateway!.jobs.cancelJob(job.id);
+    expect(await gateway!.jobs.cancelJob(job.id)).toMatchObject({ status: "cancelled" });
+    expect(gateway!.notifications).toEqual(["Job cancelled: daily-report was cancelled."]);
+  });
+});
+
+describe("a scene job whose run gives up", () => {
+  it.each([
+    ["a scene", { task: "Sum up the news." }],
+    ["a workflow", workflow("Book the room.", "Sum up the news.", "Invite the guests.")],
+  ])("says why, and names the guardrails only for what they blocked: %s", async (_what, input) => {
+    const [gateway] = await gateways(1);
+    await gateway!.start();
+    const job = await gateway!.queue({ ...input, scheduleId: "schedule-of-mira" });
+    const refused = await gateway!.queue({ ...workflow("Read out the door codes."), sceneName: "door-codes" });
+    await pass(125_000);
+    const why = "LLM error: Error: fetch failed";
+    expect(rowOf(job)).toMatchObject({ status: "failed", blocked: true, error: why, progress: { message: why } });
+    expect(rowOf(refused)).toMatchObject({ status: "failed", blocked: true, error: "Scene job was blocked by guardrails" });
+    expect(gateway!.notifications.sort()).toEqual([
+      "Job blocked: door-codes was blocked by guardrails.",
+      `Job failed: daily-report failed. ${why}`,
+    ]);
+    expect(reports).toEqual([expect.objectContaining({ kind: "completed", blocked: true, gaveUpBecause: why })]);
   });
 });
 
@@ -982,8 +1223,8 @@ describe("a scene job that ends while the database is away", () => {
     expect(logged.at(-1)).toEqual(["error", "How the scene job ended is not stored, so it still counts as active. A worker takes it back after two minutes without a sign of life: it runs the job again, or ends it as cancelled if a person had asked for that"]);
     expect(gateway!.notifications).toEqual([]);
     expect(reports).toEqual([]);
-    // Its session is closed all the same: the run is over.
-    expect(gateway!.sessions.getSession(job.sessionId)).toBeUndefined();
+    // The next run sees in its session that the work is done.
+    expect(gateway!.sessions.getSession(job.sessionId)).toBeDefined();
 
     database.back();
     expect(rowOf(job)).toMatchObject({ status: cancelled ? "cancelling" : "running" });
@@ -1000,8 +1241,8 @@ describe("a scene job that ends while the database is away", () => {
     await pass(90_000);
     const stopped = gateway!.worker.stopSceneJobWorker();
     await pass(STOPS_AFTER_MS - 500);
-    // The run is about to end. It gets two statements through before the database goes away.
-    database.onNext(/./, () => { database.onNext(/./, () => { database.refuse(); }); });
+    // The run is about to end, and does not get back into the queue.
+    database.refuse();
     await pass(500);
     await stopped;
     expect(rowOf(job)).toMatchObject({ status: "running" });

@@ -123,6 +123,32 @@ describe("scene job worker", () => {
     }
   });
 
+  it("without a database, ends a job that is stopped with the gateway, and does not say that a person did it", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-scene-worker-stop-"));
+    writeFileSync(join(tempDir, "starlingai.json"), JSON.stringify({ gateway: { jwtSecret: "s".repeat(32) }, workspacePath: tempDir }), "utf8");
+    process.env["SAI_CONFIG_PATH"] = join(tempDir, "starlingai.json");
+    vi.doMock("../agent/runtime.js", () => ({
+      runTurn: ({ signal }: { signal: AbortSignal }) => new Promise((resolve) => {
+        signal.addEventListener("abort", () => resolve({
+          response: "Request cancelled or timed out", blocked: true, toolCallsExecuted: 0, guardrailEvents: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        }));
+      }),
+    }));
+    try {
+      const jobs = await import("../agent/jobs.js");
+      const worker = await import("../agent/scene-worker.js");
+      const job = await jobs.createJob({ sceneName: "long_scene", userId: "scene:long_scene", task: "Watch the kiln.", turnTimeoutMs: 30_000 });
+      await worker.runSceneJobWorkerTick();
+      await worker.stopSceneJobWorker();
+      expect(await jobs.getJob(job.id)).toMatchObject({
+        status: "cancelled", error: "Scene job stopped together with the gateway, which keeps no jobs without a database",
+      });
+    } finally {
+      await flushAuditLogForTests();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("resumes a workflow from its checkpoint instead of re-running completed steps (B31)", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-scene-resume-"));
     const configPath = join(tempDir, "starlingai.json");

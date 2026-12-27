@@ -138,7 +138,10 @@ export interface TurnOutput {
   toolCallsExecuted: number;
   guardrailEvents: Array<{ type: string; details: string }>;
   usage: { promptTokens: number; completionTokens: number; totalTokens: number };
+  /** The turn gave up and `response` says why: a guardrail refused it (`blockedByGuardrail`), the model could not
+   *  be reached, a rate limit or a budget was used up, or it was stopped. */
   blocked: boolean;
+  blockedByGuardrail?: true;
   swarmState?: SwarmState;
   performance?: TurnPerformanceMetrics;
   /** Canonical v2 quality payload emitted once as the terminal turn_scorecard audit event. */
