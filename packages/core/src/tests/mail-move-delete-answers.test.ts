@@ -25,6 +25,7 @@ describe("the answer to a move or a delete", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -49,6 +50,36 @@ describe("the answer to a move or a delete", () => {
     expect((await answer([false, false])).output).toBe(`Deleted 2 message(s) ${forGood}`);
     // Asked to be for good, it needs no reason.
     expect((await answer([false, false], true)).output).toBe("Deleted 2 message(s).");
+  });
+
+  it("is waited for longer with every mail, and says that the service may still be at it when it does not come", async () => {
+    vi.useFakeTimers();
+    let given = 0;
+    vi.stubGlobal("fetch", vi.fn((_url: string, { signal }: RequestInit) => new Promise((_resolve, reject) => {
+      const from = Date.now();
+      signal!.addEventListener("abort", () => { given = Date.now() - from; reject(signal!.reason as Error); });
+    })));
+    const { getTool } = await import("../tools/registry.js");
+    const context = { sessionId: "session-mail", workspacePath: "/workspace" };
+    const waits = async (tool: string, args: Record<string, unknown>): Promise<string> => {
+      const failed = getTool(tool)!.execute(args, context).then((result) => result.error ?? "", (err: Error) => err.message);
+      await vi.advanceTimersByTimeAsync(600_000);
+      return failed;
+    };
+    const many = Array.from({ length: 40 }, (_, i) => ({ accountId: "work", mailbox: "INBOX", uid: i + 1 }));
+
+    expect(await waits("mail_list_accounts", {})).toMatch(/^The mail service timed out after \d+ s\.$/);
+    const one = given;
+    for (const [tool, more] of [["mail_move", { destinationMailbox: "Archive" }], ["mail_delete", {}]] as const) {
+      expect(await waits(tool, { items: many, ...more })).toMatch(/timed out after \d+ s\. It may still be working on the messages: look where they are/);
+      expect(given).toBe(one + 40_000);
+    }
+  });
+
+  it("is no success when it breaks off", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream({ start: (body) => body.error(new Error("terminated")) }), { status: 200 })));
+    const { getTool } = await import("../tools/registry.js");
+    await expect(getTool("mail_move")!.execute({ items, destinationMailbox: "Archive" }, { sessionId: "session-mail", workspacePath: "/workspace" })).rejects.toThrow("terminated");
   });
 
   it("names the mails that were not there any more", async () => {

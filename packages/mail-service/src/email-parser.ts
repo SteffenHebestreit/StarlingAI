@@ -1,5 +1,5 @@
-import { simpleParser } from "mailparser";
-import type { AttachmentLike } from "mailparser";
+import { HTTPException } from "hono/http-exception";
+import { takeApart, type AttachedFile, type TakenApart } from "./mail-reader.js";
 import type { ParsedAttachment, ParsedMailMessage } from "./types.js";
 
 export interface RawMailMessage {
@@ -32,16 +32,28 @@ function escapeHtml(text: string): string {
     .replace(/'/g, "&#039;");
 }
 
+/** The mail as its reader takes it apart (mail-reader.ts); an error that says which one it is when that fails. */
+async function read({ source, mailbox, uid, accountId }: RawMailMessage, wanted?: number): Promise<TakenApart> {
+  try {
+    return await takeApart(source, wanted);
+  } catch (err) {
+    throw new HTTPException(422, {
+      message: `Message ${mailbox}#${uid} of ${accountId} cannot be read: ${err instanceof Error ? err.message : String(err)}. A mail can be made in such a way, by mistake or on purpose. Do not try it again; the other messages can be read.`,
+      cause: err,
+    });
+  }
+}
+
 export class EmailParser {
   static async parse(rawMessage: RawMailMessage): Promise<ParsedMailMessage> {
-    const parsed = await simpleParser(rawMessage.source);
-    const from = parsed.from?.text || formatAddressList(rawMessage.envelope?.from) || "Unknown";
-    const to = parsed.to?.text || formatAddressList(rawMessage.envelope?.to) || "Unknown";
-    const cc = parsed.cc?.text || "";
+    const parsed = await read(rawMessage);
+    const from = parsed.from || formatAddressList(rawMessage.envelope?.from) || "Unknown";
+    const to = parsed.to || formatAddressList(rawMessage.envelope?.to) || "Unknown";
+    const cc = parsed.cc || "";
     const subject = parsed.subject || rawMessage.envelope?.subject || "(No Subject)";
-    const date = parsed.date || rawMessage.envelope?.date || new Date();
-    let html = typeof parsed.html === "string" ? parsed.html : "";
-    const textBody = parsed.text || "";
+    const date = parsed.date !== undefined ? new Date(parsed.date) : rawMessage.envelope?.date || new Date();
+    let html = parsed.html ?? "";
+    const textBody = parsed.text ?? "";
     if (!html && textBody) {
       html = `<pre style="white-space: pre-wrap; word-wrap: break-word; font-family: inherit;">${escapeHtml(textBody)}</pre>`;
     }
@@ -56,11 +68,7 @@ export class EmailParser {
       // only substitute — grouping by subject prefix — is a per-language heuristic
       // ("Re:" vs "AW:") that shatters threads in exactly the corpora that need them.
       inReplyTo: parsed.inReplyTo || "",
-      references: Array.isArray(parsed.references)
-        ? parsed.references
-        : (typeof parsed.references === "string" && parsed.references
-            ? parsed.references.split(/\s+/).filter(Boolean)
-            : []),
+      references: parsed.references,
       from,
       to,
       cc,
@@ -68,7 +76,7 @@ export class EmailParser {
       date: date instanceof Date ? date.toISOString() : String(date),
       html,
       textBody,
-      attachments: (parsed.attachments ?? []).map(describeAttachment),
+      attachments: parsed.attachments.map(describeAttachment),
     };
   }
 
@@ -79,21 +87,19 @@ export class EmailParser {
    * says how many it has.
    */
   static async attachment(rawMessage: RawMailMessage, index: number): Promise<{ count: number; found: { attachment: ParsedAttachment; content: Buffer } | null }> {
-    const parsed = await simpleParser(rawMessage.source);
-    const attachments = parsed.attachments ?? [];
+    const { attachments, content } = await read(rawMessage, index);
     const match = attachments[index - 1];
-    if (!match) return { count: attachments.length, found: null };
-    const content = match.content ?? Buffer.alloc(0);
+    if (!match || !content) return { count: attachments.length, found: null };
     return { count: attachments.length, found: { attachment: { ...describeAttachment(match, index - 1), size: content.length }, content } };
   }
 }
 
-function describeAttachment(attachment: AttachmentLike, position: number): ParsedAttachment {
+function describeAttachment(attachment: AttachedFile, position: number): ParsedAttachment {
   return {
     index: position + 1,
     filename: attachment.filename || `attachment_${position + 1}`,
     contentType: attachment.contentType || "application/octet-stream",
-    size: attachment.size || 0,
-    embedded: attachment.related === true,
+    size: attachment.size,
+    embedded: attachment.related,
   };
 }

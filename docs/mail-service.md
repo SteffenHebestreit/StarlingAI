@@ -143,7 +143,9 @@ Each summary includes:
 - `date`
 - `attachmentCount`
 - `categories`
-- `textPreview`
+- `textPreview`: the first 240 letters of the text
+
+`from`, `to`, `cc` and `subject` are cut after 1,000 letters, with `…` at the end; `POST /api/messages/read` gives them whole.
 
 ### `POST /api/messages/read`
 
@@ -158,6 +160,8 @@ Body:
 ```
 
 Returns a full normalized message record, including body and attachment metadata. Each attachment carries `index` (1-based, the number the attachment endpoint takes), `filename`, `contentType`, `size`, and `embedded` (shown inside the HTML body, such as a signature logo).
+
+Each mail is taken apart in a process of its own (`src/mail-reader.ts`), with at most 512 MB of memory and ten seconds: a mail can be built, by mistake or on purpose, so that the parser never comes back from it. Such a one answers 422 and says so, here and at the attachment endpoint, and the other mails are not held up.
 
 ### `POST /api/messages/attachment`
 
@@ -187,6 +191,8 @@ Body:
 ```
 
 Moves messages of one or several accounts and folders. The answer lists in `results` each message moved with the folder it lies in now, and in `missing` those that were not where they were named: moved or deleted before, or in another folder. When not one was there, it answers 404. Any other failure ends the batch, and the error says what had been moved before it.
+
+The messages of one account are moved one after the other on one connection. The gateway waits 20 seconds (`mail.timeoutMs`) and one more for each message; when that is not enough, its answer says that the service may still be at work.
 
 `destinationMailbox` is the folder's path or its name alone, in upper or lower case. A folder other people share and a public one are found only by their path, because others can read what is moved there. With `createDestination` the folder is made when there is none at that path.
 

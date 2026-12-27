@@ -30,18 +30,22 @@ function resolveMailConfig() {
  * Issue a JSON request against the configured mail service.
  * Always returns the raw status + parsed body (or `{}` if the body wasn't JSON);
  * callers decide how to react to non-2xx statuses.
+ *
+ * `mails` is how many mails a request changes one after the other: it gets a second more for each.
  */
 export async function callMailService<T>(
   path: string,
   init?: RequestInit,
+  mails = 0,
 ): Promise<MailServiceResponse<T>> {
   const config = resolveMailConfig();
+  const timeoutMs = config.timeoutMs + mails * 1_000;
   // Forward the owning user so the mail-service can enforce per-account access
   // (allowedUsers). Undefined in single-user / auth-disabled mode → no header,
   // mail-service treats the request as unscoped.
   const identityHeaders = mailIdentityHeaders(currentIdentity());
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), config.timeoutMs);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${config.serviceUrl}${path}`, {
       ...init,
@@ -54,7 +58,11 @@ export async function callMailService<T>(
       },
       signal: controller.signal,
     });
-    const text = await response.text().catch(() => "");
+    // An answer that breaks off is none: read as an empty one, it said that all the mails had been moved.
+    const text = await response.text().catch((err: unknown) => {
+      if (response.ok) throw err;
+      return "";
+    });
     let body: unknown = {};
     if (text) {
       try {
@@ -65,6 +73,9 @@ export async function callMailService<T>(
       }
     }
     return { status: response.status, body: body as T };
+  } catch (err) {
+    if (!controller.signal.aborted) throw err;
+    throw new Error(`The mail service timed out after ${timeoutMs / 1_000} s.${mails > 0 ? " It may still be working on the messages: look where they are before you try again." : ""}`, { cause: err });
   } finally {
     clearTimeout(timer);
   }
