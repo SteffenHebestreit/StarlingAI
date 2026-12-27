@@ -288,7 +288,7 @@ Code/command execution; per-invocation approval; always sandboxed.
 | `mcp__pdf__pdf_sign` | per-call | — | Sign a PDF with the person's own signature (visible box and PAdES), as a new PDF (PDF service) — asks every time |
 | `parallel_delegate` | — | — | Run multiple independent sub-agent tasks in parallel |
 | `pdf_fill` | per-call | — | Fill AcroForm fields in an existing PDF file and save the result to the workspace |
-| `pdf_signature_setup` | per-call | — | Set up, show or remove the caller's own PDF signing certificate and signature picture in the credential store |
+| `pdf_signature_setup` | per-call, except `action: status` | — | Set up, show or remove the caller's own PDF signing certificate and signature picture in the credential store |
 | `run_script` | per-call | required | Run script file in Docker sandbox |
 | `run_task_graph` | — | — | Execute a dependency-aware swarm task graph with parallel ready nodes and fallback delegation |
 | `run_test_suite` | per-call | required | Run a named test suite inside a Docker sandbox and return the output |

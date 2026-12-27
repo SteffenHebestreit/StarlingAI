@@ -106,6 +106,44 @@ describe("loops:replay — the refusal rule over audit rows", () => {
     expect(replayLoopBrake(run(t, straight, 50, "partial")).runs[0]!.refusal).toMatchObject({ firstAt: { call: 4 }, stopAt: { call: 5 } });
   });
 
+  it("counts a mailbox read as the loop does: refused at the 4th with the same answer, not when it changes or after a move", () => {
+    const refusalOf = (id: string, rows: (i: number) => Parameters<typeof iteration>[2]) => {
+      const s = `sub:turn-m:mail_agent:${id}`;
+      const body = Array.from({ length: 6 }, (_, i) => iteration(s, 10 + i * 5, rows(i))).flat();
+      return replayLoopBrake(run(s, body, 60, "partial")).runs[0]!.refusal;
+    };
+    const search = { tool: "mail_search", args: { mailboxes: "INBOX" }, preview: "No messages matched the query." };
+    expect(refusalOf("same", () => [search])).toMatchObject({ firstAt: { call: 4, tool: "mail_search" }, stopAt: { call: 5 } });
+    expect(refusalOf("changing", (i) => [{ ...search, preview: `${i} matched` }])).toMatchObject({ firstAt: null, refusals: 0 });
+    // Every move is reported in the same words, so only the tool says that the mailbox may have changed.
+    const move = (i: number) => ({ tool: "mail_move", args: { uid: i }, preview: "Moved 1 message(s) to Archive." });
+    expect(refusalOf("moves", (i) => [search, move(i)])).toMatchObject({ firstAt: null, refusals: 0 });
+  });
+
+  it("answers no failed call to the mail service from memory, as the loop does not", () => {
+    // Beside each failing call a new one, so that no iteration is blocked and the count alone decides.
+    const firstRefusal = (tool: string) => {
+      const s = `sub:turn-n:mail_agent:${tool}`;
+      const failing = { tool, args: { uid: 1 }, preview: "Error: The connection to the mail server was lost. Try again." };
+      const body = Array.from({ length: 6 }, (_, i) => iteration(s, 10 + i * 5, [failing, { tool: "grep_files", args: { pattern: `p${i}` }, preview: `found ${i}` }])).flat()
+        .map((r) => (r.data["tool"] === tool ? { ...r, data: { ...r.data, success: false } } : r));
+      return replayLoopBrake(run(s, body, 60, "partial")).runs[0]!.refusal.firstAt?.call;
+    };
+    expect(firstRefusal("mail_move")).toBeUndefined();
+    expect(firstRefusal("mail_send_draft")).toBe(7);
+  });
+
+  it("counts from one again for a call that worked, failed later and then worked once more, as the loop runs it", () => {
+    // Another mail in between, or the consecutive cache answers the third call. The first success after the failed
+    // one ran, two repeats of it are answered from memory, and the next is refused.
+    const s = "sub:turn-o:mail_agent:20";
+    const lost = "Error: The connection to the mail server was lost. Try again.";
+    const move = (uid: number, preview = "Moved 1 message(s) to Archive.") => ({ tool: "mail_move", args: { uid }, preview });
+    const body = [move(1), move(2), move(1, lost), move(1), move(1), move(1), move(1)].flatMap((sent, i) => iteration(s, 10 + i * 5, [sent]))
+      .map((r) => (r.data["resultPreview"] === lost ? { ...r, data: { ...r.data, success: false } } : r));
+    expect(replayLoopBrake(run(s, body, 60, "partial")).runs[0]!.refusal.firstAt).toMatchObject({ call: 7, tool: "mail_move" });
+  });
+
   it("an idempotent tool alternating between two calls is the A→B→A cache's loop, and is refused", () => {
     const s = "sub:turn-j:content_writer:10";
     const grepB = { ...grep, args: { pattern: "other", path: "deck.html" }, preview: "No matches for /other/." };

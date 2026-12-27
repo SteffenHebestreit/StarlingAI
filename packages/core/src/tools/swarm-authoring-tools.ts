@@ -24,9 +24,11 @@ import type { ZodTypeAny } from "zod";
 import { registerTool, getAllTools, type ToolContext, type ToolResult } from "./registry.js";
 import { getConfig, updateConfig } from "../config/loader.js";
 import { validateWorkspaceConfig } from "../config/validate-workspace.js";
+import { holdsRedactionMark } from "../config/credential-fields.js";
 import { SubAgentConfigSchema, SceneConfigSchema, JobConfigSchema } from "../config/schema.js";
 import { logAudit } from "../audit/logger.js";
 import { childLogger } from "../logger.js";
+import { withStoredSecrets } from "./redaction-mark.js";
 import { sweepEntryKind } from "./workspace-zones.js";
 import { removeContainedWorkspaceFile, withContainedWorkspaceFile } from "./workspace-containment.js";
 
@@ -51,14 +53,23 @@ interface AuthorKind {
  */
 function authorShard(kind: AuthorKind, args: Record<string, unknown>, ctx: ToolContext): ToolResult {
   const name = String(args["name"] ?? "").trim();
-  const definition = args["definition"];
+  const given = args["definition"];
   const overwrite = args["overwrite"] === true;
 
   if (!NAME_RE.test(name)) {
     return reject(kind, name, `Invalid name "${name}". Use snake_case: start with a letter, then letters/digits/underscores.`);
   }
-  if (!definition || typeof definition !== "object" || Array.isArray(definition)) {
+  if (!given || typeof given !== "object" || Array.isArray(given)) {
     return reject(kind, name, `"definition" must be a ${kind.label} object.`);
+  }
+  const existingInConfig = (getConfig() as unknown as Record<string, Record<string, unknown> | undefined>)[kind.wrapper];
+  // The caller read an entry with a secret in it and hands back what it read. Changing the shard with
+  // edit_file is no way round it: the entry of the runtime overlay, written below, outranks the shard.
+  const definition = withStoredSecrets(given, existingInConfig?.[name]);
+  if (holdsRedactionMark(JSON.stringify(definition))) {
+    return reject(kind, name, `Not saved: the definition holds [REDACTED:…], the mark that stands where a secret was cut out of what you read, and it is not clear which secret belongs there. `
+      + `The secret of an existing ${kind.label} is kept when you hand back the whole text that holds the mark exactly as you read it, and only one of its secrets reads that way. `
+      + `For a new key, name an environment variable ("$NAME"). If neither fits, tell the user which change you could not save.`);
   }
 
   // 1) Validate the single definition against its element schema BEFORE touching disk.
@@ -69,7 +80,6 @@ function authorShard(kind: AuthorKind, args: Record<string, unknown>, ctx: ToolC
   }
 
   // Guard against silently clobbering an existing (often built-in) entry.
-  const existingInConfig = (getConfig() as unknown as Record<string, Record<string, unknown> | undefined>)[kind.wrapper];
   if (!overwrite && existingInConfig && name in existingInConfig) {
     return reject(kind, name, `A ${kind.label} named "${name}" already exists. Pass overwrite:true to replace it (this can shadow a built-in — be deliberate).`);
   }
@@ -146,6 +156,12 @@ function authorShard(kind: AuthorKind, args: Record<string, unknown>, ctx: ToolC
   logAudit("swarm_shard_authored", { kind: kind.wrapper, name, shardPath, overwrite, warnings: validation.warnings.length }, { sessionId: ctx.sessionId });
   log.info({ kind: kind.wrapper, name, shardPath }, "Authored swarm shard + applied live");
 
+  // The gateway knows the key as a secret from here on: an answer with a start address would hold the
+  // mark where the caller needs the key.
+  const keyNote = /"webhookKey":"[^$"]/.test(JSON.stringify(definition))
+    ? "\nIts webhook key is a secret now and is cut out of every answer. Give the start address without it, and say that the key stands in that file."
+    : "";
+
   const warnBlock = validation.warnings.length
     ? `\n\nWarnings (non-blocking):\n- ${validation.warnings.slice(0, 8).join("\n- ")}`
     : "";
@@ -154,7 +170,7 @@ function authorShard(kind: AuthorKind, args: Record<string, unknown>, ctx: ToolC
     output:
       `## Authored ${kind.label} "${name}" ✓\n\n`
       + `Durable shard: workspace/${kind.subdir}/50-authored-${name}.jsonc (the reproducible source — survives a runtime wipe and is picked up by \`config build\`).\n`
-      + `Applied live via the runtime overlay; it becomes routable within the config-watch interval (~a couple of seconds).${warnBlock}`,
+      + `Applied live via the runtime overlay; it becomes routable within the config-watch interval (~a couple of seconds).${keyNote}${warnBlock}`,
     metadata: { kind: kind.wrapper, name, shardPath, applied: true, warnings: validation.warnings.length },
   };
 }

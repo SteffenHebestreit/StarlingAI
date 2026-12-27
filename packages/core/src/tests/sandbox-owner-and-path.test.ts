@@ -197,6 +197,22 @@ describe("the sandbox tools", () => {
     await getTool("git_status")!.execute({}, { ...ctx(), workspaceScope: "generated" });
     expect(flagValue(runFlags(dockerArgs()), "--user")).toBe(owner);
   });
+
+  it("none of them lets docker fetch a sandbox image the host does not have", async () => {
+    execFileAsyncMock.mockResolvedValue({ stdout: "ok", stderr: "" });
+    const { getTool } = await import("../tools/registry.js");
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ["shell_exec", { command: "ls" }],
+      ["run_script", { path: "count.js" }],
+      ["run_test_suite", { suite: "custom", command: "node --test" }],
+      ["git_status", {}],
+    ];
+    for (const [name, input] of calls) {
+      execFileAsyncMock.mockClear();
+      await getTool(name)!.execute(input, ctx());
+      expect(runFlags(dockerArgs()), name).toContain("--pull=never");
+    }
+  });
 });
 
 describe("the other paths a model hands a sandbox", () => {

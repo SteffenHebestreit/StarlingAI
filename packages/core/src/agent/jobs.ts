@@ -107,6 +107,14 @@ export interface SceneJobPayload {
    * payload (which recoverStaleJobs preserves) so the UI-facing progress stays lean.
    */
   completedStepResults?: TurnOutput[];
+  /**
+   * How often the job was started without getting any further: since it was queued, or from the run on that
+   * noted its last step. Every claim counts as one, and a start that a stop of the worker on purpose cut off
+   * as less (noteSceneWorkerStop). The worker gives up a job that was started too often (agent/scene-worker.ts).
+   * One queued before this was counted has none and begins at zero. The store in memory counts none: its jobs
+   * end with the process.
+   */
+  starts?: number;
 }
 
 export interface CreateSceneJobInput {
@@ -141,29 +149,41 @@ export interface ClaimedSceneJob extends SceneJob {
   cancelRequestedAt?: string;
 }
 
+/** How a job stands for the worker that runs it: still its own, to be stopped because a person asked for
+ *  that, or claimed by another worker after it had been put back into the queue. One that is gone counts as
+ *  taken over: only an ended job can be deleted, so it has ended without this worker. */
+export type JobStanding = "running" | "cancelled" | "taken over";
+
 interface SceneJobStore {
   createJob(input: CreateSceneJobInput): Promise<SceneJob>;
   listJobs(opts?: ListJobsOptions): Promise<SceneJob[]>;
   getJob(id: string): Promise<SceneJob | undefined>;
-  claimNextJob(workerId: string): Promise<ClaimedSceneJob | undefined>;
-  updateProgress(id: string, patch: Partial<SceneJobProgress>): Promise<void>;
+  claimNextJob(workerId: string, runningHere: readonly string[]): Promise<ClaimedSceneJob | undefined>;
+  /** Changes nothing on a job that another worker than `workerId` has claimed. */
+  updateProgress(id: string, patch: Partial<SceneJobProgress>, workerId: string): Promise<void>;
+  // The checkpoint and the three ends of a job return whether they were written: not when the job is gone,
+  // nor, given the worker that runs it, when another worker has claimed it by then. An end claims the job as
+  // well: when two workers came back from an outage with a run of it, both told its owner how it had ended.
   /** Persist the resumable-workflow checkpoint (completed step outputs) onto the payload. */
-  saveWorkflowCheckpoint(id: string, completedStepResults: TurnOutput[]): Promise<void>;
-  heartbeatJob(id: string, workerId: string): Promise<void>;
+  saveWorkflowCheckpoint(id: string, completedStepResults: TurnOutput[], workerId?: string): Promise<boolean>;
+  heartbeatJob(id: string, workerId: string): Promise<JobStanding>;
+  noteWorkerStop(workerId: string, countsAs: number): Promise<void>;
   cancelJob(id: string): Promise<SceneJob | undefined>;
-  markCancelled(id: string, reason: string): Promise<void>;
+  markCancelled(id: string, reason: string, workerId?: string): Promise<boolean>;
   completeJob(
     id: string,
-    result: { response: string; toolCallsExecuted: number; blocked: boolean; performance?: TurnPerformanceMetrics }
-  ): Promise<void>;
-  failJob(id: string, error: string): Promise<void>;
+    result: { response: string; toolCallsExecuted: number; blocked: boolean; performance?: TurnPerformanceMetrics },
+    workerId?: string
+  ): Promise<boolean>;
+  failJob(id: string, error: string, workerId?: string): Promise<boolean>;
   /**
    * Remove a finished job from the store. Returns true if the row was deleted,
    * false if no such job exists OR the job is still active (queued/running/
    * cancelling) — callers must cancel an active job first.
    */
   deleteJob(id: string): Promise<boolean>;
-  recoverStaleJobs(staleMs: number): Promise<number>;
+  hasStaleJobs(staleMs: number): Promise<boolean>;
+  recoverStaleJobs(runningHere: readonly string[], staleMs: number): Promise<number>;
   close(): Promise<void>;
   reset?(): Promise<void>;
 }
@@ -244,20 +264,36 @@ export async function getJob(id: string): Promise<SceneJob | undefined> {
   return (await getStore()).getJob(id);
 }
 
-export async function claimNextJob(workerId: string): Promise<ClaimedSceneJob | undefined> {
-  return (await getStore()).claimNextJob(workerId);
+/**
+ * Claims the job that has waited longest, which counts as a start of it (SceneJobPayload.starts). The jobs the
+ * worker still has a run of (`runningHere`) are left out: one that is back in the queue is not started again
+ * while that run goes on (heartbeatJob).
+ */
+export async function claimNextJob(workerId: string, runningHere: readonly string[] = []): Promise<ClaimedSceneJob | undefined> {
+  return (await getStore()).claimNextJob(workerId, runningHere);
 }
 
-export async function updateJobProgress(id: string, patch: Partial<SceneJobProgress>): Promise<void> {
-  await (await getStore()).updateProgress(id, patch);
+export async function updateJobProgress(id: string, patch: Partial<SceneJobProgress>, workerId: string): Promise<void> {
+  await (await getStore()).updateProgress(id, patch, workerId);
 }
 
-export async function saveWorkflowCheckpoint(id: string, completedStepResults: TurnOutput[]): Promise<void> {
-  await (await getStore()).saveWorkflowCheckpoint(id, completedStepResults);
+/** Notes which steps of a workflow are done, for the worker that takes it up again. False as for the end of a
+ *  job (markJobCancelled): what another worker has noted stands. */
+export async function saveWorkflowCheckpoint(id: string, completedStepResults: TurnOutput[], workerId?: string): Promise<boolean> {
+  return (await getStore()).saveWorkflowCheckpoint(id, completedStepResults, workerId);
 }
 
-export async function heartbeatJob(id: string, workerId: string): Promise<void> {
-  await (await getStore()).heartbeatJob(id, workerId);
+/** Renews the sign of life of a job that `workerId` runs, and returns how the job stands for that worker. One
+ *  that was put back into the queue while the worker could not renew it is its own again, unless another worker
+ *  has claimed it. */
+export async function heartbeatJob(id: string, workerId: string): Promise<JobStanding> {
+  return (await getStore()).heartbeatJob(id, workerId);
+}
+
+/** Notes in the jobs that `workerId` runs that it is being stopped: this start of them counts as `countsAs`, not
+ *  as one (SceneJobPayload.starts). That matters for a job whose run is not over when the process ends. */
+export async function noteSceneWorkerStop(workerId: string, countsAs: number): Promise<void> {
+  await (await getStore()).noteWorkerStop(workerId, countsAs);
 }
 
 export async function cancelJob(id: string): Promise<SceneJob | undefined> {
@@ -305,9 +341,15 @@ export async function cancelAccountJobs(account: string): Promise<string[]> {
   return cancelled;
 }
 
-export async function markJobCancelled(id: string, reason: string): Promise<void> {
+/**
+ * Ends a job, as completeJob and failJob below do, and tells its owner. A worker names itself: false means
+ * that the job is no longer its own, claimed by another worker or gone, so nothing was written and nobody was
+ * told. A worker that was cut off from the database learns of that only when it is back. It wrote the end of
+ * its own run over the other one's, and the job was reported twice.
+ */
+export async function markJobCancelled(id: string, reason: string, workerId?: string): Promise<boolean> {
   const store = await getStore();
-  await store.markCancelled(id, reason);
+  if (!await store.markCancelled(id, reason, workerId)) return false;
   const job = await store.getJob(id);
   if (job) {
     publishNotification({
@@ -322,14 +364,16 @@ export async function markJobCancelled(id: string, reason: string): Promise<void
       ...jobNotificationOwnerField(job),
     });
   }
+  return true;
 }
 
 export async function completeJob(
   id: string,
-  result: { response: string; toolCallsExecuted: number; blocked: boolean; performance?: TurnPerformanceMetrics }
-): Promise<void> {
+  result: { response: string; toolCallsExecuted: number; blocked: boolean; performance?: TurnPerformanceMetrics },
+  workerId?: string
+): Promise<boolean> {
   const store = await getStore();
-  await store.completeJob(id, result);
+  if (!await store.completeJob(id, result, workerId)) return false;
   const job = await store.getJob(id);
   if (job) {
     publishNotification({
@@ -346,11 +390,12 @@ export async function completeJob(
       ...jobNotificationOwnerField(job),
     });
   }
+  return true;
 }
 
-export async function failJob(id: string, error: string): Promise<void> {
+export async function failJob(id: string, error: string, workerId?: string): Promise<boolean> {
   const store = await getStore();
-  await store.failJob(id, error);
+  if (!await store.failJob(id, error, workerId)) return false;
   const job = await store.getJob(id);
   if (job) {
     publishNotification({
@@ -365,6 +410,7 @@ export async function failJob(id: string, error: string): Promise<void> {
       ...jobNotificationOwnerField(job),
     });
   }
+  return true;
 }
 
 /**
@@ -376,8 +422,47 @@ export async function deleteSceneJob(id: string): Promise<boolean> {
   return (await getStore()).deleteJob(id);
 }
 
-export async function recoverStaleSceneJobs(staleMs = STALE_JOB_MS): Promise<number> {
-  return (await getStore()).recoverStaleJobs(staleMs);
+/** Whether there is a job whose worker has given no sign of life for `staleMs`. */
+export async function hasStaleSceneJobs(staleMs = STALE_JOB_MS): Promise<boolean> {
+  return (await getStore()).hasStaleJobs(staleMs);
+}
+
+/**
+ * Puts the jobs back into the queue whose worker has given no sign of life for `staleMs`, except those
+ * the calling worker runs itself (`runningHere`): one put back while it runs is started a second time.
+ *
+ * Only a worker calls this, and only once the database has answered it for a while
+ * (agent/scene-worker.ts). Right after an outage the last sign of life of every worker is as old as the
+ * outage, and opening the store took jobs back at once, whichever process opened it.
+ */
+export async function recoverStaleSceneJobs(runningHere: readonly string[], staleMs = STALE_JOB_MS): Promise<number> {
+  return (await getStore()).recoverStaleJobs(runningHere, staleMs);
+}
+
+/** Codes of a connection that could not be made, or broke. */
+const LOST_CONNECTION_CODES = new Set([
+  "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "EPIPE", "ETIMEDOUT",
+  "EHOSTUNREACH", "EHOSTDOWN", "ENETUNREACH", "ENETDOWN", "ENOTFOUND", "EAI_AGAIN",
+]);
+/** What Postgres answers in place of doing anything: a connection failure (class 08), a server that is
+ *  shutting down, has crashed or is starting up (57P01 to 57P03), a session it ended for being idle
+ *  (57P05), no connection left (53300), a standby that answers where the primary was (25006). */
+const NOT_SERVING_SQLSTATE = /^(?:08...|57P0[1235]|53300|25006)$/;
+/** node-postgres' own errors for a lost connection: they carry no code. */
+const LOST_CONNECTION_MESSAGE = /^(?:Connection terminated|timeout exceeded when trying to connect|Client (?:was closed|has encountered a connection error) and is not queryable)/;
+
+/**
+ * Whether a call of the job store failed because the database cannot be reached at the moment, so that
+ * the same call can succeed later. Anything else is the database's answer to the statement itself (a
+ * value it does not take, a table that is not there, a full disk) or a fault of our own, and comes back
+ * however often the call is repeated.
+ */
+export function isDatabaseUnreachable(err: unknown): boolean {
+  const { code, syscall, message } = (err ?? {}) as { code?: unknown; syscall?: unknown; message?: unknown };
+  // Whatever kept a connection from being made: a Unix socket is gone (ENOENT) while Postgres is down.
+  if (syscall === "connect") return true;
+  if (typeof code === "string") return LOST_CONNECTION_CODES.has(code) || NOT_SERVING_SQLSTATE.test(code);
+  return typeof message === "string" && LOST_CONNECTION_MESSAGE.test(message);
 }
 
 export async function resetJobsForTests(): Promise<void> {
@@ -487,16 +572,21 @@ class InMemorySceneJobStore implements SceneJobStore {
     job.progress = mergeProgress(job.progress, patch, job.status);
   }
 
-  async saveWorkflowCheckpoint(id: string, completedStepResults: TurnOutput[]): Promise<void> {
+  async saveWorkflowCheckpoint(id: string, completedStepResults: TurnOutput[]): Promise<boolean> {
     const job = this.jobs.get(id);
-    if (!job) return;
+    if (!job) return false;
     job.payload = { ...job.payload, completedStepResults };
+    return true;
   }
 
-  async heartbeatJob(id: string, workerId: string): Promise<void> {
+  async heartbeatJob(id: string, workerId: string): Promise<JobStanding> {
     const job = this.jobs.get(id);
-    if (!job || job.claimedBy !== workerId || job.status !== "running") return;
-    job.heartbeatAt = nowIso();
+    if (job && job.claimedBy === workerId && job.status === "running") job.heartbeatAt = nowIso();
+    return jobStanding(job, workerId);
+  }
+
+  async noteWorkerStop(): Promise<void> {
+    // The jobs end with the process.
   }
 
   async cancelJob(id: string): Promise<SceneJob | undefined> {
@@ -534,9 +624,9 @@ class InMemorySceneJobStore implements SceneJobStore {
     return toPublicJob(job);
   }
 
-  async markCancelled(id: string, reason: string): Promise<void> {
+  async markCancelled(id: string, reason: string): Promise<boolean> {
     const job = this.jobs.get(id);
-    if (!job) return;
+    if (!job) return false;
     const completedAt = nowIso();
     job.status = "cancelled";
     job.completedAt = completedAt;
@@ -548,6 +638,7 @@ class InMemorySceneJobStore implements SceneJobStore {
       lastEventAt: completedAt,
       lastEventType: "job_cancelled",
     }, job.status);
+    return true;
   }
 
   async deleteJob(id: string): Promise<boolean> {
@@ -564,9 +655,9 @@ class InMemorySceneJobStore implements SceneJobStore {
   async completeJob(
     id: string,
     result: { response: string; toolCallsExecuted: number; blocked: boolean; performance?: TurnPerformanceMetrics }
-  ): Promise<void> {
+  ): Promise<boolean> {
     const job = this.jobs.get(id);
-    if (!job) return;
+    if (!job) return false;
     const completedAt = nowIso();
     job.status = result.blocked ? "failed" : "completed";
     job.completedAt = completedAt;
@@ -582,11 +673,12 @@ class InMemorySceneJobStore implements SceneJobStore {
       lastEventAt: completedAt,
       lastEventType: result.blocked ? "job_failed" : "job_completed",
     }, job.status);
+    return true;
   }
 
-  async failJob(id: string, error: string): Promise<void> {
+  async failJob(id: string, error: string): Promise<boolean> {
     const job = this.jobs.get(id);
-    if (!job) return;
+    if (!job) return false;
     const completedAt = nowIso();
     job.status = "failed";
     job.completedAt = completedAt;
@@ -598,6 +690,11 @@ class InMemorySceneJobStore implements SceneJobStore {
       lastEventAt: completedAt,
       lastEventType: "job_failed",
     }, job.status);
+    return true;
+  }
+
+  async hasStaleJobs(): Promise<boolean> {
+    return false;
   }
 
   async recoverStaleJobs(): Promise<number> {
@@ -629,6 +726,9 @@ class PostgresSceneJobStore implements SceneJobStore {
 
   constructor(connectionString: string) {
     this.pool = new Pool({ connectionString, max: 5 });
+    // A lost idle connection (a Postgres restart) is an error on the pool; unheard it ends the
+    // process. The next query opens a new connection.
+    this.pool.on("error", (err) => log.warn({ err }, "scene job pool lost an idle connection"));
   }
 
   async init(): Promise<void> {
@@ -665,7 +765,6 @@ class PostgresSceneJobStore implements SceneJobStore {
     // migration only fills it in and never changes the table under a running gateway.
     await this.pool.query(`ALTER TABLE scene_jobs ADD COLUMN IF NOT EXISTS account_id TEXT`);
     await this.pool.query(`CREATE INDEX IF NOT EXISTS idx_scene_jobs_account ON scene_jobs (account_id)`);
-    await this.recoverStaleJobs(STALE_JOB_MS);
     log.info("Scene job table ready");
   }
 
@@ -760,13 +859,16 @@ class PostgresSceneJobStore implements SceneJobStore {
     return row ? toPublicJob(row) : undefined;
   }
 
-  async claimNextJob(workerId: string): Promise<ClaimedSceneJob | undefined> {
+  async claimNextJob(workerId: string, runningHere: readonly string[]): Promise<ClaimedSceneJob | undefined> {
     const claimedAt = nowIso();
+    // The first sign of life goes by the database's clock, as every later one does: by this process's
+    // clock, or from before an outage that the statement waited out, a fresh claim could look abandoned.
     const result = await this.pool.query<SceneJobRow>(
       `WITH next_job AS (
          SELECT id
          FROM scene_jobs
          WHERE status = 'queued'
+           AND id <> ALL($4::uuid[])
          ORDER BY created_at ASC
          FOR UPDATE SKIP LOCKED
          LIMIT 1
@@ -776,8 +878,9 @@ class PostgresSceneJobStore implements SceneJobStore {
            started_at = COALESCE(jobs.started_at, $2::timestamptz),
            claimed_by = $1,
            claimed_at = $2::timestamptz,
-           heartbeat_at = $2::timestamptz,
-           progress = COALESCE(jobs.progress, '{}'::jsonb) || $3::jsonb
+           heartbeat_at = NOW(),
+           progress = COALESCE(jobs.progress, '{}'::jsonb) || $3::jsonb,
+           payload = jobs.payload || jsonb_build_object('starts', COALESCE((jobs.payload->>'starts')::numeric, 0) + 1)
        FROM next_job
        WHERE jobs.id = next_job.id
        RETURNING jobs.*`,
@@ -791,6 +894,7 @@ class PostgresSceneJobStore implements SceneJobStore {
           lastEventAt: claimedAt,
           lastEventType: "job_claimed",
         }),
+        runningHere,
       ]
     );
 
@@ -798,36 +902,63 @@ class PostgresSceneJobStore implements SceneJobStore {
     return row ? this.rowToStoredJob(row) : undefined;
   }
 
-  async updateProgress(id: string, patch: Partial<SceneJobProgress>): Promise<void> {
+  async updateProgress(id: string, patch: Partial<SceneJobProgress>, workerId: string): Promise<void> {
     const job = await this.getStoredJob(id);
     if (!job) return;
     const progress = mergeProgress(job.progress, patch, job.status);
     await this.pool.query(
       `UPDATE scene_jobs
        SET progress = $2::jsonb
-       WHERE id = $1`,
-      [id, JSON.stringify(progress)]
+       WHERE id = $1 AND (claimed_by IS NULL OR claimed_by = $3)`,
+      [id, JSON.stringify(progress), workerId]
     );
   }
 
-  async saveWorkflowCheckpoint(id: string, completedStepResults: TurnOutput[]): Promise<void> {
+  async saveWorkflowCheckpoint(id: string, completedStepResults: TurnOutput[], workerId?: string): Promise<boolean> {
     const job = await this.getStoredJob(id);
-    if (!job) return;
-    const payload = { ...job.payload, completedStepResults };
-    await this.pool.query(
+    if (!job) return false;
+    // The job has got on, and this run is the first start of what is left of it.
+    const payload: SceneJobPayload = { ...job.payload, completedStepResults, starts: 1 };
+    const result = await this.pool.query(
       `UPDATE scene_jobs
        SET payload = $2::jsonb
-       WHERE id = $1`,
-      [id, JSON.stringify(payload)]
+       WHERE id = $1 AND ($3::text IS NULL OR claimed_by IS NULL OR claimed_by = $3)`,
+      [id, JSON.stringify(payload), workerId ?? null]
     );
+    return (result.rowCount ?? 0) > 0;
   }
 
-  async heartbeatJob(id: string, workerId: string): Promise<void> {
-    await this.pool.query(
+  async heartbeatJob(id: string, workerId: string): Promise<JobStanding> {
+    const renewed = await this.pool.query(
       `UPDATE scene_jobs
        SET heartbeat_at = NOW()
        WHERE id = $1 AND claimed_by = $2 AND status = 'running'`,
       [id, workerId]
+    );
+    // Not the worker's in the table: when it is only back in the queue, its run goes on. That was left to the
+    // worker's next claim, and a worker makes none while its jobs take all its places: they stood as queued,
+    // and the first worker with a free place started them again.
+    if (!renewed.rowCount) {
+      await this.pool.query(
+        `UPDATE scene_jobs
+         SET status = 'running',
+             claimed_by = $2,
+             claimed_at = NOW(),
+             heartbeat_at = NOW(),
+             progress = COALESCE(progress, '{}'::jsonb) || $3::jsonb
+         WHERE id = $1 AND status = 'queued'`,
+        [id, workerId, JSON.stringify({ stage: "running", message: "Scene job running", lastEventAt: nowIso(), lastEventType: "job_claimed" })]
+      );
+    }
+    return jobStanding(await this.getStoredJob(id), workerId);
+  }
+
+  async noteWorkerStop(workerId: string, countsAs: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE scene_jobs
+       SET payload = payload || jsonb_build_object('starts', COALESCE((payload->>'starts')::numeric, 1) - 1 + $2::numeric)
+       WHERE claimed_by = $1 AND status = 'running'`,
+      [workerId, countsAs]
     );
   }
 
@@ -879,9 +1010,9 @@ class PostgresSceneJobStore implements SceneJobStore {
     return toPublicJob(job);
   }
 
-  async markCancelled(id: string, reason: string): Promise<void> {
+  async markCancelled(id: string, reason: string, workerId?: string): Promise<boolean> {
     const job = await this.getStoredJob(id);
-    if (!job) return;
+    if (!job) return false;
     const completedAt = nowIso();
     const progress = mergeProgress(job.progress, {
       stage: "cancelled",
@@ -890,15 +1021,17 @@ class PostgresSceneJobStore implements SceneJobStore {
       lastEventAt: completedAt,
       lastEventType: "job_cancelled",
     }, "cancelled");
-    await this.pool.query(
+    const result = await this.pool.query(
       `UPDATE scene_jobs
        SET status = 'cancelled',
+           claimed_by = COALESCE($5::text, claimed_by),
            completed_at = $2::timestamptz,
            error = $3,
            progress = $4::jsonb
-       WHERE id = $1`,
-      [id, completedAt, reason, JSON.stringify(progress)]
+       WHERE id = $1 AND ($5::text IS NULL OR claimed_by IS NULL OR claimed_by = $5)`,
+      [id, completedAt, reason, JSON.stringify(progress), workerId ?? null]
     );
+    return (result.rowCount ?? 0) > 0;
   }
 
   async deleteJob(id: string): Promise<boolean> {
@@ -916,8 +1049,9 @@ class PostgresSceneJobStore implements SceneJobStore {
 
   async completeJob(
     id: string,
-    result: { response: string; toolCallsExecuted: number; blocked: boolean; performance?: TurnPerformanceMetrics }
-  ): Promise<void> {
+    result: { response: string; toolCallsExecuted: number; blocked: boolean; performance?: TurnPerformanceMetrics },
+    workerId?: string
+  ): Promise<boolean> {
     const completedAt = nowIso();
     const status: JobStatus = result.blocked ? "failed" : "completed";
     const current = await this.getStoredJob(id);
@@ -928,9 +1062,10 @@ class PostgresSceneJobStore implements SceneJobStore {
       lastEventAt: completedAt,
       lastEventType: result.blocked ? "job_failed" : "job_completed",
     }, status);
-    await this.pool.query(
+    const update = await this.pool.query(
       `UPDATE scene_jobs
        SET status = $2,
+           claimed_by = COALESCE($10::text, claimed_by),
            completed_at = $3::timestamptz,
            response = $4,
            tool_calls_executed = $5,
@@ -938,7 +1073,7 @@ class PostgresSceneJobStore implements SceneJobStore {
            performance = $7::jsonb,
            error = $8,
            progress = $9::jsonb
-       WHERE id = $1`,
+       WHERE id = $1 AND ($10::text IS NULL OR claimed_by IS NULL OR claimed_by = $10)`,
       [
         id,
         status,
@@ -949,11 +1084,13 @@ class PostgresSceneJobStore implements SceneJobStore {
         result.performance ? JSON.stringify(result.performance) : null,
         result.blocked ? "Scene job was blocked by guardrails" : null,
         JSON.stringify(progress),
+        workerId ?? null,
       ]
     );
+    return (update.rowCount ?? 0) > 0;
   }
 
-  async failJob(id: string, error: string): Promise<void> {
+  async failJob(id: string, error: string, workerId?: string): Promise<boolean> {
     const completedAt = nowIso();
     const current = await this.getStoredJob(id);
     const progress = mergeProgress(current?.progress ?? defaultProgress("failed"), {
@@ -963,19 +1100,33 @@ class PostgresSceneJobStore implements SceneJobStore {
       lastEventAt: completedAt,
       lastEventType: "job_failed",
     }, "failed");
-    await this.pool.query(
+    const result = await this.pool.query(
       `UPDATE scene_jobs
        SET status = 'failed',
+           claimed_by = COALESCE($5::text, claimed_by),
            completed_at = $2::timestamptz,
            error = $3,
            progress = $4::jsonb
-       WHERE id = $1`,
-      [id, completedAt, error, JSON.stringify(progress)]
+       WHERE id = $1 AND ($5::text IS NULL OR claimed_by IS NULL OR claimed_by = $5)`,
+      [id, completedAt, error, JSON.stringify(progress), workerId ?? null]
     );
+    return (result.rowCount ?? 0) > 0;
   }
 
-  async recoverStaleJobs(staleMs: number): Promise<number> {
-    const staleIntervalSeconds = Math.max(1, Math.ceil(staleMs / 1000));
+  async hasStaleJobs(staleMs: number): Promise<boolean> {
+    const result = await this.pool.query(
+      `SELECT 1
+       FROM scene_jobs
+       WHERE status IN ('running', 'cancelling')
+         AND heartbeat_at < NOW() - ($1 * INTERVAL '1 second')
+       LIMIT 1`,
+      [staleSeconds(staleMs)]
+    );
+    return result.rows.length > 0;
+  }
+
+  async recoverStaleJobs(runningHere: readonly string[], staleMs: number): Promise<number> {
+    const staleIntervalSeconds = staleSeconds(staleMs);
     const recoveredRunning = await this.pool.query(
       `UPDATE scene_jobs
        SET status = 'queued',
@@ -985,9 +1136,12 @@ class PostgresSceneJobStore implements SceneJobStore {
            progress = COALESCE(progress, '{}'::jsonb) || $2::jsonb
        WHERE status = 'running'
          AND heartbeat_at IS NOT NULL
-         AND heartbeat_at < NOW() - ($1 * INTERVAL '1 second')`,
-      [staleIntervalSeconds, JSON.stringify({ message: "Recovered stale worker lease", stage: "queued", lastEventAt: nowIso(), lastEventType: "job_recovered" })]
+         AND heartbeat_at < NOW() - ($1 * INTERVAL '1 second')
+         AND id <> ALL($3::uuid[])`,
+      [staleIntervalSeconds, JSON.stringify({ message: "Recovered stale worker lease", stage: "queued", lastEventAt: nowIso(), lastEventType: "job_recovered" }), runningHere]
     );
+    // The caller's own are not left out here: this starts nothing again, and it ends a job whose run
+    // does not stop when it is told to.
     const recoveredCancelling = await this.pool.query(
       `UPDATE scene_jobs
        SET status = 'cancelled',
@@ -1043,6 +1197,15 @@ class PostgresSceneJobStore implements SceneJobStore {
   }
 }
 
+function jobStanding(job: StoredSceneJob | undefined, workerId: string): JobStanding {
+  if (!job || (job.claimedBy !== undefined && job.claimedBy !== workerId)) return "taken over";
+  return job.status === "cancelling" || job.status === "cancelled" ? "cancelled" : "running";
+}
+
+function staleSeconds(staleMs: number): number {
+  return Math.max(1, Math.ceil(staleMs / 1000));
+}
+
 function normalizePayload(value: unknown): SceneJobPayload {
   if (!value || typeof value !== "object") {
     return { definitionType: "scene", task: "", turnTimeoutMs: 900_000 };
@@ -1080,6 +1243,7 @@ function normalizePayload(value: unknown): SceneJobPayload {
     ...(isPrincipalKind(payload.principal) ? { principal: payload.principal } : {}),
     ...(typeof payload.scheduleId === "string" && payload.scheduleId ? { scheduleId: payload.scheduleId } : {}),
     ...(typeof payload.requestedByRole === "string" && payload.requestedByRole ? { requestedByRole: payload.requestedByRole } : {}),
+    ...(typeof payload.starts === "number" ? { starts: payload.starts } : {}),
     // B31 resumable-workflow checkpoint: MUST round-trip through the Postgres jsonb read
     // path or resume silently never happens (the field is written by saveWorkflowCheckpoint
     // but would otherwise be stripped here). Keep only entries with the TurnOutput shape

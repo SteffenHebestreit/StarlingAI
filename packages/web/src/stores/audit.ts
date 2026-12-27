@@ -40,7 +40,8 @@ export const useAuditStore = defineStore("audit", () => {
 
   watch(() => gateway.connected, (connected) => {
     if (connected) {
-      void subscribe();
+      // Asked again with the next connection, and by the Audit Log.
+      subscribe().catch(() => undefined);
       return;
     }
     subscribed.value = false;

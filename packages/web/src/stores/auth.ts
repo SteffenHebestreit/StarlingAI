@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { gatewayRestBaseUrl, useGatewayStore } from "@/stores/gateway";
+import { useNotificationStore } from "@/stores/notifications";
 
 export type AuthRole = "operator" | "viewer" | "admin";
 
@@ -61,6 +62,8 @@ export const useAuthStore = defineStore("auth", () => {
     gateway.disconnect();
     gateway.token = "";
     currentUser.value = null;
+    // What stands in the corner was for them, a message of theirs that did not go out included.
+    useNotificationStore().clear();
     try { localStorage.removeItem("gc_token"); } catch { /* non-fatal */ }
   }
 

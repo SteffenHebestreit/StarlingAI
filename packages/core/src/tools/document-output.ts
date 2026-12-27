@@ -1,9 +1,11 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { PDFDocument, StandardFonts, type PDFFont, rgb } from "pdf-lib";
 import { childLogger } from "../logger.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
+import { holdsRedactionMark } from "../config/credential-fields.js";
 import { overwriteGuard, resolveWorkspaceWritePath } from "./workspace-path.js";
+import { markWrittenNote, replacesSecretByMark, secretReplacedRefusal } from "./redaction-mark.js";
 import { extensionNote, withRequiredExtension } from "./output-extension.js";
 import { inlineLocalImagesInHtml, inlineLocalImagesInMarkdown } from "./inline-images.js";
 
@@ -91,6 +93,9 @@ registerTool({
 
     const overwriteError = await overwriteGuard(resolvedOutput.resolved, resolvedOutput.relativePath, overwrite);
     if (overwriteError) return fail(overwriteError);
+    if (holdsRedactionMark(content) && replacesSecretByMark(await readFile(resolvedOutput.resolved, "utf8").catch(() => ""), content)) {
+      return fail(secretReplacedRefusal(resolvedOutput.relativePath));
+    }
 
     const rendered = renderDocument({ title, content, format });
     // Inline co-located local images as data URIs so an illustrated paper/report
@@ -113,7 +118,7 @@ registerTool({
 
     return {
       success: true,
-      output: `Document saved to ${resolvedOutput.relativePath} as ${format}.${resolvedOutput.note}`,
+      output: `Document saved to ${resolvedOutput.relativePath} as ${format}.${resolvedOutput.note}${markWrittenNote(content)}`,
       metadata: {
         artifactKind: "document",
         outputPath: resolvedOutput.relativePath,

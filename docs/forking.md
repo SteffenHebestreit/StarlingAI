@@ -39,7 +39,9 @@ list, and two forks of this repo never collide with each other:
 | Config shard | `config/<zone>/<NN>-<slug>[-topic].jsonc` |
 | Workspace overlay | `workspace/<kind>/<NN>-<slug>[-topic].jsonc` |
 | Grouped config | `config/<slug>/…`, `workspace/<slug>/…` |
+| Avatars | `packages/web/public/avatars/<name>/` (upstream ships none, see [avatar.md](avatar.md)) |
 | Compose overlay | `docker-compose.<slug>.yml` |
+| Fork documentation | `docs/<slug>/…` |
 | Anything else at the repo root | declare it in `product.json` `rootAllowlist` |
 
 **Numbered shards: upstream reserves `00`–`59`; forks use `60`–`99`.** This is
@@ -63,48 +65,112 @@ node scripts/check-upstream.mjs --remote upstream --strict
 It reports **surface drift**: upstream files your fork modified or deleted (drive
 this to zero) and shards numbered below the fork range.
 
+`pnpm docs:reference` keeps the generated `docs/reference/` upstream's: the config
+fields your own extension code reads are counted for `config:audit-flags --strict`,
+but listed in `docs/<slug>/reference/config-flags.md`, so your code never changes
+upstream's `config-flags.md` (and never conflicts with it on a sync).
+
 ## Step by step
 
 ### 1. Fork and rename
 
 Fork the repo, then commit a `product.json` at the repo root:
 
-```jsonc
+```json
 {
   "name": "MFA-AI",
   "slug": "mfa-ai",
   "tagline": "Medizinische Fachangestellte",
   "stateDirName": ".mfa-ai",
-  "configFileName": "mfa-ai.json",
   "envPrefix": "MFA_AI",
-  "legacyStateDirNames": [".starlingai"],   // read fallbacks after the rename
+  "legacyStateDirNames": [".starlingai"],
   "legacyEnvPrefixes": ["STARLINGAI"],
   "theme": { "accent": "sky" }
 }
 ```
+
+It is plain JSON: with a comment in it no agent process starts. The two `legacy…`
+lists carry over little: variables under the old prefix still count, but of the
+state only the avatar and the plugins are still found under the old folder name.
+Accounts, schedules, memory, skills and the rest are read under the new name alone,
+so an installation that has already run has to rename its state folders before its
+first start with this file. For the Docker stack see below. Without Docker they are
+the `.starlingai` in the workspace, in your home directory and in the folder the
+gateway is started from.
 
 Upstream ships no `product.json` (defaults apply), so this file never
 conflicts. Everything follows it: config resolution, state directories,
 `<PREFIX>_*` env vars, startup banners, MCP/A2A agent cards, document
 metadata, and `GET /api/product` for the web shell.
 
-A fork that adds its own repo-root files or runtime directories can declare
-them in `product.json` too, so `pnpm check`'s root-layout gate passes without
-editing the upstream script:
+The shipped Docker stack does not hand it to the gateway, whose image holds no
+`product.json`: there it goes by StarlingAI's name and state folder, and
+`requiredExtensions` holds nobody back. Name the file of the mounted checkout in
+your own `docker-compose.override.yml`, which every launcher loads:
 
-```jsonc
+```yaml
+services:
+  gateway:
+    environment: &product
+      - SAI_PRODUCT_FILE=/workspace/product.json
+  harness-lab:
+    environment: *product
+```
+
+The second entry is for the nightly [harness lab](harness-lab.md#nightly-runs), which
+works on the gateway's state but does not get what an override gives the gateway:
+it would file its proposals in the old folder, where the dashboard does not look.
+The entry starts no lab where there is none.
+
+**A Docker stack that has already run** keeps its accounts, schedules, memory and
+skills in `workspace/.starlingai`. (One that last ran with a version before v0.49.0
+needs one start without the override first: that start gathers each account's own
+memory and skills there.) From its first start with this override the gateway looks
+for them in `workspace/.mfa-ai` only. Without the folder renamed, the schedules no
+longer run, memory and skills are empty, everybody who signs in by single sign-on
+gets a new, empty account, and somebody whose account was retired is let in again. So
+before that start:
+
+```bash
+pnpm sai stop
+# Only if workspace/.mfa-ai is there already:
+mv workspace/.mfa-ai workspace/.starlingai/set-aside
+# In any case:
+mv workspace/.starlingai workspace/.mfa-ai
+# Only after the first mv, for the .gitignore described below:
+mv workspace/.mfa-ai/set-aside/.gitignore workspace/.mfa-ai/
+```
+
+Where `workspace/.mfa-ai` is there already, the second `mv` alone would put the old
+folder inside it, without an error, and the gateway would not find it. If `set-aside`
+is not empty in the end, the gateway has already run under the new name, and what it
+wrote then lies in there. It no longer reads that: see whether you need any of it
+before you delete it. Until then leave it where it is, because under another name in
+`workspace/` the agents' file tools can read it. On Linux the old folder belongs to
+root: put `sudo` before each `mv`. The `.starlingai` at the root of the checkout stays
+as it is, because `docker-compose.yml` names it for the credential store and the audit
+log.
+
+Before your next commit, see that the renamed folder has the `.gitignore` described
+below. The one at the root of the checkout covers `.starlingai` alone, so without its
+own the accounts and the agents' memory are open to a commit.
+
+A fork that adds its own repo-root files or runtime directories can declare
+them in `product.json` too, beside the fields above, so `pnpm check`'s
+root-layout gate passes without editing the upstream script. Nested paths work
+too: a folder such as `scripts/myfork` keeps your tooling out of upstream's
+`scripts/`.
+
+```json
 {
-  // ...identity fields above...
   "rootAllowlist": {
     "files": ["DEVPLAN.md", "docker-compose.myfork.yml"],
-    // Nested paths work too — the natural home for fork repo tooling, so your
-    // scripts don't have to live in upstream's scripts/.
     "directories": ["uploads", "scripts/myfork"]
   }
 }
 ```
 
-Three upstream files forks reliably get wrong, and what to do instead:
+What forks reliably get wrong, and what to do instead:
 
 - **`.env.example`** — upstream appends to it at EOF, so a fork that adds its own
   vars conflicts on almost every sync. Nothing parses this file (`.env` is written
@@ -112,8 +178,15 @@ Three upstream files forks reliably get wrong, and what to do instead:
   `.env` only), so ship a fork-owned `<slug>.env.example` and declare it in
   `rootAllowlist.files`.
 - **Root `.gitignore`** — upstream-owned. To ignore your renamed state directory,
-  commit a *self-ignoring* `<stateDirName>/.gitignore` containing `*` and
-  `!.gitignore` instead of editing the root file.
+  commit a *self-ignoring* `.gitignore` containing `*` and `!.gitignore` instead of
+  editing the root file. It covers only the folder it is in, so put one into
+  `<stateDirName>/` and one into `workspace/<stateDirName>/`, and if you use
+  `pnpm gateway:dev`, into the same two under `packages/core/`.
+- **`configFileName`** — leave it out of `product.json`. The build would write the
+  compiled configuration under that name, with the keys of your `*.local.jsonc`
+  shards in it, while Compose, the gateway image, the launchers and the root
+  `.gitignore` all name `starlingai.json`: the stack would have no configuration to
+  start with, and the file would be open to a commit.
 - **`pnpm-lock.yaml`** — generated; never hand-merge it. Upstream marks it
   `-merge` in `.gitattributes`, so resolve conflicts by regenerating:
   `git checkout --theirs pnpm-lock.yaml && pnpm install`.
@@ -124,7 +197,7 @@ Don't delete upstream tool files — deletions are the worst rebase-conflict
 source. Disable them in your config instead:
 
 ```jsonc
-// mfa-ai.json
+// config/tooling/60-mfa-ai.jsonc
 { "tools": { "disabledGroups": ["pentest", "infrastructure"], "disabledTools": [] } }
 ```
 
@@ -153,6 +226,11 @@ deleted after every `config/` + `workspace/` shard has merged and before the
 schema runs, so a section emptied this way falls back to its default, and a path
 that matches nothing is a warning rather than a failed boot (upstream may rename
 or drop it later without breaking your fork).
+
+Keep every removal of your fork in this one list. Shards merge objects key by
+key, but a list (like a string) from a later shard replaces the earlier one
+whole: a second `configRemovals` in another shard of yours replaces the first,
+and everything the first removed is back, without a word.
 
 ### 3. Add your domain backend as a core extension
 
@@ -225,18 +303,18 @@ Notes:
   the call. A refusal is audited as `tool_call_refused` with the tool, the role
   and your extension's name, never the arguments. A check inside `execute()`
   runs only after the person approved the call; put role checks in the hook or
-  in `refuse`. The hook runs in the processes that load extensions: the gateway
-  and its embedded scene worker. A standalone scene worker
-  (`scene-worker-main.ts`) loads none, so neither your tools nor your hook
-  exist there. It declares your roles, though, and registers your
-  `authProvider` when you declare one, and nothing else of your extension, so a
-  job of an account holding one of your roles runs there with that role; if your
-  module does not import there or its manifest is refused, your roles are not
-  declared there either, and those jobs fail. To read the roles it imports your
-  module, so its top-level code runs there too (`boot` does not): keep work out
-  of it, and make your `authProvider`'s `getUserById` answer without `boot`. A hook that is not a function refuses every
-  call, and a tool whose `refuse` is not a function is not registered. Both
-  are logged at boot, and the extension still loads, with its roles.
+  in `refuse`. The hook runs in every process that loads extensions: the
+  gateway with its embedded scene worker, a standalone scene worker
+  (`scene-worker-main.ts`) and the MCP stdio server. A standalone worker runs
+  jobs with everything your extension declares, your tools, hooks, roles and
+  `authProvider`, and runs your `boot` too. `ctx.host` names the process
+  (`"gateway"`, `"scene-worker"`, `"mcp-stdio"`, or `"cli"` for a developer
+  script): leave what must happen only once, such as timers, imports and
+  migrations, to the gateway. If your extension does not load there, your roles
+  are not declared there and the jobs of accounts holding one fail. A hook that
+  is not a function refuses every call, and a tool whose `refuse` is not a
+  function is not registered. Both are logged at boot, and the extension still
+  loads, with its roles.
 - A tool's `effect` block (ADR-005) is honoured like a built-in's, so an
   irreversible external mutation falls under `guardrails.effectContracts`.
 - A failing extension is logged + audited and skipped; it cannot take the
@@ -269,11 +347,12 @@ Notes:
   needs along with `chat.send`: `session.create`, `chat.cancel` (Stop) and the
   answers a turn waits for, `approval.respond`, `input.respond` and
   `userInput.respond` / `userInput.hold` / `userInput.preview`. A turn's
-  approvals and questions go to the socket that started it, so without these
-  its turns cannot be stopped and every approval waits until it times out and
-  is denied. For the same reason `approval.respond` answers only the approvals
-  of turns started on the caller's own connection: limiting it to a sign-off
-  role does not route other users' approvals to that role. A role that may call
+  approvals and questions go to the person who sent the message, on any of
+  their pages, so without these its turns cannot be stopped and every approval
+  waits until it times out and is denied. For the same reason
+  `approval.respond` answers only what the caller's own chats and messages ask
+  (an admin may answer for others): limiting it to a sign-off role does not
+  route other users' approvals to that role. A role that may call
   `chat.send` may also use its inline overrides (`--agent`, `--iter`,
   `--timeout`, `--effort`, `/run`, `/job`); only `--auto` has a floor of its
   own (`gateway.overrides.autoApproveMinRole`, rank-based like the default).
@@ -291,7 +370,7 @@ Notes:
 - `denyRoles: [...]` refuses the listed roles with 403 and passes everyone
   else on, callers without a token included. Use it to keep a low role off a
   whole prefix without breaking what sits under it: public routes
-  (`/api/product`, `/api/auth/mode`, the OIDC callback), routes that take
+  (`/api/product`, `/api/avatar/*`, `/api/auth/mode`, the OIDC callback), routes that take
   `?token=` or a cookie (served sites, the live-app proxy), and routes that take
   a scoped capability token. It checks every session token a request presents
   (Authorization header, `?token=`, the served-site cookies), so moving the
@@ -469,6 +548,8 @@ region) go in `shellComponents`: the app shell keeps them mounted whatever
 page is open, each behind its own error boundary — see
 [the web extensions README](../packages/web/src/extensions/README.md).
 Branding (name/tagline/accent) comes from `GET /api/product` automatically.
+A page of yours can show the core's orb (`components/OrbCanvas.vue`), or an
+avatar in its place ([avatar.md](avatar.md)).
 
 ### 5. Add workspace content
 
@@ -488,6 +569,78 @@ Numbering a fork overlay inside upstream's `00`–`59` range is the classic
 mistake: it loads *before* upstream's own higher-numbered overlays, so any
 entry it means to override is silently overridden right back and the
 customisation appears to do nothing.
+
+**Main-assistant instructions.** Don't set `agents.mainAssistant.customInstructions`
+in your fork: it is one string, so your shard's string replaces upstream's whole
+text, and your fork misses every later change upstream makes to it. Add a
+section to `agents.mainAssistant.customInstructionSections` instead, an object
+keyed by section id that shards merge key by key:
+
+```jsonc
+// workspace/agents/60-<slug>-instructions.jsonc, or a shard of yours under config/
+{
+  "agents": {
+    "mainAssistant": {
+      "customInstructionSections": {
+        "60-<slug>-citations": { "text": "Name the file and the page of every figure you report." }
+      }
+    }
+  }
+}
+```
+
+- The orchestrator's prompt shows them under its "## Main Assistant Custom
+  Instructions" heading: `customInstructions` first, then every section, a blank
+  line between, sorted by id in code point order (`-` before `_`, digits before
+  letters). With no section, the prompt is byte for byte what it was.
+- An id is 1 to 64 lowercase letters, digits, `-` and `_`, the first a letter or
+  digit. Upstream names its sections `<NN>-<topic>` with `NN` from `00` to `59`;
+  name yours `<NN>-<slug>-<topic>` with `NN` from `60` to `99`, so they sort
+  after upstream's and no future upstream id is ever one of yours. Nothing
+  enforces the ranges.
+- A later shard that gives an id a text replaces that section's text, and an
+  empty text (`{ "text": "" }`) turns the section off.
+- Every `config/` shard merges before every `workspace/` shard, whatever its
+  number. A shard of yours under `config/` can add a section, but a section
+  upstream ships under `workspace/` keeps its text against it. To replace an
+  upstream section, remove it and add one of your own: the removal goes into
+  your fork's one `configRemovals` list (see step 2), never into a second one.
+
+  ```jsonc
+  // config/tooling/60-<slug>.jsonc: the shard that holds your configRemovals
+  {
+    "configRemovals": [
+      "subAgents.pentest_coordinator",
+      "agents.mainAssistant.customInstructionSections.10-<topic>"
+    ],
+    "agents": { "mainAssistant": { "customInstructionSections": {
+      "60-<slug>-<topic>": { "text": "Your version of that rule." }
+    } } }
+  }
+  ```
+
+- The config is refused (the gateway does not boot, a reload keeps the config
+  it has, `swarm_validate` reports it) when an id is outside the pattern,
+  when a text has more than 8000 characters, more than 32 sections are on, or
+  the sections that are on have more than 24000 characters together
+  (`customInstructions` keeps its own limit of 16000), and when a text holds a
+  Markdown heading line (one that starts with `#` and then a space, a tab or
+  another `#`) or `## Swarm Rules` or `## Proactive Memory` anywhere: the
+  prompt is cut at its headings. A section that is off counts toward no limit.
+  Each message names the section.
+- They reach what `customInstructions` reaches: the orchestrator's prompt (and
+  a forced final answer unless `orchestration.leanSynthesisPrompt` is on), not
+  sub-agents, temporary agents, the receptionist or a session started with a
+  prompt of its own. A session's debug export carries them with that prompt.
+- The harness lab proposes edits to `customInstructions` only. Every arm keeps
+  your sections as they are, and its editors are not shown them.
+- The config assistant does not change a section whose id ends in a credential
+  word (`secret`, `password`, `token`, `apikey`, `credential`, …): it treats
+  that path as protected.
+- A core without this setting (StarlingAI v0.54.0 and older) drops the key
+  without a warning.
+- Sections only add. Dropping one rule from upstream's `customInstructions`
+  still means replacing the whole string.
 
 ### 6. Heavy capabilities: run them as services, not code
 
@@ -522,8 +675,13 @@ Then, whenever you want upstream's latest:
 ```bash
 pnpm upstream:check --fetch --remote upstream   # drift report (exit 1 = commit drift)
 git rebase upstream/develop                      # conflict-free if you stayed on fork-owned surfaces
+pnpm docs:reference                              # write the reference docs again and commit what changed
 pnpm -r check && pnpm build                       # verify
 ```
+
+`docs/<slug>/reference/config-flags.md` names lines of upstream's files, so it changes with them, and CI
+compares it with the sources. If your fork had its own flags in `docs/reference/config-flags.md`, take
+upstream's version of that file first and then run the command.
 
 The report covers two independent things. **Commit drift** is how far the
 histories have diverged. **Surface drift** is the list of upstream-shipped files
@@ -544,4 +702,7 @@ cron-friendly (schedule it as a job and alert on a non-zero exit).
    convention), audit events (enforced: `mfa.*`), routes (`/api/mfa/*`),
    web paths (`/mfa/*`).
 4. **Workspace overlays over prompt edits** — override agent prompts with a
-   higher-numbered JSONC file, don't edit upstream's.
+   higher-numbered JSONC file, don't edit upstream's. For the main assistant,
+   add an instruction section (`agents.mainAssistant.customInstructionSections`)
+   instead of setting `customInstructions`, a string that would replace
+   upstream's whole text.

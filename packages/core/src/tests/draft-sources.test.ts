@@ -6,7 +6,8 @@ import {
   prependUrlNotFetchedCaveat,
 } from "../agent/citation-honesty.js";
 import { buildCalculationDelegation, CALCULATION_CALL_ID_PREFIX } from "../agent/calculation-guard.js";
-import { calculationInputs, conversationBefore, draftSources } from "../agent/draft-sources.js";
+import { calculationInputs, conversationBefore, draftSources, givenBefore } from "../agent/draft-sources.js";
+import { formatPlanStepResult, PLAN_CLOSING_ALL_RAN, PLAN_RESULTS_HEADING } from "../agent/runtime-evidence-dump.js";
 
 const said = (role: string, content: unknown, more: Record<string, unknown> = {}) => ({ role, content, ...more });
 const frame = (agent: string, report: string) => `Delegated result from ${agent} — TASK COMPLETED.\nIMPORTANT: Relay ALL specific details.\nObserved evidence:\n[${agent}]: ${report}`;
@@ -104,6 +105,19 @@ describe("what was said before the question", () => {
     expect(conversationBefore([...sourced, ...history])).toContain("Returned by calculator: 1.153,54 €");
   });
 
+  it("nor when a follow-up of that turn stands behind it", () => {
+    const history = [
+      said("user", "Was kostet mich das bei Ionity?"),
+      said("assistant", "", order("Ionity 0,79 €/kWh")),
+      said("tool", frame("calculator", "1.884,31 €: × 0,79 €/kWh"), ran("calculator")),
+      said("assistant", prependUnverifiedSourceCaveat("Im Jahr 1.884,31 €.", "Was kostet das?")),
+      said("assistant", "Erinnerung: Du wolltest den Tarif vergleichen."),
+      said("user", "Und bei 15.000 km?"),
+    ];
+    expect(conversationBefore(history)).toBe("User: Was kostet mich das bei Ionity?\n\nAssistant: Erinnerung: Du wolltest den Tarif vergleichen.");
+    expect(givenBefore(history)).toBe("User: Was kostet mich das bei Ionity?");
+  });
+
   it("nor a draft of the same turn, saved bare when the person wrote again", () => {
     expect(conversationBefore([
       said("user", "Pfand in Dänemark?"),
@@ -151,6 +165,32 @@ describe("what was said before the question", () => {
     const digest = "[EARLIER CONVERSATION] The person's loan: 245.000 €.";
     expect(conversationBefore([said("user", "Rate?"), said("assistant", "1.153,54 €"), said("user", "Und bei 4 %?")], digest)).toBe(`${digest}\n\nUser: Rate?\n\nAssistant: 1.153,54 €`);
     expect(conversationBefore([said("user", "Und bei 4 %?")], digest)).toBe(digest);
+  });
+});
+
+describe("what the figures of the next answer can be worked out from", () => {
+  it("is what the person wrote and the calculator returned to it, and nothing the assistant wrote itself", () => {
+    expect(givenBefore([
+      said("user", "280.000 € zu 3,6 %?"),
+      said("assistant", "", order("Rate")),
+      said("tool", frame("calculator", "Rate: 1.306,67 €"), ran("calculator")),
+      said("assistant", "1.306,67 €. Bis zum Ende zahlst du 94.000 € Zinsen."),
+      said("user", "Und bei 4,1 %?"),
+      said("user", "[USER STEERING — sent mid-turn] Follow it.\n- Mit 5.000 € Sondertilgung.", { metadata: { midTurn: true, midTurnSource: "user", steering: [{ id: "s1", text: "Mit 5.000 € Sondertilgung." }] } }),
+      said("assistant", prependUnverifiedSourceCaveat("Rund 1.423 € im Monat.", "Und bei 4,1 %?")),
+      said("user", "Wie viel mehr ist das?"),
+      said("tool", frame("calculator", "Mehr: 116,66 €"), ran("calculator")),
+    ])).toBe("User: 280.000 € zu 3,6 %?\n\nReturned by calculator: Rate: 1.306,67 €\n\nUser: Und bei 4,1 %?\n\nUser: Mit 5.000 € Sondertilgung.");
+  });
+
+  it.each<[string, string, Record<string, unknown>]>([
+    ["the report of a plan, with the line of its step", `Plan: 1/1 step(s) completed.\n\n${PLAN_RESULTS_HEADING}\n\n${formatPlanStepResult("s1", "Zinsen bei rund 1.423 € Rate", "94.000 € Zinsen")}\n\n${PLAN_CLOSING_ALL_RAN}`, { planExecution: true, calculatorRan: true, nestedCalls: [{ agentName: "calculator" }] }],
+    ["what was recalled from another chat", "Rund 1.423 € im Monat.", { recallIntent: "facts" }],
+    ["another specialist's report", "Bei 1.423 € im Monat lohnt sich das.", ran("researcher").metadata],
+  ])("nor %s: the assistant's words come back in it", (_what, content, metadata) => {
+    const history = [said("user", "280.000 € zu 4,1 %?"), said("tool", content, { metadata }), said("assistant", "Ich habe es geprüft."), said("user", "Wie viel mehr ist das?")];
+    expect(givenBefore(history)).toBe("User: 280.000 € zu 4,1 %?");
+    expect(conversationBefore(history)).toContain("1.423 €");
   });
 });
 

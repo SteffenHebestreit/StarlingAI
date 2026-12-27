@@ -1,5 +1,6 @@
 import { getCredential, setCredential, deleteCredential, listCredentialNames } from "./store.js";
 import { getConfig } from "../config/loader.js";
+import { holdsRedactionMark } from "../config/credential-fields.js";
 import {
   JobConfigSchema,
   type JobConfig,
@@ -100,6 +101,9 @@ export function saveJobDefinition(name: string, input: JobInput): void {
     throw new Error("Job name must only contain letters, numbers, underscores, and hyphens");
   }
   const normalized = JobConfigSchema.parse(input);
+  if (getApiWebhookKeys(normalized).some(holdsRedactionMark)) {
+    throw new Error("a trigger's webhookKey is the mark of a secret that was cut out, not a key (enter the key, or a $ENV_VAR reference)");
+  }
   setCredential(JOB_DEFINITION_KEY(name), JSON.stringify(normalized));
   log.info({ name }, "Job saved to store");
 }
@@ -119,11 +123,12 @@ export function resolveJobSteps(job: Pick<JobSummary, "name" | "params" | "steps
   return job.steps.map((step, index) => resolveStep(step, index, mergedJobParams));
 }
 
-export function getApiWebhookKeys(job: JobSummary): string[] {
+/** The webhook keys of a job's `api` triggers. One too short to open anything is none; a `$NAME` counts whatever its length. */
+export function getApiWebhookKeys(job: Pick<JobSummary, "triggers">): string[] {
   return (job.triggers ?? [])
     .filter((trigger): trigger is Extract<JobTriggerConfig, { type: "api" }> => trigger.type === "api")
     .map((trigger) => trigger.webhookKey)
-    .filter((key): key is string => typeof key === "string" && key.length >= 16);
+    .filter((key): key is string => typeof key === "string" && (key.startsWith("$") || key.length >= 16));
 }
 
 export function getCronTriggers(job: JobSummary): Array<{ key: string; expression: string; timeZone?: string; params?: Record<string, string> }> {

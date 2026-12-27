@@ -136,6 +136,8 @@ async function runPostgres(
     connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
     idleTimeoutMillis: 5_000,
   });
+  // The pool lives for this one query; a connection the server drops meanwhile must not end the process.
+  pool.on("error", (err) => log.warn({ err }, "sql tool pool lost its connection"));
 
   try {
     const t0 = Date.now();

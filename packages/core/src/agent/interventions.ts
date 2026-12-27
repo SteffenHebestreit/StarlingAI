@@ -41,6 +41,8 @@ export interface ToolInterventionInput {
   malformedArguments?: boolean;
   outputBlocked?: boolean;
   repeatedIdenticalOutput?: boolean;
+  /** The call was put back before it did anything, by a question of the tool's or a changed wish of the person's (ToolResult metadata `heldBack`). */
+  heldBack?: boolean;
 }
 
 export function classifyToolIntervention(input: ToolInterventionInput): InterventionNotice | null {
@@ -80,6 +82,11 @@ export function classifyToolIntervention(input: ToolInterventionInput): Interven
       actions: DEFAULT_ACTIONS,
     };
   }
+
+  // Nothing to step in for: the call is made again as they want it.
+  if (input.heldBack) return null;
+  // Nor here: they stopped the run that asked.
+  if (!input.success && /approval was withdrawn/i.test(normalizedError)) return null;
 
   if (!input.success) {
     if (/(approval|denied by user|requires human approval|no approval channel)/i.test(normalizedError)) {

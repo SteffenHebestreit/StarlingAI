@@ -1,0 +1,75 @@
+import { expect, it } from "vitest";
+import { figureInWords } from "./figureWords";
+
+it.each([
+  ["de", "0", "null"],
+  ["de", "3,5", "drei Komma fünf"],
+  ["de", "3,14", "drei Komma eins vier"],
+  ["de", "1.250", "eintausendzweihundertfünfzig"],
+  ["de", "1.250,5", "eintausendzweihundertfünfzig Komma fünf"],
+  ["de", "3.500.000", "drei Millionen fünfhunderttausend"],
+  ["de", "1998", "neunzehnhundertachtundneunzig"],
+  ["de", "1900", "neunzehnhundert"],
+  ["de", "1848", "achtzehnhundertachtundvierzig"],
+  ["de", "1100", "elfhundert"],
+  ["de", "1.998", "eintausendneunhundertachtundneunzig"],
+  ["de", "2026", "zweitausendsechsundzwanzig"],
+  ["de", "14:30", "vierzehn Uhr dreißig"],
+  ["de", "9:00", "neun Uhr"],
+  ["de", "00:15", "null Uhr fünfzehn"],
+  ["de", "0171", "null eins sieben eins"],
+  ["de", "14:30:15", "vierzehn Uhr dreißig fünfzehn"],
+  // Not a thousand, nor a year.
+  ["de", "3.5.1", "drei Punkt fünf Punkt eins"],
+  ["de", "10.0.120", "zehn Punkt null Punkt einhundertzwanzig"],
+  ["de", "1050", "eintausendfünfzig"],
+  ["de", "4.0", "vier Punkt null"],
+  ["de", "1250,5", "eintausendzweihundertfünfzig Komma fünf"],
+  ["en", "1250.5", "one thousand two hundred fifty point five"],
+  ["en", "42", "forty two"],
+  ["en", "3.14", "three point one four"],
+  ["en", "0.5", "zero point five"],
+  ["en", "1,250", "one thousand two hundred fifty"],
+  ["en", "2,500,000,000", "two billion five hundred million"],
+  ["en", "1998", "nineteen ninety eight"],
+  ["en", "1776", "seventeen seventy six"],
+  ["en", "1500", "fifteen hundred"],
+  ["en", "1066", "one thousand sixty six"],
+  ["en", "4711", "four thousand seven hundred eleven"],
+  ["en", "1905", "nineteen oh five"],
+  ["en", "1900", "nineteen hundred"],
+  ["en", "2005", "two thousand five"],
+  ["en", "2026", "twenty twenty six"],
+  ["en", "2:05", "two oh five"],
+  ["en", "2:00", "two"],
+  ["en", "999999", "nine hundred ninety nine thousand nine hundred ninety nine"],
+  ["en", "1000000", "one zero zero zero zero zero zero"],
+] as const)("says in %s for %s: %s", (language, figure, words) => {
+  expect(figureInWords(figure, language).join(" ")).toBe(words);
+});
+
+it.each([
+  ["de", "1", ".", "ersten"],
+  ["de", "3", ".", "dritten"],
+  ["de", "4", ".", "vierten"],
+  ["de", "7", ".", "siebten"],
+  ["de", "8", ".", "achten"],
+  ["de", "19", ".", "neunzehnten"],
+  ["de", "21", ".", "einundzwanzigsten"],
+  ["de", "24.12", ".", "vierundzwanzigsten zwölften"],
+  ["de", "1.5.26", "", "ersten fünften sechsundzwanzig"],
+  ["de", "01.02.1998", "", "ersten zweiten neunzehnhundertachtundneunzig"],
+  ["de", "9.15", "Uhr", "neun Uhr fünfzehn"],
+  ["de", "1.10.26", "", "ersten zehnten sechsundzwanzig"],
+  // Versions, and no days.
+  ["de", "1.0.20", "", "eins Punkt null Punkt zwanzig"],
+  ["de", "0.5.20", "", "null Punkt fünf Punkt zwanzig"],
+  ["en", "1", "st", "first"],
+  ["en", "22", "nd", "twenty second"],
+  ["en", "3", "rd", "third"],
+  ["en", "5", "th", "fifth"],
+  ["en", "14", "th", "fourteen th"],
+  ["en", "1990", "s", "nineteen ninety s"],
+] as const)("says in %s for %s with \"%s\" behind it: %s", (language, figure, behind, words) => {
+  expect(figureInWords(figure, language, behind).join(" ")).toBe(words);
+});

@@ -384,7 +384,7 @@ export const OrchestrationSchema = z.object({
    *  fails disputed wordings, not facts) and cost about 1 s per judged answer (docs/staged-orchestration.md). */
   qaContest: z.boolean().default(false),
   /** When true, the QA delivery verdict is shown what this turn's tools returned and the shared findings the
-   *  answer's writer was given (agent/qa-source-block.ts), after the answer, and told to judge facts against it rather than its own knowledge. Without it the
+   *  answer's writer was given, those of earlier turns named as such where the user asks for another value, and which figures of the answer a program worked out again (agent/qa-source-block.ts), after the answer, and told to judge facts against it rather than its own knowledge. Without it the
    *  verdict is asked for tool-result evidence it never sees. Default OFF: it changes the reviewer prompt;
    *  `pnpm --filter @starlingai/core qa:verdict-eval` measures it against today's verdict first. */
   qaVerdictSeesSources: z.boolean().default(false),
@@ -684,7 +684,8 @@ export const OrchestrationSchema = z.object({
    *  the slowest slice: once a quorum of SUCCESSFUL slices has returned (ceil(quorumFraction *
    *  N)), the remaining stragglers get a short grace window and are then ABORTED, and synthesis
    *  proceeds on the quorum. Partial evidence the stragglers already published via share_finding
-   *  is preserved. If fewer than the quorum succeed, it waits for all (no premature abandon).
+   *  is preserved. If fewer than the quorum succeed, it waits for all (no premature abandon), and
+   *  a slice that has asked a person is never a straggler: it is waited for until it is done.
    *  Default OFF restores today's Promise.all (wait-for-all) exactly; pass^k before default-on. */
   quorumEarlySynthesis: z.boolean().default(false),
   /** Fraction of dispatched slices that must SUCCEED to form the quorum (K = ceil(fraction*N)).

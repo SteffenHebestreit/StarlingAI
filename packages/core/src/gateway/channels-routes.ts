@@ -12,7 +12,7 @@ import { verifyToken, extractBearerToken, authenticatedUser, userHasRole } from 
 import { channelSecretDestinations, refuseMovedSecrets } from "./config-secrets.js";
 import { getConfig } from "../config/loader.js";
 import { getChannelStatuses } from "../channels/registry.js";
-import { CHANNEL_TYPES, getStoredChannelConfig, saveChannelConfig, deleteChannelConfig, getEffectiveChannelConfig, getChannelConfigSource, redactChannelSecrets, type StoredChannelConfig } from "../credentials/channels.js";
+import { CHANNEL_SECRET_FIELDS, CHANNEL_TYPES, getStoredChannelConfig, saveChannelConfig, deleteChannelConfig, getEffectiveChannelConfig, getChannelConfigSource, redactChannelSecrets, type StoredChannelConfig } from "../credentials/channels.js";
 import { getChannelRuntimeSupport, reloadChannel } from "../channels/runtime.js";
 import { readDeadLetters, type DeadLetterEntry } from "../channels/dead-letter.js";
 
@@ -91,8 +91,8 @@ export function registerChannelRoutes(app: Hono): void {
       case "slack":
         return [
           "Verify botToken and signingSecret are set and that Slack auth.test succeeds.",
-          "If using Events API, confirm the public callback URL is reachable and still matches Slack app settings.",
-          "If using Socket Mode, confirm appToken is present and reinstall the app after scope changes.",
+          "Confirm the public callback URL is reachable and still matches the Request URL in the Slack app settings.",
+          "Reinstall the app after scope changes.",
         ];
       case "discord":
         return [
@@ -204,8 +204,7 @@ export function registerChannelRoutes(app: Hono): void {
     const baseChannel = currentConfig.channels[type as keyof typeof currentConfig.channels];
     const existing = getEffectiveChannelConfig(type as Parameters<typeof saveChannelConfig>[0], baseChannel);
     const received = { ...body };
-    const secretFields = ["botToken", "appToken", "signingSecret", "token", "appSecret", "accessToken", "imapPassword", "smtpPassword"] as const;
-    for (const f of secretFields) {
+    for (const f of CHANNEL_SECRET_FIELDS) {
       if ((body as Record<string, unknown>)[f] === "••••••••") {
         (body as Record<string, unknown>)[f] = existing[f];
       }

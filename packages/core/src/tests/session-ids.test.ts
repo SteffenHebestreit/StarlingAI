@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { parentSessionOf, rootSessionOf } from "../agent/session-ids.js";
+import { agentRunsOf, parentSessionOf, rootSessionOf } from "../agent/session-ids.js";
 
 /**
  * Nested run ids resolve to the session they belong to (2026-10-07). An ephemeral agent's name
@@ -26,6 +26,20 @@ describe("session id resolution", () => {
     const id = "sub:workflow:sub:chat-1:ephemeral:planner:111:verified_research_brief:5b0c2f4e-1d2a-4c1b-9b7e-2f6d8a1c3e5f:researcher:444";
     expect(rootSessionOf(id)).toBe("workflow:sub:chat-1:ephemeral:planner:111:verified_research_brief:5b0c2f4e-1d2a-4c1b-9b7e-2f6d8a1c3e5f");
     expect(rootSessionOf(id, ["sub:", "workflow:"])).toBe("chat-1");
+  });
+
+  it("names the specialists on the way down to a nested run, its own first", () => {
+    const planner = "sub:chat-1:ephemeral:planner:111";
+    expect(agentRunsOf(`sub:${planner}:researcher:222`)).toEqual([
+      { sessionId: `sub:${planner}:researcher:222`, agent: "researcher" },
+      { sessionId: planner, agent: "ephemeral:planner" },
+    ]);
+    // A workflow's id holds a scene's name, not an agent's.
+    const step = `workflow:${planner}:verified_research_brief:5b0c2f4e-1d2a-4c1b-9b7e-2f6d8a1c3e5f`;
+    expect(agentRunsOf(`sub:${step}:document_editor:333`).map((run) => run.agent)).toEqual(["document_editor", "ephemeral:planner"]);
+    expect(agentRunsOf("chat-1")).toEqual([]);
+    expect(agentRunsOf("job:digest:7f3a")).toEqual([]);
+    expect(agentRunsOf("sub:a:b")).toEqual([]);
   });
 
   it("keeps degenerate ids stable", () => {

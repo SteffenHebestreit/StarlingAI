@@ -11,7 +11,7 @@ import WebSocket from "ws";
 import { getConfig } from "../config/loader.js";
 import { getEffectiveChannelConfig } from "../credentials/channels.js";
 import { listPairedSenders, pairSender } from "../credentials/pairings.js";
-import { checkChannelIngress, checkDmPolicy, resolveToken, getOrCreateChannelSession, deleteChannelSession, recordChannelSenderRefused, runChannelTurn } from "./base.js";
+import { checkChannelIngress, checkDmPolicy, logPairingCode, PAIRING_REQUIRED, resolveToken, getOrCreateChannelSession, deleteChannelSession, recordChannelSenderRefused, runChannelTurn } from "./base.js";
 import { dispatchChannelTriggeredJob } from "./job-triggers.js";
 import { setChannelRunning, setChannelStopped, setChannelError, setChannelHealthCheck } from "./registry.js";
 import { childLogger } from "../logger.js";
@@ -154,7 +154,7 @@ export function startDiscordChannel(): () => Promise<void> {
                   await discordSend(token, channelId, "Invalid pairing code.");
                 }
               } else {
-                await discordSend(token, channelId, `This bot requires pairing. Send: /pair ${PAIRING_CODE}`);
+                await discordSend(token, channelId, PAIRING_REQUIRED);
               }
               break;
             }
@@ -225,7 +225,8 @@ export function startDiscordChannel(): () => Promise<void> {
     }
     return { healthy: true };
   });
-  log.info(`Discord channel started — pairing code: ${PAIRING_CODE}`);
+  log.info("Discord channel started");
+  logPairingCode("Discord", discordConfig, PAIRING_CODE);
 
   return async () => {
     stopped = true;

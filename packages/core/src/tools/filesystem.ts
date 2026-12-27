@@ -4,6 +4,8 @@ import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import { logAudit } from "../audit/logger.js";
 import { getConfig } from "../config/loader.js";
+import { holdsRedactionMark } from "../config/credential-fields.js";
+import { markWrittenNote, replacesSecretByMark, secretReplacedRefusal, shownText } from "./redaction-mark.js";
 import { PRODUCT, pathHasStateDirSegment } from "../product/index.js";
 import { containedWorkspaceRealPath, generatedZoneDir, resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "./workspace-path.js";
 import {
@@ -880,6 +882,14 @@ registerTool({
     if (mode === "overwrite" && fileExists) {
       try {
         const previous = file.read().toString("utf-8");
+        if (replacesSecretByMark(previous, content)) {
+          logAudit("guardrail_flagged", {
+            type: "write_file_secret_replaced_by_mark_blocked",
+            path: relativePath,
+          }, { sessionId: ctx.sessionId, severity: "warn" });
+          file.close();
+          return { success: false, output: "", error: secretReplacedRefusal(relativePath) };
+        }
         const regression = evaluateStubRegression(previous, content);
         if (regression.replacesFinished) {
           // Allowed, but never silent: this is the shape of a deliberate rebuild AND the shape
@@ -955,7 +965,7 @@ registerTool({
         success: true,
         output: (appended
           ? `Appended ${content.length} chars to ${relativePath} (now ${fullContent.length} chars total)`
-          : `File ${verb}: ${relativePath} (${content.length} chars)`) + defaultedPathNote + churnNudge,
+          : `File ${verb}: ${relativePath} (${content.length} chars)`) + defaultedPathNote + churnNudge + markWrittenNote(content),
         metadata: {
           artifactKind: "workspace_file",
           path: relativePath,
@@ -1046,7 +1056,10 @@ registerTool({
           : remaining.length > 0
             ? ` This file still holds ${remaining.length} unfilled marker(s) — target one of these exactly: ${remaining.join(" | ")}`
             : ` No ${UNFINISHED_STUB_MARKER} markers remain in this file; every subsystem is already filled.`;
-        return { success: false, output: "", error: `old_string not found in file.${hint}` };
+        const markHint = holdsRedactionMark(oldStr) && shownText(content).includes(oldStr)
+          ? " [REDACTED:…] stands where a secret, or a text that looks like one, was cut out of what you read; the file holds the original there. Choose an old_string without that mark, or, to replace the original itself, write the whole file with write_file and the new text in the mark's place."
+          : "";
+        return { success: false, output: "", error: `old_string not found in file.${markHint}${hint}` };
       }
       // Count first. `String.replace` with a string pattern rewrites only the FIRST
       // match, and this reported `replacements: 1` unconditionally — so an ambiguous
@@ -1060,7 +1073,8 @@ registerTool({
           error: `old_string matches ${occurrences} places in ${path}. Add surrounding lines so it identifies exactly one, or pass replace_all: true to change all ${occurrences}.`,
         };
       }
-      const updated = replaceAll ? content.split(oldStr).join(newStr) : content.replace(oldStr, newStr);
+      // As a function: a plain text's "$&" and "$'" would be read as patterns.
+      const updated = replaceAll ? content.split(oldStr).join(newStr) : content.replace(oldStr, () => newStr);
       file.replace(updated);
       const replacements = replaceAll ? occurrences : 1;
       return {

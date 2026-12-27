@@ -36,6 +36,17 @@ interface MailboxCount {
   exists: number | null;
 }
 
+/** The messages of one part of the answer to a move or a delete: `results`, those done, or `missing`. */
+function messagesOf(body: Record<string, unknown>, part: "results" | "missing"): Array<Record<string, unknown>> {
+  return Array.isArray(body[part]) ? body[part] as Array<Record<string, unknown>> : [];
+}
+
+/** The messages of a move or a delete that were not there, as a sentence behind the answer; nothing when all were. */
+function missingNote(body: Record<string, unknown>): string {
+  const missing = messagesOf(body, "missing").map((item) => `${String(item["mailbox"])}#${String(item["uid"])} of ${String(item["accountId"])}`);
+  return missing.length === 0 ? "" : ` Not there: ${missing.join(", ")}, moved or deleted before or in another mailbox.`;
+}
+
 /** The listing and, from a mail service that sends them, how many each mailbox matched and holds. */
 function searchResult(response: MailServiceResponse<unknown>): { messages: MessageSummary[]; counts: MailboxCount[] } {
   const body = response.body;
@@ -245,7 +256,7 @@ registerTool({
           { type: "array", items: { type: "string" } },
           { type: "string" },
         ],
-        description: "One mailbox or an array of mailboxes. Defaults to INBOX.",
+        description: "One mailbox or an array of mailboxes. Defaults to INBOX, or to the folder the query names (in:sent).",
       },
       query: { type: "string", description: "Gmail-style search query." },
       limit: { type: "number", description: "Maximum number of messages to return.", default: 20 },
@@ -752,7 +763,9 @@ registerTool({
     if (response.status >= 400) {
       return fail(formatMailServiceError(response));
     }
-    return ok(`Moved ${String(response.body["count"] ?? items.length)} message(s) to ${destinationMailbox}.`, { result: response.body });
+    // The folders as the account lists them: the service also finds one by its name alone or in another case.
+    const folders = [...new Set(messagesOf(response.body, "results").map((item) => String(item["destinationMailbox"] ?? destinationMailbox)))];
+    return ok(`Moved ${String(response.body["count"] ?? items.length)} message(s) to ${folders.join(", ") || destinationMailbox}.${missingNote(response.body)}`, { result: response.body });
   },
 });
 
@@ -792,7 +805,14 @@ registerTool({
       return fail(formatMailServiceError(response));
     }
     const permanent = Boolean(response.body["permanent"] ?? false);
-    return ok(`${permanent ? "Deleted" : "Moved to Trash"} ${String(response.body["count"] ?? items.length)} message(s).`, { result: response.body });
+    const count = Number(response.body["count"] ?? items.length);
+    // Where an account has no trash folder, and for what lay in it already, the service deletes for good.
+    const gone = permanent ? count : messagesOf(response.body, "results").filter((item) => item["movedToTrash"] === false).length;
+    const said = [
+      ...(gone < count ? [`Moved to Trash ${count - gone} message(s).`] : []),
+      ...(gone > 0 ? [`Deleted ${gone} message(s)${permanent ? "" : " for good: the account has no trash folder, or they were in it already"}.`] : []),
+    ];
+    return ok(`${said.join(" ")}${missingNote(response.body)}`, { result: response.body });
   },
 });
 

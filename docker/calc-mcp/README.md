@@ -15,6 +15,8 @@ def calculate(principal_eur, rate_percent, repayment_percent, years):
     return {"monthly_rate_eur": rate, "remaining_debt_eur": principal_eur * q - rate * (q - 1) / i}
 
 def check(result, principal_eur, rate_percent, repayment_percent, years):
+    first_repayment = result["monthly_rate_eur"] - principal_eur * rate_percent / 1200
+    assert math.isclose(first_repayment * 1200 / principal_eur, repayment_percent)
     debt = principal_eur
     for _ in range(12 * years):
         debt -= result["monthly_rate_eur"] - debt * rate_percent / 1200
@@ -32,10 +34,38 @@ check: passed
 ```
 
 `calculate` takes the keys of `inputs` and rounds nothing: a rounded value fails its own check, and whoever
-reads the result can round it. `check` is optional and works the answer out a second way. A failed check, an
-exception or a timeout is an error that names the line. A check with a slip of its own (a missing
-import, `Decimal` times float) says nothing against the result, which is returned as unchecked; one that returns something other than yes or no is
-reported as undecided. A parameter `*values` takes a list. A long whole number goes into `inputs` as text: JSON numbers are rounded on the way by
+reads the result can round it. `check` takes the result and those of the inputs it names, and reaches every figure
+another way. A comparison that fails in an `assert`, in `calculate` too, is an error that shows both its values, anything
+else one that names the line.
+
+Only a figure that `check` is about comes back. After `check` has passed, the service makes the figures wrong and runs it
+again: each one alone, by ten percent up and down (a date by five days), and all that follow from one mistake in
+`calculate` or a function it uses (a given value ten times as large wherever it is used, times for divided by, plus for
+minus, a number ten times as large, a single digit one larger). A figure that could be wrong without `check` noticing is left out of the result and
+only named:
+
+```
+result: {
+ "cost_year_eur": 739.412
+}
+check: passed
+left out: cost_per_100km_eur. check() also passes with a wrong value there, even when it is 10 % off. [...]
+```
+
+If no figure remains, there is no result. Nor is there one without a `check`, or with one that has a slip of its own (a
+missing import, `Decimal` times float) or returns something other than yes or no.
+
+A column of a table counts as one figure, and in a table inside a row as one of that row. Not asked about are values that
+were given (one picked out of a given series is), what the rows of a table are about (their number, 5, 10 and 15 years,
+names, dates beside other figures), a zero beside other values, a figure equal to a checked one, and what is no figure:
+yes and no, symbols, infinity, text that does not begin with a number or has more than 40 characters.
+
+This takes milliseconds. With a slow program it ends after 3 s, at the latest 4, and `check: passed (not every figure
+could be tried on it)` says that the rest came back untried. What it cannot see is a `check` that repeats a mistake of
+`calculate`. A program that is itself the second way, like those of the gateway's recheck (below), says so with
+`check = None` and gets its result with `check: none was written`.
+
+A parameter `*values` takes a list. A long whole number goes into `inputs` as text: JSON numbers are rounded on the way by
 most clients, and one above 2^53 that arrives with more than 12 digits is refused rather than calculated with. `math`, `statistics`, `decimal`, `fractions` and `datetime`,
 and `Decimal`, `Fraction`, `date`, `timedelta` and `isclose`, are there without an import;
 dateutil, numpy, scipy, sympy and pint can be imported.

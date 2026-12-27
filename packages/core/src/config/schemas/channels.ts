@@ -29,7 +29,7 @@ const ChannelBaseSchema = z.object({
 export const ChannelSlackSchema = ChannelBaseSchema.extend({
   /** xoxb-... Bot User OAuth Token */
   botToken: z.string().optional(),
-  /** xapp-... App-Level Token (Socket Mode) — leave empty for Events API mode */
+  /** xapp-... App-Level Token, for Slack's Socket Mode. Not used: the gateway takes its events over HTTP (Events API). */
   appToken: z.string().optional(),
   /** Signing secret for verifying Events API requests */
   signingSecret: z.string().optional(),

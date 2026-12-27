@@ -53,6 +53,12 @@ Scene webhooks are the main exception: `POST /api/scenes/:name/run` can authenti
 
 ## REST Endpoints
 
+### Avatar
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET` | `/api/avatar/:file` | a file of the avatar that an interface of one's own can show ([avatar.md](avatar.md)), from the workspace's state folder. No token, and readable by a page on any origin. `avatar.json` answers `204` where the installation has no avatar, any other file `404` |
+
 ### Live App Proxy
 
 | Method | Path | Notes |
@@ -206,13 +212,15 @@ Example response shape:
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| `GET` | `/api/scenes` | list config and store scenes |
-| `POST` | `/api/scenes/:name` | create or update a dashboard scene |
+| `GET` | `/api/scenes` | list config and store scenes; any signed-in account. A scene's `webhookKey` is masked (`••••••••`) |
+| `POST` | `/api/scenes/:name` | create or update a dashboard scene. A masked `webhookKey` stands for the key stored for that scene; with none stored it is dropped |
 | `DELETE` | `/api/scenes/:name` | delete a dashboard scene |
 | `POST` | `/api/scenes/:name/run` | trigger an async scene job |
 | `GET` | `/api/scenes/jobs` | list recent scene jobs, optionally filtered by status |
 | `GET` | `/api/scenes/jobs/:jobId` | poll a scene job |
 | `POST` | `/api/scenes/jobs/:jobId/cancel` | cancel a queued or running scene job |
+
+`GET /api/jobs` lists the config and store jobs the same way, each `api` trigger's `webhookKey` masked as the dots and a code (`••••••••3fa9c01b`), since a trigger has no name. By the code `POST /api/jobs/:name` gives each trigger its own key back, whichever triggers were added, deleted or moved in the same save. A code that names no stored key (the key was changed or deleted, or the gateway has restarted since the list was read) is answered with `400`, and nothing is saved. A webhook key alone runs its scene or job without a token, so no list shows it; the RPC lists (`scenes.list`, `jobs.list`) leave it out.
 
 `POST /api/scenes/:name/run` (and `POST /api/jobs/:name/run`) take optional `{ "params": { "key": "value" } }`. Each value a scene's task reads (for a job, through a step's `params`) is screened as untrusted input before it is templated in: prompt-injection patterns, and at most `guardrails.maxInputLength` characters (32000 by default). A refused value answers `400` with `{ error, param }` and queues nothing. A key no task reads is not screened. The same screen runs on `/run` and `/job` in `chat.send`, where a refused parameter answers `accepted: false` with a `blocked` status that names it, and on an MCP `scene__<name>` call, where it covers the `context` as well and a refusal answers `isError` (see [security.md](security.md#layer-1--input-scanner)).
 
@@ -325,7 +333,7 @@ Accepted JSON POST forms (programmatic receivers, which should POST to `callback
 
 or `Authorization: Bearer <secret>` with `{ "approved": true }`, or a gateway token (the dashboard) with `{ "approved": true }`. A body that is JSON is read as JSON whatever its `Content-Type` says, so `curl -d '{...}'`, which sends `application/x-www-form-urlencoded`, works. A JSON body that is not an object gets `400` (`Invalid JSON body`).
 
-A run that stops while it waits (Stop, a superseding message, the turn watchdog, a cancelled job) withdraws its channel request: the link and this callback then answer as for a request already resolved.
+A run that stops while it waits (a Stop, graceful or not, a superseding message, the turn watchdog, a cancelled job), and a chat `/run` whose chat is archived or deleted, withdraws its channel request: the link and this callback then answer as for a request already resolved.
 
 A wrong or missing secret gets the answer an unknown or already resolved approval id gets: `404` with `Approval request not found or already resolved` (an HTML page on `GET` and on a form post). The id alone does not tell whether a request is pending; the gateway log records a secret that did not match a pending request.
 
@@ -501,8 +509,8 @@ With auth off, the single operator sees and drives every session, as before.
     ],
     "recoveryProcedures": [
       "Verify botToken and signingSecret are set and that Slack auth.test succeeds.",
-      "If using Events API, confirm the public callback URL is reachable and still matches Slack app settings.",
-      "If using Socket Mode, confirm appToken is present and reinstall the app after scope changes."
+      "Confirm the public callback URL is reachable and still matches the Request URL in the Slack app settings.",
+      "Reinstall the app after scope changes."
     ]
   }
 }
@@ -570,7 +578,7 @@ These authenticated routes provide the backend bridge for the multimodal stack u
 | `GET` | `/api/multimodal/voices` | proxy to the configured TTS voice list |
 | `POST` | `/api/multimodal/tts` | JSON request, returns `audio/wav` |
 | `POST` | `/api/multimodal/voice-timing` | how long the steps of a spoken exchange took, recorded as audit event `voice_turn` |
-| `POST` | `/api/voice/interjection` | what words picked up while the assistant speaks or works were: a listener's sound, a halt, or a message |
+| `POST` | `/api/voice/interjection` | what words picked up while the assistant speaks or works were: a listener's sound, a halt, a message, or the answer to an approval |
 
 `POST /api/multimodal/analyze-image` (multipart `file`, optional `prompt`) sends the picture to the vision model and returns `{ analysis, model, filename }`. It waits `multimodal.files.visionTimeoutMs` (120 s by default) for the model, the same as the `analyze_image` tool; `multimodal.files.timeoutMs` is the file converter's.
 
@@ -637,14 +645,16 @@ With `"stream": true` the reply may begin while the rest of the speech is still 
 
 A client that closes the connection of a `tts` or `transcribe` request before the reply is out makes the gateway end its own request to the speech service, and the pieces of a long text not asked for yet are never asked for. Whether the service stops what it has begun is up to the service. A TTS-STT gateway (`multimodal.tts.api: "tts-stt-gateway"`) passes the hang-up on to the engine for a piper or other engine voice, and for a saved voice (`saved:<id>`) from the version on that can stream one: the engine then stops within a fraction of a second where it makes the voice bit by bit, and otherwise after the part it is at: a sentence, or all the sentences it speaks at once. An older one finishes a saved voice, and every version finishes a transcription; the next request to that engine waits for them. A voice being saved and a speech model being loaded are never cut off. No other `/api/multimodal` route stops when its client hangs up.
 
-`POST /api/voice/interjection` takes `{ text, during, saying?, before?, sessionId? }`: the words the microphone picked up, whether the assistant was working (`"work"`) or speaking (`"reply"`), what it was saying, and what the person had said a moment before, which these words may be the rest of. It answers `{ "kind": "backchannel" | "stop" | "quiet" | "message" }`:
+`POST /api/voice/interjection` takes `{ text, during, saying?, before?, request?, approval?, sessionId? }`: the words the microphone picked up, whether the assistant was working (`"work"`) or speaking (`"reply"`), what it was saying, what the person had said a moment before, which these words may be the rest of, what they had asked for (read only with `"work"`: without it "leave the hotel" sounds like a halt), and, when an approval was waited for as they began to speak or up to a moment before, what was read out of it (an empty string when it stands on the screen only). A question of the turn that has ended since is told of in the same way, so that a no to it is taken for no halt. It answers `{ "kind": "backchannel" | "stop" | "quiet" | "message" | "approve" | "refuse" | "change" | "cancel" }`:
 
 - `backchannel`: it asks for nothing, a listener's "mhm", noise, somebody talking to someone else. Go on speaking.
 - `stop`: they have heard enough of the answer, or want the work to stop, and say nothing else.
 - `quiet`: only while it works: the assistant is to stop talking and go on with the work.
 - `message`: anything to act on or answer, a yes or no to the assistant's question included. It is also the answer when the judge is unsure, fails or takes longer than 2.5 s, and for a text of more than 600 characters, which is not judged at all, so nothing the person says is lost.
+- `approve`, `refuse`, `change`: only with `approval`: a clear yes, a clear no, or not like this but the way they say. Anything less clear, a question about it included, is one of the four above and leaves the approval open. While the approval waits, or when it was answered only as they spoke, a `stop` is "wait a moment" and not the end of the work; for one that had ended before they began, it is the end of the work, as without `approval`.
+- `cancel`: only with `approval`: a halt to everything, and not only to the call that waits. Stop the turn.
 
-One short call on the routing tier decides, two at the same time while the assistant works, and the route itself changes nothing: the client goes on speaking, falls silent, stops the turn, or sends the words with `/steer` or `chat.send`. A `sessionId` must be one the caller may use (`404` otherwise); one that is not 1 to 128 characters of `A-Za-z0-9_-` is left out. `text` passes the input guardrail (`400`), as for `/steer`.
+One short call on the routing tier decides, a second beside it while the assistant works and two more while an approval is waited for, and the route itself changes nothing: the client goes on speaking, falls silent, stops the turn, sends the words with `/steer` or `chat.send`, or answers the approval with `approval.respond`, where the gateway decides whether a spoken yes counts. A `sessionId` must be one the caller may use (`404` otherwise); one that is not 1 to 128 characters of `A-Za-z0-9_-` is left out. `text` passes the input guardrail (`400`), as for `/steer`.
 
 `POST /api/multimodal/voice-timing` takes what the browser measured of one spoken exchange, writes it to the audit log as `voice_turn` and answers `{ "recorded": true }`:
 
@@ -668,7 +678,7 @@ Connect to:
 ws://localhost:8765/ws?token=<jwt>
 ```
 
-After auth, the server sends `hello-ok` with `{ connId, version, sessions, methods }`: `sessions` lists the sessions the connection may see, and `methods` the RPC methods it may call, as its role stands at the handshake (see the Role column below). A client offers only those controls; the gateway still checks every call when it arrives, so a role changed later shows in the answers. A refused socket is closed with a code instead: 4401 (no valid token, or one whose account does not sign in, such as an account whose role neither core nor a loaded extension declares), 4429 (too many failed sign-ins from this address) or 4403 (a route policy keeps this account's role off `/ws`; see [forking.md](forking.md#3-add-your-domain-backend-as-a-core-extension)). Reconnecting does not help with any of them. An open socket closes the same way: with 4401 once its account no longer signs in (deleted, or its role changed to one nobody declares), and with 4403 once its account's role changes to one a route policy keeps off `/ws`.
+After auth, the server sends `hello-ok` with `{ connId, version, sessions, methods, openPrompts, serverNow }`: `sessions` lists the sessions the connection may see, and `methods` the RPC methods it may call, as its role stands at the handshake (see the Role column below). A client offers only those controls; the gateway still checks every call when it arrives, so a role changed later shows in the answers. `openPrompts` lists the approvals, questions and notices that wait for this person in any of their chats (see [What a turn waits for](#what-a-turn-waits-for)), and `serverNow` is the gateway clock their deadlines are set by. A refused socket is closed with a code instead: 4401 (no valid token, or one whose account does not sign in, such as an account whose role neither core nor a loaded extension declares), 4429 (too many failed sign-ins from this address) or 4403 (a route policy keeps this account's role off `/ws`; see [forking.md](forking.md#3-add-your-domain-backend-as-a-core-extension)). Reconnecting does not help with any of them. An open socket closes the same way: with 4401 once its account no longer signs in (deleted, or its role changed to one nobody declares), and with 4403 once its account's role changes to one a route policy keeps off `/ws`.
 
 Request shape:
 
@@ -698,7 +708,7 @@ Supported RPC methods, with the lowest role that may call each under multi-user 
 | `session.updateSettings` | `{ sessionId?, effort?, turnTimeoutSec?, imageSettingsPrompt? }` | operator |
 | `scenes.list` | none | viewer |
 | `jobs.list` | none | viewer |
-| `approval.respond` | `{ approvalId, approved }` | operator |
+| `approval.respond` | `{ approvalId, approved, spoken?, differently? }` | operator |
 | `input.respond` | `{ inputId, answer }` | operator |
 | `userInput.respond` | `{ inputId, answer }` | operator |
 | `userInput.hold` | `{ inputId }` | operator |
@@ -724,13 +734,15 @@ The `computer.*` methods follow the rules of the `/api/computer-sessions` routes
 
 `--auto` grants the turn's approvals without asking, except two: a scene's `humanInLoopSteps` step still goes to a person (next paragraph), and a call to a tool with an approval policy to its approvers ([Tool Tiers](tool-tiers.md#who-may-approve-a-call-approval-policies)). So it needs at least the role in `gateway.overrides.autoApproveMinRole` (`viewer`, `operator` (the default), `admin`, or `disabled` for nobody). Below it the turn does not start: the reply is `accepted: false`, with a `blocked` status whose `response` is `--auto requires role <role>` (or `--auto is disabled on this gateway`), audited as `rbac_denied`. With auth off only `disabled` refuses it.
 
-A `/run` of a scene that names an `approvalChannel` sends the scene's `humanInLoopSteps` to that channel, as a REST run of the scene does, and the socket gets a `status` event with `status: "guardrail"` and `message: "Approval requested via <channel>"` instead of an `agent.approval_needed` card. The turn's other approvals still come to the socket. `--auto` answers those other approvals, never a `humanInLoopSteps` step.
+A `/run` of a scene that names an `approvalChannel` sends the scene's `humanInLoopSteps` to that channel, as a REST run of the scene does, and the socket gets a `status` event with `status: "guardrail"` and `message: "Approval requested via <channel>"` instead of an `agent.approval_needed` card. The turn's other approvals still come to the chat. `--auto` answers those other approvals, never a `humanInLoopSteps` step.
 
 `--agent NAME` hands the turn to that agent: the turn delegates to it before it answers. Until it has run, a `delegate_to_agent` call that names no agent is made to it, not left to the swarm's bidding. A name that is neither a configured nor a promoted agent starts no turn; the reply is `accepted: false`, with a `blocked` status whose `response` names the agent. A deployment with no agents at all checks no name, as `delegate_to_agent` does.
 
 `timeZone` is the IANA zone of the sender's clock (`Intl.DateTimeFormat().resolvedOptions().timeZone`, e.g. `Europe/Berlin`). The gateway runs in UTC and knows no other: a time of day the user names ("remind me tomorrow at nine") is taken as wall-clock time in this zone, and a repeating schedule made in the turn runs on its clock. Without it such a time is taken as UTC and the answer says so. A name the runtime does not know is ignored.
 
 `spoken: true` says that the person spoke the message and hears the opening of the answer: the assistant is then asked to open the answer with a few sentences that can be read aloud, and to put anything longer (a list, a table, sources) below an empty line. Two kinds of answer are written without knowing of it, and of `heardReply`: the front desk's quick reply to small talk (`receptionist.enabled`), and a specialist's result that is passed on unchanged. `heardReply` is what they had heard of the previous answer when they cut it off, empty when that was not a word of it; its last 240 characters are shown to the model. It counts only together with `spoken`, passes the input guardrail and is left out when that refuses it. A `/run` ignores both, as its message is the scene's text.
+
+`approval.respond` answers an `agent.approval_needed` event, from any page that was sent it (see [What a turn waits for](#what-a-turn-waits-for)), and returns `{ ok: true }`. When that approval is no longer open, or is not the caller's to answer, the reply is `{ ok: true, expired: true }`: the click did not count, and the page should say so. With `spoken: true`, for an answer that was said and not clicked, it is `{ ok: false, errors: [{ field: "approvalId", message: "expired" }] }` instead, and `{ ok: false, errors: [{ field: "spoken", message: "needs_click" }] }` for a yes to an approval that needs a click, which then stays open. A yes may be spoken only when the event carries `spokenApproval`, what the call would do for the page to read out: `{ kind: "once", task, at, inMinutes? }` for a single later run, `{ kind: "event", calendar, account?, title, start, end, allDay, location?, description? }` for a calendar entry that invites nobody (`calendar` is the calendar's name, `account` is there when the person has several). Which calls that are is decided in the gateway ([Tool Tiers](tool-tiers.md#which-approvals-a-spoken-yes-may-give)). A no may be spoken for every approval. `differently: true` beside `approved: false` says that a message to the turn holds what is to be different (`POST /api/sessions/:sessionId/steer`, sent before the answer): the assistant is then told to do it that way, not to leave it.
 
 `chat.send` answers once the turn has started; the turn itself reports through the events below. The reply:
 
@@ -756,7 +768,7 @@ A `/run` of a scene that names an `approvalChannel` sends the scene's `humanInLo
 
 `session.updateSettings` persists per-session controls: `effort` (`low|medium|high|max`, or `null`/`"default"` to clear → inherit the global default), `turnTimeoutSec` (independent time-limit override; `0` = unlimited, `null`/`""` to clear) and `imageSettingsPrompt` (`"auto"`: `generate_image` stops asking for render settings in this chat; `"ask"`, `null`, `""` or `"default"`: it asks, the default; anything else is an RPC error). It returns `{ settings }` in the shape `session.get` shows, with the defaults filled in. The active effort tier bundles the orchestration/latency/reasoning knobs into a profile (see the Effort tiers section of the README); the global default lives at `effort.default` and is editable via `GET`/`PUT /api/effort/config`.
 
-`session.list` returns session summaries for both active and archived sessions. `session.get` supports optional transcript paging with `limit` and `beforeMessageId`. When `limit` is omitted, the full transcript is returned. With `limit`, the response returns the newest page before the optional cursor.
+`session.list` returns session summaries for both active and archived sessions. An archived one with `"resumable": true` is only parked: its turn ran out of time, or it was idle for long. The next `chat.send` continues it. Any other archived session takes no message. `session.get` supports optional transcript paging with `limit` and `beforeMessageId`. When `limit` is omitted, the full transcript is returned. With `limit`, the response returns the newest page before the optional cursor.
 
 `session.get` returns:
 
@@ -789,6 +801,7 @@ A `/run` of a scene that names an `approvalChannel` sends the scene's `humanInLo
   "activeTurnRequestId": "req-7f4",
   "activeTurnStartedAt": 1790153205322,
   "openUserInputs": [],
+  "openPrompts": [],
   "unreadSteering": [
     { "id": "steer-blue-01", "text": "make it blue", "requestId": "req-7f3" }
   ],
@@ -805,10 +818,11 @@ The rest lets a page reloaded mid-turn, or a second tab, pick the turn up:
 - `activeTurn` is `true` while any turn holds the session, including one started over AG-UI and one that was stopped and is still unwinding.
 - `activeTurnRequestId` and `activeTurnStartedAt` (epoch ms) name the running turn when it is a WebSocket turn of this process that has not been stopped. The page can steer it or stop it with `chat.cancel`; a `chat.send` it makes anyway supersedes it.
 - `openUserInputs` lists the session's open structured questions (see [Structured user input](#structured-user-input)) that the caller may answer, each in the `agent.user_input_needed` shape. It is `[]` for anyone else.
+- `openPrompts` lists what the session's turn waits for from a person (see [What a turn waits for](#what-a-turn-waits-for)) and the caller may answer, oldest first, each as the event that announced it: `{ type, data }`. It is `[]` for anyone else.
 - `unreadSteering` is present only when it is not empty, and only for the session owner or an admin, since these are the person's own words. It lists steering messages that finished turns never read and whose final `status` found the connection that started them gone, each naming that turn as `requestId`. They are kept for at most an hour. The next `chat.send` of the session hands them back and retires them, and a reset, a delete or a rewind that removes something drops them. A turn still running then does not add the messages queued before it (see [Mid-turn steering](#mid-turn-steering)).
-- `serverNow` is the gateway clock (epoch ms) at the answer. The `expiresAt` deadlines of `openUserInputs` are server times, and the page needs the skew to count them down.
+- `serverNow` is the gateway clock (epoch ms) at the answer. The `expiresAt` deadlines of `openUserInputs` and `openPrompts` are server times, and the page needs the skew to count them down.
 
-For the owner or an admin, `session.get` also subscribes the connection to the session's `agent.user_input_needed`, `agent.user_input_resolved`, `agent.unread_steering` and `session.follow_up` events. A turn's other events go only to the connection that started it.
+For the owner or an admin, `session.get` also subscribes the connection to the session's `agent.user_input_needed`, `agent.user_input_resolved`, `agent.unread_steering` and `session.follow_up` events, and an admin's to what the turns of another person's chat wait for ([What a turn waits for](#what-a-turn-waits-for)). A turn's other events go only to the connection that started it.
 
 `session.end` remains accepted for backward compatibility and now archives the session instead of deleting it. Use `session.delete` to permanently remove stored session state.
 
@@ -823,12 +837,14 @@ During `chat.send`, the gateway emits streamed events:
 | `agent.tool_start` | tool name and args |
 | `agent.tool_done` | tool name and truncated result |
 | `agent.swarm` | live swarm state snapshot |
-| `agent.approval_needed` | approval id, tool name, and args |
-| `agent.approval_pending` | a call waits for someone else's approval (a tool's approval policy routed it): `{ requestId, approvalId, toolName, approverRoles, distinctApprover, expiresAt }`; nothing to answer here |
-| `agent.approval_resolved` | an approval card or a routed approval is settled: `{ requestId, approvalId, outcome }`, `outcome` being `approved`, `denied` or `timeout`, or for a routed approval also `cancelled` (its turn stopped) |
-| `agent.input_needed` | an `ask_user` question: `{ requestId, inputId, question, choices, timeoutMs, expiresAt }`, answered with `input.respond` |
+| `agent.approval_needed` | an approval card: `{ requestId, sessionId, approvalId, toolName, args, timeoutMs, expiresAt }`, answered with `approval.respond`; `reason` when a step is asked about that normally is not; `spokenApproval` when a spoken yes may give it |
+| `agent.approval_pending` | a call waits for someone else's approval (a tool's approval policy routed it): `{ requestId, sessionId, approvalId, toolName, approverRoles, distinctApprover, timeoutMs, expiresAt }`; nothing to answer here |
+| `agent.approval_resolved` | an approval card or a routed approval is settled: `{ requestId, sessionId, approvalId, outcome }`, `outcome` being `approved`, `denied`, `timeout` or `cancelled` (withdrawn) |
+| `agent.input_needed` | an `ask_user` question: `{ requestId, sessionId, inputId, question, choices, timeoutMs, expiresAt }`, answered with `input.respond` |
+| `agent.input_resolved` | that question is settled: `{ requestId, sessionId, inputId, outcome }`, `outcome` being `answered`, `timeout` or `cancelled` |
 | `agent.steering_consumed` | the turn read queued steering messages (see [Mid-turn steering](#mid-turn-steering)) |
 | `agent.user_input_needed` | a structured question from a tool (see [Structured user input](#structured-user-input)) |
+| `agent.user_input_pending` | such a question waits: the same data without `payload`, also for pages that show another chat (see [What a turn waits for](#what-a-turn-waits-for)) |
 | `agent.user_input_resolved` | that question was answered, expired or settled |
 | `agent.unread_steering` | a finished turn's unread steering messages, pushed to the session's open pages |
 | `session.follow_up` | a scheduled task posted what it found into the session (see [Follow-ups](#follow-ups)); not tied to a turn |
@@ -848,7 +864,18 @@ Final `status` payloads can include:
 
 When a turn exceeds its time limit, the gateway parks the session (the next message continues it) and delivers the best answer it can recover as `status: "ok"` with `finishReason: "timeout"`. When it cannot recover one, it sends an `error` status saying the session is parked.
 
-`input.respond` answers `{ ok: true }`, or `{ ok: false, errors: [{ "field": "inputId", "message": "expired" }] }` when this connection has no such open question, for example because it timed out. `ask_user` questions belong to the connection that started the turn. They are settled with an empty answer when the turn is stopped or times out, or when that connection closes.
+`input.respond` answers `{ ok: true }`, or `{ ok: false, errors: [{ "field": "inputId", "message": "expired" }] }` when no such question is open for the caller, for example because it timed out.
+
+### What a turn waits for
+
+A turn can stop to wait for a person: with an approval card (`agent.approval_needed`), an `ask_user` question (`agent.input_needed`), a [structured question](#structured-user-input) (`agent.user_input_pending`), or a notice that somebody else has to approve (`agent.approval_pending`). These belong to the turn, not to the socket its message came over. They stay open across a reload or a lost connection, and any page that may answer them can.
+
+- **Where they go.** To every connection of the person they wait for, whichever chat it shows: the one who sent the message, and the owner of the chat. The connection the turn was started on gets them in any case. An admin may answer for others, and gets their prompts on the connections that loaded that chat with `session.get` or started a turn in it, with `askedOf`: the other person's user id, or `""` when there is none. A card or a question goes only to a connection whose role may send its answer (`approval.respond`, `input.respond`, `userInput.respond`), so not to a viewer's. An approval that is credited to the person who asked (a tool with an approval policy, see [Tool Tiers](tool-tiers.md#who-may-approve-a-call-approval-policies)) goes to that person alone.
+- **A page that opens later.** `openPrompts` of `hello-ok` lists what waits for this person in any chat, `openPrompts` of `session.get` what waits in that one.
+- **A structured question.** `agent.user_input_pending` says that one waits, and in which chat, with everything of `agent.user_input_needed` but its `payload`. The card itself, `agent.user_input_needed`, goes to the connections of that chat alone, and is in `openUserInputs` of `session.get` for a page that opens the chat.
+- **A chat that is not on screen.** Every event names its chat as `sessionId`, and no `notification.event` goes beside it: how to say that another chat waits is up to the client. The web puts a notice in the corner that opens the chat.
+- **How they end.** With the first answer, at `expiresAt` (`gateway.approvalTimeoutMs` for a card, the question's own time for a question), or withdrawn: with the run that asked, when it is stopped (a specialist, a workflow or a plan step; at once, gracefully, or when it is told to wrap up); with the turn (its end, its time limit, a Stop, a message that replaces it); or with the chat, when it is archived or deleted. What the turn's other runs ask stays open. "Stop now" on a specialist in the long-running dock stops the turn's specialists together: it withdraws what they ask, and not what the assistant itself asks, which goes on to its answer. A graceful stop of the chat withdraws both, and whatever is asked after it. A file the turn then has built from what it has may ask again. Withdrawn is the outcome `cancelled`, and the assistant is told that the approval was withdrawn, not that the person declined. Every page that was sent the prompt is sent how it ended.
+- **What is recorded.** `approval_requested` and `approval_resolved` for a card, `user_input_requested` and `user_input_resolved` for a question: which tool, to how many of the person's pages it was sent, how it ended, after what time and by whom. Never the arguments, the question or the answer.
 
 ### Mid-turn steering
 
@@ -899,7 +926,7 @@ Messages the turn never read ride its final `status` as `unconsumedSteering`, an
 }
 ```
 
-The push covers a stopped turn that is slow to notice its Stop and finishes unwinding after the next `chat.send` has started. Neither `session.get` nor that send's reply saw its leftovers then. It reaches the connections that loaded the session with `session.get` or started an interactive (not `--auto`) turn on it, and only those of the session owner or an admin (anyone's, for a session with no owner). Each message names, as `requestId`, the turn that ended without reading it. One message can arrive by more than one of these routes, so clients drop repeats by `id`.
+The push covers a stopped turn that is slow to notice its Stop and finishes unwinding after the next `chat.send` has started. Neither `session.get` nor that send's reply saw its leftovers then. It reaches the connections that loaded the session with `session.get` or started a turn on it, and only those of the session owner or an admin (anyone's, for a session with no owner). Each message names, as `requestId`, the turn that ended without reading it. One message can arrive by more than one of these routes, so clients drop repeats by `id`.
 
 A reset, a delete or a rewind that removes something does not stop a running turn, and leaves what it has queued alone: the turn still folds those messages in, and its final `status` still lists the ones it did not read, for the connection that started it. When that status cannot be delivered, the session neither keeps nor pushes a message queued before the reset, delete or rewind, as the history it belongs to is gone. The rule is per message: one steered into the turn afterwards is kept and pushed like any other.
 
@@ -1054,6 +1081,20 @@ Calling any other method returns `-32601` with `Method not found — use tasks/s
 Under multi-user auth `tasks/send` with a gateway token takes the operator rank: an account whose role ranks below `operator` gets the JSON-RPC error `-32003` `Operator role required`, audited as `rbac_denied` with `surface: "a2a"`. The shared bearer and an OIDC peer's token are machine callers the operator configured and have no role to check. `tasks/get` takes any caller and returns only that caller's own tasks, as before.
 
 ## MCP server
+
+### Configured MCP servers
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET` | `/api/mcp/servers` | every configured server with its status and tools; any signed-in account. Each value of a server's `env` and `headers` is masked (`••••••••`), as is any field named as a credential. `command`, `args` and `url` are not: a key belongs in `env` or `headers` |
+| `POST` | `/api/mcp/servers` | `{ id, config }`: adds the server, or replaces the one with that id. A masked value in `config` stands for the value stored at the same place; one with nothing stored behind it is dropped |
+| `PATCH` | `/api/mcp/servers/:id` | merges the body over the stored config at the top level (an `env` or `headers` map in it replaces the stored one), each masked value restored from the stored one, key by key. A save here or by `POST` that changes a server's `url` answers `400` unless every header that goes along is typed in again |
+| `DELETE` | `/api/mcp/servers/:id` | removes the server |
+| `POST` | `/api/mcp/servers/:id/reconnect` | a fresh handshake |
+
+So a client can send back the config it was shown, masks and all, without losing a key it never saw.
+
+### Serving MCP
 
 `/mcp` serves the MCP streamable HTTP transport when `mcp.expose.enabled` and `mcp.expose.http.enabled` are set. With `mcp.expose.http.requireAuth` (the default) it takes a gateway token, in the `Authorization` header or a `?token=` query parameter. Under multi-user auth the token's account is looked up on every request, as on `/api`: a token whose account has been removed gets `401`, and a caller has the role its account has now, not the one the token was signed with. Calls run as that account, with the workspace root and memory its chat runs have. An `mcp-session-id` is served only to the account that opened the session; any other caller gets `404` with `Unknown MCP session`, the reply an unknown id gets. With `requireAuth` off every caller is anonymous, with the operator role, and its calls run in the shared workspace root.
 

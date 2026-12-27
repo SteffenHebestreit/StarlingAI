@@ -19,7 +19,21 @@ import { currentTurnStartIndex, midTurnUserMessages, type TurnBoundaryMessage } 
 export interface TurnUserWords {
   opening: string;
   midTurn: string[];
+  /** What the person gave besides them, for the figures of an answer to be worked out from
+   *  (calculation-recheck.ts): what they wrote before this turn and the calculator returned to it, and the
+   *  documents of this message. */
+  given?: () => { earlier: string; documents: string | undefined };
 }
+
+/** What the person added while the turn ran. Not their answers to ask_user: the question stands with them, and so may
+ *  a choice they clicked, and both are the assistant's wording. */
+export const addedByPerson = (words: TurnUserWords | undefined): string[] =>
+  (words?.midTurn ?? []).filter((entry) => !entry.startsWith('(asked "'));
+
+/** Everything the person typed this turn. An answer to ask_user stands without its question, whose words and numbers
+ *  are the assistant's. */
+export const typedByPerson = (words: TurnUserWords | undefined): string =>
+  [words?.opening ?? "", ...(words?.midTurn ?? []).map((entry) => entry.replace(/^\(asked "[\s\S]*"\) /, ""))].join("\n");
 
 /** Long pastes keep their head and tail; the middle is the part least likely to hold the ask. */
 const OPENING_MAX_CHARS = 1_200;

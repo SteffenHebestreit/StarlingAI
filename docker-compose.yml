@@ -136,7 +136,10 @@ services:
       # spawns (container-runner, serve_app) inherit this via process.env, and the
       # MCP docker/docker-exec transports forward it explicitly (mcp/client.ts).
       - DOCKER_HOST=tcp://docker-socket-proxy:2375
-      - DOCKER_API_VERSION=1.55
+      # Every Docker Engine from 25 on speaks 1.44, and Engine 29 refused anything older when it came
+      # out. The docker CLI negotiates no version when one is given here, and an Engine refuses one
+      # newer than its own: the gateway, which looks for Docker first, then did not start.
+      - DOCKER_API_VERSION=1.44
       - SAI_WORKSPACE_CONFIG_PATH=/workspace/workspace
       - SAI_N8N_SSH_PASSWORD=${SAI_N8N_SSH_PASSWORD:-}
       - SAI_WIN_WORKSTATION_RDP_CREDENTIALS=${SAI_WIN_WORKSTATION_RDP_CREDENTIALS:-}
@@ -189,8 +192,8 @@ services:
       interval: 15s
       timeout: 5s
       retries: 3
-      # A cold boot (fresh image: agent+tool embedding warm-up ~40s, MCP npx
-      # bootstrap) takes 60-90s before the HTTP server listens; 15s made every
+      # A cold boot (fresh image: agent+tool embedding warm-up ~40s, the MCP
+      # servers) takes 60-90s before the HTTP server listens; 15s made every
       # rebuild flap "unhealthy" until boot finished. Probe failures inside
       # start_period don't count toward retries, and a genuinely hung gateway is
       # still caught by the same interval×retries after it — no check weakening.
@@ -242,13 +245,16 @@ services:
     memswap_limit: ${SAI_PROXY_MEM_LIMIT:-128m}
     cap_drop:
       - ALL
+    # To look into a checkout closed to other users (0750), where root without it is refused.
+    cap_add:
+      - DAC_READ_SEARCH
     security_opt:
       - no-new-privileges:true
     tmpfs:
       - /tmp
     environment:
       - NODE_ENV=production
-      - DOCKER_API_VERSION=1.55
+      - DOCKER_API_VERSION=1.44
       # Seed the bind allow-list from the SAME host path the gateway uses to build
       # workspace binds (resolveDockerWorkspaceMountSource), so the two cannot drift.
       # Extra prefixes (comma/newline separated) via SAI_PROXY_ALLOWED_BIND_SOURCES.
@@ -258,6 +264,11 @@ services:
       # :ro on the socket file prevents replacing the inode; API traffic still flows
       # (socket I/O is not a filesystem write). This is the host's docker control plane.
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      # The workspace mount source, read-only, where the proxy looks up a bind source under it
+      # (bind-policy.mjs workspaceBindRefusal): one that passes through a symlink is refused, as
+      # the daemon would follow it on the host. Without SAI_WORKSPACE_MOUNT_SOURCE it is the
+      # project directory, unused: the proxy then allows no bind under a workspace.
+      - ${SAI_WORKSPACE_MOUNT_SOURCE:-.}:/host-workspace:ro
     networks:
       - starlingai-internal   # internal-only; NEVER add starlingai-public or a ports: mapping
     healthcheck:
@@ -892,8 +903,8 @@ services:
   # ── Shell/script sandbox (built here, launched on demand by the shell tools) ──
   # Not started by compose; shell_exec/script_run `docker run` this locked-down image
   # (--network=none --read-only --cap-drop=ALL) once per command via the Docker socket.
-  # Tagged :latest to match the shell tool's default (SAI_SANDBOX_IMAGE). Without this
-  # build the shell/git/test agents fail with "container error: unknown" (missing image).
+  # Tagged :latest to match the shell tool's default (SAI_SANDBOX_IMAGE). Without this build the
+  # shell/git/test agents fail with "No such image": the gateway starts it with --pull=never.
   sandbox:
     build:
       context: ./docker/sandbox

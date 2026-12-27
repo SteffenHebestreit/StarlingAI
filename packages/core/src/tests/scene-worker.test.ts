@@ -1,8 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
+import type { RunTurnOptions } from "../agent/turn-types.js";
 import { PRODUCT } from "../product/index.js";
 import { testAccount } from "./support/test-account.js";
 
@@ -325,6 +331,74 @@ describe("scene job worker", () => {
     }
   });
 
+  it("withdraws what a step asked its approval channel when the run is stopped gracefully, and says so in the job", async () => {
+    const asked: string[] = [];
+    const channel = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk: Buffer) => { body += chunk.toString("utf8"); });
+      req.on("end", () => {
+        asked.push((JSON.parse(body) as { toolName: string }).toolName);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => channel.listen(0, "127.0.0.1", resolve));
+    const tempDir = mkdtempSync(join(tmpdir(), "starlingai-scene-channel-"));
+    writeFileSync(join(tempDir, "starlingai.json"), JSON.stringify({
+      gateway: { jwtSecret: "s".repeat(32), turnTimeoutMs: 30_000, publicUrl: "http://127.0.0.1:9" },
+      workspacePath: tempDir,
+      approvalChannels: {
+        chief: { type: "outbound_webhook", url: `http://127.0.0.1:${(channel.address() as AddressInfo).port}/approve`, secret: "outbound-secret-0123456789", timeoutMs: 60_000 },
+      },
+    }), "utf8");
+    process.env["SAI_CONFIG_PATH"] = join(tempDir, "starlingai.json");
+
+    let run = "";
+    let told: unknown;
+    let goOn!: () => void;
+    const seen = new Promise<void>((resolve) => { goOn = resolve; });
+    vi.doMock("../agent/runtime.js", () => ({
+      runTurn: vi.fn(async (opts: RunTurnOptions) => {
+        run = opts.session.id;
+        const { whilePersonDecides } = await import("../agent/user-input-broker.js");
+        // As executeTool asks. The run then answers with what it has.
+        told = await whilePersonDecides({ sessionId: run }, (signal) => opts.approvalCallback!("send_letter", {}, { humanInLoopStep: true, signal }))
+          .catch((err: Error) => err.message);
+        await seen;
+        return { response: "done", toolCallsExecuted: 0, guardrailEvents: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, blocked: false };
+      }),
+    }));
+
+    try {
+      const { createJob, getJob } = await import("../agent/jobs.js");
+      const { runSceneJobWorkerTick } = await import("../agent/scene-worker.js");
+      const { longRunningGenerationManager } = await import("../agent/long-running-generation.js");
+      const { listPendingApprovals } = await import("../approval/store.js");
+      const job = await createJob({
+        sceneName: "referral_scene", userId: "scene:referral_scene", task: "Send the referral.", turnTimeoutMs: 30_000,
+        humanInLoopSteps: ["send_letter"], approvalChannel: "chief",
+      });
+      expect(await runSceneJobWorkerTick()).toBe(true);
+      await vi.waitFor(() => expect(asked).toEqual(["send_letter"]), { timeout: 10_000 });
+      expect(listPendingApprovals()).toHaveLength(1);
+      expect((await getJob(job.id))?.progress.lastEventType).toBe("approval_requested");
+
+      longRunningGenerationManager.requestStop(run, "user_cancel:mira", "mira");
+      await vi.waitFor(async () => expect((await getJob(job.id))?.progress.lastEventType).toBe("approval_cancelled"), { timeout: 5_000 });
+      expect(listPendingApprovals()).toEqual([]);
+      expect(told).toContain("approval was withdrawn");
+
+      goOn();
+      await waitForJobStatus(getJob, job.id, "completed");
+    } finally {
+      goOn();
+      channel.closeAllConnections();
+      await new Promise<void>((resolve) => channel.close(() => resolve()));
+      await flushAuditLogForTests();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("executes webhook-authenticated scene jobs and persists completion audit events", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-scene-webhook-"));
     const port = 23100 + Math.floor(Math.random() * 1000);
@@ -487,6 +561,33 @@ async function waitForHealth(url: string): Promise<void> {
 
   throw new Error(`Gateway did not become ready: ${url}`);
 }
+
+describe("a process that runs nothing but the scene job worker", () => {
+  it("lives on while the worker waits for a job, and ends once the worker is stopped", () => {
+    const dir = mkdtempSync(join(tmpdir(), "scene-worker-alone-"));
+    // Like a standalone worker without a job while Postgres is restarted: no connection is open, since the job
+    // store is in memory. The timer that stops the worker holds no process, so it fires only if the worker does.
+    const script = join(dir, "worker-alone.mjs");
+    writeFileSync(script, `
+      import { startSceneJobWorker, stopSceneJobWorker } from ${JSON.stringify(new URL("../agent/scene-worker.ts", import.meta.url).href)};
+      await startSceneJobWorker();
+      setTimeout(async () => { await stopSceneJobWorker(); console.log("stopped when told to"); }, 1_500).unref();
+    `, "utf8");
+    const tsx = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+    try {
+      const run = spawnSync(process.execPath, ["--import", tsx, script], {
+        cwd: dir,
+        env: { ...process.env, DATABASE_URL: "", LOG_LEVEL: "silent", SAI_SESSION_STORE: join(dir, "sessions.json") },
+        encoding: "utf8",
+        timeout: 100_000,
+      });
+      expect(run.stdout, run.stderr).toContain("stopped when told to");
+      expect(run.status).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+});
 
 async function waitForJobStatus(
   getJob: (id: string) => Promise<{ status: string; toolCallsExecuted?: number; progress: { stage: string; toolCallsRequested: number; toolCallsCompleted: number } } | undefined>,

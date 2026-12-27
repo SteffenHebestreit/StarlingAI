@@ -23,6 +23,7 @@ describe("chatText", () => {
       transcribingFile: ["memo.wav"], audioAddedFrom: ["memo.wav"], wakeTitle: ["recording"],
       sessionTurns: [3], copySessionId: ["abc123"], noSessionActions: ["Session"],
       optionImagesState: ["ask"], optionThinkingState: [true],
+      approvalsWaiting: [2], askedOf: ["mira"], expiresIn: ["1:10"], approvalWaits: ["mail_send"], approvalWaitsElsewhere: ["mail_send"],
     };
     for (const [key, label] of Object.entries(chatText)) {
       const args = sample[key] ?? [];

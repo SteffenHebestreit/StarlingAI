@@ -227,7 +227,30 @@ describe("approval policies over the chat socket", () => {
     await vi.waitFor(() => expect(results).toHaveLength(1));
     expect(results[0]?.success).toBe(true);
     expect(handled).toEqual([{ tool: ROUTED_TOOL, approval: { via: "routed", approvalId: pending["approvalId"], approvedBy: { userId: "root" }, approverRole: "admin" } }]);
-    expect(olga.eventsOf("agent.approval_resolved")).toEqual([{ requestId: "req-routed", approvalId: pending["approvalId"], outcome: "approved" }]);
+    expect(olga.eventsOf("agent.approval_resolved")).toEqual([{ requestId: "req-routed", sessionId: chat.id, approvalId: pending["approvalId"], outcome: "approved" }]);
+  });
+
+  // The requester's page only shows a notice, so the request waited on in the store: an approver's yes
+  // half an hour later ran the call of a run that had been told to stop.
+  it("a routed call is withdrawn with a graceful stop of its run, and an approver's late yes finds nothing", async () => {
+    const { session, routed, connect, turnCalling, routedEntry, approvals } = await setup();
+    const { longRunningGenerationManager } = await import("../agent/long-running-generation.js");
+    const chat = session.createSession({ channel: "webchat", userId: "olga", userRole: "operator" });
+    const olga = connect("olga", "operator");
+    const results: ToolResult[] = [];
+    turnCalling(ROUTED_TOOL, results);
+    await olga.call("chat.send", { sessionId: chat.id, message: "release r1", requestId: "req-stopped" });
+    const entry = await routedEntry(ROUTED_TOOL);
+
+    longRunningGenerationManager.requestStop(chat.id, "user_cancel:olga", "olga");
+
+    await vi.waitFor(() => expect(results).toHaveLength(1));
+    expect(results[0]).toMatchObject({ success: false, error: expect.stringContaining(`Tool '${ROUTED_TOOL}' approval was withdrawn`) as unknown });
+    expect(approvals.listPendingApprovals()).toEqual([]);
+    expect(routed.decideRoutedApproval(entry.id, true, { identity: { userId: "root" }, role: "admin" }).outcome).not.toBe("decided");
+    expect(handled).toEqual([]);
+    expect(olga.eventsOf("agent.approval_resolved")).toEqual([{ requestId: "req-stopped", sessionId: chat.id, approvalId: entry.id, outcome: "cancelled" }]);
+    longRunningGenerationManager.resetForTests();
   });
 
   it("an admin driving another account's chat asks as themselves: routed, never on their card, and credited to whoever decides", async () => {
@@ -325,6 +348,41 @@ describe("approval policies over the chat socket", () => {
     expect(handled).toEqual([]);
   });
 
+  // The card reaches every page of the person who asked, and two of them can stand for different roles:
+  // an identity provider's role is the one of each sign-in. The policy is about who gives the yes.
+  it.each([
+    ["while the page the message came from is still open", false],
+    ["when that page is gone", true],
+  ])("the role of the page that approves decides, not that of the one the message came from, %s", async (_how, gone) => {
+    const { session, connect, turnCalling } = await setup();
+    const bobAs = (role: string) => connect("bob", role, { username: "bob", role, account: "acct-bob" });
+    const chat = session.createSession({ channel: "webchat", userId: "bob", account: "acct-bob", userRole: "doctor" });
+    const ask = async (requestId: string) => {
+      const asking = bobAs("doctor");
+      const results: ToolResult[] = [];
+      turnCalling(DOCTOR_TOOL, results);
+      await asking.call("chat.send", { sessionId: chat.id, message: "export r1", requestId });
+      await vi.waitFor(() => expect(asking.eventsOf("agent.approval_needed")).toHaveLength(1));
+      if (gone) asking.conn.close();
+      return { results, approvalId: asking.eventsOf("agent.approval_needed")[0]!["approvalId"] };
+    };
+
+    const first = await ask("req-as-operator");
+    await bobAs("operator").call("approval.respond", { approvalId: first.approvalId, approved: true });
+    await vi.waitFor(() => expect(first.results).toHaveLength(1));
+    expect(first.results[0]).toMatchObject({ success: false, error: "Tool 'rpc_policy_doctor' was not run: the person who approved it no longer holds doctor" });
+    expect(handled).toEqual([]);
+
+    const second = await ask("req-as-doctor");
+    // An admin may answer for the chat, but the yes would be recorded as Bob's.
+    expect((await connect("root", "admin").call("approval.respond", { approvalId: second.approvalId, approved: true })).payload).toEqual({ ok: true, expired: true });
+    expect(second.results).toEqual([]);
+    await bobAs("doctor").call("approval.respond", { approvalId: second.approvalId, approved: true });
+    await vi.waitFor(() => expect(second.results).toHaveLength(1));
+    expect(second.results[0]?.success).toBe(true);
+    expect(handled).toEqual([{ tool: DOCTOR_TOOL, approval: { via: "requester", approvedBy: { userId: "bob", account: "acct-bob" }, approverRole: "doctor" } }]);
+  });
+
   it("a routed wait holds the chat's watchdog, so approvals.routedTimeoutMs bounds it and not the turn's budget", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { session, approvals, connect, turnCalling, routedEntry } = await setup();
@@ -346,6 +404,24 @@ describe("approval policies over the chat socket", () => {
     expect(approvals.resolveApproval(entry.id, true, { role: "admin", identity: { userId: "root" } })).toBe(true);
     await vi.waitFor(() => expect(results).toHaveLength(1));
     expect(results[0]?.success).toBe(true);
-    expect(olga.eventsOf("agent.approval_resolved")).toEqual([{ requestId: "req-clock", approvalId: entry.id, outcome: "approved" }]);
+    expect(olga.eventsOf("agent.approval_resolved")).toEqual([{ requestId: "req-clock", sessionId: chat.id, approvalId: entry.id, outcome: "approved" }]);
+  });
+
+  it("and so does the wait for the requester's own card, which has its own time", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { session, connect, turnCalling } = await setup();
+    const chat = session.createSession({ channel: "webchat", userId: "olga", userRole: "operator" });
+    const olga = connect("olga", "operator");
+    const results: ToolResult[] = [];
+    turnCalling(CARD_TOOL, results);
+
+    await olga.call("chat.send", { sessionId: chat.id, message: "release r1", requestId: "req-card-clock" });
+    await vi.waitFor(() => expect(olga.eventsOf("agent.approval_needed")).toHaveLength(1));
+    // The card stands for five minutes; the turn alone would have been ended after 95 s.
+    await vi.advanceTimersByTimeAsync(280_000);
+    expect(results).toEqual([]);
+    await olga.call("approval.respond", { approvalId: olga.eventsOf("agent.approval_needed")[0]!["approvalId"], approved: true });
+    await vi.waitFor(() => expect(results).toHaveLength(1));
+    expect(results[0]?.success).toBe(true);
   });
 });

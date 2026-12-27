@@ -53,7 +53,8 @@ def _rounded_on_the_way(value: Any, path: str) -> str | None:
 
 
 def run(code: str, inputs: dict[str, Any] | None = None, seconds: int = SECONDS) -> dict[str, Any]:
-    """`{"result": ..., "check": ..., "printed": ...}` or `{"error": {...}}`."""
+    """`{"result": ..., "check": ..., "printed": ...}` or `{"error": {...}}`. After a check that passed also
+    "unchecked", the figures left out of the result since it is not about them; with none remaining, no "result"."""
     if len(code) > CODE_LIMIT:
         return _error("CodeTooLong", f"the function is over {CODE_LIMIT} characters")
     for name, value in (inputs or {}).items():
@@ -101,21 +102,54 @@ def run(code: str, inputs: dict[str, Any] | None = None, seconds: int = SECONDS)
         if child is not None and child.poll() is None:
             child.kill()
             child.wait()
-    if answer and not timed_out:
+    # A line for the answer and up to two for the trial of its figures. What is there stands when the rest is cut off.
+    if b"\n" in answer or answer and not timed_out:
         try:
-            told = json.loads(answer)
-        except ValueError:
-            told = None
-        if isinstance(told, dict) and "unlocked" in told:
-            raise NotIsolated(told["unlocked"])
-        if isinstance(told, dict) and ("result" in told or isinstance(told.get("error"), dict)):
-            return told
+            told, *trial = [json.loads(line) for line in answer[:answer.rfind(b"\n") + 1].splitlines()]
+            if isinstance(told, dict) and "unlocked" in told:
+                raise NotIsolated(told["unlocked"])
+            if isinstance(told, dict) and ("result" in told or isinstance(told.get("error"), dict)) and len(trial) < 3:
+                return _leave_out(told, *trial[-1:]) if told.get("check") == "passed" else told
+        except (ValueError, TypeError, LookupError, AttributeError):
+            pass
         return _error("Crashed", "the calculation wrote over its own answer")
     if timed_out or status == -signal.SIGXCPU:
         return _error("TooSlow", f"the calculation took over {seconds} s and was stopped; use a closed formula or fewer steps")
     if status == -signal.SIGKILL:
         return _error("MemoryError", "the calculation needs more memory than it gets")
     return _error("Crashed", f"the calculation ended without an answer (status {status})")
+
+
+_GONE = object()
+
+
+def _without(value: Any, names: set[tuple], at: tuple = ()) -> Any:
+    """`value` without what stands under one of `names`, in which None is every row of a table or element of a series."""
+    if at in names or any((*at[:k], None, *at[k + 1:]) in names for k, step in enumerate(at) if isinstance(step, int)):
+        return _GONE
+    if isinstance(value, dict):
+        kept = {key: part for key, inner in value.items() if (part := _without(inner, names, (*at, key))) is not _GONE}
+        return kept if kept or not value else _GONE
+    if isinstance(value, list):  # what remains keeps its place
+        rows = [_without(row, names, (*at, number)) for number, row in enumerate(value)]
+        return [None if row is _GONE else row for row in rows] if not value or any(row is not _GONE for row in rows) else _GONE
+    return value
+
+
+def _leave_out(told: dict[str, Any], trial: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The answer without the figures check() would not notice being wrong, what they are called, and "cut" when not
+    every figure could be tried."""
+    if trial is None or trial["cut"]:
+        told = {**told, "cut": True}
+    if trial is None or not trial["unnoticed"]:
+        return told
+    kept = _without(told["result"], {tuple(name) for name in trial["unnoticed"]}) if trial["noticed"] else _GONE
+    names = ["".join("[]" if step is None else f"[{step}]" if isinstance(step, int) else f".{step}" for step in name)
+             for name in trial["unnoticed"]]
+    rest = {key: value for key, value in told.items() if key != "result"}
+    return {**({} if kept is _GONE else {"result": kept}), **rest,
+            "unchecked": [name.lstrip(".").removesuffix("[]") or "the result" for name in names],
+            **({"mistake": [text[:200] for text in trial["mistake"]]} if trial["mistake"] else {})}
 
 
 class _Killer:

@@ -21,9 +21,13 @@
 import { createHash } from "node:crypto";
 import { getConfig } from "../config/loader.js";
 import type { Config } from "../config/schema.js";
+import { holdsRedactionMark } from "../config/credential-fields.js";
 import { credentialStoreRevision } from "../credentials/store.js";
 import { listAllScenes } from "../credentials/scenes.js";
 import { getApiWebhookKeys, listAllJobs } from "../credentials/jobs.js";
+import { childLogger } from "../logger.js";
+
+const log = childLogger("gateway:webhook-keys");
 
 /** A webhook key shorter than this never authenticates (the config schema's minimum). */
 const MIN_WEBHOOK_KEY_LENGTH = 16;
@@ -63,6 +67,11 @@ function buildIndex(): WebhookKeyIndex {
     if (key?.startsWith("$")) envNames.add(key.slice(1));
     const resolved = resolveWebhookSecret(key);
     if (resolved.length < MIN_WEBHOOK_KEY_LENGTH) return;
+    // Everybody knows the mark: taken for a key, it lets anyone who reaches the gateway start this.
+    if (holdsRedactionMark(resolved)) {
+      log.warn({ [kind]: name }, "No webhook call can start this: where its webhookKey was stands the mark of a secret that was cut out. Enter the key again.");
+      return;
+    }
     const digest = digestHex(resolved);
     const names = digests[kind].get(digest) ?? new Set<string>();
     names.add(name);

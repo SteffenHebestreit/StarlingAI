@@ -12,7 +12,7 @@
 <div class="layout">
   <aside class="sidebar">
     <div class="sidebar-logo">
-      <img class="logo-icon logo-icon-image" src="../../assets/brand/swarmLogo.svg" alt="StarlingAI logo" />
+      <img class="logo-icon logo-icon-image" src="../assets/swarmLogo.svg" alt="StarlingAI logo" />
       <a href="../index.html">StarlingAI</a>
     </div>
     <nav class="sidebar-nav">
@@ -26,7 +26,9 @@
         <a class="nav-link" href="../agents.html"><span class="nav-icon">🤖</span> Agents</a>
         <a class="nav-link" href="../scenes.html"><span class="nav-icon">🎬</span> Scenes</a>
         <a class="nav-link" href="../multimodal.html"><span class="nav-icon">🎙️</span> Multimodal</a>
+        <a class="nav-link" href="../document-rag.html"><span class="nav-icon">📚</span> Document RAG</a>
         <a class="nav-link" href="../pentest.html"><span class="nav-icon">🔐</span> Pentest</a>
+        <a class="nav-link" href="../avatar.html"><span class="nav-icon">🙂</span> Avatar</a>
       </div>
       <div class="nav-section">
         <div class="nav-section-title">Channels</div>
@@ -76,6 +78,10 @@
           <div class="step-body">
             <div class="step-title">Get your IMAP/SMTP credentials <span class="step-done-badge">Done</span></div>
 
+            <p>
+              Give the bot a mailbox of its own and write to it from yours. In a mailbox you use yourself it
+              would also answer the emails the agent sends to you.
+            </p>
             <p>Most email providers support IMAP. The setup differs slightly by provider.</p>
 
             <div class="tab-group" id="tabs-email-provider">
@@ -160,21 +166,32 @@
             <table class="compare-table">
               <thead><tr><th>Field</th><th>Example</th></tr></thead>
               <tbody>
+                <tr><td>DM Policy</td><td><code>allowlist</code></td></tr>
+                <tr><td>Allowed Senders</td><td>The addresses you write from, such as <code>me@example.com</code></td></tr>
                 <tr><td>IMAP Host</td><td><code>imap.gmail.com</code></td></tr>
-                <tr><td>IMAP Port</td><td><code>993</code></td></tr>
-                <tr><td>IMAP User</td><td><code>you@gmail.com</code></td></tr>
+                <tr><td>IMAP User</td><td><code>your-bot@gmail.com</code></td></tr>
                 <tr><td>IMAP Password</td><td>App password (16 chars)</td></tr>
                 <tr><td>SMTP Host</td><td><code>smtp.gmail.com</code></td></tr>
-                <tr><td>SMTP Port</td><td><code>587</code></td></tr>
-                <tr><td>SMTP User</td><td><code>you@gmail.com</code></td></tr>
+                <tr><td>SMTP User</td><td><code>your-bot@gmail.com</code></td></tr>
                 <tr><td>SMTP Password</td><td>Same app password</td></tr>
-                <tr><td>From Address</td><td><code>StarlingAI &lt;you@gmail.com&gt;</code></td></tr>
+                <tr><td>From Address</td><td><code>StarlingAI &lt;your-bot@gmail.com&gt;</code></td></tr>
               </tbody>
             </table>
 
             <ol start="5">
               <li>Click <strong>Save</strong></li>
             </ol>
+
+            <p>
+              The bot answers nobody but the allowed senders. It knows them by the address in a mail's From
+              line, and anybody can write any address there: use a mail provider that turns forged mails away
+              (DMARC), as the large ones do.
+            </p>
+            <p>
+              The ports (993 and 587) and the poll interval have no field here. If you need others, do step 3
+              first: <strong>Save</strong> keeps a copy of all settings, and from then on that copy counts and
+              not the configuration file.
+            </p>
 
             <button class="step-mark-btn">Mark as done</button>
           </div>
@@ -185,11 +202,12 @@
           <div class="step-line"></div>
           <div class="step-number">3</div>
           <div class="step-body">
-            <div class="step-title">Poll interval <span class="step-done-badge">Done</span></div>
+            <div class="step-title">Poll interval and ports <span class="step-done-badge">Done</span></div>
 
             <p>
-              By default StarlingAI checks for new emails every <strong>30 seconds</strong>.
-              Adjust this in your config if you need faster or slower polling:
+              By default StarlingAI checks for new emails every <strong>30 seconds</strong>, on the ports 993
+              and 587. If you need something else, set it in your config before you save the channel in the
+              dashboard:
             </p>
 
             <div class="code-block">
@@ -198,6 +216,8 @@
   "channels": {
     "email": {
       "enabled": true,
+      "imapPort": 1143,
+      "smtpPort": 1025,
       "pollIntervalMs": 15000
     }
   }
@@ -222,12 +242,15 @@
           <div class="step-body">
             <div class="step-title">Test it <span class="step-done-badge">Done</span></div>
 
-            <p>Send an email to the configured address. StarlingAI should reply within ~30 seconds.</p>
+            <p>
+              From one of the allowed addresses, send an email with your question to the mailbox you
+              configured. StarlingAI looks for new emails every 30 seconds and replies once it has the answer.
+            </p>
 
             <ul>
-              <li>The subject of your email becomes the message sent to the orchestrator</li>
-              <li>The body is included as additional context</li>
-              <li>The reply comes from your configured SMTP From address</li>
+              <li>Write the question into the text: an email with only a subject gets no reply</li>
+              <li>The assistant gets the subject, the date and the text of your email, but no attachments</li>
+              <li>The reply comes from your configured From Address</li>
             </ul>
 
             <div class="callout success">

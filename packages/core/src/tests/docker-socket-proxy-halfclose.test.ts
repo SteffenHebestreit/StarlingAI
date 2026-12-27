@@ -25,10 +25,16 @@ let proxyPort = 0;
 
 beforeAll(async () => {
   // Like dockerd: answers an attach with 101, tolerates the client's half-close, and writes the
-  // container's output afterwards.
+  // container's output afterwards. The inspect the proxy sends first for the attach's target
+  // (docker-socket-proxy-exec-target.test.ts) gets an ordinary container.
   daemon = net.createServer({ allowHalfOpen: true }, (sock) => {
     sock.on("error", () => { /* the proxy may close first */ });
-    sock.once("data", () => {
+    sock.once("data", (chunk) => {
+      if (chunk.toString("latin1").startsWith("GET ")) {
+        const body = JSON.stringify({ Id: "a".repeat(64), HostConfig: { NetworkMode: "none" }, Mounts: [] });
+        sock.end(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`);
+        return;
+      }
       sock.write("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
       setTimeout(() => { sock.write("CONTAINER-OUTPUT"); sock.end(); }, 150);
     });

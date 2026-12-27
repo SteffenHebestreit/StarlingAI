@@ -132,9 +132,9 @@ All writes are confined to the configured `workspacePath`. The agent cannot writ
 | `mail_save_attachment` | Save a mail attachment into the workspace after a fail-closed virus scan | None |
 | `mail_list_unread` | List unread messages in a mailbox | None |
 | `mail_create_mailbox` | Create a mailbox folder | None |
-| `mail_delete_mailbox` | Delete an empty mailbox folder | None |
+| `mail_delete_mailbox` | Delete an empty mailbox folder | Per-call |
 | `mail_move` | Move messages to a different mailbox folder | None |
-| `mail_delete` | Delete messages (move to Trash or permanent) | None |
+| `mail_delete` | Delete messages (move to Trash or permanent) | Per-call |
 | `mail_prepare_draft` | Create a draft message for review before sending | None |
 | `mail_update_draft` | Update a saved draft | None |
 | `mail_get_draft` | Read a saved draft | None |
@@ -142,14 +142,14 @@ All writes are confined to the configured `workspacePath`. The agent cannot writ
 | `mail_send_draft` | Send an approved draft — requires human approval | Per-call |
 | `calendar_list_calendars` | List CalDAV calendars for a mail account | None |
 | `calendar_list_events` | List events in a calendar within a date range | None |
-| `calendar_create_event` | Create a new calendar event | None |
-| `calendar_update_event` | Update an existing calendar event | None |
-| `calendar_delete_event` | Delete a calendar event | None |
+| `calendar_create_event` | Create a new calendar event | Per-call |
+| `calendar_update_event` | Update an existing calendar event | Per-call |
+| `calendar_delete_event` | Delete a calendar event | Per-call |
 | `contacts_list_address_books` | List CardDAV address books for a mail account | None |
 | `contacts_search` | Search or list contacts in an address book | None |
-| `contacts_create` | Create a new contact | None |
-| `contacts_update` | Update an existing contact | None |
-| `contacts_delete` | Delete a contact | None |
+| `contacts_create` | Create a new contact | Per-call |
+| `contacts_update` | Update an existing contact | Per-call |
+| `contacts_delete` | Delete a contact | Per-call |
 
 ### Tier 2 — Execute (Execution-Tier, Approval Depends On Tool)
 
@@ -260,7 +260,7 @@ Messages that trigger the scanner are rejected with a `blocked` status event. Th
 
 ### Layer 2 — Tool Tier Check
 
-Runs before any tool is executed. Enforces the tier table above. A per-call approval request blocks execution until it is approved or denied, and a denied call is logged. Where the request goes depends on the run: a chat turn shows an approval card on the requester's own socket; a scene or job run sends it to the scene's approval channel (Slack or a webhook). A tool with an approval policy decides this itself (next section).
+Runs before any tool is executed. Enforces the tier table above. A per-call approval request blocks execution until it is approved or denied, and a denied call is logged. A tool's entry can name calls that only look something up (`lookups`: exact values of one parameter); these run without asking. Today that is `pdf_signature_setup` with `action: status`, which says whether a signature is set up. Where the request goes depends on the run: a chat turn shows an approval card on every page of the person who sent the message, also after a reload ([What a turn waits for](api.md#what-a-turn-waits-for)); a scene or job run sends it to the scene's approval channel (Slack or a webhook). A tool with an approval policy decides this itself (next section).
 
 ### Who may approve a call: approval policies
 
@@ -284,7 +284,7 @@ The requester is the person who sent the message: the signed-in caller of the ch
 - the turn is not running with `--auto`; and
 - the callback is the chat's own approval card. A callback that answers by itself never grants such a call: `--auto`, the legacy A2A route's `autoApprove`, a scene's approval channel.
 
-Their role is read again when they answer the card. A requester who no longer holds an approver role then does not grant the call.
+Their role is read again when they answer the card, as the page they answer it on holds it then. A requester who no longer holds an approver role does not grant the call.
 
 Every other call is **routed**:
 
@@ -310,13 +310,22 @@ Calls of tools without a policy run with their context unchanged, except that a 
 3. A tool that claims `requiresSandbox` without a sandboxed execution path is refused.
 4. The tool's own `refuse` (argument checks).
 5. The effect retry guard (an identical retry of a mutation whose outcome is unknown).
-6. The approval gate: tier `requiresPerCallApproval`, a scene's `humanInLoopSteps`, or the effect policy under `guardrails.effectContracts: "enforce"`.
+6. The approval gate: tier `requiresPerCallApproval` (without the entry's `lookups`), a scene's `humanInLoopSteps`, or the effect policy under `guardrails.effectContracts: "enforce"`.
 
 Steps 2 and 4 come before the approval gate, so nobody is asked to approve a call that would then be refused.
 
 **The caller's role.** `ToolContext.userRole` is the authenticated role of the person a call answers to. A chat turn takes it from its session, and every run the turn starts inherits it through the request context (`RequestContext.callerRole`): sub-agents, workflow steps and their nested turns, ephemeral agents. A2A `tasks/send`, the legacy A2A route and MCP agent and scene calls set it from the signed-in account. A job a person queued, and each run of a schedule a person made with `schedule_task`, records the role it was queued with; the scene worker runs it with the owner's role as the account holds it when the run starts, and fails a job whose owner no longer signs in before it runs. Every claimed job runs in a request context of its own, so nothing reaches it from the work that queued it or woke the worker. Channel messages, configured cron and webhook-key runs, federated peers, and jobs and schedules queued before roles were recorded carry no role. With auth off a surface takes the role from the token: a WebSocket chat and `/job` carry the `role` claim as given (none without one), AG-UI turns and the REST scene and job run routes carry `operator` without one, and A2A and MCP runs carry none. Role-aware tools treat a missing role as before: knowledge-base management and schedules apply no role rule, and under multi-user auth the model switch refuses (with auth off it always allows).
 
 A standalone scene worker (`scene-worker-main.ts`) reads its config and the account registry once, when it starts, and loads the core extensions then, as the gateway does: their roles, credential backend, tools, guardrails and hooks (`authorizeToolCall`, `authorizeAgentRun`) hold for its jobs too. In a split deployment it checks a job's owner against the builtin accounts as they were then: a demotion or a deletion reaches queued jobs once the worker restarts. A builtin account holding an extension's role runs its jobs there with that role, and an account of an extension's credential backend with the role that store holds when the run starts. An extension that does not load in the worker (its module does not import there, or its manifest is refused) declares no role there, so those jobs fail and their schedules end as after any failed runs ([Roles Nobody Declares](security.md#roles-nobody-declares)).
+
+### Which approvals a spoken yes may give
+
+In a spoken conversation a person can turn down any approval by saying so. A spoken yes is weaker than a click: the microphone picks up whoever is in the room, and the recogniser mishears. It counts only for a call that touches nothing that exists, reaches nobody else and is undone with one sentence:
+
+- **`schedule_task`** of the kind `once`: one later run, whose time is known on the person's clock. The run has nobody to approve a call, so it does nothing that needs an approval.
+- **`calendar_create_event`** for an entry that invites nobody and does not repeat, with a clear time zone. Others may read the calendar it goes into, so its name is read out too, with the account when there are several; without a name, or with one that two calendars share, it stays a click.
+
+The list is hard-coded in `guardrails/spoken-approval.ts`, like the tiers, and an extension's or plugin's tool cannot put itself on it. Even a listed call stays a click when a scene declares it as a `humanInLoopSteps` step, when it demands approval for what it does to others, or when an approval policy names who may grant it. Under `--auto` nothing is read out: the calls are approved without asking, and one the consent check asks about is a click. The page has to have read out all the call would do, in German or English, before the yes counts; of a later run that is its time and its task, not the label it has in the list.
 
 ### Layer 3 — Tool Output Scanner
 
@@ -327,7 +336,7 @@ Runs after a tool returns its result, before the result is passed back to the LL
 
 ### Layer 4 — Output Redactor
 
-Runs on the final LLM response before it is sent to the user. Any content that matches the secret scanner patterns is replaced with `[REDACTED]`. This is a last-resort layer — the output scanner should catch most issues earlier.
+Runs on the final LLM response before it is sent to the user. Any content that matches the secret scanner patterns is replaced by a mark such as `[REDACTED:secret]`. This is a last-resort layer — the output scanner should catch most issues earlier.
 
 ---
 

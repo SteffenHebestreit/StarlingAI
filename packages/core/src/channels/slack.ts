@@ -11,9 +11,10 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Context } from "hono";
 import { getConfig } from "../config/loader.js";
+import { holdsRedactionMark } from "../config/credential-fields.js";
 import { getEffectiveChannelConfig } from "../credentials/channels.js";
 import { listPairedSenders, pairSender } from "../credentials/pairings.js";
-import { checkChannelIngress, checkDmPolicy, resolveToken, getOrCreateChannelSession, recordChannelSenderRefused, runChannelTurn } from "./base.js";
+import { checkChannelIngress, checkDmPolicy, logPairingCode, PAIRING_REQUIRED, resolveToken, getOrCreateChannelSession, recordChannelSenderRefused, runChannelTurn } from "./base.js";
 import { dispatchChannelTriggeredJob } from "./job-triggers.js";
 import { setChannelRunning, setChannelStopped, setChannelHealthCheck } from "./registry.js";
 import { childLogger } from "../logger.js";
@@ -24,8 +25,9 @@ const log = childLogger("channel:slack");
 // Startup pairing code
 const PAIRING_CODE = Math.random().toString(36).slice(2, 10).toUpperCase();
 
-/** Verify Slack request signature */
+/** Verify Slack request signature. The mark of a cut-out secret in the signing secret's place is public and lets nobody in. */
 function verifySlackSignature(signingSecret: string, timestamp: string, rawBody: string, signature: string): boolean {
+  if (holdsRedactionMark(signingSecret)) return false;
   const base = `v0:${timestamp}:${rawBody}`;
   const expected = "v0=" + createHmac("sha256", signingSecret).update(base).digest("hex");
   try {
@@ -140,7 +142,7 @@ export async function handleSlackEvent(c: Context): Promise<Response> {
         await slackSend(botToken, channelId, "Invalid pairing code.");
       }
     } else {
-      await slackSend(botToken, channelId, `This bot requires pairing. Send: /pair ${PAIRING_CODE}`);
+      await slackSend(botToken, channelId, PAIRING_REQUIRED);
     }
     return c.json({ ok: true });
   }
@@ -194,5 +196,6 @@ export function startSlackChannel(): void {
     const data = await res.json() as { ok: boolean; error?: string };
     return data.ok ? { healthy: true } : { healthy: false, error: data.error };
   });
-  log.info(`Slack channel active (Events API) — pairing code: ${PAIRING_CODE}`);
+  log.info("Slack channel active (Events API)");
+  logPairingCode("Slack", slackConfig, PAIRING_CODE);
 }

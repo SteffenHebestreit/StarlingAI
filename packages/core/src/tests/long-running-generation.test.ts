@@ -172,6 +172,70 @@ describe("longRunningGenerationManager — operator stop latches the turn", () =
   });
 });
 
+// A run that waits for a person has no step to read the latch in: it is told (untilRunStops).
+describe("longRunningGenerationManager — isStopping and onStopping", () => {
+  const CHAT = "chat-1";
+  const SPECIALIST = `sub:${CHAT}:mail_agent:1`;
+  const WORKFLOW = `workflow:${CHAT}:weekly_report:uuid-1`;
+  const IN_WORKFLOW = `sub:${WORKFLOW}:researcher:2`;
+
+  beforeEach(() => longRunningGenerationManager.resetForTests());
+  afterEach(() => longRunningGenerationManager.resetForTests());
+
+  /** Which of the runs a stop of `run` is told to, and which it then stands for. */
+  function stopOf(run: string, how: "asked" | "in the dock" = "asked"): { told: string[]; standing: string[] } {
+    const runs = [CHAT, SPECIALIST, WORKFLOW, IN_WORKFLOW, "chat-2"];
+    const told: string[] = [];
+    const forget = runs.map((each) => longRunningGenerationManager.onStopping(each, () => told.push(each)));
+    if (how === "asked") longRunningGenerationManager.requestStop(run, "user_cancel:mira", "mira");
+    else {
+      longRunningGenerationManager.notifyLongRunning({ agentName: "a", runSessionId: run, reason: "still generating", elapsedMs: 400_000, completionTokens: 0, iterations: 1 });
+      longRunningGenerationManager.resolveRequest(longRunningGenerationManager.listPending()[0]!.id, "stop");
+    }
+    for (const off of forget) off();
+    return { told, standing: runs.filter((each) => longRunningGenerationManager.isStopping(each)) };
+  }
+
+  it("a stop of the chat is one of everything it started, workflows included", () => {
+    const all = [CHAT, SPECIALIST, WORKFLOW, IN_WORKFLOW];
+    expect(stopOf(CHAT)).toEqual({ told: all, standing: all });
+  });
+
+  it("a stop of a workflow is not one of the chat, whose turn goes on", () => {
+    const all = [WORKFLOW, IN_WORKFLOW];
+    expect(stopOf(WORKFLOW)).toEqual({ told: all, standing: all });
+  });
+
+  // The turn goes on to its answer without them, and what it asks on the way is still the person's to decide.
+  it("a stop of one specialist in the dock is one of its turn's specialists, and not of the run they work for", () => {
+    expect(stopOf(IN_WORKFLOW, "in the dock")).toEqual({ told: [IN_WORKFLOW], standing: [IN_WORKFLOW] });
+    longRunningGenerationManager.resetForTests();
+    expect(stopOf(SPECIALIST, "in the dock")).toEqual({ told: [SPECIALIST], standing: [SPECIALIST] });
+    expect(longRunningGenerationManager.isStopping(`sub:${CHAT}:researcher:3`)).toBe(true);
+    // The chat stopped after it is one of them all, and the next turn begins with none.
+    const all = [CHAT, SPECIALIST, WORKFLOW, IN_WORKFLOW];
+    expect(stopOf(CHAT)).toEqual({ told: all, standing: all });
+    longRunningGenerationManager.clearStopRequested(CHAT);
+    expect([CHAT, SPECIALIST, WORKFLOW].map((run) => longRunningGenerationManager.isStopping(run))).toEqual([false, false, false]);
+  });
+
+  it("tells each stop once, and nobody who no longer listens", () => {
+    const heard: string[] = [];
+    const forget = longRunningGenerationManager.onStopping(SPECIALIST, () => heard.push("specialist"));
+    longRunningGenerationManager.requestStop(CHAT);
+    longRunningGenerationManager.requestStop(SPECIALIST);
+    expect(heard).toEqual(["specialist"]);
+    longRunningGenerationManager.clearStopRequested(CHAT);
+    expect(longRunningGenerationManager.isStopping(IN_WORKFLOW)).toBe(false);
+    longRunningGenerationManager.requestStop(CHAT);
+    expect(heard).toHaveLength(2);
+    forget();
+    longRunningGenerationManager.clearStopRequested(CHAT);
+    longRunningGenerationManager.requestStop(CHAT);
+    expect(heard).toHaveLength(2);
+  });
+});
+
 describe("longRunningGenerationManager.notifyLongRunning — non-blocking surfacing", () => {
   beforeEach(() => longRunningGenerationManager.resetForTests());
   afterEach(() => longRunningGenerationManager.resetForTests());

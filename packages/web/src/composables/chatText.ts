@@ -202,9 +202,37 @@ export const chatText = {
     `Hide ${count} older message${count === 1 ? "" : "s"}`,
     `${count} ältere Nachricht${count === 1 ? "" : "en"} ausblenden`),
   approvalRequired: (l: TurnLanguage) => pick(l, "Approval Required", "Freigabe erforderlich"),
+  approvalsWaiting: (l: TurnLanguage, count: number) => pick(l, `1 of ${count}`, `1 von ${count}`),
+  // The tool's name stands between the two: "The agent wants to call X with these arguments:".
+  approvalAsksToCall: (l: TurnLanguage) => pick(l, "The agent wants to call", "Der Agent möchte"),
+  approvalWithArguments: (l: TurnLanguage) => pick(l, "with these arguments:", "mit diesen Angaben aufrufen:"),
+  /** To an admin, who may answer for the person it is put to ("" when no name is known). */
+  askedOf: (l: TurnLanguage, name: string) => pick(l,
+    `This is for ${name || "somebody else"} to answer. You can do it for them.`,
+    `Die Antwort liegt bei ${name || "jemand anderem"}. Du kannst sie stellvertretend geben.`),
+  expiresIn: (l: TurnLanguage, countdown: string) => pick(l, `Expires in ${countdown}`, `Läuft ab in ${countdown}`),
+  expiringNow: (l: TurnLanguage) => pick(l, "Expiring now", "Läuft gerade ab"),
   approve: (l: TurnLanguage) => pick(l, "Approve", "Freigeben"),
   deny: (l: TurnLanguage) => pick(l, "Deny", "Ablehnen"),
   question: (l: TurnLanguage) => pick(l, "Question", "Frage"),
+  // The same, said in the corner: beside the card, and in its place while another chat is on screen.
+  approvalWaits: (l: TurnLanguage, tool: string) => pick(l,
+    `The agent is waiting for your approval to run ${tool}.`, `Der Agent wartet auf deine Freigabe für ${tool}.`),
+  approvalWaitsElsewhere: (l: TurnLanguage, tool: string) => pick(l,
+    `Another chat is waiting for your approval to run ${tool}.`, `Ein anderer Chat wartet auf deine Freigabe für ${tool}.`),
+  questionWaits: (l: TurnLanguage) => pick(l,
+    "The agent is waiting for your answer before it goes on.", "Der Agent wartet auf deine Antwort, bevor er weitermacht."),
+  questionWaitsElsewhere: (l: TurnLanguage) => pick(l,
+    "Another chat is waiting for your answer to a question.", "Ein anderer Chat wartet auf deine Antwort auf eine Frage."),
+  approverAwaited: (l: TurnLanguage) => pick(l, "Waiting for approval", "Warten auf eine Freigabe"),
+  answerTooLate: (l: TurnLanguage) => pick(l, "That answer came too late", "Die Antwort kam zu spät"),
+  approvalWasOver: (l: TurnLanguage) => pick(l,
+    "The approval had run out, or was answered already.", "Die Freigabe war abgelaufen oder schon beantwortet."),
+  questionWasOver: (l: TurnLanguage) => pick(l,
+    "The agent had already gone on without it.", "Der Agent hatte schon ohne sie weitergemacht."),
+  answerNotSent: (l: TurnLanguage) => pick(l, "Your answer was not sent", "Die Antwort wurde nicht gesendet"),
+  answerNotSentHint: (l: TurnLanguage) => pick(l,
+    "The dashboard could not reach the gateway. Try again in a moment.", "Die Oberfläche hat das Gateway nicht erreicht. Versuch es gleich noch einmal."),
   answerPlaceholder: (l: TurnLanguage) => pick(l, "Type your answer…", "Antwort eingeben…"),
   operatorAction: (l: TurnLanguage) => pick(l, "Operator Action Suggested", "Eingreifen empfohlen"),
   dismiss: (l: TurnLanguage) => pick(l, "Dismiss", "Schließen"),
@@ -424,6 +452,8 @@ export const chatText = {
 
   // ── The note under the field ──────────────────────────────────────────────────────────────
   notSent: (l: TurnLanguage, reason: string) => pick(l, `Not sent — ${reason}`, `Nicht gesendet — ${reason}`),
+  sentIntoLeftChat: (l: TurnLanguage) => pick(l,
+    "Your message went out in the chat you wrote it in.", "Deine Nachricht ging in dem Chat raus, in dem du sie geschrieben hast."),
   // The gateway refused the caller's role ("Forbidden: chat.send requires role operator"): an
   // access matter, not an error to retry. `reason` is the gateway's words after "Forbidden:".
   noAccess: (l: TurnLanguage, reason: string) => pick(l, `No access — ${reason}`, `Kein Zugriff — ${reason}`),
@@ -560,6 +590,16 @@ export const chatText = {
   micLost: (l: TurnLanguage) => pick(l,
     "The microphone is gone — it was unplugged, or the browser no longer allows it. The conversation has ended.",
     "Das Mikrofon ist weg — es wurde abgezogen, oder der Browser erlaubt es nicht mehr. Das Gespräch ist beendet."),
+  approvalNotTaken: (l: TurnLanguage) => pick(l,
+    "Your spoken answer came too late: the approval had run out or was given already.",
+    "Die gesprochene Antwort kam zu spät: Die Freigabe war abgelaufen oder schon beantwortet."),
+  /** Under an approval while the conversation is on. */
+  approvalBySpeech: (l: TurnLanguage) => pick(l,
+    "You can say yes or no to this once it has been read out.",
+    "Sobald sie vorgelesen ist, reicht dafür auch ein gesprochenes Ja oder Nein."),
+  approvalNeedsClick: (l: TurnLanguage) => pick(l,
+    "This needs a click. You can turn it down by voice.",
+    "Dafür ist ein Klick nötig. Ablehnen geht auch mit der Stimme."),
   micInUse: (l: TurnLanguage) => pick(l, "The microphone is in use", "Das Mikrofon wird gerade verwendet"),
 
   // ── Recording and the wake word: the status line and the card ────────────────────────────

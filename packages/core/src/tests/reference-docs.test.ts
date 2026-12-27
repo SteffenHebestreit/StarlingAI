@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   renderConfigFlagsMarkdown,
+  renderForkConfigFlagsMarkdown,
   renderDeploymentModesMarkdown,
   renderToolTiersMarkdown,
 } from "../runtime/reference-docs.js";
@@ -23,8 +24,10 @@ describe("reference-docs renderers", () => {
     expect(md).toContain("| `read_file` |");
     // shell_exec is tier 2: per-call approval + sandbox — the doc must say so.
     const shellRow = md.split("\n").find((l) => l.startsWith("| `shell_exec` |"));
-    expect(shellRow).toContain("per-call");
+    expect(shellRow).toContain("| per-call |");
     expect(shellRow).toContain("required");
+    // One whose look-up asks nobody says which call that is.
+    expect(md).toContain("| `pdf_signature_setup` | per-call, except `action: status` | — |");
   });
 
   it("every mapped tool appears exactly once", () => {
@@ -55,6 +58,38 @@ describe("reference-docs renderers", () => {
     });
     expect(md.indexOf("alpha.flag")).toBeLessThan(md.indexOf("zeta.flag"));
     expect(md).toContain("| `alpha.flag` | packages/core/src/config/schema.ts:5 | 2 |");
+    expect(renderForkConfigFlagsMarkdown({ fields: [] })).toBeNull();
+  });
+
+  it("a fork's own read sites leave upstream's counts alone and go to the fork's reference", () => {
+    const decl = [{ schemaFile: "packages/core/src/config/schema.ts", line: 7 }];
+    const registry = {
+      fork: { slug: "acme-desk" },
+      fields: [
+        {
+          name: "shared",
+          declarations: decl,
+          readSites: ["packages/core/src/a.ts", "packages/core/src/extensions/acme-desk/b.ts", "packages/web/src/extensions/acme-desk/c.vue"],
+          forkReadSites: ["packages/web/src/extensions/acme-desk/c.vue", "packages/core/src/extensions/acme-desk/b.ts"],
+        },
+        { name: "upstreamOnly", declarations: decl, readSites: ["packages/core/src/a.ts"], forkReadSites: [] },
+      ],
+    };
+    const upstream = renderConfigFlagsMarkdown(registry);
+    expect(upstream).toContain("| `shared` | packages/core/src/config/schema.ts:7 | 1 |");
+    expect(upstream).not.toContain("acme-desk");
+    // The fork's registry renders upstream's file exactly as a registry without the fork's code would.
+    expect(upstream).toBe(renderConfigFlagsMarkdown({
+      fields: [
+        { name: "shared", declarations: decl, readSites: ["packages/core/src/a.ts"] },
+        { name: "upstreamOnly", declarations: decl, readSites: ["packages/core/src/a.ts"] },
+      ],
+    }));
+
+    const forkDoc = renderForkConfigFlagsMarkdown(registry)!;
+    expect(forkDoc).toContain("# Config fields read by acme-desk");
+    expect(forkDoc).toContain("| `shared` | packages/core/src/config/schema.ts:7 | packages/core/src/extensions/acme-desk/b.ts<br>packages/web/src/extensions/acme-desk/c.vue |");
+    expect(forkDoc).not.toContain("upstreamOnly");
   });
 });
 

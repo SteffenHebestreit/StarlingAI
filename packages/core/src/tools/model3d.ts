@@ -242,7 +242,8 @@ registerTool({
 
 const DESKTOP_NOT_CONNECTED =
   "The Blender on this computer is not connected: start Blender with the MCP add-on running (Blender Lab extension) and"
-  + " StarlingAI with SAI_BLENDER_DESKTOP=1 in .env.";
+  + " StarlingAI with SAI_BLENDER_DESKTOP=1 in .env. The image it needs is built once with"
+  + " `docker compose --profile blender build blender-mcp`.";
 const DESKTOP_FORMATS: Record<string, string> = {
   ".glb": "bpy.ops.import_scene.gltf(filepath=path)",
   ".gltf": "bpy.ops.import_scene.gltf(filepath=path)",

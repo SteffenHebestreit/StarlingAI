@@ -48,7 +48,8 @@ function rankCurrentTurnFirst(thisTurn: ReadonlySet<string>, left: string, right
 }
 
 export async function formatSharedFactsForFinalSynthesis(sessionId: string, maxChars = 4_000): Promise<string> {
-  const lines = await sharedFindingLines(sessionId, maxChars);
+  const findings = await sharedFindingsByTurn(sessionId, maxChars);
+  const lines = [...findings.thisTurn, ...findings.earlier];
   if (lines.length === 0) return "";
   return [
     "[SHARED FINDINGS AVAILABLE] Use these shared findings when producing the final answer. Do not duplicate work or answer from training data when a shared finding covers the fact.",
@@ -56,13 +57,22 @@ export async function formatSharedFactsForFinalSynthesis(sessionId: string, maxC
   ].join("\n");
 }
 
+/** The shared findings an answer is written from, one "- key: value" line each, by the question they came from. */
+export interface SharedFindingsByTurn {
+  /** Written while this question was worked on. */
+  thisTurn: string[];
+  /** Left by the conversation's earlier questions. */
+  earlier: string[];
+}
+
 /**
- * The shared findings an answer is written from, one "- key: value" line each, exactly as the final
- * synthesis gets them (formatSharedFactsForFinalSynthesis); [] when there are none or they cannot be
- * read. The QA verdict is shown the same lines: in session 04d6ccd2 the answer's payload figure came
- * from a finding the reviewer never saw, which called it invented.
+ * The shared findings an answer is written from, exactly the lines the final synthesis gets
+ * (formatSharedFactsForFinalSynthesis); none when there are none or they cannot be read. The QA
+ * verdict is shown the same lines: in session 04d6ccd2 the answer's payload figure came from a
+ * finding the reviewer never saw, which called it invented. Where the user asks for another value it
+ * is told which of them are from earlier questions (qa-source-block.ts QA_EARLIER_LABEL).
  */
-export async function sharedFindingLines(sessionId: string, maxChars = 4_000): Promise<string[]> {
+export async function sharedFindingsByTurn(sessionId: string, maxChars = 4_000): Promise<SharedFindingsByTurn> {
   try {
     const facts = await readAllFacts(sessionId);
     const thisTurn = currentTurnFactKeys(sessionId);
@@ -73,19 +83,21 @@ export async function sharedFindingLines(sessionId: string, maxChars = 4_000): P
       // 2f4f5fe6, where an old deliverable became the answer to an unrelated later question.
       .sort(([left], [right]) => rankCurrentTurnFirst(thisTurn, left, right) || left.localeCompare(right));
 
-    const lines: string[] = [];
+    const findings: SharedFindingsByTurn = { thisTurn: [], earlier: [] };
+    let count = 0;
     let usedChars = 0;
     for (const [key, value] of entries) {
       const line = `- ${key}: ${value.replace(/\s+/g, " ").trim()}`;
-      if (usedChars + line.length > maxChars && lines.length > 0) break;
-      lines.push(line.length > maxChars ? `${line.slice(0, maxChars - 3)}...` : line);
+      if (usedChars + line.length > maxChars && count > 0) break;
+      (thisTurn.has(key) ? findings.thisTurn : findings.earlier).push(line.length > maxChars ? `${line.slice(0, maxChars - 3)}...` : line);
       usedChars += line.length;
-      if (lines.length >= 20) break;
+      count += 1;
+      if (count >= 20) break;
     }
-    return lines;
+    return findings;
   } catch (err) {
     log.debug({ err, sessionId }, "Failed to load shared findings for final synthesis");
-    return [];
+    return { thisTurn: [], earlier: [] };
   }
 }
 

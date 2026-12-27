@@ -45,9 +45,8 @@
       "smtpPassword": "$EMAIL_SMTP_PASSWORD",
       "smtpFrom": "StarlingAI <bot@example.com>",
       "dmPolicy": "allowlist",
-      "allowFrom": [
-        "ops@example.com"
-      ]
+      // Nobody can write to the bot until their address stands here.
+      "allowFrom": []
     },
     "signal": {
       "enabled": false,

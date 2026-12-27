@@ -131,6 +131,9 @@ importers:
       jsonschema:
         specifier: ^1.5.0
         version: 1.5.0
+      mailparser:
+        specifier: ^3.9.14
+        version: 3.9.14
       mysql2:
         specifier: ~3.25.0
         version: 3.25.0(@types/node@22.20.1)

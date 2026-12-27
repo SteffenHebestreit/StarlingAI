@@ -238,6 +238,21 @@ describe("scanOutput", () => {
     expect(r.detectedTypes).toContain("connection_string");
   });
 
+  it.each([
+    "mongodb+srv://casey:made-up-pw@cluster.example.org/shop", "postgresql+asyncpg://casey:made-up-pw@db:5432/shop",
+    "rediss://default:made-up-pw@cache:6380/0", "mariadb://casey:made-up-pw@db/shop",
+  ])("cuts %s, a database's address with a driver or over TLS", (address) => {
+    expect(scanOutput(`APP_DB: ${address}`).redacted).toBe("APP_DB: [REDACTED:connection_string]");
+    expect(scanOutput(`APP_DB: ${address.replace("casey:made-up-pw@", "").replace("default:made-up-pw@", "")}`)).toEqual({ safe: true });
+  });
+
+  it("cuts an address with a password and no user, and leaves alone what stands between a plain address and a mail address", () => {
+    expect(scanOutput("CACHE=redis://:made-up-pw@cache:6379/0 is set").redacted).toBe("CACHE=[REDACTED:connection_string] is set");
+    // Read across line ends, the first line took the second with it, and a log full of such lines took minutes.
+    expect(scanOutput("The cache is redis://cache:6379\nand reports go to casey@example.org")).toEqual({ safe: true });
+    expect(scanOutput('{"cache":"redis://cache:6379","to":"casey@example.org"}')).toEqual({ safe: true });
+  });
+
   it("redacts JWT tokens", () => {
     const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMSJ9.abc123";
     const r = scanOutput(`Your token: ${jwt}`);

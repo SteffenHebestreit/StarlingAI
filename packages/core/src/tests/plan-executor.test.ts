@@ -35,6 +35,7 @@ vi.mock("../tools/registry.js", async (importOriginal) => {
 });
 
 const { getTool } = await import("../tools/registry.js");
+const { WANTED_DIFFERENTLY_METADATA } = await import("../guardrails/spoken-approval.js");
 await import("../tools/plan-executor.js");
 const { buildModelVisibleToolResult } = await import("../agent/tool-result-format.js");
 const { persistTurnPlan, loadTurnPlan } = await import("../agent/turn-plan.js");
@@ -130,6 +131,21 @@ describe("execute_plan dispatches each step to the tool that runs that kind", ()
     expect(result.success).toBe(true);
     expect(calls.map((c) => c.name)).toEqual(["web_search", "delegate_to_agent"]);
     expect(calls[0]?.args).toEqual({ query: "rfc 9110" });   // literal args, not a prose task
+  });
+
+  it("hands a call the person wants differently back to the orchestrator: nothing failed, and a retry would ask for the old one", async () => {
+    respond = () => ({ success: false, output: "", error: "The user does not want it like this but differently.", metadata: { ...WANTED_DIFFERENTLY_METADATA } });
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "set the reminder", kind: "direct", tool: "schedule_task", toolArgs: { kind: "once", at: "2026-11-13T08:00" } },
+    ]));
+    const told: unknown[] = [];
+    const result = await getTool("execute_plan")!.execute({}, { sessionId: SESSION, workspacePath: "/w", reportProgress: (facts: unknown) => { told.push(facts); } } as never);
+    expect(calls.map((c) => c.name)).toEqual(["schedule_task"]);
+    expect(result.output).toMatch(/YOURS TO DO[\s\S]*s1[\s\S]*make the call yourself the way they want it/);
+    expect(result.output).not.toContain("FAILED");
+    expect(result.metadata?.["failed"] ?? 0).toBe(0);
+    // Nor is the person told that it did not work.
+    expect(told).toEqual([]);
   });
 
   it("refuses a plan that lists itself as one of its own steps", async () => {

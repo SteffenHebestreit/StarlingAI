@@ -21,11 +21,11 @@
 
 import { spawn } from "node:child_process";
 import { childLogger } from "../logger.js";
-import { assertSafeDockerRunArgs } from "../tools/docker-safety.js";
+import { assertSafeDockerRunArgs, ownImageFlags } from "../tools/docker-safety.js";
 import type { SubAgentRunOptions } from "./sub-agent.js";
 import type { SubAgentConfig, ModelConfig } from "../config/schema.js";
 import { emitSwarmEvent } from "../swarm/bus.js";
-import { resolveDockerWorkspaceBind } from "../tools/workspace-mount.js";
+import { UnsafeBindSourceError, refuseSymlinkedBindSource, resolveDockerWorkspaceBind } from "../tools/workspace-mount.js";
 import { logAudit } from "../audit/logger.js";
 import { pairedIdentity } from "../runtime/user-scope.js";
 import type { Identity } from "../runtime/accounts.js";
@@ -242,8 +242,17 @@ export async function runSubAgentInContainer(
 
   const payload = buildContainerTaskPayload(opts, agentCfg, resolvedModelConfig, providerBaseUrl, providerApiKey);
 
+  // A workspace bind through a symlink starts no container: the daemon would follow it on the host
+  // (tools/workspace-mount.ts refuseSymlinkedBindSource).
+  try {
+    refuseSymlinkedBindSource(opts.workspacePath, opts.workspacePath);
+  } catch (err) {
+    if (!(err instanceof UnsafeBindSourceError)) throw err;
+    return { output: `Sub-agent container refused: ${err.message}`, metrics: { containerRuntimeMs: 0, heartbeatSupported: false } };
+  }
+
   const dockerArgs = [
-    "run", "--rm", "--init",
+    "run", "--rm", ...ownImageFlags(image), "--init",
     "--memory", `${memoryMb}m`,
     "--memory-swap", `${memoryMb}m`,  // disable swap
     "--cpus", String(cpus),

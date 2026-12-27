@@ -24,6 +24,7 @@ import { readdirSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import JSON5 from "json5";
 import { ConfigSchema } from "./schema.js";
+import { holdsRedactionMark } from "./credential-fields.js";
 import { validateComputerUseConfig } from "./computer-use-schema.js";
 import { DEFAULT_RUNTIME_DIRECTORY_NAME } from "./loader.js";
 import { compareShardPaths, isNonConfigShardDirectory, NON_CONFIG_BASE_ZONES, NON_CONFIG_WORKSPACE_ZONES } from "../tools/workspace-path.js";
@@ -274,8 +275,16 @@ export function validateWorkspaceConfig(workspacePath: string, knownToolNames: S
   const knownAgents = new Set(Object.keys(subAgents));
   const knownScenes = new Set(Object.keys(scenes));
 
+  // An agent that wrote a shard back wrote the mark it had read where the key was. The gateway takes
+  // the mark for no key (gateway/webhook-keys.ts); this is where the agent hears of it.
+  const noteLostKey = (where: string, key: unknown) => {
+    if (typeof key !== "string" || !holdsRedactionMark(key)) return;
+    warnings.push(`${where}.webhookKey holds the mark of a secret that was cut out, not a key: no webhook call can start it until the operator enters the key again`);
+  };
+
   for (const [sceneName, rawScene] of Object.entries(scenes)) {
     if (!isPlainObject(rawScene)) continue;
+    noteLostKey(`scene "${sceneName}"`, rawScene["webhookKey"]);
     const allowed = Array.isArray(rawScene["allowedAgents"]) ? rawScene["allowedAgents"] : [];
     for (const agent of allowed) {
       const agentName = String(agent);
@@ -287,6 +296,10 @@ export function validateWorkspaceConfig(workspacePath: string, knownToolNames: S
 
   for (const [jobName, rawJob] of Object.entries(jobs)) {
     if (!isPlainObject(rawJob)) continue;
+    const triggers = Array.isArray(rawJob["triggers"]) ? rawJob["triggers"] : [];
+    triggers.forEach((trigger, index) => {
+      if (isPlainObject(trigger)) noteLostKey(`job "${jobName}".triggers[${index}]`, trigger["webhookKey"]);
+    });
     const steps = Array.isArray(rawJob["steps"]) ? rawJob["steps"] : [];
     steps.forEach((step, index) => {
       if (!isPlainObject(step)) return;

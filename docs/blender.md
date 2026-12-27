@@ -24,7 +24,10 @@ temporary agents.
 
 `sai start` passes the worker's address (`SAI_BLENDER_URL`) and the project folder's place on
 this computer (`SAI_HOST_PROJECT_DIR`) to the gateway. Without the worker the `model3d_*` tools
-are off, and without `SAI_BLENDER_DESKTOP` no `mcp__blender__*` tool exists.
+are off, and without `SAI_BLENDER_DESKTOP` no `mcp__blender__*` tool exists. The MCP server that
+reaches your Blender runs from an image built on this computer, which the gateway never
+downloads. Build it before the first start with `SAI_BLENDER_DESKTOP=1`, and again after an
+update, with `docker compose --profile blender build blender-mcp`.
 
 ## The worker
 

@@ -1,7 +1,11 @@
 import { deleteCredential, getCredential, setCredential } from "./store.js";
 import type { ChannelType } from "./channels.js";
 
-const PAIRING_KEY = (channel: ChannelType) => `channel:${channel}:paired`;
+/**
+ * "v2": up to v0.54.0 a bot told its pairing code to whoever wrote to it, so the list kept then says
+ * nothing about who may use it. It counts no longer, and everybody pairs once more.
+ */
+const PAIRING_KEY = (channel: ChannelType) => `channel:${channel}:paired:v2`;
 
 function readPairedSenders(channel: ChannelType): string[] {
   const raw = getCredential(PAIRING_KEY(channel));

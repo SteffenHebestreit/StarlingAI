@@ -28,21 +28,44 @@ server = MCPServer(name="calc", version=__version__, instructions=(
     "that has to be worked out, however simple."))
 
 
+NAMES_SHOWN = 20
+CHECK_ALL = ("It has to reach every figure another way than calculate() does, from the given values, and assert that the two agree. "
+             "Write it so and run it again.")
+
+
 def render(told: dict[str, Any]) -> tuple[str, bool]:
-    """The outcome as text, and whether it is an error."""
+    """The outcome as text, and whether it is an error.
+
+    Only a figure that check() is about comes back. What the function printed is no such figure and is shown
+    only with a mistake it can help to find.
+    """
     printed = f"\nprinted:\n{told['printed']}" if told.get("printed") else ""
     if "error" in told:
         err = told["error"]
         where = f" in line {err['line']}: {err['code']}" if err.get("line") else ""
         return f"No result. {err['type']}: {err['message']}{where}{printed}", True
-    result = json.dumps(told["result"], ensure_ascii=False, indent=1)
     check = told.get("check")
-    if check and check.startswith("failed"):
+    if check is None:
+        return f"No result. There is no check(). {CHECK_ALL}", True
+    if check.startswith(("did not run", "undecided")):
+        return f"No result. The check {check}. The mistake is in check() itself: correct it and run it again.", True
+    names = told.get("unchecked", [])
+    left_out = ", ".join(names[:NAMES_SHOWN]) + (f" and {len(names) - NAMES_SHOWN} more" if len(names) > NAMES_SHOWN else "")
+    example = ", even when it is 10 % off"
+    if told.get("mistake"):
+        example = f", for example with `{told['mistake'][0]}` instead of `{told['mistake'][1]}` in the calculation"
+    if "result" not in told:
+        return f"No result. check() also passes with a wrong value for {left_out}{example}. {CHECK_ALL}", True
+    result = json.dumps(told["result"], ensure_ascii=False, indent=1)
+    if check.startswith("failed"):
         return f"No result. The check {check}. calculate() had returned: {result}\nFind out which of the two is wrong and run it again.{printed}", True
-    note = f"check: {check}" if check else "check: none was written"
-    if check and check.startswith("did not run"):
-        note += "\nThe mistake is in check() itself: the result stands, unchecked."
-    return f"result: {result}\n{note}{printed}", False
+    notes = ["check: none was written" if check == "waived" else f"check: {check}{' (not every figure could be tried on it)' if told.get('cut') else ''}"]
+    if names:
+        notes.append(f"left out: {left_out}. check() also passes with a wrong value there{example}. If the answer needs it, "
+                     "let check() reach it another way too, from the given values, and run it again; do not state it otherwise.")
+    if printed:
+        notes.append("What it printed is not shown; return a figure to get it.")
+    return "\n".join([f"result: {result}", *notes]), False
 
 
 @server.tool(
@@ -53,15 +76,16 @@ def render(told: dict[str, Any]) -> tuple[str, bool]:
         "`def calculate(...)` whose parameters are the keys of `inputs`; it returns a number, a list, or best a dict "
         "that names every figure with its unit, like {\"monthly_rate_eur\": ..., \"months\": ...}. Return full "
         "precision and round nothing in the function: a rounded value fails its own check. Also define "
-        "`def check(result, ...)` that works the answer out a second way (step by step instead of by formula, or "
-        "backwards) and asserts the two agree within a small tolerance, e.g. `math.isclose(a, b, rel_tol=1e-6)`. "
+        "`def check(result, ...)`: it reaches every figure of the result another way, from the given values (step by "
+        "step instead of by formula, or backwards), and asserts that the two agree within a small tolerance, e.g. "
+        "`math.isclose(a, b, rel_tol=1e-6)`. A figure that could be wrong without check() noticing is not returned. "
         "Plain numbers will do, for money too; Decimal is for more than 15 digits and cannot be mixed with floats. "
         "The modules math, statistics, decimal, fractions and datetime are there without an import; import "
         f"dateutil, numpy, scipy, sympy (exact and symbolic) or pint (units). No network and no files; at most {SECONDS} s."),
 )
 async def run_calculation(
     code: Annotated[str, Field(description=(
-        "Python source with `def calculate(...)` and, best, `def check(result, ...)`; its imports at the top."))],
+        "Python source with `def calculate(...)` and `def check(result, ...)`; its imports at the top."))],
     inputs: Annotated[dict[str, Any], Field(description=(
         "The given values by parameter name, as plain numbers, text or lists (a series is one list), e.g. "
         "{\"principal_eur\": 280000}. "

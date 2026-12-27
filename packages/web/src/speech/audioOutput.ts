@@ -77,6 +77,22 @@ const REFILL_LIMIT_MS = 8_000;
 
 const BROKE_OFF = "The sound broke off";
 
+/** A context's clock that has not moved for so long stands still; most move it a hundred times a second, over Bluetooth every tenth of one. */
+const STILL_MS = 300;
+
+/** The place in a voice that is heard at a moment. */
+export interface HeardNow {
+  readonly stream: SpeechStream;
+  /** Seconds from the stream's beginning. */
+  readonly second: number;
+  /** What it says, where that was told with the clip. */
+  readonly text?: string;
+  readonly language?: string;
+}
+
+/** A stretch of a voice on the context's clock, in seconds: from `start` to `end` it plays the stream from `from` on. */
+interface Stretch { ctx: AudioContext; stream: SpeechStream; said: PlayOptions["said"]; from: number; start: number; end: number }
+
 /** A clip's sound from where it was started on, until it is held or runs out. */
 interface Run {
   readonly playout: Playout;
@@ -156,6 +172,15 @@ class Clip {
     const arrived = stream.length / stream.sampleRate - this.onset;
     const length = stream.whole ? arrived : Math.max(arrived, options.expectedSeconds ?? 0);
     return length > 0 ? Math.min(1, (this.place() - this.onset) / length) : 0;
+  }
+
+  /** What the context has been given of the clip; null while that is nothing. */
+  stretch(): Stretch | null {
+    const { run, sound } = this;
+    if (!run || run.start === null || !sound) return null;
+    const { ctx, stream, options } = sound;
+    const start = run.start / ctx.sampleRate;
+    return { ctx, stream, said: options.said, from: run.from, start, end: start + run.given / ctx.sampleRate };
   }
 
   private place(): number {
@@ -269,6 +294,8 @@ class Clip {
 
   private silence(): void {
     this.reached = this.place();
+    const stretch = this.stretch();
+    if (stretch) before = { ...stretch, end: Math.min(stretch.end, stretch.ctx.currentTime) };
     window.clearTimeout(this.timer);
     this.timer = undefined;
     for (const source of this.run?.sources ?? []) {
@@ -321,6 +348,29 @@ export const webAudioSink: SpeechSink = {
   resume: () => clip?.resume(),
   played: () => clip?.played() ?? 0,
 };
+
+/** What the context has played last: late loudspeakers still have its end to come. */
+let before: Stretch | null = null;
+
+/** Where the context's clock was seen last, and since when. */
+let clock = { at: -1, since: 0 };
+
+/** Whether nothing comes out of the context: stopped, by a call on a phone, or without a device, when it says that it runs and its clock stands still. */
+function standsStill({ state, currentTime }: AudioContext): boolean {
+  if (clock.at !== currentTime) clock = { at: currentTime, since: performance.now() };
+  return state !== "running" || performance.now() - clock.since > STILL_MS;
+}
+
+function heardOf(stretch: Stretch | null): HeardNow | null {
+  if (!stretch || standsStill(stretch.ctx)) return null;
+  const { ctx, stream, said, from, start, end } = stretch;
+  // What the context plays now leaves the loudspeakers later, over Bluetooth by a quarter of a second. Safari does not tell.
+  const now = ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0);
+  return now < start || now >= end ? null : { stream, second: from + now - start, ...said };
+}
+
+/** What the listener hears of the voice at this moment, for a mouth that moves with it; null while it is silent. */
+export const heardNow = (): HeardNow | null => heardOf(clip?.stretch() ?? null) ?? heardOf(before);
 
 export type Earcon = "start" | "done" | "attention" | "error" | "listen" | "heard";
 

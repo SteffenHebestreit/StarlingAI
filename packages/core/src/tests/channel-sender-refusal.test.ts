@@ -31,20 +31,27 @@ vi.mock("grammy", () => ({
 }));
 
 interface Mail { uid: number; from: string; text: string }
-const imap = vi.hoisted(() => ({ messages: [] as Mail[], seen: [] as number[], polled: null as null | (() => void) }));
-vi.mock("imapflow", () => ({
-  ImapFlow: class {
+const imap = vi.hoisted(() => ({ messages: [] as Mail[], seen: [] as number[], polled: null as null | (() => void), lostAfter: null as number | null }));
+vi.mock("imapflow", async () => ({
+  // An event emitter, as the library's class is: an "error" nobody listens to throws.
+  ImapFlow: class extends (await import("node:events")).EventEmitter {
+    usable = true;
+    mailbox = { uidValidity: 1 };
     async connect() {}
     async getMailboxLock() { return { release() {} }; }
-    async *fetch() {
-      for (const mail of imap.messages) {
-        yield { uid: mail.uid, flags: [], envelope: { from: [{ address: mail.from }], subject: `about ${mail.uid}` }, source: Buffer.from(`Subject: x\r\n\r\n${mail.text}`) };
+    async search() { return imap.messages.map((mail) => mail.uid).filter((uid) => !imap.seen.includes(uid)); }
+    async *fetch(uids: number[], { source }: { source?: true }) {
+      for (const { uid, from, text } of imap.messages.filter((mail) => uids.includes(mail.uid))) {
+        const header = `From: ${from}\r\nSubject: about ${uid}\r\n\r\n`;
+        yield source ? { uid, source: Buffer.from(header + text) } : { uid, headers: Buffer.from(header) };
+        if (imap.lostAfter === uid) this.emit("error", new Error("read ECONNRESET"));
       }
     }
-    async messageFlagsAdd(range: { uid: number }, flags: string[]) {
-      if (flags.includes("\\Seen")) imap.seen.push(range.uid);
+    async messageFlagsAdd(uids: number[], flags: string[]) {
+      if (flags.includes("\\Seen")) imap.seen.push(...uids);
+      return true;
     }
-    async logout() { imap.polled?.(); }
+    async logout() { if (imap.seen.length === imap.messages.length) imap.polled?.(); }
   },
 }));
 
@@ -239,11 +246,13 @@ describe("Telegram", () => {
 });
 
 describe("email", () => {
+  let mailboxes = 0;
   async function pollOnce(messages: Mail[]): Promise<void> {
     imap.messages = messages;
     channelConfig.value = {
-      enabled: true,
-      imapHost: "imap.example.test", imapUser: "bot@example.test", imapPassword: "pw",
+      enabled: true, dmPolicy: "open",
+      // A mailbox of its own for every poll: the channel remembers for the whole process what it has handled.
+      imapHost: "imap.example.test", imapUser: `bot-${++mailboxes}@example.test`, imapPassword: "pw",
       smtpHost: "smtp.example.test", smtpUser: "bot@example.test", smtpPassword: "pw",
       pollIntervalMs: 3_600_000,
     };
@@ -264,6 +273,20 @@ describe("email", () => {
     expect(mailed.map((mail) => mail.to)).toEqual(["bob@example.com"]);
     expect(turns).toEqual([{ channel: "email", identity: { userId: "bob@example.com", principal: "channel" }, message: "Subject: about 2\n\nstatus?" }]);
     expect(refusals()).toEqual([expect.objectContaining({ opts: expect.objectContaining({ userId: "alice@example.com" }) })]);
+  });
+
+  it("hears a connection error the library reports as an event, which would end the gateway otherwise", async () => {
+    configure(true);
+    imap.lostAfter = 1;
+    try {
+      await pollOnce([
+        { uid: 1, from: "bob@example.com", text: "first" },
+        { uid: 2, from: "bob@example.com", text: "second" },
+      ]);
+    } finally {
+      imap.lostAfter = null;
+    }
+    expect(imap.seen).toEqual([1, 2]);
   });
 
   it("marks a message seen and reads the next one when opening its session fails", async () => {

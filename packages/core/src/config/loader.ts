@@ -79,7 +79,7 @@ export function isRuntimeSubAgent(name: string): boolean {
 
 /** A candidate harness for one arm of a harness-lab run (harness-lab/arm.ts): prompt text only. */
 export interface LabPromptOverlay {
-  /** Replaces agents.mainAssistant.customInstructions. */
+  /** Replaces agents.mainAssistant.customInstructions; its customInstructionSections stay as they are. */
   mainAssistantInstructions?: string;
   /** Replaces subAgents.<name>.systemPrompt; every name must be a loaded sub-agent. */
   subAgentPrompts?: Record<string, string>;
@@ -174,7 +174,7 @@ export function loadConfig(
 /** The effective raw config as the runtime reads it: env overrides laid over, then validated. */
 function parseRawConfig(raw: Record<string, unknown>): Config {
   // Merge env overrides
-  const merged = mergeEnvOverrides(raw);
+  const merged = withoutPartialMcpServers(mergeEnvOverrides(raw));
 
   // Validate computerUse block separately with Joi before Zod pass-through
   if (merged.computerUse !== undefined) {
@@ -188,8 +188,10 @@ function parseRawConfig(raw: Record<string, unknown>): Config {
 
   const result = ConfigSchema.safeParse(merged);
   if (!result.success) {
-    logger.error({ errors: result.error.flatten() }, "Config validation errors");
-    throw new Error("Invalid configuration: " + JSON.stringify(result.error.flatten()));
+    // Each problem with its place: "Invalid input" under `mcp` left somebody to search every server.
+    const problems = result.error.issues.map((issue) => `${issue.path.join(".") || "(top level)"}: ${issue.message}`);
+    logger.error({ problems }, "Config validation errors");
+    throw new Error(`Invalid configuration: ${problems.join("; ")}`);
   }
 
   // Two-zone layout detected → enforce workspace path from directory detection
@@ -199,6 +201,30 @@ function parseRawConfig(raw: Record<string, unknown>): Config {
   }
 
   return result.data;
+}
+
+/**
+ * The config without the MCP servers that name no `transport`. Such an entry is no server but a
+ * change to one another file ships: a shard that sets only its `args`, or what the runtime overlay
+ * keeps of it after `autoStart` was switched off in the dashboard. When the server goes from the file
+ * that shipped it, the rest cannot be read as a server, and the gateway refused to start over it.
+ * It is left out here and named in the log; the files keep it.
+ */
+function withoutPartialMcpServers(raw: Record<string, unknown>): Record<string, unknown> {
+  const mcp = raw["mcp"];
+  const servers = isPlainObject(mcp) ? mcp["servers"] : undefined;
+  if (!isPlainObject(mcp) || !isPlainObject(servers)) return raw;
+  const isPartial = (server: unknown): boolean => isPlainObject(server) && server["transport"] === undefined;
+  const partial = Object.keys(servers).filter((id) => isPartial(servers[id]));
+  if (partial.length === 0) return raw;
+  logger.warn(
+    { servers: partial },
+    "MCP servers without a transport left out: only a part of each is configured, and no config file holds the rest. Complete the entry under mcp.servers, or remove it",
+  );
+  return {
+    ...raw,
+    mcp: { ...mcp, servers: Object.fromEntries(Object.entries(servers).filter(([, server]) => !isPartial(server))) },
+  };
 }
 
 export function getConfig(): Config {
@@ -487,7 +513,8 @@ function collectConfigShardPaths(directoryPath: string, mutablePath: string, com
           logger.error(
             { path: nextPath },
             "A link at the top of the config tree is not read, so everything behind it is left out of the configuration. Replace "
-              + "the link with what it points to, or make the whole config or workspace directory the link instead, which is read through",
+              + "the link with what it points to, or, for config, make the whole directory the link instead, which is read through "
+              + "(not the workspace directory: no sandbox starts in a linked one)",
           );
         } else {
           logger.warn({ path: nextPath }, "Skipped a link in the config tree: a shard is read only from a regular file, and no link is followed");

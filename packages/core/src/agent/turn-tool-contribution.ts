@@ -16,6 +16,8 @@
  * to these functions applies to both from then on, which is the property that was missing.
  */
 
+import { LIVE_SERVICE_READS } from "./live-service-reads.js";
+
 /** Tools whose invocation IS a delegation for the turn's tally. */
 const DELEGATION_COUNTING_TOOL_NAMES: ReadonlySet<string> = new Set([
   "delegate_to_agent",
@@ -81,6 +83,8 @@ export const STATE_DEPENDENT_TOOL_NAMES: ReadonlySet<string> = new Set([
   // the plan and the outcomes recorded against it, both of which change between calls. Its resume
   // path is a second call with the same shape.
   "execute_plan",
+  // A mailbox or a calendar is another one once a mail was moved or an event made, or a mail came in.
+  ...LIVE_SERVICE_READS,
 ]);
 
 /**

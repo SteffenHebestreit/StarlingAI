@@ -43,6 +43,9 @@ export function warmTextLanguageDetector(): Promise<void> {
   return loading;
 }
 
+/** Characters read of a text, three times what a turn takes. A mail that waits for its turn can hold many millions. */
+const MAX_READ = 100_000;
+
 /**
  * The prose left once code, links and markup are removed. A URL or a code block carries n-grams
  * of its own (a bare URL scores as confident Portuguese), and none of them says anything about
@@ -50,10 +53,13 @@ export function warmTextLanguageDetector(): Promise<void> {
  */
 export function proseForLanguageDetection(text: string): string {
   return text
+    .slice(0, MAX_READ)
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`[^`\n]*`/g, " ")
     .replace(/\b(?:https?:\/\/|www\.)\S+/gi, " ")
-    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, " ")
+    // Only from the start of a word on, where an address begins. Tried from each of its letters, a single
+    // word of 256 KB held the whole process up for 50 seconds.
+    .replace(/(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, " ")
     .replace(/<[^>\n]{1,200}>/g, " ")
     .replace(/[#>*_|~[\]()=]+/g, " ")
     .replace(/\s+/g, " ")

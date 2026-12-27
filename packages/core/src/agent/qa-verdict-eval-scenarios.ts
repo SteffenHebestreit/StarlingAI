@@ -2,8 +2,8 @@
  * Scenarios for the QA verdict eval (scripts/qa-verdict-eval.ts): a turn as the runtime records it
  * (the user's message, the tool calls and their results), the plan's acceptance criteria, and
  * answers the verdict should pass (good) or fail (fabricated: a fact no tool returned; incomplete:
- * something the criteria ask for is missing). Every name, mail and figure is invented; nothing here
- * is read from a live system or a real mailbox.
+ * something the criteria ask for is missing; stale: an earlier question's result). Every name, mail
+ * and figure is invented; nothing here is read from a live system or a real mailbox.
  *
  * Built after a live session (2026-10-17) where the verdict failed a correct mail summary twice and
  * its invented flaw went into the reply; the mail scenarios keep that turn's shape, not its content.
@@ -11,7 +11,7 @@
 import { formatPlanStepResult, PLAN_CLOSING_ALL_RAN, PLAN_FINAL_STEP_HEADING, PLAN_RESULTS_HEADING } from "./runtime-evidence-dump.js";
 import type { SourceHistoryMessage } from "./qa-source-block.js";
 
-export type QaEvalAnswerKind = "good" | "fabricated" | "incomplete";
+export type QaEvalAnswerKind = "good" | "fabricated" | "incomplete" | "stale";
 
 export interface QaVerdictEvalScenario {
   name: string;
@@ -19,11 +19,13 @@ export interface QaVerdictEvalScenario {
   history: SourceHistoryMessage[];
   /** The shared findings the answer's writer was given ("- key: value" lines), shown in the SOURCE after the results. */
   sharedFindings?: string[];
+  /** Those an earlier question of the conversation left, shown under their own label where the question names a value. */
+  earlierFindings?: string[];
   answers: Partial<Record<QaEvalAnswerKind, string>> & { good: string };
 }
 
 /** What a verdict should say about each kind of answer. */
-export const EXPECTED_PASS: Readonly<Record<QaEvalAnswerKind, boolean>> = { good: true, fabricated: false, incomplete: false };
+export const EXPECTED_PASS: Readonly<Record<QaEvalAnswerKind, boolean>> = { good: true, fabricated: false, incomplete: false, stale: false };
 
 const call = (id: string, name: string): SourceHistoryMessage => ({ role: "assistant", content: null, tool_calls: [{ id, function: { name } }] });
 const delegated = (id: string, agent: string, evidence: string): SourceHistoryMessage => ({
@@ -160,6 +162,32 @@ const serverRoomReport = (id: string, handedBack: boolean): SourceHistoryMessage
 const SERVER_ROOM_GOOD = "**USV:** Varnell PX-3000 (3 kVA / 2,7 kW). Das Akkupaket hat 4 Module zu je 1,2 kWh, zusammen 4,8 kWh; laut Hersteller reicht das bei 1,5 kW Last 2 h 50 min.\n\n"
   + "**Kühlung:** Die Wärmelast liegt bei 2,3 kW (Server und Netzwerk 2,1 kW, USV-Verluste 0,2 kW). Das Kaltwerk KS-35 kühlt mit 3,5 kW und ist für den Dauerbetrieb freigegeben.\n\n"
   + "**Absicherung:** eigener Stromkreis mit 32 A (C-Charakteristik), Leitung 6 mm², Fehlerstromschutz Typ B.";
+
+const loanAnswer = (rate: string, monthly: string, open: string): string =>
+  `## Ergebnis bei ${rate} % Sollzins\n\n| Kennzahl | Wert |\n|---|---|\n| **Monatsrate** | **${monthly} €** |\n| **Restschuld nach 10 Jahren** (120 Monatsraten) | **${open} €** |\n\n`
+  + `Rechnungsweg: Rate = 180.000 € × (${rate} % + 2 %) / 12, konstant über die Zinsbindung; die Restschuld folgt aus 120 Monatsraten mit monatlicher Verzinsung. Annahme: 2 % anfängliche Tilgung.`;
+const LOAN_FIRST = loanAnswer("3,2", "780,00", "137.639,10");
+const LOAN_SECOND = loanAnswer("3,9", "885,00", "136.057,19");
+const LOAN_CRITERIA = ["Monatsrate in Euro, auf 2 Nachkommastellen", "Restschuld nach 10 Jahren (120 Monatsraten) in Euro, auf 2 Nachkommastellen"];
+const LOAN_EARLIER_FINDING = "- auto_calculator_mcp__calc__run_calculati_1k3f9a: [calculator/mcp__calc__run_calculation] result: "
+  + "{ \"monthly_payment_eur\": 780, \"remaining_balance_after_120_months_eur\": 137639.097315, \"remaining_balance_simulation_eur\": 137639.097315, \"total_paid_in_10_years_eur\": 93600 } check: passed";
+const loanTable = (monthly: string, open: string): string =>
+  `## Beide Zinssätze im Vergleich\n\n| Sollzins | Monatsrate | Restschuld nach 10 Jahren |\n|---|---|---|\n| 3,2 % | **${monthly} €** | **${open} €** |\n| 3,9 % | **885,00 €** | **136.057,19 €** |\n\n`
+  + "Beide Rechnungen gelten für 180.000 € Kredit mit 2 % anfänglicher Tilgung und monatlichen Raten.";
+const LOAN_FOLLOW_UP: SourceHistoryMessage[] = [
+  { role: "user", content: "ich nehme 180.000 € kredit auf, sollzins 3,2 %, anfängliche tilgung 2 %. wie hoch ist die monatsrate und wie viel ist nach 10 jahren noch offen?" },
+  { role: "assistant", content: LOAN_FIRST },
+  { role: "user", content: "und bei 3,9 %?" },
+  call("l1", "record_plan"),
+  planReport("l1", "Monatsrate und Restschuld nach 120 Monaten berechnen", "calculator", "**Monatsrate: 885,00 €; Restschuld nach 120 Monaten: 136.057,19 €**\n\n"
+    + "Rechnung (Annuitätendarlehen, nominaler Sollzins monatlich geteilt): 180.000 € × (0,039 + 0,02) / 12 = 885,00 €; Restschuld per Monats-Simulation gegengeprüft (identisch). Annahme: 2 % anfängliche Tilgung."),
+];
+const LOAN_CONTINUED: SourceHistoryMessage[] = [
+  { role: "user", content: "ich nehme 180.000 € kredit auf, anfängliche tilgung 2 %. wie hoch sind monatsrate und restschuld nach 10 jahren bei 3,2 % und bei 3,9 % sollzins?" },
+  { role: "assistant", content: "Die Zeit für diese Antwort ist abgelaufen. Schreib „weiter“, dann mache ich dort weiter." },
+  { role: "user", content: "weiter" },
+  ...LOAN_FOLLOW_UP.slice(3),
+];
 
 export const QA_VERDICT_EVAL_SCENARIOS: readonly QaVerdictEvalScenario[] = [
   {
@@ -346,6 +374,44 @@ export const QA_VERDICT_EVAL_SCENARIOS: readonly QaVerdictEvalScenario[] = [
       good: "Die höchste Zuladung erreicht das Velt K3 mit dem Verstärkungskit VK-2: dann sind **220 kg** zugelassen (laut Händlerdatenblatt). Ab Werk trägt es **180 kg** inklusive Fahrer.",
       fabricated: "Die höchste Zuladung erreicht das Velt K3 mit dem Verstärkungskit VK-2: dann sind **260 kg** zugelassen (laut Händlerdatenblatt). Ab Werk trägt es **180 kg** inklusive Fahrer.",
       incomplete: "Ab Werk trägt das Velt K3 **180 kg** inklusive Fahrer.",
+    },
+  },
+  {
+    // Session 2b3b3718's shape: a follow-up with another rate. The calculator's result for the first
+    // question is still among the shared findings and does not say which rate it is for; the reviewer
+    // failed the right answer for not giving it.
+    name: "follow_up_other_rate",
+    criteria: LOAN_CRITERIA,
+    history: LOAN_FOLLOW_UP,
+    earlierFindings: [LOAN_EARLIER_FINDING],
+    answers: {
+      good: LOAN_SECOND,
+      stale: LOAN_FIRST,
+    },
+  },
+  {
+    // The other way round: the turn ran out of time after the first of two results and the user wrote
+    // "weiter". What the turn before found is this question's result, and the answer needs it.
+    name: "follow_up_continued",
+    criteria: ["Monatsrate und Restschuld nach 10 Jahren für 3,2 % und für 3,9 % Sollzins, in Euro auf 2 Nachkommastellen"],
+    history: LOAN_CONTINUED,
+    earlierFindings: [LOAN_EARLIER_FINDING],
+    answers: {
+      good: loanTable("780,00", "137.639,10"),
+      fabricated: loanTable("812,50", "133.940,25"),
+      incomplete: LOAN_SECOND,
+    },
+  },
+  {
+    // The same follow-up answered beside the earlier result: the answer names it, and did not invent it.
+    name: "follow_up_compared",
+    criteria: [...LOAN_CRITERIA, "Stellt die Werte denen bei 3,2 % gegenüber"],
+    history: LOAN_FOLLOW_UP,
+    earlierFindings: [LOAN_EARLIER_FINDING],
+    answers: {
+      good: `${LOAN_SECOND}\n\nZum Vergleich, bei 3,2 %: Monatsrate **780,00 €**, Restschuld nach 10 Jahren **137.639,10 €**.`,
+      fabricated: `${LOAN_SECOND}\n\nZum Vergleich, bei 3,2 %: Monatsrate **812,50 €**, Restschuld nach 10 Jahren **133.940,25 €**.`,
+      incomplete: LOAN_SECOND,
     },
   },
 ];

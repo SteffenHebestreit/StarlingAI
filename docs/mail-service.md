@@ -122,6 +122,12 @@ Body:
 }
 ```
 
+`query` takes search words as Gmail does: `from:`, `to:`, `cc:`, `bcc:`, `subject:`, `body:`, `is:unread`, `is:read`, `is:starred`, `larger:5M`, `smaller:5M`, words of the text, `OR`, brackets, and `-` before what is to be left out. An operator or a `-` right before a bracket counts for all that is in it: `from:(anna OR ben)`, `-(from:shop OR from:news)`. A day is written as `after:2026/12/24`, a time back from today as `newer_than:7d` (`d`, `w`, `m` or `y`). A term of these that cannot be read is answered 400.
+
+`filename:` and `has:attachment` do less than at Gmail, because IMAP cannot search for attachments. `filename:invoice.pdf` looks for the name in the text, so it finds a mail that mentions the file, not one that only carries it. `has:attachment` finds mails made of several parts: a newsletter in text and HTML too, but not a mail that is nothing but the file. The `attachmentCount` of each summary says whether there is one.
+
+The folders searched are those in `mailboxes`, or `INBOX` when there are none, and those the query names, by role or name (`in:sent`, `in:Projects`). A name counts for the alternative it stands in: `from:ben OR (in:sent to:ben)` finds what came from Ben in `INBOX` and what went to him in the sent folder. When every alternative names its folder, as in `in:sent to:ben`, `INBOX` is not searched beside it. A folder listed in `mailboxes` is searched in any case.
+
 Returns normalized message summaries across one or many accounts. An account is named by its id or its address; an unknown one answers 404 with the ids the caller may use, one the caller may not use answers 403. With `"withCounts": true` the answer is `{ "messages": [...], "counts": [...] }`, one count per mailbox searched: `matched` (messages the query matched, of which the listing holds the newest `limit`) and `exists` (messages the mailbox holds). Without it the answer is the bare list.
 
 Each summary includes:
@@ -167,6 +173,26 @@ Body:
 ```
 
 Returns one attachment: `accountId`, `index`, `filename`, `contentType`, `size`, `embedded`, and `contentBase64`. 404 when the message has no attachment at that index, 413 above 25 MB. The service does not scan it; the gateway tool that saves it into a workspace does.
+
+### `POST /api/messages/move`
+
+Body:
+
+```json
+{
+  "items": [{ "accountId": "work", "mailbox": "INBOX", "uid": 12345 }],
+  "destinationMailbox": "Invoices",
+  "createDestination": false
+}
+```
+
+Moves messages of one or several accounts and folders. The answer lists in `results` each message moved with the folder it lies in now, and in `missing` those that were not where they were named: moved or deleted before, or in another folder. When not one was there, it answers 404. Any other failure ends the batch, and the error says what had been moved before it.
+
+`destinationMailbox` is the folder's path or its name alone, in upper or lower case. A folder other people share and a public one are found only by their path, because others can read what is moved there. With `createDestination` the folder is made when there is none at that path.
+
+### `POST /api/messages/delete`
+
+Body: `{ "items": [...], "permanent": false }`. Moves messages to the account's own trash folder. They are deleted for good with `"permanent": true`, when they lie in the trash already, and when the account has no trash folder; `movedToTrash` says so for each. The answer is built like that of a move.
 
 ### `POST /api/messages/categorize`
 

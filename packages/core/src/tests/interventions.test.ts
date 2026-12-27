@@ -12,6 +12,14 @@ describe("tool intervention classification", () => {
     expect(notice?.actions.some(action => action.kind === "request_approval")).toBe(true);
   });
 
+  it("does not step in for a call that was put back before it did anything", () => {
+    const back = { toolName: "schedule_task", success: false, error: "The user does not want it like this but differently." };
+    expect(classifyToolIntervention({ ...back, heldBack: true })).toBeNull();
+    expect(classifyToolIntervention(back)?.reasonCode).toBe("tool_failed");
+    // Put back over and over is a loop all the same.
+    expect(classifyToolIntervention({ ...back, heldBack: true, repeatedIdenticalOutput: true })?.reasonCode).toBe("repeated_identical_output");
+  });
+
   it("classifies approval timeouts as approval notices", () => {
     const notice = classifyToolIntervention({
       toolName: "site_fill_credentials",
@@ -21,6 +29,11 @@ describe("tool intervention classification", () => {
     expect(notice?.reasonCode).toBe("approval_timeout");
     expect(notice?.summary).toContain("approval expired");
     expect(notice?.severity).toBe("warn");
+  });
+
+  it("does not step in for an approval of a run the person has stopped", () => {
+    const error = "Tool 'mail_send_draft' approval was withdrawn: its run was stopped or had ended before the person decided";
+    expect(classifyToolIntervention({ toolName: "mail_send_draft", success: false, error })).toBeNull();
   });
 
   it("classifies empty successful results as suspicious returns", () => {

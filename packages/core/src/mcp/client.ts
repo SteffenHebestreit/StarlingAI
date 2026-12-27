@@ -12,7 +12,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServerConfig } from "../config/schema.js";
 import { childLogger } from "../logger.js";
-import { assertSafeDockerRunArgs } from "../tools/docker-safety.js";
+import { assertSafeDockerRunArgs, ownImageFlags } from "../tools/docker-safety.js";
 import { pathHasStateDirSegment } from "../product/index.js";
 
 const log = childLogger("mcp:client");
@@ -167,7 +167,7 @@ function buildTransport(serverName: string, config: McpServerConfig, containerNa
       assertSafeMcpDockerConfig(config, serverName);
       // Spawn a fresh container and pipe stdio to MCP
       const dockerArgs = [
-        "run", "--rm", "-i",
+        "run", "--rm", ...ownImageFlags(config.image), "-i",
         ...(containerName ? ["--name", containerName] : []),
         "--label", MCP_CONTAINER_LABEL,
         "--label", `${MCP_SERVER_LABEL_PREFIX}${serverName}`,

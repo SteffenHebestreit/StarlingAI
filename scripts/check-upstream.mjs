@@ -70,6 +70,7 @@ const FORK_SHARD_FLOOR = 60;
  *   product.json
  *   packages/{core,web}/src/extensions/<slug>/**
  *   config/<slug>/**  and  workspace/<slug>/**
+ *   docs/<slug>/**   (pnpm docs:reference writes the fork's own config-flags reference there)
  *   config|workspace/<group>/<NN>-<slug>*.{jsonc,json}   (NN >= FORK_SHARD_FLOOR)
  *   docker-compose.<slug>.yml
  *   anything product.json `rootAllowlist` declares
@@ -79,7 +80,8 @@ function surfaceNames() {
   // ownership is decidable without a hand-maintained list. Forks that adopted a
   // shorter directory name before this convention existed may declare extra
   // `surfaceNames` rather than renaming their whole extension tree; new forks
-  // should just use the slug.
+  // should just use the slug. (scripts/product.mjs surfaceNames() is the same rule
+  // for scripts that follow SAI_PRODUCT_FILE, such as audit-config-flags.)
   const names = [];
   if (typeof PRODUCT.slug === "string") names.push(PRODUCT.slug);
   for (const extra of PRODUCT.surfaceNames ?? []) {
@@ -100,12 +102,15 @@ function makeForkOwnedMatcher() {
     if (path === "product.json") return true;
     if (rootFiles.has(path)) return true;
     if (rootDirs.some((d) => path === d || path.startsWith(`${d}/`))) return true;
+    // Upstream ships no avatar, so whatever is here is the fork's, by any name (docs/avatar.md).
+    if (path.startsWith("packages/web/public/avatars/")) return true;
     if (!names.length) return false;
 
     for (const name of names) {
       if (path.startsWith(`packages/core/src/extensions/${name}/`)) return true;
       if (path.startsWith(`packages/web/src/extensions/${name}/`)) return true;
       if (path.startsWith(`config/${name}/`) || path.startsWith(`workspace/${name}/`)) return true;
+      if (path.startsWith(`docs/${name}/`)) return true;
       if (path === `docker-compose.${name}.yml` || path === `docker-compose.${name}.yaml`) return true;
     }
 

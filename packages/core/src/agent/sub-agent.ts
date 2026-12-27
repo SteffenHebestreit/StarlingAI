@@ -38,9 +38,11 @@ import { STEERING_PREFIX } from "./turn-boundary.js";
 import { failedWriteTarget } from "./unwritten-file-claims.js";
 import { createConcurrencyGate } from "../runtime/concurrency-gate.js";
 import { currentEffortProfile, effectiveOrchestration, effectiveSubAgentTurnSloMs } from "../runtime/effort-context.js";
-import { getToolsAsLLMDefs, executeTool, normalizeToolCall, toolCallIdentity, type ToolContext, type SwarmState, type ToolResult } from "../tools/registry.js";
+import { getToolsAsLLMDefs, executeTool, isAutoApprovingCallback, normalizeToolCall, toolCallIdentity, type ApprovalCallback, type ToolContext, type SwarmState, type ToolResult } from "../tools/registry.js";
+import { isRequesterApprovalCallback, requesterApprovalCallback } from "../approval/routed.js";
 import type { Identity } from "../runtime/accounts.js";
-import { getToolTier, isToolAllowed, requiresApproval, requiresSandbox } from "../guardrails/tool-tiers.js";
+import { getToolTier, isToolAllowed, requiresApproval, requiresSandbox, ToolTier } from "../guardrails/tool-tiers.js";
+import { isWantedDifferently } from "../guardrails/spoken-approval.js";
 import {
   CALCULATION_NUDGE,
   CALCULATION_TOOL,
@@ -49,7 +51,7 @@ import {
   judgeCalculatedDraft,
 } from "./calculation-guard.js";
 import { calculationRunner, recheckFigures } from "./calculation-recheck.js";
-import { WEB_TABLE_FIRST } from "./calculator.js";
+import { calculatedIn, WEB_TABLE_FIRST, withoutLeftOutNote } from "./calculator.js";
 import { delegationRanOnlyAgent } from "./directive-agent.js";
 import { FigureLedger } from "./figure-ledger.js";
 import {
@@ -98,8 +100,8 @@ import { createCheckpoint, pauseCheckpoint, completeCheckpoint } from "../swarm/
 import { withSpan, genAi } from "../observability/tracing.js";
 import { runSubAgentInContainer } from "./container-runner.js";
 import { agentRunRefusal, runCaller } from "./full-scope-agent-floor.js";
-import { userWordsBlockForRun, type TurnUserWords } from "./delegation-user-words.js";
-import { frameUntrustedToolMessages, untrustedFramingEnabled } from "../guardrails/untrusted-content.js";
+import { addedByPerson, userWordsBlockForRun, type TurnUserWords } from "./delegation-user-words.js";
+import { frameUntrustedToolMessages, unframeUntrusted, untrustedFramingEnabled } from "../guardrails/untrusted-content.js";
 import { attachedFilesBlock } from "./conversation-attachments.js";
 import { looksLikeContainerLevelFailure, looksLikeModelTemplateArtifact, looksLikeProviderErrorEcho, looksLikeHallucinatedTruncationClaim } from "./container-failure.js";
 import { WORKER_REGISTERED_TOOL_NAMES, missingContainerTools, formatMissingContainerToolsFailure } from "./container-tool-support.js";
@@ -196,6 +198,7 @@ import {
   UNFINISHED_STUB_MARKER,
 } from "./sub-agent-prompt-guidance.js";
 import { answerStaleAfterFileChange, toolOfCacheKey, UNREPORTED_FILE_CHANGE_TOOLS } from "./unreported-file-changes.js";
+import { LIVE_SERVICE_READS, RETRIED_SERVICE_CALLS } from "./live-service-reads.js";
 import { containedWorkspaceRealPath, generatedZoneRel, resolveWorkspaceWritePath } from "../tools/workspace-path.js";
 import { buildArtifactTextPreview } from "../tools/artifact-preview.js";
 import { checkBuiltPage } from "../tools/page-check.js";
@@ -1524,7 +1527,11 @@ const PER_PATH_EDIT_CAP = 24;
 // per-tool SUCCESS cap, or a couple of mis-serializations hard-block a build tool
 // mid-task (audit 2daf5f54: "slides must be an array" twice → build collapse). Failed
 // calls are refunded from the success cap and counted under this separate, bounded
-// budget so a genuinely-stuck arg-rejection loop is still capped.
+// budget so a genuinely-stuck arg-rejection loop is still capped. Counted in responses,
+// and again from zero after a new success (perToolFailureCount): counted call by call,
+// four mails for four folders that nobody had made yet used it up in one response, and
+// the four corrected calls were refused. Inside one response it is how many calls of a
+// tool may fail one after the other before the rest of them is left out (failuresInARow).
 const PER_TOOL_FAILURE_CAP = 4;
 
 // Artifact-persistence tools share a CROSS-TOOL thrash guard. The per-tool FAILURE cap (4)
@@ -1726,7 +1733,27 @@ export const IDEMPOTENT_TOOLS = new Set<string>([
 // different settings for it. The turn loop exempts the same tool (STATE_DEPENDENT_TOOL_NAMES).
 // comfyui_run names its workflow by file, and comfyui_workflow changes that file between two
 // identical calls: a replay would hand back the picture of the workflow before the change.
-export const NEVER_REPLAYED_TOOLS = new Set<string>(["generate_image", "generate_video", "comfyui_run", "model3d_process"]);
+// A mailbox or a calendar is another one by the next call.
+export const NEVER_REPLAYED_TOOLS = new Set<string>(["generate_image", "generate_video", "comfyui_run", "model3d_process", ...LIVE_SERVICE_READS]);
+
+// Whether the consecutive-duplicate cache may answer the next identical call with what this one got: not
+// where every call is new work or reads live state, and not with a failure that another try may cure.
+const answerIsReplayed = (name: string, args: Record<string, unknown> | undefined, success: boolean): boolean =>
+  !readsLiveState(name, args) && !NEVER_REPLAYED_TOOLS.has(name) && (success || !RETRIED_SERVICE_CALLS.has(name));
+
+// What such another try runs with: a person it asks is told that the last one failed. Word for word the first
+// card, the second one looked as if the click had not counted, and a "no" to it ended in "denied by user". A
+// callback that answers by itself stays the one it is: the consent check goes by which one it is.
+function contextForAnotherTry(context: ToolContext, lastError: string): ToolContext {
+  const ask = context.approvalCallback;
+  if (!ask || isAutoApprovingCallback(ask)) return context;
+  const askAgain: ApprovalCallback = (tool, args, request) => ask(tool, args, {
+    humanInLoopStep: false,
+    ...request,
+    reason: request?.reason ?? `The last try of this call failed ("${lastError}"). Allow another one?`,
+  });
+  return { ...context, approvalCallback: isRequesterApprovalCallback(ask) ? requesterApprovalCallback(askAgain) : askAgain };
+}
 
 // The tools a run publishes a fact to the session's shared memory with (tools/memory.ts), and the
 // arguments of theirs that identify the fact and its source instead of stating anything. See the
@@ -2368,9 +2395,10 @@ export function isLiveStateTool(name: string): boolean {
   return own.startsWith("browser_") || own.startsWith("computer_") || name.startsWith("mcp__blender__");
 }
 
-function isApprovalGateFailure(text: string | undefined): boolean {
+/** Whether a call failed because nobody gave its approval: a refusal, not a failure of the work. */
+export function isApprovalGateFailure(text: string | undefined): boolean {
   if (!text) return false;
-  return /\b(?:approval (?:timed out|expired|failed|was not granted|not granted|explicitly denied)|execution denied by user|requires human approval|no approval channel)\b/i.test(text);
+  return /\b(?:approval (?:timed out|expired|failed|was not granted|not granted|was withdrawn|explicitly denied)|execution denied by user|requires human approval|no approval channel)\b/i.test(text);
 }
 
 function buildApprovalRetryBlockedMessage(toolName: string, priorFailure: string): string {
@@ -2789,7 +2817,7 @@ function buildSubAgentToolAuditPayload(params: {
   return payload;
 }
 
-/** Failed tool calls a run hands back: the most recent, which are the ones any recovery followed. */
+/** Failed tool calls a run hands back (failuresToHandBack). */
 const MAX_RECORDED_TOOL_FAILURES = 6;
 /** Distinct pages a run hands back from its views of the open browser tab. */
 const MAX_VIEWED_TAB_PAGES = 8;
@@ -2809,6 +2837,21 @@ function firstToolErrorLine(result: ToolResult): string {
   const redacted = !scan.safe && scan.redacted ? scan.redacted : text;
   const line = (redacted.split(/\r?\n/).find((entry) => entry.trim()) ?? "").trim().slice(0, 240);
   return neutralizeToolResultFraming(line);
+}
+
+/**
+ * The failed calls a run hands back, in call order: the last one for every file a call meant to write, then the
+ * last one of every tool, then the most recent of the rest, which are the ones any recovery followed. Picked by
+ * recency alone, a write that failed fell out behind six wrong guesses at a file name, and nobody could tell any
+ * more that the answer's "saved" was false (agent/unwritten-file-claims.ts).
+ */
+function failuresToHandBack(failures: readonly SubAgentToolFailure[]): SubAgentToolFailure[] {
+  const newestFirst = [...failures].reverse();
+  const lastOfEach = (key: "target" | "tool"): SubAgentToolFailure[] => newestFirst.filter((failure, index) =>
+    failure[key] !== undefined && newestFirst.findIndex((other) => other[key] === failure[key]) === index);
+  const byWorth = new Set([...lastOfEach("target"), ...lastOfEach("tool"), ...newestFirst]);
+  const kept = [...byWorth].slice(0, MAX_RECORDED_TOOL_FAILURES);
+  return failures.filter((failure) => kept.includes(failure));
 }
 
 /** The well-formed entries of a `specialistToolFailures` value another delegation handed back. */
@@ -2902,6 +2945,7 @@ export interface SubAgentRunOptions {
   onProgress?: (event: SubAgentProgressEvent) => void;
   /** The turn's progress reporter (agent/turn-progress.ts), for the run's own delegations: a coordinator's specialists tell their finishes. */
   reportProgress?: ToolContext["reportProgress"];
+  onPersonAsked?: ToolContext["onPersonAsked"];
   humanInLoopSteps?: string[];
   onComputerAction?: (action: { computerSessionId: string; actionType: string; [key: string]: unknown }) => void;
   onComputerScreenshot?: (screenshot: { computerSessionId: string; dataUrl: string; width: number; height: number; [key: string]: unknown }) => void;
@@ -2947,7 +2991,9 @@ export interface SubAgentRunOptions {
 
 export interface SubAgentProgressEvent {
   agentName: string;
-  kind: "started" | "thinking" | "tool_start" | "tool_done" | "completed" | "reasoning";
+  /** A run says "started", and once it is over "completed" or, when it failed, was stopped or ran out
+   *  of time, "ended": that one is for whoever counts the runs at work, and no page is told of it. */
+  kind: "started" | "thinking" | "tool_start" | "tool_done" | "completed" | "ended" | "reasoning";
   iteration: number;
   toolName?: string;
   toolCallId?: string;
@@ -3004,10 +3050,12 @@ export interface SubAgentToolFailure {
   /** The call did nothing because the person said no (a Skip): listed as their choice, not as a
    *  failure. Set from the result's own flag (isDeclinedByUser), never from its text. */
   declinedByUser?: true;
-  /** The tool asked the agent back before doing anything (`heldBack` in the result's metadata, as
-   *  generate_video does about its tier). Taken off the list when a later call of the tool succeeds:
+  /** The call came back before it did anything (`heldBack` in the result's metadata): the tool asked
+   *  the agent, as generate_video does about its tier, or the person wants it differently (then
+   *  `wantedDifferently` as well). Taken off the list when a later call of the tool succeeds:
    *  that call was the answer, and nothing failed. */
   heldBack?: true;
+  wantedDifferently?: true;
 }
 
 /**
@@ -3053,7 +3101,8 @@ export interface SubAgentRunResult {
   output: string;
   stats: SubAgentExecutionStats;
   artifacts?: Record<string, unknown>[];
-  /** The run's failed tool calls, recovered from or not; the last MAX_RECORDED_TOOL_FAILURES. */
+  /** The run's failed tool calls, recovered from or not; at most MAX_RECORDED_TOOL_FAILURES of them
+   *  (failuresToHandBack). */
   toolFailures?: SubAgentToolFailure[];
   /** Present only when the loop brake acted on this run; see SubAgentLoopEnforced. */
   loopEnforced?: SubAgentLoopEnforced;
@@ -3096,6 +3145,16 @@ export interface SubAgentRunResult {
 interface ArithmeticHold {
   answer?: SubAgentRunResult;
   settled: boolean;
+}
+
+/**
+ * Whether a run has said that it completed. Seven of its exits say so, and the others (a model call
+ * that failed, a timeout, a Stop, a refusal) said nothing: the run counted as one at work for the rest
+ * of the turn, and the chat went on reporting "still on it" while it only waited for the person.
+ * The wrapper says "ended" for those, as ArithmeticHold's the one point every exit passes.
+ */
+interface RunEnding {
+  saidCompleted: boolean;
 }
 
 /**
@@ -3161,12 +3220,21 @@ export async function runSubAgentWithStats(opts: SubAgentRunOptions): Promise<Su
         },
         async () => {
           const hold: ArithmeticHold = { settled: false };
-          let exit: SubAgentRunResult;
+          const ending: RunEnding = { saidCompleted: false };
+          let exit: SubAgentRunResult | undefined;
+          opts.onProgress?.({
+            agentName: opts.agentName,
+            kind: "started",
+            iteration: 0,
+            summary: `Started delegated work in ${opts.agentName}.`,
+          });
           try {
-            exit = await runSubAgentWithStatsInner(opts, hold);
+            exit = await runSubAgentWithStatsInner(opts, hold, ending);
           } catch (err) {
             if (hold.answer && !hold.settled) return releaseArithmeticHold(hold, undefined, err);
             throw err;
+          } finally {
+            if (!ending.saidCompleted) opts.onProgress?.({ agentName: opts.agentName, kind: "ended", iteration: exit?.stats.iterations ?? 0 });
           }
           return hold.answer && !hold.settled ? releaseArithmeticHold(hold, exit) : exit;
         },
@@ -3183,17 +3251,10 @@ export async function runSubAgentWithStats(opts: SubAgentRunOptions): Promise<Su
   );
 }
 
-async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHold: ArithmeticHold = { settled: false }): Promise<SubAgentRunResult> {
+async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHold: ArithmeticHold, ending: RunEnding): Promise<SubAgentRunResult> {
   const config = getConfig();
   const agentCfg = opts.inlineConfig ?? config.subAgents[opts.agentName];
   const runStartedAt = Date.now();
-
-  opts.onProgress?.({
-    agentName: opts.agentName,
-    kind: "started",
-    iteration: 0,
-    summary: `Started delegated work in ${opts.agentName}.`,
-  });
 
   if (!agentCfg) {
     return {
@@ -4235,7 +4296,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       approvalCallback: opts.approvalCallback,
       // Bound from the request context this run inherited, so it reaches every in-process depth
       // whichever delegation path started the run; container runs never get here and have none.
-      requestUserInput: bindRequestUserInput({ requesterSessionId: subSessionId, sourceAgent: opts.agentName, signal }),
+      requestUserInput: bindRequestUserInput({
+        requesterSessionId: subSessionId, sourceAgent: opts.agentName, signal,
+        ...(opts.windDownSignal ? { windDownSignal: opts.windDownSignal } : {}),
+      }),
       humanInLoopSteps: opts.humanInLoopSteps,
       // The child's own delegations report to the same progress sink as the parent's, so a nested
       // specialist's start, finish and tool calls reach the dashboard instead of stopping one level down.
@@ -4243,6 +4307,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // So do their finishes, as milestones of the turn's progress messages: a coordinator records
       // no plan, and its specialists coming back is what the person can be told of its work.
       ...(opts.reportProgress ? { reportProgress: opts.reportProgress } : {}),
+      ...(opts.onPersonAsked ? { onPersonAsked: opts.onPersonAsked } : {}),
       onComputerAction: opts.onComputerAction,
       onComputerScreenshot: opts.onComputerScreenshot,
       onComputerSessionState: opts.onComputerSessionState,
@@ -4315,6 +4380,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     const history: LLMMessage[] = [{ role: "user", content: userContent }];
 
     let iterations = 0;
+    const sayCompleted = (summary: string): void => {
+      ending.saidCompleted = true;
+      opts.onProgress?.({ agentName: opts.agentName, kind: "completed", iteration: iterations, summary });
+    };
     let toolCount = 0;
     let successfulToolCount = 0;
     // Burns seen in THIS run. Counted here rather than in the provider because the
@@ -4444,8 +4513,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     const viewedTabPages = new Set<string>();
     // THE CODE THIS RUN EXECUTED, AND THE FIGURES IT HAS SEEN (E2E 2026-10-07). All seven of the
     // coder's sandbox runs failed or printed nothing; its answer gave two figures no input of the
-    // run contained, and the run reported success. Counted at the call site, uncapped: toolFailures
-    // keeps only the last MAX_RECORDED_TOOL_FAILURES.
+    // run contained, and the run reported success. Counted at the call site, uncapped: of toolFailures
+    // the run hands back only MAX_RECORDED_TOOL_FAILURES.
     const executionRecord: DelegatedExecutionRecord = { attempted: 0, failed: 0, succeededWithOutput: 0 };
     // The run's OWN executions, without the specialists' records a coordinator adds to the one
     // above. The two nudges that speak of "your code executions" read this one: in review, a
@@ -4621,7 +4690,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       const oldText = typeof args["old_string"] === "string" ? args["old_string"] : "";
       const newText = typeof args["new_string"] === "string" ? args["new_string"] : "";
       writtenFileText.set(path, before !== undefined && oldText && before.includes(oldText)
-        ? (args["replace_all"] === true ? before.split(oldText).join(newText) : before.replace(oldText, newText))
+        ? (args["replace_all"] === true ? before.split(oldText).join(newText) : before.replace(oldText, () => newText))
         : `${before ?? ""}\n${newText}`);
     };
     /** A file one of the run's sandbox calls named, as a path ending in its name or as the name. */
@@ -4774,6 +4843,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // `paused`: the result was a fan-out paused for the user's message (agent/steering-checkpoint.ts),
     // and repeating the call is how its work is collected, so it is never answered from here.
     const lastToolCallSig = new Map<string, { args: string; result: string; success: boolean; paused?: true }>();
+    // The error of each call of RETRIED_SERVICE_CALLS whose last try failed, per (tool, exact args), for the
+    // person who is asked about the next one (contextForAnotherTry).
+    const failedServiceCalls = new Map<string, string>();
     // Broader (name, args) cache for IDEMPOTENT_TOOLS — catches A→B→A loops the
     // consecutive map misses (the second A overwrites the first A's slot, so
     // the third A sees no `prev` match). Bounded only by per-tool caps and the
@@ -4792,6 +4864,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // callNamesAnAddress), which no cache answers: per (tool, exact args), identical calls since the
     // last write that brought back the same page text, that text and the raw answer, the messages
     // that carried it, and novelToolOutcomes when it last came back. Cleared with the map above.
+    // The reads of a mailbox, a calendar or an address book (LIVE_SERVICE_READS) are counted here
+    // too, by the text of their answer, and forgotten after a call that may have changed it.
     const pageRepeatsSinceWrite = new Map<string, { calls: number; page: string; raw: string; answers: LLMMessage[]; novelAt: number }>();
     let loopEnforced: SubAgentLoopEnforced | undefined;
     // One tail hint on the run's first refusal, delivered with the next iteration's nudges.
@@ -4811,10 +4885,16 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // paths. Counting per-path lets us catch the loop without blocking a
     // 4-file website build at file 3.
     const perWritePathCount = new Map<string, number>();
-    // Per-tool FAILED-call counters, separate from the success cap above. A failed
-    // call refunds the success cap and increments this instead; exceeding
-    // PER_TOOL_FAILURE_CAP blocks the tool so repeated arg-rejection can't loop forever.
+    // Per-tool failure budget, separate from the success cap above. A failed call refunds the
+    // success cap and counts here instead; reaching PER_TOOL_FAILURE_CAP blocks the tool so repeated
+    // arg-rejection can't loop forever. It counts responses in which the tool failed, not calls: the
+    // model wrote all of a response's calls before it saw the first answer. A new success starts it
+    // again (toolOutcomesThisResponse). The success the run already had does not: a run that sends
+    // one good call between the rejected ones would otherwise go on to its iteration limit.
     const perToolFailureCount = new Map<string, number>();
+    // What each successful (tool, exact args) answered last, to tell a new success by. Forgotten with
+    // the caches above when files change: a check that passes again after a repair is a new success.
+    const successSinceWrite = new Map<string, string>();
     // Cross-tool artifact-persistence thrash guard (see ARTIFACT_PERSIST_TOOLS): tracks which
     // distinct artifact tools have failed and the total failures. Once failures span >=2 tools
     // AND total >=3, further artifact writes are blocked and the agent is told to deliver the
@@ -5146,7 +5226,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         ...(artifacts.length > 0
           ? { artifacts: artifacts.map((artifact) => refreshWorkspaceArtifactSnapshot(artifact, opts.workspacePath)) }
           : {}),
-        ...(toolFailures.length > 0 ? { toolFailures: toolFailures.slice(-MAX_RECORDED_TOOL_FAILURES) } : {}),
+        ...(toolFailures.length > 0 ? { toolFailures: failuresToHandBack(toolFailures) } : {}),
         ...(loopEnforced ? { loopEnforced: { ...loopEnforced } } : {}),
         ...(wardenStop ? { wardenStop: { ...wardenStop } } : {}),
         ...(executions ? { executions } : {}),
@@ -5318,12 +5398,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         },
         "Single-delegation passthrough — returning delegated body verbatim",
       );
-      opts.onProgress?.({
-        agentName: opts.agentName,
-        kind: "completed",
-        iteration: iterations,
-        summary: `Returned single-delegation result directly from ${opts.agentName}.`,
-      });
+      sayCompleted(`Returned single-delegation result directly from ${opts.agentName}.`);
       return withArtifacts({ output: result, stats });
     };
 
@@ -5632,12 +5707,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           artifactCount: artifacts.length,
           timeoutMs: turnTimeoutMs,
         }, "warn");
-        opts.onProgress?.({
-          agentName: opts.agentName,
-          kind: "completed",
-          iteration: iterations,
-          summary: `Interrupted ${opts.agentName} — ${truncated.length} written file(s) look structurally incomplete.`,
-        });
+        sayCompleted(`Interrupted ${opts.agentName} — ${truncated.length} written file(s) look structurally incomplete.`);
         return withArtifacts({ output, stats });
       }
       const output =
@@ -5660,12 +5730,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         artifactCount: artifacts.length,
         timeoutMs: turnTimeoutMs,
       }, "info");
-      opts.onProgress?.({
-        agentName: opts.agentName,
-        kind: "completed",
-        iteration: iterations,
-        summary: `Completed ${opts.agentName} — deliverables already written; skipped final synthesis.`,
-      });
+      sayCompleted(`Completed ${opts.agentName} — deliverables already written; skipped final synthesis.`);
       return withArtifacts({ output, stats });
     };
 
@@ -5796,12 +5861,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           { synthesizedAfterTimeout: true, timeoutMs: turnTimeoutMs, timeoutGraceMs: graceTimeoutMs },
           semanticOutcome === "success" ? "info" : "warn",
         );
-        opts.onProgress?.({
-          agentName: opts.agentName,
-          kind: "completed",
-          iteration: iterations,
-          summary: `Completed delegated work in ${opts.agentName} after timeout-aware synthesis.`,
-        });
+        sayCompleted(`Completed delegated work in ${opts.agentName} after timeout-aware synthesis.`);
         return withArtifacts({ output: result, stats });
       } catch (synthErr) {
         log.warn({ synthErr, agentName: opts.agentName }, "Timeout synthesis failed");
@@ -5941,12 +6001,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           { synthesizedAtSoftDeadline: true, softDeadlineBudgetMs: budgetMs, timeoutMs: turnTimeoutMs },
           semanticOutcome === "success" ? "info" : "warn",
         );
-        opts.onProgress?.({
-          agentName: opts.agentName,
-          kind: "completed",
-          iteration: iterations,
-          summary: `Completed delegated work in ${opts.agentName} via pre-deadline synthesis.`,
-        });
+        sayCompleted(`Completed delegated work in ${opts.agentName} via pre-deadline synthesis.`);
         return withArtifacts({ output: result, stats });
       } catch (synthErr) {
         log.warn({ synthErr, agentName: opts.agentName }, "Pre-deadline synthesis failed");
@@ -7804,10 +7859,13 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
                 getChatProviderForTier("routing"),
                 calculationRunner(toolContext),
                 {
-                  request: sanitizedTask,
+                  // A value may stand only in the person's own words, of this turn or before it. The order's context
+                  // is not handed over: it quotes the assistant's last answer.
+                  request: [sanitizedTask, ...[opts.turnUserWords?.opening ?? "", ...addedByPerson(opts.turnUserWords)].filter((words) => words && !sanitizedTask.includes(words))].join("\n\n"),
+                  ...opts.turnUserWords?.given?.(),
                   answer: result,
                   // Without the failed runs: a failed check names the value it refuted.
-                  known: history.flatMap((message) => (message.role === "tool" && typeof message.content === "string" && !/^Error:/i.test(message.content) ? [message.content] : [])).join("\n\n"),
+                  known: history.flatMap((message) => (message.role === "tool" && typeof message.content === "string" && !/^Error:/i.test(unframeUntrusted(message.content)) ? [message.content] : [])).join("\n\n"),
                   ledger,
                   skip: quoted,
                 },
@@ -7820,7 +7878,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
               agentName: opts.agentName,
               figures: figures.length,
               settled: true,
-              confirmed: recheck.confirmed,
+              confirmed: recheck.confirmed.length,
               assumed: recheck.assumed.length,
             }, { sessionId: subSessionId, severity: "info" });
           } else if (calculated) {
@@ -7876,12 +7934,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         });
 
         log.info({ agentName: opts.agentName, iterations }, "Sub-agent completed");
-        opts.onProgress?.({
-          agentName: opts.agentName,
-          kind: "completed",
-          iteration: iterations,
-          summary: `Completed delegated work in ${opts.agentName}.`,
-        });
+        sayCompleted(`Completed delegated work in ${opts.agentName}.`);
         return withArtifacts({ output: result, stats });
       }
 
@@ -7952,6 +8005,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       let decisiveDirectRemoteToolResult: import("../tools/registry.js").ToolResult | null = null;
       let decisiveDirectRemoteToolName: string | null = null;
       let executedToolThisIteration = false;
+      // Per tool that ran in this response: true once a call of it was a new success, false while one
+      // failed and none was. Taken into perToolFailureCount behind the call loop.
+      const toolOutcomesThisResponse = new Map<string, boolean>();
+      // Per tool, how many of its calls in this response have failed since the last one that worked.
+      const failuresInARow = new Map<string, number>();
       // The loop brake refused a call this iteration (see loopBrakeRefuses): when the blocked-
       // iteration stop fires on such an iteration, the brake is what ended the run.
       let refusedThisIteration = false;
@@ -8221,6 +8279,34 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         toolNames.push(tc.name);
         iterationToolNames.push(tc.name);
 
+        // Calls of one tool that fail one after the other in this response: the rest of them is left out.
+        // The failure budget below counts whole responses, so it let them all go out: twelve reads of a mail
+        // server that did not answer took up the run's whole time, and a person was asked about each of ten
+        // deletes that all failed. Ahead of the write caps, which count a write as made and would refuse it
+        // when it is sent again. A read started ahead has gone out already, so its answer is taken.
+        const failedInARow = failuresInARow.get(tc.name) ?? 0;
+        if (failedInARow >= PER_TOOL_FAILURE_CAP && !prefetchedCalls.has(tc.id)) {
+          const leftOutMsg = `Not run, nothing was done: the last ${failedInARow} calls of '${tc.name}' that ran in this response failed one after the other. `
+            + "Read their errors first, then send this call again, corrected if it would fail the same way. "
+            + "If the service itself does not answer, try one call, not all of them, and say in your answer what was not done.";
+          emitSubAgentToolAudit({
+            agentName: opts.agentName,
+            tool: tc.name,
+            phase: "done",
+            args: tc.arguments,
+            toolCallId: tc.id,
+            errorText: leftOutMsg,
+            skippedReason: "failures_in_a_row",
+          });
+          toolResults.push({ role: "tool", content: leftOutMsg, tool_call_id: tc.id });
+          // To the dead-end stop below it is one more delegation that came to nothing.
+          if (isDelegationToolName(tc.name)) {
+            delegationCallsThisIteration += 1;
+            failedDelegationCallsThisIteration += 1;
+          }
+          continue;
+        }
+
         // Per-tool call cap — prevent wasteful loops on a single tool.
         // For path-keyed write tools, the primary cap is per-(tool, path):
         // writing 4 distinct files only counts once against each path. The
@@ -8356,9 +8442,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         }
         const priorFailures = perToolFailureCount.get(tc.name) ?? 0;
         if (priorFailures >= PER_TOOL_FAILURE_CAP) {
+          const withdrawnMsg = `Tool '${tc.name}' failed in ${priorFailures} responses of this run, without a new success in between, and is withdrawn for the rest of the run. Stop calling it; work with the results you already have or report the blocker.`;
           log.warn(
             { agentName: opts.agentName, tool: tc.name, failures: priorFailures, cap: PER_TOOL_FAILURE_CAP },
-            "Sub-agent exceeded per-tool failure cap (arguments kept being rejected)",
+            "Sub-agent exceeded per-tool failure cap (its calls kept failing)",
           );
           emitSubAgentToolAudit({
             agentName: opts.agentName,
@@ -8366,14 +8453,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             phase: "done",
             args: tc.arguments,
             toolCallId: tc.id,
-            errorText: `Tool '${tc.name}' failed ${priorFailures} times this run — its arguments keep being rejected. Stop calling it; work with the results you already have or report the blocker.`,
+            errorText: withdrawnMsg,
             skippedReason: "per_tool_failure_cap",
           });
-          toolResults.push({
-            role: "tool",
-            content: `Tool '${tc.name}' failed ${priorFailures} times this run — its arguments keep being rejected. Stop calling it; work with the results you already have or report the blocker.`,
-            tool_call_id: tc.id,
-          });
+          toolResults.push({ role: "tool", content: withdrawnMsg, tool_call_id: tc.id });
           continue;
         }
         if (
@@ -8409,6 +8492,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // mutating state (browser session, swarm state, mail send, etc).
         const argsSig = JSON.stringify(tc.arguments);
         const idemKey = `${tc.name}::${argsSig}`;
+        const liveRead = LIVE_SERVICE_READS.has(tc.name);
         // DETECT for every tool; RETURN a cached result only for idempotent ones. The
         // restriction below is right as a CACHING rule — never short-circuit a deliberate
         // re-poll of mutating state — and wrong as a DETECTION rule, which is why a
@@ -8431,10 +8515,14 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // is a blocked one that the two-in-a-row stop below ends. The wire list is not touched.
         const loopBrakeEntry = loopBrakeEnabled ? replaysSinceWrite.get(idemKey) : undefined;
         // The refusal both brakes give (a cached repeat, a page loaded again by its address): the
-        // call did not run, its answer `answered` times since the last write is still above.
+        // call did not run, its answer `answered` times since the last write is still above. A read of
+        // a mailbox, a calendar or an address book does not wait for a file, so it is told what does
+        // let it run again.
         const refuseRepeat = (answered: number, repeats: number, page: boolean): void => {
-          const refusal = `Refused: '${tc.name}' with these exact arguments is withdrawn until a file changes. `
-            + `It returned the same result ${answered} times since the last file change, and that answer is still above, `
+          const until = liveRead ? "another call changes something or brings back something new" : "a file changes";
+          const span = liveRead ? "with nothing new in between" : "since the last file change";
+          const refusal = `Refused: '${tc.name}' with these exact arguments is withdrawn until ${until}. `
+            + `It returned the same result ${answered} times ${span}, and that answer is still above, `
             + "unchanged. Calling it again with the same arguments will be refused again. Work from that answer: change "
             + "the arguments or the approach, or write your final answer.";
           emitSubAgentToolAudit({
@@ -8467,7 +8555,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           if (!loopBrakeHinted) {
             loopBrakeHinted = true;
             loopBrakeHint = `⚠️ LOOP BRAKE: '${tc.name}' was called again with arguments it had already answered ${answered} `
-              + "times since the last file change, and the call was refused. Repeating a call does not change its answer. "
+              + `times ${span}, and the call was refused. Repeating a call does not change its answer. `
               + "Use the answer you already have, try a different tool or different arguments, or write your final answer now.";
           }
         };
@@ -8533,7 +8621,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // immediately prior call, return the cached result with a warning
         // instead of wasting an iteration on a redundant network round-trip.
         const prev = lastToolCallSig.get(tc.name);
-        if (prev && !prev.paused && prev.args === argsSig && !readsLiveState(tc.name, tc.arguments) && !NEVER_REPLAYED_TOOLS.has(tc.name)) {
+        if (prev && !prev.paused && prev.args === argsSig && answerIsReplayed(tc.name, tc.arguments, prev.success)) {
           if (loopBrakeRefuses(prev.result)) continue;
           log.warn(
             { agentName: opts.agentName, tool: tc.name },
@@ -8566,11 +8654,12 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           continue;
         }
 
-        // A page loaded again by its address (progress-verifier.ts callNamesAnAddress): no cache
-        // answered it above, so it would run. Refused like a cached repeat when every identical call
-        // since the last write brought back the same page text, nothing new came back since the
-        // last one, and that page is still in front of the model — whole, as it came back or as the
-        // digest's page text (a page the digest cut is a re-read, not a loop).
+        // A page loaded again by its address (progress-verifier.ts callNamesAnAddress), or a
+        // mailbox, a calendar or an address book read again: no cache answered it above, so it would
+        // run. Refused like a cached repeat when every identical call since the last write brought
+        // back the same text, nothing new came back since the last one, and that answer is still in
+        // front of the model — whole, as it came back or as the digest's page text (an answer the
+        // digest cut is a re-read, not a loop).
         const pageEntry = pageRepeatsSinceWrite.get(idemKey); // none with the brake off: see below
         if (pageEntry) {
           const stillThere = pageEntry.answers.some((message) => typeof message.content === "string"
@@ -8582,7 +8671,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           });
           if (decision.action === "refuse") {
             pageEntry.calls = decision.identicalAfter;
-            refuseRepeat(pageEntry.answers.length, decision.identicalAfter, true);
+            refuseRepeat(pageEntry.answers.length, decision.identicalAfter, !liveRead);
             continue;
           }
           // Taken away, or something new came back since: this load is a re-read, and the count
@@ -8636,7 +8725,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           }
         }
         const startedAhead = prefetchedResultFor(prefetchedCalls, tc, executedArgs);
-        const result = startedAhead ? await startedAhead : await executeTool(tc.name, executedArgs, toolContext, { toolCallId: tc.id });
+        const lastError = failedServiceCalls.get(idemKey);
+        const callContext = lastError === undefined ? toolContext : contextForAnotherTry(toolContext, lastError);
+        const result = startedAhead ? await startedAhead : await executeTool(tc.name, executedArgs, callContext, { toolCallId: tc.id });
         executedToolThisIteration = true;
         // An execution is a sandbox call whose result says the program ran (programOutputChars,
         // tools/shell.ts). A refused approval or a rejected argument never sets the field, and a
@@ -8669,7 +8760,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
               if (invocation) ranScriptInvocations.push(invocation);
               // What it returned, and what the run put into it: a constant the function takes (the density
               // of water) is one the answer may name, though the run received it nowhere.
-              if (tc.name === CALCULATION_TOOL && result.success) ledger?.calculated([tc.arguments, result.output]);
+              if (tc.name === CALCULATION_TOOL && result.success) ledger?.calculated(calculatedIn(tc.arguments, result.output));
             }
           }
         }
@@ -8697,9 +8788,15 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             const pc = perWritePathCount.get(refundKey) ?? 0;
             if (pc > 0) perWritePathCount.set(refundKey, pc - 1);
           }
-          // A question the tool put back is no failed attempt: four clips asked about in one response would
+          // A question the tool put back is no failed attempt: clips asked about in four responses would
           // use up PER_TOOL_FAILURE_CAP before one had rendered.
-          if (result.metadata?.["heldBack"] !== true) perToolFailureCount.set(tc.name, (perToolFailureCount.get(tc.name) ?? 0) + 1);
+          if (result.metadata?.["heldBack"] !== true) {
+            if (!toolOutcomesThisResponse.has(tc.name)) toolOutcomesThisResponse.set(tc.name, false);
+            // In a row counts only what failed by itself: after four pictures the person skipped, they are
+            // still asked about the fifth.
+            if (!isDeclinedByUser(result.metadata)) failuresInARow.set(tc.name, (failuresInARow.get(tc.name) ?? 0) + 1);
+            if (RETRIED_SERVICE_CALLS.has(tc.name)) failedServiceCalls.set(idemKey, firstToolErrorLine(result));
+          }
           if (ARTIFACT_PERSIST_TOOLS.has(tc.name)) {
             failedArtifactPersistTools.add(tc.name);
             artifactPersistFailureCount += 1;
@@ -8723,10 +8820,12 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           toolFailures.push({
             agent: opts.agentName,
             tool: tc.name,
-            error: firstToolErrorLine(result),
+            // Its text speaks to this run of a message that follows, which the orchestrator would look for.
+            error: isWantedDifferently(result.metadata) ? "Not done: the user wanted it differently." : firstToolErrorLine(result),
             ...(target ? { target } : {}),
             ...(isDeclinedByUser(result.metadata) ? { declinedByUser: true as const } : {}),
             ...(result.metadata?.["heldBack"] === true ? { heldBack: true as const } : {}),
+            ...(isWantedDifferently(result.metadata) ? { wantedDifferently: true as const } : {}),
           });
         }
         // A question the tool put before doing anything is answered by the call that then succeeds. Left
@@ -8736,9 +8835,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           for (let index = toolFailures.length - 1; index >= 0; index -= 1) {
             const failure = toolFailures[index];
             if (failure?.heldBack && failure.tool === tc.name && failure.agent === opts.agentName) {
-              // One answer for one question: of two clips asked about, the one never called again stays listed.
+              // One answer for one question: of two clips asked about, the one never called again stays
+              // listed. A person who changed their mind twice has got what they want with the last one.
+              const changed = failure.wantedDifferently === true;
               toolFailures.splice(index, 1);
-              break;
+              if (!changed) break;
             }
           }
         }
@@ -8862,6 +8963,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
 
         if (result.success) {
           successfulToolCount += 1;
+          failuresInARow.delete(tc.name);
+          failedServiceCalls.delete(idemKey);
           // For the narrated-action-claim check: record which consequential tools actually
           // succeeded, so a run that only ATTEMPTED (or was approval-blocked on) its privileged
           // tools is distinguished from one that completed one. Gated, so the default path is
@@ -8874,6 +8977,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           // not in what the page shows.
           const outcome = isWebReachingToolName(tc.name) ? readableBrowserAnswer(resultContent) : resultContent;
           if (isNovelToolOutcome(seenToolOutcomes, tc.name, outcome, true)) novelToolOutcomes += 1;
+          // For the failure budget a success is new by its arguments as well as its text: every mail
+          // moved into one folder is reported in the same words.
+          if (successSinceWrite.get(idemKey) !== outcome) toolOutcomesThisResponse.set(tc.name, true);
+          successSinceWrite.set(idemKey, outcome);
           // Track substantive evidence for share_finding nudge (Phase A5)
           const SUBSTANTIVE_THRESHOLDS: Record<string, number> = {
             web_search: 1_024,
@@ -8992,7 +9099,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             .replace(/Sub-agent '[^']+' was cancelled\n?/g, "");
           const recoveredInterruptedEvidence = extractUsefulInterruptedToolEvidence(resultContent)
             ?? extractUsefulInterruptedToolEvidence(usefulPortion);
-          const usefulTrimmed = (recoveredInterruptedEvidence ?? usefulPortion).trim();
+          const usefulTrimmed = (recoveredInterruptedEvidence
+            ?? (tc.name === CALCULATION_TOOL ? withoutLeftOutNote(usefulPortion) : usefulPortion)).trim();
           // "Not useful as evidence" must NOT skip the rest of the loop body:
           // the toolResults.push at the bottom is mandatory for EVERY executed
           // call. A `continue` here silently dropped the tool result from
@@ -9290,6 +9398,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           // change is a check of the change, not a loop.
           replaysSinceWrite.clear();
           pageRepeatsSinceWrite.clear();
+          successSinceWrite.clear();
         } else if (UNREPORTED_FILE_CHANGE_TOOLS.has(tc.name)) {
           // A command, checkout or delegation may have changed files without naming them, whether
           // it succeeded or not, so the other tools' answers go (agent/unreported-file-changes.ts).
@@ -9307,6 +9416,18 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           // A page may be served from the workspace (a site under construction).
           for (const key of [...pageRepeatsSinceWrite.keys()]) {
             if (answerStaleAfterFileChange(toolOfCacheKey(key), tc.name)) pageRepeatsSinceWrite.delete(key);
+          }
+          for (const key of [...successSinceWrite.keys()]) {
+            if (answerStaleAfterFileChange(toolOfCacheKey(key), tc.name)) successSinceWrite.delete(key);
+          }
+        }
+        // A call that may have changed a mailbox, a calendar or an address book does to their reads what
+        // a file change does to the answers above: the next look is a new one. Whether it succeeded or
+        // not, for a batch that failed may have moved half its mails. And told by the tool, not by a new
+        // answer: every mail moved into one folder is reported in the same words.
+        if (getToolTier(tc.name).tier !== ToolTier.ZERO_READ_ONLY) {
+          for (const key of [...pageRepeatsSinceWrite.keys()]) {
+            if (LIVE_SERVICE_READS.has(toolOfCacheKey(key))) pageRepeatsSinceWrite.delete(key);
           }
         }
 
@@ -9337,14 +9458,15 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // replay it: live-state tools, NEVER_REPLAYED_TOOLS and a write that just emptied the
         // caches are never answered from one, so the brake never sees them either.
         if (loopBrakeEnabled && (idempotentCallCache.has(idemKey)
-          || (lastToolCallSig.get(tc.name)?.args === argsSig && !readsLiveState(tc.name, tc.arguments) && !NEVER_REPLAYED_TOOLS.has(tc.name)))) {
+          || (lastToolCallSig.get(tc.name)?.args === argsSig && answerIsReplayed(tc.name, tc.arguments, result.success)))) {
           replaysSinceWrite.set(idemKey, { calls: 1, answers: [executedAnswer] });
         }
         // A page that came back by its address: one more identical call when it is the same page
         // text (an entry still here had nothing new come back since its last one: the check above
         // drops it otherwise), else the count starts again. A failed load counts for nothing.
-        if (loopBrakeEnabled && result.success && isWebReachingToolName(tc.name) && callNamesAnAddress(tc.arguments)) {
-          const page = readableBrowserAnswer(resultContent);
+        // A mailbox, a calendar or an address book the same, by the whole answer.
+        if (loopBrakeEnabled && result.success && (liveRead || (isWebReachingToolName(tc.name) && callNamesAnAddress(tc.arguments)))) {
+          const page = liveRead ? resultContent : readableBrowserAnswer(resultContent);
           const prior = pageRepeatsSinceWrite.get(idemKey);
           if (prior && prior.page === page) {
             prior.calls += 1;
@@ -9353,6 +9475,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             pageRepeatsSinceWrite.set(idemKey, { calls: 1, page, raw: resultContent, answers: [executedAnswer], novelAt: novelToolOutcomes });
           }
         }
+      }
+
+      for (const [tool, newSuccess] of toolOutcomesThisResponse) {
+        if (newSuccess) perToolFailureCount.delete(tool);
+        else perToolFailureCount.set(tool, (perToolFailureCount.get(tool) ?? 0) + 1);
       }
 
       // A read started ahead that the loop answered another way still went out: on the record.
@@ -10162,12 +10289,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             completedFromArtifact ? "info" : "warn",
           );
           log.info({ agentName: opts.agentName, iterations, completedFromArtifact }, "Sub-agent synthesized after max iterations");
-          opts.onProgress?.({
-            agentName: opts.agentName,
-            kind: "completed",
-            iteration: iterations,
-            summary: `Completed delegated work in ${opts.agentName}.`,
-          });
+          sayCompleted(`Completed delegated work in ${opts.agentName}.`);
           return withArtifacts({ output: result, stats });
         }
       } catch (synthErr) {

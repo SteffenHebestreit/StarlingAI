@@ -13,7 +13,7 @@
   <!-- ── Sidebar ─────────────────────────────────────────── -->
   <aside class="sidebar">
     <div class="sidebar-logo">
-      <img class="logo-icon logo-icon-image" src="../../assets/brand/swarmLogo.svg" alt="StarlingAI logo" />
+      <img class="logo-icon logo-icon-image" src="../assets/swarmLogo.svg" alt="StarlingAI logo" />
       <a href="../index.html">StarlingAI</a>
     </div>
     <nav class="sidebar-nav">
@@ -27,7 +27,9 @@
         <a class="nav-link" href="../agents.html"><span class="nav-icon">🤖</span> Agents</a>
         <a class="nav-link" href="../scenes.html"><span class="nav-icon">🎬</span> Scenes</a>
         <a class="nav-link" href="../multimodal.html"><span class="nav-icon">🎙️</span> Multimodal</a>
+        <a class="nav-link" href="../document-rag.html"><span class="nav-icon">📚</span> Document RAG</a>
         <a class="nav-link" href="../pentest.html"><span class="nav-icon">🔐</span> Pentest</a>
+        <a class="nav-link" href="../avatar.html"><span class="nav-icon">🙂</span> Avatar</a>
       </div>
       <div class="nav-section">
         <div class="nav-section-title">Channels</div>
@@ -149,7 +151,7 @@
           <a class="nav-card ch-slack" href="slack.html">
             <div class="card-icon">💬</div>
             <div class="card-title">Slack</div>
-            <div class="card-desc">Create a Slack App, configure bot scopes and Events API or Socket Mode.</div>
+            <div class="card-desc">Create a Slack App, configure bot scopes and let it send events to your gateway.</div>
             <div class="card-arrow" style="color:var(--ch-slack);">Setup guide →</div>
           </a>
 
@@ -208,6 +210,7 @@
               <td>
                 Users must send <code>/pair CODE</code> to authorize. The pairing code is printed
                 to gateway logs at startup. Once paired, the user is remembered permanently.
+                Senders in <code>allowFrom</code> need no code.
               </td>
               <td><span class="tag tag-green">Default — recommended</span></td>
             </tr>

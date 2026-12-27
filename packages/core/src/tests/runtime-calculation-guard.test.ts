@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TurnUserWords } from "../agent/delegation-user-words.js";
 
 /**
  * THE MODEL DOES NOT CALCULATE (orchestration.calculationGuard), in the main loop.
@@ -23,10 +24,11 @@ const completion = vi.hoisted(() => (content: string) => ({
 const completeMock = vi.hoisted(() => vi.fn(async () => completion("synthesized")));
 /** The routing tier: what each judge answers, told apart by its prompt. */
 const verdicts = vi.hoisted(() => ({ calculated: "VERDICT: yes", ungrounded: "VERDICT: no" }));
-/** The figures beside a calculation: the function the routing tier writes for them, and what its run says. */
-const beside = vi.hoisted(() => ({ code: "", said: "" }));
+/** The figures beside a calculation: which are examples ("F2: given"), the function the routing tier writes for them, and what its run says. */
+const beside = vi.hoisted(() => ({ origins: "", code: "", said: "" }));
 const routingCompleteMock = vi.hoisted(() => vi.fn(async (messages: Array<{ content?: string }>) => ({
   content: (messages[0]?.content ?? "").startsWith("You check whether an AI assistant did arithmetic") ? verdicts.calculated
+    : (messages[0]?.content ?? "").startsWith("An assistant's answer to a question states figures") ? beside.origins
     : (messages[0]?.content ?? "").startsWith("An assistant's answer rests on a calculation") ? beside.code
     : verdicts.ungrounded,
   tool_calls: [],
@@ -68,14 +70,14 @@ vi.mock("../audit/logger.js", () => ({ logAudit: auditMock }));
 
 /** Every call the turn made, with its arguments and what it was handed beside them. */
 const executed = vi.hoisted(() => [] as Array<{ name: string; args: Record<string, unknown>; documents?: string; quotesRequest?: boolean }>);
-const calculatorAnswer = vi.hoisted(() => ({ output: "", fails: false, turnedAway: false, metadata: {} as Record<string, unknown>, executions: undefined as Record<string, number> | undefined, during: undefined as (() => void) | undefined }));
+const calculatorAnswer = vi.hoisted(() => ({ output: "", fails: false, turnedAway: false, metadata: {} as Record<string, unknown>, executions: undefined as Record<string, number> | undefined, during: undefined as ((ctx: { turnUserWords?: TurnUserWords }) => void) | undefined }));
 /** The other specialists: what they return, or that they fail as delegate_to_agent does. */
 const specialist = vi.hoisted(() => ({ fails: false, output: "Der Akku kostet 389,00 € und der Versand 14,90 €." }));
 vi.mock("../tools/registry.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../tools/registry.js")>();
   return {
     ...actual,
-    executeTool: vi.fn(async (name: string, args: Record<string, unknown>, ctx: { delegationDocuments?: string; delegationQuotesRequest?: boolean; _turnAgentCounts?: Map<string, number> }) => {
+    executeTool: vi.fn(async (name: string, args: Record<string, unknown>, ctx: { delegationDocuments?: string; delegationQuotesRequest?: boolean; turnUserWords?: TurnUserWords; _turnAgentCounts?: Map<string, number> }) => {
       executed.push({ name, args, ...(ctx.delegationDocuments ? { documents: ctx.delegationDocuments } : {}), ...(ctx.delegationQuotesRequest ? { quotesRequest: true } : {}) });
       if (name === "mcp__calc__run_calculation") return { success: true, output: beside.said };
       // The report of a fan-out names its agents in the calls it made, never as its own.
@@ -96,7 +98,7 @@ vi.mock("../tools/registry.js", async (importOriginal) => {
         const ranBy = args["agentName"] === undefined ? "calculator" : agentName;
         const counts = (ctx._turnAgentCounts ??= new Map());
         counts.set(ranBy, (counts.get(ranBy) ?? 0) + 1);
-        if (ranBy === "calculator") calculatorAnswer.during?.();
+        if (ranBy === "calculator") calculatorAnswer.during?.(ctx);
         if (ranBy === "calculator" && calculatorAnswer.fails) {
           return { success: false, output: "", error: "TASK FAILED: the calculator timed out", metadata: { agentName: ranBy, delegationSucceeded: false, outcome: "failure" } };
         }
@@ -221,6 +223,7 @@ afterEach(async () => {
   specialist.output = "Der Akku kostet 389,00 € und der Versand 14,90 €.";
   verdicts.calculated = "VERDICT: yes";
   verdicts.ungrounded = "VERDICT: no";
+  beside.origins = "";
   beside.code = "";
   beside.said = "";
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -309,11 +312,59 @@ describe("figures the answer adds beside the calculator's result", () => {
       const output = await runTurn({ session, userMessage: REQUEST });
 
       expect(delegations()).toHaveLength(1);
-      expect(programs().map((call) => call.args)).toEqual([{ code: beside.code, inputs: {} }]);
+      // Without a check() of its own, which the service has to be told: it returns no figure that nothing checks.
+      expect(programs().map((call) => call.args)).toEqual([{ code: `${beside.code}\n\ncheck = None`, inputs: {} }]);
       expect(output.response).toContain("156.800 €");
       expect(output.response).not.toMatch(/nachgerechnet|have not been/);
       expect(outcome()).toEqual([expect.objectContaining({ settled: true, confirmed: 1, wrong: 0, left: 0 })]);
     }
+  }, 180_000);
+
+  /** What a turn with an acceptance criterion shows the QA reviewer of recomputed figures, one entry for each verdict. */
+  const shownToReviewer = async (draft: string) => {
+    const { session, runTurn } = await loadRuntime({ ...ON, qaDeliveryLoop: true, qaVerdictSeesSources: true });
+    const { persistTurnPlan } = await import("../agent/turn-plan.js");
+    const { QA_LISTS_FOOTER, QA_RECOMPUTED_FIGURES_LABEL } = await import("../agent/qa-source-block.js");
+    calculatorAnswer.during = () => { void persistTurnPlan(session.id, { objective: "Kredit", steps: [], acceptanceCriteria: ["Rate und Restschuld in Euro"], stopConditions: [], riskTier: "low", wide: false, createdAt: new Date().toISOString() }); };
+    completeMock.mockClear();
+    script(CALCULATE, draft);
+    await runTurn({ session, userMessage: REQUEST });
+    const asked = (completeMock.mock.calls as unknown as Array<[Array<{ content?: string }>]>).map(([messages]) => messages.map(({ content }) => content ?? "")).filter(([system]) => system!.startsWith("You are a concise QA reviewer"));
+    return asked.map(([, prompt]) => {
+      expect(prompt).toContain("212.713,33 €");
+      const [, listed = ""] = prompt!.split(`\n${QA_RECOMPUTED_FIGURES_LABEL}\n`);
+      return listed.split(`\n${QA_LISTS_FOOTER}`)[0]!.split("\n").filter(Boolean);
+    });
+  };
+  // The gate judges answers of more than 200 characters.
+  const LONG = `${FINAL} Insgesamt zahlst du 156.800 €.\n\nDie Rate bleibt gleich, weil mit jeder Zahlung der Zinsanteil sinkt und der Tilgungsanteil um denselben Betrag steigt; am Ende der Zinsbindung brauchst du eine Anschlussfinanzierung.`;
+  const PLACE = '- 156.800 in "… € offen. Insgesamt zahlst du 156.800 €."';
+
+  it("the QA verdict is told which of them the function worked out, each with its place, and only those", async () => {
+    for (const [returned, origins, more, told] of [
+      ['{"F1": 156800.004}', "", "", [PLACE]],
+      ['{"F1": 150000}', "", "", []],
+      // An example nobody worked out, and a figure the function came to another value for, also where it is the same number.
+      ['{"F1": 156800.004, "F2": "given"}', "F2: given", " Mit zum Beispiel 95.000 € mehr Eigenkapital wäre es weniger.", [PLACE]],
+      ['{"F1": 156800.004, "F2": 56800}', "", " Davon sind 95.000 € Zinsen.", [PLACE]],
+      ['{"F1": 156800.004, "F2": 56800}', "", " Davon sind 156.800 € Zinsen.", [PLACE]],
+    ] as const) {
+      beside.origins = origins;
+      beside.code = "def calculate():\n    return {'F1': 1306.6667 * 120}";
+      beside.said = `result: ${returned}\ncheck: none was written`;
+      expect((await shownToReviewer(LONG + more))[0], returned).toEqual(told);
+    }
+  }, 180_000);
+
+  it("and no more once a rewrite puts the figure somewhere else", async () => {
+    beside.code = "def calculate():\n    return {'F1': 1306.6667 * 120}";
+    beside.said = "result: {\"F1\": 156800.004}\ncheck: none was written";
+    let verdicts = 0;
+    completeMock.mockImplementation((async (messages: Array<{ content?: string }>) => completion(
+      !(messages[0]?.content ?? "").startsWith("You are a concise QA reviewer") ? LONG.replace("Insgesamt zahlst du 156.800 €", "Die Zinsen kosten dich 156.800 €")
+        : (verdicts += 1) === 1 ? "FAIL: Die Zinsen fehlen." : "PASS — evidence: 212.713,33 €",
+    )) as never);
+    expect(await shownToReviewer(LONG)).toEqual([[PLACE], []]);
   }, 180_000);
 
   it("a wrong one goes to the calculator, and is named with its right value when that has been ordered before", async () => {
@@ -327,6 +378,45 @@ describe("figures the answer adds beside the calculator's result", () => {
     expect(output.response).toContain("Getilgt sind dann 69.248 €.");
     expect(output.response).toMatch(/Genau gerechnet: 67\.286,67 \(im Text: 69\.248\)|Calculated exactly: 67,286\.67 \(in the text: 69\.248\)/);
     expect(output.response).not.toMatch(/überschlagen|estimates/);
+  }, 90_000);
+
+  it("the function sees the documents of the turn: a price may stand only there", async () => {
+    const { session, runTurn } = await loadRuntime(ON);
+    beside.code = "def calculate():\n    return {'F1': 280000 - 212713.33 - 60000.50}";
+    beside.said = "result: {\"F1\": 7286.17}\ncheck: none was written";
+    calculatorAnswer.during = () => { session.addMessage({ role: "system", content: "[DOCUMENT CONTEXT]\nAngebot: Barpreis 60.000,50 €" }); };
+    script(CALCULATE, `${FINAL} Getilgt sind dann 7.286,17 € mehr als der Barpreis.`);
+    const output = await runTurn({ session, userMessage: REQUEST });
+
+    const asked = routingCompleteMock.mock.calls.map(([messages]) => messages.map(({ content }) => content ?? "")).filter(([system]) => system!.includes("You write one Python function"));
+    expect(asked.at(-1)![1]).toContain("From the documents the person gave:\n[DOCUMENT CONTEXT]\nAngebot: Barpreis 60.000,50 €");
+    expect(delegations()).toHaveLength(1);
+    expect(output.response).toContain("7.286,17 €");
+  }, 90_000);
+
+  it("the function for a follow-up question sees what was asked and returned before it, not the answer; the calculator's own run too", async () => {
+    const { session, runTurn } = await loadRuntime(ON);
+    const { turnSteeringManager } = await import("../agent/turn-steering.js");
+    script(CALCULATE, FINAL);
+    await runTurn({ session, userMessage: REQUEST });
+    calculatorAnswer.output = "Rate: 1.423,33 € im Monat. Restschuld nach 10 Jahren: 210.840,17 €.";
+    let given: ReturnType<NonNullable<TurnUserWords["given"]>> | undefined;
+    calculatorAnswer.during = (ctx) => {
+      session.addMessage({ role: "system", content: "[DOCUMENT CONTEXT]\nAngebot: 4,1 %" });
+      turnSteeringManager.enqueue(session.id, "Bitte nur die Restschuld.");
+      given = ctx.turnUserWords?.given?.();
+    };
+    beside.code = "def calculate():\n    return {'F1': 212713.33 - 210840.17}";
+    beside.said = "result: {\"F1\": 1873.16}\ncheck: none was written";
+    script(CALCULATE, "Bei 4,1 % sind noch 210.840,17 € offen, das sind 1.873,16 € weniger.");
+    const output = await runTurn({ session, userMessage: "Und bei 4,1 % Sollzins?" });
+
+    const before = `User: ${REQUEST}\n\nReturned by calculator: ${RESULT}`;
+    expect(given).toEqual({ earlier: before, documents: "[DOCUMENT CONTEXT]\nAngebot: 4,1 %" });
+    const asked = routingCompleteMock.mock.calls.map(([messages]) => messages.map(({ content }) => content ?? "")).filter(([system]) => system!.includes("You write one Python function"));
+    expect(asked.at(-1)![1]).toContain(`The conversation before the question:\n${before}\n\nFrom the documents the person gave:\n[DOCUMENT CONTEXT]\nAngebot: 4,1 %\n\nQuestion:\nUnd bei 4,1 % Sollzins?\n\nBitte nur die Restschuld.\n\nWhat the calculation returned:`);
+    expect(output.response).toContain("1.873,16 € weniger");
+    expect(delegations()).toHaveLength(2);
   }, 90_000);
 
   it("the calculation ordered for a wrong one fails: the held draft is not worked on again, and its note names the value", async () => {

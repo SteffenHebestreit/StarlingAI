@@ -4,7 +4,7 @@ Get a general-purpose AI agent swarm running locally in minutes. StarlingAI orch
 
 ## Prerequisites
 
-- **[Docker Desktop](https://www.docker.com/products/docker-desktop/)** (Windows/macOS) or Docker Engine (Linux) — **the only prerequisite.**
+- **[Docker Desktop](https://www.docker.com/products/docker-desktop/)** (Windows/macOS) or Docker Engine 25 or later (Linux) — **the only prerequisite.**
 - A model — your choice, picked in the setup wizard: an OpenAI-compatible endpoint you run (LM Studio, vLLM, llama.cpp…), an Anthropic API key, or a local model via Ollama that the wizard downloads for you.
 
 No Node, no pnpm, no config files to edit by hand — the guided setup runs inside Docker.
@@ -21,6 +21,12 @@ The launcher checks Docker, runs the guided wizard in a throwaway `node:22-alpin
 
 Stop everything later with `docker compose down`.
 
+**Updating.** Get the new version (`git pull`) and run the launcher again; it rebuilds the images. It keeps the `starlingai.json` the wizard made, so a change of the shipped configuration does not reach it. One of them you should make by hand in a file made before v0.54.1: remove the MCP server `mcp.servers.filesystem`, and `mcp__filesystem__read_file` and `mcp__filesystem__list_directory` from the tools of `code_analyst`. That server is handed the whole checkout and can read `.env` and the credential store. Afterwards run `docker compose restart gateway`, as after every change you make in that file by hand: on Linux many editors put a new file in its place, and the running gateway goes on reading the old one. The MCP page must then no longer list `filesystem`. If you never changed `starlingai.json`, copy `starlingai.example.json` over it instead and run the launcher once more. Do not delete it: without it the launcher runs the whole wizard again, which replaces the model's address and key in `.env` and takes out a single sign-on set up there.
+
+If you had given `filesystem` a folder of your own on the MCP page, add it there again, however you installed StarlingAI: the page kept only what differed from the shipped server, and that server is gone.
+
+If you use a [message channel](docs/channel-setup.md): a bot no longer sends the pairing code to whoever writes to it. The code stands in the gateway's log alone, and everybody who was paired pairs once more. The email channel answered strangers, whatever its settings said, and now keeps to its `dmPolicy`. The shipped configuration sets `allowlist`, in a file made before v0.54.1 with the one address ops@example.com: enter the addresses that may write to the bot in its place, or empty that list and choose `pairing` (whoever stands in the list is let in without a code). Do it on the Settings page under Channels, or in the file if the channel was never saved on that page: what is saved there counts in place of the file. The channel also never got past the first unread mail, and answered that one again every few minutes. Now it answers every unread mail of the senders it lets in, however old: before you update, mark as read what needs no answer any more.
+
 ### From source (developers)
 
 To run from source with the full Node toolchain (Node 22 + pnpm):
@@ -31,13 +37,15 @@ pnpm sai setup        # check prerequisites, generate .env secrets (once)
 pnpm sai start        # build config, build images, start core services, print login token
 ```
 
+Keep the checkout on a local drive: from a Windows network path (`\\server\…`, `\\wsl.localhost\…`) it does not start.
+
 `pnpm sai start` compiles `config/` + `workspace/` into the generated `starlingai.json` artifact, builds images on first run, starts the stack, waits for health, and prints a dashboard login token. Repo-local launchers are available too: use `./sai ...` in Bash/WSL, or `./sai ...` / `.\sai ...` from the repository root in Windows PowerShell.
 
 ## `sai start` flags
 
 | Flag | Effect |
 |---|---|
-| _(none)_ | Build if needed, start core services |
+| _(none)_ | Build the images only when they are missing, start core services. After a `git pull`, use `--build` |
 | `--build` | Force rebuild images, then start |
 | `--no-cache` | Force rebuild with no Docker layer cache |
 | `--fresh` | Wipe all volumes + rebuild + start (clean slate) |

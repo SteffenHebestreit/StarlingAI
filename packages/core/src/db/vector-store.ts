@@ -68,6 +68,8 @@ function getPool(): pg.Pool | null {
   // via SAI_PGVECTOR_POOL_MAX (reproducible through the .env shard).
   const max = Math.max(1, Number.parseInt(process.env["SAI_PGVECTOR_POOL_MAX"] ?? "10", 10) || 10);
   _pool = new Pool({ connectionString: url, max });
+  // A lost idle connection (a Postgres restart) is an error on the pool; unheard it ends the process.
+  _pool.on("error", (err) => log.warn({ err }, "vector store pool lost an idle connection"));
   return _pool;
 }
 

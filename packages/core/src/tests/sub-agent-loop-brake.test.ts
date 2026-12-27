@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { LIVE_SERVICE_READS } from "../agent/live-service-reads.js";
 
 /**
  * THE LOOP BRAKE, driven through the real sub-agent loop (agent/sub-agent.ts, the two cache
@@ -384,6 +385,23 @@ describe("the loop brake in the sub-agent loop", () => {
     expect(burnRows.map((row) => [row.data["action"], row.data["productiveToolCalls"]])).toEqual([["corrected", 1], ["wound_down", 1]]);
   });
 
+  it("asks a mailbox again when the same search comes after a move, or after one that failed", async () => {
+    const search = () => call("mail_search", { mailboxes: "INBOX" });
+    scriptModel([[search()], [search()], [call("mail_move", { items: [{ mailbox: "INBOX", uid: 1 }] })], [search()]]);
+    const answers = [
+      { success: false, output: "The connection to the mail server was lost. Try again." },
+      { success: true, output: "INBOX#1 Invoice" },
+      { success: true, output: "No messages matched the query." },
+    ];
+    await runAgent([
+      { name: "mail_search", run: () => answers.shift()! },
+      { name: "mail_move", run: () => ({ success: true, output: "Moved 1 message(s) to Archive." }) },
+    ]);
+    expect(answers).toEqual([]);
+    const last = (completeMock.mock.calls.at(-1)![0] as Message[]).filter((message) => message.role === "tool").at(-1);
+    expect(last?.content).toMatch(/^No messages matched the query\.(?![^]*cached)/);
+  });
+
   it("the replay (pnpm loops:replay) models the same caches as this loop", async () => {
     // agent/loop-replay.ts cannot load this runner, so it carries a copy of which tools the A→B→A
     // cache answers and which no cache ever answers. A tool added here and not there makes the
@@ -396,7 +414,8 @@ describe("the loop brake in the sub-agent loop", () => {
       const { REPLAY_IDEMPOTENT_TOOLS } = await import("../agent/loop-replay.js");
       expect([...REPLAY_IDEMPOTENT_TOOLS].sort()).toEqual([...subAgent.IDEMPOTENT_TOOLS].sort());
       // loop-replay.ts neverReplayed(): the live-state prefixes plus exactly these.
-      expect([...subAgent.NEVER_REPLAYED_TOOLS]).toEqual(["generate_image", "generate_video", "comfyui_run", "model3d_process"]);
+      const { LIVE_SERVICE_READS } = await import("../agent/live-service-reads.js");
+      expect([...subAgent.NEVER_REPLAYED_TOOLS]).toEqual(["generate_image", "generate_video", "comfyui_run", "model3d_process", ...LIVE_SERVICE_READS]);
       expect(["browser_snapshot", "computer_click", "read_file"].map(subAgent.isLiveStateTool)).toEqual([true, true, false]);
       // loop-replay.ts replayWebTool(): a copy of tools/agent-routing.ts isWebReachingToolName.
       const { replayWebTool } = await import("../agent/loop-replay.js");
@@ -601,5 +620,98 @@ describe("the loop brake on a page loaded again by its address", () => {
     const { executed } = await runAgent([navStub()], { config: { agents: { performance: { loopBrake: false } } } });
     expect(executed).toHaveLength(6);
     expect(pageRefusals()).toHaveLength(0);
+  });
+});
+
+/**
+ * A MAILBOX, A CALENDAR OR AN ADDRESS BOOK READ AGAIN (agent/live-service-reads.ts), driven through the
+ * same loop. No cache answers one, because a move or a new mail changes what it shows, so a model stuck
+ * on one search sent it to the mail server until the run's iteration limit.
+ */
+describe("the loop brake on a mailbox, a calendar or an address book read again", () => {
+  afterEach(async () => {
+    delete process.env["SAI_CONFIG_PATH"];
+    completeMock.mockReset();
+    audit.rows.length = 0;
+    vi.resetModules();
+    const configLoader = await import("../config/loader.js");
+    configLoader.resetConfigForTests();
+  });
+
+  const NONE = "No messages matched the query.";
+  const search = (query: string) => call("mail_search", { query });
+
+  it.each([...LIVE_SERVICE_READS])("M1: %s is refused from the 4th time it would bring back the same, and the run ends", async (name) => {
+    scriptModel([], () => [call(name, { accountId: "work" })]);
+    const { result, executed } = await runAgent([{ name, run: () => ({ success: true, output: NONE }) }]);
+    expect(executed).toHaveLength(3);
+    expect(refusals().map((row) => row.data["repeats"])).toEqual([4, 5]);
+    expect(refusals()[0]!.data).toMatchObject({ tool: name, answered: 3 });
+    expect(loopStops()).toHaveLength(1);
+    expect(result.loopEnforced).toMatchObject({ tool: name, via: "refuse", endedRun: true });
+    // It is no page, and no file has to change for the read to run again.
+    expect(pageRefusals()).toHaveLength(0);
+    const told = completeMock.mock.calls.flatMap((args) => args[0] as Message[]).map((message) => String(message.content));
+    const refusal = told.find((text) => text.startsWith(`Refused: '${name}'`));
+    expect(refusal).toMatch(/until another call changes something or brings back something new\. It returned the same result 3 times with nothing new in between/);
+    expect(refusal).not.toMatch(/file/);
+    const hint = told.find((text) => text.includes(`LOOP BRAKE: '${name}'`));
+    expect(hint).toMatch(/already answered 3 times with nothing new in between/);
+  });
+
+  it("M2: two searches taking turns that bring back nothing new are stopped as well", async () => {
+    let turn = 0;
+    scriptModel([], () => [search(turn++ % 2 === 0 ? "from:anna" : "from:ben")]);
+    const { executed } = await runAgent([{ name: "mail_search", run: () => ({ success: true, output: NONE }) }]);
+    expect(executed).toHaveLength(6);
+    expect(loopStops()).toHaveLength(1);
+  });
+
+  it("M3: a changed answer starts the count again", async () => {
+    const answers = ["INBOX: 1 matched", "INBOX: 1 matched", "INBOX: 2 matched"];
+    scriptModel([], () => [search("from:anna")]);
+    const { executed } = await runAgent([{ name: "mail_search", run: () => ({ success: true, output: answers.length > 1 ? answers.shift()! : answers[0]! }) }]);
+    // The third search brought a new mail, and the two after it the same again.
+    expect(executed).toHaveLength(5);
+    expect(refusals().map((row) => row.data["repeats"])).toEqual([4, 5]);
+  });
+
+  it("M4: a look after each mail moved goes out, though every move is reported in the same words", async () => {
+    const look = () => [search("in:archive")];
+    const script = [1, 2, 3, 4, 5].flatMap((uid) => [look(), [call("mail_move", { uid, destinationMailbox: "Archive" })]]);
+    scriptModel(script, look);
+    const { executed } = await runAgent([
+      { name: "mail_search", run: () => ({ success: true, output: NONE }) },
+      { name: "mail_move", run: () => ({ success: true, output: "Moved 1 message(s) to Archive." }) },
+    ]);
+    // Five looks and five moves, then the three looks that follow the last move.
+    expect(executed.map((entry) => entry.tool)).toEqual([...script.flat().map((entry) => entry.name), "mail_search", "mail_search", "mail_search"]);
+    expect(loopStops()).toHaveLength(1);
+  });
+
+  it("M5: a look after a move that failed goes out, for some of the mails may have been moved", async () => {
+    const look = () => [search("in:inbox")];
+    scriptModel([look(), look(), look(), [call("mail_move", { uid: 1, destinationMailbox: "Archive" })]], look);
+    const answers = ["INBOX#1 Report", "INBOX#1 Report", "INBOX#1 Report", NONE];
+    const { executed } = await runAgent([
+      { name: "mail_search", run: () => ({ success: true, output: answers.length > 1 ? answers.shift()! : answers[0]! }) },
+      { name: "mail_move", run: () => ({ success: false, output: "The connection to the mail server was lost: it may or may not have been moved." }) },
+    ]);
+    expect(executed.filter((entry) => entry.tool === "mail_search")).toHaveLength(6);
+    const seen = (completeMock.mock.calls.at(-1)![0] as Message[]).filter((message) => message.role === "tool").map((message) => String(message.content));
+    expect(seen.filter((text) => text === NONE)).toHaveLength(3);
+    expect(loopStops()).toHaveLength(1);
+  });
+
+  it("M6: an answer framed as outside text, which the shipped configuration switches on, is found again", async () => {
+    scriptModel([], () => [search("from:anna")]);
+    const { executed } = await runAgent(
+      [{ name: "mail_search", run: () => ({ success: true, output: NONE }) }],
+      { config: { guardrails: { untrustedContentFrame: true } } },
+    );
+    const seen = (completeMock.mock.calls.at(-1)![0] as Message[]).find((message) => message.role === "tool");
+    expect(String(seen?.content)).toMatch(/^<untrusted_data source="email">/);
+    expect(executed).toHaveLength(3);
+    expect(loopStops()).toHaveLength(1);
   });
 });

@@ -168,6 +168,9 @@
     <section class="mcp-section">
       <header class="mcp-section__header">
         <h3 class="mcp-section__title">Add MCP server</h3>
+        <span class="mcp-section__hint">
+          Every signed-in account sees a server's command, arguments and URL. A key belongs in its env or headers, set in the config file or over the API.
+        </span>
       </header>
 
       <!-- novalidate: a refused submit is answered in the line under the form, not by the
@@ -196,7 +199,7 @@
           </label>
           <label class="mcp-form__field">
             <span>Args (one per line)</span>
-            <textarea v-model="addForm.argsText" rows="3" placeholder="-y&#10;@modelcontextprotocol/server-filesystem&#10;/data" />
+            <textarea v-model="addForm.argsText" rows="3" placeholder="-y&#10;@modelcontextprotocol/server-memory" />
           </label>
         </template>
 
@@ -218,8 +221,13 @@
         <template v-if="addForm.transport === 'docker-exec'">
           <label class="mcp-form__field">
             <span>Container name or id <span class="text-red-400" aria-hidden="true">*</span></span>
-            <input id="mcp-add-container" v-model="addForm.container" required aria-required="true" placeholder="my-running-container" />
+            <input id="mcp-add-container" v-model="addForm.container" required aria-required="true" aria-describedby="mcp-add-container-hint" placeholder="my-running-container" />
           </label>
+          <p id="mcp-add-container-hint" class="mcp-section__hint">
+            Not a container that could take over the host: {{ product.name }}'s Docker proxy refuses one that is privileged,
+            has capabilities beyond NET_RAW and NET_ADMIN added, has the host's network or devices, or mounts a system
+            folder or the Docker socket.
+          </p>
           <label class="mcp-form__field">
             <span>Args (one per line)</span>
             <textarea v-model="addForm.argsText" rows="2" placeholder="mcp&#10;run" />

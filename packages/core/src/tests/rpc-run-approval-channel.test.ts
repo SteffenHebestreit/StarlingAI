@@ -138,7 +138,7 @@ describe("/run asks the scene's approvalChannel for its humanInLoopSteps", () =>
     cleanups.push(() => { void connection.handleMessage(JSON.stringify({ id: "req-stop", method: "chat.cancel", params: { requestId } })); });
     await vi.waitFor(() => expect(turn).toBeDefined());
     expect(turn!["humanInLoopSteps"]).toEqual([STEP_TOOL]);
-    return { connection, sent, requestId, turn: turn!, approvalCallback: turn!["approvalCallback"] as ApprovalCallback };
+    return { connection, sent, requestId, sessionId: active.id, turn: turn!, approvalCallback: turn!["approvalCallback"] as ApprovalCallback };
   }
 
   const approvalCards = (sent: Sent) => sent.filter((event) => event.type === "agent.approval_needed");
@@ -200,26 +200,39 @@ describe("/run asks the scene's approvalChannel for its humanInLoopSteps", () =>
     expect(channel.calls).toHaveLength(1);
     await connection.handleMessage(JSON.stringify({ id: "req-3", method: "chat.cancel", params: { requestId } }));
 
-    await expect(decision).resolves.toBe(false);
+    await expect(decision).rejects.toThrow(`Tool '${STEP_TOOL}' approval was withdrawn`);
   });
 
   // A request an outbound webhook (or Slack) sent waits in the approval store. A stopped run left it
   // there until the channel's timeout: its link still offered the buttons, the dashboard still
   // listed it, and an approval then was answered "Approved" and audited as granted for a call that
-  // had been refused when the turn stopped. Stopping the run now withdraws it.
-  it("withdraws the channel's request when the run is stopped, so a late approval finds nothing", async () => {
+  // had been refused when the turn stopped. Stopping the run now withdraws it, and closing its chat:
+  // a graceful stop and a chat that was deleted left the turn parked, and the late yes ran the tool.
+  it.each([
+    ["its turn is stopped", { method: "chat.cancel" }],
+    ["the run that asked is stopped gracefully", {}],
+    ["its chat is ended", { method: "session.end" }],
+    ["its chat is archived", { method: "session.archive" }],
+    ["its chat is deleted", { method: "session.delete" }],
+  ])("withdraws the channel's request when %s, so a late approval finds nothing", async (_when, by: { method?: string }) => {
     const channel = await startChannelStub(true);
     cleanups.push(() => channel.close());
-    const { connection, requestId, approvalCallback } = await startRun({ channel, sceneHasChannel: true, outbound: true });
+    const { connection, requestId, sessionId, approvalCallback } = await startRun({ channel, sceneHasChannel: true, outbound: true });
     const store = await import("../approval/store.js");
+    const { whilePersonDecides } = await import("../agent/user-input-broker.js");
+    const { longRunningGenerationManager } = await import("../agent/long-running-generation.js");
 
-    const decision = askedSomewhere(approvalCallback(STEP_TOOL, { drug: "ibuprofen" }, { humanInLoopStep: true }));
+    // As executeTool asks, for a specialist of the turn.
+    const decision = askedSomewhere(whilePersonDecides({ sessionId: `sub:${sessionId}:prescriber:1` }, (stopped) =>
+      approvalCallback(STEP_TOOL, { drug: "ibuprofen" }, { humanInLoopStep: true, signal: stopped })));
     await vi.waitFor(() => expect(channel.calls).toHaveLength(1));
     const approvalId = channel.calls[0]!.approvalId!;
     expect(store.listPendingApprovals()).toEqual([expect.objectContaining({ id: approvalId, toolName: STEP_TOOL, sceneName: "prescribe" })]);
-    await connection.handleMessage(JSON.stringify({ id: "req-4", method: "chat.cancel", params: { requestId } }));
+    if (by.method) await connection.handleMessage(JSON.stringify({ id: "req-4", method: by.method, params: { requestId, sessionId } }));
+    else longRunningGenerationManager.requestStop(sessionId, "user_cancel:mira", "mira");
 
-    await expect(decision).resolves.toBe(false);
+    // Not a no: nobody said one.
+    await expect(decision).rejects.toThrow(`Tool '${STEP_TOOL}' approval was withdrawn`);
     expect(store.listPendingApprovals()).toEqual([]);
     expect(store.resolveApproval(approvalId, true), "the physician's late approval found the request pending").toBe(false);
   });

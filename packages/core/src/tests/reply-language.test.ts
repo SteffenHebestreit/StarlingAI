@@ -314,6 +314,15 @@ describe("text-language — a statistical detector, not a word list", () => {
     expect(prose).not.toContain("npm run build");
   });
 
+  it("reads a single long word, or a text of many millions of letters, as quickly as any other", () => {
+    // Anybody can mail such a word to the bot. It held the gateway up for 3 s at this length, for 50 s at four times it.
+    for (const text of ["a".repeat(65_536), "a.".repeat(32_768), `x@${"a".repeat(65_536)}`, "<".repeat(10_000_000)]) {
+      const began = performance.now();
+      expect(detectTextLanguage(text)).toBeNull();
+      expect(performance.now() - began).toBeLessThan(1_000);
+    }
+  });
+
   it("names codes in English", () => {
     expect(languageNameForCode("de")).toBe("German");
     expect(languageNameForCode("pl")).toBe("Polish");

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TurnUserWords } from "../agent/delegation-user-words.js";
 import type { ToolResult } from "../tools/registry.js";
 
 const completeMock = vi.fn();
@@ -9,13 +10,13 @@ const completeMock = vi.fn();
 const judgeMock = vi.hoisted(() => vi.fn(async () => true as boolean | undefined));
 const service = vi.hoisted(() => ({ connected: true }));
 /** The routing tier, which writes the function for figures beside a run's result; none by default. */
-const routing = vi.hoisted(() => ({ code: undefined as string | undefined }));
+const routing = vi.hoisted(() => ({ code: undefined as string | undefined, asked: [] as string[] }));
 vi.mock("../providers/index.js", async (importActual) => {
   const actual = await importActual<typeof import("../providers/index.js")>();
   return {
     ...actual,
     getChatProviderForTier: (...args: Parameters<typeof actual.getChatProviderForTier>) => (args[0] === "routing" && routing.code !== undefined
-      ? { complete: async () => ({ content: routing.code, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" }) }
+      ? { complete: async (messages: Array<{ content: string }>) => (routing.asked.push(messages[1]!.content), { content: routing.code, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" }) }
       : actual.getChatProviderForTier(...args)),
   };
 });
@@ -54,10 +55,11 @@ const DONE = "Das dauert 4,843 Stunden. Angenommen: 4186 J je Kilogramm und Grad
 describe("the calculation check on a specialist's final answer", () => {
   let tempDir = "";
 
-  const writeConfig = (guard: boolean) => {
+  const writeConfig = (guard: boolean, framed: boolean) => {
     writeFileSync(join(tempDir, "starlingai.json"), JSON.stringify({
       workspacePath: tempDir,
       orchestration: { calculationGuard: guard },
+      guardrails: { untrustedContentFrame: framed },
       subAgents: {
         calculator: { description: "Works out numbers.", systemPrompt: "Calculate.", tools: [TOOL], maxIterations: 6 },
         analyst: { description: "Interprets evidence.", systemPrompt: "Interpret.", tools: [TOOL, "web_fetch"], maxIterations: 6 },
@@ -69,8 +71,8 @@ describe("the calculation check on a specialist's final answer", () => {
     process.env["SAI_CONFIG_PATH"] = join(tempDir, "starlingai.json");
   };
 
-  const useGuard = async (guard: boolean) => {
-    writeConfig(guard);
+  const useGuard = async (guard: boolean, framed = false) => {
+    writeConfig(guard, framed);
     vi.resetModules();
     (await import("../config/loader.js")).resetConfigForTests();
   };
@@ -86,13 +88,16 @@ describe("the calculation check on a specialist's final answer", () => {
     completeMock.mockReset();
     judgeMock.mockReset();
     routing.code = undefined;
+    routing.asked.length = 0;
     (await import("../config/loader.js")).resetConfigForTests();
     await (await import("../swarm/memory.js")).resetSharedMemoryForTests();
     rmSync(tempDir, { recursive: true, force: true });
     vi.resetModules();
   });
 
-  const run = async (agentName: string, replies: unknown[], opts: { service?: boolean; result?: ToolResult; results?: (args: Record<string, unknown>) => ToolResult; delegated?: ToolResult } = {}) => {
+  /** What the last run logged of the calculation check. */
+  let rows: Array<Record<string, unknown>> = [];
+  const run = async (agentName: string, replies: unknown[], opts: { service?: boolean; result?: ToolResult; results?: (args: Record<string, unknown>) => ToolResult; delegated?: ToolResult; context?: string; turnUserWords?: TurnUserWords } = {}) => {
     const { registerTool } = await import("../tools/registry.js");
     const fake = (name: string, result: ToolResult | ((args: Record<string, unknown>) => ToolResult)) => registerTool({ name, description: `Fake ${name}.`, parameters: { type: "object", properties: {} }, execute: async (args) => (typeof result === "function" ? result(args) : result) });
     fake("web_fetch", { success: true, output: "Eine Seite ohne Zahlen." });
@@ -103,11 +108,11 @@ describe("the calculation check on a specialist's final answer", () => {
     service.connected = opts.service !== false;
     let made = 0;
     completeMock.mockImplementation(async () => replies[Math.min(made++, replies.length - 1)]);
-    const rows: Array<Record<string, unknown>> = [];
+    rows = [];
     const { subscribeToAudit } = await import("../audit/logger.js");
     const unsubscribe = subscribeToAudit((event) => { if (event.type === "guardrail_flagged") rows.push(event.data as Record<string, unknown>); });
     const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
-    const result = await runSubAgentWithStats({ agentName, task: TASK, parentSessionId: `parent-${agentName}`, workspacePath: tempDir, approvalCallback: async () => true });
+    const result = await runSubAgentWithStats({ agentName, task: TASK, ...(opts.context ? { context: opts.context } : {}), ...(opts.turnUserWords ? { turnUserWords: opts.turnUserWords } : {}), parentSessionId: `parent-${agentName}`, workspacePath: tempDir, approvalCallback: async () => true });
     unsubscribe();
     if (opts.delegated && delegate) registerTool(delegate);
     return { output: result.output, nudged: rows.filter((row) => row["type"] === "sub_agent_calculated_in_head").length, calls: completeMock.mock.calls.length };
@@ -135,11 +140,52 @@ describe("the calculation check on a specialist's final answer", () => {
     routing.code = "def calculate():\n    return {'F1': 4.843 * 60}";
     const known: ToolResult = { ...RAN };
     const ran: ToolResult = { ...RAN, output: "result: {\"F1\": 290.58}\ncheck: none was written" };
-    const results = ({ code }: Record<string, unknown>) => (code === routing.code ? ran : known);
+    const results = ({ code }: Record<string, unknown>) => (String(code).startsWith(routing.code!) ? ran : known);
     const right = `${DONE} Das sind 290,6 Minuten.`;
     expect(await run("calculator", [RUN, answer(right)], { results })).toEqual({ output: right, nudged: 0, calls: 2 });
+    expect(rows).toEqual([expect.objectContaining({ type: "figures_beside_calculation", settled: true, confirmed: 1, assumed: 0 })]);
     completeMock.mockClear();
     expect(await run("calculator", [RUN, answer(`${DONE} Das sind 262,0 Minuten.`), answer(DONE)], { results })).toEqual({ output: DONE, nudged: 1, calls: 3 });
+  }, 90_000);
+
+  it("the function is written from the order, the person's words and what was returned before, and from nothing else the assistant wrote", async () => {
+    routing.code = "def calculate():\n    return {'F1': 4.843 * 60}";
+    const ran: ToolResult = { ...RAN, output: "result: {\"F1\": 290.58}\ncheck: none was written" };
+    const results = ({ code }: Record<string, unknown>) => (String(code).startsWith(routing.code!) ? ran : RAN);
+    const { shareFinding } = await import("../tools/memory.js");
+    await shareFinding("parent-calculator", "heater_offer", "Der Heizstab kostet laut Angebot 389 €.");
+    const context = "Assistant: Mit 6 kW waren es 7,264 Stunden.";
+    const right = `${DONE} Das sind 290,6 Minuten.`;
+    const turnUserWords = {
+      opening: "Mein Speicher ist auf 18 Grad.",
+      midTurn: ['(asked "Mit 9 kW kostet das 11,77 €. Soll ich mit Nachtstrom rechnen?") Ja, 21,5 Cent', "Der Strom kostet 28 Cent."],
+      given: () => ({ earlier: "User: Und mit 12 kW?\n\nReturned by calculator: 3,632 Stunden", documents: "[DOCUMENT CONTEXT]\nHeizstab 9 kW" }),
+    };
+    expect(await run("calculator", [RUN, answer(right)], { results, context, turnUserWords })).toEqual({ output: right, nudged: 0, calls: 2 });
+    expect(routing.asked).toHaveLength(2);
+    for (const asked of routing.asked) {
+      expect(asked.startsWith(`The conversation before the question:\nUser: Und mit 12 kW?\n\nReturned by calculator: 3,632 Stunden\n\nFrom the documents the person gave:\n[DOCUMENT CONTEXT]\nHeizstab 9 kW\n\nQuestion:\n${TASK}\n\nMein Speicher ist auf 18 Grad.\n\nDer Strom kostet 28 Cent.\n\n`)).toBe(true);
+      expect(asked).not.toMatch(/7,264|389 €|11,77/);
+    }
+
+    // Words the order repeats stand there once.
+    routing.asked.length = 0;
+    completeMock.mockClear();
+    expect(await run("calculator", [RUN, answer(right)], { results, turnUserWords: { opening: TASK, midTurn: [] } })).toEqual({ output: right, nudged: 0, calls: 2 });
+    expect(routing.asked[1]!.startsWith(`Question:\n${TASK}\n\nWhat the calculation returned:`)).toBe(true);
+  }, 90_000);
+
+  it.each([false, true])("nor from a value a failed check refuted (results in a frame: %s)", async (framed) => {
+    await useGuard(true, framed);
+    routing.code = "def calculate():\n    return {'F1': 4.843 * 60}";
+    const ran: ToolResult = { ...RAN, output: "result: {\"F1\": 290.58}\ncheck: none was written" };
+    const refuted: ToolResult = { success: false, output: "", error: "No result. The check failed. calculate() had returned: {\"hours\": 4.359}", metadata: { programOutputChars: 0 } };
+    const results = ({ code }: Record<string, unknown>) => (String(code).startsWith(routing.code!) ? ran : String(code).includes("4.843") ? RAN : refuted);
+    const wrong = call("c0", TOOL, { code: "def calculate(kg, kw):\n    return {'hours': 0}", inputs: { kg: 750, kw: 9 } });
+    const right = `${DONE} Das sind 290,6 Minuten.`;
+    expect(await run("calculator", [wrong, RUN, answer(right)], { results })).toEqual({ output: right, nudged: 0, calls: 3 });
+    expect(routing.asked[1]).toContain("4.843");
+    expect(routing.asked[1]).not.toContain("4.359");
   }, 90_000);
 
   it("without a run of its own the calculator is sent back, not helped", async () => {
@@ -195,6 +241,26 @@ describe("the calculation check on a specialist's final answer", () => {
     // Another holder is asked about it like about any figure it made up.
     expect((await run("analyst", [RUN, answer(text), answer(DONE)], { result: refuted })).nudged).toBe(1);
   }, 90_000);
+
+  describe("a figure the service held back, since the program's check() does not cover it", () => {
+    const NOTE = "left out: cost_eur. check() also passes with a wrong value there. If the answer needs it, let check() reach it another way too, from the given values, and run it again; do not state it otherwise.";
+
+    it("is not the run's because a comment or check() names it", async () => {
+      const code = "def calculate(kg, kw):\n    water = 4186\n    return {'hours': 4.843, 'cost_eur': kg / kw}  # about 13.34\n\ndef check(\n    result, kg, kw,\n):\n    assert 13.34 > 13";
+      const program = call("c1", TOOL, { code, inputs: { kg: 750, kw: 9 } });
+      const text = "Das dauert 4,843 Stunden und kostet 13,34 €. Angenommen: 4186 J je Kilogramm und Grad.";
+      expect(await run("calculator", [program, answer(text), answer(DONE)], { result: { ...RAN, output: `${RAN.output}\n${NOTE}` } })).toEqual({ output: DONE, nudged: 1, calls: 3 });
+    }, 90_000);
+
+    it("is named to that run only, and not in the finding shared from it", async () => {
+      const figures = JSON.stringify(Object.fromEntries(["heat_kwh", "grid_kwh", "hours", "minutes", "useful_kw", "litres_per_hour", "kelvin", "mass_kg", "heat_joule"].map((name, at) => [name, 39.24375 + at])));
+      await run("calculator", [RUN, answer(DONE)], { result: { ...RAN, output: `result: ${figures}\ncheck: passed\n${NOTE}` } });
+      expect(JSON.stringify(completeMock.mock.calls[1]![0])).toContain("left out: cost_eur");
+      const shared = JSON.stringify(await (await import("../swarm/memory.js")).readAllFacts("parent-calculator"));
+      expect(shared).toContain("39.24375");
+      expect(shared).not.toContain("left out");
+    }, 90_000);
+  });
 
   it("a result written with its cents, as a German date or rounded is the run's", async () => {
     const ran: ToolResult = { success: true, output: "result: {\"vat_eur\": 925.3, \"end\": \"2027-03-22\", \"hours\": 4.843}", metadata: { programOutputChars: 60 } };

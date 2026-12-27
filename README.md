@@ -66,7 +66,7 @@ Sub-tasks run **in parallel** over dependency-aware task graphs; delegation dept
 ## Quick Start
 
 > [!TIP]
-> **The only prerequisite is [Docker](https://www.docker.com/products/docker-desktop/).** No Node, no pnpm, no config files to hand-edit — the guided setup runs inside Docker.
+> **The only prerequisite is [Docker](https://www.docker.com/products/docker-desktop/)** (on Linux Docker Engine 25 or later). No Node, no pnpm, no config files to hand-edit — the guided setup runs inside Docker.
 
 1. Install Docker and start it (wait for the whale to go green).
 2. Download or clone StarlingAI, then **double-click the launcher**:
@@ -139,7 +139,7 @@ pnpm sai dev web               # start web UI in dev mode
 - **Bounded fan-out** — independent sub-tasks run concurrently over dependency-aware task graphs with per-node fallbacks, but delegation depth and width are capped so one task can never cascade into a runaway swarm.
 - **Plan-first on hard turns** — trivial asks get answered directly; complex ones get a recorded plan (`record_plan`) and a risk-gated verification pass before high-stakes answers ship.
 - **Reusable workflows** — scenes and multi-step jobs are discoverable (`search_workflows`) and executable inline (`run_workflow`), so recurring work isn't replanned from scratch.
-- **Calculated, not guessed** — a loan, a total or a percentage is worked out by a function that is run in a locked-down service, not in the model's head. An answer with a figure that appears in nothing the turn received is checked, and calculated if the model had worked it out itself. ([docs](docker/calc-mcp/README.md))
+- **Calculated, not guessed** — a loan, a total or a percentage is worked out by a function that is run in a locked-down service, not in the model's head, and only the figures its own check covers come back. An answer with a figure that appears in nothing the turn received is checked, and calculated if the model had worked it out itself. ([docs](docker/calc-mcp/README.md))
 
 ### It remembers and improves
 
@@ -153,7 +153,7 @@ pnpm sai dev web               # start web UI in dev mode
 
 - **Every channel** — webchat, Telegram, Slack, Discord, WhatsApp, and email, with delivery SLOs, dead-letter queues, and retry with backoff.
 - **Multimodal tools** — speech-to-text, speech synthesis, image analysis, file-to-Markdown conversion, browser automation, shell execution, MCP, and webhooks — all behind the same gateway.
-- **Voice** — a record button, a wake word, or a spoken conversation in which the microphone stays open; answers and the turn's progress are read aloud. You can talk over the assistant: it pauses, and what you say decides whether it goes on, stops, or takes up your point. With a saved voice on a TTS-STT gateway an answer is heard while its sound is still being made. Approvals are never taken from speech; they stay on the screen.
+- **Voice** — a record button, a wake word, or a spoken conversation in which the microphone stays open; answers and the turn's progress are read aloud. You can talk over the assistant: it pauses, and what you say decides whether it goes on, stops, or takes up your point. With a saved voice on a TTS-STT gateway an answer is heard while its sound is still being made. A spoken no turns down any approval; a spoken yes gives only the harmless ones, a reminder or a calendar entry, after they have been read out in full. Everything else stays a click.
 - **One switch between local and cloud models** — the model preset changes from the dashboard header, or by asking in the chat (`switch_model`, admin-only and approval-gated).
 - **Server operations** — SSH, Docker, `systemctl`, and log triage route to shell/ops specialists with `ssh_exec`, not to desktop automation. A dedicated `computer-remote` sidecar keeps raw VNC/RDP/SSH sessions isolated from the gateway.
 - **Open interoperability** — StarlingAI both *speaks and serves* the open agent protocols: an MCP server (HTTP + stdio) exposes its tools to other clients, and a public A2A server + client lets external agents collaborate with the swarm.

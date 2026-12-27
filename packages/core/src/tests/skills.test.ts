@@ -192,6 +192,20 @@ describe("skill library store", () => {
     expect(patched.meta.lastPatchedAt).toBeTruthy();
   });
 
+  it("patches in a line with dollar signs as it was given", () => {
+    const ws = workspace();
+    const slug = writeSkill(ws, {
+      name: "Rename Files",
+      description: "Rename files in a batch.",
+      procedure: "1. List the files.\n2. Rename them.",
+      origin: "distilled",
+    }).frontmatter.slug;
+    // Read as patterns, "$$" lost a dollar and "$'" put the rest of the skill into the line.
+    const line = "1. In the Makefile: for f in $$FILES; do echo $$f; done # $& $'";
+
+    expect(patchSkill(ws, slug, { oldString: "1. List the files.", newString: line }).body).toContain(`${line}\n2. Rename them.`);
+  });
+
   it("records patch history and rolls back SKILL.md without reusing old version numbers", () => {
     const ws = workspace();
     const slug = writeSkill(ws, {

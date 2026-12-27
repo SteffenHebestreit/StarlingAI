@@ -32,7 +32,12 @@ describe("wave B/C wiring is in place", () => {
     const rpc = read("gateway/rpc.ts");
     expect(count(rpc, "subAgentHeartbeat(event)")).toBe(1);
     expect(count(rpc, 'type: "agent.heartbeat"')).toBe(1);
-    expect(count(rpc, 'type: "agent.approval_resolved"')).toBe(3);   // answered, timed out, decided by an approver
+    // However it ended: a card (answered, timed out, withdrawn), and one another approver decides.
+    expect(count(read("gateway/turn-prompts.ts"), 'type: "agent.approval_resolved"')).toBe(2);
+  });
+
+  it("runtime: a turn's progress messages know which of its specialists wait for the person", () => {
+    expect(count(read("agent/runtime.ts"), "followPersonWaits(createTurnProgressReporter(")).toBe(1);
   });
 
   it("runtime: delegations the runtime makes itself are announced as steps", () => {

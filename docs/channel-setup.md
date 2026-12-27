@@ -19,17 +19,7 @@ No external setup required. The Vue frontend connects to the gateway over WebSoc
 }
 ```
 
-**Optional hardening:**
-```jsonc
-"webchat": {
-  "enabled": true,
-  "port": 3001,
-  "dmPolicy": "open",
-  "allowFrom": [],
-  "perSenderRateLimitCount": 20,
-  "perSenderRateLimitWindowMs": 60000
-}
-```
+It has no other settings: the [common options](#common-config-options) such as `dmPolicy` and `allowFrom` are not for it. Who may chat here is decided by the sign-in to the dashboard ([Authentication](security.md#authentication)).
 
 ---
 
@@ -220,9 +210,16 @@ Email uses IMAP polling plus SMTP replies.
 
 Notes:
 
+- Give the bot a mailbox of its own. In a mailbox that you use yourself, a mail the agent sends to you counts as a request of yours and is answered.
 - `pollIntervalMs` defaults to 30000 ms.
-- inbound HTML bodies are normalized before they reach the orchestrator.
-- replies preserve thread headers when possible.
+- Every poll answers the unread mails of the inbox, the oldest first, and marks them read. The assistant gets the subject and the date of a mail, as its sender's clock had it, and its text, or that of its HTML where it has no other. A reply refers to the mail it answers, so mail programs show the two together.
+- A mail stays unread and gets no answer when it has no text (only a subject or an attachment), and when it is an automatic reply or a mail server's report, as out-of-office notices and bounces are. A mail with an empty return path (`Return-Path: <>`) counts as a bounce, also when a script sent it that gives the mail server no sender address. A mail that cannot be read within 20 seconds, nor at a second try five minutes later, stays unread too.
+- A mail of somebody `dmPolicy` keeps out stays unread and is not answered at all. Once its sender is let in, it gets its answer.
+- With `pairing`, a mail that begins with `/pair CODE` lets its sender in; the code stands in the gateway's log. The mails of people who are not paired yet are looked at after all others, the newest first and for about ten seconds at each poll.
+- A mail over its sender's rate limit waits until the limit allows it.
+- The sender is the address in `From`, and anybody can write any address there. Use a mailbox whose server turns forged mails away (DMARC). It can do that for an address whose domain asks for it with a DMARC policy of `quarantine` or `reject`, and for no other.
+- Programs differ in how they read an unusual `From` line. So a mail counts as somebody's only when the line names one address and leaves no doubt about it. With a second address in it, even as a part of the name, with letters outside ASCII in the address (`jörg@example.com`) or with two `From` lines a mail stays unread whatever `dmPolicy` says. So it does when a line before `From` is no proper header field, such as `X-Priority : 3` with its blank before the colon, as some programs end the header there. The gateway's log says why and shows the line. Mail programs put a name with a comma, a bracket or an address in it into double quotes, and so must a script that writes to the bot: `"Meier, Anna [IT]" <anna@example.com>`.
+- A standalone scene worker ([api.md](api.md)) starts the channels as the gateway does, and the two answer each mail twice. Leave the scene jobs to the gateway where the email channel is on.
 
 ## 7. Signal
 
@@ -258,7 +255,7 @@ All channels (except webchat) support these base fields:
 | Field | Default | Description |
 |---|---|---|
 | `dmPolicy` | `"pairing"` for most runtimes | `open`, `allowlist`, `pairing`, or `disabled` |
-| `allowFrom` | `[]` | Sender IDs allowed under `allowlist` policy. Use `"*"` as wildcard |
+| `allowFrom` | `[]` | Sender IDs let in under `allowlist`, and under `pairing` without a code. Use `"*"` as wildcard |
 | `perSenderRateLimitCount` | 12 | Max messages per sender per window |
 | `perSenderRateLimitWindowMs` | 60000 | Rate limit window in milliseconds |
 | `historyLimit` | 50 | Conversation history turns retained per session |

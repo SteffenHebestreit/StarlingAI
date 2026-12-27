@@ -43,7 +43,7 @@ Telegram is a special case: it exposes `allowedUserIds` instead of `allowFrom`.
 | --- | --- |
 | `open` | accept messages from any sender |
 | `allowlist` | only accept senders in `allowFrom` |
-| `pairing` | require a pairing flow before messages are accepted |
+| `pairing` | accept a sender once they have sent `/pair CODE`, and those in `allowFrom` without it. The code is new at every start of the gateway and stands in its log; the bot does not tell it to anybody |
 | `disabled` | reject inbound traffic while preserving config |
 
 Pairing state is stored in the encrypted credential store.

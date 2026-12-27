@@ -29,9 +29,9 @@ import { getToolsAsLLMDefs, executeTool, normalizeToolCall, autoApprovingCallbac
 import { isToolAllowed } from "../guardrails/tool-tiers.js";
 import { loadTurnPlan, clearTurnPlanForSession, decidePlanContinuation, renderPlanContinuationDirective } from "./turn-plan.js";
 import { runQaDeliveryLoop, parseQaVerdict, resolveQaVerdictStatus, qaRequiresEvidence, buildQaImproveInstruction, buildQaVerdictInstruction, QA_VERDICT_SYSTEM_PROMPT, buildQaContestBlock, buildQaContestInstruction, parseQaContestReply, locateQaContestQuotes, QA_CONTEST_SYSTEM_PROMPT, type QaContestOutcome, type QaContestResult, type QaVerdict, type QaVerdictStatus } from "./qa-delivery-loop.js";
-import { formatQaSourceBlock, QA_SOURCE_HEADER } from "./qa-source-block.js";
+import { formatQaSourceBlock, quotableQaSource } from "./qa-source-block.js";
 import { formatQaTurnRecord } from "./qa-turn-record.js";
-import type { TurnUserWords } from "./delegation-user-words.js";
+import { addedByPerson, type TurnUserWords, typedByPerson } from "./delegation-user-words.js";
 import {
   buildDeliverableConsistencyCheckMessages,
   buildDeliverableConsistencyRepairInstruction,
@@ -40,6 +40,7 @@ import {
 import { scanOutput } from "../guardrails/output.js";
 import { checkRateLimit } from "../guardrails/rate-limiter.js";
 import { toolActsOutside } from "../guardrails/consent-check.js";
+import { isWantedDifferently } from "../guardrails/spoken-approval.js";
 import { logAudit } from "../audit/logger.js";
 import { addFigureKeys, figuresNotIn } from "./figure-provenance.js";
 import { getConfig } from "../config/loader.js";
@@ -82,7 +83,7 @@ import {
 import { mayDelegateTo } from "../tools/delegation-limits.js";
 import { CALCULATION_RETURNED_DIRECTIVE } from "./calculator.js";
 import { buildCalculationDelegation, CALCULATION_CALL_ID_PREFIX, calculationServiceConnected, CALCULATOR_AGENT, calculatorDelivered, judgeCalculatedDraft, ledgerOfTurn, resultsOfTurn, withEstimatedNote, withMissingCalculationNote, withUncalculatedNote } from "./calculation-guard.js";
-import { calculationRunner, recheckFigures, type RecheckOutcome } from "./calculation-recheck.js";
+import { calculationRunner, recheckFigures, standsIn, type PlacedFigure, type RecheckOutcome } from "./calculation-recheck.js";
 import { buildDirectiveDelegationContext, delegationRanAgent, delegationRanOnlyAgent, isDelegationToAgent, nameDirectedAgentOnDelegation, nestedCallRanAgent } from "./directive-agent.js";
 import { remainingWorkflowStepAgents, renderWorkflowStepContinuationDirective, renderWorkflowStepStartDirective, WORKFLOW_STEP_DISCOVERY_TOOL_NAMES } from "./workflow-step-pipeline.js";
 import { longRunningGenerationManager } from "./long-running-generation.js";
@@ -175,7 +176,7 @@ import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { executionRecordLine, noExecutionCompleted, readExecutionRecord, readMaskedRuns, stripDelegatedRunRecord, unbackedFiguresMasked } from "./delegated-run-record.js";
 import { spokenTurnGuidance } from "./spoken-turn.js";
 import { IN_REPLY_LANGUAGE, buildReplyLanguageRule, buildTurnReplyLanguageInstruction, defaultReplyLanguage, detectTurnUserLanguage, isFirstUserTurn, localizedFixedText } from "./reply-language.js";
-import { createTurnProgressReporter, modelPhraser, progressBridgeTargets, type TurnProgressFacts, type TurnProgressReporter } from "./turn-progress.js";
+import { createTurnProgressReporter, followPersonWaits, modelPhraser, progressBridgeTargets, type TurnProgressFacts, type TurnProgressReporter } from "./turn-progress.js";
 import { agentNameIsCoordinator } from "./coordinator-agents.js";
 import { TURN_STATUS } from "./turn-status-text.js";
 import { executeVisibleTool } from "./visible-tool.js";
@@ -269,7 +270,7 @@ import {
   parseUngroundedClaimVerdict,
   UNGROUNDED_JUDGE_MIN_CHARS,
 } from "./ungrounded-claim-judge.js";
-import { draftSources } from "./draft-sources.js";
+import { draftSources, givenBefore } from "./draft-sources.js";
 import { repeatWasAskedFor } from "./repeated-answer-judge.js";
 
 // Re-export the originally-exported honesty helpers so existing imports from
@@ -495,7 +496,7 @@ export type { RunTurnOptions, TurnOutput } from "./turn-types.js";
 import { appendNonDuplicatedContinuation } from "./answer-continuation.js";
 import {
   formatSharedFactsForFinalSynthesis,
-  sharedFindingLines,
+  sharedFindingsByTurn,
   getSharedFactsEvidenceForFinalSynthesis,
   formatRecoveryEvidenceForFinalUser,
   buildRecoveryEvidenceUserMessage,
@@ -1351,7 +1352,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnOutput> {
  * them live (onProgressMessage: a channel, a scene, a turn nested in a workflow), or
  * orchestration.progressMessages is off.
  */
-function startTurnProgress(opts: RunTurnOptions, language: string | undefined): TurnProgressReporter | undefined {
+export function startTurnProgress(opts: RunTurnOptions, language: string | undefined): TurnProgressReporter | undefined {
   const orchestration = effectiveOrchestration();
   if (!opts.onProgressMessage || orchestration.progressMessages === false) return undefined;
   const onProgressMessage = opts.onProgressMessage;
@@ -1359,7 +1360,7 @@ function startTurnProgress(opts: RunTurnOptions, language: string | undefined): 
   // load it timed out on 10 of 13 messages. Without a narration model (or under a model preset,
   // which drops the tiers) every message keeps its fixed wording.
   const narrator = orchestration.progressMessagePhrasing !== false ? getChatProviderForTier("narration") : null;
-  return createTurnProgressReporter({
+  return followPersonWaits(createTurnProgressReporter({
     deliver: ({ kind, text }) => {
       const stored = opts.session.addProgressMessage({ kind, text });
       onProgressMessage(stored);
@@ -1372,7 +1373,7 @@ function startTurnProgress(opts: RunTurnOptions, language: string | undefined): 
     isCoordinator: agentNameIsCoordinator,
     ...(opts.signal ? { signal: opts.signal } : {}),
     sessionId: opts.session.id,
-  });
+  }), currentRequestContext()?.turnId);
 }
 
 async function runTurnImpl(opts: RunTurnOptions, progress?: TurnProgressReporter): Promise<TurnOutput> {
@@ -2469,7 +2470,7 @@ async function _runTurn(
     inputCallback: opts.inputCallback ?? (unattended ? unattendedInputCallback : undefined),
     requestUserInput: bindRequestUserInput({ requesterSessionId: session.id, signal }),
     onSubAgentProgress: opts.onSubAgentProgress,
-    ...(progress ? { reportProgress: (facts: TurnProgressFacts) => progress.report(facts) } : {}),
+    ...(progress ? { reportProgress: (facts: TurnProgressFacts) => progress.report(facts), onPersonAsked: () => progress.personAsked() } : {}),
     onComputerAction: opts.onComputerAction,
     onComputerScreenshot: opts.onComputerScreenshot,
     onComputerSessionState: opts.onComputerSessionState,
@@ -2498,7 +2499,11 @@ async function _runTurn(
     _turnLoopRuns: [],
     // Always an object, even when no entry point supplied the opening words (a scene template):
     // mid-turn steering is typed by a person on every surface, and is pushed in below.
-    turnUserWords: { opening: opts.userWords ?? "", midTurn: [] },
+    turnUserWords: {
+      opening: opts.userWords ?? "",
+      midTurn: [],
+      given: () => ({ earlier: givenBefore(session.getHistory()), documents: buildDirectiveDelegationContext(session.getHistory(), {}).documents }),
+    },
     ...(turnEvidence ? { turnEvidence } : {}),
     // Undefined on a turn no agent was named for, and then the context carries no field at all.
     ...(directiveAgent ? { directiveAgent } : {}),
@@ -2511,12 +2516,13 @@ async function _runTurn(
       tasks: carriedSwarmTasks,
     },
   };
-  // The QA verdict checks the answer against what the user typed this turn. The terminal guards
-  // are handed the gate as a plain function, so it is bound to this turn's words here, once.
+  // The QA verdict checks the answer against what the user typed this turn, and is told which of its
+  // figures a program worked out. The terminal guards are handed the gate as a plain function, so it
+  // is bound to this turn's words here, once.
   const runQaDeliveryGateForTurn: TerminalGuardContext["runQaDeliveryGate"] = (
     gateSession, gateProvider, gateSignal, answer, criteria, maxRounds, escalate, requireEvidence, plannedWorkNotRun,
   ) => runQaDeliveryGate(
-    gateSession, gateProvider, gateSignal, answer, criteria, maxRounds, escalate, requireEvidence, toolContext.turnUserWords, plannedWorkNotRun,
+    gateSession, gateProvider, gateSignal, answer, criteria, maxRounds, escalate, requireEvidence, toolContext.turnUserWords, plannedWorkNotRun, recomputedFigures,
   );
   let turnUsedSwarmTools = false;
   const getTurnSwarmState = (): SwarmState | undefined => selectPersistableSwarmState(
@@ -2763,6 +2769,9 @@ async function _runTurn(
   let calculationHeldRecheck: { recheck: RecheckOutcome | undefined } | undefined;
   // What the calculator returned for it.
   let calculationReturned: string | undefined;
+  // The figures the draft adds to a calculation and a program worked out again, for the QA verdict: no
+  // tool result states them (qa-source-block.ts).
+  let recomputedFigures: PlacedFigure[] = [];
   // Delegations to the calculator, the model's own among them. They bring no fact into the turn, so
   // they are not the research or the build it owes (delegatedBeyondCalculation).
   let _turnCalculatorDelegations = 0;
@@ -4704,7 +4713,13 @@ async function _runTurn(
           ? await recheckFigures(
               getChatProviderForTier("routing"),
               calculationRunner(toolContext),
-              { request: userMessage, answer: rawResponse, known: resultsOfTurn(session.getHistory()), ledger },
+              {
+                request: [userMessage, ...addedByPerson(toolContext.turnUserWords)].join("\n\n"),
+                ...toolContext.turnUserWords?.given?.(),
+                answer: rawResponse,
+                known: resultsOfTurn(session.getHistory()),
+                ledger,
+              },
               { signal },
             ).catch((err: unknown) => {
               log.debug({ err, sessionId: session.id }, "The figures beside a calculation could not be worked out");
@@ -4712,12 +4727,13 @@ async function _runTurn(
             })
           : undefined;
         const settled = recheck !== undefined && recheck.left.length === 0;
+        recomputedFigures = recheck?.confirmed ?? [];
         if (calculated === true && calculationInHand) {
           logAudit("guardrail_flagged", {
             type: "figures_beside_calculation",
             figures: figures.length,
             settled,
-            ...(recheck ? { confirmed: recheck.confirmed, assumed: recheck.assumed.length, wrong: recheck.wrong.length, left: recheck.left.length } : {}),
+            ...(recheck ? { confirmed: recheck.confirmed.length, assumed: recheck.assumed.length, wrong: recheck.wrong.length, left: recheck.left.length } : {}),
           }, { sessionId: session.id, channel: session.channel, severity: settled ? "info" : "warn" });
         }
         if (calculated === true && calculationInHand && (settled || !calculationMayBeOrdered)) {
@@ -5556,6 +5572,7 @@ async function _runTurn(
         success: result.success,
         output: result.output,
         error: result.error,
+        heldBack: result.metadata?.["heldBack"] === true,
       });
 
       logAudit(
@@ -6321,6 +6338,16 @@ async function _runTurn(
       _sharedFindingsSystemMessage = await formatSharedFactsForFinalSynthesis(session.id);
     }
 
+    // The person answered in this iteration, with how they want a call. That is no loop, however often
+    // they change their mind, and the next iteration is the one that reads what they said: ended here,
+    // the second "no, make it ten" was answered with "nothing was changed".
+    if (toolResultMessages.some((message) => isWantedDifferently(message.metadata))) {
+      _consecutiveFullyBlockedIterations = 0;
+      _toolIterationStreak.clear();
+      _iterationToolSets.length = 0;
+      continue;
+    }
+
     // ── All-blocked iteration guard ────────────────────────────────────────
     // If every tool call in this iteration was blocked (per-turn limit, not-allowed,
     // or parse error) the model is stuck — force synthesis after N such iterations.
@@ -7057,6 +7084,7 @@ async function runQaDeliveryGate(
   requireEvidence = false,
   turnUserWords?: TurnUserWords,
   plannedWorkNotRun = false,
+  recomputedFigures: readonly PlacedFigure[] = [],
 ): Promise<{ answer: string; changed: boolean; rounds: number; passed: boolean; status: QaVerdictStatus; evidence?: string; artifactProbeStatus: ArtifactProbeStatus; artifactProbeCount: number; escalated: boolean; unverified: boolean; noVerdict?: boolean; flaws?: string[]; repairSkipped?: "answer_exceeds_repair_budget" | "plan_steps_not_run"; repairWithheld?: boolean; shippedFlaws?: string; contests?: QaContestOutcome[] }> {
   const verdictProvider = getChatProviderForTier("synthesis") ?? provider;
 
@@ -7218,9 +7246,18 @@ async function runQaDeliveryGate(
     // orchestration.qaVerdictSeesSources: what this turn's tools returned, after the answer, so the
     // evidence the PASS line asks for is in front of the reviewer ("" when off, or nothing fits).
     // With them the findings the answer's writer was given: they are its source as much as the results.
-    const sourceBlock = effectiveOrchestration().qaVerdictSeesSources === true
-      ? formatQaSourceBlock(session.getHistory(), { sharedFindings: await sharedFindingLines(session.id) })
-      : "";
+    // Those of earlier turns are named as such where the user asks for another value (QA_EARLIER_LABEL).
+    let sourceBlock = "";
+    if (effectiveOrchestration().qaVerdictSeesSources === true) {
+      const findings = await sharedFindingsByTurn(session.id);
+      sourceBlock = formatQaSourceBlock(session.getHistory(), {
+        userWords: typedByPerson(turnUserWords),
+        sharedFindings: findings.thisTurn,
+        earlierFindings: findings.earlier,
+        // A rewrite can use the number for something else: only where the text is still the one checked.
+        recomputedFigures: recomputedFigures.filter((figure) => standsIn(current, figure)),
+      });
+    }
     const input: ProseVerdictInput = { disputedEvidenceBlock, turnRecordBlock, sourceBlock };
     lastProseVerdict = input;
     return proseVerdict(current, crit, input);
@@ -7251,7 +7288,7 @@ async function runQaDeliveryGate(
       const { quotes, conceded } = parseQaContestReply(reply);
       if (quotes.length === 0) return { outcome: conceded ? "conceded" : "no_reply" };
       // Only what the reviewer could read: the answer and the source, without the source's instructions.
-      const located = locateQaContestQuotes(quotes, { answer: current, source: judged.sourceBlock.replace(QA_SOURCE_HEADER, "") });
+      const located = locateQaContestQuotes(quotes, { answer: current, source: quotableQaSource(judged.sourceBlock) });
       if (!located) return { outcome: "unquotable" };
       if (signal.aborted) return { outcome: "no_reply" };
       const verdict = await proseVerdict(current, crit, judged, buildQaContestBlock(flaws, located));

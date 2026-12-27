@@ -312,8 +312,11 @@ function planIncompletenessNote(notCompleted: readonly PlanStepNotCompleted[], s
  * each "[<id>] <description>" header becomes the description as a heading when there are several
  * results, and goes when there is one; without them the headers stay. Null when the report carries
  * no result.
+ *
+ * `keepAgents` leaves the "[calculator]:" label on each result, for a reader that has to judge where
+ * it came from (qa-source-block.ts).
  */
-export function planReportResultsForDisplay(report: string, facts: PlanReportFacts = {}): string | null {
+export function planReportResultsForDisplay(report: string, facts: PlanReportFacts = {}, keepAgents = false): string | null {
   const text = (report ?? "").replace(/\r\n/g, "\n");
   const at = text.indexOf(PLAN_RESULTS_HEADING);
   if (at < 0) return null;
@@ -330,7 +333,7 @@ export function planReportResultsForDisplay(report: string, facts: PlanReportFac
   if (ends.length > 0) results = results.slice(0, Math.min(...ends));
   let blocks = `\n\n${results.trim()}`;
   // A delegated step's result opens with its relay label, on the line under the step's header.
-  blocks = blocks.replace(/(\n\n\[[^\]\n]+\] [^\n]*\n)[ \t]*\[[^\]\n]+\]:[ \t]*/g, "$1");
+  if (!keepAgents) blocks = blocks.replace(/(\n\n\[[^\]\n]+\] [^\n]*\n)[ \t]*\[[^\]\n]+\]:[ \t]*/g, "$1");
   const stepIds = facts.reportedResultIds ?? [];
   for (const id of stepIds) {
     blocks = blocks.replace(new RegExp(`\\n\\n\\[${escapeRegExp(id)}\\] ([^\\n]*)\\n`), (_match, description: string) => {

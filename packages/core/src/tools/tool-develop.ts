@@ -22,7 +22,9 @@ import {
 import { runToolTests, validateToolCode } from "./tool-sandbox-runner.js";
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
-import { completeImprovement, markImprovementSubmitted, rejectImprovement } from "../agent/self-improve.js";
+import { completeImprovement, markImprovementSubmitted, rejectImprovement, reopenImprovement } from "../agent/self-improve.js";
+import { whilePersonDecides } from "../agent/user-input-broker.js";
+import { WANTED_DIFFERENTLY_METADATA, WantedDifferently } from "../guardrails/spoken-approval.js";
 
 const log = childLogger("tool:tool-develop");
 const SELF_DEVELOPED_TOOL_PREFIX = "selfdev__";
@@ -309,7 +311,8 @@ registerTool({
     };
 
     if (config.toolDevelopment.requireApproval) {
-      if (!ctx.approvalCallback) {
+      const { approvalCallback } = ctx;
+      if (!approvalCallback) {
         return {
           success: false,
           output: "",
@@ -322,7 +325,32 @@ registerTool({
 
       log.info({ devSessionId: sessionId, toolName: session.toolName }, "tool_dev_submit — awaiting approval");
 
-      const approved = await ctx.approvalCallback("tool_dev_submit", approvalPayload);
+      let approved: boolean;
+      try {
+        approved = await whilePersonDecides(ctx, (stopped) => approvalCallback("tool_dev_submit", approvalPayload, {
+          humanInLoopStep: false,
+          signal: stopped,
+        }));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        // It ran out, its run was stopped, or the person wants the tool changed. Left as submitted, it
+        // read "waiting for human review" from then on, with nothing anywhere to review.
+        if (!/denied by user/i.test(message)) {
+          reopenImprovement(session);
+          return {
+            success: false,
+            output: "",
+            error: `${message}. ${SELF_DEVELOPED_TOOL_PREFIX}${session.toolName} is not deployed. Its dev session is open again: it can be changed, tested and submitted anew.`,
+            metadata: {
+              devSessionId: sessionId,
+              toolName: session.toolName,
+              status: "testing",
+              ...(err instanceof WantedDifferently ? WANTED_DIFFERENTLY_METADATA : {}),
+            },
+          };
+        }
+        approved = false;
+      }
       if (!approved) {
         rejectImprovement(session, "human");
         return {

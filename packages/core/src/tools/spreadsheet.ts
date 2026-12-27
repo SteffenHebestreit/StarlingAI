@@ -7,13 +7,15 @@
  * Powered by SheetJS (xlsx package).
  */
 import { existsSync } from "node:fs";
-import { writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname, extname } from "node:path";
 import * as XLSX from "xlsx";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
+import { holdsRedactionMark } from "../config/credential-fields.js";
 import { overwriteRefusal, resolvePathWithinWorkspace } from "./workspace-path.js";
 import { readWorkspaceFileOrUpload } from "./workspace-or-upload.js";
+import { markWrittenNote, replacesSecretByMark, secretReplacedRefusal } from "./redaction-mark.js";
 import { guardPath } from "./filesystem.js";
 import { MAX_TOOL_RESULT_CHARS } from "./result-shaping.js";
 
@@ -38,6 +40,18 @@ const SUPPORTED_WRITE_EXTENSIONS = new Set([".xlsx", ".csv"]);
 
 function fail(error: string): ToolResult {
   return { success: false, output: "", error };
+}
+
+/** The text in the cells of a table file that is about to be written over; none when it cannot be read. */
+async function textOfTable(path: string, ext: string): Promise<string> {
+  try {
+    const data = await readFile(path);
+    if (ext === ".csv") return data.toString("utf8");
+    const { Sheets, SheetNames } = XLSX.read(data, { type: "buffer" });
+    return SheetNames.map((name) => XLSX.utils.sheet_to_csv(Sheets[name]!)).join("\n");
+  } catch {
+    return "";
+  }
 }
 
 function normaliseRows(raw: unknown[]): Record<string, unknown>[] {
@@ -352,6 +366,12 @@ registerTool({
     if (!overwrite && existsSync(resolved)) {
       return fail(overwriteRefusal(relativePath));
     }
+    const given = JSON.stringify(sheetsInput);
+    if (holdsRedactionMark(given) && replacesSecretByMark(await textOfTable(resolved, ext), given)) {
+      return fail(ext === ".csv" ? secretReplacedRefusal(relativePath) : secretReplacedRefusal(
+        relativePath, "Write your rows to a new file instead, and tell the user which cells lack their secret.",
+      ));
+    }
 
     // Build workbook
     const wb = XLSX.utils.book_new();
@@ -388,7 +408,7 @@ registerTool({
 
     return {
       success: true,
-      output: `Spreadsheet written to ${relativePath} (${sheetsInput.length} sheet(s), ${totalRows} total rows).`,
+      output: `Spreadsheet written to ${relativePath} (${sheetsInput.length} sheet(s), ${totalRows} total rows).${markWrittenNote(given)}`,
       metadata: {
         // `outputPath` is the key the artifact collector reads (runtime
         // collectTurnArtifactAttachments). Emitting `path` alone made every generated

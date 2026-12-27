@@ -651,6 +651,17 @@ describe("file tools on a name under a repeated root", () => {
     expect(text("generated/old.html")).toBe("current");
   });
 
+  // Read as patterns, "$$" lost a dollar and "$'" put the rest of the file into the line.
+  it("edit_file writes a new text with dollar signs in it as it was given", async () => {
+    const line = "const label = `$${amount.toFixed(2)}`; // $& $' $1";
+    for (const replace_all of [false, true]) {
+      writeFileSync(join(account, "generated", "price.ts"), "const label = 1;\nexport { label };\n", "utf8");
+      const edit = await scoped(async () => (await tool("edit_file")).execute({ path: "price.ts", old_string: "const label = 1;", new_string: line, replace_all }, ctx()));
+      expect(edit.success).toBe(true);
+      expect(text("generated/price.ts")).toBe(`${line}\nexport { label };\n`);
+    }
+  });
+
   it("delete_file deletes the file it names, and says which", async () => {
     const r = await scoped(async () => (await tool("delete_file")).execute({ path: `${LEGACY}/old.html` }, ctx()));
     expect(r.success).toBe(true);

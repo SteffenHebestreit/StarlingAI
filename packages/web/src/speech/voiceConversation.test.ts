@@ -1,15 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  AFTER_APPROVAL_MS,
   BEFORE_MS,
   MIN_CONFIDENCE,
   PAUSE_MS,
   TRANSCRIBE_LIMIT_MS,
+  UNSEEN_MS,
   VoiceConversation,
   type ConversationMicrophone,
   type ConversationPhase,
   type ConversationPorts,
   type Interjection,
   type MicrophoneEvents,
+  type OpenQuestion,
   type Transcript,
 } from "./voiceConversation";
 import { endSilenceFor } from "./endpointing";
@@ -39,9 +42,13 @@ function setup(options: Setup = {}) {
   const state = {
     speaking: null as "reply" | "line" | null,
     running: false,
-    question: null as { id: string; kind: "spoken" | "screen"; known?: boolean } | null,
+    question: null as (Omit<OpenQuestion, "known"> & { known?: boolean }) | null,
     heard: "",
     answerTaken: true,
+    /** The approval they have answered on the page, and with what. */
+    clicked: null as { id: string; answer: "approve" | "refuse" } | null,
+    /** The same of one that was answered on another device. */
+    elsewhere: null as { id: string; answer: "approve" | "refuse" } | null,
     /** Whether the page gets a message out. */
     sends: true,
     waiting: false,
@@ -55,6 +62,8 @@ function setup(options: Setup = {}) {
   const aborted: string[] = [];
   const interpreted: Array<[string, string, string]> = [];
   const before: string[] = [];
+  /** The approval each of the words was judged with. */
+  const judgedFor: Array<string | undefined> = [];
   let events!: MicrophoneEvents;
   const microphone: ConversationMicrophone = {
     open: async () => { if (options.openFails) throw options.openFails; },
@@ -76,6 +85,7 @@ function setup(options: Setup = {}) {
     interpret: async (words) => {
       interpreted.push([words.text, words.during, words.saying]);
       before.push(words.before);
+      judgedFor.push(words.approval);
       return options.interpret ?? "message";
     },
     voice: {
@@ -87,7 +97,14 @@ function setup(options: Setup = {}) {
       heard: () => state.heard,
       waiting: () => state.waiting,
     },
-    turn: { running: () => state.running, question: () => state.question && { known: true, ...state.question } },
+    turn: {
+      running: () => state.running,
+      question: () => state.question && { known: true, ...state.question },
+      answered: (id) => {
+        const by = [state.clicked, state.elsewhere].find((answer) => answer?.id === id);
+        return by ? { answer: by.answer, here: by === state.clicked } : null;
+      },
+    },
     submit: async (text, context) => {
       log.push(`submit ${text}${context.heardReply !== undefined ? ` (heard: ${context.heardReply})` : ""}`);
       state.running = state.sends;
@@ -95,6 +112,8 @@ function setup(options: Setup = {}) {
     },
     addToTurn: async (text) => { log.push(`add ${text}`); return state.sends; },
     answer: async (id, text) => { log.push(`answer ${id}: ${text}`); state.question = null; return state.answerTaken; },
+    answerApproval: async (id, answer) => { log.push(`approval ${id}: ${answer}`); state.question = null; return state.answerTaken; },
+    askAgain: (id) => { log.push(`ask ${id} again`); },
     stopTurn: async () => { log.push("stopTurn"); state.running = false; },
     quietTurn: () => { log.push("quietTurn"); },
     signal: (kind, detail) => { log.push(`signal ${kind}${detail ? ` ${detail}` : ""}`); },
@@ -110,7 +129,7 @@ function setup(options: Setup = {}) {
     await flush();
   };
   const settle = async () => { await new Promise((done) => setTimeout(done, 0)); await flush(); };
-  return { conversation, ports, state, log, phases, endSilences, transcribed, aborted, interpreted, before, say, settle, events: () => events };
+  return { conversation, ports, state, log, phases, endSilences, transcribed, aborted, interpreted, before, judgedFor, say, settle, events: () => events };
 }
 
 describe("a hands-free conversation", () => {
@@ -565,11 +584,11 @@ describe("talking while a turn runs", () => {
     expect(t.log.slice(-2)).toEqual(["add Die blaue", "signal added"]);
   });
 
-  it("never takes what was said for an approval: it goes to the turn, and the person is sent to the screen", async () => {
+  it("sends them to the screen for what is answered only there, and hands on what they said", async () => {
     const t = setup();
     await t.conversation.start();
     t.state.running = true;
-    t.state.question = { id: "approval-1", kind: "screen" };
+    t.state.question = { id: "card-1", kind: "screen" };
     await t.say("Ja, mach das");
     expect(t.log.some((entry) => entry.startsWith("answer"))).toBe(false);
     expect(t.log.slice(-2)).toEqual(["add Ja, mach das", "signal onScreen"]);
@@ -596,6 +615,68 @@ describe("talking while a turn runs", () => {
     meaning.resolve("message");
     await t.settle();
     expect(t.log.at(-1)).toBe("submit Und mach eine Liste daraus");
+  });
+});
+
+describe("a question of the turn's that ends as the person speaks to it", () => {
+  /** The question is over `after` ms before they begin, or while they speak, and they say `text`, understood as `meaning`. */
+  async function saidTo(text: string, meaning: Interjection, after: number | "meanwhile" = "meanwhile", how: Partial<ReturnType<typeof setup>["state"]> = {}) {
+    const t = setup({ interpret: meaning });
+    await t.conversation.start();
+    Object.assign(t.state, { running: true, question: { id: "q1", kind: "spoken" } });
+    t.conversation.sync();
+    if (after === "meanwhile") t.events().onSpeechStart();
+    Object.assign(t.state, { question: null, ...how });
+    t.conversation.sync();
+    if (after !== "meanwhile") {
+      t.state.now += after;
+      t.events().onSpeechStart();
+    }
+    t.events().onUtterance(said(text));
+    await t.settle();
+    return { judgedFor: t.judgedFor, did: t.log.slice(2) };
+  }
+
+  it("gets no halt out of a no: the turn goes on and has their words", async () => {
+    for (const after of ["meanwhile", 0, UNSEEN_MS - 1] as const) {
+      expect(await saidTo("Nein, lass das", "refuse", after)).toEqual({ judgedFor: ["q1"], did: ["silence", "add Nein, lass das", "signal added"] });
+      expect(await saidTo("Ja, alle", "approve", after)).toEqual({ judgedFor: ["q1"], did: ["silence", "add Ja, alle", "signal added"] });
+    }
+    expect(await saidTo("Moment", "stop")).toEqual({ judgedFor: ["q1"], did: ["silence"] });
+    expect(await saidTo("Brich alles ab", "cancel")).toEqual({ judgedFor: ["q1"], did: ["silence", "stopTurn"] });
+  });
+
+  it("is not what a halt is about that comes after it, nor what they say once no turn is left", async () => {
+    expect(await saidTo("Stopp!", "stop", UNSEEN_MS)).toEqual({ judgedFor: [undefined], did: ["silence", "stopTurn"] });
+    expect(await saidTo("Nein, lass das", "refuse", "meanwhile", { running: false, waiting: true })).toEqual({ judgedFor: ["q1"], did: ["silence"] });
+  });
+
+  it("is not answered by a no to the approval that has only just taken its place", async () => {
+    const next = { question: { id: "p1", kind: "approval", bySpeech: false, known: false } } as const;
+    expect(await saidTo("Nein, lass das", "refuse", 200, next)).toEqual({ judgedFor: ["q1"], did: ["silence", "add Nein, lass das", "signal onScreen"] });
+  });
+
+  it("leaves a halt that follows their spoken answer to the work", async () => {
+    const t = setup({ interpret: "stop" });
+    await t.conversation.start();
+    Object.assign(t.state, { running: true, question: { id: "q1", kind: "spoken" } });
+    await t.say("Ja, alle");
+    t.conversation.sync();
+    await t.say("Stopp!");
+    expect(t.judgedFor).toEqual([undefined]);
+    expect(t.log.slice(-3)).toEqual(["signal heard", "silence", "stopTurn"]);
+  });
+
+  it("is not sent an answer the server would call too late when it ended while that was judged", async () => {
+    const verdict = deferred<Interjection>();
+    const t = setup({ interpret: verdict.promise });
+    await t.conversation.start();
+    Object.assign(t.state, { running: true, question: { id: "q1", kind: "spoken" }, speaking: "reply", heard: "Welcher Teil" });
+    await t.say("Der obere");
+    t.state.question = null;
+    verdict.resolve("message");
+    await t.settle();
+    expect(t.log).toEqual(["listen", "hold", "silence", "add Der obere", "signal added"]);
   });
 });
 
@@ -690,6 +771,496 @@ describe("a turn that asks or ends while the person speaks", () => {
     meaning = "message";
     await t.say("Wie spät ist es?");
     expect(t.log.at(-1)).toBe("submit Wie spät ist es?");
+  });
+});
+
+describe("an approval the turn waits for", () => {
+  const BY_SPEECH = { id: "p1", kind: "approval", bySpeech: true } as const;
+  const BY_CLICK = { id: "p1", kind: "approval", bySpeech: false } as const;
+
+  async function waiting(question: { id: string; kind: "approval"; bySpeech: boolean; known?: boolean; reading?: boolean }, options: Setup = {}) {
+    const t = setup(options);
+    await t.conversation.start();
+    Object.assign(t.state, { running: true, question });
+    return t;
+  }
+
+  it("is given by a spoken yes once what it is for has been heard", async () => {
+    const t = await waiting(BY_SPEECH, { interpret: "approve" });
+    await t.say("Freigeben");
+    expect(t.judgedFor).toEqual(["p1"]);
+    expect(t.log.slice(2)).toEqual(["silence", "approval p1: approve", "signal approved"]);
+  });
+
+  it("is not given by a yes when it needs a click", async () => {
+    const t = await waiting(BY_CLICK, { interpret: "approve" });
+    await t.say("Freigeben");
+    expect(t.log.slice(2)).toEqual(["silence", "signal onScreen"]);
+  });
+
+  it("is refused by a no, whatever it is for and however little of it was heard", async () => {
+    for (const question of [BY_SPEECH, BY_CLICK, { ...BY_SPEECH, known: false }]) {
+      const t = await waiting(question, { interpret: "refuse" });
+      await t.say("Nein, lass das");
+      expect(t.log.slice(2)).toEqual(["silence", "approval p1: refuse", "signal refused"]);
+    }
+  });
+
+  it("is refused with what is to be different, which the turn has before it goes on", async () => {
+    for (const question of [BY_SPEECH, BY_CLICK]) {
+      const t = await waiting(question, { interpret: "change" });
+      await t.say("Lieber um neun");
+      expect(t.log.slice(2)).toEqual(["silence", "add Lieber um neun", "approval p1: change", "signal added"]);
+    }
+  });
+
+  it("stays open when the turn did not get what is to be different", async () => {
+    const t = await waiting(BY_SPEECH, { interpret: "change" });
+    t.state.sends = false;
+    await t.say("Lieber um neun");
+    expect(t.log.slice(2)).toEqual(["silence", "add Lieber um neun", "signal failed"]);
+  });
+
+  it("is read on after a yes that came before what it is for, and read again when nothing is being read", async () => {
+    const t = await waiting({ ...BY_SPEECH, known: false, reading: true }, { interpret: "approve" });
+    Object.assign(t.state, { speaking: "reply", heard: "Ich möchte" });
+    await t.say("Ja");
+    expect(t.log.slice(1)).toEqual(["hold", "goOn"]);
+    t.state.speaking = null;
+    // Heard by the time they are understood, but not when they spoke.
+    t.events().onSpeechStart();
+    t.state.question = { ...BY_SPEECH, known: true };
+    t.events().onUtterance(said("Ja"));
+    await t.settle();
+    expect(t.log.slice(3)).toEqual(["signal heard", "ask p1 again"]);
+  });
+
+  it("is read again after a yes the recogniser is unsure of, and given by the next one", async () => {
+    const t = await waiting(BY_SPEECH, { interpret: "approve", transcripts: { ja: { text: "Ja", confidence: 0.42 } } });
+    await t.say("ja");
+    expect(t.log.slice(2)).toEqual(["ask p1 again"]);
+    await t.say("ja");
+    expect(t.log.slice(4)).toEqual(["silence", "approval p1: approve", "signal approved"]);
+  });
+
+  it("does not count such a yes for another approval", async () => {
+    const t = await waiting(BY_SPEECH, { interpret: "approve", transcripts: { ja: { text: "Ja", confidence: 0.42 } } });
+    await t.say("ja");
+    t.state.question = { ...BY_SPEECH, id: "p2" };
+    t.conversation.sync();
+    t.state.now += UNSEEN_MS;
+    await t.say("ja");
+    expect(t.log.filter((entry) => !entry.startsWith("signal"))).toEqual(["listen", "ask p1 again", "ask p2 again"]);
+  });
+
+  it("is not what they spoke of when it came up only meanwhile", async () => {
+    const t = setup();
+    await t.conversation.start();
+    t.state.running = true;
+    t.events().onSpeechStart();
+    t.state.question = BY_SPEECH;
+    t.events().onUtterance(said("Ja, genau"));
+    await t.settle();
+    expect(t.judgedFor).toEqual([undefined]);
+    expect(t.log.slice(2)).toEqual(["silence", "add Ja, genau", "signal added"]);
+  });
+
+  it("stays open over anything else that is said, and is read again when it can be given by voice", async () => {
+    const spoken = await waiting(BY_SPEECH);
+    await spoken.say("Wer kommt da eigentlich?");
+    expect(spoken.log.slice(2)).toEqual(["silence", "add Wer kommt da eigentlich?", "signal added", "ask p1 again"]);
+    const clicked = await waiting(BY_CLICK);
+    await clicked.say("Wer kommt da eigentlich?");
+    expect(clicked.log.slice(2)).toEqual(["silence", "add Wer kommt da eigentlich?", "signal onScreen"]);
+    const hum = await waiting(BY_SPEECH, { interpret: "backchannel" });
+    await hum.say("Mhm");
+    expect(hum.log).toEqual(["listen", "signal heard"]);
+  });
+
+  it("is read after a yes said over something else that was being read", async () => {
+    const t = await waiting({ ...BY_SPEECH, known: false, reading: false }, { interpret: "approve" });
+    Object.assign(t.state, { speaking: "reply", heard: "Morgen bleibt es trocken" });
+    await t.say("Ja");
+    expect(t.log.slice(1)).toEqual(["hold", "ask p1 again", "goOn"]);
+  });
+
+  it("is not begun twice when they spoke just before its first word", async () => {
+    const t = await waiting({ ...BY_SPEECH, known: false, reading: true });
+    Object.assign(t.state, { speaking: "reply", heard: "" });
+    await t.say("Und Brot brauche ich auch");
+    expect(t.log.slice(1)).toEqual(["hold", "add Und Brot brauche ich auch", "signal added", "goOn"]);
+  });
+
+  it("does not count two unsure yeses with a question between them", async () => {
+    const t = await waiting(BY_SPEECH, { transcripts: { ja: { text: "Ja", confidence: 0.42 } } });
+    t.ports.interpret = async ({ text }) => (text === "Ja" ? "approve" : "message");
+    await t.say("ja");
+    await t.say("Was steht da genau drin?");
+    await t.say("ja");
+    expect(t.log.some((entry) => entry.startsWith("approval"))).toBe(false);
+  });
+
+  it("ends with the turn when they call everything off, over its reading too", async () => {
+    const t = await waiting(BY_SPEECH, { interpret: "cancel" });
+    await t.say("Brich alles ab");
+    expect(t.log.slice(2)).toEqual(["silence", "stopTurn"]);
+    const over = await waiting({ ...BY_SPEECH, known: false, reading: true }, { interpret: "cancel" });
+    Object.assign(over.state, { speaking: "reply", heard: "Ich möchte" });
+    await over.say("Brich alles ab");
+    expect(over.log.slice(1)).toEqual(["hold", "silence", "stopTurn"]);
+  });
+
+  it("does not end the turn over a word that is no answer: it waits for them as it is", async () => {
+    const t = await waiting(BY_SPEECH, { interpret: "stop" });
+    await t.say("Moment");
+    expect(t.log.slice(2)).toEqual(["silence"]);
+  });
+
+  describe("that ends while they speak of it", () => {
+    /** Says `text`, understood as `meaning`. Before the words are out the approval is gone: `ended` says how, or it was answered on another device or ran out. */
+    async function saidOver(text: string, meaning: Interjection, ended: Partial<ReturnType<typeof setup>["state"]> = {}, question: Parameters<typeof waiting>[0] = BY_SPEECH) {
+      const t = await waiting(question, { interpret: meaning, transcripts: { undeutlich: { text: "Ja", confidence: 0.42 } } });
+      t.events().onSpeechStart();
+      Object.assign(t.state, { question: null, answerTaken: false, ...ended });
+      t.events().onUtterance(said(text));
+      await t.settle();
+      await t.settle();
+      expect(t.judgedFor).toEqual(["p1"]);
+      expect(t.log.slice(0, 2)).toEqual(["listen", "signal heard"]);
+      return t.log.slice(2);
+    }
+    const denied = { clicked: { id: "p1", answer: "refuse" } } as const;
+    const approved = { clicked: { id: "p1", answer: "approve" } } as const;
+
+    it("is what their no was meant for: the turn goes on, and they are told that it came too late", async () => {
+      expect(await saidOver("Nein, lass das", "refuse")).toEqual(["approval p1: refuse", "signal failed"]);
+      expect(await saidOver("Nein, lass das", "refuse", { question: { ...BY_SPEECH, id: "p2" } })).toEqual(["approval p1: refuse", "signal failed"]);
+      // It still waits at the server, whatever the page shows.
+      expect(await saidOver("Nein, lass das", "refuse", { answerTaken: true })).toEqual(["approval p1: refuse", "signal refused"]);
+    });
+
+    it("is not answered twice when a click said the same, on whichever page, and they hear it when that said the opposite", async () => {
+      for (const by of ["clicked", "elsewhere"] as const) {
+        const answered = (answer: "approve" | "refuse") => ({ [by]: { id: "p1", answer } });
+        expect(await saidOver("Nein, lass das", "refuse", answered("refuse"))).toEqual(["signal refused"]);
+        expect(await saidOver("Nein, lass das", "refuse", answered("approve"))).toEqual(["approval p1: refuse", "signal failed"]);
+        expect(await saidOver("Ja, mach das", "approve", answered("approve"))).toEqual([]);
+        expect(await saidOver("Ja, mach das", "approve", answered("refuse"))).toEqual(["approval p1: approve", "signal failed"]);
+      }
+    });
+
+    it("does not let their yes go unanswered, and gets none that would not have counted", async () => {
+      expect(await saidOver("Ja, mach das", "approve")).toEqual(["approval p1: approve", "signal failed"]);
+      expect(await saidOver("Ja, mach das", "approve", { answerTaken: true }, { ...BY_SPEECH, known: false })).toEqual(["signal tooLate"]);
+      expect(await saidOver("Ja, mach das", "approve", { answerTaken: true }, { ...BY_CLICK, known: false })).toEqual(["signal tooLate"]);
+      expect(await saidOver("undeutlich", "approve", { answerTaken: true })).toEqual(["signal tooLate"]);
+      expect(await saidOver("Ja, mach das", "approve", approved, { ...BY_CLICK, known: false })).toEqual([]);
+    });
+
+    it("is over just the same when it ends while their words are judged", async () => {
+      const judged = async (text: string, meaning: Interjection, question: Parameters<typeof waiting>[0], ended: Partial<ReturnType<typeof setup>["state"]>) => {
+        const verdict = deferred<Interjection>();
+        const t = await waiting(question, { interpret: verdict.promise, transcripts: { undeutlich: { text: "Ja", confidence: 0.42 } } });
+        await t.say(text);
+        Object.assign(t.state, { question: null, answerTaken: false, ...ended });
+        verdict.resolve(meaning);
+        await t.settle();
+        await t.settle();
+        return t.log.slice(2);
+      };
+      // The answer they were asked for on the screen is there: they are not sent to it once more.
+      expect(await judged("Ja, mach das", "approve", { ...BY_CLICK, known: false }, approved)).toEqual([]);
+      expect(await judged("undeutlich", "approve", BY_SPEECH, {})).toEqual(["signal tooLate"]);
+      expect(await judged("Ja", "approve", { ...BY_SPEECH, known: false, reading: true }, {})).toEqual(["signal tooLate"]);
+      expect(await judged("Nein, lass das", "refuse", BY_SPEECH, denied)).toEqual(["signal refused"]);
+      // Its turn is over, and the answer waits to be read.
+      expect(await judged("Ja, mach das", "approve", { ...BY_CLICK, known: false }, { ...approved, running: false, waiting: true })).toEqual([]);
+    });
+
+    it("tells them of a yes that came too late once they have finished", async () => {
+      for (const [first, sure] of [["Ja", true], ["undeutlich", false]] as const) {
+        const t = await waiting(BY_SPEECH, { transcripts: { undeutlich: { text: "Ja", confidence: 0.42 } } });
+        t.ports.interpret = async ({ text }) => (text === "Ja" ? "approve" : "message");
+        t.events().onSpeechStart();
+        Object.assign(t.state, { question: null, answerTaken: false });
+        t.events().onUtterance(said(first));
+        t.events().onSpeechStart();
+        await t.settle();
+        expect(t.log.filter((entry) => /^(?:approval|signal (?!heard))/.test(entry)), `sure: ${sure}`).toEqual([]);
+        t.events().onUtterance(said("Und danach das Wetter"));
+        await t.settle();
+        await t.settle();
+        expect(t.log.slice(-3), `sure: ${sure}`).toEqual(["add Und danach das Wetter", "signal added", "signal tooLate"]);
+      }
+    });
+
+    it("lets the next message tell of an answer they silenced with a word to wait, or by calling everything off", async () => {
+      for (const [text, meaning] of [["Moment", "stop"], ["Brich alles ab", "cancel"]] as const) {
+        const verdict = deferred<Interjection>();
+        const t = await waiting(BY_CLICK, { interpret: verdict.promise });
+        await t.say(text);
+        Object.assign(t.state, { question: null, running: false, waiting: true, ...approved });
+        verdict.resolve(meaning);
+        await t.settle();
+        t.state.waiting = false;
+        await t.say("Wie spät ist es?");
+        expect(t.log.slice(2).filter((entry) => entry !== "signal heard"), text).toEqual(["silence", "submit Wie spät ist es? (heard: )"]);
+      }
+    });
+
+    it("has their wish already, which the words that follow at once are about", async () => {
+      for (const [text, meaning, does] of [
+        ["Ja, genau", "approve", []],
+        ["Ach nein, lass es ganz", "refuse", ["silence", "add Ach nein, lass es ganz", "signal added"]],
+      ] as const) {
+        const wish = deferred<Interjection>();
+        const t = await waiting(BY_SPEECH);
+        t.ports.interpret = async (words) => (words.text === "Lieber um neun" ? wish.promise : meaning);
+        await t.say("Lieber um neun");
+        t.events().onSpeechStart();
+        wish.resolve("change");
+        await t.settle();
+        t.state.answerTaken = false;
+        t.log.length = 0;
+        t.events().onUtterance(said(text));
+        await t.settle();
+        await t.settle();
+        expect(t.log.filter((entry) => entry !== "signal heard"), text).toEqual(does);
+      }
+    });
+
+    it("is nothing to speak of once the turn is over", async () => {
+      expect(await saidOver("Nein, lass das", "refuse", { running: false })).toEqual([]);
+      expect(await saidOver("Ja, mach das", "approve", { running: false }, { ...BY_SPEECH, known: false })).toEqual([]);
+    });
+
+    it("leaves the rest as it is: a wish goes to the turn, a word to wait ends nothing, a halt to everything ends it", async () => {
+      expect(await saidOver("Lieber um zehn", "change")).toEqual(["silence", "add Lieber um zehn", "signal added"]);
+      expect(await saidOver("Moment", "stop")).toEqual(["silence"]);
+      expect(await saidOver("Brich alles ab", "cancel")).toEqual(["silence", "stopTurn"]);
+    });
+  });
+
+  describe("that ended just before they speak", () => {
+    /** The approval is gone, `how`, and `after` ms later they say `text`, understood as `meaning`. */
+    async function saidAfter(after: number, text: string, meaning: Interjection, how: Partial<ReturnType<typeof setup>["state"]>) {
+      const t = await waiting(BY_CLICK, { interpret: meaning });
+      t.conversation.sync();
+      Object.assign(t.state, { question: null, answerTaken: false, ...how });
+      t.conversation.sync();
+      t.state.now += after;
+      await t.say(text);
+      await t.settle();
+      return { judgedFor: t.judgedFor, did: t.log.filter((entry) => !["listen", "signal heard", "hold"].includes(entry)) };
+    }
+    const denied = { clicked: { id: "p1", answer: "refuse" } } as const;
+    const approved = { clicked: { id: "p1", answer: "approve" } } as const;
+
+    it("is still what their no is about, and the turn goes on: they hear that it was this step alone", async () => {
+      expect(await saidAfter(250, "Nein, lass das", "refuse", denied)).toEqual({ judgedFor: ["p1"], did: ["signal refused"] });
+      expect(await saidAfter(AFTER_APPROVAL_MS, "Stopp!", "refuse", denied)).toEqual({ judgedFor: ["p1"], did: ["signal refused"] });
+      // It ran out, or was answered on another device: they are told that theirs did not count.
+      expect(await saidAfter(1_000, "Nein, lass das", "refuse", {})).toEqual({ judgedFor: ["p1"], did: ["approval p1: refuse", "signal failed"] });
+      expect(await saidAfter(1_000, "Nein, lass das", "refuse", { elsewhere: { id: "p1", answer: "approve" } })).toEqual({ judgedFor: ["p1"], did: ["approval p1: refuse", "signal failed"] });
+      expect(await saidAfter(1_000, "Doch, mach es", "approve", denied)).toEqual({ judgedFor: ["p1"], did: ["approval p1: approve", "signal failed"] });
+    });
+
+    it("is not, once they have had time to turn to something else", async () => {
+      expect(await saidAfter(AFTER_APPROVAL_MS + 1, "Lass das", "stop", denied)).toEqual({ judgedFor: [undefined], did: ["silence", "stopTurn"] });
+      // Nor when the clock was set back since.
+      expect(await saidAfter(-3_600_000, "Lass das", "stop", denied)).toEqual({ judgedFor: [undefined], did: ["silence", "stopTurn"] });
+    });
+
+    it("is what they speak of when the next one has only just taken its place, which nobody has read by then", async () => {
+      const next = { question: { ...BY_CLICK, id: "p2", known: false } };
+      expect(await saidAfter(UNSEEN_MS - 1, "Nein, lass das", "refuse", { ...denied, ...next })).toEqual({ judgedFor: ["p1"], did: ["signal refused"] });
+      expect(await saidAfter(UNSEEN_MS, "Nein, lass das", "refuse", { ...denied, ...next, answerTaken: true })).toEqual({ judgedFor: ["p2"], did: ["silence", "approval p2: refuse", "signal refused"] });
+      // After their yes a no is a halt to everything, with the next one waiting, too.
+      expect(await saidAfter(300, "Nein, halt!", "stop", { ...approved, ...next })).toEqual({ judgedFor: [undefined], did: ["silence", "stopTurn"] });
+    });
+
+    it("keeps no halt from the work: not after their yes, and not one that is no answer", async () => {
+      expect(await saidAfter(500, "Nein, halt!", "stop", approved)).toEqual({ judgedFor: [undefined], did: ["silence", "stopTurn"] });
+      expect(await saidAfter(500, "Warte mal", "stop", denied)).toEqual({ judgedFor: ["p1"], did: ["silence", "stopTurn"] });
+      expect(await saidAfter(500, "Brich alles ab", "cancel", denied)).toEqual({ judgedFor: ["p1"], did: ["silence", "stopTurn"] });
+      // Over a slow line the page still shows what they have just said yes to.
+      expect(await saidAfter(500, "Stopp!", "stop", { ...approved, question: BY_CLICK })).toEqual({ judgedFor: [undefined], did: ["silence", "stopTurn"] });
+    });
+
+    it("leaves a wish to the turn, and what is said over the answer to the answer", async () => {
+      expect(await saidAfter(500, "Lieber um zehn", "change", denied)).toEqual({ judgedFor: ["p1"], did: ["silence", "add Lieber um zehn", "signal added"] });
+      expect(await saidAfter(500, "Danke, das reicht", "stop", { ...denied, running: false, speaking: "reply", heard: "Gut, dann" })).toEqual({ judgedFor: [undefined], did: ["silence"] });
+    });
+
+    it("takes the second half of a spoken no for one, too", async () => {
+      const t = await waiting(BY_SPEECH, { interpret: "refuse" });
+      await t.say("Nein.");
+      await t.settle();
+      t.state.now += 1_200;
+      t.state.answerTaken = false;
+      await t.say("Lass das.");
+      await t.settle();
+      expect(t.judgedFor).toEqual(["p1", "p1"]);
+      expect(t.log.filter((entry) => !/^(?:listen|signal heard|silence)$/.test(entry))).toEqual(["approval p1: refuse", "signal refused", "signal refused"]);
+    });
+
+    it("is forgotten with the chat it was asked in", async () => {
+      const t = await waiting(BY_CLICK, { interpret: "stop" });
+      t.conversation.sync();
+      t.state.question = null;
+      t.conversation.sync();
+      t.conversation.changeChat();
+      await t.say("Lass das");
+      await t.settle();
+      expect(t.judgedFor).toEqual([undefined]);
+    });
+  });
+
+  describe("and they go on after a breath", () => {
+    /** Says `first`, and `then` before it is understood: null for a sound that was nothing. */
+    async function goingOn(first: [string, Interjection], then: [string, Interjection] | null, question: Parameters<typeof waiting>[0] = BY_SPEECH) {
+      const t = await waiting(question, { transcripts: { kaputt: new Error("no speech service") } });
+      const verdict = deferred<Interjection>();
+      t.ports.interpret = async ({ text, before }) => {
+        t.before.push(before);
+        return text === first[0] ? verdict.promise : then![1];
+      };
+      await t.say(first[0]);
+      t.events().onSpeechStart();
+      verdict.resolve(first[1]);
+      await t.settle();
+      // Not yet: they are speaking.
+      expect(t.log.some((entry) => entry.startsWith("approval"))).toBe(false);
+      t.events().onUtterance(then && said(then[0]));
+      await t.settle();
+      await t.settle();
+      return { ...t, came: t.log.filter((entry) => /^(?:add|approval|ask|stopTurn|signal (?!heard))/.test(entry)) };
+    }
+
+    it("takes what they go on with for the answer", async () => {
+      const t = await goingOn(["Ja", "approve"], ["aber erst um zehn", "change"]);
+      expect(t.before).toEqual(["", "Ja"]);
+      expect(t.came).toEqual(["add aber erst um zehn", "approval p1: change", "signal added"]);
+      expect((await goingOn(["Nein", "refuse"], ["Lieber um zehn", "change"])).came).toEqual(["add Lieber um zehn", "approval p1: change", "signal added"]);
+      expect((await goingOn(["Ja", "approve"], ["Ach nein, lass es", "refuse"])).came).toEqual(["approval p1: refuse", "signal refused"]);
+      expect((await goingOn(["Ja", "approve"], ["Ach was, brich alles ab", "cancel"])).came).toEqual(["stopTurn"]);
+      expect((await goingOn(["Ja", "approve"], ["Mach das", "approve"])).came).toEqual(["approval p1: approve", "signal approved"]);
+    });
+
+    it("gives the yes after a sound, a hum or a wish for silence", async () => {
+      for (const then of [null, ["Danke", "backchannel"], ["Und sei dabei still", "quiet"]] as const) {
+        expect((await goingOn(["Ja", "approve"], then && [...then])).came).toEqual(["approval p1: approve", "signal approved"]);
+      }
+    });
+
+    it("asks once more when they went on with something else, or nobody knows with what", async () => {
+      expect((await goingOn(["Ja", "approve"], ["Wer kommt da?", "message"])).came).toEqual(["ask p1 again", "add Wer kommt da?", "signal added"]);
+      expect((await goingOn(["Ja", "approve"], ["Moment", "stop"])).came).toEqual(["ask p1 again"]);
+      expect((await goingOn(["Ja", "approve"], ["kaputt", "message"])).came).toEqual(["ask p1 again", "signal failed no speech service"]);
+    });
+
+    it("leaves a no as it is, whatever they add", async () => {
+      expect((await goingOn(["Nein", "refuse"], ["Wie wird das Wetter?", "message"])).came).toEqual(["add Wie wird das Wetter?", "signal added", "approval p1: refuse", "signal refused"]);
+      expect((await goingOn(["Nein", "refuse"], ["Wie wird das Wetter?", "message"], BY_CLICK)).came).toEqual(["add Wie wird das Wetter?", "signal added", "approval p1: refuse", "signal refused"]);
+    });
+
+    it("answers nothing that was answered on the page meanwhile", async () => {
+      const t = await waiting(BY_SPEECH);
+      const verdict = deferred<Interjection>();
+      t.ports.interpret = () => verdict.promise;
+      await t.say("Ja");
+      t.events().onSpeechStart();
+      verdict.resolve("approve");
+      await t.settle();
+      t.state.question = { ...BY_SPEECH, id: "p2" };
+      t.state.clicked = { id: "p1", answer: "approve" };
+      t.events().onUtterance(null);
+      await t.settle();
+      expect(t.log.some((entry) => entry.startsWith("approval"))).toBe(false);
+    });
+
+    /** A yes or no that is held when `change` happens. */
+    async function heldWhile(answer: "approve" | "refuse", change: (t: Awaited<ReturnType<typeof waiting>>) => void) {
+      const t = await waiting(BY_SPEECH);
+      const verdict = deferred<Interjection>();
+      t.ports.interpret = () => verdict.promise;
+      await t.say(answer === "approve" ? "Ja" : "Nein");
+      t.events().onSpeechStart();
+      verdict.resolve(answer);
+      await t.settle();
+      change(t);
+      t.events().onUtterance(null);
+      await t.settle();
+      return t.log.filter((entry) => /^(?:approval|signal (?!heard))/.test(entry));
+    }
+
+    it("reaches the approval it was said to when the page shows the next one by now", async () => {
+      expect(await heldWhile("refuse", (t) => { t.state.question = { ...BY_SPEECH, id: "p2" }; })).toEqual(["approval p1: refuse", "signal refused"]);
+    });
+
+    it("tells them when the approval ran out meanwhile, and nothing when the turn has ended", async () => {
+      expect(await heldWhile("approve", (t) => { t.state.question = null; t.state.answerTaken = false; })).toEqual(["approval p1: approve", "signal failed"]);
+      expect(await heldWhile("approve", (t) => { t.state.question = null; t.state.running = false; })).toEqual([]);
+    });
+
+    it("keeps the no when the turn did not get what is to be different", async () => {
+      const t = await waiting(BY_SPEECH);
+      const verdict = deferred<Interjection>();
+      t.ports.interpret = async ({ text }) => (text === "Nein" ? verdict.promise : "change");
+      t.state.sends = false;
+      await t.say("Nein");
+      t.events().onSpeechStart();
+      verdict.resolve("refuse");
+      await t.settle();
+      t.events().onUtterance(said("Lieber um zehn"));
+      await t.settle();
+      await t.settle();
+      expect(t.log.slice(-4)).toEqual(["add Lieber um zehn", "signal failed", "approval p1: refuse", "signal refused"]);
+    });
+
+    it("does not count an unsure yes before a clear no", async () => {
+      const t = await waiting(BY_SPEECH, { transcripts: { ja: { text: "Ja", confidence: 0.42 } } });
+      const verdict = deferred<Interjection>();
+      t.ports.interpret = async ({ text }) => (text === "Nein" ? verdict.promise : "approve");
+      await t.say("ja");
+      await t.say("Nein");
+      t.events().onSpeechStart();
+      verdict.resolve("refuse");
+      await t.settle();
+      t.events().onUtterance(said("ja"));
+      await t.settle();
+      await t.settle();
+      expect(t.log.filter((entry) => /^(?:approval|ask)/.test(entry))).toEqual(["ask p1 again", "ask p1 again"]);
+    });
+  });
+
+  it("takes no yes or no from an admin to a question that is put to somebody else, and leaves that person's work alone", async () => {
+    const theirs = async (text: string, meaning: Interjection, ended = false) => {
+      const t = setup({ interpret: meaning });
+      await t.conversation.start();
+      Object.assign(t.state, { running: true, question: { id: "q1", kind: "screen", anothers: true } });
+      t.events().onSpeechStart();
+      if (ended) t.state.question = null;
+      t.events().onUtterance(said(text));
+      await t.settle();
+      await t.settle();
+      expect(t.judgedFor).toEqual(["q1"]);
+      return t.log.slice(2);
+    };
+    for (const meaning of ["approve", "refuse"] as const) {
+      expect(await theirs("Nein, lass das", meaning)).toEqual(["silence", "signal onScreen"]);
+      expect(await theirs("Nein, lass das", meaning, true)).toEqual([]);
+    }
+    expect(await theirs("Moment", "stop")).toEqual(["silence"]);
+    expect(await theirs("Das Foyer", "message")).toEqual(["silence", "add Das Foyer", "signal onScreen"]);
+    expect(await theirs("Brich alles ab", "cancel")).toEqual(["silence", "stopTurn"]);
+  });
+
+  it("says so when the answer was not taken", async () => {
+    const t = await waiting(BY_SPEECH, { interpret: "approve" });
+    t.state.answerTaken = false;
+    await t.say("Freigeben");
+    expect(t.log.slice(-2)).toEqual(["approval p1: approve", "signal failed"]);
   });
 });
 

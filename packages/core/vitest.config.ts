@@ -5,6 +5,8 @@ export default defineConfig({
     globals: true,
     environment: "node",
     include: ["src/**/*.test.ts"],
+    // Gives the run one temp folder of its own and removes it, with whatever the tests left in it.
+    globalSetup: ["src/tests/vitest.global-setup.ts"],
     // Redirects the default audit-log destination to a temp dir so unisolated
     // tests stop appending to the repo's own .starlingai/audit.jsonl, deletes
     // ambient service URLs (model, Laya, Redis, Postgres, ...) and refuses

@@ -53,6 +53,8 @@ afterEach(async () => {
   servers.length = 0;
   const session = await import("../agent/session.js");
   for (const active of session.getAllSessions()) session.endSession(active.id);
+  // On disk before the next gateway reads the store: on a busy machine it found them there still.
+  await session.flushSessionStore();
   await (await import("../audit/logger.js")).flushAuditLog();
   (await import("../config/loader.js")).resetConfigForTests();
   (await import("../gateway/auth.js")).resetAuthStateForTests();

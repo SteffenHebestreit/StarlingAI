@@ -13,9 +13,10 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Context } from "hono";
 import { getConfig } from "../config/loader.js";
+import { holdsRedactionMark } from "../config/credential-fields.js";
 import { getEffectiveChannelConfig } from "../credentials/channels.js";
 import { listPairedSenders, pairSender } from "../credentials/pairings.js";
-import { checkChannelIngress, checkDmPolicy, resolveToken, getOrCreateChannelSession, deleteChannelSession, recordChannelSenderRefused, runChannelTurn } from "./base.js";
+import { checkChannelIngress, checkDmPolicy, logPairingCode, PAIRING_REQUIRED, resolveToken, getOrCreateChannelSession, deleteChannelSession, recordChannelSenderRefused, runChannelTurn } from "./base.js";
 import { dispatchChannelTriggeredJob } from "./job-triggers.js";
 import { setChannelHealthCheck, setChannelRunning, setChannelStopped } from "./registry.js";
 import { childLogger } from "../logger.js";
@@ -43,7 +44,9 @@ function isReplay(messageId: string): boolean {
   return false;
 }
 
+/** The mark of a cut-out secret in the app secret's place is public and lets nobody in. */
 export function verifyWhatsappSignature(appSecret: string, rawBody: string, signature: string): boolean {
+  if (holdsRedactionMark(appSecret)) return false;
   const expected = `sha256=${createHmac("sha256", appSecret).update(rawBody).digest("hex")}`;
   try {
     return timingSafeEqual(Buffer.from(expected), Buffer.from(signature));
@@ -83,7 +86,7 @@ export function handleWhatsappVerify(c: Context): Response {
   const mode = c.req.query("hub.mode");
   const token = c.req.query("hub.verify_token");
   const challenge = c.req.query("hub.challenge");
-  if (mode === "subscribe" && token === verifyToken) {
+  if (mode === "subscribe" && token === verifyToken && !holdsRedactionMark(verifyToken)) {
     return c.text(challenge ?? "");
   }
   return c.text("Forbidden", 403);
@@ -144,7 +147,7 @@ export async function handleWhatsappEvent(c: Context): Promise<Response> {
               await waSend(accessToken, phoneNumberId, senderId, "Invalid pairing code.");
             }
           } else {
-            await waSend(accessToken, phoneNumberId, senderId, `Send: /pair ${PAIRING_CODE} to authorize this bot.`);
+            await waSend(accessToken, phoneNumberId, senderId, PAIRING_REQUIRED);
           }
           continue;
         }
@@ -201,5 +204,6 @@ export function startWhatsappChannel(): void {
     }
     return { healthy: true };
   });
-  log.info(`WhatsApp channel active — pairing code: ${PAIRING_CODE}`);
+  log.info("WhatsApp channel active");
+  logPairingCode("WhatsApp", waConfig, PAIRING_CODE);
 }

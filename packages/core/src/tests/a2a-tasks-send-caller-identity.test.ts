@@ -125,6 +125,19 @@ describe("tasks/send and the account behind its token", () => {
     expect(runs[0]!.userId).toBe("alice");
   });
 
+  // The mark stands in this repository: written into the config in the token's place by an agent that
+  // read the file, it let in anybody who tried it.
+  it("refuses a caller who holds the mark of a cut-out secret, where it took the shared bearer's place", async () => {
+    const mark = "[REDACTED:secret]";
+    await deployment(true, { inboundBearerToken: mark });
+
+    const { status, answer } = await send(mark);
+
+    expect(status).toBe(401);
+    expect(answer.error?.code).toBe(A2A_ERROR.UNAUTHORIZED.code);
+    expect(runs).toHaveLength(0);
+  });
+
   it("with one operator, accepts any signed token, as before", async () => {
     await deployment(false);
 

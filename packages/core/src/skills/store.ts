@@ -445,7 +445,7 @@ export function patchSkill(workspacePath: string, slug: string, input: PatchSkil
 
   const next = input.replaceAll === true
     ? raw.split(input.oldString).join(input.newString)
-    : raw.replace(input.oldString, input.newString);
+    : raw.replace(input.oldString, () => input.newString); // a function: a "$$" in the new text stays as it is
   assertNoCredential(`${next}\n${input.summary ?? ""}`);
 
   if (input.filePath) {

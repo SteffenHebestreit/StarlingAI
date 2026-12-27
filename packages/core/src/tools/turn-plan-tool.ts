@@ -19,6 +19,7 @@ import { orchestratorTurnChangeState } from "../agent/turn-change-request.js";
 import { getPerTurnToolCallLimit } from "../agent/delegation-response-collapse.js";
 import { turnSteeringManager } from "../agent/turn-steering.js";
 import { namedFiles } from "../agent/steering-checkpoint.js";
+import { whilePersonDecides } from "../agent/user-input-broker.js";
 import { deliverableParameterSchema } from "./delegation-artifact-classification.js";
 
 const log = childLogger("tool:record_plan");
@@ -318,7 +319,8 @@ async function maybeRequestPlanApproval(plan: TurnPlan, ctx: ToolContext, width:
   if (!planApproval || (plan.riskTier !== "high" && !plan.wide)) return null;
 
   // No approval channel (e.g. autonomous scene) — proceed rather than block.
-  if (!ctx.approvalCallback) return null;
+  const { approvalCallback } = ctx;
+  if (!approvalCallback) return null;
 
   logAudit("plan_approval_requested", {
     agentName: ctx.currentAgentName ?? "main",
@@ -330,21 +332,25 @@ async function maybeRequestPlanApproval(plan: TurnPlan, ctx: ToolContext, width:
 
   let approved: boolean;
   try {
-    approved = await ctx.approvalCallback("record_plan", {
+    approved = await whilePersonDecides(ctx, (stopped) => approvalCallback("record_plan", {
       summary: "Approve this plan before the swarm executes it?",
       riskTier: plan.riskTier,
       wide: plan.wide,
       plan: renderTurnPlan(plan),
-    });
+    }, { humanInLoopStep: false, signal: stopped }));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const timedOut = /timed out/i.test(message);
-    logAudit("plan_approval_resolved", { outcome: timedOut ? "timeout" : "denied" }, { sessionId: ctx.sessionId, severity: "warn" });
+    // The run was stopped while the plan waited: nobody said no to it.
+    const withdrawn = /was withdrawn/i.test(message);
+    logAudit("plan_approval_resolved", { outcome: timedOut ? "timeout" : withdrawn ? "cancelled" : "denied" }, { sessionId: ctx.sessionId, severity: "warn" });
     return {
       success: true,
       output: timedOut
         ? "Plan approval timed out. I have NOT executed this high-stakes plan. Tell me to proceed as-is, or what to change, and I will continue."
-        : "The operator did not approve this plan, so I have NOT executed it. Revise it to address their concern, or ask the user what to change before proceeding.",
+        : withdrawn
+          ? "The run was stopped before the operator decided on this plan, so I have NOT executed it."
+          : "The operator did not approve this plan, so I have NOT executed it. Revise it to address their concern, or ask the user what to change before proceeding.",
       metadata: { approved: false, timedOut },
     };
   }

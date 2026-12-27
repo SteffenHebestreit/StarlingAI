@@ -16,9 +16,17 @@ export function sha256(value: unknown): string {
   return createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
 }
 
-/** The prompts a run starts from, as one hash. */
-export function harnessFingerprint(prompts: Record<string, string>): string {
-  return sha256(Object.keys(prompts).sort().map((key) => [key, prompts[key]]));
+/**
+ * The prompts a run starts from, as one hash. The main assistant's instruction sections that are on
+ * (agent/custom-instruction-sections.ts) belong to them: no arm edits them, as a candidate replaces
+ * customInstructions only, and every arm runs with them. With none on, the hash is the one a run
+ * recorded before sections existed.
+ */
+export function harnessFingerprint(prompts: Record<string, string>, sections: readonly { id: string; text: string }[] = []): string {
+  const keyed = sections.length > 0
+    ? { ...prompts, "@mainAssistantSections": JSON.stringify(sections.map(({ id, text }) => [id, text])) }
+    : prompts;
+  return sha256(Object.keys(keyed).sort().map((key) => [key, keyed[key]]));
 }
 
 /** The id of the run an --out directory holds, so a run that goes on with it keeps that id. */

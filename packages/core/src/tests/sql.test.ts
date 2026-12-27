@@ -13,6 +13,8 @@ const { query } = vi.hoisted(() => ({
 }));
 class FakePool {
   query = query;
+  // A real pg Pool is an EventEmitter; the tool listens for errors of its connection.
+  on() { return this; }
   async end() {}
 }
 vi.mock("pg", () => ({ default: { Pool: FakePool } }));

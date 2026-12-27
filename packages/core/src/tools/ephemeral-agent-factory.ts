@@ -82,7 +82,6 @@ const GRANTABLE_TOOLS = new Set([
   "mcp__playwright__browser_type", "mcp__playwright__browser_snapshot",
   "mcp__playwright__browser_screenshot",
   "mcp__code_sandbox__run_js", "mcp__code_sandbox__run_ts",
-  "mcp__filesystem__read_file", "mcp__filesystem__list_directory",
   "computer_session_start", "computer_session_attach", "computer_session_stop",
   "computer_list_nodes", "computer_snapshot", "computer_click", "computer_type", "computer_hotkey",
   "computer_scroll", "computer_list_windows", "computer_focus_window",

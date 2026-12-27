@@ -220,6 +220,15 @@ export function markAwaitingApproval(id: string, approvalId: string): void {
   recordActivity(id);
 }
 
+/** The submission ended with no decision: the tool can be changed, tested and submitted again. */
+export function markReopened(id: string): void {
+  const session = _sessions.get(id);
+  if (!session) return;
+  session.status = "testing";
+  delete session.approvalId;
+  recordActivity(id);
+}
+
 export function markApproved(id: string): void {
   const session = _sessions.get(id);
   if (!session) return;

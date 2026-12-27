@@ -12,7 +12,7 @@
 <div class="layout">
   <aside class="sidebar">
     <div class="sidebar-logo">
-      <img class="logo-icon logo-icon-image" src="../../assets/brand/swarmLogo.svg" alt="StarlingAI logo" />
+      <img class="logo-icon logo-icon-image" src="../assets/swarmLogo.svg" alt="StarlingAI logo" />
       <a href="../index.html">StarlingAI</a>
     </div>
     <nav class="sidebar-nav">
@@ -26,7 +26,9 @@
         <a class="nav-link" href="../agents.html"><span class="nav-icon">🤖</span> Agents</a>
         <a class="nav-link" href="../scenes.html"><span class="nav-icon">🎬</span> Scenes</a>
         <a class="nav-link" href="../multimodal.html"><span class="nav-icon">🎙️</span> Multimodal</a>
+        <a class="nav-link" href="../document-rag.html"><span class="nav-icon">📚</span> Document RAG</a>
         <a class="nav-link" href="../pentest.html"><span class="nav-icon">🔐</span> Pentest</a>
+        <a class="nav-link" href="../avatar.html"><span class="nav-icon">🙂</span> Avatar</a>
       </div>
       <div class="nav-section">
         <div class="nav-section-title">Channels</div>
@@ -112,11 +114,19 @@
               <pre><code>TELEGRAM_BOT_TOKEN=123456789:AAF-YourActualTokenHere</code></pre>
             </div>
 
-            <p>Then restart the gateway to pick up the change:</p>
+            <p>
+              Then start the stack again the way you usually do. A mere restart of the container would keep the
+              old <code>.env</code>:
+            </p>
             <div class="code-block">
               <div class="code-block-header"><span class="code-lang">bash</span><button class="copy-btn">Copy</button></div>
-              <pre><code>docker compose restart gateway</code></pre>
+              <pre><code>pnpm sai start</code></pre>
             </div>
+
+            <p>
+              The token alone switches the bot on, and it answers everybody who finds it until you have entered
+              in step 3 who may write to it.
+            </p>
 
             <button class="step-mark-btn">Mark as done</button>
           </div>
@@ -133,7 +143,10 @@
               <li>Open <a href="http://localhost:3001" target="_blank" rel="noopener">http://localhost:3001</a></li>
               <li>Go to <strong>Settings → Channels → Telegram</strong></li>
               <li>Toggle the channel <strong>On</strong></li>
-              <li>Set your preferred <code>dmPolicy</code> (default: <code>pairing</code>)</li>
+              <li>
+                Enter your numeric user ID under <strong>Allowed User IDs</strong> (step 4 says where to find it).
+                Leave the field empty only if everybody may write to the bot
+              </li>
               <li>Click <strong>Save</strong></li>
             </ol>
 
@@ -151,25 +164,36 @@
           <div class="step-line"></div>
           <div class="step-number">4</div>
           <div class="step-body">
-            <div class="step-title">Optional: restrict to your user ID <span class="step-done-badge">Done</span></div>
+            <div class="step-title">Restrict to your user ID <span class="step-done-badge">Done</span></div>
 
             <p>
-              If you want only yourself (or a specific list of people) to message the bot,
-              use <code>allowlist</code> policy and add your Telegram user ID.
+              The list of allowed users is the only lock this channel has: there is no <code>dmPolicy</code> and
+              no pairing for Telegram. If you want only yourself (or a specific list of people) to message the
+              bot, the user IDs have to stand in it. With an empty list the bot answers everybody.
             </p>
 
             <h3>Find your Telegram user ID</h3>
             <p>Message <strong>@userinfobot</strong> on Telegram — it replies with your numeric user ID.</p>
 
-            <h3>Add to config</h3>
+            <h3>Enter it in the dashboard</h3>
+            <p>
+              Open <strong>Settings → Channels → Telegram</strong>, put the ID into
+              <strong>Allowed User IDs</strong> (several with commas between them) and click <strong>Save</strong>.
+            </p>
+
+            <h3>Or in your config</h3>
+            <p>
+              This works only as long as you have not saved the channel in the dashboard: <strong>Save</strong>
+              keeps a copy of all settings, and from then on that copy counts and not the configuration file.
+              The IDs are numbers and stand without quotation marks:
+            </p>
             <div class="code-block">
               <div class="code-block-header"><span class="code-lang">json</span><button class="copy-btn">Copy</button></div>
               <pre><code>{
   "channels": {
     "telegram": {
       "enabled": true,
-      "dmPolicy": "allowlist",
-      "allowedUsers": ["123456789"]
+      "allowedUserIds": [123456789]
     }
   }
 }</code></pre>
@@ -189,26 +213,25 @@
               <li>Open Telegram and search for your bot username (e.g. <code>@mystarlingai_bot</code>)</li>
               <li>Send <code>/start</code></li>
               <li>The bot should reply with a welcome message</li>
-              <li>If using pairing mode: it will tell you to run <code>/pair CODE</code></li>
+              <li>
+                If it replies <em>"Unauthorized. This bot is private."</em>, your ID is not in the list: compare
+                the entry with the number from @userinfobot
+              </li>
             </ol>
 
             <div class="callout">
               <div class="callout-icon">🔑</div>
               <div class="callout-body">
-                <strong>Pairing mode:</strong> on first message the bot asks you to authorize.
-                Find your pairing code in the gateway logs:
-                <div class="code-block" style="margin-top:.5rem;">
-                  <div class="code-block-header"><span class="code-lang">bash</span><button class="copy-btn">Copy</button></div>
-                  <pre><code>docker compose logs gateway | grep "Pairing code"</code></pre>
-                </div>
-                Then send <code>/pair YOUR_CODE</code> in the Telegram chat. You're now authorized permanently.
+                <strong>Is it closed to others?</strong> Send <code>/start</code> from another Telegram account.
+                A bot with a list of allowed users answers <em>"Unauthorized. This bot is private."</em> If it
+                greets that account, it answers everybody: look at step 4 again.
               </div>
             </div>
 
             <div class="callout success">
               <div class="callout-icon">✅</div>
               <div class="callout-body">
-                Once paired, send any message to test agent routing. Try: <em>"What is the capital of France?"</em>
+                Then send any message to test agent routing. Try: <em>"What is the capital of France?"</em>
                 — the summarizer or researcher agent should respond within a few seconds.
               </div>
             </div>

@@ -34,11 +34,14 @@ import { registerAccountRoutes } from "./account-routes.js";
 import { registerAccountMigrationRoutes } from "./account-migration-routes.js";
 import { registerSecurityConfigRoutes } from "./security-config-routes.js";
 import { registerVoiceRoutes } from "./voice-routes.js";
+import { registerAvatarRoutes } from "./avatar-routes.js";
 import { registerCheckpointRoutes } from "./checkpoint-routes.js";
 import { mountFederationRoutes } from "./federation-router.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { handleFederationDelegateStream } from "./federation-stream.js";
+import { refuseRequestTarget, refuseUpgradeTarget, routableRequestUrl } from "./request-target.js";
 import { RpcConnection, steerChatTurn } from "./rpc.js";
+import { turnPrompts } from "./turn-prompts.js";
 import { probeDockerReachability } from "../agent/container-runner.js";
 import {
   buildSessionAuditMarkdownDetached,
@@ -90,7 +93,6 @@ import { getAgentMessageBacklog, readAllFacts } from "../swarm/memory.js";
 import { deriveSharedSessionId } from "../tools/memory.js";
 import { userWorkspaceRoot } from "../tools/workspace-path.js";
 import { turnSteeringManager } from "../agent/turn-steering.js";
-import { userInputBroker } from "../agent/user-input-broker.js";
 import { getLoadedDynamicTools, listPromotionCandidates, approvePromotion, rejectPromotion, getDynamicToolStats } from "../tools/dynamic-tools.js";
 import { listCapabilityGaps } from "../agent/self-improve.js";
 import { getWardenAlerts } from "../agent/warden.js";
@@ -100,9 +102,13 @@ import { callerMayUseBrowserSession, callerMayUseSession, visibleSessionsFor } f
 import { checkMultimodalConfigSave, mergeMultimodalConfigUpdate } from "./multimodal-config-merge.js";
 import {
   agentModelSecretDestinations,
+  documentRagSecretDestinations,
   maskConfigSecrets,
+  maskCredentialValues,
   modelEndpointSecretDestinations,
+  refuseMovedMcpHeaders,
   refuseMovedSecrets,
+  resolveCredentialPlaceholders,
   resolveSecretPlaceholders,
 } from "./config-secrets.js";
 import { secretEndpointContext } from "./secret-endpoint-context.js";
@@ -1205,6 +1211,11 @@ export function createGateway() {
   //
   // Mutating routes inherit the existing operator-only RBAC middleware
   // mounted at the top of /api/*; no extra role check required here.
+  //
+  // The list is open to every signed-in account, so a server's environment and header values,
+  // where its keys belong, go out masked (config-secrets.ts maskCredentialValues), and a mask sent
+  // back on a POST or PATCH stands for the value stored at the same place. A stored header value
+  // stays with its url: a save that moves the url types it in again.
 
   app.get("/api/mcp/servers", async (c) => {
     const token = extractBearerToken(c.req.header("Authorization"));
@@ -1216,7 +1227,7 @@ export function createGateway() {
       const conn = connections.get(id);
       return {
         id,
-        config: cfg,
+        config: maskCredentialValues(cfg, ["mcp", "servers", id]),
         status: conn ? "connected" : (cfg.autoStart ? "disconnected" : "disabled"),
         toolCount: conn?.tools.length ?? 0,
         tools: conn?.tools.map((t) => ({ name: t.name, description: t.description })) ?? [],
@@ -1240,16 +1251,26 @@ export function createGateway() {
       return c.json({ error: "id is required and must match /^[a-z0-9_-]+$/i" }, 400);
     }
 
+    // A whole server sent again under its id, as the list showed it: each mask stands for the value stored there.
+    const stored = getConfig().mcp.servers?.[id];
+    let config: unknown;
+    try {
+      config = resolveCredentialPlaceholders(body.config, stored, ["mcp", "servers", id]);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
     const { McpServerConfigSchema } = await import("../config/schema.js");
-    const parsed = McpServerConfigSchema.safeParse(body.config);
+    const parsed = McpServerConfigSchema.safeParse(config);
     if (!parsed.success) {
       return c.json({ error: "Invalid MCP server config", issues: parsed.error.issues }, 400);
     }
+    const moved = refuseMovedMcpHeaders(body.config, stored, parsed.data);
+    if (!moved.ok) return c.json({ error: moved.error, details: { field: moved.field } }, 400);
 
     updateConfig((raw) => {
       const mcp = (raw["mcp"] ??= {}) as Record<string, unknown>;
       const servers = (mcp["servers"] ??= {}) as Record<string, unknown>;
-      servers[id] = body.config as Record<string, unknown>;
+      servers[id] = config as Record<string, unknown>;
     });
 
     const { syncMcpServers } = await import("../mcp/registry.js");
@@ -1285,12 +1306,21 @@ export function createGateway() {
       return c.json({ error: "Invalid JSON body" }, 400);
     }
 
-    const merged = { ...existing, ...patch };
+    // Shallow, as before (an `env` or `headers` in the patch replaces the stored map), with each mask
+    // in it restored from the value stored at its place, key by key.
+    let merged: Record<string, unknown>;
+    try {
+      merged = { ...existing, ...(resolveCredentialPlaceholders(patch, existing, ["mcp", "servers", id]) as Record<string, unknown>) };
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
     const { McpServerConfigSchema } = await import("../config/schema.js");
     const parsed = McpServerConfigSchema.safeParse(merged);
     if (!parsed.success) {
       return c.json({ error: "Invalid MCP server config", issues: parsed.error.issues }, 400);
     }
+    const moved = refuseMovedMcpHeaders(patch, existing, parsed.data);
+    if (!moved.ok) return c.json({ error: moved.error, details: { field: moved.field } }, 400);
 
     updateConfig((raw) => {
       const mcp = (raw["mcp"] ??= {}) as Record<string, unknown>;
@@ -1919,12 +1949,12 @@ export function createGateway() {
     }
   });
 
-  // GET /api/retrieval/document-rag/config — current document-RAG (engram) settings
+  // GET /api/retrieval/document-rag/config — current document-RAG (engram) settings, the key masked
   // PUT /api/retrieval/document-rag/config — validate + persist the documentRag section
   app.get("/api/retrieval/document-rag/config", async (c) => {
     const token = extractBearerToken(c.req.header("Authorization"));
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
-    return c.json({ documentRag: getConfig().retrieval.documentRag });
+    return c.json({ documentRag: maskConfigSecrets(getConfig().retrieval.documentRag) });
   });
 
   app.put("/api/retrieval/document-rag/config", async (c) => {
@@ -1938,8 +1968,16 @@ export function createGateway() {
       return c.json({ error: "Invalid JSON body" }, 400);
     }
     if (body.documentRag === undefined) return c.json({ error: "Provide documentRag" }, 400);
-    const parsed = DocumentRagSchema.safeParse(body.documentRag);
+    // A field the body leaves out keeps its value: the page sends the fields it shows, and the save
+    // put the engram address back to its default and dropped the key with every other one.
+    const current = getConfig().retrieval.documentRag;
+    const received = resolveSecretPlaceholders(body.documentRag, current);
+    const parsed = DocumentRagSchema.safeParse(
+      received && typeof received === "object" && !Array.isArray(received) ? { ...current, ...received } : received,
+    );
     if (!parsed.success) return c.json({ error: "Invalid documentRag configuration", details: parsed.error.flatten() }, 400);
+    const moved = refuseMovedSecrets(documentRagSecretDestinations, body.documentRag, current, parsed.data);
+    if (!moved.ok) return c.json({ error: moved.error, details: { field: moved.field } }, 400);
 
     try {
       const updated = updateConfig((raw) => {
@@ -1947,7 +1985,7 @@ export function createGateway() {
         retrieval["documentRag"] = parsed.data;
         raw["retrieval"] = retrieval;
       });
-      return c.json({ documentRag: updated.retrieval.documentRag });
+      return c.json({ documentRag: maskConfigSecrets(updated.retrieval.documentRag) });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
     }
@@ -3091,11 +3129,9 @@ export function createGateway() {
     // know, so it can stop showing a "cancelling…" state that will never resolve.
     const active = turnSteeringManager.isTurnActive(sessionId);
     const actor = caller?.username ?? "user";
-    // A question the turn is waiting on closes with the stop, on both paths: graceful would
-    // otherwise leave the tool parked on it until its own deadline, and the card open.
-    userInputBroker.stopRoot(sessionId);
 
     if (force) {
+      turnPrompts.stopSession(sessionId);
       const { requestDistributedSessionCancel } = await import("../swarm/control.js");
       const { commandId, abortedLocally } = await requestDistributedSessionCancel(sessionId, {
         reason: "user_cancel", actor,
@@ -3111,6 +3147,9 @@ export function createGateway() {
 
   // ── Voice conversation: what was said over the assistant, and how long an exchange took ─────
   registerVoiceRoutes(app);
+
+  // ── The avatar that an interface of one's own can show in place of the orb ─────
+  registerAvatarRoutes(app);
 
   // ── Site credentials + guardrails config routes — extracted to ./security-config-routes.ts ──
   registerSecurityConfigRoutes(app);
@@ -3419,11 +3458,15 @@ export function createGateway() {
   // DELETE /api/scenes/:name     — delete a scene from the store (config scenes are read-only)
   // POST   /api/scenes/:name/run — trigger a scene; auth via Bearer token OR
   //                                ?key=<webhookKey> / X-Scene-Key header
+  //
+  // The lists are open to every signed-in account, and a webhook key alone runs its scene or job
+  // without a token: it goes out masked (config-secrets.ts maskCredentialValues), and a mask sent
+  // back on a save stands for the key stored for that scene or job, as the settings do.
 
   app.get("/api/scenes", async (c) => {
     const token = extractBearerToken(c.req.header("Authorization"));
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
-    return c.json(listAllScenes());
+    return c.json(listAllScenes().map((scene) => maskCredentialValues(scene, ["scenes", scene.name])));
   });
 
   app.post("/api/scenes/:name", async (c) => {
@@ -3439,6 +3482,12 @@ export function createGateway() {
     let body: Record<string, unknown>;
     try { body = await c.req.json<Record<string, unknown>>(); } catch {
       return c.json({ error: "Invalid JSON body" }, 400);
+    }
+    // The list served the key masked: a mask stands for the key stored for this scene, or for none.
+    try {
+      body = resolveCredentialPlaceholders(body, existing, ["scenes", name]) as Record<string, unknown>;
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
     const description = String(body["description"] ?? "").trim();
     const task = String(body["task"] ?? "").trim();
@@ -3561,7 +3610,7 @@ export function createGateway() {
   app.get("/api/jobs", async (c) => {
     const token = extractBearerToken(c.req.header("Authorization"));
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
-    return c.json(listJobDefinitions());
+    return c.json(listJobDefinitions().map((job) => maskCredentialValues(job, ["jobs", job.name])));
   });
 
   app.post("/api/jobs/:name", async (c) => {
@@ -3580,7 +3629,9 @@ export function createGateway() {
     }
 
     try {
-      const input = JobConfigSchema.parse(body);
+      // The list served each trigger's key masked: a mask names its key by a code, and one that names
+      // no stored key is refused (resolveCredentialPlaceholders).
+      const input = JobConfigSchema.parse(resolveCredentialPlaceholders(body, existing, ["jobs", name]));
       saveJobDefinition(name, input);
       syncConfiguredJobTriggers(turnTimeoutMs);
       return c.json({ ok: true, name });
@@ -4041,7 +4092,16 @@ export function createGateway() {
 
   // ── HTTP server with WS upgrade ──────────────────────────────────────────
   const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    const requestUrl = new URL(req.url ?? "/", "http://localhost");
+    // ── A target read differently than it was sent ───────────────────────────
+    // Every handler below, Hono included, routes on this URL. A path outside /api's routes whose
+    // reading differs from the path as sent (a backslash, "//" at the start, a dot segment) is
+    // refused before any of them, as is a target that does not read as a URL at all
+    // (gateway/request-target.ts).
+    const requestUrl = routableRequestUrl(req.url);
+    if (!requestUrl) {
+      refuseRequestTarget(req, res);
+      return;
+    }
     const pathname = requestUrl.pathname;
 
     // ── Federation streaming delegate ────────────────────────────────────────
@@ -4323,13 +4383,21 @@ export function createGateway() {
     res.once("close", () => {
       if (!res.writableFinished) hangUp.abort();
     });
-    const honoReq = new Request(requestUrl, {
-      method,
-      headers: forwardedHeaders,
-      body: bodyless ? undefined : Readable.toWeb(req),
-      duplex: bodyless ? undefined : "half",
-      signal: hangUp.signal,
-    } as RequestInit & { duplex?: "half" });
+    let honoReq: Request;
+    try {
+      honoReq = new Request(requestUrl, {
+        method,
+        headers: forwardedHeaders,
+        body: bodyless ? undefined : Readable.toWeb(req),
+        duplex: bodyless ? undefined : "half",
+        signal: hangUp.signal,
+      } as RequestInit & { duplex?: "half" });
+    } catch {
+      // No Request can be built on it, as for TRACE, which fetch forbids. Thrown here, it left the
+      // client waiting on an open connection.
+      refuseRequestTarget(req, res);
+      return;
+    }
     // A body the handler answered without reading is dropped after the reply, within bounds, so the
     // keep-alive connection can carry the client's next request (./unread-body.ts).
     if (!bodyless) res.once("finish", () => discardUnreadBody(req));
@@ -4452,15 +4520,14 @@ export function createGateway() {
   // surface (browsers can't set headers on a WS handshake, so the token rides in
   // ?token=). Unknown paths are rejected so stray upgrades don't hang.
   httpServer.on("upgrade", async (req, socket, head) => {
-    const url = new URL(req.url ?? "/", "http://localhost");
-    const pathname = url.pathname;
+    const url = routableRequestUrl(req.url);
 
     // Node takes its own error listener off the socket before it emits "upgrade", and ws adds one
     // only inside handleUpgrade. The checks below await (the caller's token, the stores), and a
     // client that reset the connection meanwhile raised an "error" with no listener: an uncaught
     // exception, which shuts the gateway down. This covers the socket until it is handed over.
     const onSocketError = (err: Error) => {
-      log.debug({ err, path: pathname }, "WebSocket upgrade socket failed before its handshake");
+      log.debug({ err, path: url?.pathname }, "WebSocket upgrade socket failed before its handshake");
       socket.destroy();
     };
     socket.on("error", onSocketError);
@@ -4469,6 +4536,15 @@ export function createGateway() {
       socket.off("error", onSocketError);
       server.handleUpgrade(req, socket, head, done);
     };
+
+    // Every upgrade surface lies outside /api's routes, so a target read differently than it was
+    // sent never reaches one: it is refused before the handshake, as is one that does not read as a
+    // URL at all (gateway/request-target.ts).
+    if (!url) {
+      refuseUpgradeTarget(socket);
+      return;
+    }
+    const pathname = url.pathname;
 
     if (pathname === "/ws") {
       // A route policy for GET /ws (raw-policy-gate.ts). A browser sees only the close code of a

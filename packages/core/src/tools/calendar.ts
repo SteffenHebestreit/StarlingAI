@@ -1,5 +1,9 @@
+import type { SpokenApproval } from "../guardrails/spoken-approval.js";
 import { registerTool, type ToolResult } from "./registry.js";
-import { callMailService, formatMailServiceError, ok, fail } from "./mail-service-client.js";
+import { callMailService, formatMailServiceError, mailIdentityHeaders, ok, fail } from "./mail-service-client.js";
+import { currentIdentity } from "../runtime/request-context.js";
+
+type CalendarInfo = { url: string; displayName: string; description: string; color?: string };
 
 // ─── calendar_list_calendars ───────────────────────────────────────────────────
 
@@ -19,11 +23,11 @@ registerTool({
     const accountId = String(args["accountId"] ?? "").trim();
     if (!accountId) return fail("accountId is required");
 
-    type CalendarInfo = { url: string; displayName: string; description: string; color?: string };
     const response = await callMailService<CalendarInfo[]>(`/api/calendar/${encodeURIComponent(accountId)}/calendars`);
     if (response.status >= 400) return fail(formatMailServiceError(response));
 
     const calendars = response.body ?? [];
+    rememberNames(accountId, calendars);
     if (calendars.length === 0) return ok("No calendars found.", { accountId, calendars });
 
     const output = calendars.map((cal) =>
@@ -89,6 +93,78 @@ registerTool({
 
 // ─── calendar_create_event ────────────────────────────────────────────────────
 
+/** What an entry may consist of to be approved by voice. */
+const EVENT_ARGS_FOR_THE_EAR = new Set(["accountId", "calendarUrl", "title", "start", "end", "allDay", "location", "description"]);
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+/** The mail service reads a time without an offset in its own zone, which is not the one the person would hear. */
+const WITH_OFFSET = /T.*(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+/** The person is waiting for the question: a calendar whose name takes longer than this is approved on the screen. */
+const NAME_LIMIT_MS = 3_000;
+const NAMES_KEPT_MS = 10 * 60_000;
+const MAX_NAMES = 200;
+/** What the calendars listed lately are called: the model lists them just before it makes an entry, and asking again takes a second or two. */
+const names = new Map<string, { name: string; at: number }>();
+const sameUrl = (url: string): string => url.trim().replace(/\/+$/, "").toLowerCase();
+const nameKey = (accountId: string, url: string): string => JSON.stringify([mailIdentityHeaders(currentIdentity()), accountId, sameUrl(url)]);
+
+function rememberNames(accountId: string, calendars: CalendarInfo[]): void {
+  const nameOf = ({ displayName }: CalendarInfo): string => displayName.trim();
+  for (const calendar of calendars) {
+    const key = nameKey(accountId, calendar.url), name = nameOf(calendar);
+    // A name that two of them have tells nobody which one it is.
+    const shared = calendars.some((other) => other !== calendar && nameOf(other).toLowerCase() === name.toLowerCase());
+    names.delete(key);
+    names.set(key, { name: shared ? "" : name, at: Date.now() });
+  }
+  while (names.size > MAX_NAMES) names.delete(names.keys().next().value!);
+}
+
+/** What the person calls the calendar, with its account when they have several; undefined when that cannot be told. */
+async function calendarForTheEar(accountId: string, calendarUrl: string): Promise<{ calendar: string; account?: string } | undefined> {
+  const nameOf = async (): Promise<string | undefined> => {
+    const known = names.get(nameKey(accountId, calendarUrl));
+    if (known && Date.now() - known.at < NAMES_KEPT_MS) return known.name;
+    const listed = await callMailService<CalendarInfo[]>(`/api/calendar/${encodeURIComponent(accountId)}/calendars`);
+    if (listed.status >= 400 || !Array.isArray(listed.body)) return undefined;
+    rememberNames(accountId, listed.body);
+    return names.get(nameKey(accountId, calendarUrl))?.name;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), NAME_LIMIT_MS); });
+  try {
+    const told = await Promise.race([Promise.all([nameOf(), callMailService<Array<{ id: string }>>("/api/accounts")]), late]);
+    if (!told) return undefined;
+    const [calendar, accounts] = told;
+    if (!calendar || accounts.status >= 400 || !Array.isArray(accounts.body)) return undefined;
+    return { calendar, ...(accounts.body.length > 1 ? { account: accountId } : {}) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * An entry a spoken yes may approve (guardrails/spoken-approval.ts): one that invites nobody, does not
+ * repeat, goes into a calendar that can be named, since others may read it, and whose times mean the
+ * same to the page as to the calendar.
+ */
+async function eventForTheEar(args: Record<string, unknown>): Promise<SpokenApproval | undefined> {
+  const empty = (value: unknown) => value === undefined || value === null || value === "" || value === false || (Array.isArray(value) && value.length === 0);
+  // Confirmed is what an entry is when nothing is said of it.
+  const usual = (name: string, value: unknown) => empty(value) || (name === "status" && String(value).trim().toUpperCase() === "CONFIRMED");
+  if (Object.entries(args).some(([name, value]) => !EVENT_ARGS_FOR_THE_EAR.has(name) && !usual(name, value))) return undefined;
+  const text = (name: string): string => (typeof args[name] === "string" ? (args[name] as string).trim() : "");
+  // Anything but a text would be written into the calendar without having been heard.
+  if (["title", "location", "description"].some((name) => !empty(args[name]) && typeof args[name] !== "string")) return undefined;
+  const allDay = args["allDay"] === true;
+  const [title, start, end, location, description] = [text("title"), text("start"), text("end"), text("location"), text("description")];
+  const readable = (time: string) => (allDay ? DATE_ONLY : WITH_OFFSET).test(time) && Number.isFinite(Date.parse(time));
+  if (!title || !readable(start) || !readable(end) || Date.parse(end) <= Date.parse(start)) return undefined;
+  const calendar = await calendarForTheEar(text("accountId"), text("calendarUrl"));
+  if (!calendar) return undefined;
+  return { kind: "event", ...calendar, title, start, end, allDay, ...(location ? { location } : {}), ...(description ? { description } : {}) };
+}
+
 registerTool({
   name: "calendar_create_event",
   description: "Create a new event in a CalDAV calendar. Returns the new event UID.",
@@ -110,6 +186,7 @@ registerTool({
     },
     required: ["accountId", "calendarUrl", "title", "start", "end"],
   },
+  spokenApproval: eventForTheEar,
 
   async execute(args: Record<string, unknown>): Promise<ToolResult> {
     const accountId = String(args["accountId"] ?? "").trim();

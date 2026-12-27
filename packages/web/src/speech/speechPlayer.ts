@@ -32,6 +32,8 @@ export interface PlaybackControls {
 }
 
 export interface PlayOptions {
+  /** What the clip says, for lips that form it (avatar/voiceMouth.ts). */
+  said?: { readonly text: string; readonly language: string };
   /** How long the clip is likely to be, for played() while it is still being made. */
   expectedSeconds?: number;
   /** Told how long the voice was silent, each time it goes on after having run out before its clip was made. */
@@ -381,6 +383,7 @@ export class SpeechPlayer {
           this.update(activity, { piece: index });
           let ranOut = false;
           const options: PlayOptions = {
+            said: { text: toSpokenForm(pieces[index]!, activity.language), language: activity.language },
             expectedSeconds: (lengthOf(pieces[index]!) * this.pace.seconds) / this.pace.chars,
             onSilence: (ms) => {
               ranOut = true;

@@ -24,6 +24,10 @@ vi.mock("pg", () => {
     async connect() {
       return new FakeClient();
     }
+    // A real pg Pool is an EventEmitter; the stores listen for errors of idle connections.
+    on() {
+      return this;
+    }
     async end() {}
   }
   return { default: { Pool: FakePool } };
@@ -49,13 +53,11 @@ describe("account_id in the job and mission tables", () => {
     const all = statements();
     expect(all).toContain("ALTER TABLE scene_jobs ADD COLUMN IF NOT EXISTS account_id TEXT");
     expect(all).toContain("CREATE INDEX IF NOT EXISTS idx_scene_jobs_account ON scene_jobs (account_id)");
-    // After the table exists, before the store serves anything.
+    // After the table exists.
     const created = all.findIndex((sql) => sql.startsWith("CREATE TABLE IF NOT EXISTS scene_jobs"));
     const added = all.indexOf("ALTER TABLE scene_jobs ADD COLUMN IF NOT EXISTS account_id TEXT");
-    const recovery = all.findIndex((sql) => sql.startsWith("UPDATE scene_jobs"));
     expect(created).toBeGreaterThanOrEqual(0);
     expect(added).toBeGreaterThan(created);
-    expect(recovery).toBeGreaterThan(added);
     await jobs.shutdownSceneJobStore();
   });
 

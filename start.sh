@@ -56,9 +56,17 @@ if [ ! -f .env ] || [ ! -f starlingai.json ]; then
   fi
 else
   ok "Already configured (.env present) — skipping setup"
-  # A service added since the setup needs its token, or it restarts without end.
-  docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/internal-tokens.mjs
 fi
+# On Linux an .env from a setup before v0.54.1 is root's, and nobody else can read it.
+if [ ! -r .env ]; then
+  docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/folder-owner.mjs
+fi
+if [ ! -r .env ]; then
+  warn "You cannot read .env: it belongs to another user, and so does this folder. Run this, then start again:  sudo chown \"$(id -un)\" .env"
+  exit 1
+fi
+# A service added since the setup needs its token, or it restarts without end.
+docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/internal-tokens.mjs
 
 # ── 4. Compose file stack (Ollama overlay + opt-in RAG/GPU) ───────────────────
 backend="$(sed -n 's/^SAI_MODEL_BACKEND=//p' .env | head -n1 | tr -d '[:space:]')"
@@ -90,11 +98,20 @@ fi
 
 # Host path for sandbox/sub-container bind mounts (mirrors scripts/sai.mjs).
 export SAI_WORKSPACE_MOUNT_SOURCE="$PWD"
+# The gateway runs no container with a folder from there (scripts/workspace-mount-warning.mjs).
+case "$PWD/" in
+  /etc/*|/root/*|/proc/*|/sys/*|/boot/*|/dev/*)
+    warn "This folder is in a system directory of the host ($PWD), and the gateway runs no container with a folder from there: every shell command, script, git call and served app fails. Move it out of /etc, /root, /proc, /sys, /boot and /dev." ;;
+esac
 
 # ── 5. Build + start ─────────────────────────────────────────────────────────
 section "Building and starting StarlingAI"
 printf "${gray}First run builds the images and can take several minutes. Later starts are fast.${reset}\n"
-docker compose "${compose_files[@]}" "${profile_args[@]}" up -d --build
+# The gateway starts these two itself, on demand, so `up` builds neither.
+docker compose "${compose_files[@]}" --profile build-only build agent-worker sandbox
+# profile_args is empty by default, and the Bash macOS ships (3.2) takes an empty list for an unset
+# variable, which `set -u` ends the script at.
+docker compose "${compose_files[@]}" ${profile_args[@]+"${profile_args[@]}"} up -d --build
 ok "All services are starting"
 
 # ── 6. Wait for the gateway to be healthy BEFORE opening the browser ─────────

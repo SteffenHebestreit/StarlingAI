@@ -4,8 +4,8 @@
  *
  * Runs inside a bare `node:22-alpine` container (no pnpm, no dependency
  * install) with the repo mounted, so the *only* host prerequisite is Docker.
- * It uses Node built-ins exclusively (its sibling modules master-key.mjs and
- * product.mjs do too).
+ * It uses Node built-ins exclusively (its sibling modules folder-owner.mjs,
+ * master-key.mjs and product.mjs do too).
  *
  * What it does:
  *   1. Generates the core secrets (JWT, master key, Postgres password); a
@@ -34,6 +34,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { homedir } from "node:os";
+import { handToFolderOwner } from "./folder-owner.mjs";
 import { decideMasterKey, findSealedStores, isPlaceholderSecret, keepReplacedKey, stateRoots } from "./master-key.mjs";
 import { PRODUCT } from "./product.mjs";
 
@@ -340,8 +341,13 @@ async function main() {
     // ── 3. optional chat channel ─────────────────────────────────────────────
     if (!NON_INTERACTIVE) {
       const wantTg = (await ask("Wire a Telegram bot now? Paste a bot token, or leave blank to skip")).trim();
-      if (wantTg) { env.TELEGRAM_BOT_TOKEN = wantTg; ok("Telegram channel wired."); }
-      else info("No chat channel wired — you can add Telegram/Slack/Discord later in the dashboard.");
+      if (wantTg) {
+        env.TELEGRAM_BOT_TOKEN = wantTg;
+        ok("Telegram channel wired.");
+        warn("The bot answers everybody who finds it until you enter who may write to it: in the dashboard under Settings → Channels → Telegram, field Allowed User IDs.");
+      } else {
+        info("No chat channel wired — you can add Telegram/Slack/Discord later in the dashboard.");
+      }
     }
 
     writeEnv(env);
@@ -369,6 +375,7 @@ async function main() {
     log(`Dashboard: ${CYAN}http://localhost:3001/?token=${token}${RESET}\n`);
   } finally {
     rl?.close();
+    handToFolderOwner(CWD);
   }
 }
 

@@ -19,7 +19,7 @@
  *    (the A→B→A cache), otherwise only when that tool's last executed call had the same arguments
  *    (the consecutive cache). A call no cache would answer executes, and its count starts over.
  *    Without this, a non-idempotent tool alternating between two targets read as a loop the
- *    shipped brake never sees.
+ *    shipped brake never sees. A failed call of RETRIED_SERVICE_CALLS is answered by neither.
  *  - ITERATIONS are the tool rows between two of the run's own model calls (rows with a tool list).
  *    An iteration whose calls were all refused, skipped in the log or answered with a cached failure
  *    is blocked; two in a row are the stop.
@@ -31,6 +31,8 @@
  *    load" when no call that ran in between brought back a tool + preview the run had not seen — the
  *    shipped loop compares the page's whole text, so a preview that matches over a page that changed
  *    further down counts as the same page here (toward refusing).
+ *  - A MAILBOX, A CALENDAR OR AN ADDRESS BOOK READ AGAIN (LIVE_SERVICE_READS) is counted like such a page,
+ *    and forgotten after a call that may have changed it: one of any tool that does more than read.
  *  - The SUPERVISOR is sampled at fixed 180 s windows from the run's start (the real one samples at
  *    the top of the first iteration past each window). A new result is an executed, successful call
  *    whose tool + preview the run had not seen; assistant output and reasoning are not in the tool
@@ -51,12 +53,15 @@ import {
 } from "./progress-verifier.js";
 import { truncateToolAuditText } from "./sub-agent-interruption.js";
 import { answerStaleAfterFileChange, UNREPORTED_FILE_CHANGE_TOOLS } from "./unreported-file-changes.js";
+import { LIVE_SERVICE_READS, RETRIED_SERVICE_CALLS } from "./live-service-reads.js";
+import { getToolTier, ToolTier } from "../guardrails/tool-tiers.js";
 
 /** Tools no cache ever answers, as in agent/sub-agent.ts (isLiveStateTool, NEVER_REPLAYED_TOOLS). */
 function neverReplayed(tool: string): boolean {
   const own = tool.replace(/^mcp__[a-z0-9_]+?__/i, "");
   return own.startsWith("browser_") || own.startsWith("computer_") || tool.startsWith("mcp__blender__")
-    || tool === "generate_image" || tool === "generate_video" || tool === "comfyui_run" || tool === "model3d_process";
+    || tool === "generate_image" || tool === "generate_video" || tool === "comfyui_run" || tool === "model3d_process"
+    || LIVE_SERVICE_READS.has(tool);
 }
 
 /** agent/sub-agent.ts IDEMPOTENT_TOOLS: the tools the A→B→A cache answers. A copy, because this module
@@ -246,13 +251,21 @@ function replayRefusals(run: RunRows, startMs: number): ReplayedRun["refusal"] {
   // Each tool's last EXECUTED arguments since the last write (lastToolCallSig in agent/sub-agent.ts):
   // what the consecutive cache compares a non-idempotent call with. Replays and refusals leave it.
   const lastExecutedArgs = new Map<string, string>();
-  // (tool, arguments) of a page loaded by its address -> identical loads since the last write that
-  // brought back the same preview, and the run's count of new results when the last one did.
+  // (tool, arguments) of a page loaded by its address, or of a mailbox, a calendar or an address book
+  // read -> identical calls since the last write that brought back the same preview, and the run's
+  // count of new results when the last one did.
   const pages = new Map<string, { calls: number; preview: string; answeredAt: number; answerChars: number; novelAt: number }>();
   // New results (tool + preview) among the calls that ran, as the shipped loop counts them.
   const seenOutcomes = new Set<string>();
   let novel = 0;
   const ran = (row: AuditRow, tool: string): void => {
+    // It may have changed a mailbox, a calendar or an address book, whether it succeeded or not: the
+    // next look at one is a new one.
+    if (getToolTier(tool).tier !== ToolTier.ZERO_READ_ONLY) {
+      for (const page of [...pages.keys()]) {
+        if (LIVE_SERVICE_READS.has(page.slice(0, page.indexOf("\u0000")))) pages.delete(page);
+      }
+    }
     if (row.data["success"] !== true) return;
     const outcome = `${tool}\u0000${preview(row)}`;
     if (seenOutcomes.has(outcome)) return;
@@ -290,14 +303,16 @@ function replayRefusals(run: RunRows, startMs: number): ReplayedRun["refusal"] {
       const args = row.data["args"];
       const argsJson = JSON.stringify(args ?? {});
       const key = `${tool}\u0000${argsJson}\u0000${String(row.data["success"])}\u0000${preview(row)}`;
-      const entry = neverReplayed(tool) ? undefined : counts.get(key);
+      const sentAgain = row.data["success"] !== true && RETRIED_SERVICE_CALLS.has(tool);
+      const entry = neverReplayed(tool) || sentAgain ? undefined : counts.get(key);
       // Would a cache answer it at all? The A→B→A cache for an idempotent tool, otherwise only the
       // consecutive one. A call no cache answers executes, and its count starts over.
       const cacheAnswers = entry !== undefined && (REPLAY_IDEMPOTENT_TOOLS.has(tool) || lastExecutedArgs.get(tool) === argsJson);
       // A page loaded again by its address, which no cache answers (progress-verifier.ts
       // callNamesAnAddress): the same page is its preview, "nothing new since" is the run's count of
-      // new results, unchanged since the last identical load.
-      if (!cacheAnswers && replayWebTool(tool) && callNamesAnAddress(args && typeof args === "object" ? args as Record<string, unknown> : undefined)) {
+      // new results, unchanged since the last identical load. The reads no cache answers the same.
+      if (!cacheAnswers && (LIVE_SERVICE_READS.has(tool)
+        || (replayWebTool(tool) && callNamesAnAddress(args && typeof args === "object" ? args as Record<string, unknown> : undefined)))) {
         const pageKey = `${tool}\u0000${argsJson}`;
         let prior = pages.get(pageKey);
         if (prior) {
@@ -338,7 +353,10 @@ function replayRefusals(run: RunRows, startMs: number): ReplayedRun["refusal"] {
       if (!entry || !cacheAnswers) {
         ran(row, tool);
         counts.set(key, { calls: 1, answeredAt: t, answerChars: answerChars(row) });
-        lastExecutedArgs.set(tool, argsJson);
+        // No cache answers the next try of a failed call that is sent again. With its arguments remembered here,
+        // that try's success counted as a repeat of an earlier one.
+        if (sentAgain) lastExecutedArgs.delete(tool);
+        else lastExecutedArgs.set(tool, argsJson);
         // A command, checkout or delegation that ran may have changed files it does not name: the
         // other tools' answers are forgotten, its own kept (agent/unreported-file-changes.ts).
         if (UNREPORTED_FILE_CHANGE_TOOLS.has(tool)) {

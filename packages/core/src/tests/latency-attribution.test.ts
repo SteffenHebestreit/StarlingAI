@@ -172,6 +172,29 @@ describe("turn grouping", () => {
     expect(t3.nonRenderMs).toBe(516_443 - 415_269 - 22_203);
   });
 
+  it("counts the wait for an approval as the wait for an answer, however the approval was given", () => {
+    // Turn 3's settings dialog, turned into the approval of the same call: the same wait.
+    const asApproval = (requested: string, resolved: string, change: (data: Record<string, unknown>) => Record<string, unknown>) =>
+      editableRows().map((row) => {
+        if (row.type !== "user_input_requested" && row.type !== "user_input_resolved") return row;
+        const { inputId, ...data } = row.data;
+        return { ...row, type: row.type === "user_input_requested" ? requested : resolved, data: change({ ...data, approvalId: inputId }) };
+      });
+    const waitOf = (rows: AuditRow[]) => attributeLatency(rows).turns[2]!.humanWaitMs;
+    expect(waitOf(asApproval("approval_requested", "approval_resolved", (data) => data))).toBe(22_203);
+    // One an approver decides names no length: it runs from the request to the decision.
+    const routed = asApproval("approval_routed_requested", "approval_routed_resolved", ({ waitedMs: _waited, ...data }) => data);
+    const [asked, decided] = ["approval_routed_requested", "approval_routed_resolved"].map((type) => Date.parse(routed.find((row) => row.type === type)!.timestamp));
+    expect(waitOf(routed)).toBe(decided! - asked!);
+    // A spoken yes to one that needs the click is on record, and ends no wait.
+    const spoken = asApproval("approval_requested", "approval_resolved", (data) => data);
+    const end = spoken.findIndex((row) => row.type === "approval_resolved");
+    const clicked = spoken[end]!;
+    const early = { ...clicked, id: "needs-click", timestamp: new Date(Date.parse(clicked.timestamp) - 5_000).toISOString(), data: { approvalId: clicked.data["approvalId"], outcome: "needs_click", spoken: true } };
+    expect(waitOf([...spoken.slice(0, end), early])).toBe(0);
+    expect(waitOf([...spoken.slice(0, end), early, ...spoken.slice(end)])).toBe(22_203);
+  });
+
   it("ends a turn without a reply row at its last row", () => {
     const rows = editableRows().filter((row) => !(row.type === "message_sent" && row.timestamp === "2026-09-25T19:19:22.943Z"));
     const t2 = attributeLatency(rows).turns[1]!;
