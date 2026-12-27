@@ -11,10 +11,9 @@
  * hold the built file to its bytes.
  */
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PRODUCT } from "../product/index.js";
@@ -27,26 +26,17 @@ const PROVIDER_KEY = "provider-key-from-the-env-0123456789";
 let root = "";
 let savedEnv: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> = {};
 
-/** A link at `path` to the directory `target`: a junction on Windows (no privilege needed), a symlink elsewhere. */
-function linkDirectory(target: string, path: string): void {
-  symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
-}
-
 /**
  * `sai config build` itself (scripts/config-layout.mjs), run on a copy of its scripts in `repo` so
  * it builds that layout; the same harness as workspace-zone-links.test.ts. A fork's product.json
  * goes along, so the build names its file as the loader does.
  */
 function runBuild(repo: string): { status: number | null; stdout: string; stderr: string } {
-  mkdirSync(join(repo, "scripts"), { recursive: true });
-  for (const script of ["config-layout.mjs", "config-shards.mjs", "config-zones.mjs", "product.mjs"]) {
+  mkdirSync(join(repo, "scripts", "vendor"), { recursive: true });
+  for (const script of ["config-build.mjs", "config-layout.mjs", "config-shards.mjs", "config-zones.mjs", "product.mjs", "vendor/json5.mjs"]) {
     copyFileSync(join(REPO_ROOT, "scripts", script), join(repo, "scripts", script));
   }
   if (existsSync(join(REPO_ROOT, "product.json"))) copyFileSync(join(REPO_ROOT, "product.json"), join(repo, "product.json"));
-  // The build's one dependency, where node resolves it from the copy.
-  const json5 = dirname(createRequire(join(REPO_ROOT, "scripts", "config-layout.mjs")).resolve("json5/package.json"));
-  mkdirSync(join(repo, "node_modules"), { recursive: true });
-  linkDirectory(json5, join(repo, "node_modules", "json5"));
   const run = spawnSync(process.execPath, [join(repo, "scripts", "config-layout.mjs"), "build"], { cwd: repo, encoding: "utf8" });
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 }
