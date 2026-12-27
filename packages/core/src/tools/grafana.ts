@@ -8,6 +8,7 @@
 import { getConfig } from "../config/loader.js";
 import type { GrafanaInstanceSchema } from "../config/schema.js";
 import type { z } from "zod";
+import { refuseMarkSentOut } from "./redaction-mark.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import { fetchWithTimeout, resolveSecretRef } from "./infrastructure-shared.js";
@@ -244,6 +245,7 @@ registerTool({
 // ─────────────────────────────────────────────────────────────────────────────
 registerTool({
   name: "grafana_dashboard_apply",
+  refuse: refuseMarkSentOut(),
   description:
     "Create or update a Grafana dashboard (POST /api/dashboards/db). Approval-gated. The dashboard JSON body must include panels and targets. Set overwrite=true to replace an existing version on version conflict.",
   embeddingDescription:
@@ -348,6 +350,7 @@ registerTool({
 // ─────────────────────────────────────────────────────────────────────────────
 registerTool({
   name: "grafana_alert_apply",
+  refuse: refuseMarkSentOut(),
   description:
     "Create a new unified-alerting rule (POST) or update an existing one (PUT when uid is given) via the provisioning API. Approval-gated. The rule body must include title, condition, data (queries + conditions), noDataState, execErrState, and the target folderUID + ruleGroup.",
   embeddingDescription:

@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { refuseMarkSentOut } from "./redaction-mark.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import {
@@ -626,6 +627,7 @@ registerTool({
     "Apply a Kubernetes manifest (create or update) against an external cluster. Supports workspace-relative manifest files or inline YAML, optional --server-side apply, pruning by label, and a dryRun mode that returns the server-side diff without changing state.",
   embeddingDescription:
     "kubectl apply manifest yaml deploy update create kubernetes resource rollout provision",
+  refuse: refuseMarkSentOut((args) => [args["manifestPath"]]),
   parameters: {
     type: "object",
     properties: {
@@ -984,6 +986,7 @@ registerTool({
     "Upgrade a Helm release (or install it if absent when install=true). Supports chart version pinning, workspace-relative values files, inline values content, and --atomic rollback on failure.",
   embeddingDescription:
     "helm upgrade install release chart deploy kubernetes values template version rollout",
+  refuse: refuseMarkSentOut((args) => [args["valuesFiles"]].flat()),
   parameters: {
     type: "object",
     properties: {

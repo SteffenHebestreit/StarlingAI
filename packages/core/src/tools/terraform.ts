@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { refuseMarkSentOut } from "./redaction-mark.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import {
@@ -18,6 +19,7 @@ const execFileAsync = promisify(execFile);
 const DEFAULT_TIMEOUT_MS = 180_000;
 registerTool({
   name: "terraform_exec",
+  refuse: refuseMarkSentOut(),
   description: "Run Terraform against a working directory or an inline configuration set. Supports init, plan, apply, destroy, validate, fmt, output, and show.",
   parameters: {
     type: "object",

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import { promisify } from "node:util";
+import { refuseMarkSentOut } from "./redaction-mark.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import {
@@ -17,6 +18,7 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 
 registerTool({
   name: "ssh_upload",
+  refuse: refuseMarkSentOut((args) => [args["sourcePath"]]),
   description: "Upload a workspace file or directory to a remote host over SCP. Use for deployment artifacts, compose files, and configuration bundles.",
   parameters: {
     type: "object",

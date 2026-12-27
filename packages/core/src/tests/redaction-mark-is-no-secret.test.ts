@@ -66,6 +66,14 @@ beforeAll(async () => {
   await import("../tools/artifact-emitters.js");
   await import("../tools/website.js");
   await import("../tools/swarm-authoring-tools.js");
+  await import("../tools/kubernetes.js");
+  await import("../tools/terraform.js");
+  await import("../tools/ansible.js");
+  await import("../tools/ansible-task.js");
+  await import("../tools/grafana.js");
+  await import("../tools/ssh.js");
+  await import("../tools/ssh-upload.js");
+  await import("../tools/http-request.js");
   mods = {
     config: await import("../config/loader.js"),
     registry: await import("../tools/registry.js"),
@@ -234,6 +242,70 @@ describe("a file with a secret in it, read and written back by an agent", () => 
     // The mark in a page that holds no secret destroys none.
     expect(await run("generate_website", site(`The log said ${MARK}.`, "Ask Robin."))).toMatchObject({ success: true });
     expect(start()).toContain(MARK);
+  });
+});
+
+// A deployment read back, one line of it changed and applied again: the mark became the password in the cluster.
+describe("a text with the mark in it that would go to another system", () => {
+  const line = `password: ${MARK}`;
+  const plain = "password: (removed)";
+  it.each<[string, string, (text: string) => Record<string, unknown>]>([
+    ["a manifest", "kubectl_apply", (text) => ({ inlineManifest: text })],
+    ["the values of a chart", "helm_upgrade", (text) => ({ release: "shop", chart: "./shop", valuesFiles: [{ filename: "values.yaml", content: text }] })],
+    ["one value of a chart", "helm_upgrade", (text) => ({ release: "shop", chart: "./shop", setValues: { "db.password": text } })],
+    ["a Terraform file", "terraform_exec", (text) => ({ action: "apply", configFiles: { "main.tf": text } })],
+    ["a Terraform variable", "terraform_exec", (text) => ({ action: "apply", variables: { db: text } })],
+    ["a playbook", "ansible_playbook", (text) => ({ playbookYaml: text })],
+    ["what an Ansible module is told", "ansible_task", (text) => ({ module: "copy", moduleArgs: `dest=/etc/shop.conf content='${text}'` })],
+    ["a dashboard", "grafana_dashboard_apply", (text) => ({ dashboard: { title: "Shop", links: [{ url: text }] } })],
+    ["an alert rule", "grafana_alert_apply", (text) => ({ rule: { title: "Shop", annotations: { note: text } } })],
+    ["a command on a server", "ssh_exec", (text) => ({ host: "server.example", command: `echo '${text}' > /etc/shop.conf` })],
+    ["a stored entry of a web service", "http_request", (text) => ({ url: "https://shop.example/settings", method: "put", body: text })],
+  ])("%s is not handed on, and nobody is asked to approve it", async (_what, tool, args) => {
+    const asked = vi.fn(async () => false);
+    const context = { sessionId: "s", workspacePath: workspace, userRole: "admin", approvalCallback: asked };
+
+    const refused = await mods.registry.executeTool(tool, args(line), context);
+    expect(refused).toMatchObject({ success: false });
+    expect(refused.error).toContain("Not carried out: what you wrote holds [REDACTED:…]");
+    expect(asked).not.toHaveBeenCalled();
+
+    expect(await mods.registry.getTool(tool)!.refuse!(args(plain), context)).toBeUndefined();
+  });
+
+  it.each<[string, string, Record<string, unknown>]>([
+    ["a manifest", "kubectl_apply", { manifestPath: "generated/shop/shop.yaml" }],
+    ["the values of a chart", "helm_upgrade", { release: "shop", chart: "./shop", valuesFiles: ["generated/shop/shop.yaml"] }],
+    ["a playbook", "ansible_playbook", { playbookPath: "generated/shop/shop.yaml" }],
+    ["a playbook of a project", "ansible_playbook", { projectDir: "generated/shop", playbookPath: "shop.yaml" }],
+    ["an upload", "ssh_upload", { host: "server.example", sourcePath: "generated/shop/shop.yaml", destinationPath: "/etc/shop.yaml" }],
+  ])("%s in a file of the workspace is not either", async (_what, tool, args) => {
+    const context = { sessionId: "s", workspacePath: workspace };
+    const refusal = () => mods.registry.getTool(tool)!.refuse!(args, context);
+    mkdirSync(join(workspace, "generated/shop"), { recursive: true });
+    writeFileSync(join(workspace, "generated/shop/shop.yaml"), `${line}\n`, "utf8");
+    expect(await refusal()).toMatch(/Not carried out: the file 'generated\/shop\/shop\.yaml' holds \[REDACTED:…\]/);
+
+    writeFileSync(join(workspace, "generated/shop/shop.yaml"), `${plain}\n`, "utf8");
+    expect(await refusal()).toBeUndefined();
+    // The tool itself says that there is no such file.
+    rmSync(join(workspace, "generated/shop/shop.yaml"));
+    expect(await refusal()).toBeUndefined();
+  });
+
+  it("is not looked for in a large file, which would have to be read whole for it", async () => {
+    mkdirSync(join(workspace, "generated/film"), { recursive: true });
+    const upload = { host: "server.example", sourcePath: "generated/film/film.mp4", destinationPath: "/srv/film.mp4" };
+    const refusal = () => mods.registry.getTool("ssh_upload")!.refuse!(upload, { sessionId: "s", workspacePath: workspace });
+    writeFileSync(join(workspace, upload.sourcePath), line, "utf8");
+    expect(await refusal()).toContain("film.mp4");
+    writeFileSync(join(workspace, upload.sourcePath), line + " ".repeat(2 * 1024 * 1024), "utf8");
+    expect(await refusal()).toBeUndefined();
+  });
+
+  it("may be reported with a POST, such as a line of a log", async () => {
+    const report = { url: "https://chat.example/hook", method: "POST", body: `The call with ${MARK} failed.` };
+    expect(await mods.registry.getTool("http_request")!.refuse!(report, { sessionId: "s", workspacePath: workspace })).toBeUndefined();
   });
 });
 

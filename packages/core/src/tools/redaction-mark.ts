@@ -6,11 +6,14 @@
  * with one line changed therefore hands back the mark where the key was, and written as it is, the key
  * is lost. A tool that writes such a text over a file or an entry of the configuration asks here first.
  */
+import { statSync } from "node:fs";
 import { extname } from "node:path";
 import { holdsRedactionMark } from "../config/credential-fields.js";
 import { scanOutput } from "../guardrails/output.js";
 import { OFFICE_TEXT_EXTENSIONS, officeDocumentText } from "./office-document-text.js";
+import type { ToolHandler } from "./registry.js";
 import { withContainedWorkspaceFile } from "./workspace-containment.js";
+import { resolvePathWithinWorkspace } from "./workspace-path.js";
 
 /** A text of a file or of the configuration, as a model is shown it. */
 export const shownText = (text: string): string => scanOutput(text, { surface: "tool_output" }).redacted ?? text;
@@ -55,6 +58,38 @@ export function refuseMarkOverSecret(file: { resolved: string; relativePath: str
   return office
     ? secretReplacedRefusal(file.relativePath, "Write the document to a new file instead, and tell the user which places in it lack their secret.")
     : secretReplacedRefusal(file.relativePath);
+}
+
+/** Larger files are no text somebody wrote by hand: they go out unread. */
+const MOST_BYTES_READ = 2 * 1024 * 1024;
+
+function workspaceFileHoldsMark(path: string, workspacePath: string): boolean {
+  try {
+    const { resolved } = resolvePathWithinWorkspace(path, workspacePath);
+    const found = statSync(resolved);
+    if (!found.isFile() || found.size > MOST_BYTES_READ) return false;
+    return holdsRedactionMark(withContainedWorkspaceFile(resolved, workspacePath, { mode: "read" }, (open) => open.read()).toString("utf8"));
+  } catch {
+    return false; // no such file, or none the call may use: the tool says so itself
+  }
+}
+
+/**
+ * `refuse` of a tool that puts what it is given onto a system of its own: a cluster, a server, a dashboard. What stood
+ * there cannot be compared, as a file of the workspace can, so a text with the mark in it is not handed on at all.
+ * `files`: the workspace files the call names, whose text goes out with it.
+ */
+export function refuseMarkSentOut(files: (args: Record<string, unknown>) => unknown[] = () => []): NonNullable<ToolHandler["refuse"]> {
+  return (args, context) => {
+    const wayOut = "Where the secret belongs, name where it is kept (an environment variable, a secret of the target system, a file on it), or change only the part you mean "
+      + "to change. If you cannot, tell the user which secret is missing. A place that is meant to hold no secret gets a text of its own, such as (removed).";
+    if (holdsRedactionMark(JSON.stringify(args ?? {}))) {
+      return `Not carried out: what you wrote holds [REDACTED:…], which stands where a secret was cut out of what you read. Over there it would take the secret's place. ${wayOut}`;
+    }
+    const file = files(args).find((path) => typeof path === "string" && path.trim() !== "" && workspaceFileHoldsMark(path.trim(), context.workspacePath));
+    if (file === undefined) return undefined;
+    return `Not carried out: the file '${String(file).trim()}' holds [REDACTED:…], which stands where a secret was cut out of what was read. Over there it would take the secret's place. ${wayOut}`;
+  };
 }
 
 /** What an answer adds when a text with the mark in it was written: nobody will find the secret in that file. */

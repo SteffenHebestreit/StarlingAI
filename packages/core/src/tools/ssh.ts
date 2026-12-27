@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { refuseMarkSentOut } from "./redaction-mark.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { getConfig } from "../config/loader.js";
 import type { ComputerUseConfig, NodeEntry } from "../config/computer-use-schema.js";
@@ -18,6 +19,7 @@ const execFileAsync = promisify(execFile);
 const EXEC_TIMEOUT_MS = 60_000;
 registerTool({
   name: "ssh_exec",
+  refuse: refuseMarkSentOut(),
   description: "Execute a command remotely over SSH from the host. Use for privileged operations on infrastructure you control.",
   embeddingDescription: "Run, execute command remotely via SSH on a remote server or host. SSH-Befehl ausführen, Remote-Kommando, Fernwartung, Server-Shell. Remote shell, privileged operations.",
   parameters: {
