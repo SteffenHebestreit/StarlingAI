@@ -35,6 +35,13 @@ describe("anthropic credential handling", () => {
     expect(apiKey.isOAuthMode()).toBe(false);
   });
 
+  // Its own tracing (SDK 1.25) sends the ids of the gateway's trace to whichever host the model is at.
+  it("leaves the tracing of its calls to the gateway", () => {
+    const modelConfig = ModelConfigSchema.parse({ primary: "anthropic/claude-sonnet-4-6" });
+    const provider = new AnthropicProvider("https://api.anthropic.com", "sk-ant-api03-key", modelConfig) as unknown as { client: { openTelemetry: { traces: { enabled: boolean }; propagation: boolean } } };
+    expect(provider.client.openTelemetry.traces.enabled).toBe(false);
+  });
+
   it("is in OAuth mode when a managed token provider is attached even without an oat snapshot", () => {
     const modelConfig = ModelConfigSchema.parse({ primary: "anthropic/claude-sonnet-4-6" });
     const managed = new AnthropicProvider("https://api.anthropic.com", "", modelConfig, {

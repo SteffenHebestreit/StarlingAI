@@ -165,6 +165,7 @@ export async function fetchAnthropicModelChoices(opts: {
     timeout: opts.timeoutMs ?? 15_000,
     maxRetries: 1,
     fetch: noRedirectFetch({ purpose: "chat", baseUrl: opts.baseUrl || ANTHROPIC_DEFAULT_BASE_URL }),
+    openTelemetry: false,
   });
 
   const choices: AnthropicModelChoice[] = [];
@@ -666,6 +667,8 @@ export class AnthropicProvider implements ChatProvider {
       maxRetries: 0, // retries handled manually, mirroring LMStudioProvider
       // No redirect is followed: the body goes only to the judged host (providers/endpoint-policy.ts).
       fetch: noRedirectFetch({ purpose: "chat", baseUrl: this.baseUrl }),
+      // The gateway traces its model calls itself; the client's own tracing also sends the trace's ids out.
+      openTelemetry: false,
     });
   }
 
