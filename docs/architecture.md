@@ -493,6 +493,18 @@ The browser holds the conversation: it records, decides when the person has fini
 
 ---
 
+## The Stage (an interface that is no chat)
+
+A list of bubbles suits typing, and little else: a table, a log and a letter all come as one long text. An interface with a stage shows the figure or the orb, one caption, and beside it what is worth looking at right now. The page `/stage` is a first one, for trying it out. It holds the same conversation as the chat, which stays as it is.
+
+- **The assistant picks, the interface draws.** `chat.send` `stage` becomes `RunTurnOptions.stage` (`agent/stage.ts`). The turn's assistant, and nobody beneath it, then gets one more tool, `show_on_stage`, and one text at the tail of its calls: answer in one to three sentences, and put what is worth looking at on the stage. It names one of four kinds (`statement`, `table`, `output`, `draft`) and a few fields. There is no layout to choose, and no HTML. A chat without a stage has neither the tool nor the text.
+- **Figures come from the tool, not from the model.** The gate that every tool call passes notes what each tool of the turn returned, a specialist's as well (`StageResults`), without secrets. The assistant is told the ids (`r2 mail_search (mail_agent): table, 12 rows: from, subject`) and shows one by naming it. A table is read out of a JSON list, a Markdown table or the rows of `sql_query` (`agent/stage-table.ts`). A call that does not fit is put right where there is no doubt, and refused with the way out otherwise; an empty surface never gets there.
+- **Nothing a model writes can look like an approval.** There is no kind for one. The page draws approvals, a question's choices, the steps of the work and a computer's screen from the turn's own events, each with a look of its own, and it marks what the assistant wrote itself.
+- **What is shown is part of the answer.** The surface hangs on the metadata of its tool call, so it is stored with the conversation and is there after a reload. The review of an answer reads the caption together with what stands beside it (`Stage.withShown`): alone, a caption that leaves the list to the stage would lack the list, and nobody would check a table the assistant wrote.
+- **When the assistant shows nothing** and still writes a long answer, the page puts that on the stage itself (`web/src/stage/stageModel.ts`).
+
+---
+
 ## Hybrid Agent Routing
 
 The `search_agents` tool scores every registered agent against the query using four signals:

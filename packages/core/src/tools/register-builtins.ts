@@ -83,6 +83,7 @@ import "./rag.js";
 import "./documents.js";
 import "./knowledge-bases.js";
 import "./model-switch.js";
+import "./show-on-stage.js";
 import "./sql.js";
 import "./spreadsheet.js";
 import "./pdf-forms.js";

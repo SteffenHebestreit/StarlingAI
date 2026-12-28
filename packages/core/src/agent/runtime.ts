@@ -175,6 +175,7 @@ export { buildModelVisibleToolResult } from "./tool-result-format.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { executionRecordLine, noExecutionCompleted, readExecutionRecord, readMaskedRuns, stripDelegatedRunRecord, unbackedFiguresMasked } from "./delegated-run-record.js";
 import { spokenTurnGuidance } from "./spoken-turn.js";
+import { stageAnswerGuidance, STAGE_TOOL } from "./stage.js";
 import { IN_REPLY_LANGUAGE, buildReplyLanguageRule, buildTurnReplyLanguageInstruction, defaultReplyLanguage, detectTurnUserLanguage, isFirstUserTurn, localizedFixedText } from "./reply-language.js";
 import { createTurnProgressReporter, followPersonWaits, modelPhraser, progressBridgeTargets, type TurnProgressFacts, type TurnProgressReporter } from "./turn-progress.js";
 import { agentNameIsCoordinator } from "./coordinator-agents.js";
@@ -1277,6 +1278,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnOutput> {
     const onApprovalPending = opts.onApprovalPending ?? currentRequestContext()?.onApprovalPending;
     const sender = opts.sender ?? currentRequestContext()?.sender;
     const userTimeZone = currentRequestContext()?.userTimeZone;
+    const stageResults = opts.stage?.results ?? currentRequestContext()?.stageResults;
     // The person's language, for fixed text only (status lines, backstop messages). Inherited by a
     // nested turn, whose "message" is a workflow step written by the swarm, not by the person.
     const userMessageLanguage = currentRequestContext()?.userMessageLanguage
@@ -1325,6 +1327,9 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnOutput> {
         ...(opts.userWords !== undefined ? { userWords: opts.userWords } : {}),
         // Nor this: nobody hears what a workflow step writes.
         ...(opts.spoken ? { spoken: opts.spoken } : {}),
+        // Nor this, though what a nested turn's tools return can be shown on it.
+        ...(opts.stage ? { stage: opts.stage } : {}),
+        ...(stageResults ? { stageResults } : {}),
         // Inherited: a turn nested in an eval turn is eval traffic too.
         ...(opts.session.channel === "eval" || currentRequestContext()?.evalTraffic ? { evalTraffic: true as const } : {}),
         // Inherited too: a specialist's or a workflow step's call that waits for an approver is
@@ -2425,6 +2430,8 @@ async function _runTurn(
   if (opts._workflowStepPipeline?.length) {
     allowedToolNames = allowedToolNames.filter((toolName) => !WORKFLOW_STEP_DISCOVERY_TOOL_NAMES.has(toolName));
   }
+  // Last, so the tools before it stay the prefix every chat shares.
+  if (opts.stage) allowedToolNames = [...allowedToolNames, STAGE_TOOL];
   const allowedToolNameSet = new Set(allowedToolNames);
   const recentWorkflowAuthoringMaintenanceContext = hasRecentWorkflowAuthoringMaintenanceContext(session.getHistory());
   const workflowCatalogSignal = detectWorkflowCatalogSignal(userMessage);
@@ -6987,13 +6994,15 @@ export async function forceSynthesis(
     // The person hears how this answer opens, as they would hear the loop's own.
     const spokenGuidance = spokenTurnGuidance(currentRequestContext()?.spoken);
     const spokenLine = spokenGuidance ? ` ${spokenGuidance}` : "";
+    const stageAnswer = stageAnswerGuidance(currentRequestContext()?.stage);
+    const stageLine = stageAnswer ? ` ${stageAnswer}` : "";
     // Inject a synthesize-now user message (not stored in permanent history)
     const messages: LLMMessage[] = [
       { role: "system", content: synthSystemPrompt },
       { role: "system", content: buildTemporalContextPrompt() },
       ...(sharedFindingsPrompt ? [{ role: "system" as const, content: sharedFindingsPrompt }] : []),
       ...(options.history ?? session.getCollapsedHistory()),
-      { role: "user", content: `[SYSTEM INSTRUCTION — RESPOND NOW]: ${instruction} Before drafting, verify every assumption against the tool results and shared findings in this conversation. If a claim is not supported there, omit it or mark it unverified.${languageLine}${spokenLine}` },
+      { role: "user", content: `[SYSTEM INSTRUCTION — RESPOND NOW]: ${instruction} Before drafting, verify every assumption against the tool results and shared findings in this conversation. If a claim is not supported there, omit it or mark it unverified.${languageLine}${spokenLine}${stageLine}` },
     ];
 
     // No hard timeout on the synthesis call — the provider (LMStudio / API)
@@ -7177,10 +7186,13 @@ async function runQaDeliveryGate(
   // last verdict came from elsewhere (a probe, the tool judge), which a quote cannot answer.
   type ProseVerdictInput = { disputedEvidenceBlock: string; turnRecordBlock: string; sourceBlock: string };
   let lastProseVerdict: ProseVerdictInput | null = null;
+  // The answer as the person gets it, with what stands beside it on a stage (agent/stage.ts).
+  const asShown = (current: string): string => currentRequestContext()?.stage?.withShown(current) ?? current;
+
   const proseVerdict = async (current: string, crit: string[], input: ProseVerdictInput, contestBlock?: string): Promise<QaVerdict> => {
     const instruction = buildQaVerdictInstruction({
       criteria: crit,
-      answer: current,
+      answer: asShown(current),
       requireEvidence: effectiveRequireEvidence,
       ...input,
       ...(contestBlock ? { contestBlock } : {}),
@@ -7245,7 +7257,7 @@ async function runQaDeliveryGate(
     if (toolJudgeRefs.length > 0) {
       artifactProbeCount = toolJudgeRefs.length;
       try {
-        const verdict = await toolJudgeCheck(current, turnRecordBlock ? [...crit, turnRecordBlock.trim()] : crit, toolJudgeRefs);
+        const verdict = await toolJudgeCheck(asShown(current), turnRecordBlock ? [...crit, turnRecordBlock.trim()] : crit, toolJudgeRefs);
         artifactProbeStatus = resolveQaVerdictStatus(verdict);
         return verdict;
       } catch (err) {
@@ -7305,7 +7317,7 @@ async function runQaDeliveryGate(
         const resp = await timedQaModelCall(() => runWithCallAttribution({ callSite: "qa", agentName: "qa_contest" }, () =>
           provider.complete([
             { role: "system", content: QA_CONTEST_SYSTEM_PROMPT },
-            { role: "user", content: buildQaContestInstruction({ answer: current, flaws, sourceBlock: judged.sourceBlock }) },
+            { role: "user", content: buildQaContestInstruction({ answer: asShown(current), flaws, sourceBlock: judged.sourceBlock }) },
           ], [], abort.signal, qaVerdictCallOptions())));
         reply = resp.content ?? "";
       } finally {
@@ -7315,7 +7327,7 @@ async function runQaDeliveryGate(
       const { quotes, conceded } = parseQaContestReply(reply);
       if (quotes.length === 0) return { outcome: conceded ? "conceded" : "no_reply" };
       // Only what the reviewer could read: the answer and the source, without the source's instructions.
-      const located = locateQaContestQuotes(quotes, { answer: current, source: quotableQaSource(judged.sourceBlock) });
+      const located = locateQaContestQuotes(quotes, { answer: asShown(current), source: quotableQaSource(judged.sourceBlock) });
       if (!located) return { outcome: "unquotable" };
       if (signal.aborted) return { outcome: "no_reply" };
       const verdict = await proseVerdict(current, crit, judged, buildQaContestBlock(flaws, located));

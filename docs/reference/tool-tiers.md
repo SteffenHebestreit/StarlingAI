@@ -130,6 +130,7 @@ Always allowed; no side effects.
 | `search_workflows` | — | — | Search reusable scenes and jobs in the workflow catalog |
 | `searchsploit_query` | — | — | Search Exploit-DB / SearchSploit for known CVEs and exploit PoCs (offline, no network traffic to target) |
 | `session_status` | — | — | Get current session metadata |
+| `show_on_stage` | — | — | Show something on the stage of an interface that has one |
 | `spreadsheet_read` | — | — | Read a workspace spreadsheet (XLSX, XLS, ODS, CSV) and return sheets as JSON row arrays |
 | `swarm_validate` | — | — | Validate self-authored scenes, jobs, and agent definitions (read-only, no apply) |
 | `text_diff` | — | — | Line-by-line unified diff between two text strings (no git required) — useful for comparing snippets, draft revisions, or expected vs actual |

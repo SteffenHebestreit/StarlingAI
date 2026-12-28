@@ -325,6 +325,8 @@ export async function assembleTurnSystemMessages(
       : messageHasOwnLanguage(userMessage) ? "" : buildTurnReplyLanguageInstruction(userMessage);
     // On every iteration, as any of them can be the one that writes the answer the person hears.
     const spokenGuidance = spokenTurnGuidance(currentRequestContext()?.spoken);
+    // On every iteration too: it names what the turn's tools have returned by now.
+    const stageGuidance = currentRequestContext()?.stage?.guidance() ?? "";
     // Memory guidance and procedural-skill guidance are independent and each do a
     // query embedding, so run them concurrently instead of serially on time-to-first
     // -LLM-call. (formatFlowMemoryGuidance above is synchronous — it stays out of the
@@ -603,6 +605,7 @@ export async function assembleTurnSystemMessages(
     const buildTurnGuidance = (): LLMMessage[] => [
       ...(languageAndIdentityGuidance ? [{ role: "system" as const, content: languageAndIdentityGuidance }] : []),
       ...(spokenGuidance ? [{ role: "system" as const, content: spokenGuidance }] : []),
+      ...(stageGuidance ? [{ role: "system" as const, content: stageGuidance }] : []),
       ...(priorEvidenceFollowUpPrompt ? [{ role: "system" as const, content: priorEvidenceFollowUpPrompt }] : []),
       ...(sessionEvidenceReuseNudge ? [{ role: "system" as const, content: sessionEvidenceReuseNudge }] : []),
       ...(dynamicGuidance ? [{ role: "system" as const, content: dynamicGuidance.prompt }] : []),
@@ -662,6 +665,7 @@ export async function assembleTurnSystemMessages(
         dynamicGuidance: dynamicGuidance?.prompt.length ?? 0,
         languageIdentity: languageAndIdentityGuidance.length,
         spoken: spokenGuidance.length,
+        stage: stageGuidance.length,
         flow: flowGuidance.length,
         skill: skillGuidance.length,
         userModel: userModelGuidance.length,

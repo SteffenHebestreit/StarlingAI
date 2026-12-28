@@ -1555,6 +1555,8 @@ export async function executeTool(
       }
       // A hint after a recurring error, a write checked at once (tools/enforcement-hooks.ts).
       result = enforceAfterToolCall(name, args, context, result);
+      // For an interface with a stage, which can show the result itself (agent/stage.ts).
+      if (result.success) currentRequestContext()?.stageResults?.note(name, result.output, currentRequestContext()?.agentName);
       span.setAttribute("starlingai.tool.success", result.success);
       if (!result.success && result.error) {
         span.setAttribute("starlingai.tool.error", result.error.slice(0, 240));

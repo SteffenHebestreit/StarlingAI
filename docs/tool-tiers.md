@@ -50,6 +50,7 @@ This tier model is also the hard boundary for self-improvement. The swarm may re
 | `workspace_search` | Full-text search across workspace files |
 | `memory_search` | Search the agent memory store |
 | `session_status` | Read current session metadata |
+| `show_on_stage` | Show the person a text, table, output or draft beside the answer. Offered only to the assistant of a turn whose interface has a stage (`chat.send` `stage`) |
 | `get_site_credentials` | Check whether stored site credentials exist and return non-secret login metadata |
 | `extract_file_content` | Convert a workspace file (PDF/DOCX/PPTX/XLSX/image) to Markdown via the multimodal backend |
 | `extract_notebook` | Parse a Jupyter `.ipynb` into Markdown with code, outputs, and image refs |

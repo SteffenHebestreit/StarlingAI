@@ -38,8 +38,12 @@ export const QA_SOURCE_HEADER = "SOURCE — what this turn's tools and specialis
   + "and a version, date or event you do not know of is not wrong for that reason.";
 export const QA_SOURCE_FOOTER = "(end of source)";
 
-/** Tools whose results say how the turn was routed, not what is true. */
+/**
+ * Tools whose results say how the turn was routed, not what is true, or, as a stage's, only repeat how the
+ * assistant titled what it shows: that is part of the answer under review, and never what backs it.
+ */
 const ROUTING_TOOLS = new Set([
+  "show_on_stage",
   "search_agents", "list_agents", "agent_catalog", "search_workflows", "search_skills", "search_tools", "load_tool", "get_swarm_state",
 ]);
 

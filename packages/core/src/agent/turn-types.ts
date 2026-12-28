@@ -20,6 +20,7 @@ import type { AgentSession, SessionProgressMessage, SessionTranscriptAttachment 
 import type { InterventionNotice } from "./interventions.js";
 import type { UserInputChannel } from "./user-input.js";
 import type { SpokenTurn } from "./spoken-turn.js";
+import type { Stage } from "./stage.js";
 import type { ApprovalPendingListener } from "../approval/routed.js";
 import type { TurnSender } from "../runtime/request-context.js";
 import type { SubAgentProgressEvent } from "./sub-agent.js";
@@ -43,6 +44,8 @@ export interface RunTurnOptions {
    * typed message and for a turn no person opened, a nested one included.
    */
   spoken?: SpokenTurn;
+  /** The interface the message came from shows a stage beside the answer (agent/stage.ts). Never set for a nested turn. */
+  stage?: Stage;
   userAttachments?: SessionTranscriptAttachment[];
   onChunk?: (text: string) => void;
   /** Live chain-of-thought tokens for the main assistant turn. Streams ahead

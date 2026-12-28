@@ -63,6 +63,8 @@ import { ANY_CHAT, HUMAN_WAIT_RECHECK_MS, trackHumanWaits, userInputBroker, type
 import { clampUserInputTimeoutMs } from "../agent/user-input.js";
 import { typedUserWords } from "../agent/delegation-user-words.js";
 import { readSpokenTurn } from "../agent/spoken-turn.js";
+import { Stage, surfacesOf } from "../agent/stage.js";
+import { startsTurn } from "../agent/turn-boundary.js";
 import { isKnownAgentName } from "../agent/directive-agent.js";
 import { catalogAgentRunRefusal } from "../agent/full-scope-agent-floor.js";
 import { liveSessionOwnerRole } from "../agent/turn-role.js";
@@ -1534,6 +1536,8 @@ export class RpcConnection implements AccountConnection {
             : typedUserWords(message, displayContent, (typed) => parseOverrideFlags(typed).clean),
           // Nor did they speak a scene's template.
           ...(spoken && !runMatch ? { spoken } : {}),
+          // An interface that shows a stage beside the answer (agent/stage.ts), as the page at /stage.
+          ...(params["stage"] === true ? { stage: new Stage(surfacesOf(session.getHistory(), startsTurn)) } : {}),
           userAttachments,
           signal: ac.signal,
           allowedAgents: effectiveAllowedAgents,

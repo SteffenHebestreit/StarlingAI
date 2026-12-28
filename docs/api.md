@@ -726,7 +726,7 @@ Supported RPC methods, with the lowest role that may call each under multi-user 
 | `userInput.respond` | `{ inputId, answer }` | operator |
 | `userInput.hold` | `{ inputId }` | operator |
 | `userInput.preview` | `{ inputId, candidateId }` | operator |
-| `chat.send` | `{ sessionId, message, requestId?, enableThinking?, effort?, timeZone?, spoken?, heardReply? }` | operator |
+| `chat.send` | `{ sessionId, message, requestId?, enableThinking?, effort?, timeZone?, spoken?, heardReply?, stage? }` | operator |
 | `chat.cancel` | `{ requestId }` | operator |
 | `audit.subscribe` / `audit.unsubscribe` | none | viewer |
 | `notifications.subscribe` / `notifications.unsubscribe` | none | viewer |
@@ -754,6 +754,18 @@ A `/run` of a scene that names an `approvalChannel` sends the scene's `humanInLo
 `timeZone` is the IANA zone of the sender's clock (`Intl.DateTimeFormat().resolvedOptions().timeZone`, e.g. `Europe/Berlin`). The gateway runs in UTC and knows no other: a time of day the user names ("remind me tomorrow at nine") is taken as wall-clock time in this zone, and a repeating schedule made in the turn runs on its clock. Without it such a time is taken as UTC and the answer says so. A name the runtime does not know is ignored.
 
 `spoken: true` says that the person spoke the message and hears the opening of the answer: the assistant is then asked to open the answer with a few sentences that can be read aloud, and to put anything longer (a list, a table, sources) below an empty line. Two kinds of answer are written without knowing of it, and of `heardReply`: the front desk's quick reply to small talk (`receptionist.enabled`), and a specialist's result that is passed on unchanged. `heardReply` is what they had heard of the previous answer when they cut it off, empty when that was not a word of it; its last 240 characters are shown to the model. It counts only together with `spoken`, passes the input guardrail and is left out when that refuses it. A `/run` ignores both, as its message is the scene's text.
+
+`stage: true` says that the message comes from an interface that is no chat but has a stage: one caption, the answer, and beside it what is worth looking at. The assistant is then asked for an answer of one to three sentences and gets the tool `show_on_stage` for the rest. What it shows is in the metadata of that call, as `stageSurface`, both in `agent.tool_done` (`data.metadata`) and in the transcript (`toolCalls[].metadata`):
+
+```json
+{
+  "id": "s1", "kind": "table", "title": "Unread mail",
+  "columns": ["from", "subject"], "rows": [["Ada Example", "Invoice"]],
+  "source": { "tool": "mail_search", "agent": "mail_agent" }
+}
+```
+
+`kind` is `statement`, `table`, `output` or `draft`. A table has `columns` (empty when it has no headings) and `rows`, any other kind has `text`, and a draft may have `to` and `subject`. `source` names the tool whose result this is, unchanged; without it the assistant wrote the content itself, and an interface should show that difference. `cutFrom` is how many rows or characters there were when not all of them are here. A surface with an `id` that was shown before takes that one's place. Everything in it is text from outside: draw it as text, never as HTML or Markdown. An approval, a question's choices, a plan's steps and a computer's screen never come this way but through the events below, so an interface has to draw them from those. The page at `/stage` is an example ([architecture.md](architecture.md#the-stage-an-interface-that-is-no-chat)).
 
 `approval.respond` answers an `agent.approval_needed` event, from any page that was sent it (see [What a turn waits for](#what-a-turn-waits-for)), and returns `{ ok: true }`. When that approval is no longer open, or is not the caller's to answer, the reply is `{ ok: true, expired: true }`: the click did not count, and the page should say so. With `spoken: true`, for an answer that was said and not clicked, it is `{ ok: false, errors: [{ field: "approvalId", message: "expired" }] }` instead, and `{ ok: false, errors: [{ field: "spoken", message: "needs_click" }] }` for a yes to an approval that needs a click, which then stays open. A yes may be spoken only when the event carries `spokenApproval`, what the call would do for the page to read out: `{ kind: "once", task, at, inMinutes? }` for a single later run, `{ kind: "event", calendar, account?, title, start, end, allDay, location?, description? }` for a calendar entry that invites nobody (`calendar` is the calendar's name, `account` is there when the person has several). Which calls that are is decided in the gateway ([Tool Tiers](tool-tiers.md#which-approvals-a-spoken-yes-may-give)). A no may be spoken for every approval. `differently: true` beside `approved: false` says that a message to the turn holds what is to be different (`POST /api/sessions/:sessionId/steer`, sent before the answer): the assistant is then told to do it that way, not to leave it.
 

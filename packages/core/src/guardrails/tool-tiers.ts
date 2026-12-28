@@ -1319,6 +1319,12 @@ const TOOL_TIER_MAP: Readonly<Record<string, ToolTierDef>> = Object.freeze({
     requiresPerCallApproval: true,
     requiresSandbox: false,
   },
+  show_on_stage: {
+    tier: ToolTier.ZERO_READ_ONLY,
+    description: "Show something on the stage of an interface that has one",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
   switch_model: {
     tier: ToolTier.THREE_PRIVILEGED,
     description: "Switch the whole swarm, for every user, to another model setup",

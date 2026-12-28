@@ -9,6 +9,8 @@ import { createHash } from "node:crypto";
 import { registerTool, getAllTools, searchToolsByEmbedding, executeTool, toolCallIdentity, type SwarmState, type SwarmTaskAttempt, type SwarmTaskState, type ToolContext, type ToolResult } from "./registry.js";
 import { runSubAgent, runSubAgentWithStats, type SubAgentLoopEnforced, type SubAgentToolFailure, type SubAgentWardenStop } from "../agent/sub-agent.js";
 import { delegationMilestone } from "../agent/turn-progress.js";
+import { STAGE_TOOL } from "../agent/stage.js";
+import { currentRequestContext } from "../runtime/request-context.js";
 import { agentNameIsCoordinator } from "../agent/coordinator-agents.js";
 import { CALCULATOR_AGENT } from "../agent/calculator.js";
 import {
@@ -4849,7 +4851,9 @@ registerTool({
     }
     const topN = Math.min(20, Math.max(1, Number(args["topN"] ?? 8)));
 
-    const handlers = getAllTools();
+    // The stage's tool shows something only in a turn whose interface has a stage (agent/stage.ts).
+    const staged = currentRequestContext()?.stage !== undefined;
+    const handlers = getAllTools().filter((handler) => staged || handler.name !== STAGE_TOOL);
     if (handlers.length === 0) {
       return { success: true, output: "No tools are available in this context." };
     }

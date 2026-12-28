@@ -1,0 +1,175 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { Stage, StageResults } from "../agent/stage.js";
+
+/**
+ * A turn from an interface with a stage (RunTurnOptions.stage): its assistant, and nobody beneath it, is
+ * offered the tool and told what can be shown, behind the history and never in the cached head. What
+ * those beneath it found out can be shown.
+ */
+
+interface Seen { agentName?: string; stage?: Stage; stageResults?: StageResults }
+interface Call extends Seen { via: "stream" | "complete"; tools: string[]; messages: Array<{ role: string; content?: unknown }> }
+type Sent = Array<{ name?: string; function?: { name: string } }> | undefined;
+const calls = vi.hoisted(() => [] as Call[]);
+const script = vi.hoisted(() => ({
+  stream: undefined as undefined | ((call: number) => AsyncGenerator<unknown>),
+  streamed: 0,
+  /** currentRequestContext of the module graph under test: this mock outlives vi.resetModules(). */
+  context: undefined as undefined | (() => Seen | undefined),
+}));
+
+vi.mock("../providers/index.js", async (importOriginal) => {
+  const record = (via: Call["via"], messages: Call["messages"], sent: Sent) => {
+    const context = script.context?.();
+    calls.push({
+      via, agentName: context?.agentName, stage: context?.stage, stageResults: context?.stageResults, messages: [...messages],
+      tools: (sent ?? []).map((tool) => tool.function?.name ?? tool.name ?? ""),
+    });
+  };
+  const complete = async (messages: Call["messages"], sent: Sent) => {
+    record("complete", messages, sent);
+    return { content: "The bus to Moosgrund leaves at nine.", tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" };
+  };
+  const provider = {
+    checkHealth: async () => ({ healthy: true }),
+    verifyToolCallSupport: async () => true,
+    complete,
+    completeViaStream: complete,
+    stream: (messages: Call["messages"], sent: Sent) => {
+      record("stream", messages, sent);
+      script.streamed += 1;
+      return script.stream!(script.streamed);
+    },
+    embed: async () => [],
+    isHealthy: () => true,
+  };
+  return {
+    ...(await importOriginal<typeof import("../providers/index.js")>()),
+    createChatProvider: () => provider,
+    getChatProvider: () => provider,
+    getChatProviderWithOverride: () => provider,
+    getChatProviderForTier: () => null,
+  };
+});
+vi.mock("../guardrails/rate-limiter.js", () => ({ checkRateLimit: vi.fn(async () => ({ allowed: true })) }));
+vi.mock("../audit/logger.js", () => ({ logAudit: vi.fn() }));
+
+const STAGE = "STAGE (a rule of this system";
+const usage = { promptTokens: 1, completionTokens: 1, totalTokens: 2 };
+
+async function* answer(text: string) {
+  yield { type: "text_delta", content: text };
+  yield { type: "done", finishReason: "stop", usage };
+}
+async function* delegate() {
+  yield { type: "tool_call_start", toolCallId: "call_1", toolName: "delegate_to_agent" };
+  yield { type: "tool_call_delta", toolCallId: "call_1", argumentsDelta: JSON.stringify({ agentName: "timetable_reader", task: "Read when the bus to Moosgrund leaves." }) };
+  yield { type: "done", finishReason: "tool_calls", usage };
+}
+
+async function loadRuntime() {
+  const dir = mkdtempSync(join(tmpdir(), "sai-stage-turn-"));
+  writeFileSync(join(dir, "starlingai.json"), JSON.stringify({
+    workspacePath: dir,
+    agents: { mainAssistant: { toolMode: "orchestration_only" } },
+    subAgents: { timetable_reader: { description: "Reads timetables.", systemPrompt: "You read timetables.", tools: [], maxIterations: 2 } },
+  }), "utf8");
+  process.env["SAI_CONFIG_PATH"] = join(dir, "starlingai.json");
+  vi.resetModules();
+  const [{ AgentSession }, { runTurn, forceSynthesis }, { runWithRequestContext, currentRequestContext }, { Stage }] = await Promise.all([
+    import("../agent/session.js"), import("../agent/runtime.js"), import("../runtime/request-context.js"), import("../agent/stage.js"),
+  ]);
+  await import("../tools/show-on-stage.js");
+  script.context = currentRequestContext;
+  const session = new AgentSession({ channel: "test", workspacePath: dir, systemPrompt: "You are a test agent." });
+  return { session, runTurn, forceSynthesis, runWithRequestContext, stage: new Stage() };
+}
+
+const text = (message: { content?: unknown }): string => (typeof message.content === "string" ? message.content : "");
+/** Where the guidance stands in a prompt, and where the history ends. */
+const placeOf = (call: Call) => ({
+  guidance: call.messages.findIndex((message) => text(message).includes(STAGE)),
+  lastHistory: call.messages.reduce((last, message, at) => (message.role === "system" ? last : at), -1),
+});
+const mainCalls = () => calls.filter((call) => call.via === "stream" && call.agentName === "main");
+
+// The whole runtime is loaded here once, so that no test's own time limit has to cover it.
+beforeAll(async () => { await import("../agent/runtime.js"); }, 180_000);
+
+afterEach(async () => {
+  calls.length = 0;
+  script.streamed = 0;
+  delete process.env["SAI_CONFIG_PATH"];
+  vi.resetModules();
+  (await import("../config/loader.js")).resetConfigForTests();
+});
+
+const MESSAGE = "When does the bus to Moosgrund leave?";
+
+describe("a turn with a stage", () => {
+  it("offers its assistant the tool and says what can be shown, a specialist's answer as well, and offers the specialist neither", async () => {
+    const { session, runTurn, stage } = await loadRuntime();
+    script.stream = (call) => (call === 1 ? delegate() : answer("At nine."));
+    await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+
+    const main = mainCalls();
+    expect(main.length).toBeGreaterThanOrEqual(2);
+    for (const call of main) {
+      const { guidance, lastHistory } = placeOf(call);
+      expect(guidance).toBeGreaterThan(lastHistory);
+      expect(call.tools.at(-1)).toBe("show_on_stage");
+    }
+    expect(text(main[0]!.messages[placeOf(main[0]!).guidance]!)).not.toContain("Results you can show");
+    expect(text(main[1]!.messages[placeOf(main[1]!).guidance]!)).toMatch(/instead of writing them out:\nr1 delegate_to_agent/);
+    const specialist = calls.filter((call) => call.agentName === "timetable_reader");
+    expect(specialist.length).toBeGreaterThan(0);
+    for (const call of specialist) {
+      expect(call.stage).toBeUndefined();
+      expect(call.stageResults).toBe(stage.results);
+      expect(call.tools).not.toContain("show_on_stage");
+      expect(call.messages.map(text).join("\n")).not.toContain(STAGE);
+    }
+  });
+
+  it("leaves a turn nested in it without the stage, but notes what its tools return", async () => {
+    const { session, runTurn, runWithRequestContext, stage } = await loadRuntime();
+    script.stream = () => answer("At nine.");
+    await runWithRequestContext({ callSite: "main_turn", stage, stageResults: stage.results }, () => runTurn({ session, userMessage: MESSAGE }));
+    expect(mainCalls().length).toBeGreaterThan(0);
+    for (const call of mainCalls()) {
+      expect(call.stage).toBeUndefined();
+      expect(call.stageResults).toBe(stage.results);
+      expect(call.tools).not.toContain("show_on_stage");
+      expect(placeOf(call).guidance).toBe(-1);
+    }
+  });
+
+  it("leaves an ordinary chat as it was", async () => {
+    const { session, runTurn } = await loadRuntime();
+    script.stream = () => answer("At nine.");
+    await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE });
+    expect(mainCalls().length).toBeGreaterThan(0);
+    for (const call of mainCalls()) {
+      expect(call.stageResults).toBeUndefined();
+      expect(call.tools).not.toContain("show_on_stage");
+      expect(placeOf(call).guidance).toBe(-1);
+    }
+  });
+
+  it("has a forced synthesis answer in a sentence too, without naming a tool it has not", async () => {
+    const { session, forceSynthesis, runWithRequestContext, stage } = await loadRuntime();
+    session.addMessage({ role: "user", content: MESSAGE });
+    session.addMessage({ role: "assistant", content: "…" });
+    session.addMessage({ role: "tool", content: "evidence: line 4 to Moosgrund, 09:00" });
+    const synthesize = async (context: object): Promise<string> => {
+      await runWithRequestContext(context, () => forceSynthesis(session, {} as never, new AbortController().signal, "Write the final answer."));
+      return text(calls.at(-1)!.messages.at(-1)!);
+    };
+    expect(await synthesize({ stage })).toContain(STAGE);
+    expect(await synthesize({ stage })).not.toContain("show_on_stage");
+    expect(await synthesize({})).not.toContain(STAGE);
+  });
+});
