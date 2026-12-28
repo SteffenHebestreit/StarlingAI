@@ -23,6 +23,11 @@ let answer: (run: Run) => Answer;
 vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof import("node:child_process")>()),
   execFile: (file: string, args: string[], options: Options, callback: (err: unknown, out?: { stdout: string; stderr: string }) => void) => {
+    if (file === "ssh" && args[0] === "-G") {
+      const host = args.at(-1)!;
+      callback(null, { stdout: `user root\nhostname ${SSH_CONFIG[host] ?? host}\nport 22\n`, stderr: "" });
+      return;
+    }
     const run = { file, args, options };
     runs.push(run);
     const { stdout = "", stderr = "", fails } = answer(run);
@@ -33,14 +38,16 @@ vi.mock("node:child_process", async (original) => ({
 
 /** What the names have for addresses here; the others have none. */
 const ADDRESSES: Record<string, string> = {
-  "shop.example": "10.0.0.5", "lab.example": "10.0.0.6", "other.example": "192.0.2.7", "alias-of-the-shop.example": "10.0.0.5", "alias-of-the-lab.example": "10.0.0.6",
+  "shop.example": "10.0.0.5", "lab.example": "10.0.0.6", "other.example": "192.0.2.7", "both.example": "192.0.2.9", "alias-of-the-shop.example": "10.0.0.5", "alias-of-the-lab.example": "10.0.0.6",
 };
+/** Where ssh's own configuration leads a name (ssh -G). */
+const SSH_CONFIG: Record<string, string> = { "vault-alias": "10.0.0.77" };
 vi.mock("node:dns/promises", async (original) => ({
   ...(await original<typeof import("node:dns/promises")>()),
   lookup: async (host: string) => {
     const address = ADDRESSES[host.replace(/\.$/, "")];
     if (!address) throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND" });
-    return [{ address, family: 4 }];
+    return host === "both.example" ? [{ address: "2001:db8::9", family: 6 }, { address, family: 4 }] : [{ address, family: 4 }];
   },
 }));
 
@@ -67,6 +74,8 @@ beforeEach(() => {
         lab: { adapter: "remote_ssh", host: "lab.example", username: "ops" },
         attic: { adapter: "remote_ssh", host: "attic.example", username: "ops" },
         twin: { adapter: "remote_ssh", host: "10.0.0.5", port: 2200, username: "ops", allowedUsers: ["bob"] },
+        vault: { adapter: "remote_ssh", host: "vault-alias", username: "ops", allowedUsers: ["alice"] },
+        safe: { adapter: "remote_ssh", host: "safe.example", username: "ops", authMethod: "key", credentials: "$TEST_SHOP_PASSWORD" },
         desk: { adapter: "remote_vnc", host: "desk.example", port: 5900, protocol: "vnc" },
       },
     },
@@ -146,6 +155,25 @@ describe("whose machine it is", () => {
     expect(await call("ssh_exec", { host: "lab.example", port: 2022, command: "uptime" }, { userId: "bob" })).toMatchObject({ success: true });
   });
 
+  it("knows a machine whose name only ssh's own configuration leads anywhere", async () => {
+    expect((await call("ssh_exec", { host: "10.0.0.77", command: "uptime" }, { userId: "bob" })).error).toContain("configured for other people");
+    expect(connections()).toEqual([]);
+    expect(await call("ssh_exec", { host: "10.0.0.77", command: "uptime" })).toMatchObject({ success: true });
+  });
+
+  it("sends ssh to the address that was checked, not to what the name leads to a moment later", async () => {
+    await call("ssh_exec", { host: "other.example", port: 2200, command: "uptime" }, { userId: "bob" });
+    await call("service_check", { protocol: "ssh", host: "both.example" }, { userId: "bob" });
+    await call("ssh_exec", { host: "192.0.2.7", command: "uptime" }, { userId: "bob" });
+    const [byName, check, byAddress] = connections().map(({ args }) => args);
+    // The key is still that of the name, with its port.
+    expect(byName).toEqual(expect.arrayContaining(["HostName=192.0.2.7", "HostKeyAlias=[other.example]:2200", "root@other.example"]));
+    expect(runs.find(({ file }) => file === "ssh-keyscan")!.args.at(-1)).toBe("192.0.2.7");
+    // Not every gateway reaches IPv6.
+    expect(check).toEqual(expect.arrayContaining(["HostName=192.0.2.9", "HostKeyAlias=both.example"]));
+    expect(byAddress!.join(" ")).not.toMatch(/HostName|HostKeyAlias/);
+  });
+
   it("asks for no address where every machine is open to the caller", async () => {
     const config = JSON.parse(readFileSync(join(dir, "starlingai.json"), "utf8")) as { computerUse: { nodes: Record<string, unknown> } };
     const { shop, lab } = config.computerUse.nodes;
@@ -186,6 +214,19 @@ describe("where a stored password goes", () => {
     expect(await call("ssh_exec", { nodeName: "shop", host: "Shop.example.", username: "root", port: 22, command: "uptime" })).toMatchObject({ success: true });
     expect(await call("ssh_exec", { nodeName: "shop", host: "", username: "deploy", port: 2222, command: "uptime" })).toMatchObject({ success: true });
     expect(connections().every(({ args }) => args.includes("deploy@shop.example"))).toBe(true);
+  });
+
+  it("not into a key file's place, where ssh would say it aloud", async () => {
+    for (const reference of ["$TEST_SHOP_PASSWORD", "secret:ssh:shop"]) {
+      for (const name of ["ssh_exec", "ssh_upload", "ssh_download", "service_check"]) {
+        const result = await call(name, { protocol: "ssh", host: "other.example", command: "uptime", sourcePath: "starlingai.json", destinationPath: "x", privateKeyPath: reference });
+        expect(result.error).toContain("path of a key file");
+      }
+    }
+    const misled = await call("ssh_exec", { nodeName: "safe", command: "uptime" });
+    expect(misled.error).toContain("do not lead to a key file");
+    expect(JSON.stringify(misled)).not.toContain(PASSWORD);
+    expect(connections()).toEqual([]);
   });
 
   it("not into the command line, where every process can read it, nor into what the model is told", async () => {

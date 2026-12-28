@@ -5,7 +5,8 @@
  *
  * - A configured machine (computerUse.nodes, or the default SSH adapter) belongs to its `allowedUsers`,
  *   as for a computer session. Another name for it, or its address however it is written, does not get
- *   round that: machines are compared by the addresses their names have.
+ *   round that: machines are compared by the addresses their names have, and ssh is sent to the address
+ *   that was compared.
  * - A machine called by name is reached at the address, port and login of its entry. The call used to
  *   be able to replace each of them, and the entry's stored password then went to whatever host the
  *   call named.
@@ -39,6 +40,8 @@ const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 
 export interface SshTarget {
   host: string;
+  /** The address of `host` that was found to be nobody else's. Looked up again, the name could have another one. */
+  address?: string;
   username: string;
   port: number;
   privateKeyPath?: string;
@@ -79,10 +82,17 @@ export function oneHost(value: string): string | undefined {
 
 const withoutDot = (host: string): string => host.replace(/\.$/, "");
 
-/** The addresses a host has right now, comparable; none for a name that has none. */
+/** The addresses a host has right now; none for a name that has none. */
 async function addressesOf(host: string): Promise<string[]> {
+  if (isIP(host)) return [host];
+  return lookup(host, { all: true }).then((found) => found.map(({ address }) => address), () => []);
+}
+
+/** The addresses a configured machine is reached at, comparable. ssh's own configuration can lead its name elsewhere. */
+async function configuredAddresses(host: string): Promise<string[]> {
   if (isIP(host)) return [comparableAddress(host)];
-  return lookup(host, { all: true }).then((found) => found.map(({ address }) => comparableAddress(address)), () => []);
+  const settings = await execFileAsync("ssh", ["-G", "--", host], { timeout: KEY_LOOKUP_TIMEOUT_MS }).then(({ stdout }) => stdout, () => "");
+  return (await addressesOf(/^hostname (\S+)$/m.exec(settings)?.[1] ?? host)).map(comparableAddress);
 }
 
 /** Every configured SSH machine: the named ones and the default of the SSH adapter. */
@@ -105,10 +115,10 @@ export async function resolveSshTarget(args: Record<string, unknown>, ctx: ToolC
   if (!isSafeConnectionTarget(target.username) || /[:/]/.test(target.username)) {
     return { error: "The username must not contain whitespace, shell control characters, \":\" or \"/\", nor begin with a dash." };
   }
-  if (!nodeName && await belongsToOthers(host, target.port, who)) {
-    return { error: `The machine '${host}' is configured for other people, or it cannot be told that it is not. Nothing was sent to it.` };
-  }
-  return { ...target, host };
+  if (nodeName) return { ...target, host };
+  const allowed = await notOfOthers(host, target.port, who);
+  if (!allowed) return { error: `The machine '${host}' is configured for other people, or it cannot be told that it is not. Nothing was sent to it.` };
+  return { ...target, host, ...allowed };
 }
 
 /** The same check before anybody is asked to approve the call (ToolHandler.refuse). */
@@ -118,25 +128,30 @@ export async function refuseSshTarget(args: Record<string, unknown>, ctx: ToolCo
 }
 
 /**
- * Whether a host is a configured machine the caller has no access to, under any of its names. Behind one
- * address several machines can answer, each at a port of its own: one of the caller's there is theirs at
- * its own port only.
+ * Undefined for a host that is a configured machine the caller has no access to, under any of its names.
+ * Otherwise the address to reach it at, where its name was looked up for that. Behind one address several
+ * machines can answer, each at a port of its own: one of the caller's there is theirs at its own port only.
  */
-async function belongsToOthers(host: string, port: number, who: Caller): Promise<boolean> {
+async function notOfOthers(host: string, port: number, who: Caller): Promise<Pick<SshTarget, "address"> | undefined> {
   const machines = configuredSshMachines().map((node) => ({
     host: withoutDot(oneHost(node.host ?? "") ?? (node.host ?? "").trim().toLowerCase()),
     port: normalizeSshPort(node.port),
     own: canAccessResource(who, node),
   }));
-  if (machines.every(({ own }) => own)) return false;
-  const addresses = await addressesOf(host);
+  if (machines.every(({ own }) => own)) return {};
+  const found = await addressesOf(host);
+  const addresses = found.map(comparableAddress);
   const same = (await Promise.all(machines.map(async (machine) => {
-    const meant = machine.host === withoutDot(host) || (await addressesOf(machine.host)).some((address) => addresses.includes(address));
+    const meant = machine.host === withoutDot(host) || (await configuredAddresses(machine.host)).some((address) => addresses.includes(address));
     return meant ? [machine] : [];
   }))).flat();
-  if (same.some((machine) => machine.own && machine.port === port)) return false;
   // Without an address ssh reaches nothing either, unless its own configuration has an alias, which could lead anywhere.
-  return same.length > 0 ? same.some(({ own }) => !own) : addresses.length === 0;
+  const refused = !same.some((machine) => machine.own && machine.port === port)
+    && (same.length > 0 ? same.some(({ own }) => !own) : addresses.length === 0);
+  if (refused) return undefined;
+  // One address: ssh would have tried them all, and not every gateway reaches IPv6.
+  const address = isIP(host) ? undefined : found.find((each) => isIP(each) === 4) ?? found[0];
+  return address ? { address } : {};
 }
 
 function namedMachine(nodeName: string, args: Record<string, unknown>, who: Caller): SshTarget | { error: string } {
@@ -171,13 +186,21 @@ function namedMachine(nodeName: string, args: Record<string, unknown>, who: Call
     return { host, username, port, password };
   }
   const privateKeyPath = node.authMethod === "key" ? resolveSecretRef(credentials) : undefined;
+  // ssh names a file it does not find in its output. Behind a reference that can be the key itself.
+  if (privateKeyPath && privateKeyPath !== credentials && !privateKeyPath.startsWith("~") && !existsSync(privateKeyPath)) {
+    return { error: `The credentials of the configured SSH node '${nodeName}' do not lead to a key file.` };
+  }
   return { host, username, port, ...(privateKeyPath ? { privateKeyPath } : {}) };
 }
 
 function givenMachine(args: Record<string, unknown>): SshTarget | { error: string } {
   const host = String(args["host"] ?? "").trim();
   if (!host) return { error: "No machine was named: give its host, or for ssh_exec the nodeName of a configured one." };
-  const privateKeyPath = resolveSecretRef(args["privateKeyPath"] ? String(args["privateKeyPath"]).trim() : undefined);
+  const privateKeyPath = String(args["privateKeyPath"] ?? "").trim();
+  // Resolved, any secret of the gateway would stand in ssh's words about a file it does not find.
+  if (/^(?:\$|secret:)/.test(privateKeyPath)) {
+    return { error: "privateKeyPath is the path of a key file. A machine whose key or password is stored as a secret is configured by an administrator and reached with nodeName." };
+  }
   return {
     host,
     username: String(args["username"] ?? "").trim() || "root",
@@ -223,7 +246,7 @@ export async function sshApprovalView(args: Record<string, unknown>, ctx: ToolCo
   if ("error" in target) return undefined;
   const machine = `${target.username}@${target.host}:${target.port}`;
   if (await keyIsKnown(target)) return { machine };
-  const scanned = await execFileAsync("ssh-keyscan", ["-T", "5", "-p", String(target.port), target.host], { timeout: KEY_LOOKUP_TIMEOUT_MS })
+  const scanned = await execFileAsync("ssh-keyscan", ["-T", "5", "-p", String(target.port), target.address ?? target.host], { timeout: KEY_LOOKUP_TIMEOUT_MS })
     .then(({ stdout }) => stdout, (err: unknown) => {
       log.warn({ err, host: target.host, port: target.port }, "Host key could not be read");
       return "";
@@ -235,6 +258,11 @@ export async function sshApprovalView(args: Record<string, unknown>, ctx: ToolCo
 }
 
 // ── The call itself ──────────────────────────────────────────────────────────
+
+/** Has ssh connect to the address that was checked, and know the machine by its name all the same. */
+export function atCheckedAddress({ host, port, address }: SshTarget): string[] {
+  return address ? ["-o", `HostName=${address}`, "-o", `HostKeyAlias=${knownHostName(host, port)}`] : [];
+}
 
 /** A path on the machine as scp takes it: an IPv6 address needs its brackets there. */
 export function remotePath({ username, host }: SshTarget, path: string): string {
@@ -263,6 +291,7 @@ export async function runOnMachine(
     // Without a password nothing may be asked for: a prompt would hang until the timeout.
     ...(target.password ? [] : ["-o", "BatchMode=yes"]),
     ...knownHostsOnly(),
+    ...atCheckedAddress(target),
     "-o", "ConnectTimeout=10",
     ...(target.privateKeyPath ? ["-i", target.privateKeyPath] : []),
     binary === "ssh" ? "-p" : "-P", String(target.port),

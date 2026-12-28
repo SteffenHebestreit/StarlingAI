@@ -10,7 +10,7 @@ import {
   normalizeExecutionTimeout,
 } from "./infrastructure-shared.js";
 import { firstKeyAccepted } from "./ssh-known-hosts.js";
-import { refuseSshTarget, resolveSshTarget, type SshTarget } from "./ssh-target.js";
+import { atCheckedAddress, refuseSshTarget, resolveSshTarget, type SshTarget } from "./ssh-target.js";
 
 const log = childLogger("tool:service-check");
 const execFileAsync = promisify(execFile);
@@ -244,11 +244,13 @@ async function runTcpCheck(args: Record<string, unknown>, timeoutMs: number): Pr
   });
 }
 
-async function runSshCheck({ host, username, port, privateKeyPath }: SshTarget, args: Record<string, unknown>, timeoutMs: number): Promise<CheckOutcome> {
+async function runSshCheck(target: SshTarget, args: Record<string, unknown>, timeoutMs: number): Promise<CheckOutcome> {
+  const { host, username, port, privateKeyPath } = target;
   const command = String(args["command"] ?? "true").trim() || "true";
   const sshArgs = [
     "-o", "BatchMode=yes",
     ...firstKeyAccepted({ remember: false }),
+    ...atCheckedAddress(target),
     "-o", "ConnectTimeout=10",
     "-T",
   ];
