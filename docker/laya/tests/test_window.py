@@ -82,7 +82,7 @@ def test_the_count_matches_laya_s_own_sequence_builder():
             ids = [10 + (ord(c) % 1000) for c in text]
             return {"input_ids": ids[:max_length] if truncation and max_length else ids}
 
-    fake = types.SimpleNamespace(cfg={"max_len": 1_024, "head_max_len": 256}, tok=CharTokenizer())
+    fake = types.SimpleNamespace(cfg={"max_len": 1_024, "head_max_len": 256}, tok=CharTokenizer(), parallel_options=agent_module.Agent.parallel_options)
     q = generic.to_laya(question())[1]
     internal = {"q": {"t": q["type"], "ins": q["instructions"], "crit": q["criteria"]}}
     encode = agent_module.Agent._encode_state

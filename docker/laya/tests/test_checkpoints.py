@@ -95,3 +95,37 @@ def test_a_promoted_run_replaces_current_whole(monkeypatch, tmp_path):
     assert not (old / "stale.bin").exists(), "nothing of the replaced checkpoint is left behind"
     assert (run / "rl_agent_config.json").exists(), "the run itself stays, for the record"
     assert sorted(p.name for p in (tmp_path / "decision").iterdir()) == ["current", "runs"]
+
+
+def test_an_answer_given_on_the_cpu_is_counted_and_a_model_that_stays_there_is_loaded_again(monkeypatch):
+    class Agent:
+        cfg = {}
+        cpu_fallback_count = 0
+        last_fallback_reason = None
+
+        def __init__(self):
+            self.device = types.SimpleNamespace(type="cuda")
+
+    laya = types.ModuleType("laya")
+    laya.load = lambda repo, subfolder=None, device=None: Agent()
+    monkeypatch.setitem(sys.modules, "laya", laya)
+    model = Model("decision", "org/model")
+    first = model.load()
+
+    def one_request_on_the_cpu(agent):  # laya moved the model back afterwards
+        agent.cpu_fallback_count += 1
+        return "yes"
+
+    def left_on_the_cpu(agent):
+        agent.cpu_fallback_count += 1
+        agent.device = types.SimpleNamespace(type="cpu")
+        return "yes"
+
+    assert model.run(lambda agent: "yes") == "yes" and model.status()["cpuFallbacks"] == 0
+    assert model.run(one_request_on_the_cpu) == "yes" and model.status()["cpuFallbacks"] == 1
+    assert model.agent is first
+    model.run(lambda agent: "yes")
+    assert model.status()["cpuFallbacks"] == 1, "counted once, not with every later call"
+    model.run(left_on_the_cpu)
+    assert model.status()["cpuFallbacks"] == 2 and model.agent is None
+    assert model.load() is not first and model.status()["device"] == "cuda"
