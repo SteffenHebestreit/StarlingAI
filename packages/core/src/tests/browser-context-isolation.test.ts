@@ -47,7 +47,9 @@ const fake = vi.hoisted(() => {
       tools: TOOLS.map((name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } })),
       client: {
         callTool: async (input) => {
-          if (conn.dead) throw new Error("MCP error -32000: Connection closed");
+          // The MCP client's words for a call made after the connection was lost; one lost during a call
+          // is "Connection closed" (mcp-reconnect-rebridge.test.ts).
+          if (conn.dead) throw new Error("Not connected");
           if (conn.hold) await conn.hold;
           if (input.name === "browser_run_code_unsafe") {
             const code = String(input.arguments["code"]);
