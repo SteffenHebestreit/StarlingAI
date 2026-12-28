@@ -368,6 +368,31 @@ describe("spokenOpening", () => {
   });
 });
 
+describe("a check's note after the answer", () => {
+  const NOTE = "⚠️ **Die Prüfung hat diese Antwort beanstandet.** „Die Lieferung kostet 6,90 Euro.“";
+
+  it("is said in its first sentence, whatever else is left out", () => {
+    expect(spokenOpening(`Das kostet 86 Euro.\n\n${NOTE}`)).toEqual({ text: "Das kostet 86 Euro. Die Prüfung hat diese Antwort beanstandet.", rest: true });
+    expect(spokenOpening(`Das kostet 86 Euro.\n\n- Ware\n- Versand\n\n${NOTE}`)).toEqual({ text: "Das kostet 86 Euro. Die Prüfung hat diese Antwort beanstandet.", rest: true });
+    expect(spokenOpening("Das kostet 86 Euro.\n\n⚠️ **Nicht gespeichert: `a.md`.**")).toEqual({ text: "Das kostet 86 Euro. Nicht gespeichert: a.md.", rest: false });
+    expect(spokenOpening(NOTE)).toEqual({ text: "Die Prüfung hat diese Antwort beanstandet.", rest: true });
+    expect(spokenOpening(`Es ist da.\r\n\r\n${NOTE}\r\n\r\n⚠️ **Nicht alles ist geprüft.**\r\n`).text)
+      .toBe("Es ist da. Die Prüfung hat diese Antwort beanstandet. Nicht alles ist geprüft.");
+  });
+
+  it("counts among the few sentences, and the answer keeps one", () => {
+    const { text, rest } = spokenOpening(`Eins ist da. Zwei ist da. Drei ist da. Vier ist da.\n\n⚠️ **Nicht alles ist geprüft.**`);
+    expect([text, rest]).toEqual(["Eins ist da. Zwei ist da. Drei ist da. Nicht alles ist geprüft.", true]);
+    expect(spokenOpening(`Es ist da.\n\n${Array.from({ length: 5 }, (_, at) => `⚠️ **Punkt ${at} fehlt.**`).join("\n\n")}`).text).toMatch(/^Es ist da\. Punkt 0 fehlt\./);
+    expect(spokenOpening(`${"und noch ein Wort, ".repeat(40)}Ende.\n\n${NOTE}`).text.length).toBeLessThanOrEqual(421);
+  });
+
+  it("is none in the middle of an answer, or without a sentence of its own", () => {
+    expect(spokenOpening(`${NOTE}\n\nDas kostet 86 Euro.`).text).toMatch(/^Die Prüfung [^]+6,90 Euro[^]+ Das kostet 86 Euro\.$/);
+    expect(spokenOpening("Das geht.\n\n⚠️ **Achtung:** nur bei Tag.").text).toBe("Das geht. Achtung: nur bei Tag.");
+  });
+});
+
 describe("short or summarised", () => {
   it("reads a few sentences in full and summarises a long answer", () => {
     expect(isShortForSpeech("Es ist sonnig. Morgen regnet es.")).toBe(true);

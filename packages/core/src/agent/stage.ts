@@ -50,8 +50,10 @@ export interface StageSurface {
 
 const MAX_COLUMNS = 12;
 const MAX_CELL_CHARS = 300;
-const MAX_TEXT_CHARS = 8_000;
+const MAX_TEXT_CHARS = 20_000;
 const MAX_OUTPUT_CHARS = 40_000;
+/** How much of an output or a table goes to a specialist with its task. A text to send goes whole. */
+const MAX_HANDED_ON_CHARS = 12_000;
 const MAX_LINE_CHARS = 160;
 /** What a turn keeps of its results to show, and how many of them it names to the assistant. */
 const MAX_RESULT_CHARS = 400_000;
@@ -96,7 +98,7 @@ export class StageResults {
   private readonly kept: StageResult[] = [];
   private noted = 0;
   /** What of the stage goes to a specialist with its task (Stage.handOn). Here, because of the stage a run beneath the turn inherits only this. */
-  handOn: (task: string, words: string) => string = () => "";
+  handOn: (task: string, context: string, words: string) => string = () => "";
 
   note(tool: string, output: string, agent?: string): void {
     if (NOT_SHOWN.has(tool) || output.trim().length < MIN_RESULT_CHARS) return;
@@ -154,7 +156,7 @@ export class Stage {
       this.place(surface.id, ofTurn.add(surface.id));
     });
     this.last = Math.max(0, ...[...this.known.keys()].map((id) => Number(/^st(\d+)$/.exec(id)?.[1] ?? 0)));
-    results.handOn = (task, words) => this.handOn(task, words);
+    results.handOn = (task, context, words) => this.handOn(task, context, words);
   }
 
   /**
@@ -201,18 +203,23 @@ export class Stage {
    * it is about nothing there. The specialist does not see the stage. Told to send "the approved draft",
    * it searched the mailbox for one and found none, or could have found the version before the last change.
    *
-   * It is about what it or the person names by its id, and about a draft that stands there now when it
-   * names whom that is for or its subject.
+   * It is about what it, what stands beside it or the person names by its id, and about a draft that
+   * stands there now when the task itself names whom that is for or its subject: beside a task stands
+   * what earlier steps found, and that can name anybody.
    */
-  private handOn(task: string, words: string): string {
-    const said = `${task}\n${words}`;
-    const asked = squeezed(task);
+  private handOn(task: string, context: string, words: string): string {
+    const said = `${task}\n${context}\n${words}`;
+    const carried = squeezed(`${task}\n${context}`);
     const meant = [...this.known.values()].filter((surface) => (
-      new RegExp(`(?<![\\w-])${surface.id}(?![\\w-])`).test(said)
-      || surface.kind === "draft" && this.standing.includes(surface.id) && marksOf(surface).some((mark) => asked.includes(mark))
-    ) && !(surface.text && asked.includes(squeezed(surface.text))));
+      new RegExp(`(?<![\\w-])${surface.id}(?![\\w-])`, "i").test(said)
+      || surface.kind === "draft" && this.standing.includes(surface.id) && namesDraft(task, surface)
+    ) && !(surface.text && carried.includes(squeezed(surface.text))));
     if (meant.length === 0) return "";
-    return `\n\n${HANDED_ON}\n${meant.map((surface) => inWords(surface, MAX_TEXT_CHARS + MAX_CELL_CHARS * 3, `${surface.id}, `)).join("\n\n")}`;
+    const parts = meant.map((surface) => {
+      const where = `${surface.id}, ${this.standing.includes(surface.id) ? "on the user's screen now" : "shown to the user before"}: `;
+      return inWords(surface, surface.kind === "draft" ? Infinity : Math.round(MAX_HANDED_ON_CHARS / meant.length), where);
+    });
+    return `\n\n${HANDED_ON}\n${parts.join("\n\n")}`;
   }
 
   guidance(): string {
@@ -223,7 +230,7 @@ export class Stage {
       + "what a command or a log said as an output, a mail or letter as a draft, a longer explanation as a statement. "
       + "What a sentence answers needs nothing there. Do not repeat in the answer what stands on the stage. "
       + "Approvals, the choices of ask_user, the steps of a plan and a computer's screen appear there by themselves.",
-      ...(standing.length > 0 ? [`On the stage now: ${standing.join("; ")}. Name the id to change it, and in the task of a specialist who is to work with it or send it: they get it word for word.`] : []),
+      ...(standing.length > 0 ? [`On the stage now: ${standing.join("; ")}. Name the id to change it, and in the task of a specialist who is to work with it or send it: they get its text with the task.`] : []),
       ...(results.length > 0 ? [`Results you can show by naming their id as source, instead of writing them out:\n${results.join("\n")}`] : []),
     ].join("\n");
   }
@@ -254,33 +261,48 @@ export function stageAnswerGuidance(stage: Stage | undefined): string {
   return stage ? STAGE_ANSWER : "";
 }
 
-const HANDED_ON = "[ON THE USER'S SCREEN NOW. Where the task is to send it, save it or work with it, this is its exact text: use it word for word, "
-  + "and no draft saved before, which can be an older version. Where the task is about something else, leave it out. Do not repeat this block.]";
+const HANDED_ON = "[WHAT THE USER WAS SHOWN. Where the task is to send it, save it or work with it, use its text exactly as it stands here, "
+  + "and no draft saved before, which can be an older version. A text or a change the task itself gives counts before it. "
+  + "Where the task is about something else, leave it out. Do not repeat this block.]";
 
 const squeezed = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
 
-/** What a task calls a draft by: the addresses it is for, and its subject unless that is a word or two. */
-const marksOf = ({ to, subject }: StageSurface): string[] => [
-  ...(to?.match(/[^\s<>()",;:]+@[^\s<>()",;:]+/g) ?? []), ...(subject && subject.length >= 12 ? [subject] : []),
-].map(squeezed);
+/** The mail addresses in a text, whole: "ann@example.org" is not in "joann@example.org". */
+const addressesIn = (text: string): string[] =>
+  text.toLowerCase().match(/[\p{L}\p{N}_%+][\p{L}\p{N}._%+'-]{0,63}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63})+/gu) ?? [];
+
+/** Whether a task calls a draft by an address it is for, or by its subject unless that is a word or two. */
+function namesDraft(task: string, { to, subject }: StageSurface): boolean {
+  const named = addressesIn(task);
+  return addressesIn(to ?? "").some((address) => named.includes(address))
+    || subject !== undefined && subject.length >= 12 && squeezed(task).includes(squeezed(subject));
+}
 
 function clip(text: string, chars: number): string {
   if (text.length <= chars) return text;
   return chars > 0 ? `${text.slice(0, chars - 1)}…` : "";
 }
 
-/** One surface in words, no longer than `room`, under a line that says where the person sees it and whose
- *  words it is. What a tool brought from outside stands in its block here as in the tool's own result. */
+/** Which part of a surface is there when not all of it is: an output's end tells how it went. */
+export const partOf = (kind: StageKind, kept: number, all: number): string => `only the ${kind === "output" ? "last" : "first"} ${kept} of ${all} characters`;
+
+/** One surface in words, about as long as `room`, under a line that says where the person sees it, whose
+ *  words it is, and which part of it this is. What a tool brought from outside stands in its block here as
+ *  in the tool's own result. */
 function inWords({ kind, title, source, text, columns, rows, to, subject, cutFrom }: StageSurface, room: number, where: string): string {
   const from = !source ? "" : source.written ? `, as ${source.agent ?? "the specialists"} wrote it` : `, as ${source.tool} returned it`;
-  const head = `[${where}${kind} ${JSON.stringify(title)}${from}${rows ? `, ${cutFrom ?? rows.length} rows` : ""}]`;
-  const body = clip([
+  const whole = [
     ...(to ? [`To: ${to}`] : []),
     ...(subject ? [`Subject: ${subject}`] : []),
     ...(columns?.length ? [columns.join(" | ")] : []),
     ...(rows ?? []).map((row) => row.join(" | ")),
     ...(text ? [text] : []),
-  ].join("\n"), Math.max(0, room - head.length));
+  ].join("\n");
+  const kept = cutFrom && !rows ? `; ${partOf(kind, text?.length ?? 0, cutFrom)} were kept${kind === "draft" ? ", so do not send it like this" : ""}` : "";
+  const here = Math.max(0, room - title.length - 120);
+  const cut = whole.length > here;
+  const head = `[${where}${kind} ${JSON.stringify(title)}${from}${rows ? `, ${cutFrom ?? rows.length} rows` : ""}${kept}${cut ? `; here ${partOf(kind, here, whole.length)}` : ""}]`;
+  const body = !cut ? whole : kind === "output" ? `…${whole.slice(whole.length - here)}` : `${whole.slice(0, here)}…`;
   return `${head}\n${source ? frameOutsideResult(source.tool, body) : body}`;
 }
 
@@ -299,6 +321,10 @@ function clean(text: string): string {
 }
 
 const textOf = (value: unknown): string => (typeof value === "string" ? clean(value.trim()) : "");
+
+/** An address or a subject. Models write "Ada &lt;ada@example.org&gt;" there, and the interface shows text as it is. */
+const lineOf = (value: unknown): string =>
+  clip(cellText(textOf(value).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")), MAX_CELL_CHARS);
 
 /** A list the model wrote as a list, or as the JSON of one. */
 export function listOf(value: unknown): unknown[] {
@@ -354,7 +380,7 @@ function surfaceOf(args: Record<string, unknown>, results: StageResults): Omit<S
   const titled = (fallback: string): string => title || fallback;
 
   if (kind === "table") {
-    const columns = listOf(args["columns"]).map((column) => cellText(textOf(column)));
+    const columns = listOf(args["columns"]).map((column) => clean(cellText(column)));
     if (result?.table) return { kind, title: titled(result.source.tool), ...tableSurface(withColumns(result.table, columns)), ...source };
     const written = listOf(args["rows"]).map((row) => (Array.isArray(row) ? row.map((cell) => clean(cellText(cell))) : row));
     const table = tableOfRows(written, columns) ?? (text ? tableOfText(text) : undefined);
@@ -369,12 +395,13 @@ function surfaceOf(args: Record<string, unknown>, results: StageResults): Omit<S
   if (kind === "output") return { kind, title: titled("Output"), ...outputSurface(text) };
   const shown = { title, text: text.slice(0, MAX_TEXT_CHARS), ...(text.length > MAX_TEXT_CHARS ? { cutFrom: text.length } : {}) };
   if (kind !== "draft") return { kind: "statement", ...shown };
-  const to = clip(cellText(textOf(args["to"])), MAX_CELL_CHARS);
-  const subject = clip(cellText(textOf(args["subject"])), MAX_CELL_CHARS);
+  const to = lineOf(args["to"]);
+  const subject = lineOf(args["subject"]);
   return { kind, ...shown, title: title || subject, ...(to ? { to } : {}), ...(subject ? { subject } : {}) };
 }
 
-/** What a conversation has shown so far, oldest first, and in which of its turns. */
+/** What a conversation has shown so far, oldest first, and in which of its turns. What has an id this
+ *  module does not give is left out: nothing could name it. */
 export function surfacesOf(
   history: ReadonlyArray<{ role: string; metadata?: Record<string, unknown> }>,
   startsTurn: (message: { role: string; metadata?: Record<string, unknown> }) => boolean,
@@ -384,7 +411,7 @@ export function surfacesOf(
   for (const message of history) {
     if (startsTurn(message)) turn += 1;
     const surface = message.role === "tool" ? message.metadata?.["stageSurface"] : undefined;
-    if (surface && typeof (surface as StageSurface).id === "string") shown.push({ surface: surface as StageSurface, turn });
+    if (surface && /^st\d+$/.test(String((surface as StageSurface).id))) shown.push({ surface: surface as StageSurface, turn });
   }
   return shown;
 }

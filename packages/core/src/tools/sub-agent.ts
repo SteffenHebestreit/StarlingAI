@@ -10,6 +10,7 @@ import { registerTool, getAllTools, searchToolsByEmbedding, executeTool, toolCal
 import { runSubAgent, runSubAgentWithStats, type SubAgentLoopEnforced, type SubAgentToolFailure, type SubAgentWardenStop } from "../agent/sub-agent.js";
 import { delegationMilestone } from "../agent/turn-progress.js";
 import { STAGE_TOOL } from "../agent/stage.js";
+import { shownForTask } from "../agent/delegation-user-words.js";
 import { currentRequestContext } from "../runtime/request-context.js";
 import { agentNameIsCoordinator } from "../agent/coordinator-agents.js";
 import { CALCULATOR_AGENT } from "../agent/calculator.js";
@@ -749,6 +750,12 @@ function buildCalculationSignature(request: Pick<DelegationRequest, "task" | "co
   return `${CALCULATOR_AGENT}::${hash([request.task, request.context ?? "", dependsOn, ctx.swarmState?.startedAt ?? "", known])}`;
 }
 
+/** What a task is handed of the stage, for its signature; like a calculation's result, one worked out with it does not outlive its turn. */
+function shownSignature(request: Pick<DelegationRequest, "task" | "context">, ctx: ToolContext): string {
+  const shown = shownForTask(request.task, request.context, ctx.turnUserWords);
+  return shown && `::shown:${createHash("sha256").update(`${ctx.swarmState?.startedAt ?? ""}\n${shown}`).digest("hex")}`;
+}
+
 function findReusableSwarmTask(ctx: ToolContext, signatures: readonly string[], requiredAgent?: string): SwarmTaskState | undefined {
   if (!ctx.swarmState) return undefined;
   const matches = Object.values(ctx.swarmState.tasks).filter((task) => task.signature !== undefined && signatures.includes(task.signature));
@@ -1228,9 +1235,12 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
   // it: "add up the attached invoice" was answered with the total of the invoice before. A task that
   // names nobody has the first signature until it goes to the calculator (the attempt loop below).
   const calculationSignature = buildCalculationSignature(request, ctx);
+  // A task that names what stands on the stage goes out with its text (agent/stage.ts Stage.handOn), and
+  // that is as much a part of it as its words: "send st1" with a changed draft was answered with the
+  // "Sent" of the draft before.
   const signature = request.agentName?.trim() === CALCULATOR_AGENT
     ? calculationSignature
-    : buildTaskSignature(title, request.task, request.dependsOn ?? []);
+    : buildTaskSignature(title, request.task, request.dependsOn ?? []) + shownSignature(request, ctx);
   const skillMatchThreshold = resolveSkillMatchThreshold(request.skillMatchThreshold);
   const explicitAgentRequested = typeof request.agentName === "string" && request.agentName.trim().length > 0;
   const hasExplicitFallbacks = (request.fallbackAgents?.length ?? 0) > 0;

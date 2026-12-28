@@ -33,7 +33,7 @@ import { requiresApproval } from "../guardrails/tool-tiers.js";
 import type { ChatProvider } from "../providers/lmstudio.js";
 import type { AgentSession } from "./session.js";
 import type { DeliverableIntent } from "./deliverable-intent.js";
-import { namedUnwrittenFiles, turnToolFailureLines, turnUnwrittenTargets, unwrittenFilesBanner } from "./unwritten-file-claims.js";
+import { namedUnwrittenFiles, turnToolFailureLines, turnUnwrittenTargets, unwrittenFilesBanner, unwrittenFilesBeside } from "./unwritten-file-claims.js";
 import type { DynamicTurnGuidance } from "./intent-classifier.js";
 import { timedPhase } from "./turn-metrics.js";
 import {
@@ -65,6 +65,7 @@ import { looksLikeRawSharedFactsDump, stripDelegateRelayFrame } from "./runtime-
 import {
   looksLikeTransparentIncompleteReport,
   looksLikeUnsourcedSpecificClaims,
+  notedBeside,
   prependUnverifiedSourceCaveat,
   prependUnverifiedQaCaveat,
   prependPlanStepsNotRunCaveat,
@@ -1129,7 +1130,10 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     && ctx.collectTurnArtifactAttachments(session).length === 0
     && claimsArtifactWrittenButUnproduced(finalResponse, artifactClaimOptions)
   ) {
-    finalResponse = "> ⚠️ **Die angeforderte Datei wurde in diesem Schritt NICHT erstellt** (der Bau wurde nicht abgeschlossen). Der folgende Inhalt ist nur ein Text-Entwurf — bestätige, dann lasse ich den Inhalts-Spezialisten die Datei jetzt bauen.\n> _The requested file was **not** created this turn (the build did not complete). The content below is a text draft only — confirm and I'll have the content specialist build the file now._\n\n"
+    finalResponse = notedBeside(finalResponse, {
+      de: "⚠️ **Die angeforderte Datei wurde NICHT erstellt.** Der Bau wurde nicht abgeschlossen. Bestätige, dann lasse ich sie jetzt bauen.",
+      en: "⚠️ **The requested file was NOT created.** The build did not complete. Confirm, and I'll have it built now.",
+    }, userMessage) ?? "> ⚠️ **Die angeforderte Datei wurde in diesem Schritt NICHT erstellt** (der Bau wurde nicht abgeschlossen). Der folgende Inhalt ist nur ein Text-Entwurf — bestätige, dann lasse ich den Inhalts-Spezialisten die Datei jetzt bauen.\n> _The requested file was **not** created this turn (the build did not complete). The content below is a text draft only — confirm and I'll have the content specialist build the file now._\n\n"
       + finalResponse;
     guardrailEvents.push({ type: "guardrail_flagged", details: "artifact_completion_claim_unbacked_bannered" });
     logAudit("guardrail_flagged", {
@@ -1143,7 +1147,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     // "saved under diagramme/abhaengigkeiten.md" after its write had failed went out unflagged.
     const unwritten = namedUnwrittenFiles(finalResponse, turnUnwrittenTargets(session.getHistory()), artifactClaimOptions.fileExists);
     if (unwritten.length > 0 && claimsArtifactWrittenButUnproduced(finalResponse, artifactClaimOptions)) {
-      finalResponse = unwrittenFilesBanner(unwritten) + finalResponse;
+      finalResponse = notedBeside(finalResponse, unwrittenFilesBeside(unwritten), userMessage) ?? unwrittenFilesBanner(unwritten) + finalResponse;
       guardrailEvents.push({ type: "guardrail_flagged", details: "unwritten_file_claimed_bannered" });
       logAudit("guardrail_flagged", {
         type: "unwritten_file_claimed_bannered",
@@ -1172,7 +1176,10 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     ctx.scorecardSignals.artifactVerificationStatus = verification.status;
   }
   if (verification.status === "fail") {
-    finalResponse += buildFailureCaveat(verification.failures);
+    finalResponse = notedBeside(finalResponse, {
+      de: `⚠️ **Die Datei hat die automatische Prüfung nicht bestanden.** ${verification.failures} Sie ist gespeichert, lässt sich aber vielleicht nicht öffnen. Auf Wunsch baue ich sie neu.`,
+      en: `⚠️ **The file did not pass the automated check.** ${verification.failures} It is saved but may not open correctly. I can rebuild it if you like.`,
+    }, userMessage) ?? finalResponse + buildFailureCaveat(verification.failures);
     guardrailEvents.push({ type: "guardrail_flagged", details: "artifact_verification_failed" });
     logAudit("guardrail_flagged", {
       type: "artifact_verification_failed",

@@ -219,6 +219,10 @@ export function userWordsBlockForRun(
   context: string | undefined,
 ): string {
   if (agentDomain === "a2a") return "";
-  const given = `${task}\n${context ?? ""}`;
-  return renderUserWordsBlock(words, given) + (currentRequestContext()?.stageResults?.handOn(given, typedByPerson(words)) ?? "");
+  return renderUserWordsBlock(words, `${task}\n${context ?? ""}`) + shownForTask(task, context, words);
+}
+
+/** What of the stage goes to a specialist with this task; "" without a stage, or when it is about nothing there. */
+export function shownForTask(task: string, context: string | undefined, words: TurnUserWords | undefined): string {
+  return currentRequestContext()?.stageResults?.handOn(task, context ?? "", typedByPerson(words)) ?? "";
 }

@@ -4,23 +4,19 @@
  */
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { currentRequestContext } from "../runtime/request-context.js";
-import { listOf, readSurface, STAGE_KINDS, STAGE_TOOL, type StageSurface } from "../agent/stage.js";
+import { listOf, partOf, readSurface, STAGE_KINDS, STAGE_TOOL, type StageSurface } from "../agent/stage.js";
 import { registerTool, type ToolResult } from "./registry.js";
 
-const madeOf = ({ rows, columns, text, cutFrom, columnsCutFrom }: StageSurface): string => (rows
+const madeOf = ({ kind, rows, columns, text = "", cutFrom, columnsCutFrom }: StageSurface): string => (rows
   ? `${rows.length}${cutFrom ? ` of ${cutFrom}` : ""} rows, ${columns?.length || rows[0]?.length || 0}${columnsCutFrom ? ` of ${columnsCutFrom}` : ""} columns`
-  : `${(text ?? "").split("\n").length} lines`);
-/** Asked for headings its source does not have, a table is shown whole (stage-table.ts withColumns). */
-const shownWhole = ({ source, columns }: StageSurface, asked: unknown): string => {
-  const has = new Set(columns?.map((column) => column.trim().toLowerCase()));
-  return source && columns && listOf(asked).some((column) => !has.has(String(column).trim().toLowerCase()))
-    ? " Not every column asked for is in it by that name, so all of them are shown."
+  : `${text.split("\n").length} lines${cutFrom ? `, ${partOf(kind, text.length, cutFrom)}` : ""}`);
+/** Asked for headings its source does not have, a table shows its others too (stage-table.ts withColumns). */
+const withOthers = (has: readonly string[], asked: unknown): string => {
+  const known = new Set(has.map((column) => column.trim().toLowerCase()));
+  return listOf(asked).some((column) => !known.has(String(column).trim().toLowerCase()))
+    ? " Not every column asked for is in it by that name, so its others are shown too."
     : "";
 };
-/** By their names a next call can choose among them. They are the source's text, and marked as such. */
-const headings = ({ source, columns }: StageSurface): string => (source && columns?.length
-  ? `\nIts columns:\n${frameOutsideResult(source.tool, columns.join(" | "))}`
-  : "");
 
 registerTool({
   name: STAGE_TOOL,
@@ -54,10 +50,14 @@ registerTool({
     if ("error" in read) return Promise.resolve({ success: false, output: "", error: read.error });
     const { surface, changed } = stage.put(read.surface, typeof args["id"] === "string" ? args["id"] : undefined, read.named);
     const asked = String(args["kind"]).trim().toLowerCase();
+    // All its source has, also those that are not shown: by their names a next call can choose among them.
+    const columns = surface.kind === "table" && surface.source ? stage.results.find(String(args["source"]))?.table?.columns ?? [] : [];
     return Promise.resolve({
       success: true,
       output: `${changed ? "Changed" : "Shown"} as ${surface.id}: ${surface.kind} ${JSON.stringify(surface.title)}, ${madeOf(surface)}.`
-        + `${asked === surface.kind ? "" : ` There is no ${asked} in it, so it is shown as kind ${surface.kind}.`}${shownWhole(surface, args["columns"])} The person sees it.${headings(surface)}`,
+        + `${asked === surface.kind ? "" : ` There is no ${asked} in it, so it is shown as kind ${surface.kind}.`}${columns.length > 0 ? withOthers(columns, args["columns"]) : ""} The person sees it.`
+        // They are the source's text, and marked as such.
+        + `${columns.length > 0 && surface.source ? `\nIts columns:\n${frameOutsideResult(surface.source.tool, columns.join(" | "))}` : ""}`,
       metadata: { stageSurface: surface },
     });
   },

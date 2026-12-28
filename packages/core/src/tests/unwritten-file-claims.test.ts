@@ -23,6 +23,8 @@ const { claimsArtifactWrittenButUnproduced, namesOnlyAsNotDone, classifyDelivera
 const { applyTerminalResponseGuards } = await import("../agent/turn-finalize-guards.js");
 const { AgentSession, resetSessionsForTests } = await import("../agent/session.js");
 const { getConfig, resetConfigForTests } = await import("../config/loader.js");
+const { runWithRequestContext } = await import("../runtime/request-context.js");
+const { Stage } = await import("../agent/stage.js");
 
 const TARGET = "diagramme/abhaengigkeiten.md";
 const REFUSAL = { agent: "diagram_designer", tool: "generate_mermaid_diagram", error: "output_file must use the .mmd extension", target: TARGET };
@@ -199,6 +201,27 @@ describe("the terminal guards on a turn whose write failed", () => {
     expect(reply).toBe(unwrittenFilesBanner([TARGET]) + FALSE_REPLY);
     expect(ctx.guardrailEvents).toContainEqual({ type: "guardrail_flagged", details: "unwritten_file_claimed_bannered" });
     expect(audit.filter((row) => row.data["type"] === "unwritten_file_claimed_bannered").map((row) => row.data["files"])).toEqual([[TARGET]]);
+  });
+
+  // Beside a stage the answer is one caption, and what stands first is what the person reads or hears.
+  describe("beside a stage", () => {
+    const beside = (ctx: ReturnType<typeof turnCtx>) =>
+      runWithRequestContext({ agentName: "main", stage: new Stage() }, () => applyTerminalResponseGuards(ctx as never));
+
+    it("notes a file that was not saved after the reply, in its language", async () => {
+      expect(await beside(turnCtx(FALSE_REPLY, [REFUSAL])))
+        .toBe(`${FALSE_REPLY}\n\n⚠️ **Nicht gespeichert: \`${TARGET}\`.** Das Schreiben ist fehlgeschlagen, und die Datei existiert nicht.`);
+    });
+
+    it("notes a file that is broken after the reply, in its language", async () => {
+      Object.assign(getConfig().orchestration, { verifyArtifacts: true, verifyArtifactsRepair: false });
+      writeFileSync(join(workspace, "generated", "bericht.pdf"), "%PDF-1.7 broken", "utf8");
+      const reply = "Der Bericht über die Abhängigkeiten ist fertig und liegt für dich bereit.";
+      const ctx = { ...turnCtx(reply, []), collectTurnArtifactAttachments: () => [{ relativePath: "generated/bericht.pdf", filename: "bericht.pdf" }] };
+      expect((await beside(ctx as never)).startsWith(`${reply}\n\n⚠️ **Die Datei hat die automatische Prüfung nicht bestanden.** `)).toBe(true);
+      // A chat has its own words for it.
+      expect(await applyTerminalResponseGuards(ctx as never)).toContain("⚠️ **Automated file check failed.**");
+    });
   });
 
   it("leaves an honest reply alone", async () => {

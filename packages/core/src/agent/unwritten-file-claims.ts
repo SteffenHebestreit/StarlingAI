@@ -122,6 +122,15 @@ export function namedUnwrittenFiles(answer: string, targets: readonly string[], 
   });
 }
 
+/** The same beside a stage (citation-honesty.ts notedBeside). */
+export function unwrittenFilesBeside(files: readonly string[]): { de: string; en: string } {
+  const list = files.map((file) => `\`${file}\``).join(", ");
+  return {
+    de: `⚠️ **Nicht gespeichert: ${list}.** Das Schreiben ist fehlgeschlagen, und die Datei existiert nicht.`,
+    en: `⚠️ **Not saved: ${list}.** Writing it failed, and the file does not exist.`,
+  };
+}
+
 /** The fixed banner for an answer that names unwritten files as saved (both languages, as its siblings). */
 export function unwrittenFilesBanner(files: readonly string[]): string {
   const list = files.map((file) => `\`${file}\``).join(", ");

@@ -102,17 +102,20 @@ export function tableOfText(text: string): StageTable | undefined {
 }
 
 /**
- * The asked columns in the asked order; the whole table when one of them is not there. A call that
- * names a heading the table does not have worded them itself ("Absender" for "Sender"): the few that
- * match by chance were no choice, and of six mails only their numbers stood there.
+ * The asked columns in the asked order; when one of them is not there, the others follow them. A call
+ * that names a heading the table does not have worded them itself ("Absender" for "Sender"): the few
+ * that match by chance were no choice, and of six mails only their numbers stood there.
  */
 export function withColumns(table: StageTable, asked: readonly string[]): StageTable {
   const known = table.columns.map((column) => column.trim().toLowerCase());
-  const at = [...new Set(asked.map((column) => known.indexOf(column.trim().toLowerCase())))];
-  if (at.length === 0 || at.includes(-1)) return table;
+  const named = [...new Set(asked.map((column) => known.indexOf(column.trim().toLowerCase())))];
+  if (named.length === 0) return table;
+  const there = named.filter((index) => index >= 0);
+  const all = there.length < named.length;
+  const at = all ? [...new Set([...there, ...known.keys()])] : there;
   return {
     columns: at.map((index) => table.columns[index]!),
     rows: table.rows.map((row) => at.map((index) => row[index] ?? "")),
-    total: { columns: at.length, rows: table.total.rows },
+    total: { columns: all ? table.total.columns : at.length, rows: table.total.rows },
   };
 }

@@ -162,6 +162,44 @@ describe("signature reuse on a turn directed to an agent", () => {
     expect(ran()).toEqual(["researcher", "code_analyst"]);
   }, 30_000);
 
+  describe("a task about what stands on the stage", () => {
+    const SEND = "Send the draft st1 to ada@example.org.";
+    /** A conversation's stage, and a turn of it with the tasks of the one before. */
+    const onStage = async () => {
+      const run = await delegate();
+      const { Stage } = await import("../agent/stage.js");
+      const { runWithRequestContext } = await import("../runtime/request-context.js");
+      const stage = new Stage();
+      const write = (text: string) => stage.put({ kind: "draft", title: "Termin", to: "ada@example.org", text }, "st1");
+      const send = (ctx: ToolContext, task = SEND) => runWithRequestContext({ agentName: "main", stage, stageResults: stage.results }, () => run({ agentName: "code_analyst", task }, ctx));
+      const turn = (minute: number, tasks: SwarmState["tasks"] = {}): ToolContext =>
+        ({ sessionId: "s-stage", workspacePath: tempDir, swarmState: { ...freshSwarmState(), startedAt: `2026-12-28T10:0${minute}:00.000Z`, tasks: structuredClone(tasks) } });
+      write("Hallo Ada, bis Montag.");
+      return { write, send, turn };
+    };
+
+    it("is another one with a changed draft, and the same one with the same draft", async () => {
+      const { write, send, turn } = await onStage();
+      const ctx = turn(0);
+      await send(ctx);
+      expect((await send(ctx)).metadata).toMatchObject({ reused: true });
+      write("Hallo Ada, bis Dienstag.");
+      expect((await send(ctx)).metadata?.["reused"]).toBeUndefined();
+      expect(ran()).toHaveLength(2);
+    }, 30_000);
+
+    it("is not answered from an earlier turn, which any other task still is", async () => {
+      const { send, turn } = await onStage();
+      const first = turn(0);
+      await send(first);
+      await send(first, "Read invoices.py.");
+      const second = turn(1, first.swarmState!.tasks);
+      expect((await send(second)).metadata?.["reused"]).toBeUndefined();
+      expect((await send(second, "Read invoices.py.")).metadata).toMatchObject({ reused: true });
+      expect(ran()).toHaveLength(3);
+    }, 30_000);
+  });
+
   describe("a calculation is the same one only with the same values", () => {
     beforeEach(async () => {
       const { registerTool } = await import("../tools/registry.js");

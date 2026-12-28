@@ -132,16 +132,24 @@ export function carriesUnverifiedCaveat(answer: string): boolean {
  * A note on an answer, above it, in the answer's language with the other one beneath for a reader of
  * neither. On a stage (agent/stage.ts) the answer is one caption, and what stands first is what the
  * person reads or hears: there the answer keeps its place and the note follows it, once and in one
- * language. `beside` is the note as it is said there, where its first sentence is all that may fit.
+ * language. `beside` is the note as it is said there (noteAfter).
  */
-function noted(answer: string, german: boolean, note: { de: string; en: string }, beside = note): string {
-  if (besideStage()) {
-    const said = (german ? beside.de : beside.en).replace(/^> /, "");
-    const lead = /\*\*.+?\*\*/.exec(said)?.[0];
-    return lead && answer.includes(lead) ? answer : `${answer.trim()}\n\n${said}`;
-  }
+function noted(answer: string, german: boolean, note: { de: string; en: string }, beside: { de: string; en: string }): string {
+  if (besideStage()) return noteAfter(answer, german ? beside.de : beside.en);
   const [first, second] = german ? [note.de, note.en] : [note.en, note.de];
   return `${first}\n> _(${second.replace(/^> /, "")})_\n\n${answer.trim()}`;
+}
+
+/** `said` begins "⚠️ **A whole sentence.**": the caption and the voice add that one to the answer's opening
+ *  (web/src/speech/speechText.ts spokenOpening), and the rest of the note is a click away. */
+function noteAfter(answer: string, said: string): string {
+  const lead = /\*\*.+?\*\*/.exec(said)?.[0];
+  return lead && answer.includes(lead) ? answer : `${answer.trim()}\n\n${said}`;
+}
+
+/** The answer with a note as it is said beside a stage; undefined in a chat, where the caller words its own. */
+export function notedBeside(answer: string, beside: { de: string; en: string }, userMessage = ""): string | undefined {
+  return besideStage() ? noteAfter(answer, bannerLeadsInGerman(answer, userMessage) ? beside.de : beside.en) : undefined;
 }
 
 /**
@@ -160,8 +168,10 @@ export function prependUnverifiedSourceCaveat(answer: string, userMessage: strin
   const caveat = german
     ? "> ⚠️ **Ungeprüft:** Diese Antwort beruht auf allgemeinem Wissen und wurde NICHT mit aktuellen Online-Quellen verifiziert. Behandle konkrete Teilenummern, Spezifikationen, Preise und Herstellerangaben als unbestätigte Annahmen, die vor dem Verlass darauf noch zu prüfen sind."
     : "> ⚠️ **Unverified:** This answer is based on general knowledge and was NOT verified against live web sources. Treat specific part numbers, specifications, prices, and manufacturer claims as unconfirmed assumptions to verify before relying on them.";
-  if (besideStage()) return noted(answer, german, { de: caveat, en: caveat });
-  return `${caveat}\n\n${answer}`;
+  return notedBeside(answer, {
+    de: "⚠️ **Das wurde NICHT mit aktuellen Online-Quellen verifiziert.** Es beruht auf allgemeinem Wissen. Prüfe konkrete Angaben, bevor du dich auf sie verlässt.",
+    en: "⚠️ **This was NOT verified against live web sources.** It rests on general knowledge. Check specific claims before you rely on them.",
+  }, userMessage) ?? `${caveat}\n\n${answer}`;
 }
 
 /**
@@ -224,7 +234,10 @@ export function prependUnverifiedQaCaveat(text: string): string {
   const en =
     "> ⚠️ **Unverified** — the QA check did NOT confirm this answer against concrete evidence "
     + "(tool results, artifacts). Treat specific claims (dates, figures, sources) as unconfirmed.";
-  return noted(text, german, { de, en });
+  return noted(text, german, { de, en }, {
+    de: "⚠️ **Die Prüfung konnte diese Antwort nicht an Ergebnissen bestätigen.** Behandle Daten, Zahlen und Quellen darin als unbestätigt.",
+    en: "⚠️ **The check could not confirm this answer against results.** Treat dates, figures and sources in it as unconfirmed.",
+  });
 }
 
 const PLAN_STEPS_NOT_RUN_LISTED = 4;
@@ -572,8 +585,8 @@ export function prependUrlNotFetchedCaveat(text: string, userMessage = ""): stri
     "> ⚠️ **The linked page was NOT fetched this turn** — any details attributed to it are unverified and "
     + "may be fabricated. Ask me to fetch it for a grounded answer.";
   // Bilingual, but lead with the answer's language; the secondary line is parenthesized+italic.
-  const caveat = german
-    ? `${de}\n> _(${en.replace(/^> /, "")})_`
-    : `${en}\n> _(${de.replace(/^> /, "")})_`;
-  return `${caveat}\n\n${text.trim()}`;
+  return noted(text, german, { de, en }, {
+    de: "⚠️ **Die verlinkte Seite wurde NICHT abgerufen.** Was hier über sie steht, ist ungeprüft und möglicherweise erfunden.",
+    en: "⚠️ **The linked page was NOT fetched this turn.** What is said about it here is unverified and may be made up.",
+  });
 }

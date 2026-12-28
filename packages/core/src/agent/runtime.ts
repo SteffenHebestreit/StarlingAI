@@ -26,7 +26,7 @@ import { turnRole } from "./turn-role.js";
 import { intentShadowTurnEnded, intentShadowTurnStarted, type IntentShadowHandle } from "./intent-shadow.js";
 import { filterForcedOrchestrationTools } from "./forced-orchestration-tools.js";
 import { getToolsAsLLMDefs, executeTool, normalizeToolCall, autoApprovingCallback, type ApprovalCallback, type SwarmState, type ToolContext } from "../tools/registry.js";
-import { isToolAllowed } from "../guardrails/tool-tiers.js";
+import { isToolAllowed, requiresApproval } from "../guardrails/tool-tiers.js";
 import { loadTurnPlan, clearTurnPlanForSession, decidePlanContinuation, renderPlanContinuationDirective } from "./turn-plan.js";
 import { runQaDeliveryLoop, parseQaVerdict, resolveQaVerdictStatus, qaRequiresEvidence, buildQaImproveInstruction, buildQaVerdictInstruction, QA_VERDICT_SYSTEM_PROMPT, buildQaContestBlock, buildQaContestInstruction, parseQaContestReply, locateQaContestQuotes, QA_CONTEST_SYSTEM_PROMPT, type QaContestOutcome, type QaContestResult, type QaVerdict, type QaVerdictStatus } from "./qa-delivery-loop.js";
 import { formatQaSourceBlock, quotableQaSource } from "./qa-source-block.js";
@@ -7541,6 +7541,11 @@ async function runDeliverableConsistencyGate(
  *
  * Only `completed` and `partial` tasks are carried forward. `failed`, `running`,
  * `pending`, and `blocked` tasks are dropped so they can be re-attempted cleanly.
+ *
+ * After a turn in which a person was asked to approve something, the tasks are carried without their
+ * signatures, so none answers for a new one (tools/sub-agent.ts findReusableSwarmTask, which reads the
+ * start of a task alone). What was sent or declined then is no result of today's request: "send it"
+ * asked again, or with a changed text, was answered with the "Sent" of the time before.
  */
 function loadPreviousTurnSwarmTasks(history: readonly SessionHistoryMessage[]): SwarmState["tasks"] {
   for (let i = history.length - 1; i >= 0; i--) {
@@ -7557,7 +7562,10 @@ function loadPreviousTurnSwarmTasks(history: readonly SessionHistoryMessage[]): 
       }
     }
     // Only return if there is something worth carrying forward
-    if (Object.keys(carried).length > 0) return carried;
+    if (Object.keys(carried).length === 0) continue;
+    const acted = Object.values(prev.tasks).some((task) => task.attempts?.some((attempt) => attempt.toolNames?.some(requiresApproval)));
+    if (acted) for (const [id, task] of Object.entries(carried)) carried[id] = { ...task, signature: undefined };
+    return carried;
   }
   return {};
 }
