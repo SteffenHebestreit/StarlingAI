@@ -135,7 +135,7 @@ registerTool({
       includeHighlightJs: {
         type: "boolean",
         description:
-          "If true, include highlight.js (inlined common-lang bundle) so ``` language code blocks get syntax highlighting. Default true for clean-docs theme, false otherwise.",
+          "If true, include highlight.js (its common languages, from the jsDelivr CDN) so ``` language code blocks get syntax highlighting. Default true for clean-docs theme, false otherwise.",
       },
       overwrite: {
         type: "boolean",
@@ -302,7 +302,7 @@ const REVEAL_THEMES = [
   "simple", "solarized", "blood", "moon", "dracula",
 ] as const;
 type RevealTheme = (typeof REVEAL_THEMES)[number];
-const DEFAULT_REVEAL_VERSION = "4.6.1";
+const DEFAULT_REVEAL_VERSION = "6.0.2";
 
 interface SlideSpec {
   title?: string;
@@ -563,6 +563,9 @@ function renderRevealDeck(input: {
   transition: string;
 }): string {
   const base = `https://cdn.jsdelivr.net/npm/reveal.js@${input.revealVersion}`;
+  // Version 6 moved the plugins from plugin/<name>/<name>.js to dist/plugin/<name>.js.
+  const plugin = (name: string): string =>
+    Number.parseInt(input.revealVersion, 10) >= 6 ? `${base}/dist/plugin/${name}.js` : `${base}/plugin/${name}/${name}.js`;
   const sections = input.slides.map(renderSlideSection).join("\n");
   return `<!doctype html>
 <html lang="en">
@@ -582,9 +585,9 @@ ${sections}
     </div>
   </div>
   <script src="${base}/dist/reveal.js"></script>
-  <script src="${base}/plugin/notes/notes.js"></script>
-  <script src="${base}/plugin/markdown/markdown.js"></script>
-  <script src="${base}/plugin/highlight/highlight.js"></script>
+  <script src="${plugin("notes")}"></script>
+  <script src="${plugin("markdown")}"></script>
+  <script src="${plugin("highlight")}"></script>
   <script>
     Reveal.initialize({
       hash: true,
@@ -1067,14 +1070,14 @@ function renderPageShell(input: {
   if (input.includeMermaid) {
     extraScripts.push(`
   <script type="module">
-    import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+    import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@13/dist/mermaid.esm.min.mjs";
     mermaid.initialize({ startOnLoad: true, theme: "default" });
   </script>`);
   }
   if (input.includeHighlightJs) {
     extraScripts.push(`
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11/styles/github.min.css">
-  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11/lib/index.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11/highlight.min.js"></script>
   <script>document.addEventListener("DOMContentLoaded", () => { if (window.hljs) window.hljs.highlightAll(); });</script>`);
   }
 
