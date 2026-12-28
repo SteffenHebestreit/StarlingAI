@@ -1,16 +1,14 @@
-FROM python:3.11-slim
+FROM python:3.14-slim-trixie
 
 ARG FASTAPI_MCP_TEMPLATE_REPO=https://github.com/SteffenHebestreit/fastapi_mcp_template.git
 # Pinned to an immutable commit SHA — NOT the moving `main`. `git clone --branch`
 # rejects a SHA and, worse, Docker caches the clone layer so tracking `main` silently
 # freezes the image on whatever commit first built (we were stuck a commit behind). The
 # fetch-by-SHA below accepts a SHA/tag/branch and a ref bump actually re-fetches. To
-# update: bump this to the new upstream HEAD. 958dc13 = "Harden and reshape into a
-# file-extraction-for-LLM service" (2026, upstream main HEAD).
-ARG FASTAPI_MCP_TEMPLATE_REF=958dc13ec87751694117fe3f5a85b624f539e2b6
+# update: bump this to the commit of the new release. b079221 = v1.1.0.
+ARG FASTAPI_MCP_TEMPLATE_REF=b07922116cc30efbeeb876877c4c45970b994660
 ARG ENABLED_TOOLS=file_converter
 ARG ENABLE_TESTS=false
-ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -19,10 +17,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     FFMPEG_PATH=/usr/bin/ffmpeg \
     TOOLS_DIR=/app/tools \
     ENABLED_TOOLS=${ENABLED_TOOLS} \
+    FTMD_ENABLED_TOOLS=${ENABLED_TOOLS} \
     ENABLE_TESTS=${ENABLE_TESTS} \
     HOST=0.0.0.0 \
     PORT=8000 \
     FTMD_MARKITDOWN_ENABLE_LLM=false \
+    FTMD_OCR_LANGUAGES=eng+deu+fra+spa \
     FTMD_OPENAI_BASE_URL=http://host.docker.internal:1234/v1 \
     FTMD_OPENAI_MODEL=qwen
 
@@ -54,8 +54,6 @@ RUN git init -q /app \
     && git checkout -q FETCH_HEAD
 
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel
-
-RUN pip install --no-cache-dir --index-url "${TORCH_INDEX_URL}" torch torchvision
 
 RUN pip install --no-cache-dir -r fastapi_mcp_template/requirements.txt \
     && for tool in $(echo "$ENABLED_TOOLS" | tr ',' ' '); do \

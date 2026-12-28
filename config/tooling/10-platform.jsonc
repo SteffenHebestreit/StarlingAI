@@ -227,7 +227,8 @@
       // network: nothing else the stack runs is on it but the gateway.
       "playwright": {
         "transport": "docker",
-        "image": "mcp/playwright:latest",
+        // By digest, as in docker-compose.yml: "latest" alone stays at whatever was fetched first.
+        "image": "mcp/playwright:latest@sha256:8771dc4666e7c11440bfc6a0c6b00480e9a15b8891b45f29a52d7d995f8d1492",
         // Must be the EXPLICIT network name (no compose project-prefix): the
         // starlingai-browser network is declared `name: starlingai-browser` in
         // docker-compose.yml so raw `docker run --network` can attach to it.

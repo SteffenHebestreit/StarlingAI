@@ -5,7 +5,7 @@ generator chose. Before it can go to a 3D printer or another 3D program it needs
 real size and the right file format. Two parts of StarlingAI do this:
 
 - **The Blender worker** (`docker/blender-worker`, tools `model3d_check` and `model3d_process`):
-  a headless Blender 5.2 LTS that repairs, sizes and exports models and renders previews. It runs
+  a headless Blender 5.3 that repairs, sizes and exports models and renders previews. It runs
   only its own fixed operations, with values it checks, never code from a request.
 - **The Blender on your own computer** (`docker/blender-mcp`, tools `mcp__blender__*` and
   `model3d_open_in_blender`): the Blender Foundation's MCP server connects to the Blender you

@@ -5,7 +5,7 @@
 #   HTTP for the gateway:   docker run -e CALC_MCP_TOKEN=... starlingai/calc-mcp:dev   (port 8097, /mcp, /health)
 #   stdio for Claude:       docker run -i --rm --network none starlingai/calc-mcp:dev --stdio
 
-FROM python:3.12-slim-trixie
+FROM python:3.14-slim-trixie
 # libseccomp2 is in the base image; named here because the service does not start without it.
 RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 \
     && rm -rf /var/lib/apt/lists/* \

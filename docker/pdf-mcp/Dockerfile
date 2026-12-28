@@ -5,7 +5,7 @@
 #   HTTP for the gateway:   docker run -e PDF_MCP_TOKEN=... starlingai/pdf-mcp:dev   (port 8096, /mcp, /health)
 #   stdio for Claude:       docker run -i --rm -v "$PWD:/work" starlingai/pdf-mcp:dev --root /work
 
-FROM python:3.12-slim-trixie
+FROM python:3.14-slim-trixie
 # Pango and HarfBuzz for WeasyPrint (pdf_create); DejaVu and Liberation so text in every language that has
 # glyphs there is drawn, in documents and in stamps and signature boxes alike.
 RUN apt-get update && apt-get install -y --no-install-recommends \

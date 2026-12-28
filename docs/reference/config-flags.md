@@ -596,7 +596,7 @@ Every public schema field, where it is declared, and how many production files r
 | `ungroundedFactualAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:166 | 2 |
 | `untrustedContentFrame` | packages/core/src/config/schema.ts:1505 | 1 |
 | `upfrontSourceSensitiveClassifier` | packages/core/src/config/schemas/orchestration.ts:211 | 4 |
-| `url` | packages/core/src/config/schema.ts:773 | 180 |
+| `url` | packages/core/src/config/schema.ts:773 | 179 |
 | `urlFetchEnforcement` | packages/core/src/config/schemas/orchestration.ts:146 | 1 |
 | `urlNotFetchedShortAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:311 | 1 |
 | `urls` | packages/core/src/config/schema.ts:1029 | 15 |

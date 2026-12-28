@@ -352,7 +352,7 @@ services:
       # silently froze the image on a cached clone). Bump FASTAPI_MCP_TEMPLATE_REF in .env
       # to update; changing the value re-fetches.
       args:
-        FASTAPI_MCP_TEMPLATE_REF: ${FASTAPI_MCP_TEMPLATE_REF:-958dc13ec87751694117fe3f5a85b624f539e2b6}
+        FASTAPI_MCP_TEMPLATE_REF: ${FASTAPI_MCP_TEMPLATE_REF:-b07922116cc30efbeeb876877c4c45970b994660}
     image: starlingai/fastapi-mcp-template:dev
     restart: unless-stopped
     environment:
@@ -444,13 +444,11 @@ services:
       context: .
       dockerfile: docker/engram/Dockerfile
       # Engram version to clone+build. THIS is the effective ref (it overrides the Dockerfile
-      # ARG default). Override to bump (e.g. ENGRAM_REF=v0.10.0 in .env); changing the value
-      # re-fetches (the git layer is otherwise cached). Pinned to the v0.9.0 release tag:
-      # adds the server-side `sources` scope filter that
-      # retrieval.documentRag.serverSideScopeFilter consumes; everything else is the
-      # v0.8.0 contract (see the Dockerfile note). Rollback ref: v0.8.0.
+      # ARG default). Override it in .env to build another release; changing the value
+      # re-fetches (the git layer is otherwise cached). The Dockerfile says what the gateway
+      # uses of this release, and why a store it has opened does not go back to v0.9.0.
       args:
-        ENGRAM_REF: ${ENGRAM_REF:-v0.9.0}
+        ENGRAM_REF: ${ENGRAM_REF:-v0.10.0}
     image: starlingai/engram:dev
     restart: unless-stopped
     mem_limit: ${SAI_ENGRAM_MEM_LIMIT:-2g}
@@ -516,10 +514,12 @@ services:
       - RERANK_TOP_K=${ENGRAM_RERANK_TOP_K:-15}
       # Adopt (don't refuse) when the embedding model/dim differs from prior indexes.
       - SCHEMA_GUARD_MODE=${ENGRAM_SCHEMA_GUARD_MODE:-warn}
-      # PERSISTENCE. engram-db is in-memory; with no path it snapshots NOWHERE, so every
+      # PERSISTENCE. engram-db is in-memory; with no path it keeps NOTHING, so every
       # container restart/rebuild silently WIPES all uploaded documents (a user's CV /
-      # workspace library). Point it at a pickle snapshot on the named volume below: it is
-      # written on graceful shutdown and reloaded on start, so uploads survive restarts.
+      # workspace library). With a path on the named volume below, every write goes to a
+      # journal beside the snapshot before it is answered, so uploads survive a crash too.
+      # A backup needs both files, copied while engram is stopped. One process per path: a
+      # second container on the volume is refused.
       - ENGRAMDB_PATH=${ENGRAM_ENGRAMDB_PATH:-/data/engramdb.pkl}
     volumes:
       - engram-data:/data
@@ -672,7 +672,7 @@ services:
       start_period: 180s
 
   blender-worker:
-    # Headless Blender 5.2 LTS (docker/blender-worker) for the model3d_* tools: repairs, sizes and
+    # Headless Blender 5.3 (docker/blender-worker) for the model3d_* tools: repairs, sizes and
     # exports 3D models (3MF and STL for a printer's slicer, GLB, FBX, USDZ, OBJ, PLY) and renders
     # previews with Cycles on the CPU. OFF unless the `blender` profile is on (`sai start
     # --blender`, --all, or SAI_ENABLE_BLENDER=1), which also hands the gateway SAI_BLENDER_URL.
@@ -918,8 +918,10 @@ services:
   postgres:
     # pgvector image = stock PostgreSQL 16 + the `vector` extension (drop-in;
     # same PGDATA layout, so the existing volume upgrades in place). Backs the
-    # unified semantic/RAG vector store (db/vector-store.ts).
-    image: pgvector/pgvector:pg16@sha256:1d533553fefe4f12e5d80c7b80622ba0c382abb5758856f52983d8789179f0fb
+    # unified semantic/RAG vector store (db/vector-store.ts). Stay on -bookworm: the plain pg16
+    # tag moved to Debian 13, whose other collation leaves the text indexes of an existing volume
+    # wrongly ordered until they are rebuilt.
+    image: pgvector/pgvector:1.0.0-pg16-bookworm@sha256:074426f828739ebf16d1f67451d784117337662be1b699f255346cfbfbb7f281
     restart: unless-stopped
     mem_limit: ${SAI_POSTGRES_MEM_LIMIT:-1g}
     environment:
@@ -948,7 +950,7 @@ services:
   # reach it at http://searxng:8080. To keep using an external instance instead,
   # set SEARXNG_BASE_URL in .env.
   searxng:
-    image: searxng/searxng:latest@sha256:a87eb8a2b2b65243c431979938aec37d86534f278f44b8115970212a08c32f23
+    image: searxng/searxng:latest@sha256:65fbc80818551d6709ec3e231a4c33fa10fa51102be750fae1cffa0f5d29103b
     restart: unless-stopped
     mem_limit: ${SAI_SEARXNG_MEM_LIMIT:-512m}
     environment:
@@ -967,7 +969,7 @@ services:
       start_period: 20s
 
   redis:
-    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+    image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     restart: unless-stopped
     mem_limit: ${SAI_REDIS_MEM_LIMIT:-512m}
     # Redis holds leases, budgets, and delivery coordination. Evicting one of
@@ -1003,7 +1005,7 @@ services:
 
   # ── MemGraph (graph database — agent memory, entity relationships, knowledge graphs) ──
   memgraph:
-    image: memgraph/memgraph-mage:latest@sha256:0fedea16a63a46562afb80b8fffb5456b9e0e68c19177e40531ffa0df2ce7fca
+    image: memgraph/memgraph-mage:3.15.0@sha256:24ceb9ad0e64a2b0842da2f43d3a46f114b3dbfe10bd43e869ae57e7d4fd3929
     restart: unless-stopped
     mem_limit: ${SAI_MEMGRAPH_MEM_LIMIT:-2g}
     command: >-
@@ -1027,7 +1029,7 @@ services:
 
   # ── QuestDB (time-series — agent metrics, event timelines, research logs) ──
   questdb:
-    image: questdb/questdb:8.2.1@sha256:17148f1b0acd4903ee1ad656aa9de9b75d8d179bde2731b5df1d499fa17d978b
+    image: questdb/questdb:10.4.0@sha256:0f76204aadafb6ce23a82807a272f219ad56a5685e78d6dbca71ef7478e85d00
     restart: unless-stopped
     mem_limit: ${SAI_QUESTDB_MEM_LIMIT:-1g}
     environment:
@@ -1057,7 +1059,7 @@ services:
   # DEV MODE (start-dev, in-memory H2, HTTP): for production run Keycloak with a
   # real database + TLS behind your reverse proxy, and rotate the client secret.
   keycloak:
-    image: quay.io/keycloak/keycloak:26.1@sha256:be6a86215213145bfb4fb3e2b3ab982a806d00262655abdcf3ffa6a38d241c7c
+    image: quay.io/keycloak/keycloak:26.8@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
     profiles:
       - keycloak
     restart: unless-stopped
@@ -1091,7 +1093,7 @@ services:
   # default, and setup writes the key it generates into s3-config.local.json,
   # which git ignores (scripts/seaweedfs-credentials.mjs).
   seaweedfs:
-    image: chrislusf/seaweedfs:3.80@sha256:1055999e08eed1789b0ae45d235126e4495e23d3fb9d6396293fd42539b1ae6a
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
     restart: unless-stopped
     command: ["server", "-s3", "-s3.config=/etc/seaweedfs/s3-config.json", "-dir=/data"]
     volumes:
@@ -1116,7 +1118,7 @@ services:
   # succeed — uploads fail CLOSED (503) until then, then work. Internal-only: it opens
   # files from strangers, so clamav-update fetches the signatures into the shared volume.
   clamav:
-    image: clamav/clamav:1.4@sha256:86c2a50372da8522186cc8f68e23ebebe9782c7eac21439a6fece9e1a867d038
+    image: clamav/clamav:1.5@sha256:46eb6eaa5c37f92e472b9347090a5bb09f6d2ed57a0fce36af0843ddea98eddd
     restart: unless-stopped
     # clamd is started here and not by the image's own start script, which insists on a file named
     # main.cvd, tries to download it from in here and gives up; an update can leave main.cld instead.
@@ -1152,7 +1154,7 @@ services:
   # Fetches ClamAV's signatures at start and once a day (freshclam) into the volume clamd reads.
   # It reaches the internet and nothing of this stack.
   clamav-update:
-    image: clamav/clamav:1.4@sha256:86c2a50372da8522186cc8f68e23ebebe9782c7eac21439a6fece9e1a867d038
+    image: clamav/clamav:1.5@sha256:46eb6eaa5c37f92e472b9347090a5bb09f6d2ed57a0fce36af0843ddea98eddd
     restart: unless-stopped
     environment:
       - CLAMAV_NO_CLAMD=true

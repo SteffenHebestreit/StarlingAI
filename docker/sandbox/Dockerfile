@@ -1,6 +1,6 @@
 # Minimal sandbox for tool execution
 # This image is launched by the shell_exec tool with --network=none --read-only --cap-drop=ALL
-FROM alpine:3.19
+FROM alpine:3.25
 
 # Install only essential tools
 RUN apk add --no-cache \

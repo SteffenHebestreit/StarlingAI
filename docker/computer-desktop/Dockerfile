@@ -3,7 +3,7 @@
 #
 # Usage: docker compose -f docker-compose.computer.yml up computer-desktop
 
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
     DISPLAY=:1 \
@@ -32,7 +32,7 @@ RUN wget -qO /tmp/vscode.deb 'https://code.visualstudio.com/sha/download?build=s
 
 # Non-root user
 RUN useradd -m -s /bin/bash agent \
-    && mkdir -p /home/agent/.vnc /home/agent/workspace
+    && mkdir -p /home/agent/.config/tigervnc /home/agent/workspace
 
 # Ownership
 RUN chown -R agent:agent /home/agent
@@ -44,25 +44,19 @@ nodaemon=true
 logfile=/tmp/supervisord.log
 
 [program:vnc]
+# vncserver starts the desktop session (Xfce) itself, and ends with it.
 command=vncserver -fg :1 -geometry %(ENV_VNC_RESOLUTION)s -depth %(ENV_VNC_COLOR_DEPTH)s -localhost no -SecurityTypes VncAuth -rfbport %(ENV_VNC_PORT)s
 user=agent
 autorestart=true
 stdout_logfile=/tmp/vnc.log
 stderr_logfile=/tmp/vnc-err.log
-
-[program:xfce]
-command=/usr/bin/startxfce4
-user=agent
-environment=DISPLAY=":1"
-autorestart=true
-stdout_logfile=/tmp/xfce.log
-stderr_logfile=/tmp/xfce-err.log
 EOF
 
 # Entrypoint: generate VNC password at runtime (allows VNC_PASSWORD override),
-# then start supervisord.  Ubuntu 24.04 tigervnc-common no longer ships
+# then start supervisord.  Ubuntu's tigervnc-common no longer ships
 # vncpasswd / tigervncpasswd, so we generate the 8-byte DES password file
-# with pure Python (no external deps).
+# with pure Python (no external deps). It goes where TigerVNC 1.15 looks for it: a ~/.vnc folder
+# makes that version try to move it first, and the server does not start when that fails.
 RUN cat <<'ENTRY' > /usr/local/bin/entrypoint.sh
 #!/bin/sh
 set -e
@@ -142,9 +136,9 @@ def des_encrypt(key8, block8):
     combined=R+L
     cipher=[combined[i-1]for i in FP]
     return frombits(cipher)
-with open('/home/agent/.vnc/passwd','wb') as f:
+with open('/home/agent/.config/tigervnc/passwd','wb') as f:
     f.write(des_encrypt(VNC_FIXED_KEY, pw))
-" && chmod 600 /home/agent/.vnc/passwd
+" && chmod 600 /home/agent/.config/tigervnc/passwd
 exec /usr/bin/supervisord -c /etc/supervisor/conf.d/desktop.conf
 ENTRY
 
