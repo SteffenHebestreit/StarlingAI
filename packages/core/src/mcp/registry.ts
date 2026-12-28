@@ -8,11 +8,12 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { Jimp } from "jimp";
-import { cleanupConfiguredDockerMcpContainers, connectMcpServer, type McpClientConnection } from "./client.js";
+import { cleanupConfiguredDockerMcpContainers, connectMcpServer, type McpClientConnection, type McpTool } from "./client.js";
 import { drainBrowserContextPool, leasePooledPlaywrightConnection, type PooledPlaywrightLease } from "./browser-pool.js";
 import { BLENDER_NOT_DRAWING, BLENDER_PIXEL_TOOLS, blenderWindowDraws } from "./blender-window.js";
 import { FILES_META, TIME_ZONE_META, fileArguments, keepCarriedOutputs, prepareCarriedCall, type CarriedCall } from "./carry-files.js";
 import { personalMetaFor } from "./personal-meta.js";
+import { mayCallAgain, mayHaveRun } from "./repeat-call.js";
 import { registerTool, unregisterTool, warmToolEmbeddings, type ToolContext, type ToolResult } from "../tools/registry.js";
 import { resolveWorkspaceWritePath } from "../tools/workspace-path.js";
 import { requiresSandbox } from "../guardrails/tool-tiers.js";
@@ -345,6 +346,9 @@ function _registerBridgedTool(
             },
             SpanKind.CLIENT,
           );
+        const failedCall = (what: string, err: unknown, tool: McpTool | undefined): ToolResult => (mayCallAgain(err, tool)
+          ? { success: false, output: "", error: `${what}: ${String(err)}` }
+          : { success: false, output: "", error: `${what}: ${String(err)}. ${mayHaveRun(mcpToolName)}.`, dispatchUncertain: true });
         const callWithOneReconnect = async (
           live: McpClientConnection,
           reconnect: () => Promise<McpClientConnection | null>,
@@ -352,8 +356,8 @@ function _registerBridgedTool(
           try {
             return await runCall(live);
           } catch (err) {
-            // One lazy reconnect + retry when the server dropped (config-gated, throttled),
-            // so a restarted MCP server self-heals instead of every call staying dead.
+            // One lazy reconnect when the server dropped (config-gated, throttled), so a restarted MCP
+            // server self-heals instead of every call staying dead.
             const reconnected = await reconnect();
             // The server came back with the tools it lists now, which need not include this one;
             // its tool is unregistered then, and the call is not retried on a server that no
@@ -361,11 +365,10 @@ function _registerBridgedTool(
             if (reconnected && !reconnected.tools.some((tool) => tool.name === mcpToolName)) {
               return { success: false, output: "", error: `MCP call failed: ${String(err)}. After reconnecting, ${serverName} no longer offers ${mcpToolName}.` };
             }
-            if (reconnected) {
-              try { return await runCall(reconnected); }
-              catch (retryErr) { return { success: false, output: "", error: `MCP call failed after reconnect: ${String(retryErr)}` }; }
-            }
-            return { success: false, output: "", error: `MCP call failed: ${String(err)}` };
+            const listed = (reconnected ?? live).tools.find((tool) => tool.name === mcpToolName);
+            if (!reconnected || !mayCallAgain(err, listed)) return failedCall("MCP call failed", err, listed);
+            try { return await runCall(reconnected); }
+            catch (retryErr) { return failedCall("MCP call failed after reconnect", retryErr, listed); }
           }
         };
         // With browser.isolation "per-user" a playwright call goes to the browser context of the
