@@ -14,6 +14,7 @@ interface Seen { agentName?: string; stage?: Stage; stageResults?: StageResults 
 interface Call extends Seen { via: "stream" | "complete"; tools: string[]; messages: Array<{ role: string; content?: unknown }> }
 type Sent = Array<{ name?: string; function?: { name: string } }> | undefined;
 const calls = vi.hoisted(() => [] as Call[]);
+const specialist = vi.hoisted(() => ({ says: "The bus to Moosgrund leaves at nine." }));
 const script = vi.hoisted(() => ({
   stream: undefined as undefined | ((call: number) => AsyncGenerator<unknown>),
   streamed: 0,
@@ -31,7 +32,7 @@ vi.mock("../providers/index.js", async (importOriginal) => {
   };
   const complete = async (messages: Call["messages"], sent: Sent) => {
     record("complete", messages, sent);
-    return { content: "The bus to Moosgrund leaves at nine.", tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" };
+    return { content: specialist.says, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" };
   };
   const provider = {
     checkHealth: async () => ({ healthy: true }),
@@ -69,6 +70,11 @@ async function* delegate() {
   yield { type: "tool_call_delta", toolCallId: "call_1", argumentsDelta: JSON.stringify({ agentName: "timetable_reader", task: "Read when the bus to Moosgrund leaves." }) };
   yield { type: "done", finishReason: "tool_calls", usage };
 }
+async function* show(title: string, args: Record<string, unknown>) {
+  yield { type: "tool_call_start", toolCallId: `show_${title}`, toolName: "show_on_stage" };
+  yield { type: "tool_call_delta", toolCallId: `show_${title}`, argumentsDelta: JSON.stringify({ title, ...args }) };
+  yield { type: "done", finishReason: "tool_calls", usage };
+}
 
 async function loadRuntime() {
   const dir = mkdtempSync(join(tmpdir(), "sai-stage-turn-"));
@@ -102,6 +108,7 @@ beforeAll(async () => { await import("../agent/runtime.js"); }, 180_000);
 afterEach(async () => {
   calls.length = 0;
   script.streamed = 0;
+  specialist.says = "The bus to Moosgrund leaves at nine.";
   delete process.env["SAI_CONFIG_PATH"];
   vi.resetModules();
   (await import("../config/loader.js")).resetConfigForTests();
@@ -132,6 +139,32 @@ describe("a turn with a stage", () => {
       expect(call.tools).not.toContain("show_on_stage");
       expect(call.messages.map(text).join("\n")).not.toContain(STAGE);
     }
+  });
+
+  it.each([
+    ["a finding", "The bus to Moosgrund leaves at nine, from stop B, and takes forty minutes. It runs on every weekday."],
+    ["a question back", "Please confirm which stop you want: the bus to Moosgrund leaves from stop A and from stop B."],
+  ])("shows what a specialist came back with: %s", async (_, says) => {
+    const { session, runTurn, stage } = await loadRuntime();
+    specialist.says = says;
+    script.stream = (call) => (call === 1 ? delegate() : call === 2 ? show("Bus", { kind: "output", source: "r1" }) : answer("At nine."));
+    const { response } = await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+    expect(stage.withShown("")).toContain("leaves");
+    expect(response).toBe("At nine.");
+    expect(mainCalls()).toHaveLength(3);
+  });
+
+  it("takes several things shown one after the other for no loop, and ends when they do not", async () => {
+    const { session, runTurn, stage } = await loadRuntime();
+    script.stream = (call) => (call <= 4 ? show(`Part ${call}`, { kind: "statement", text: `Stop number ${call}.` }) : answer("Four parts."));
+    const { response } = await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+    expect(response).toBe("Four parts.");
+    expect(stage.withShown("")).toMatch(/Stop number 1\.[^]*Stop number 4\./);
+
+    script.streamed = 0;
+    script.stream = (call) => show(`Again ${call}`, { kind: "statement", text: `Once more, ${call}.` });
+    await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage: stage });
+    expect(script.streamed).toBeLessThan(10);
   });
 
   it("leaves a turn nested in it without the stage, but notes what its tools return", async () => {

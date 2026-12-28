@@ -3960,6 +3960,9 @@ async function _runTurn(
       && llmResponse.tool_calls.every((toolCall) => isDelegationToAgent(toolCall, CALCULATOR_AGENT));
     const calculatorCalled = callsOnlyCalculator && calculatorMayRun();
     const calculatorSpent = callsOnlyCalculator && !calculatorCalled && _turnDelegationCount > 0;
+    // Putting something on the stage (agent/stage.ts) is part of giving the answer and no further step:
+    // turned away, what a specialist found out could never be shown.
+    const onlyShows = llmResponse.tool_calls.length > 0 && llmResponse.tool_calls.every((toolCall) => toolCall.name === STAGE_TOOL);
 
     if (llmResponse.tool_calls.length > 0 && llmResponse.content?.trim()) {
       logAudit("assistant_text_with_tool_calls_suppressed", {
@@ -4300,7 +4303,7 @@ async function _runTurn(
       && message.content.startsWith("[USER RESPONSE REQUIRED]"),
     );
 
-    if ((synthesisRequiredInHistory || calculatorSpent) && llmResponse.tool_calls.length > 0 && !forcedWorkflowRunThisIteration && !directiveDelegationRequested && !calculationRequested && !calculatorCalled) {
+    if ((synthesisRequiredInHistory || calculatorSpent) && llmResponse.tool_calls.length > 0 && !forcedWorkflowRunThisIteration && !directiveDelegationRequested && !calculationRequested && !calculatorCalled && !onlyShows) {
       // Fix 3: If the prior delegation was a partial/timeout whose surfaced
       // substance is below the usability floor (e.g. 900-char truncation
       // stub), the model's recovery delegation is the correct response —
@@ -4395,7 +4398,7 @@ async function _runTurn(
       }
     }
 
-    if (userResponseRequiredInHistory && llmResponse.tool_calls.length > 0 && !forcedWorkflowRunThisIteration) {
+    if (userResponseRequiredInHistory && llmResponse.tool_calls.length > 0 && !forcedWorkflowRunThisIteration && !onlyShows) {
       logAudit("guardrail_flagged", {
         type: "tool_calls_after_user_response_required",
         toolNames: llmResponse.tool_calls.map((toolCall) => toolCall.name),

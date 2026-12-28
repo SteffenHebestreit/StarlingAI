@@ -157,7 +157,7 @@ export class Stage {
     const standing = this.standing.flatMap((id) => this.known.get(id) ?? []).map(({ id, kind, title }) => `${id} ${kind} ${JSON.stringify(title)}`);
     const results = this.results.list();
     return [
-      `${STAGE_ANSWER} Whatever is worth looking at goes on the stage with ${STAGE_TOOL}, before you answer: a list or comparison as a table, `
+      `${STAGE_ANSWER} Whatever is worth looking at goes on the stage with ${STAGE_TOOL}, before you answer, also where a rule above has you write the final answer now: a list or comparison as a table, `
       + "what a command or a log said as an output, a mail or letter as a draft, a longer explanation as a statement. "
       + "What a sentence answers needs nothing there. Do not repeat in the answer what stands on the stage. "
       + "Approvals, the choices of ask_user, the steps of a plan and a computer's screen appear there by themselves.",
