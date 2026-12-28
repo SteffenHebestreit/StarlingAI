@@ -89,7 +89,7 @@ More detail (launcher internals, `sai start` flags, optional services): **[QUICK
 <details>
 <summary><strong>From source (developers)</strong></summary>
 
-Full Node toolchain (Node 22 + pnpm):
+Full Node toolchain (Node 26 + pnpm):
 
 ```bash
 git clone https://github.com/SteffenHebestreit/StarlingAI starlingai

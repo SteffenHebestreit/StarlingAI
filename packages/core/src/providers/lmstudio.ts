@@ -2328,7 +2328,7 @@ export class LMStudioProvider {
         const reasoningField = (choice.message as { reasoning_content?: string }).reasoning_content;
         const split = splitReasoning(choice.message.content, reasoningField);
 
-        const toolCalls = (choice.message.tool_calls ?? []).map(tc => ({
+        const toolCalls = (choice.message.tool_calls ?? []).filter(tc => "function" in tc).map(tc => ({
           id: tc.id,
           name: tc.function.name,
           arguments: (() => {

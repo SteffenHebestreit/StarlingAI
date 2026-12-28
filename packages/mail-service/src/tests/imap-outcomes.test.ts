@@ -161,6 +161,11 @@ describe("a search that got no answer", () => {
     await expect(client.searchSummaries("is:unread")).rejects.toThrow(said);
     await expect(client.search("is:unread")).rejects.toThrow(said);
   });
+
+  it("fails too when it is the messages found that cannot be read", async () => {
+    const { client } = await mailServer({ at: { "UID FETCH": "answers unreadably" } });
+    await expect(client.searchSummaries("is:unread")).rejects.toThrow(/Failed to parse the server response/);
+  });
 });
 
 // Some servers leave the line open after their goodbye. The library waited five minutes for an answer then.

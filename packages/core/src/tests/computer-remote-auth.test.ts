@@ -5,7 +5,7 @@ import { RemoteBridgeComputerAdapter, createRemoteBridgeTarget } from "../agent/
 /**
  * Computer use on the bundled VNC desktop failed at three places in a row, each enough on its
  * own: the gateway sent the remote-access token as the text "$SAI_COMPUTER_REMOTE_TOKEN" (401),
- * Node 22's OpenSSL 3 refused DES for the VNC password answer, and the desktop wrote a password
+ * Node's OpenSSL 3 refused DES for the VNC password answer, and the desktop wrote a password
  * file nobody's password matched (fixed in docker/computer-desktop, checked by logging in).
  */
 describe("DES for the VNC password answer", () => {

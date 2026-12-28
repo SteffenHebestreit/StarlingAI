@@ -22,7 +22,7 @@ describe("channel job triggers", () => {
     delete process.env["SAI_CONFIG_PATH"];
     delete process.env["DATABASE_URL"];
     vi.resetModules();
-    vi.unmock("../agent/jobs.js");
+    vi.doUnmock("../agent/jobs.js");
   });
 
   it("matches prefix triggers and parses key=value overrides from the remainder", async () => {

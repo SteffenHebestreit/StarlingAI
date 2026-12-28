@@ -57,7 +57,7 @@ if ($configured -and -not (Test-Path "starlingai.json") -and -not (Select-String
 if (-not $configured) {
   Section "First-run setup"
   Write-Host "Launching the guided setup wizard..."
-  & docker run --rm -it --add-host=host.docker.internal:host-gateway -v "${PSScriptRoot}:/work" -w /work node:22-alpine node scripts/setup-wizard.mjs
+  & docker run --rm -it --add-host=host.docker.internal:host-gateway -v "${PSScriptRoot}:/work" -w /work node:26-alpine node scripts/setup-wizard.mjs
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path ".env")) {
     Warn "Setup did not complete. Run the launcher again to retry."
     Read-Host "Press Enter to close"; exit 1
@@ -65,10 +65,10 @@ if (-not $configured) {
 } else {
   Ok "Already configured (.env present) - skipping setup"
   # A service added since the setup needs its token, or it restarts without end.
-  & docker run --rm -v "${PSScriptRoot}:/work" -w /work node:22-alpine node scripts/internal-tokens.mjs
+  & docker run --rm -v "${PSScriptRoot}:/work" -w /work node:26-alpine node scripts/internal-tokens.mjs
 }
 # starlingai.json, from config/ and workspace/, on every start: an update brings its configuration along.
-& docker run --rm --add-host=host.docker.internal:host-gateway -v "${PSScriptRoot}:/work" -w /work node:22-alpine node scripts/launcher-config.mjs
+& docker run --rm --add-host=host.docker.internal:host-gateway -v "${PSScriptRoot}:/work" -w /work node:26-alpine node scripts/launcher-config.mjs
 if ($LASTEXITCODE -ne 0) {
   Warn "Without a configuration nothing can start. Correct what is named above, then run the launcher again."
   Read-Host "Press Enter to close"; exit 1
@@ -137,7 +137,7 @@ if ($ready) { Ok "Gateway is healthy" } else { Warn "Gateway not healthy yet (~4
 # Re-mint every start so a returning user is never locked out by an expired token.
 Section "Dashboard login"
 $token = ""
-try { $token = OutputOf { docker run --rm -v "${PSScriptRoot}:/work" -w /work node:22-alpine node scripts/gen-token.mjs --ttl 30d } } catch {}
+try { $token = OutputOf { docker run --rm -v "${PSScriptRoot}:/work" -w /work node:26-alpine node scripts/gen-token.mjs --ttl 30d } } catch {}
 $url = if ($token) { "http://localhost:3001/?token=$token" } else { "http://localhost:3001" }
 Write-Host $url
 Start-Process $url

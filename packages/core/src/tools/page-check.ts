@@ -95,22 +95,18 @@ const ISOLATED_MAX_OUTPUT_BYTES = 4_000_000;
  * the child never opens a file of the page's. It may write nothing, and starts no child process,
  * no worker thread, no addon and no WASI module, since none of those is granted.
  *
- * THE NETWORK IS NOT COVERED ON NODE 22. Its permission model has no network permission, so an
- * escaped page can still open sockets from the gateway's network namespace there. It carries no
- * credentials to them (the environment is scrubbed and no file holding one is readable), but a
- * service that asks for none is reachable. Node 25 added `--allow-net`; where the runtime knows
- * that flag the network is denied too, because it is never granted. Signals are not covered on
- * any version: the child runs as the gateway's uid and could signal it. Both are the sandbox
- * runner's to close, not this check's.
+ * Nor may it use the network: `--allow-net` is never granted, so an escaped page opens no socket
+ * and looks up no name in the gateway's network namespace, where a service that asks for no
+ * password would answer it. Signals are not covered: the child runs as the gateway's uid and
+ * could signal it. That is the sandbox runner's to close, not this check's.
  *
- * The flag is `--permission` from Node 22.13 and `--experimental-permission` before it; a
- * runtime with neither gets no worker at all (null below): a page is not run unconfined.
+ * Node covers the network from version 25 on. A runtime that knows no `--allow-net` leaves it
+ * open and gets no worker at all (null below), like one without the permission model: a page is
+ * not run unconfined.
  */
 function permissionFlag(): string | null {
   const flags = process.allowedNodeEnvironmentFlags;
-  if (flags.has("--permission")) return "--permission";
-  if (flags.has("--experimental-permission")) return "--experimental-permission";
-  return null;
+  return flags.has("--permission") && flags.has("--allow-net") ? "--permission" : null;
 }
 
 /** What the worker at `workerFile` may read: its own directory and the TypeScript package. */
@@ -138,7 +134,7 @@ function confinedWorkerFlags(permission: string, workerFile: string): string[] {
  * From source the worker is TypeScript importing its siblings as `./x.js`, the way tsc wants
  * them written. Node strips the types itself but does not map `.js` to `.ts`, and tsx (which
  * did) transforms through esbuild in a child process, which the confined worker may not start.
- * This hook does the mapping in-thread (module.registerHooks, Node 22.15+), for a relative
+ * This hook does the mapping in-thread (module.registerHooks), for a relative
  * `.js` import from a `.ts` file that resolves to nothing.
  */
 const SOURCE_RESOLVE_HOOK = String.raw`import { registerHooks } from "node:module";
@@ -168,13 +164,8 @@ function workerCommandCandidates(): string[][] {
   if (existsSync(compiled)) candidates.push([...confinedWorkerFlags(permission, compiled), compiled]);
   const source = fileURLToPath(new URL("./page-check-worker.ts", import.meta.url));
   if (existsSync(source) && typeof nodeModule.registerHooks === "function") {
-    // Type stripping is on by default from Node 22.18; before that it takes the flag.
-    const stripTypes = !process.features.typescript && process.allowedNodeEnvironmentFlags.has("--experimental-strip-types")
-      ? ["--experimental-strip-types"]
-      : [];
     candidates.push([
       ...confinedWorkerFlags(permission, source),
-      ...stripTypes,
       "--import", `data:text/javascript,${encodeURIComponent(SOURCE_RESOLVE_HOOK)}`,
       source,
     ]);

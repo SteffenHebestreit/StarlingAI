@@ -167,6 +167,9 @@ const twoMails = (): Mail[] => [
 ];
 const isForText = (command: string): boolean => command.startsWith("UID FETCH") && command.includes("BODY.PEEK[]");
 const seen = (mails: Mail[]): boolean[] => mails.map((mail) => mail.seen === true);
+/** The parser refuses a mail of so many parts, where nobody catches it. */
+const BREAKS = { headers: "Content-Type: multipart/mixed; boundary=b\r\n", text: `${"--b\r\n\r\n".repeat(2_000)}--b--` };
+
 let numbering = 1;
 const pause = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -223,7 +226,7 @@ describe.each([
   // It can take the parser long to break down, and every poll would wait for it.
   it("are not given to the parser again when it broke down at them", async () => {
     const read = vi.spyOn(MailReader.prototype, "read");
-    const { commands } = await start([{ uid: 1, from: "anna@example.com", text: "hello", headers: "Content-Type: text/plain; __proto__*0=x\r\n" }], { uidValidity });
+    const { commands } = await start([{ uid: 1, from: "anna@example.com", ...BREAKS }], { uidValidity });
     await until(() => expect(read).toHaveBeenCalled());
     await morePolls(commands);
     expect(read).toHaveBeenCalledTimes(1);
@@ -372,8 +375,7 @@ describe("the mails of the inbox", () => {
       { uid: 1, from: "anna@example.com", text: "" },
       { uid: 2, from: "bert@example.com", text: "I am away until Monday.", headers: "Auto-Submitted: auto-replied\r\n" },
       { uid: 3, from: "cleo@example.com", text: "I am away until Monday.", headers: "Auto-Submitted: auto-generated\r\nIn-Reply-To: <1@example.com>\r\n" },
-      // The parser breaks down at this header.
-      { uid: 4, from: "dora@example.com", text: "hello", headers: "Content-Type: text/plain; __proto__*0=x\r\n" },
+      { uid: 4, from: "dora@example.com", ...BREAKS },
       { uid: 5, from: "monitor@example.com", text: "The disk is full.", headers: "Auto-Submitted: auto-generated\r\n" },
       // Some mail servers mark such a report like the mail before, and it names no mail that it answers.
       { uid: 6, from: "mailer-daemon@example.com", text: "--b\r\n\r\nNo such user\r\n--b--\r\n", headers: "Auto-Submitted: auto-generated (failure)\r\nContent-Type: multipart/report; boundary=b\r\n" },
@@ -537,11 +539,12 @@ describe("the state the channel shows", () => {
     expect(shown.slice(0, 8)).toEqual([works, works, works, works, works, works, broken("Invalid credentials"), works]);
   });
 
-  // The library answers `false` for both. Taken for "no unread mail", the channel would read nothing and show
-  // itself running.
+  // The library answers `false` for the first and throws at the others. Taken for "no unread mail", the channel
+  // would read nothing and show itself running.
   it.each([
     ["refuses", "NO [INUSE] try later", "the mail server refused the search for unread mails"],
     ["is gone at", "hangs up", "the connection was lost in the search for unread mails"],
+    ["answers unreadably", "OK [COPYUID", "Failed to parse the server response for this command"],
   ] as const)("is broken when the server %s every search", async (_what, answer, reason) => {
     let searches = 0;
     const shown: Array<{ running?: boolean; error?: string }> = [];

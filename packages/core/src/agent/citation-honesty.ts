@@ -403,8 +403,7 @@ const CURRENCY_CODES = "kr|dkk|sek|nok|isk|øre|zł|pln|kč|czk|huf|bgn|uah|rub|
 // dollar vs computer-aided design), "RON" (Romanian leu vs a name). Matched ONLY in their uppercase
 // currency-code form — via a SEPARATE case-sensitive regex (no `i` flag) below — so lowercase prose
 // ("try 2 threads", "ron said 3 times") isn't counted as a monetary token, the same case-sensitive
-// discipline the voltage [VW] branch uses. (A single-regex inline modifier like (?-i:…) would be
-// cleaner but older V8 / Node 22 — the deployment runtime — rejects inline flag groups.)
+// discipline the voltage [VW] branch uses.
 const CURRENCY_CODES_UPPER = "TRY|CAD|RON";
 // Abbreviated metric/tech PLUS spelled-out volume/mass/imperial units (common in prose and in
 // non-English answers, e.g. "1,5 Liter"). Multi-char only — bare single letters (l/g/t/m/w) are
@@ -414,8 +413,7 @@ const UNIT_TOKENS = "mm|cm|km|kg|mg|ghz|mhz|khz|hz|mah|ma|kw|kwh|wh|nm|px|mb|gb|
   + "|meter|metre|meters|metres|gram|grams|tonne|tonnes";
 
 // A category maps to one regex, or SEVERAL that all contribute to the same category/token
-// set (used by `currency` to mix a case-insensitive pass with a case-sensitive one without
-// inline flag-modifier groups, which older V8 / Node 22 — the container runtime — reject).
+// set (used by `currency` to mix a case-insensitive pass with a case-sensitive one).
 const SPECIFICITY_CATEGORIES: Record<string, RegExp | RegExp[]> = {
   percent: /\d[\d.,]*\s?%/g,                                                       // 3,75 %
   currency: [

@@ -220,11 +220,12 @@ describe("the sender of a mail", () => {
 
 describe("a mail made to do harm", () => {
   it.each([
-    // The parser throws where its caller cannot catch it.
-    ["brings the parser down", mail("Content-Type: text/plain; __proto__*0=x", "", "hello"), /its reader ended with/],
+    // The parser refuses a mail of so many parts, where its caller cannot catch it.
+    ["brings the parser down", mail("Content-Type: multipart/mixed; boundary=b", "", `${"--b\r\n\r\n".repeat(2_000)}--b--`), /its reader ended with/],
     ["is never read to its end",
       mail('Content-Type: multipart/mixed; boundary="b"', "", "--b", "Content-Type: message/rfc822", "Content-Disposition: inline", "", "--b--", ""), /it was not read within 3 s/],
-    ["takes the parser two minutes", mail("Content-Type: text/plain; format=flowed", "", "a \r\n".repeat(500_000)), /it was not read within 3 s/],
+    ["keeps the parser computing for long",
+      mail("Content-Type: text/html", "", `<table>${`<tr>${"<td colspan=9>a</td>".repeat(30)}</tr>`.repeat(8_000)}</table>`), /it was not read within 3 s/],
     ["takes all the memory there is", mail("Content-Type: text/html", "", "<br>".repeat(6_000_000)), /its reader ended with|it was not read within 3 s/],
   ])("is refused when it %s, while the gateway goes on, and the next one is read", async (_what, source, reason) => {
     const reader = newReader(3_000);

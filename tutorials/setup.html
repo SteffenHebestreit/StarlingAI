@@ -182,7 +182,7 @@ cd starlingai</code></pre>
 
             <p>Install the required tools before anything else. Click each tab for your operating system.</p>
 
-            <h3>Node.js 22+</h3>
+            <h3>Node.js 26+</h3>
             <div class="tab-group" id="tabs-nodejs">
               <div class="tab-list">
                 <button class="tab-btn" data-tab="mac">macOS</button>
@@ -192,8 +192,8 @@ cd starlingai</code></pre>
               <div class="tab-panel" data-tab="mac">
                 <div class="code-block">
                   <div class="code-block-header"><span class="code-lang">bash</span><button class="copy-btn">Copy</button></div>
-                  <pre><code>brew install node@22
-echo 'export PATH="/usr/local/opt/node@22/bin:$PATH"' >> ~/.zshrc
+                  <pre><code>brew install node@26
+echo 'export PATH="/usr/local/opt/node@26/bin:$PATH"' >> ~/.zshrc
 source ~/.zshrc</code></pre>
                 </div>
               </div>
@@ -201,10 +201,10 @@ source ~/.zshrc</code></pre>
                 <div class="code-block">
                   <div class="code-block-header"><span class="code-lang">bash</span><button class="copy-btn">Copy</button></div>
                   <pre><code># Using nvm (recommended)
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh | bash
 source ~/.bashrc
-nvm install 22
-nvm use 22</code></pre>
+nvm install 26
+nvm use 26</code></pre>
                 </div>
               </div>
               <div class="tab-panel" data-tab="win">
@@ -237,9 +237,9 @@ nvm use 22</code></pre>
             <h3>Verify everything is installed</h3>
             <div class="code-block">
               <div class="code-block-header"><span class="code-lang">bash</span><button class="copy-btn">Copy</button></div>
-              <pre><code>node --version    # should print v22.x.x or higher
+              <pre><code>node --version    # should print v26.x.x or higher
 docker --version  # should print Docker version 25 or higher
-pnpm --version    # should print 9.x or higher</code></pre>
+pnpm --version    # should print 12.x or higher</code></pre>
             </div>
 
             <button class="step-mark-btn">Mark as done</button>

@@ -1,7 +1,7 @@
 /**
  * json5 2.2.3 (https://github.com/json5/json5), dist/index.mjs as published, below this comment.
  *
- * The one-click launchers build the configuration in a bare node:22-alpine container, where no
+ * The one-click launchers build the configuration in a bare node:26-alpine container, where no
  * package is installed (scripts/config-build.mjs). packages/core/src/tests/one-click-config.test.ts
  * holds this copy to the installed package: after an update of json5, copy its dist/index.mjs here.
  *

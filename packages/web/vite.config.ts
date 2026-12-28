@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { VitePWA } from "vite-plugin-pwa";
-import { resolve } from "path";
+import { resolve } from "node:path";
 
 export default defineConfig({
   plugins: [
@@ -60,24 +60,26 @@ export default defineConfig({
     }),
   ],
   resolve: {
-    alias: { "@": resolve(__dirname, "src") },
+    alias: { "@": resolve(import.meta.dirname, "src") },
   },
   build: {
     // es2022 enables top-level await, which @novnc/novnc uses for its WebCodecs
     // H.264 capability probe. Supported by all current evergreen browsers.
     target: "es2022",
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          three: ["three"],
-          markdown: ["marked", "dompurify"],
-          novnc: ["@novnc/novnc"],
+        codeSplitting: {
+          groups: [
+            { name: "three", test: /[\\/]node_modules[\\/]three[\\/]/ },
+            { name: "markdown", test: /[\\/]node_modules[\\/](marked|dompurify)[\\/]/ },
+            { name: "novnc", test: /[\\/]node_modules[\\/]@novnc[\\/]novnc[\\/]/ },
+          ],
         },
       },
     },
   },
   optimizeDeps: {
-    esbuildOptions: { target: "es2022" },
+    rolldownOptions: { transform: { target: "es2022" } },
   },
   server: {
     port: 3001,

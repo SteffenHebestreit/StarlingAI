@@ -2,7 +2,7 @@
 /**
  * StarlingAI guided setup wizard — Docker-only first-run.
  *
- * Runs inside a bare `node:22-alpine` container (no pnpm, no dependency
+ * Runs inside a bare `node:26-alpine` container (no pnpm, no dependency
  * install) with the repo mounted, so the *only* host prerequisite is Docker.
  * It uses Node built-ins exclusively (its sibling modules do too, with the
  * copy of json5 in vendor/).

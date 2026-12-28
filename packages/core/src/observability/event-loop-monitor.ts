@@ -24,7 +24,7 @@
  * heavy regex/guardrail pass, sync compression, etc.) — the real case for
  * offloading that specific step to a worker pool.
  */
-import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
+import { monitorEventLoopDelay, type ELDHistogram } from "node:perf_hooks";
 import { logAudit } from "../audit/logger.js";
 import { childLogger } from "../logger.js";
 
@@ -53,7 +53,7 @@ export interface EventLoopLagSnapshot {
 }
 
 interface MonitorState {
-  histogram: IntervalHistogram;
+  histogram: ELDHistogram;
   timer: ReturnType<typeof setInterval>;
   windowMs: number;
   warnMs: number;

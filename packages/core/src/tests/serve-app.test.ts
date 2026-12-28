@@ -46,7 +46,7 @@ describe("serve_app — pure helpers", () => {
   it("buildServeRunArgs produces an isolated, named, networked container that binds $PORT and mounts the app dir", () => {
     const app: ServedApp = {
       id: "abc123", name: "demo", containerName: "sai-app-abc123", runtime: "node-express",
-      internalPort: 3000, network: "starlingai-app", image: "node:22-alpine",
+      internalPort: 3000, network: "starlingai-app", image: "node:26-alpine",
       root: "generated/demo", command: "node server.js", status: "starting", startedAt: Date.now(), sessionId: "s",
     };
     const args = buildServeRunArgs(app, "/host/ws/generated/demo");
@@ -56,7 +56,7 @@ describe("serve_app — pure helpers", () => {
     expect(args).toContain("--label"); expect(args).toContain("starlingai.app=abc123");
     expect(args).toContain("-e"); expect(args).toContain("PORT=3000");
     expect(args).toContain("-v"); expect(args).toContain("/host/ws/generated/demo:/app");
-    expect(args).toContain("node:22-alpine");
+    expect(args).toContain("node:26-alpine");
     expect(args.slice(-3)).toEqual(["sh", "-lc", "node server.js"]);
     expect(args).toContain("--security-opt"); // no-new-privileges hardening
   });
@@ -64,7 +64,7 @@ describe("serve_app — pure helpers", () => {
   it("buildServeRunArgs isolates agent-authored code: drops all caps, read-only root, tmpfs /tmp, npm-writable HOME", () => {
     const app: ServedApp = {
       id: "abc123", name: "demo", containerName: "sai-app-abc123", runtime: "node-express",
-      internalPort: 3000, network: "starlingai-app", image: "node:22-alpine",
+      internalPort: 3000, network: "starlingai-app", image: "node:26-alpine",
       root: "generated/demo", command: "npm start", status: "starting", startedAt: Date.now(), sessionId: "s",
     };
     const args = buildServeRunArgs(app, "/host/ws/generated/demo");

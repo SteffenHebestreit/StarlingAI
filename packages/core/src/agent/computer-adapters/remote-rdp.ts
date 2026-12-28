@@ -134,7 +134,7 @@ export class RdpComputerAdapter implements ComputerAdapter {
         await execFileAsync("which", ["xfreerdp"]);
       } catch {
         throw new Error(
-          "FreeRDP is not installed. The gateway image should include freerdp2-x11 or freerdp3-x11.\n" +
+          "FreeRDP is not installed. The gateway image should include freerdp3-x11.\n" +
           "Rebuild with: start.bat --build",
         );
       }

@@ -14,7 +14,7 @@
  *   node scripts/folder-owner.mjs
  *
  * Node built-ins and the copy of json5 only: scripts/setup-wizard.mjs and scripts/launcher-config.mjs
- * import this inside a bare node:22-alpine container.
+ * import this inside a bare node:26-alpine container.
  */
 import { chownSync, lstatSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";

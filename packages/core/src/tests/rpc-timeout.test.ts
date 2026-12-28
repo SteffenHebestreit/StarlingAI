@@ -9,7 +9,7 @@ describe("rpc timeout cleanup", () => {
   afterEach(async () => {
     vi.useRealTimers();
     vi.resetModules();
-    vi.unmock("../agent/runtime.js");
+    vi.doUnmock("../agent/runtime.js");
     delete process.env["SAI_CONFIG_PATH"];
 
     const configLoader = await import("../config/loader.js");

@@ -9,7 +9,7 @@
  * s3-config.local.json beside it now, which git ignores (.gitignore) and no image build takes
  * (.dockerignore), and names that file in .env as SAI_SEAWEEDFS_S3_CONFIG_FILE, the file compose binds.
  *
- * Node built-ins only: scripts/setup-wizard.mjs imports this inside a bare node:22-alpine container.
+ * Node built-ins only: scripts/setup-wizard.mjs imports this inside a bare node:26-alpine container.
  */
 import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

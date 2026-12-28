@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 // Mock the chat provider so we can script the orchestrator's tool-call sequence.
 const streamMock = vi.hoisted(() => vi.fn());
@@ -338,7 +338,7 @@ describe("the after-search check on a scene or job step", () => {
   };
   const stepTask = "Use researcher for broad source discovery, evidence_analyst to weigh the findings, and summarizer for the final brief.";
 
-  function registerCatalog(runWorkflowExecute: ReturnType<typeof vi.fn>) {
+  function registerCatalog(runWorkflowExecute: Mock<Parameters<typeof registerTool>[0]["execute"]>) {
     registerTool({
       name: "search_workflows",
       description: "search",

@@ -43,7 +43,7 @@ describe("timed-out session resumption", () => {
 
   afterEach(async () => {
     vi.useRealTimers();
-    vi.unmock("../agent/runtime.js");
+    vi.doUnmock("../agent/runtime.js");
     delete process.env["SAI_CONFIG_PATH"];
     delete process.env["SAI_SESSION_STORE"];
 

@@ -102,7 +102,7 @@ describe("what setup writes belongs to the owner of the folder (scripts/folder-o
 
   it("is done by start.sh for the .env of an older setup, before it reads the file", () => {
     const launcher = readFileSync(join(ROOT, "start.sh"), "utf8").replace(/\r\n/g, "\n");
-    const heal = launcher.indexOf("if [ ! -r .env ]; then\n  docker run --rm -v \"$PWD:/work\" -w /work node:22-alpine node scripts/folder-owner.mjs\nfi\n");
+    const heal = launcher.indexOf("if [ ! -r .env ]; then\n  docker run --rm -v \"$PWD:/work\" -w /work node:26-alpine node scripts/folder-owner.mjs\nfi\n");
     expect(heal).toBeGreaterThan(launcher.indexOf("node scripts/setup-wizard.mjs"));
     // With a rootless engine even the container's root cannot read it: this one ended in a stack trace.
     const firstRead = launcher.indexOf("node scripts/internal-tokens.mjs");

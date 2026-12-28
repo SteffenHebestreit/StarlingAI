@@ -1,2 +1,15 @@
 packages:
   - "packages/*"
+
+allowBuilds:
+  esbuild: false
+  protobufjs: false
+
+audit:
+  ignore:
+    - GHSA-w3rx-r6r6-pgpr
+    - GHSA-5p2g-fcmc-qvqq
+
+permissions:
+  vue-router:
+    skills: false

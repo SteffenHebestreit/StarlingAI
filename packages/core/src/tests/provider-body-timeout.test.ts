@@ -19,11 +19,10 @@ import { Agent } from "undici";
  * silent past the dispatcher's bodyTimeout, then finishes. With a body timeout the
  * read throws; with it disabled — the shipped configuration — the body completes.
  *
- * RUNTIME-DEPENDENT, deliberately. Verified in the gateway image (Node 22, which CI
- * also uses): a strict dispatcher throws BodyTimeoutError and bodyTimeout:0 lets the
- * same stream finish. On Node 25 the userland undici Agent is not applied to global
- * fetch at all, so the mechanism cannot be exercised — the suite detects that and
- * skips rather than reporting a failure that says nothing about the fix.
+ * RUNTIME-DEPENDENT, deliberately. Node's fetch takes a dispatcher from the installed
+ * undici only when that one fits the undici Node was built with (Node 26: undici 8).
+ * Where it does not, the mechanism cannot be exercised, and the suite skips rather than
+ * reporting a failure that says nothing about the fix.
  */
 function silentMidStreamServer(silenceMs: number): Promise<{ url: string; close: () => void }> {
   const server = http.createServer((_req, res) => {
@@ -66,7 +65,7 @@ describe("provider transport — undici bodyTimeout", () => {
 
   it("a SHORT body timeout kills a stream that merely went quiet (the bug)", async (ctx) => {
     if (!await dispatcherIsHonored()) {
-      ctx.skip();   // runtime ignores the dispatcher (observed on Node 25); see the docblock
+      ctx.skip();   // runtime ignores the dispatcher ; see the docblock
       return;
     }
     const server = await silentMidStreamServer(SILENCE_MS);

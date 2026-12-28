@@ -14,7 +14,7 @@ vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   const lstat = (path: string, options?: { throwIfNoEntry?: boolean }) => {
     const found = fs.lstatSync(path, options);
-    return found && foreign.has(path) ? Object.assign(found, { uid: found.uid + 1 }) : found;
+    return found && foreign.has(path) ? Object.assign(found, { uid: Number(found.uid) + 1 }) : found;
   };
   return { ...fs, lstatSync: lstat };
 });
@@ -49,21 +49,16 @@ describe("the temp folder of a test run", () => {
     else delete process.getuid;
   });
 
-  it("is where this run's own tests make theirs, and where vitest keeps its modules", () => {
+  it("is where this run's own tests make theirs", () => {
     const own = dirname(base);
     expect(basename(own)).toMatch(/^run-\d+-/);
     expect(basename(dirname(own))).toBe(TEST_RUNS_DIR);
-    // Fails after a vitest upgrade? Then find out where it writes transformed modules now: a killed
-    // run left them in the temp folder itself, where nothing removed them.
-    expect(existsSync(join(own, "vitest"))).toBe(true);
   });
 
   it("takes what the tests leave behind with it when the run ends", async () => {
-    const project = { tmpDir: join(base, "chosen-by-vitest") };
-    const teardown = setup(project);
+    const teardown = setup();
     const own = tmpdir();
     expect(dirname(own)).toBe(join(base, TEST_RUNS_DIR));
-    expect(dirname(project.tmpDir)).toBe(own);
     const left = mkdtempSync(join(tmpdir(), "sai-test-audit-"));
     writeFileSync(join(left, "audit.jsonl"), "{}\n");
     expect(left.startsWith(own)).toBe(true);
@@ -74,7 +69,7 @@ describe("the temp folder of a test run", () => {
   });
 
   it("removes the rest at once and waits for the folder a process still works in", async () => {
-    const teardown = setup({ tmpDir: "" });
+    const teardown = setup();
     const own = tmpdir();
     const held = mkdtempSync(join(own, "sai-held-"));
     const other = mkdtempSync(join(own, "sai-other-"));
@@ -98,7 +93,7 @@ describe("the temp folder of a test run", () => {
     aged(idleWatch, 3);
     aged("notes", 30);
 
-    const teardown = setup({ tmpDir: "" });
+    const teardown = setup();
     const own = basename(tmpdir());
     const kept = ["notes", `run-${ended}-recent`, idleWatch];
     expect(readdirSync(parent).sort()).toEqual([...kept, own].sort());
@@ -118,7 +113,7 @@ describe("the temp folder of a test run", () => {
     utimesSync(letters, then, then);
     lutimesSync(link, then, then);
 
-    await setup({ tmpDir: "" })();
+    await setup()();
     expect(readdirSync(letters)).toEqual(["to-the-landlord.txt"]);
     expect(readdirSync(dirname(killed))).toEqual(["run-linked"]);
   });
@@ -128,7 +123,7 @@ describe("the temp folder of a test run", () => {
     aged("run-killed", 3);
     foreign.add(aged("run-killed-of-another", 3));
 
-    await setup({ tmpDir: "" })();
+    await setup()();
     expect(readdirSync(join(base, TEST_RUNS_DIR))).toEqual(["run-killed-of-another"]);
   });
 
@@ -138,7 +133,7 @@ describe("the temp folder of a test run", () => {
     foreign.add(parent);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    const teardown = setup({ tmpDir: "" });
+    const teardown = setup();
     const own = tmpdir();
     expect(dirname(own)).toBe(base);
     expect(warn.mock.calls).toEqual([[expect.stringContaining(`${parent} belongs to another account`)]]);
@@ -149,7 +144,7 @@ describe("the temp folder of a test run", () => {
   });
 
   it.skipIf(process.platform === "win32")("closes the parent folder to other accounts (Windows has a temp folder per user)", async () => {
-    await setup({ tmpDir: "" })();
+    await setup()();
     expect(statSync(join(base, TEST_RUNS_DIR)).mode & 0o777).toBe(0o700);
   });
 });

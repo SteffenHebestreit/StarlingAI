@@ -4,9 +4,8 @@
 // call mkdtemp(tmpdir()) leave theirs behind as well. Nothing ever removed them, and after five
 // months a developer's temp folder held 1.4 million (found 2026-12-24): little data, but enough
 // entries to make every listing of it crawl. os.tmpdir() reads these variables on each call and
-// the workers inherit this process's environment, so everything lands below one folder. Vitest
-// picks the folder for its transformed modules (10 to 100 MB) before it calls this file, so that
-// one is moved here.
+// the workers inherit this process's environment, so everything lands below one folder. Vitest keeps
+// its transformed modules in node_modules/.vitest-cache.
 //
 // A run that was killed cannot clean up after itself; a later one removes what is two days old and
 // belongs to no live process (a watch session may sit idle for longer than that).
@@ -58,7 +57,7 @@ function remove(dir: string): boolean {
 // that was named like an old run had the next run delete what is behind the link. So another
 // account's parent is not used, ours is made closed to the others, and neither a link nor what
 // others made is taken for a run.
-export default function setup(project: { tmpDir: string }): () => Promise<void> {
+export default function setup(): () => Promise<void> {
   const parent = join(tmpdir(), TEST_RUNS_DIR);
   if (!lstatSync(parent, { throwIfNoEntry: false })) mkdirSync(parent, { recursive: true, mode: 0o700 });
   const usable = isOurs(lstatSync(parent));
@@ -77,7 +76,6 @@ export default function setup(project: { tmpDir: string }): () => Promise<void> 
   const own = mkdtempSync(usable ? join(parent, `run-${process.pid}-`) : `${parent}-run-${process.pid}-`);
   const before = TEMP_VARS.map((name) => [name, process.env[name]] as const);
   for (const name of TEMP_VARS) process.env[name] = own;
-  project.tmpDir = join(own, "vitest");
   return async () => {
     for (const [name, value] of before) {
       if (value === undefined) delete process.env[name];

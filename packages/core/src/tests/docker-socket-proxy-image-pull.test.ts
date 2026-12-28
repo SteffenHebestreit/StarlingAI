@@ -90,7 +90,7 @@ beforeAll(async () => {
       requests.push(request);
       sock.end(answer(request));
     };
-    sock.on("data", (chunk) => {
+    sock.on("data", (chunk: Buffer) => {
       buf = Buffer.concat([buf, chunk]);
       if (answering) return;
       if (buf.toString("latin1").startsWith("GET ")) {

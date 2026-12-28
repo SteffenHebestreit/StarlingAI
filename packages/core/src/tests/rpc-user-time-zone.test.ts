@@ -11,7 +11,7 @@ import { join } from "node:path";
 describe("chat.send timeZone", () => {
   afterEach(async () => {
     vi.resetModules();
-    vi.unmock("../agent/runtime.js");
+    vi.doUnmock("../agent/runtime.js");
     delete process.env["SAI_CONFIG_PATH"];
     (await import("../config/loader.js")).resetConfigForTests();
     const session = await import("../agent/session.js");

@@ -1,5 +1,5 @@
 # The automation browser's egress proxy (policy.mjs, server.mjs): no dependencies, plain node.
-FROM node:22-alpine
+FROM node:26-alpine
 WORKDIR /app
 COPY docker/browser-egress/policy.mjs docker/browser-egress/server.mjs ./
 USER node

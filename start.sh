@@ -54,7 +54,7 @@ if [ -z "$configured" ]; then
   section "First-run setup"
   echo "Launching the guided setup wizard..."
   # It asks the model server what it has: on Linux only this option gives it the name of this computer.
-  docker run --rm -it --add-host=host.docker.internal:host-gateway -v "$PWD:/work" -w /work node:22-alpine node scripts/setup-wizard.mjs
+  docker run --rm -it --add-host=host.docker.internal:host-gateway -v "$PWD:/work" -w /work node:26-alpine node scripts/setup-wizard.mjs
   if [ ! -f .env ]; then
     warn "Setup did not complete. Run the launcher again to retry."
     exit 1
@@ -64,16 +64,16 @@ else
 fi
 # On Linux an .env from a setup before v0.54.1 is root's, and nobody else can read it.
 if [ ! -r .env ]; then
-  docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/folder-owner.mjs
+  docker run --rm -v "$PWD:/work" -w /work node:26-alpine node scripts/folder-owner.mjs
 fi
 if [ ! -r .env ]; then
   warn "You cannot read .env: it belongs to another user, and so does this folder. Run this, then start again:  sudo chown \"$(id -un)\" .env"
   exit 1
 fi
 # A service added since the setup needs its token, or it restarts without end.
-docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/internal-tokens.mjs
+docker run --rm -v "$PWD:/work" -w /work node:26-alpine node scripts/internal-tokens.mjs
 # starlingai.json, from config/ and workspace/, on every start: an update brings its configuration along.
-docker run --rm --add-host=host.docker.internal:host-gateway -v "$PWD:/work" -w /work node:22-alpine node scripts/launcher-config.mjs
+docker run --rm --add-host=host.docker.internal:host-gateway -v "$PWD:/work" -w /work node:26-alpine node scripts/launcher-config.mjs
 
 # ── 4. Compose file stack (Ollama overlay + opt-in RAG/GPU) ───────────────────
 backend="$(sed -n 's/^SAI_MODEL_BACKEND=//p' .env | head -n1 | tr -d '[:space:]')"
@@ -149,7 +149,7 @@ if [ -n "$ready" ]; then ok "Gateway is healthy"; else warn "Gateway not healthy
 # ── 7. Open the dashboard (auto-signed-in via a freshly-minted token) ────────
 # Re-mint every start so a returning user is never locked out by an expired token.
 section "Dashboard login"
-token="$(docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/gen-token.mjs --ttl 30d 2>/dev/null | tr -d '[:space:]' || true)"
+token="$(docker run --rm -v "$PWD:/work" -w /work node:26-alpine node scripts/gen-token.mjs --ttl 30d 2>/dev/null | tr -d '[:space:]' || true)"
 url="http://localhost:3001"
 [ -n "$token" ] && url="http://localhost:3001/?token=$token"
 echo "$url"

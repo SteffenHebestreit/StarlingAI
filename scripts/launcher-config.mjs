@@ -9,7 +9,7 @@
  *
  *   node scripts/launcher-config.mjs
  *
- * Node built-ins and the copy of json5 only: this runs in a bare node:22-alpine container.
+ * Node built-ins and the copy of json5 only: this runs in a bare node:26-alpine container.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { isUnedited, mergeShards, ShardSyntaxError, writeBuild } from "./config-build.mjs";

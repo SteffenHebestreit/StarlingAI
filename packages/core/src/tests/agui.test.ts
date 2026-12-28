@@ -47,9 +47,9 @@ function heartbeats(chunks: string[]): string[] {
 describe("AG-UI streaming", () => {
   afterEach(async () => {
     vi.resetModules();
-    vi.unmock("../agent/runtime.js");
-    // The vi.unmock in a test's own finally did not undo its vi.doMock: a test that forced auth on
-    // left it on for every test after it.
+    vi.doUnmock("../agent/runtime.js");
+    // Undone here too, not only in a test's own finally: a test that forces auth on must not leave it
+    // on for every test after it.
     vi.doUnmock("../config/loader.js");
     delete process.env["SAI_CONFIG_PATH"];
 
@@ -522,7 +522,7 @@ describe("AG-UI streaming", () => {
       expect(resOwner.statusCode).toBe(200);
       expect(ran).toHaveBeenCalledTimes(3);
     } finally {
-      vi.unmock("../config/loader.js");
+      vi.doUnmock("../config/loader.js");
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
@@ -582,7 +582,7 @@ describe("AG-UI streaming", () => {
       expect(ran).toHaveBeenCalledTimes(1);
       expect(session.getSessionRecord(ownId)?.userId).toBe("bob");
     } finally {
-      vi.unmock("../config/loader.js");
+      vi.doUnmock("../config/loader.js");
       rmSync(tempDir, { recursive: true, force: true });
     }
   });

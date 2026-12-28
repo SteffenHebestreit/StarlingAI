@@ -2,7 +2,7 @@
  * The build of the configuration file the gateway reads (starlingai.json) from config/ + workspace/.
  *
  * `sai config build` and `sai start` run it through config-layout.mjs, the one-click launchers
- * through launcher-config.mjs, inside a bare node:22-alpine container: Node built-ins and the copy of
+ * through launcher-config.mjs, inside a bare node:26-alpine container: Node built-ins and the copy of
  * json5 in vendor/ only.
  */
 import { createHash } from "node:crypto";

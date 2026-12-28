@@ -9,7 +9,7 @@
  * left alone, one it does not have is switched off, and whatever named the main model names the new one.
  *
  * Node built-ins and the copy of json5 only: the wizard and the launchers run this in a bare
- * node:22-alpine container.
+ * node:26-alpine container.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

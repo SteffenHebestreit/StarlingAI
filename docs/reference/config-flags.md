@@ -112,7 +112,7 @@ Every public schema field, where it is declared, and how many production files r
 | `configureTimeoutMs` | packages/core/src/config/schemas/multimodal.ts:269 | 1 |
 | `consentCheck` | packages/core/src/config/schema.ts:1502 | 1 |
 | `consolidationIntervalMs` | packages/core/src/config/schema.ts:1916 | 1 |
-| `container` | packages/core/src/config/schema.ts:932 | 96 |
+| `container` | packages/core/src/config/schema.ts:932 | 95 |
 | `contextWindow` | packages/core/src/config/schema.ts:146 | 14 |
 | `control` | packages/core/src/config/schema.ts:2064 | 82 |
 | `coordinatorToolCaps` | packages/core/src/config/schemas/orchestration.ts:996 | 4 |
@@ -125,7 +125,7 @@ Every public schema field, where it is declared, and how many production files r
 | `customInstructions` | packages/core/src/config/schema.ts:423 | 7 |
 | `customInstructionSections` | packages/core/src/config/schema.ts:432 | 3 |
 | `dailyUsd` | packages/core/src/config/schema.ts:730 | 2 |
-| `default` | packages/core/src/config/schema.ts:1540 | 340 |
+| `default` | packages/core/src/config/schema.ts:1540 | 339 |
 | `defaultAlertmanager` | packages/core/src/config/schema.ts:1390 | 1 |
 | `defaultContainerized` | packages/core/src/config/schema.ts:2143 | 6 |
 | `defaultGithub` | packages/core/src/config/schema.ts:1412 | 1 |
@@ -356,7 +356,7 @@ Every public schema field, where it is declared, and how many production files r
 | `name` | packages/core/src/config/schema.ts:2394 | 551 |
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:119 | 8 |
-| `network` | packages/core/src/config/schema.ts:923 | 66 |
+| `network` | packages/core/src/config/schema.ts:923 | 65 |
 | `node` | packages/core/src/config/schema.ts:1300 | 328 |
 | `normalizeDelegationToEnglish` | packages/core/src/config/schemas/orchestration.ts:631 | 3 |
 | `notes` | packages/core/src/config/schema.ts:1033 | 86 |
@@ -376,7 +376,7 @@ Every public schema field, where it is declared, and how many production files r
 | `pageTimeoutMs` | packages/core/src/config/schemas/retrieval.ts:202 | 1 |
 | `params` | packages/core/src/config/schema.ts:1583 | 67 |
 | `parseParams` | packages/core/src/config/schema.ts:1660 | 4 |
-| `password` | packages/core/src/config/schema.ts:1027 | 58 |
+| `password` | packages/core/src/config/schema.ts:1027 | 59 |
 | `passwordHash` | packages/core/src/config/schema.ts:537 | 5 |
 | `passwordSelector` | packages/core/src/config/schema.ts:1031 | 5 |
 | `path` | packages/core/src/config/schemas/decisions.ts:130 | 386 |

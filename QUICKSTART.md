@@ -17,7 +17,7 @@ No Node, no pnpm, no config files to edit by hand — the guided setup runs insi
    - **macOS** — `start.command` (first time: right-click → *Open*)
    - **Linux** — `./start.sh`
 
-The launcher checks Docker, runs the guided wizard in a throwaway `node:22-alpine` container (generates secrets, asks your model server which models it has, mints a dashboard login token), builds `starlingai.json` from `config/` + `workspace/`, then `docker compose up -d --build` and opens the dashboard already signed in. First run builds the images (a few minutes); later starts are fast. If you chose the local Ollama backend, the model is pulled automatically on first start.
+The launcher checks Docker, runs the guided wizard in a throwaway `node:26-alpine` container (generates secrets, asks your model server which models it has, mints a dashboard login token), builds `starlingai.json` from `config/` + `workspace/`, then `docker compose up -d --build` and opens the dashboard already signed in. First run builds the images (a few minutes); later starts are fast. If you chose the local Ollama backend, the model is pulled automatically on first start.
 
 Stop everything later with `docker compose down`.
 
@@ -37,7 +37,7 @@ If you use a [message channel](docs/channel-setup.md): a bot no longer sends the
 
 ### From source (developers)
 
-To run from source with the full Node toolchain (Node 22 + pnpm):
+To run from source with the full Node toolchain (Node 26 + pnpm):
 
 ```bash
 pnpm install

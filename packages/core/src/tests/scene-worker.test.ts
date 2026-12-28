@@ -60,7 +60,7 @@ describe("scene job worker", () => {
     delete process.env["DATABASE_URL"];
 
     vi.resetModules();
-    vi.unmock("../agent/runtime.js");
+    vi.doUnmock("../agent/runtime.js");
   });
 
   it("executes queued scene jobs and records progress", async () => {

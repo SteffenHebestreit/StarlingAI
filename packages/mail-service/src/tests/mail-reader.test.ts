@@ -31,8 +31,8 @@ vi.mock("node:child_process", async (importOriginal) => {
 const { createApp } = await import("../app.js");
 
 const mail = (headers: string[], body = "Hello"): string => ["From: Anna <anna@example.com>", "To: me@example.com", ...headers, "", body, ""].join("\r\n");
-/** The parser throws at this one where nobody can catch it. */
-const BREAKS = mail(["Content-Type: text/plain; __proto__*0=x"]);
+/** The parser refuses a mail of so many parts, where nobody catches it. */
+const BREAKS = mail(["Content-Type: multipart/mixed; boundary=b"], `${"--b\r\n\r\n".repeat(2_000)}--b--`);
 /** It never comes back from this one. */
 const NEVER_ENDS = mail(["Content-Type: multipart/mixed; boundary=b"], "--b\r\nContent-Type: message/rfc822\r\nContent-Disposition: inline\r\n\r\n--b--");
 

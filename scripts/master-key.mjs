@@ -6,7 +6,7 @@
  * nothing; setup replaces it. But a key that already sealed data cannot simply be replaced: the data
  * would stay behind, unreadable under the new key. Setup then keeps the key and says how to rotate.
  *
- * Node built-ins only: scripts/setup-wizard.mjs imports this inside a bare node:22-alpine container.
+ * Node built-ins only: scripts/setup-wizard.mjs imports this inside a bare node:26-alpine container.
  */
 import { appendFileSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";

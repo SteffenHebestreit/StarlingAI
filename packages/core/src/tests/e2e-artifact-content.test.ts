@@ -75,16 +75,21 @@ describe("artifactTextOf: a .docx as Word lays it out", () => {
   }, 30_000);
 
   it("shows no number where the numbering reference points nowhere, as Word shows none", async () => {
-    // What generate_docx wrote before 2026-12-07: a reference no definition backs.
+    // What generate_docx wrote before 2026-12-07: a reference no definition backs. The library refuses to
+    // write that now, so the definitions are taken out of the file.
     const doc = new Document({
+      numbering: { config: [{ reference: "rules", levels: [{ level: 0, format: "decimal", text: "%1." }] }] },
       sections: [{ children: [
-        new Paragraph({ children: [new TextRun("Schutzbrille tragen")], numbering: { reference: "undeclared", level: 0 } }),
-        new Paragraph({ children: [new TextRun("Kabel prüfen")], numbering: { reference: "undeclared", level: 0 } }),
+        new Paragraph({ children: [new TextRun("Schutzbrille tragen")], numbering: { reference: "rules", level: 0 } }),
+        new Paragraph({ children: [new TextRun("Kabel prüfen")], numbering: { reference: "rules", level: 0 } }),
       ] }],
     });
-    const bytes = new Uint8Array(await Packer.toBuffer(doc));
-
-    expect(textOf(bytes, "old.docx")).toBe("Schutzbrille tragen\nKabel prüfen");
+    const declared = new Uint8Array(await Packer.toBuffer(doc));
+    expect(textOf(declared, "new.docx")).toBe("1. Schutzbrille tragen\n2. Kabel prüfen");
+    const undeclared = new Uint8Array(await Packer.toBuffer(doc, undefined, [
+      { path: "word/numbering.xml", data: '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>' },
+    ]));
+    expect(textOf(undeclared, "old.docx")).toBe("Schutzbrille tragen\nKabel prüfen");
   }, 30_000);
 
   it("reads a table without a header row as rows only, so a check can tell the two apart", async () => {

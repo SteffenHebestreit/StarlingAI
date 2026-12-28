@@ -1882,7 +1882,7 @@ describe("spliceHijack — pipelined-request smuggling blocked, real hijack pres
     const received: Buffer[] = [];
     const srv = net.createServer((sock) => {
       let answered = false;
-      sock.on("data", (d) => { received.push(d); if (!answered) { answered = true; respond(sock); } });
+      sock.on("data", (d: Buffer) => { received.push(d); if (!answered) { answered = true; respond(sock); } });
     });
     return new Promise((resolve) => srv.listen(0, "127.0.0.1", () => resolve({ srv, port: (srv.address() as net.AddressInfo).port, received })));
   }
@@ -1939,7 +1939,7 @@ describe("spliceHijack — pipelined-request smuggling blocked, real hijack pres
     });
     const [attacker, clientSide] = await socketPair();
     const clientChunks: Buffer[] = [];
-    attacker.on("data", (d) => clientChunks.push(d));
+    attacker.on("data", (d: Buffer) => clientChunks.push(d));
     const rawHead = Buffer.from(
       `POST /v1.45/exec/${"b".repeat(64)}/start HTTP/1.1\r\nHost: docker\r\nUpgrade: tcp\r\nConnection: Upgrade\r\nContent-Type: application/json\r\nContent-Length: 16\r\n\r\n`,
       "latin1",

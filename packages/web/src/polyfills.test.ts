@@ -7,7 +7,7 @@ const V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}
 describe("installRandomUuid", () => {
   it("adds a version 4 randomUUID where a non-secure context has none, a new one on every call", () => {
     const insecure: { getRandomValues: Crypto["getRandomValues"]; randomUUID?: Crypto["randomUUID"] } = {
-      getRandomValues: (array) => webcrypto.getRandomValues(array as unknown as Uint8Array) as never,
+      getRandomValues: (array) => webcrypto.getRandomValues(array as unknown as Uint8Array<ArrayBuffer>) as never,
     };
     expect(installRandomUuid(insecure)).toBe(true);
     const ids = new Set(Array.from({ length: 200 }, () => insecure.randomUUID!()));

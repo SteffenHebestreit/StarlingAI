@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-- **Node** ≥ 22.12, **pnpm** 10.6.0 (pinned via `packageManager` in `package.json`; `corepack enable` picks it up).
+- **Node** 26 LTS, **pnpm** 12.31.0 (pinned via `packageManager` in `package.json`; `npm install -g pnpm@12` gets it, and it switches to the pinned version by itself).
 - pnpm workspace — **do not** create an `npm` `package-lock.json`. The only lockfile is `pnpm-lock.yaml`.
 
 ```bash
