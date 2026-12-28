@@ -47,9 +47,16 @@ export function firstKeyAccepted(options: { remember: boolean }): string[] {
   return ["-o", "StrictHostKeyChecking=accept-new", "-o", filesOption([...(options.remember ? [] : ["/dev/null"]), ...trustedFiles()])];
 }
 
-/** Keeps the key lines of a machine (ssh-keyscan's format). */
-export function keepHostKeys(lines: string): void {
+/** The name a machine has in these files. */
+export function knownHostName(host: string, port: number): string {
+  return port === 22 ? host : `[${host}]:${port}`;
+}
+
+/** Keeps the keys ("type key") of the one machine `name` (knownHostName): a list or a pattern there
+ *  would have them trusted for other machines as well. */
+export function keepHostKeys(name: string, keys: readonly string[]): void {
+  if (/[\s,*?!@|#]/.test(name)) throw new Error(`No name of one machine: ${name}`);
   const file = knownHostsFile();
   mkdirSync(dirname(file), { recursive: true });
-  appendFileSync(file, `${lines.trim()}\n`, { mode: 0o600 });
+  appendFileSync(file, keys.map((key) => `${name} ${key}\n`).join(""), { mode: 0o600 });
 }

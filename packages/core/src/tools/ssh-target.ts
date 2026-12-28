@@ -4,7 +4,8 @@
  * One place for ssh_exec, ssh_upload, ssh_download and the SSH check of service_check:
  *
  * - A configured machine (computerUse.nodes, or the default SSH adapter) belongs to its `allowedUsers`,
- *   as for a computer session. Naming its address instead of its name does not get round that.
+ *   as for a computer session. Another name for it, or its address however it is written, does not get
+ *   round that: machines are compared by the addresses their names have.
  * - A machine called by name is reached at the address, port and login of its entry. The call used to
  *   be able to replace each of them, and the entry's stored password then went to whatever host the
  *   call named.
@@ -16,6 +17,8 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -24,8 +27,9 @@ import type { ComputerUseConfig } from "../config/computer-use-schema.js";
 import { canAccessResource } from "../guardrails/resource-access.js";
 import { childLogger } from "../logger.js";
 import { formatCliExecutionError, isSafeConnectionTarget, resolveSecretRef } from "./infrastructure-shared.js";
+import { comparableAddress } from "./ip-address.js";
 import { resourceGuardIdentity, type ToolContext, type ToolResult } from "./registry.js";
-import { keepHostKeys, knownHostsFile, knownHostsOnly } from "./ssh-known-hosts.js";
+import { keepHostKeys, knownHostName, knownHostsFile, knownHostsOnly } from "./ssh-known-hosts.js";
 
 const log = childLogger("tool:ssh-target");
 const execFileAsync = promisify(execFile);
@@ -58,9 +62,27 @@ function normalizeSshPort(value: unknown): number {
   return port < 1 || port > 65_535 ? 22 : port;
 }
 
-function sameHost(a: string | undefined, b: string): boolean {
-  const plain = (host: string): string => host.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  return a !== undefined && plain(a) === plain(b);
+const LABEL = "[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?";
+const HOST_NAME = new RegExp(`^${LABEL}(?:\\.${LABEL})*\\.?$`);
+
+/**
+ * One host name or one address, or undefined. What else ssh, ssh-keyscan and the file of known keys
+ * read out of this text is refused: a list ("a,b"), a pattern ("*"), a login or a port within it, a URL.
+ */
+export function oneHost(value: string): string | undefined {
+  const host = value.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
+  if (isIP(host)) return /^[0-9a-f:.]+(?:%[a-z0-9_.-]+)?$/.test(host) ? host : undefined;
+  if (host.length > 253 || !HOST_NAME.test(host)) return undefined;
+  // "10.5" and "0x0a000005" are addresses as well, which nobody recognizes on an approval card.
+  return /(?:^|\.)(?:\d+|0x[0-9a-f]*)\.?$/.test(host) ? undefined : host;
+}
+
+const withoutDot = (host: string): string => host.replace(/\.$/, "");
+
+/** The addresses a host has right now, comparable; none for a name that has none. */
+async function addressesOf(host: string): Promise<string[]> {
+  if (isIP(host)) return [comparableAddress(host)];
+  return lookup(host, { all: true }).then((found) => found.map(({ address }) => comparableAddress(address)), () => []);
 }
 
 /** Every configured SSH machine: the named ones and the default of the SSH adapter. */
@@ -72,15 +94,49 @@ function configuredSshMachines(): SshNode[] {
 }
 
 /** The machine a call means, or why it may not have it. */
-export function resolveSshTarget(args: Record<string, unknown>, ctx: ToolContext): SshTarget | { error: string } {
+export async function resolveSshTarget(args: Record<string, unknown>, ctx: ToolContext): Promise<SshTarget | { error: string }> {
   const who = resourceGuardIdentity(ctx);
   const nodeName = String(args["nodeName"] ?? "").trim();
-  const target = nodeName ? namedMachine(nodeName, args, who) : givenMachine(args, who);
+  const target = nodeName ? namedMachine(nodeName, args, who) : givenMachine(args);
   if ("error" in target) return target;
-  if (!isSafeConnectionTarget(target.host) || !isSafeConnectionTarget(target.username)) {
-    return { error: "Host and username must not contain whitespace or shell control characters, nor begin with a dash." };
+  const host = oneHost(target.host);
+  if (!host) return { error: "The host must be one plain name or one IP address in full. Port and username have fields of their own." };
+  // With ":" or "/" in it, ssh and scp read login and host as a URL or a path.
+  if (!isSafeConnectionTarget(target.username) || /[:/]/.test(target.username)) {
+    return { error: "The username must not contain whitespace, shell control characters, \":\" or \"/\", nor begin with a dash." };
   }
-  return target;
+  if (!nodeName && await belongsToOthers(host, target.port, who)) {
+    return { error: `The machine '${host}' is configured for other people, or it cannot be told that it is not. Nothing was sent to it.` };
+  }
+  return { ...target, host };
+}
+
+/** The same check before anybody is asked to approve the call (ToolHandler.refuse). */
+export async function refuseSshTarget(args: Record<string, unknown>, ctx: ToolContext): Promise<string | undefined> {
+  const target = await resolveSshTarget(args, ctx);
+  return "error" in target ? target.error : undefined;
+}
+
+/**
+ * Whether a host is a configured machine the caller has no access to, under any of its names. Behind one
+ * address several machines can answer, each at a port of its own: one of the caller's there is theirs at
+ * its own port only.
+ */
+async function belongsToOthers(host: string, port: number, who: Caller): Promise<boolean> {
+  const machines = configuredSshMachines().map((node) => ({
+    host: withoutDot(oneHost(node.host ?? "") ?? (node.host ?? "").trim().toLowerCase()),
+    port: normalizeSshPort(node.port),
+    own: canAccessResource(who, node),
+  }));
+  if (machines.every(({ own }) => own)) return false;
+  const addresses = await addressesOf(host);
+  const same = (await Promise.all(machines.map(async (machine) => {
+    const meant = machine.host === withoutDot(host) || (await addressesOf(machine.host)).some((address) => addresses.includes(address));
+    return meant ? [machine] : [];
+  }))).flat();
+  if (same.some((machine) => machine.own && machine.port === port)) return false;
+  // Without an address ssh reaches nothing either, unless its own configuration has an alias, which could lead anywhere.
+  return same.length > 0 ? same.some(({ own }) => !own) : addresses.length === 0;
 }
 
 function namedMachine(nodeName: string, args: Record<string, unknown>, who: Caller): SshTarget | { error: string } {
@@ -99,7 +155,7 @@ function namedMachine(nodeName: string, args: Record<string, unknown>, who: Call
   const givenUser = String(args["username"] ?? "").trim();
   const givenPort = normalizeSshPort(args["port"]);
   const replaced = [
-    ...(givenHost && !sameHost(givenHost, host) ? ["host"] : []),
+    ...(givenHost && withoutDot(oneHost(givenHost) ?? givenHost) !== withoutDot(oneHost(host) ?? host) ? ["host"] : []),
     ...(givenUser && givenUser !== "root" && givenUser !== username ? ["username"] : []),
     ...(givenPort !== 22 && givenPort !== port ? ["port"] : []),
     ...(args["privateKeyPath"] ? ["privateKeyPath"] : []),
@@ -118,13 +174,9 @@ function namedMachine(nodeName: string, args: Record<string, unknown>, who: Call
   return { host, username, port, ...(privateKeyPath ? { privateKeyPath } : {}) };
 }
 
-function givenMachine(args: Record<string, unknown>, who: Caller): SshTarget | { error: string } {
+function givenMachine(args: Record<string, unknown>): SshTarget | { error: string } {
   const host = String(args["host"] ?? "").trim();
   if (!host) return { error: "No machine was named: give its host, or for ssh_exec the nodeName of a configured one." };
-  const owned = configuredSshMachines().filter((node) => sameHost(node.host, host));
-  if (owned.length > 0 && !owned.some((node) => canAccessResource(who, node))) {
-    return { error: `The machine '${host}' is configured for other people. Nothing was sent to it.` };
-  }
   const privateKeyPath = resolveSecretRef(args["privateKeyPath"] ? String(args["privateKeyPath"]).trim() : undefined);
   return {
     host,
@@ -136,27 +188,38 @@ function givenMachine(args: Record<string, unknown>, who: Caller): SshTarget | {
 
 // ── The key of a machine nobody has reached yet ──────────────────────────────
 
-/** The key lines each call's approval card showed: bound to that very call, not to the host's name. */
-const shownKeys = new WeakMap<Record<string, unknown>, string>();
+/** The keys ("type key") each call's approval card showed: bound to that very call, not to the host's name. */
+const shownKeys = new WeakMap<Record<string, unknown>, string[]>();
 
 async function keyIsKnown({ host, port }: SshTarget): Promise<boolean> {
-  const name = port === 22 ? host : `[${host}]:${port}`;
+  const name = knownHostName(host, port);
   for (const file of [knownHostsFile(), join(homedir(), ".ssh", "known_hosts")]) {
     if (existsSync(file) && await execFileAsync("ssh-keygen", ["-F", name, "-f", file], { timeout: KEY_LOOKUP_TIMEOUT_MS }).then(() => true, () => false)) return true;
   }
   return false;
 }
 
-/** "ssh-ed25519 SHA256:…" of a line "host type key", as ssh and the machine's administrator name it. */
-function fingerprint(line: string): string {
-  const [, type = "", key = ""] = line.trim().split(/\s+/);
+/** The keys in ssh-keyscan's lines ("host type key"), without the name it gives them. */
+function scannedKeys(scanned: string): string[] {
+  return scanned.split("\n").flatMap((line) => {
+    const [, type = "", key = ""] = line.trim().split(/\s+/);
+    // A key begins with its own type, after four bytes with the length of that.
+    const isKey = /^[a-z0-9@.-]+$/i.test(type) && /^[a-z0-9+/]+=*$/i.test(key)
+      && Buffer.from(key, "base64").subarray(4, 4 + type.length).toString("latin1") === type;
+    return isKey ? [`${type} ${key}`] : [];
+  });
+}
+
+/** "ssh-ed25519 SHA256:…" of a key, as ssh and the machine's administrator name it. */
+function fingerprint(typeAndKey: string): string {
+  const [type = "", key = ""] = typeAndKey.split(" ");
   return `${type} SHA256:${createHash("sha256").update(Buffer.from(key, "base64")).digest("base64").replace(/=+$/, "")}`;
 }
 
 /** What the approval card says beside the arguments: the machine as it will be reached, and a key
  *  that is not known yet (ToolHandler.approvalView). */
 export async function sshApprovalView(args: Record<string, unknown>, ctx: ToolContext): Promise<Record<string, unknown> | undefined> {
-  const target = resolveSshTarget(args, ctx);
+  const target = await resolveSshTarget(args, ctx);
   if ("error" in target) return undefined;
   const machine = `${target.username}@${target.host}:${target.port}`;
   if (await keyIsKnown(target)) return { machine };
@@ -165,13 +228,18 @@ export async function sshApprovalView(args: Record<string, unknown>, ctx: ToolCo
       log.warn({ err, host: target.host, port: target.port }, "Host key could not be read");
       return "";
     });
-  const lines = scanned.split("\n").map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("#"));
-  if (lines.length === 0) return { machine, newHostKey: "This machine is not known yet and did not show its key. Unless ssh knows it, nothing will be sent." };
-  shownKeys.set(args, lines.join("\n"));
-  return { machine, newHostKey: `First connection to this machine. Approving accepts its key: ${lines.map(fingerprint).join(", ")}` };
+  const keys = scannedKeys(scanned);
+  if (keys.length === 0) return { machine, newHostKey: "This machine is not known yet and did not show its key. Unless ssh knows it, nothing will be sent." };
+  shownKeys.set(args, keys);
+  return { machine, newHostKey: `First connection to this machine. Approving accepts its key: ${keys.map(fingerprint).join(", ")}` };
 }
 
 // ── The call itself ──────────────────────────────────────────────────────────
+
+/** A path on the machine as scp takes it: an IPv6 address needs its brackets there. */
+export function remotePath({ username, host }: SshTarget, path: string): string {
+  return `${username}@${host.includes(":") ? `[${host}]` : host}:${path}`;
+}
 
 /**
  * Runs `ssh` or `scp` against the machine, after its card was approved. `args` is the tool call the card
@@ -187,8 +255,8 @@ export async function runOnMachine(
   const shown = shownKeys.get(args);
   if (shown) {
     shownKeys.delete(args);
-    keepHostKeys(shown);
-    log.info({ host: target.host, port: target.port, keys: shown.split("\n").map(fingerprint) }, "Host key accepted with the approval");
+    keepHostKeys(knownHostName(target.host, target.port), shown);
+    log.info({ host: target.host, port: target.port, keys: shown.map(fingerprint) }, "Host key accepted with the approval");
   }
 
   const command = [

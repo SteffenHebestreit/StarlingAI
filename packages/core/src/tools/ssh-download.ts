@@ -7,7 +7,7 @@ import {
   normalizeExecutionTimeout,
   resolveWorkspaceRelativePath,
 } from "./infrastructure-shared.js";
-import { resolveSshTarget, runOnMachine, sshApprovalView } from "./ssh-target.js";
+import { refuseSshTarget, remotePath, resolveSshTarget, runOnMachine, sshApprovalView } from "./ssh-target.js";
 
 const log = childLogger("tool:ssh-download");
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -35,6 +35,7 @@ registerTool({
     },
     required: ["host", "sourcePath", "destinationPath"],
   },
+  refuse: refuseSshTarget,
   approvalView: sshApprovalView,
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const sourcePath = String(args["sourcePath"] ?? "").trim();
@@ -45,7 +46,7 @@ registerTool({
     if (!sourcePath || !destinationPathInput) {
       return { success: false, output: "", error: "sourcePath and destinationPath are required" };
     }
-    const target = resolveSshTarget(args, ctx);
+    const target = await resolveSshTarget(args, ctx);
     if ("error" in target) return { success: false, output: "", error: target.error };
     const { host, username, port } = target;
     if (!isSafeRemotePath(sourcePath)) {
@@ -56,7 +57,7 @@ registerTool({
     mkdirSync(dirname(destinationPath), { recursive: true });
 
     log.debug({ host, username, sourcePath, destinationPathInput, recursive }, "Downloading file over SCP");
-    return runOnMachine("scp", args, target, [...(recursive ? ["-r"] : []), `${username}@${host}:${sourcePath}`, destinationPath], {
+    return runOnMachine("scp", args, target, [...(recursive ? ["-r"] : []), remotePath(target, sourcePath), destinationPath], {
       timeoutMs,
       ...(ctx.signal ? { signal: ctx.signal } : {}),
       done: `Downloaded ${username}@${host}:${sourcePath} to ${destinationPathInput}`,

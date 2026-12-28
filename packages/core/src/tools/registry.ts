@@ -47,8 +47,9 @@ export interface ToolHandler {
    * What a person deciding this call is shown beside its arguments, read when they are asked: what
    * the arguments only point to. mail_send_draft's one argument is a draft id, and the approval card
    * showed that id, not who the mail goes to or which files go with it. The consent check under
-   * --auto reads the same. Its keys never replace an argument's; nothing, or a throw, leaves the
-   * arguments alone. The call itself still runs with its arguments.
+   * --auto reads the same. Its keys stand before an argument of the same name, which the tool does not
+   * have: a model that made one up would otherwise write on the card what the tool found out. Nothing, or
+   * a throw, leaves the arguments alone. The call itself still runs with its arguments.
    */
   approvalView?: (args: Record<string, unknown>, context: ToolContext) => Promise<Record<string, unknown> | undefined>;
   /**
@@ -1215,15 +1216,15 @@ function requesterCardApproval(
 }
 
 /**
- * A call's arguments as the person deciding it sees them: with what the tool's approvalView adds
- * under keys the arguments do not use. Only the arguments when the tool has no view, the view
+ * A call's arguments as the person deciding it sees them: with what the tool's approvalView adds,
+ * which no argument the model made up can replace. Only the arguments when the tool has no view, the view
  * gives nothing or it fails: the person is still asked, about the call as it stands.
  */
 async function approvalShownArgs(handler: ToolHandler, args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
   if (!handler.approvalView) return args;
   try {
     const view = await handler.approvalView(args, context);
-    return view ? { ...view, ...args } : args;
+    return view ? { ...view, ...args, ...view } : args;
   } catch (err) {
     registryLog.warn({ err, tool: handler.name }, "approvalView failed: the person is shown the arguments alone");
     return args;

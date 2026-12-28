@@ -2,15 +2,17 @@ import { refuseMarkSentOut } from "./redaction-mark.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import { normalizeExecutionTimeout } from "./infrastructure-shared.js";
-import { resolveSshTarget, runOnMachine, sshApprovalView } from "./ssh-target.js";
+import { refuseSshTarget, resolveSshTarget, runOnMachine, sshApprovalView } from "./ssh-target.js";
 
 const log = childLogger("tool:ssh");
 
 // Increased timeout as remote config might pull large images/packages
 const EXEC_TIMEOUT_MS = 60_000;
+const refuseMark = refuseMarkSentOut();
+
 registerTool({
   name: "ssh_exec",
-  refuse: refuseMarkSentOut(),
+  refuse: async (args, ctx) => await refuseMark(args, ctx) ?? refuseSshTarget(args, ctx),
   description: "Execute a command remotely over SSH from the host. Use for privileged operations on infrastructure you control.",
   embeddingDescription: "Run, execute command remotely via SSH on a remote server or host. SSH-Befehl ausführen, Remote-Kommando, Fernwartung, Server-Shell. Remote shell, privileged operations.",
   parameters: {
@@ -37,7 +39,7 @@ registerTool({
   },
   approvalView: sshApprovalView,
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-    const target = resolveSshTarget(args, ctx);
+    const target = await resolveSshTarget(args, ctx);
     if ("error" in target) return { success: false, output: "", error: target.error };
     const command = String(args["command"] ?? "");
     if (!command.trim()) return { success: false, output: "", error: "command cannot be empty." };

@@ -7,14 +7,16 @@ import {
   normalizeExecutionTimeout,
   resolveWorkspaceRelativePath,
 } from "./infrastructure-shared.js";
-import { resolveSshTarget, runOnMachine, sshApprovalView } from "./ssh-target.js";
+import { refuseSshTarget, remotePath, resolveSshTarget, runOnMachine, sshApprovalView } from "./ssh-target.js";
 
 const log = childLogger("tool:ssh-upload");
 const DEFAULT_TIMEOUT_MS = 120_000;
 
+const refuseMark = refuseMarkSentOut((args) => [args["sourcePath"]]);
+
 registerTool({
   name: "ssh_upload",
-  refuse: refuseMarkSentOut((args) => [args["sourcePath"]]),
+  refuse: async (args, ctx) => await refuseMark(args, ctx) ?? refuseSshTarget(args, ctx),
   description: "Upload a workspace file or directory to a remote host over SCP. Use for deployment artifacts, compose files, and configuration bundles.",
   parameters: {
     type: "object",
@@ -46,7 +48,7 @@ registerTool({
     if (!sourcePathInput || !destinationPath) {
       return { success: false, output: "", error: "sourcePath and destinationPath are required" };
     }
-    const target = resolveSshTarget(args, ctx);
+    const target = await resolveSshTarget(args, ctx);
     if ("error" in target) return { success: false, output: "", error: target.error };
     const { host, username, port } = target;
     if (!isSafeRemotePath(destinationPath)) {
@@ -60,7 +62,7 @@ registerTool({
     }
 
     log.debug({ host, username, sourcePath, destinationPath, recursive }, "Uploading file over SCP");
-    return runOnMachine("scp", args, target, [...(recursive ? ["-r"] : []), sourcePath, `${username}@${host}:${destinationPath}`], {
+    return runOnMachine("scp", args, target, [...(recursive ? ["-r"] : []), sourcePath, remotePath(target, destinationPath)], {
       timeoutMs,
       ...(ctx.signal ? { signal: ctx.signal } : {}),
       done: `Uploaded ${sourcePathInput} to ${username}@${host}:${destinationPath}`,

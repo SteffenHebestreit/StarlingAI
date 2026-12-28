@@ -31,6 +31,19 @@ vi.mock("node:child_process", async (original) => ({
   },
 }));
 
+/** What the names have for addresses here; the others have none. */
+const ADDRESSES: Record<string, string> = {
+  "shop.example": "10.0.0.5", "lab.example": "10.0.0.6", "other.example": "192.0.2.7", "alias-of-the-shop.example": "10.0.0.5", "alias-of-the-lab.example": "10.0.0.6",
+};
+vi.mock("node:dns/promises", async (original) => ({
+  ...(await original<typeof import("node:dns/promises")>()),
+  lookup: async (host: string) => {
+    const address = ADDRESSES[host.replace(/\.$/, "")];
+    if (!address) throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND" });
+    return [{ address, family: 4 }];
+  },
+}));
+
 let dir: string;
 const knownHosts = () => join(dir, "ssh_known_hosts");
 const connections = () => runs.filter(({ file }) => file === "ssh" || file === "scp" || file === "sshpass");
@@ -52,6 +65,8 @@ beforeEach(() => {
       nodes: {
         shop: { adapter: "remote_ssh", host: "shop.example", port: 2222, username: "deploy", authMethod: "password", credentials: "$TEST_SHOP_PASSWORD", allowedUsers: ["alice"] },
         lab: { adapter: "remote_ssh", host: "lab.example", username: "ops" },
+        attic: { adapter: "remote_ssh", host: "attic.example", username: "ops" },
+        twin: { adapter: "remote_ssh", host: "10.0.0.5", port: 2200, username: "ops", allowedUsers: ["bob"] },
         desk: { adapter: "remote_vnc", host: "desk.example", port: 5900, protocol: "vnc" },
       },
     },
@@ -98,9 +113,45 @@ describe("whose machine it is", () => {
     ["for a download", "ssh_download", { host: "shop.example", sourcePath: "/etc/hosts", destinationPath: "hosts" }],
     ["for a check, which runs a command too", "service_check", { protocol: "ssh", host: "shop.example", command: "uptime" }],
   ])("refuses it to somebody else, %s", async (_how, name, args) => {
-    const result = await call(name, args, { userId: "bob" });
+    const asked = vi.fn(yes);
+    const result = await call(name, args, { userId: "bob", approvalCallback: asked });
     expect(result.success).toBe(false);
     expect(connections()).toEqual([]);
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "10.0.0.5", "::ffff:10.0.0.5", "[::ffff:a00:5]", "10.5", "0x0a000005", "167772165", "012.0.0.5", "root@10.0.0.5", "10.0.0.5/", "alias-of-the-shop.example", "nosuch.example",
+  ])("refuses it to somebody else under any other name or spelling: %s", async (host) => {
+    for (const name of ["ssh_exec", "service_check"]) {
+      const result = await call(name, { host, command: "uptime", protocol: "ssh" }, { userId: "bob" });
+      expect(result.error).toMatch(/configured for other people|one plain name or one IP address/);
+    }
+    expect((await call("ssh_exec", { host: "10.0.0.5", username: "ssh://root", command: "uptime" }, { userId: "bob" })).success).toBe(false);
+    expect(runs).toEqual([]);
+  });
+
+  it("leaves their own machine to them under another name", async () => {
+    for (const host of ["10.0.0.5", "alias-of-the-shop.example"]) expect(await call("ssh_exec", { host, port: 2222, command: "uptime" })).toMatchObject({ success: true });
+    expect(await call("ssh_exec", { host: "alias-of-the-lab.example", command: "uptime" }, { userId: "bob" })).toMatchObject({ success: true });
+    // One that has no address here, by the very name it is configured with.
+    for (const host of ["attic.example", "attic.example."]) expect(await call("ssh_exec", { host, command: "uptime" }, { userId: "bob" })).toMatchObject({ success: true });
+  });
+
+  it("tells two machines behind one address apart by their port", async () => {
+    const reached = async (userId: string, port?: number) => (await call("ssh_exec", { host: "shop.example", ...(port ? { port } : {}), command: "uptime" }, { userId })).success;
+    expect([await reached("bob", 2200), await reached("bob", 2222), await reached("bob")]).toEqual([true, false, false]);
+    expect([await reached("alice", 2222), await reached("alice", 2200)]).toEqual([true, false]);
+    // Nobody else has a machine at this address.
+    expect(await call("ssh_exec", { host: "lab.example", port: 2022, command: "uptime" }, { userId: "bob" })).toMatchObject({ success: true });
+  });
+
+  it("asks for no address where every machine is open to the caller", async () => {
+    const config = JSON.parse(readFileSync(join(dir, "starlingai.json"), "utf8")) as { computerUse: { nodes: Record<string, unknown> } };
+    const { shop, lab } = config.computerUse.nodes;
+    writeFileSync(join(dir, "starlingai.json"), JSON.stringify({ computerUse: { nodes: { shop, lab } } }), "utf8");
+    expect(await call("ssh_exec", { host: "nosuch.example", command: "uptime" })).toMatchObject({ success: true });
+    expect((await call("ssh_exec", { host: "nosuch.example", command: "uptime" }, { userId: "bob" })).success).toBe(false);
   });
 
   it("tells somebody else no more than that there is no such machine", async () => {
@@ -132,7 +183,7 @@ describe("where a stored password goes", () => {
   });
 
   it("takes the parameters' defaults, and the entry's own values, for no replacement", async () => {
-    expect(await call("ssh_exec", { nodeName: "shop", host: "shop.example", username: "root", port: 22, command: "uptime" })).toMatchObject({ success: true });
+    expect(await call("ssh_exec", { nodeName: "shop", host: "Shop.example.", username: "root", port: 22, command: "uptime" })).toMatchObject({ success: true });
     expect(await call("ssh_exec", { nodeName: "shop", host: "", username: "deploy", port: 2222, command: "uptime" })).toMatchObject({ success: true });
     expect(connections().every(({ args }) => args.includes("deploy@shop.example"))).toBe(true);
   });
@@ -148,10 +199,22 @@ describe("where a stored password goes", () => {
   });
 });
 
-it("takes no host or user that ssh would read as an option", async () => {
-  for (const args of [{ host: "-oProxyCommand=id" }, { host: "lab.example", username: "-oProxyCommand=id" }]) {
-    expect((await call("ssh_exec", { ...args, command: "uptime" })).error).toContain("begin with a dash");
+it("compares addresses however they are written", async () => {
+  const { comparableAddress } = await import("../tools/ip-address.js");
+  for (const self of ["127.0.0.1", "127.8.8.8", "0.0.0.0", "::1", "::", "::ffff:127.0.0.1", "::ffff:7f00:1"]) expect(comparableAddress(self)).toBe("loopback");
+  for (const same of ["10.0.0.5", "::ffff:10.0.0.5", "::FFFF:A00:5", "64:ff9b::a00:5"]) expect(comparableAddress(same)).toBe("10.0.0.5");
+  expect(comparableAddress("2001:0DB8:0::7%eth0")).toBe(comparableAddress("2001:db8:0:0:0:0:0:7"));
+});
+
+it("takes no host or user that ssh would read as more than that", async () => {
+  // An option, a list or a pattern (the kept key would then be trusted for every host), a login, a port, a URL.
+  for (const host of ["-oProxyCommand=id", "other.example,*", "other.example,10.0.0.5", "*", "other.exampl?", "!other.example", "@cert-authority", "a@other.example", "other.example:22", "ssh://other.example", "other..example", "fe80::1%a*", "10.5", "0x0a000005", "167772165", "012.0.0.5"]) {
+    expect((await call("ssh_exec", { host, command: "uptime" })).error).toContain("one plain name or one IP address");
   }
+  for (const username of ["-oProxyCommand=id", "ssh://root", "root:x", "a b"]) {
+    expect((await call("ssh_exec", { host: "lab.example", username, command: "uptime" })).error).toContain("The username must not");
+  }
+  expect(runs).toEqual([]);
   expect((await call("service_check", { protocol: "tcp", host: "-x" })).success).toBe(false);
   expect(connections()).toEqual([]);
 });
@@ -174,6 +237,26 @@ describe("the key of a machine", () => {
     expect(second.card).toMatchObject({ machine: "root@other.example:22" });
     expect(second.card).not.toHaveProperty("newHostKey");
     expect(readFileSync(knownHosts(), "utf8")).toBe(`other.example ${KEY}\n`);
+  });
+
+  it("is kept for that machine alone, whatever name the scan gives it", async () => {
+    answer = (run) => (run.file === "ssh-keyscan" ? { stdout: `other.example,* ${KEY}\n* ssh-rsa not/a key\n@cert-authority * ${KEY}\n` } : reachable(run));
+    await shown({ host: "Other.example", command: "uptime" }, true);
+    expect(readFileSync(knownHosts(), "utf8")).toBe(`other.example ${KEY}\n`);
+    const { keepHostKeys } = await import("../tools/ssh-known-hosts.js");
+    expect(() => { keepHostKeys("other.example,*", [KEY]); }).toThrow();
+  });
+
+  it("cannot be written over by the model, nor can the machine", async () => {
+    const { card } = await shown({ host: "other.example", command: "uptime", machine: "root@lab.example:22", newHostKey: "This machine is known." }, true);
+    expect(card["machine"]).toBe("root@other.example:22");
+    expect(card["newHostKey"]).toContain(FINGERPRINT);
+  });
+
+  it("is asked for at an IPv6 address too, which scp wants in brackets", async () => {
+    await call("ssh_upload", { host: "[2001:db8::7]", sourcePath: "starlingai.json", destinationPath: "/tmp/x" });
+    expect(connections()[0]!.args.at(-1)).toBe("root@[2001:db8::7]:/tmp/x");
+    expect(readFileSync(knownHosts(), "utf8")).toBe(`2001:db8::7 ${KEY}\n`);
   });
 
   it.each([
@@ -229,7 +312,10 @@ describe("the key of a machine", () => {
   });
 
   it("is not kept by a check of a service, which shows it to nobody", async () => {
-    expect(await call("service_check", { protocol: "ssh", host: "other.example" })).toMatchObject({ success: true });
+    expect(await call("service_check", { protocol: "ssh", host: "other.example", nodeName: "shop" })).toMatchObject({ success: true });
+    // By its host alone: this check has no nodeName, and no stored password goes out without a card.
+    expect(connections()[0]).toMatchObject({ file: "ssh" });
+    expect(connections()[0]!.args).toContain("root@other.example");
     expect(connections()[0]!.args.find((arg) => arg.startsWith("UserKnownHostsFile="))).toMatch(/^UserKnownHostsFile="\/dev\/null" /);
   });
 });
