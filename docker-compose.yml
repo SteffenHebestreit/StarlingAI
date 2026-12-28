@@ -448,7 +448,7 @@ services:
       # re-fetches (the git layer is otherwise cached). The Dockerfile says what the gateway
       # uses of this release, and why a store it has opened does not go back to v0.9.0.
       args:
-        ENGRAM_REF: ${ENGRAM_REF:-v0.10.0}
+        ENGRAM_REF: ${ENGRAM_REF:-v0.12.0}
     image: starlingai/engram:dev
     restart: unless-stopped
     mem_limit: ${SAI_ENGRAM_MEM_LIMIT:-2g}
@@ -503,6 +503,11 @@ services:
       - EXTRACTION_MAX_TOKENS=${ENGRAM_EXTRACTION_MAX_TOKENS:-256}
       - EXTRACTION_CONCURRENCY=${ENGRAM_EXTRACTION_CONCURRENCY:-2}
       - EXTRACTION_MIN_CHARS=${ENGRAM_EXTRACTION_MIN_CHARS:-200}
+      # The languages yake may expect in those short chunks (and wherever the LLM call fails).
+      # In a language that is not listed, filler words become keywords and link chunks that have
+      # nothing in common. The same four that the file conversion reads in scans. List only
+      # what occurs, the most common one first; stored documents keep the keywords they have.
+      - KEYWORD_LANGUAGE=${ENGRAM_KEYWORD_LANGUAGE:-en,de,fr,es}
       # Qwen3-Reranker-0.6B via the shared `reranker` GPU service (the measured
       # +3.15/+3.84 nDCG@10 upgrade) — the same reranker the gateway uses.
       - RERANKER_API_BASE=http://reranker:80

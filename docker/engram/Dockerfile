@@ -11,13 +11,13 @@ ARG ENGRAM_REPO=https://github.com/SteffenHebestreit/engram.git
 # accepts a SHA, tag, or branch. To update engram: bump this to the new SHA/tag (or pass
 # --build-arg ENGRAM_REF=…).
 #
-# Pinned to the v0.10.0 release tag. What the gateway uses of it: the `sources` filter on
+# Pinned to the v0.12.0 release tag. What the gateway uses of it: the `sources` filter on
 # POST /search (retrieval.documentRag.serverSideScopeFilter), which finds everything in a small
-# scope since this version, and the model endpoints that GET /health lists.
+# scope since v0.10.0, the model endpoints that GET /health lists, and KEYWORD_LANGUAGE (v0.12.0).
 # There is no way back to v0.9.0 with the data: v0.10.0 rewrites the store's file in a format
-# that v0.9.0 cannot read. Before the first start of v0.10.0 on documents that matter:
+# that v0.9.0 cannot read. Before the first start of v0.10.0 or later on documents that matter:
 # `docker compose stop -t 120 engram`, then copy the file out of the volume engram-data.
-ARG ENGRAM_REF=v0.10.0
+ARG ENGRAM_REF=v0.12.0
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
