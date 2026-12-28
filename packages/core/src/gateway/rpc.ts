@@ -1162,7 +1162,7 @@ export class RpcConnection implements AccountConnection {
         // --agent names an agent this deployment has. The name was taken as typed: a typo, or an
         // agent an evaluation still pins after it was renamed, was forced and dispatched, no agent of
         // that name could be routed to, and an architect-built ephemeral agent answered in its place
-        // with nothing said (review of 0b5089e/a3773aa, 2026-10-08).
+        // with nothing said (review of 75aa697/3842498, 2026-10-08).
         if (overrideFlags.forceAgent && !isKnownAgentName(overrideFlags.forceAgent)) {
           this.sendEvent({
             type: "status",

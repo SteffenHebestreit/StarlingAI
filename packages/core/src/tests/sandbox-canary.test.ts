@@ -2,7 +2,7 @@
  * The sandbox canary (observability/health-checks.ts checkSandbox) and the E2E harness's reading of
  * it (e2e/services.ts).
  *
- * From July until 9f7e61f the docker-socket proxy dropped the output of every attached `docker run`:
+ * From July until aeab4a3 the docker-socket proxy dropped the output of every attached `docker run`:
  * shell_exec and run_script answered "(no output)" for every command, /api/health/subsystems checked
  * reachability only, and the harness assumed the sandbox up. The coder of session 3c0c5ce1
  * (2026-10-07) spent seven blind calls and then made its figures up. Driven through the registered

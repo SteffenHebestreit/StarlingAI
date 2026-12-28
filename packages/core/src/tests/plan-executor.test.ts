@@ -779,7 +779,7 @@ describe("execute_plan dispatches each step to the tool that runs that kind", ()
   it("reports which agent each delegate step ran, from the step's own result", async () => {
     // A delegate step that names no agent is routed, and the architect fallback may answer it with
     // an ephemeral agent. The turn read a step that ran as the named agent's on an --agent turn, so
-    // that ephemeral agent's answer released the directive (review of 6955e34, 2026-10-08).
+    // that ephemeral agent's answer released the directive (review of d5bc749, 2026-10-08).
     respond = (name) => (name === "delegate_to_agent"
       ? { success: true, output: "menu", metadata: { agentName: "menu_planner", attemptedAgents: [], delegationSucceeded: true } }
       // Another tool's result is not a delegation's, whatever its metadata names.

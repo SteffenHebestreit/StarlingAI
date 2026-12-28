@@ -186,7 +186,7 @@ document.getElementById("count").textContent = "18";
 /**
  * AN ID THE PAGE GIVES AN ELEMENT AT RUN TIME IS AN ID THE PAGE DEFINES.
  *
- * Review of 18a2b780: the old scan read ids out of the script text by accident (`s.id='toast'`
+ * Review of a2d8705f: the old scan read ids out of the script text by accident (`s.id='toast'`
  * matched /\bid\s*=\s*["']/), and reading only the markup reported this working page broken with a
  * TypeError on null. The stub now does what a browser does: an element with an id is found once it
  * is in the document.

@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The core coverage run alone takes 13-21 min on these runners and the other steps about 4: at 25
     # the v0.52.7 main run was cancelled 6 s into the reference-docs step, with every check green.
-    # By 2026-12-23 the coverage run took 23-37 min depending on the runner, and at 40 the 8b7d3eee run
+    # By 2026-12-23 the coverage run took 23-37 min depending on the runner, and at 40 the cd837775 run
     # was cancelled the same way: about two minutes short, nothing failed.
     timeout-minutes: 60
     # Real Redis for the two-process coordination integration tests (DST-102).

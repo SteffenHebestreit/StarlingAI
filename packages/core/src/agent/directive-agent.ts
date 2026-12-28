@@ -68,11 +68,11 @@ export function nameDirectedAgentOnDelegation(
  *
  * A task graph's result names no agent of its own. Unread, a graph that had run the agent left the
  * turn directed to it, and the model's answer was replaced by a second run of the same agent
- * (review of 6955e34, 2026-10-08). It reports, for each node it ran, the agents that node's own
+ * (review of d5bc749, 2026-10-08). It reports, for each node it ran, the agents that node's own
  * result named (nodeRuns), and that is what is read. The swarm state it also reports is not: the
  * turn's swarm state is seeded with the previous turn's tasks, attempts included, and a node whose
  * id repeated one of them was turned away before any agent ran and still showed that task's
- * attempt (review of faeee22, 2026-10-08).
+ * attempt (review of 0bba129, 2026-10-08).
  */
 export function delegationRanAgent(
   toolName: string,
@@ -105,7 +105,7 @@ export function delegationRanOnlyAgent(
  * turn's grant does not say it. A step or a slice that names no agent is routed within the grant,
  * and when routing finds no match the architect fallback, which no grant binds, answers it with an
  * ephemeral agent; counted as the named agent's, that answer released the directive and the named
- * agent never ran (review of 6955e34, 2026-10-08).
+ * agent never ran (review of d5bc749, 2026-10-08).
  */
 export function nestedCallRanAgent(call: NestedToolCall, agentName: string): boolean {
   return delegationRanAgent(call.tool, { agentName: call.agentName, attemptedAgents: call.attemptedAgents }, agentName);
@@ -148,7 +148,7 @@ export interface DirectiveDelegationContext {
    * its arguments (ToolContext.delegationDocuments). The arguments are kept, in the session history
    * and the audit, while the note the excerpts come from is pruned at the next turn so that a
    * document does not outlive the turn it was attached to. Put in the arguments, a CSV's rows were
-   * still in the history and the audit after the next turn (review of bf095a1, 2026-10-08).
+   * still in the history and the audit after the next turn (review of 52c1b01, 2026-10-08).
    */
   documents?: string;
 }

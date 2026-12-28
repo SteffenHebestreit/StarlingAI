@@ -15,10 +15,10 @@
 // alone). It runs as an orchestrator turn of its own in a session "workflow:<chat>:verified_research_brief:
 // <uuid>" on channel "workflow", with the scene's allowedAgents. In the E2E run of 2026-10-08 that turn
 // still had the catalog tools: it searched for this scene, tried to run it again, and ran deck_research
-// in place of its agents. It now has no search_workflows and no run_workflow (6d51fde) and is not held
-// to a catalog search (34a1db8), so nothing turns its delegations away from the scene's own agents:
+// in place of its agents. It now has no search_workflows and no run_workflow (5e622ff) and is not held
+// to a catalog search (3329e7c), so nothing turns its delegations away from the scene's own agents:
 // researcher, then evidence_analyst, source_verifier or summarizer. A turn that gives up with no
-// specialist's result reports the scene blocked (d1b1f3d). agents.mustNotRun document_intake still
+// specialist's result reports the scene blocked (f1bd13f). agents.mustNotRun document_intake still
 // guards the old bootstrap: there is no attachment. A second agent after researcher was not model
 // variance: in the next run researcher returned, the runtime required synthesis and forbade another
 // delegation, and the turn wrote the brief itself. The step's turn now keeps going through the agents

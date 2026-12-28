@@ -1,4 +1,4 @@
-// GROUP "new" — the plan round fold (orchestration.planRoundFold, default on; commit 203cf5d).
+// GROUP "new" — the plan round fold (orchestration.planRoundFold, default on; commit 1643558).
 //
 // A record_plan that is the ONLY call of its response runs the executor inside the same tool call
 // (tools/turn-plan-tool.ts foldPlanExecution) instead of answering "CALL execute_plan", which cost a
@@ -25,7 +25,7 @@
   title: "A recorded plan runs in the same call (plan round fold) and the summary carries three site facts",
   group: "new",
   tags: ["plan", "plan-round-fold", "site", "slow"],
-  description: "Guards the plan round fold (203cf5d): a record_plan that is its response's only call must run the plan itself (plan_round_folded, then plan_executed with at least one dispatched step) instead of spending another orchestrator round on execute_plan. Also checks the folded run's results reach the answer: 146 employees, express shipping 14,90 €, factory torque level 7.",
+  description: "Guards the plan round fold (1643558): a record_plan that is its response's only call must run the plan itself (plan_round_folded, then plan_executed with at least one dispatched step) instead of spending another orchestrator round on execute_plan. Also checks the folded run's results reach the answer: 146 employees, express shipping 14,90 €, factory torque level 7.",
   requires: ["model", "e2e-site"],
   identity: "eval",
   timeoutMs: 1200000,

@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 /**
  * Where a delegation's file can be, as the routed-candidate gate asks it (agent/delegation-file-input.ts).
- * Review of 891f902b: the gate dropped document_intake for files it did not see — an upload a
+ * Review of d215a7a0: the gate dropped document_intake for files it did not see — an upload a
  * compacted history no longer shows, one the dashboard stored, a bare or non-ASCII name, an absolute
  * path, a folder, an upload held only by the S3 store. The gate-level cases are in
  * routed-upload-reader-gate.test.ts; these pin the tokenizer and the store's folder probe.

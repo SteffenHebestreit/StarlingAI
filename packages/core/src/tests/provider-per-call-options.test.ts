@@ -269,7 +269,7 @@ describe("the audit row reports the controls ACTUALLY SENT and the reasoning len
 
 /**
  * THE INVARIANT: a call with no options is byte-identical to what went on the wire before any of
- * this existed. The two literals below were captured from the provider as shipped at d9063cc,
+ * this existed. The two literals below were captured from the provider as shipped at 4b051aa,
  * against exactly this fixture, BEFORE the per-call options were added — so they compare against
  * the old code, not against the new code's own output.
  */

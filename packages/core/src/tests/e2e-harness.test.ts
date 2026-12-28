@@ -94,7 +94,7 @@ class FakeGateway {
   judgeAnswer = "SCORE: 9";
   /** auth.enabled: off, every account's memory is the one shared single-operator store. */
   authEnabled = true;
-  /** Workspace memory in one store for every account, as the routes before 5fc9a8e kept it. */
+  /** Workspace memory in one store for every account, as the routes before 1b5ad77 kept it. */
   sharedWorkspace = false;
   /** An HTTP status every memory listing answers with instead of the entries. */
   memoryListingStatus: number | null = null;
@@ -977,7 +977,7 @@ describe("e2e harness against a fake gateway", () => {
     }
 
     // A gateway that keeps workspace memory in one store for every account (the routes before
-    // 5fc9a8e): eval's own user memory goes, the shared workspace store stays.
+    // 1b5ad77): eval's own user memory goes, the shared workspace store stays.
     gateway.sharedWorkspace = true;
     gateway.remember("eval", "user", "favorite_tea");
     const shared = await runScenario(loaded(scenario), deps(), FAST);
@@ -989,7 +989,7 @@ describe("e2e harness against a fake gateway", () => {
   });
 
   it("leaves a scope alone when nothing shows it is the eval account's own: no other eval account, its listing failed, an entry without an id", async () => {
-    // Only another eval account's listing tells a shared store apart (a gateway older than 5fc9a8e
+    // Only another eval account's listing tells a shared store apart (a gateway older than 1b5ad77
     // keeps workspace memory in one store for every account), so without it the reset proves
     // nothing, and a delete there takes the operator's memory for good.
     const scenario: E2EScenario = { id: "fake-reset-unproven", title: "Reset without proof", group: "core", steps: [{ ...helloTurn }] };

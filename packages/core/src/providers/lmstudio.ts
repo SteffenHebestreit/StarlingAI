@@ -1471,7 +1471,7 @@ export function resolveThinkingControls(
       // THE VETO ONLY WORKS IF THE FLAG STAYS OFF THE WIRE.
       //
       // Everything above was measured on LM Studio, where `enable_thinking` was inert — which is
-      // what made it safe to keep sending it while suppressing "none". bb395d5 moved the swarm to
+      // what made it safe to keep sending it while suppressing "none". 5efda69 moved the swarm to
       // llama.cpp-served qwen3.6 and re-checked only WHICH family branch is taken, not whether the
       // branch's premise survived. It did not. Measured on the serving cluster 2026-09-09, one
       // prompt, temperature 0, max_tokens 4000, finish_reason "stop" every run:

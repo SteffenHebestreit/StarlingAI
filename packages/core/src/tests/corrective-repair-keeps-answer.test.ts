@@ -207,7 +207,7 @@ describe("the completion gate's corrective build, on a turn that answered and le
   }, 60_000);
 
   it("claims no repair for a file the build did not change, when the first verdict was a timeout", async () => {
-    // Review of d2d064bc: a timed-out check fails a page and is not held; the re-check then passes
+    // Review of 5e1bd13c: a timed-out check fails a page and is not held; the re-check then passes
     // the same bytes, and the line said "repaired" for a file nothing had touched.
     writeFileSync(join(workspace, LEDGER), REPAIRED_LEDGER, "utf8");
     pageChecks.plan = [timedOut];

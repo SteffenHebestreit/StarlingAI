@@ -87,7 +87,7 @@ describe("chat.send --agent", () => {
   it("refuses a name that names no agent, saying so, instead of starting the turn", async () => {
     // The name was taken as typed: a typo was forced and dispatched, no agent of that name could
     // be routed to, and an architect-built ephemeral agent answered in its place, unannounced
-    // (review of 0b5089e/a3773aa, 2026-10-08).
+    // (review of 75aa697/3842498, 2026-10-08).
     const { runTurnMock, events } = await chatSend("Why does invoices.py undercharge? --agent code_analist");
 
     expect(runTurnMock).not.toHaveBeenCalled();

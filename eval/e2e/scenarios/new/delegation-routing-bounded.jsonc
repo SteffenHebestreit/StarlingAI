@@ -1,4 +1,4 @@
-// GROUP "new" — delegation routing stays bounded on a fan-out turn (commit c13c211).
+// GROUP "new" — delegation routing stays bounded on a fan-out turn (commit 9aa77c3).
 //
 // Regression: session ffe08297 (2026-10-06) hung for hours. A routed delegation's top candidate was at
 // its per-agent cap, was skipped without an attempt, and re-routing excluded only ATTEMPTED agents, so
@@ -52,7 +52,7 @@
   title: "A turn that fans out to several specialists keeps routing bounded and never exhausts its routing rounds",
   group: "new",
   tags: ["routing", "delegation", "site", "slow"],
-  description: "Guards c13c211 (session ffe08297: a routed delegation re-routed to a capped agent ~750 times a minute and hung the turn for hours). On a three-way fan-out over the fixture site: no delegation_routing_rounds_exhausted, at most 50 agent_routing_evaluated rows, 2 to 16 specialist runs, no lookup run staged as a file build (session 62b04e8b), and the answer still carries the three results.",
+  description: "Guards 9aa77c3 (session ffe08297: a routed delegation re-routed to a capped agent ~750 times a minute and hung the turn for hours). On a three-way fan-out over the fixture site: no delegation_routing_rounds_exhausted, at most 50 agent_routing_evaluated rows, 2 to 16 specialist runs, no lookup run staged as a file build (session 62b04e8b), and the answer still carries the three results.",
   requires: ["model", "e2e-site"],
   identity: "eval",
   timeoutMs: 1500000,

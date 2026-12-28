@@ -196,7 +196,7 @@ function shortSha(source: HarnessSource): string {
   return `${source.sha.slice(0, 7)}${source.dirty ? " (dirty)" : ""}`;
 }
 
-/** "3bb86782e028 from 92ade50 (dirty)", or the bare id when the image carries no revision. */
+/** "3bb86782e028 from b0aac4e (dirty)", or the bare id when the image carries no revision. */
 function imageName(image: GatewayImage): string {
   return `${shortImageId(image.id)}${image.revision ? ` from ${image.revision.slice(0, 7)}${image.dirty ? " (dirty)" : ""}` : ""}`;
 }
@@ -283,7 +283,7 @@ export async function captureProvenance(repoRoot: string, environment: Environme
 }
 
 /**
- * "harness 92ade50 (dirty) · gateway image 3bb86782e028 from 92ade50 (dirty) built 2026-10-07T21:09:32Z ·
+ * "harness b0aac4e (dirty) · gateway image 3bb86782e028 from b0aac4e (dirty) built 2026-10-07T21:09:32Z ·
  * config a7b7e82ffd2e, no overlay · model local/qwen3.6-35b"
  */
 export function describeProvenance(provenance: E2EProvenance): string {

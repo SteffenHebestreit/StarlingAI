@@ -64,7 +64,7 @@ Coordinator sub-agents get a 24-agent alphabetically truncated inline catalog (4
 
 ### 2.3 Routing today
 
-`resolveAgentRouting` is the single mechanical router behind search_agents, list_agents, un-named delegation, bidding, the discovery capsule and the resolve route. In semantic mode the keyword score, outcome boost and outcome multiplier are all disabled, so the "hybrid" is mutually exclusive, not merged; `computeHybridRoutingScore` has an unreachable branch; bidder-worker carries a second keyword-only scorer. The 0.72 floor is applied twice: on the raw rescaled score and again on the 0.7/0.3 min-max rerank blend, so with the reranker on, the lowest of the top-5 is always dropped. The embedding document per agent is name + description + capabilities + tags + tools + tool-derived keywords + an 800-char systemPrompt excerpt; the query is embedded bare (the Qwen3 instruct prefix pushed agents below the floor in e1151d8). Workflow scores are raw cosine (different scale), with a standout rule (≥0.55 raw and a 0.04 gap); scenes have no tags and 0/23 declare triggers; `normalizeSearchText` strips umlauts. `skillMatchThreshold` 0.75 sits above the 0.72 floor, so a candidate in [0.72, 0.75) is labelled high-confidence yet routed to an ephemeral.
+`resolveAgentRouting` is the single mechanical router behind search_agents, list_agents, un-named delegation, bidding, the discovery capsule and the resolve route. In semantic mode the keyword score, outcome boost and outcome multiplier are all disabled, so the "hybrid" is mutually exclusive, not merged; `computeHybridRoutingScore` has an unreachable branch; bidder-worker carries a second keyword-only scorer. The 0.72 floor is applied twice: on the raw rescaled score and again on the 0.7/0.3 min-max rerank blend, so with the reranker on, the lowest of the top-5 is always dropped. The embedding document per agent is name + description + capabilities + tags + tools + tool-derived keywords + an 800-char systemPrompt excerpt; the query is embedded bare (the Qwen3 instruct prefix pushed agents below the floor in 4c5e80d). Workflow scores are raw cosine (different scale), with a standout rule (≥0.55 raw and a 0.04 gap); scenes have no tags and 0/23 declare triggers; `normalizeSearchText` strips umlauts. `skillMatchThreshold` 0.75 sits above the 0.72 floor, so a candidate in [0.72, 0.75) is labelled high-confidence yet routed to an ephemeral.
 
 The catalog's structured fields are effectively empty: `domain` on 4/49 (a free string; the schema comment claims an enum it does not enforce), `role` on 8/49, neither read by routing; `capabilities` (367 distinct strings) and `tags` (410, some German, some brand names) paraphrase each other.
 
@@ -502,7 +502,7 @@ Rules for every slice: default-off flag with a named read site; shadow before on
 
 **S0 Observability + probes (no flag; 1–2 days).** `sessionId`/`agentName`/`callSite`/upstream station id on `provider_model_call` via RequestContext (today both emitters pass only `{severity}`); `agent_routing_evaluated` on every prefetch and un-named delegation (surface field), including empty prefetches with elapsed ms; `prompt_section_sizes` completed (toolSchemasChars, toolCount, module, brief/capsule, effort, freshness, enforcement, sharedFindings, headHash, toolsHash); new events `routing_shortlist_evaluated`, `routing_triage_decided`, `routing_shadow_evaluated`, `routing_scope_exceeded`, `routing_dispatch_mechanical`; receptionist escalate reason on `message_received`; llama.cpp timings (prompt_n, cached tokens) when exposed; a two-call probe settling where the chat template renders the tool block relative to the folded system text (two repo comments disagree); a latency probe of the triage's own shape (600-token warm prefix + 400-token tail + 160-token JSON) on both qwen stations. Gate: provider rows join to turns; a routing score row appears on an escalated live turn; the join returns 0 rows on a pre-slice log.
 
-**S1 Eval scaffolding (no flag; 3–5 days incl. labelling).** Label-free routing canary against the GENERATED config at `minConfidence 'high'`: per entry, its own description/capability/tag phrases + 2 paraphrases + German translations must self-match top-1 with s ≥ 0.77 and `gated=false`; a committed per-entry score snapshot; fail on mean shift >0.02 or any floor crossing (this would have caught e1151d8). Un-skip `routing-accuracy.test.ts` against the live config at 'high'. New plan kind `routing` (offline, no agent runs): top-1, recall@5, Completeness@5 on multi items, MRR, gated-rate on in-scope = 0, abstention P/R on direct items, per-agent and per-language slices with beta-binomial intervals. Golden set v1 `eval/routing/golden.jsonl` (300–500 items: ≥8 per agent, ≥5 per workflow, ~150 direct, ~150 coordinate, ≥30 clarify, ≥30% German translated in a separate back-checked step, ≥20% verified sibling hard negatives incl. the four cross_domain agents and the four coordinators, German conceptual in-domain questions for the answer_direct class). Fix `agents:evaluate` (cwd, shadowing, config path); the routing-live pack declares `arm: "composed"` on every case and the runner refuses a pinned case in that pack. Head-hash and tools-array-identity unit tests (identity across two dates and two users WITH identical personality profiles; a profile edit is the only per-user difference). Gate: canary green on the current catalog with the snapshot committed; golden v1 baseline published; routing-live pass^3 baseline recorded.
+**S1 Eval scaffolding (no flag; 3–5 days incl. labelling).** Label-free routing canary against the GENERATED config at `minConfidence 'high'`: per entry, its own description/capability/tag phrases + 2 paraphrases + German translations must self-match top-1 with s ≥ 0.77 and `gated=false`; a committed per-entry score snapshot; fail on mean shift >0.02 or any floor crossing (this would have caught 4c5e80d). Un-skip `routing-accuracy.test.ts` against the live config at 'high'. New plan kind `routing` (offline, no agent runs): top-1, recall@5, Completeness@5 on multi items, MRR, gated-rate on in-scope = 0, abstention P/R on direct items, per-agent and per-language slices with beta-binomial intervals. Golden set v1 `eval/routing/golden.jsonl` (300–500 items: ≥8 per agent, ≥5 per workflow, ~150 direct, ~150 coordinate, ≥30 clarify, ≥30% German translated in a separate back-checked step, ≥20% verified sibling hard negatives incl. the four cross_domain agents and the four coordinators, German conceptual in-domain questions for the answer_direct class). Fix `agents:evaluate` (cwd, shadowing, config path); the routing-live pack declares `arm: "composed"` on every case and the runner refuses a pinned case in that pack. Head-hash and tools-array-identity unit tests (identity across two dates and two users WITH identical personality profiles; a profile edit is the only per-user difference). Gate: canary green on the current catalog with the snapshot committed; golden v1 baseline published; routing-live pass^3 baseline recorded.
 
 **S2 "Freeze" rung (`orchestration.stableToolBlock='freeze'`; 2–3 days).** Today's 36 tools as one array never mutated in-turn; forcing via `tool_choice:required` + call-site refusal with the same error text; the length-continuation call keeps the tools under `tool_choice:none`; `forceSynthesis` on the local backend reuses the turn head + tools + history (warm) instead of rebuilding the base as a cold shape; `[SHARED FINDINGS AVAILABLE]` delivered append-only; Anthropic last-message cache breakpoint. Gate: cold-prefill rows per forced turn 3 → ≤1; the memory_store-loop case (be828e39) still delegates within two iterations; routing-live no flips.
 
@@ -600,8 +600,8 @@ Two judge-level corrections applied to every design: `ToolContext.allowedAgents`
 
 ## 12. Implementation status (updated 2026-09-20)
 
-Ten commits on `develop`: `99bbbdc`, `dfb9b15`, `cbd3116`, `53e3e99`, `76aa67a`, `7ab2f68`,
-`3bac1ae`, `a1f3047`, plus the eval slice below. Core suite
+Ten commits on `develop`: `6c8d36b`, `2b45fae`, `b72030a`, `56a44d3`, `e827288`, `5d8fd84`,
+`4e8af03`, `11bdcb3`, plus the eval slice below. Core suite
 3691 passing; the one failure is `gateway.integration > resolves agent routing`, which fails
 identically at the parent commit (known local-only). Lint clean, typecheck clean, and the
 config feature-registry gate reports zero unreferenced fields.
@@ -639,7 +639,7 @@ config feature-registry gate reports zero unreferenced fields.
 
 A six-lens review over the implementation produced 84 findings; 70 were adversarially
 verified and 25 survived. Three would have quietly defeated the mechanism they belonged to,
-and all three are fixed in `7ab2f68`:
+and all three are fixed in `5d8fd84`:
 
 - The input-modality bonus could never fire: mode + domain + deliverable summed to exactly
   the cap. Its test passed on alphabetical tie-break order.
@@ -655,7 +655,7 @@ inside tool handlers still produced NULL-session rows; the triage ran unlabelled
 the turn's abort signal, and on already-routed workflow steps; margin was computed on a
 clamped value, so enabling the classifier suppressed dispatches; a scene's staleness hash
 ignored `task`; and the canary loaded a zero-agent stub and blamed the operator's backend
-(`3bac1ae`).
+(`4e8af03`).
 
 Fourteen verification agents died on a session limit, so fourteen findings remain unverified;
 the distinct ones among them were checked by hand and are either fixed above or refuted.
@@ -737,7 +737,7 @@ says what it is worth: all seven collapses are recovered by the English restatem
 
 `computeHybridRoutingScore` zeroes any sub-floor semantic score and the ranking then filters
 `> 0`. So a query where 49 agents scored 0.71 produced the same audit row as a query nothing
-matched: `resultCount 0, weakCount 0, gated false`. That is exactly the e1151d8 shape, and it
+matched: `resultCount 0, weakCount 0, gated false`. That is exactly the 4c5e80d shape, and it
 is why that incident was invisible until production broke.
 
 Two further consequences, both structural rather than incidental:
@@ -1087,7 +1087,7 @@ passes on its own insertion order.
 ### What this run could not establish
 
 - Production routing telemetry does not exist yet. `agent_routing_evaluated` ships in
-  `99bbbdc`, which is not in the running image, so the audit log has no routing rows to
+  `6c8d36b`, which is not in the running image, so the audit log has no routing rows to
   analyse. Measuring the real distribution needs that commit deployed.
 - Every number above is pre-blend. The reranker can move a candidate in either direction
   across the gate, so the German collapses may be worse or better in production.

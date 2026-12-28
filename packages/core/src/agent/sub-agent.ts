@@ -4994,7 +4994,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // configured (smaller/faster model = lower per-call cost on one GPU).
       // With no tier, the fallback is this agent's model config under the
       // ROUTING tier's controls (thinking off), not `provider` itself.
-      // What was actually measured: one distillation call at 193 s (a450970,
+      // What was actually measured: one distillation call at 193 s (1affc4e,
       // 2026-09-05, see DISTILL_CALL_DEADLINE_MS). By that date tiers.routing was
       // already configured, so that call ran on the ROUTING tier — the same model,
       // but with an off-switch that was believed inert at the time and therefore

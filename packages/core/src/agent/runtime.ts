@@ -447,7 +447,7 @@ const MAX_LENGTH_CONTINUATION_ATTEMPTS = 2;
  *
  * Audit log turn 2, 10 Sept, "wie wird das wetter morgen?": the forced iteration (tool_choice
  * "required", 10 orchestration tools, the orchestrator's thinking ON) reasoned for 8,000 tokens,
- * finished with reason "length" and ZERO tool calls — 150.0 s of a 208 s turn. 1f4a295 refuses
+ * finished with reason "length" and ZERO tool calls — 150.0 s of a 208 s turn. 41c8178 refuses
  * to continue such a call (forced_tool_call_burned_budget), so the burn itself is what remains.
  * The call only has to name an agent and a task. Thinking-off makes the burn rarer but does not
  * remove it: on a prompt the model wants to answer itself, 9 of 12 forced calls came with thinking
@@ -2023,7 +2023,7 @@ async function _runTurn(
   // diagnoses the E2E suite pinned to it (2026-10-07), and the agent evaluations that pin an agent
   // this way were measuring the orchestrator. Until that agent has run, the turn delegates to it.
   // Read before the fast lane, which skips such a turn: small talk directed to an agent was answered
-  // by the front desk, and the agent never ran (review of 0b5089e, 2026-10-08).
+  // by the front desk, and the agent never ran (review of 75aa697, 2026-10-08).
   const directiveAgent = opts.directiveAgent?.trim() || undefined;
   // The request in English, for every catalog search this turn makes with it
   // (agent/routing-english.ts). Asked for here, beside the front desk, so the discovery capsule
@@ -2751,7 +2751,7 @@ async function _runTurn(
   // the directive and the orchestrator answered itself. The agent called by its own name as a tool
   // ran without counting, so the model's finished answer was then rewritten into a second
   // delegation; the synthesis-required guard rejected it, and the turn shipped a forced partial
-  // answer (review of 0b5089e/a3773aa, 2026-10-08).
+  // answer (review of 75aa697/3842498, 2026-10-08).
   let directiveAgentRan = false;
   // The agents of a workflow step's pipeline (opts._workflowStepPipeline) whose delegations returned this
   // turn, read from the results the way directiveAgentRan is. Empty, and never written, on any other turn.
@@ -3717,8 +3717,8 @@ async function _runTurn(
       if (directiveAgentPending && !timeoutSignal.aborted) {
         // A pending --agent turn's call broke off: a stall, a socket error. Its one right answer
         // was the delegation to the named agent, and the directive block below dispatches it in
-        // the call's place, as it does for a call that answered in prose (a3773aa). The call's
-        // prose is the orchestrator's own answer, which the turn does not show (6dbbe90): salvaged,
+        // the call's place, as it does for a call that answered in prose (3842498). The call's
+        // prose is the orchestrator's own answer, which the turn does not show (3ec7141): salvaged,
         // it shipped as the turn's answer and the named agent never ran (integration review,
         // 2026-10-08). Past the turn's deadline there is no time left to run the agent; the turn
         // ends below as any other cut call does, without that prose.
@@ -3930,7 +3930,7 @@ async function _runTurn(
     // and the workflow-run force after a catalog search spares the whole directed turn: the user
     // named the agent, and a catalog match or a synthesis note left by other orchestration is the
     // runtime's own guess. Turned away, it never ran at all — the workflow ran in its place, or the
-    // guard rejected it and shipped a forced partial answer (review of a3773aa, 2026-10-08).
+    // guard rejected it and shipped a forced partial answer (review of 3842498, 2026-10-08).
     const directiveDelegationRequested = directiveAgent !== undefined
       && directiveAgentPending
       && llmResponse.tool_calls.length > 0
@@ -4157,7 +4157,7 @@ async function _runTurn(
     // not. Exempting only the directed delegation left every other call to it: an undirected
     // delegation before the named agent ran, or a follow-up delegation after it ran, was dropped with
     // "Call run_workflow now" and, made again, rewritten into the matched workflow, so a workflow the
-    // user did not name ran before or after the agent they did (review of f607ce0, 2026-10-08).
+    // user did not name ran before or after the agent they did (review of 71d2057, 2026-10-08).
     // A scene or job step is not held to it either. Its own task names the workflow it runs, so a
     // search there finds that workflow; the check then dropped the step's delegation to the agents
     // its author named with "Call run_workflow now", and the rewrite below would have turned it into
@@ -4242,7 +4242,7 @@ async function _runTurn(
 
     // The directed delegation is not held to the catalog check either: dropped, it was followed by
     // a correction to run the matched workflow instead, beside the line that names the agent, and a
-    // model that obeyed ran the workflow before the agent (review of 6955e34, 2026-10-08).
+    // model that obeyed ran the workflow before the agent (review of d5bc749, 2026-10-08).
     if (workflowCatalogRequired && !workflowCatalogAttemptedThisTurn && llmResponse.tool_calls.length > 0 && !directiveDelegationRequested && !calculationRequested) {
       if (!workflowCatalogRetryUsed) {
         workflowCatalogRetryUsed = true;
@@ -4465,7 +4465,7 @@ async function _runTurn(
       // check does not ask it for a workflow on top: the agent has run by the time a tool-free
       // answer gets here (until then such an answer is replaced by the delegation itself). The
       // answer was rejected with an order to call run_workflow, and a model that obeyed ran the
-      // matched job after the agent the user had named (review of 6955e34, 2026-10-08).
+      // matched job after the agent the user had named (review of d5bc749, 2026-10-08).
       if (!releasedAfterRoutingNudge && workflowCatalogRequired && !workflowCatalogAttemptedThisTurn && directiveAgent === undefined) {
         if (!workflowCatalogRetryUsed) {
           workflowCatalogRetryUsed = true;

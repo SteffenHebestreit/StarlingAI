@@ -55,7 +55,7 @@ describe("thinking-off reaches the wire for the enable_thinking family", () => {
     // THIS TEST USED TO ASSERT { chatTemplateKwargs: { enable_thinking: false } } and passed,
     // green, while the outcome was the exact opposite of the sentence above. It asserted the wire
     // SHAPE and justified it with "the flag is inert here" — a premise measured on LM Studio. On
-    // the llama.cpp qwen3.6 backend the swarm actually runs (bb395d5), the flag alone is a
+    // the llama.cpp qwen3.6 backend the swarm actually runs (5efda69), the flag alone is a
     // complete off-switch: 9,395 -> 0 reasoning chars on qwen, 10,392 -> 0 on qwen-27b, identical
     // to reasoning_effort "none", with prompt_tokens moving 54 -> 56 because the chat template
     // changes. So the veto has to withhold the flag as well, or it vetoes nothing.

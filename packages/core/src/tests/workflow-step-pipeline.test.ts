@@ -298,7 +298,7 @@ describe("a scene or job step's turn runs the agents its task names, in the task
   // Step turns still get record_plan, and a plan recorded alone runs in the same call
   // (orchestration.planRoundFold). A finished plan does not continue, and the pipeline was consulted
   // only when no plan existed, so a one-step plan of researcher ended the turn as before (review of
-  // 5564404b, 2026-10-09).
+  // a7edfc5f, 2026-10-09).
   it("a plan the step's turn recorded and finished does not end it before the agents named after the plan's", async () => {
     const { registry, delegated, workspacePath } = await loadModules();
     await import("../tools/plan-executor.js");
@@ -477,7 +477,7 @@ describe("a scene or job step's turn that does not delegate unprompted still run
   // verified_research_brief's pipeline opens with document_intake, which its task calls for only "when
   // the request starts from attached material", and its E2E scenario has none and forbids it. A
   // directive that pointed at "the first one" of the list pointed the turn at that agent (review of
-  // b0a5b7ce, 2026-10-11).
+  // baac7e93, 2026-10-11).
   it("a pipeline that opens with an agent the task calls for under a condition: the turn is not pointed at the head of the list", async () => {
     const { registry, workspacePath } = await loadModules();
     scriptDirectiveFollowingModel("researcher", ["document_intake", "researcher", "summarizer"]);

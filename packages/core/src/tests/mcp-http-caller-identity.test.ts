@@ -17,7 +17,7 @@ import { testAccountId } from "./support/test-account.js";
  * claims, so a demoted account kept operator. Every call ran in the shared workspace root with no
  * account on the run or the request context. And a session id was served to whichever caller sent
  * it, with the identity and role of the caller that opened it. The same gaps the public A2A surface
- * had (e56df4d, 8b03cc6), closed the same way; with one operator everything stays as before.
+ * had (1fc4172, 4ffd5b3), closed the same way; with one operator everything stays as before.
  */
 type Seen = { userId: string | undefined; contextUserId: string | undefined; workspacePath: string };
 const runs = vi.hoisted(() => [] as Seen[]);

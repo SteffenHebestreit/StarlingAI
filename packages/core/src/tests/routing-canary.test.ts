@@ -146,7 +146,7 @@ describe("diffSnapshot", () => {
     }));
   }
 
-  it("fails on the e1151d8 shape: order intact, an entry crosses the floor", async () => {
+  it("fails on the 4c5e80d shape: order intact, an entry crosses the floor", async () => {
     const baseline = buildSnapshot(await reportFor({ web_task_coordinator: 0.8461, researcher: 0.86 }), model);
     const regressed = await reportFor({ web_task_coordinator: 0.7059, researcher: 0.80 });
 

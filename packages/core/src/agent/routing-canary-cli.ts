@@ -295,7 +295,7 @@ export async function runRoutingCanaryCli(argv: readonly string[]): Promise<numb
   if (!snapshot) {
     // Exiting 0 here would report a run with its two strongest checks disabled as a pass:
     // the floor-crossing and mean-shift guards are exactly the pair that catches the
-    // e1151d8 shape, and both need a baseline. Same contract as an unreachable backend —
+    // 4c5e80d shape, and both need a baseline. Same contract as an unreachable backend —
     // INCONCLUSIVE, never green.
     process.stderr.write(
       `\nINCONCLUSIVE: no snapshot at ${snapshotPath}, so the floor-crossing and mean-shift `

@@ -28,7 +28,7 @@ describe("what a tool call contributes to the turn", () => {
     expect(toolCallContribution("delegate_to_agent").delegations).toBe(1);
     expect(toolCallContribution("run_workflow").delegations).toBe(0);
     expect(toolCallContribution("web_search").delegations).toBe(0);
-    // parallel_delegate counted 1 here until it began REPORTING its slices (4160d3f). A reporter's
+    // parallel_delegate counted 1 here until it began REPORTING its slices (4e4ad7c). A reporter's
     // own call must add nothing, or every slice is counted twice over — once here and once from
     // the report — and a three-slice fan-out reads as four delegations. Same rule as execute_plan,
     // which was never in the counting set for exactly this reason.

@@ -87,7 +87,7 @@ describe("gate accounting", () => {
     const report = await runRoutingEval(cases, alwaysGated, { mode: "decision" });
     expect(report.gated).toBe(2);
     expect(report.gatedRate).toBe(1);
-    // The e1151d8 shape: the denominator must still be 2, and the run must fail.
+    // The 4c5e80d shape: the denominator must still be 2, and the run must fail.
     expect(report.targetScored).toBe(2);
     expect(report.targetCorrect).toBe(0);
     expect(report.passedGate).toBe(false);

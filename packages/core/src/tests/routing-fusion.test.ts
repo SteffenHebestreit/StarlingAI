@@ -6,7 +6,7 @@
  *   2. every branch rule fires for the reason it claims, checked by flipping exactly one
  *      input and watching the branch change.
  *
- * Several cases below are replays of incidents: the e1151d8 floor regression, the deck-job
+ * Several cases below are replays of incidents: the 4c5e80d floor regression, the deck-job
  * hijack of a hardware question, the over-planning of a small compound request, and the
  * forced delegation of a question about a pasted document.
  */
@@ -70,7 +70,7 @@ function verdict(partial: Partial<TriageVerdict> = {}): TriageVerdict {
 
 describe("the floor invariant", () => {
   it("never admits a below-floor candidate, however well its labels agree", () => {
-    // This is the e1151d8 shape from the other side: if the facets could rescue a
+    // This is the 4c5e80d shape from the other side: if the facets could rescue a
     // sub-floor entry, a small model's label would be able to reopen a gate that a
     // production outage taught us to respect.
     const decision = fuseRouting({

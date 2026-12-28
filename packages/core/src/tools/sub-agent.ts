@@ -3792,7 +3792,7 @@ registerTool({
     // turn's is seeded with the previous turn's tasks, attempts included, and a node whose id
     // repeats one of them keeps that task's attempts even when it was turned away before any agent
     // ran. A turn directed to an agent read such a node as that agent having run (review of
-    // faeee22, 2026-10-08).
+    // 0bba129, 2026-10-08).
     const nodeRuns: Record<string, Pick<NestedToolCall, "agentName" | "attemptedAgents">> = {};
     const graphId = `graph_${Date.now()}_${Object.keys(swarmState.tasks).length}`;
     // Write ownership among the nodes running at the same time (agent/sibling-write-ownership.ts,

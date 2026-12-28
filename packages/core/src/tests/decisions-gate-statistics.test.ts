@@ -6,7 +6,7 @@
  * true agreement sits just under the target opened on a lucky run. These streams measure that against the rule that
  * replaced it — the fixed sequence from the highest level down, levels too thin to test skipped, the confirmation
  * without the newest cases, the drift window — on the gate itself (decisions/gate.ts), not on a copy of it. The old
- * rule is reproduced here as the baseline, from its last version (git 9533fd9).
+ * rule is reproduced here as the baseline, from its last version (git 9c461d0).
  *
  * Every stream: 2,000 cases, Laya's confidence drawn uniformly from 0.5 to 1, agreement with the incumbent drawn at a
  * fixed true rate. Target 0.9, 30 cases at least: the defaults.

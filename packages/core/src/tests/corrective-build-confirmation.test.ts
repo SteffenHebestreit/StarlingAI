@@ -148,7 +148,7 @@ describe("the corrective build's confirmation", () => {
   });
 
   it("is not written when the caller keeps its own answer: no model call, the built paths come back", async () => {
-    // Review of d2d064bc: the completion gate keeps a turn's answer after a repair and discarded
+    // Review of 5e1bd13c: the completion gate keeps a turn's answer after a repair and discarded
     // this confirmation, a whole synthesis call on the slow model.
     const session = turnSoFar();
 

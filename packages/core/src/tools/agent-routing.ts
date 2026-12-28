@@ -689,7 +689,7 @@ export async function resolveAgentRouting(
   // computeHybridRoutingScore turns any sub-floor semantic score into a hard 0 and the
   // ranking then filters `> 0`, so a query where every agent scored 0.71 against a 0.72 gate
   // is indistinguishable in the logs from a query where nothing scored at all. Both report
-  // resultCount 0, weakCount 0, gated false. That is precisely the shape of the e1151d8
+  // resultCount 0, weakCount 0, gated false. That is precisely the shape of the 4c5e80d
   // incident — 49 agents at 0.7059 against a 0.72 floor — and of a German paraphrase landing
   // a few hundredths under a gate its English twin clears.
   //

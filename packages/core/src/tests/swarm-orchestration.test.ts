@@ -2582,7 +2582,7 @@ describe("swarm orchestration tools", () => {
       // The turn's swarm state is seeded with the previous turn's tasks, attempts included, and a
       // node whose id repeats one of them keeps that task's attempts. Node n1 was turned away this
       // turn and still showed code_analyst's attempt from the turn before, so an --agent turn read
-      // it as code_analyst having run (review of faeee22, 2026-10-08).
+      // it as code_analyst having run (review of 0bba129, 2026-10-08).
       const [{ getTool }, { delegationRanAgent }] = await Promise.all([
         import("../tools/registry.js"),
         import("../agent/directive-agent.js"),

@@ -591,7 +591,7 @@ function stillRunningReason(identity: string, running: readonly string[]): strin
 
 /**
  * Whether the listed records are the identity's own: no other eval account lists any of them. A
- * gateway older than the per-user workspace routes (5fc9a8e) lists and deletes workspace memory at
+ * gateway older than the per-user workspace routes (1b5ad77) lists and deletes workspace memory at
  * the shared root for every account, and nothing else in its answers tells that store apart.
  * Null when they are the identity's own; otherwise why the scope is left as it is.
  */

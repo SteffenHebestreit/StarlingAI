@@ -238,7 +238,7 @@ export function holdsArtifactBuilderTool(toolNames: readonly string[] | undefine
  * chart_designer did the same in core-build-artifact-html-chart (session 59579f24, 2026-10-10): a
  * 750-char brief put the directive ahead of its own "Prefer generate_chart_html", and it wrote a
  * 708-char skeleton, filled it with edit_file and never called the tool. Since the inline-SVG
- * rewrite (f689bed5) its chart attempts called generate_chart_html and passed in 7 of 7 unstaged
+ * rewrite (276205a8) its chart attempts called generate_chart_html and passed in 7 of 7 unstaged
  * runs and 0 of 2 staged ones.
  * - generate_chart_html: labels and series in, the standalone inline-SVG page out. The tool draws
  *   the scales, axes and marks, so the input stays a few numbers however detailed the brief.
