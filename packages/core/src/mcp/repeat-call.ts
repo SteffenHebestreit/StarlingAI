@@ -35,6 +35,8 @@ export function mayCallAgain(err: unknown, tool: McpTool | undefined): boolean {
 }
 
 /** What to add to the error of a call that is not sent again and may have done its work. */
-export function mayHaveRun(toolName: string): string {
-  return `The connection was lost while ${toolName} was at work, so it may have been carried out. Look at the result there before calling it again`;
+export function mayHaveRun(toolName: string, err: unknown): string {
+  // The MCP client's own words. After a timeout, or an error of the server's, the connection still stands.
+  const lost = err instanceof Error && /\bConnection closed\b/.test(err.message);
+  return `${lost ? `The connection was lost while ${toolName} was at work, so` : `${toolName} gave no result, but`} it may have been carried out. Look at the result there before calling it again`;
 }

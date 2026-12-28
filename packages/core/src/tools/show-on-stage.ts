@@ -2,13 +2,18 @@
  * Puts something on the stage of an interface that has one (agent/stage.ts). Offered only to the
  * assistant of a turn that came from such an interface, never to a specialist or a workflow step.
  */
+import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { currentRequestContext } from "../runtime/request-context.js";
 import { readSurface, STAGE_KINDS, STAGE_TOOL, type StageSurface } from "../agent/stage.js";
 import { registerTool, type ToolResult } from "./registry.js";
 
-const madeOf = ({ rows, columns, text, cutFrom }: StageSurface): string => (rows
-  ? `${rows.length} rows${cutFrom ? ` of ${cutFrom}` : ""}${columns?.length ? `: ${columns.join(", ")}` : ""}`
+const madeOf = ({ rows, columns, text, cutFrom, columnsCutFrom }: StageSurface): string => (rows
+  ? `${rows.length}${cutFrom ? ` of ${cutFrom}` : ""} rows, ${columns?.length || rows[0]?.length || 0}${columnsCutFrom ? ` of ${columnsCutFrom}` : ""} columns`
   : `${(text ?? "").split("\n").length} lines`);
+/** By their names a next call can choose among them. They are the source's text, and marked as such. */
+const headings = ({ source, columns }: StageSurface): string => (source && columns?.length
+  ? `\nIts columns:\n${frameOutsideResult(source.tool, columns.join(" | "))}`
+  : "");
 
 registerTool({
   name: STAGE_TOOL,
@@ -40,12 +45,12 @@ registerTool({
     if (!stage) return Promise.resolve({ success: false, output: "", error: "This conversation has no stage. Write the answer out." });
     const read = readSurface(args, stage.results);
     if ("error" in read) return Promise.resolve({ success: false, output: "", error: read.error });
-    const { surface, changed } = stage.put(read.surface, typeof args["id"] === "string" ? args["id"] : undefined);
+    const { surface, changed } = stage.put(read.surface, typeof args["id"] === "string" ? args["id"] : undefined, read.named);
     const asked = String(args["kind"]).trim().toLowerCase();
     return Promise.resolve({
       success: true,
       output: `${changed ? "Changed" : "Shown"} as ${surface.id}: ${surface.kind} ${JSON.stringify(surface.title)}, ${madeOf(surface)}.`
-        + `${asked === surface.kind ? "" : ` There is no ${asked} in it, so it is shown as kind ${surface.kind}.`} The person sees it.`,
+        + `${asked === surface.kind ? "" : ` There is no ${asked} in it, so it is shown as kind ${surface.kind}.`} The person sees it.${headings(surface)}`,
       metadata: { stageSurface: surface },
     });
   },

@@ -175,7 +175,7 @@ export { buildModelVisibleToolResult } from "./tool-result-format.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { executionRecordLine, noExecutionCompleted, readExecutionRecord, readMaskedRuns, stripDelegatedRunRecord, unbackedFiguresMasked } from "./delegated-run-record.js";
 import { spokenTurnGuidance } from "./spoken-turn.js";
-import { stageAnswerGuidance, STAGE_TOOL } from "./stage.js";
+import { auditedMetadata, stageAnswerGuidance, STAGE_TOOL } from "./stage.js";
 import { IN_REPLY_LANGUAGE, buildReplyLanguageRule, buildTurnReplyLanguageInstruction, defaultReplyLanguage, detectTurnUserLanguage, isFirstUserTurn, localizedFixedText } from "./reply-language.js";
 import { createTurnProgressReporter, followPersonWaits, modelPhraser, progressBridgeTargets, type TurnProgressFacts, type TurnProgressReporter } from "./turn-progress.js";
 import { agentNameIsCoordinator } from "./coordinator-agents.js";
@@ -726,6 +726,15 @@ export { looksLikeDegenerateRepetition, collapseRepeatedMarkdownSections, looksL
  * (packages/web/src/composables/finishReasons.ts).
  */
 const LOOP_BRAKE_FINISH_REASONS: readonly string[] = ["tool_streak_across_iterations", "iteration_tool_set_repeat"];
+
+/**
+ * A turn that goes on putting things on the stage, past the limit or in a way that cannot be shown. The
+ * work is done and only the answer is missing, so this is no giving up: the reasons below would send
+ * what a specialist wrote in place of it.
+ */
+const STAGE_FULL = "stage_full";
+const STAGE_FULL_INSTRUCTION =
+  "Nothing more can be put on the stage in this turn. Using ONLY the evidence already present in the conversation, write the final answer now. Do NOT invent missing information.";
 
 const EVIDENCE_BACKSTOP_GIVE_UP_REASONS = new Set([
   "synthesis_required_tool_call_rejected",
@@ -4021,8 +4030,8 @@ async function _runTurn(
         iterations: iterationCount,
       }, { sessionId: session.id, severity: "warn" });
       guardrailEvents.push({ type: "synthesis_required", details: "preempt_all_capped" });
-      terminalFinishReason = "all_tool_calls_blocked";
-      terminalSynthesisInstruction =
+      terminalFinishReason = onlyShows ? STAGE_FULL : "all_tool_calls_blocked";
+      terminalSynthesisInstruction = onlyShows ? STAGE_FULL_INSTRUCTION :
         "Every tool the model attempted in this iteration has already hit its per-turn cap. Stop trying tools. Using ONLY the evidence already present in the conversation, write the best possible final answer now. Do NOT invent missing information.";
       _forcedSynthesisFired = true;
       log.warn(
@@ -5510,7 +5519,7 @@ async function _runTurn(
           tool: tc.name,
           success: true,
           outputChars: cachedToolCall.result.length,
-          metadata: cachedToolCall.metadata,
+          metadata: auditedMetadata(cachedToolCall.metadata),
           cachedResult: true,
           suspiciousReturn: false,
           intervention: null,
@@ -5609,7 +5618,7 @@ async function _runTurn(
           error: result.error,
           outputChars: result.output.length,
           durationMs: toolDurationMs,
-          metadata: result.metadata,
+          metadata: auditedMetadata(result.metadata),
           issueCode: intervention?.reasonCode,
           suspiciousReturn: result.success && Boolean(intervention),
           intervention,
@@ -6174,8 +6183,10 @@ async function _runTurn(
           }, { sessionId: session.id, channel: session.channel, severity: "warn" });
         }
         // Nor the calculator's table: it returns figures, and the request may be more than those (an
-        // explanation, advice, the rest of a draft it was asked to check).
+        // explanation, advice, the rest of a draft it was asked to check). Nor anything where there is a
+        // stage: what the specialist found is shown there, and the answer is a sentence beside it.
         const relayCandidate = (getConfig().orchestration?.relaySingleDeliverable ?? true) && !turnNeedsUnbuiltAppArtifact && !onlyCalculated
+          && currentRequestContext()?.stage === undefined
           ? extractSingleRelayableDeliverable(toolResultMessages, _turnDelegationCount)
           : null;
         // A turn the user directed to an agent (`--agent`) is not answered by another agent's
@@ -6404,6 +6415,12 @@ async function _runTurn(
           consecutiveBlockedIterations: _consecutiveFullyBlockedIterations,
           iterations: iterationCount,
         }, { sessionId: session.id, severity: "warn" });
+        if (onlyShows) {
+          terminalFinishReason = STAGE_FULL;
+          terminalSynthesisInstruction = STAGE_FULL_INSTRUCTION;
+          _forcedSynthesisFired = true;
+          break;
+        }
         if (workflowStepStartBackstop("all_tool_calls_blocked")) continue;
         terminalFinishReason = "all_tool_calls_blocked";
         terminalSynthesisInstruction =
@@ -6652,9 +6669,9 @@ async function _runTurn(
   }
   // A short reply on a turn whose deliverables are attached files is what it was asked for, the
   // files listed: replaced by the evidence it shipped the files' text instead. So is one that gives the
-  // values and says that their total could not be calculated.
+  // values and says that their total could not be calculated. And beside a stage every answer is a sentence or two.
   const synthesisUnderpowered = looksLikeUnderpoweredSynthesis(synthesized, {
-    shortByDesign: endedWithoutCalculation || collectTurnArtifactAttachments(session).length > 0,
+    shortByDesign: endedWithoutCalculation || currentRequestContext()?.stage !== undefined || collectTurnArtifactAttachments(session).length > 0,
   });
   const useEvidenceOverSynthesis = !bypassTerminalSynthesis
     && !rerouteAnswered

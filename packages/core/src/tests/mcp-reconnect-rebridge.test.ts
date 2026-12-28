@@ -245,15 +245,16 @@ describe("an MCP server reconnected after a failed call is bridged again", () =>
     const network = (code: string) => Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error(code), { code }) });
 
     it.each([
-      ["whose connection closed", closed()],
-      ["that ran out of time", Object.assign(new Error("MCP error -32001: Request timed out"), { code: -32001 })],
-      ["whose answer never came", network("ECONNRESET")],
-      ["that the server failed at", http(502)],
-      ["that failed inside the server", Object.assign(new Error("MCP error -32603: Internal error"), { code: -32603 })],
-    ])("is not sent a second time: one %s", async (_which, error) => {
+      ["whose connection closed", closed(), "The connection was lost while send_page was at work"],
+      ["that ran out of time", Object.assign(new Error("MCP error -32001: Request timed out"), { code: -32001 }), "send_page gave no result"],
+      ["whose answer never came", network("ECONNRESET"), "send_page gave no result"],
+      ["that the server failed at", http(502), "send_page gave no result"],
+      ["that failed inside the server", Object.assign(new Error("MCP error -32603: Internal error"), { code: -32603 }), "send_page gave no result"],
+    ])("is not sent a second time: one %s", async (_which, error, why) => {
       const old = blip("reader", error);
       const r = await call("mcp__reader__send_page");
       expect(r).toMatchObject({ success: false, dispatchUncertain: true });
+      expect(r.error).toContain(why);
       expect(r.error).toContain("it may have been carried out");
       expect(fake.calls).toEqual([]);
       // The server is connected again for the next call.

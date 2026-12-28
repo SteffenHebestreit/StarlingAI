@@ -348,7 +348,7 @@ function _registerBridgedTool(
           );
         const failedCall = (what: string, err: unknown, tool: McpTool | undefined): ToolResult => (mayCallAgain(err, tool)
           ? { success: false, output: "", error: `${what}: ${String(err)}` }
-          : { success: false, output: "", error: `${what}: ${String(err)}. ${mayHaveRun(mcpToolName)}.`, dispatchUncertain: true });
+          : { success: false, output: "", error: `${what}: ${String(err)}. ${mayHaveRun(mcpToolName, err)}.`, dispatchUncertain: true });
         const callWithOneReconnect = async (
           live: McpClientConnection,
           reconnect: () => Promise<McpClientConnection | null>,

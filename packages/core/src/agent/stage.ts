@@ -14,6 +14,8 @@
  * no such tool, and not a word of this in its prompt.
  */
 import { scanOutput } from "../guardrails/output.js";
+import { frameOutsideResult } from "../guardrails/untrusted-content.js";
+import { stripDelegateRelayFrame } from "./runtime-evidence-dump.js";
 import { cellText, tableOfRows, tableOfText, withColumns, type StageTable } from "./stage-table.js";
 
 export const STAGE_TOOL = "show_on_stage";
@@ -31,14 +33,18 @@ export interface StageSurface {
   rows?: string[][];
   /** How many rows or characters there were when not all of them are here. */
   cutFrom?: number;
+  /** How many columns there were when not all of them are here. */
+  columnsCutFrom?: number;
   /** Whom a draft is for, and what it is about. */
   to?: string;
   subject?: string;
-  /** The tool whose result this is, and the specialist that called it. Absent: the assistant wrote it. */
-  source?: { tool: string; agent?: string };
+  /**
+   * The tool whose result this is, and the specialist that called it. `written`: a delegation's result,
+   * the specialist's own words and no tool's figures. Absent: the assistant wrote it.
+   */
+  source?: { tool: string; agent?: string; written?: true };
 }
 
-const MAX_ROWS = 200;
 const MAX_COLUMNS = 12;
 const MAX_CELL_CHARS = 300;
 const MAX_TEXT_CHARS = 8_000;
@@ -61,10 +67,14 @@ const NOT_SHOWN = new Set([
   "ask_user", "request_human_assist", "record_plan", "execute_plan", "record_lesson", "record_skill", "create_ephemeral_agent",
 ]);
 
+/** What these return is written by the agents they set to work. */
+const AGENTS_AT_WORK = new Set(["delegate_to_agent", "swarm_delegate", "parallel_delegate", "run_task_graph", "run_workflow"]);
+
 interface StageResult {
   id: string;
-  tool: string;
-  agent?: string;
+  source: NonNullable<StageSurface["source"]>;
+  /** As the tool returned it, to know it again by (withhold). */
+  returned: string;
   text: string;
   table: StageTable | undefined;
 }
@@ -79,10 +89,23 @@ export class StageResults {
 
   note(tool: string, output: string, agent?: string): void {
     if (NOT_SHOWN.has(tool) || output.trim().length < MIN_RESULT_CHARS) return;
-    const text = clean(output.length > MAX_RESULT_CHARS ? output.slice(-MAX_RESULT_CHARS) : output);
+    const written = AGENTS_AT_WORK.has(tool);
+    // "[mail_agent]: …" (formatDelegatedOutput): whose words they are, which the surface says itself.
+    const by = written ? /^\s*\[([^\]\n]{1,80})\]:\s/.exec(output)?.[1] : agent;
+    const text = clean((by && written ? stripDelegateRelayFrame(output) : output).slice(-MAX_RESULT_CHARS));
     this.noted += 1;
-    this.kept.push({ id: `r${this.noted}`, tool, ...(agent && agent !== "main" ? { agent } : {}), text, table: tableOfText(text) });
+    this.kept.push({
+      id: `r${this.noted}`,
+      source: { tool, ...(by && by !== "main" ? { agent: by } : {}), ...(written ? { written } : {}) },
+      returned: output, text, table: tableOfText(text),
+    });
     if (this.kept.length > MAX_RESULTS) this.kept.shift();
+  }
+
+  /** A guardrail kept this result from the assistant: it is not offered to be shown either. */
+  withhold(output: string): void {
+    const at = this.kept.findIndex(({ returned }) => returned === output);
+    if (at >= 0) this.kept.splice(at, 1);
   }
 
   find(id: string): StageResult | undefined {
@@ -90,10 +113,13 @@ export class StageResults {
     return this.kept.find((result) => result.id === wanted);
   }
 
-  /** The latest ones, a line each: the id, where it comes from, and what it is made of. */
+  /**
+   * The latest ones, a line each: the id, where it comes from, and how large it is. Nothing of what it
+   * says, its headings neither: this stands among the rules, and a result can be anybody's text.
+   */
   list(): string[] {
-    return this.kept.slice(-LISTED_RESULTS).map(({ id, tool, agent, text, table }) => {
-      const made = table ? `table, ${table.rows.length} rows: ${table.columns.slice(0, MAX_COLUMNS).join(", ")}` : `${text.split("\n").length} lines of text`;
+    return this.kept.slice(-LISTED_RESULTS).map(({ id, source: { tool, agent }, text, table }) => {
+      const made = table ? `table, ${table.total.rows} rows, ${table.total.columns} columns` : `${text.split("\n").length} lines of text`;
       return clip(`${id} ${tool}${agent ? ` (${agent})` : ""}: ${made}`, MAX_LINE_CHARS);
     });
   }
@@ -127,9 +153,12 @@ export class Stage {
     if (!this.standing.includes(id)) this.standing = [...this.standing.filter((other) => ofTurn.has(other)), id];
   }
 
-  /** Gives it the id it was asked to change, or that of the same kind and title, or a new one. */
-  put(shown: Omit<StageSurface, "id">, wantedId?: string): { surface: StageSurface; changed: boolean } {
-    const same = [...this.known.values()].find((surface) => surface.kind === shown.kind && surface.title.toLowerCase() === shown.title.toLowerCase());
+  /** Gives it the id it was asked to change, or that of the same kind and title, or a new one. Without a
+   *  title of its own (`named` false) it is only what its id says. */
+  put(shown: Omit<StageSurface, "id">, wantedId?: string, named = true): { surface: StageSurface; changed: boolean } {
+    const same = named
+      ? [...this.known.values()].find((surface) => surface.kind === shown.kind && surface.title.toLowerCase() === shown.title.toLowerCase())
+      : undefined;
     const id = this.known.get(wantedId?.trim().toLowerCase() ?? "")?.id ?? same?.id;
     const surface: StageSurface = { id: id ?? `s${this.last += 1}`, ...shown };
     this.known.set(surface.id, surface);
@@ -146,9 +175,10 @@ export class Stage {
   withShown(answer: string): string {
     let room = MAX_REVIEWED_TOTAL_CHARS;
     const parts = [...this.shownNow.values()].reverse().flatMap((surface) => {
-      const part = clip(reviewed(surface), Math.min(room, MAX_REVIEWED_CHARS));
+      if (room <= 0) return [];
+      const part = reviewed(surface, Math.min(room, MAX_REVIEWED_CHARS));
       room -= part.length;
-      return part ? [part] : [];
+      return [part];
     });
     return [answer, ...parts.reverse()].join("\n\n");
   }
@@ -182,17 +212,27 @@ function clip(text: string, chars: number): string {
   return chars > 0 ? `${text.slice(0, chars - 1)}…` : "";
 }
 
-/** One surface in words, under a line that says where the person sees it and whose words it is. */
-function reviewed({ kind, title, source, text, columns, rows, to, subject, cutFrom }: StageSurface): string {
-  const from = source ? `, as ${source.tool} returned it` : "";
-  return [
-    `[Part of the answer, shown beside it: ${kind} ${JSON.stringify(title)}${from}${rows ? `, ${cutFrom ?? rows.length} rows` : ""}]`,
+/** One surface in words, no longer than `room`, under a line that says where the person sees it and whose
+ *  words it is. What a tool brought from outside stands in its block here as in the tool's own result. */
+function reviewed({ kind, title, source, text, columns, rows, to, subject, cutFrom }: StageSurface, room: number): string {
+  const from = !source ? "" : source.written ? `, as ${source.agent ?? "the specialists"} wrote it` : `, as ${source.tool} returned it`;
+  const head = `[Part of the answer, shown beside it: ${kind} ${JSON.stringify(title)}${from}${rows ? `, ${cutFrom ?? rows.length} rows` : ""}]`;
+  const body = clip([
     ...(to ? [`To: ${to}`] : []),
     ...(subject ? [`Subject: ${subject}`] : []),
     ...(columns?.length ? [columns.join(" | ")] : []),
     ...(rows ?? []).map((row) => row.join(" | ")),
     ...(text ? [text] : []),
-  ].join("\n");
+  ].join("\n"), Math.max(0, room - head.length));
+  return `${head}\n${source ? frameOutsideResult(source.tool, body) : body}`;
+}
+
+/** A call's metadata for the audit log: which surface it is and how large, not all that stands on it. */
+export function auditedMetadata(metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  const surface = metadata?.["stageSurface"] as StageSurface | undefined;
+  if (!surface) return metadata;
+  const { id, kind, source, rows, text } = surface;
+  return { ...metadata, stageSurface: { id, kind, ...(source ? { source } : {}), ...(rows ? { rows: rows.length } : { chars: text?.length ?? 0 }) } };
 }
 
 /** Without the secrets a tool's answer may repeat: the model reads it cleaned too. */
@@ -215,11 +255,12 @@ function listOf(value: unknown): unknown[] {
   }
 }
 
-function tableSurface(table: StageTable): Pick<StageSurface, "columns" | "rows" | "cutFrom"> {
+function tableSurface(table: StageTable): Pick<StageSurface, "columns" | "rows" | "cutFrom" | "columnsCutFrom"> {
   return {
     columns: table.columns.slice(0, MAX_COLUMNS).map((column) => clip(column, MAX_CELL_CHARS)),
-    rows: table.rows.slice(0, MAX_ROWS).map((row) => row.slice(0, MAX_COLUMNS).map((cell) => clip(cell, MAX_CELL_CHARS))),
-    ...(table.rows.length > MAX_ROWS ? { cutFrom: table.rows.length } : {}),
+    rows: table.rows.map((row) => row.slice(0, MAX_COLUMNS).map((cell) => clip(cell, MAX_CELL_CHARS))),
+    ...(table.total.rows > table.rows.length ? { cutFrom: table.total.rows } : {}),
+    ...(table.total.columns > MAX_COLUMNS ? { columnsCutFrom: table.total.columns } : {}),
   };
 }
 
@@ -232,8 +273,15 @@ function outputSurface(text: string): Pick<StageSurface, "text" | "cutFrom"> {
  * What a call of the tool puts on the stage, or what is wrong with the call. A field that does not fit
  * is put right where the call leaves no doubt: a table whose source holds none is shown as the output
  * it is, a table without rows as its text. The stage never gets an empty surface.
+ *
+ * `named`: whether the call gave it a title, or it got one from where it comes from.
  */
-export function readSurface(args: Record<string, unknown>, results: StageResults): { surface: Omit<StageSurface, "id"> } | { error: string } {
+export function readSurface(args: Record<string, unknown>, results: StageResults): { surface: Omit<StageSurface, "id">; named: boolean } | { error: string } {
+  const read = surfaceOf(args, results);
+  return "error" in read ? read : { surface: read, named: textOf(args["title"]) !== "" || read.subject !== undefined };
+}
+
+function surfaceOf(args: Record<string, unknown>, results: StageResults): Omit<StageSurface, "id"> | { error: string } {
   const asked = String(args["kind"] ?? "").trim().toLowerCase();
   const kind = STAGE_KINDS.find((known) => known === asked);
   if (!kind) return { error: `There is no kind ${JSON.stringify(clip(asked, 40))}. There is: ${STAGE_KINDS.join(", ")}.` };
@@ -245,28 +293,28 @@ export function readSurface(args: Record<string, unknown>, results: StageResults
     const known = results.list();
     return { error: `There is no result ${JSON.stringify(clip(sourceId, 40))} to show. ${known.length > 0 ? `There is:\n${known.join("\n")}` : "No result can be shown yet: give the rows or the text yourself."}` };
   }
-  const source = result ? { source: { tool: result.tool, ...(result.agent ? { agent: result.agent } : {}) } } : {};
-  const named = (fallback: string): string => title || fallback;
+  const source = result ? { source: result.source } : {};
+  const titled = (fallback: string): string => title || fallback;
 
   if (kind === "table") {
     const columns = listOf(args["columns"]).map((column) => cellText(textOf(column)));
-    if (result?.table) return { surface: { kind, title: named(result.tool), ...tableSurface(withColumns(result.table, columns)), ...source } };
+    if (result?.table) return { kind, title: titled(result.source.tool), ...tableSurface(withColumns(result.table, columns)), ...source };
     const written = listOf(args["rows"]).map((row) => (Array.isArray(row) ? row.map((cell) => clean(cellText(cell))) : row));
     const table = tableOfRows(written, columns) ?? (text ? tableOfText(text) : undefined);
-    if (table) return { surface: { kind, title: named("Table"), ...tableSurface(table) } };
+    if (table) return { kind, title: titled("Table"), ...tableSurface(table) };
   }
-  if (result && kind !== "draft") return { surface: { kind: "output", title: named(result.tool), ...outputSurface(result.text), ...source } };
+  if (result && kind !== "draft") return { kind: "output", title: titled(result.source.tool), ...outputSurface(result.text), ...source };
   if (!text) {
     return { error: kind === "table"
       ? "A table needs the id of a result as source, or its rows as a list of lists with columns as their headings."
       : `A ${kind} needs its text${kind === "output" ? ", or the id of a result as source" : ""}.` };
   }
-  if (kind === "output") return { surface: { kind, title: named("Output"), ...outputSurface(text) } };
+  if (kind === "output") return { kind, title: titled("Output"), ...outputSurface(text) };
   const shown = { title, text: text.slice(0, MAX_TEXT_CHARS), ...(text.length > MAX_TEXT_CHARS ? { cutFrom: text.length } : {}) };
-  if (kind !== "draft") return { surface: { kind: "statement", ...shown } };
+  if (kind !== "draft") return { kind: "statement", ...shown };
   const to = clip(cellText(textOf(args["to"])), MAX_CELL_CHARS);
   const subject = clip(cellText(textOf(args["subject"])), MAX_CELL_CHARS);
-  return { surface: { kind, ...shown, title: title || subject, ...(to ? { to } : {}), ...(subject ? { subject } : {}) } };
+  return { kind, ...shown, title: title || subject, ...(to ? { to } : {}), ...(subject ? { subject } : {}) };
 }
 
 /** What a conversation has shown so far, oldest first, and in which of its turns. */

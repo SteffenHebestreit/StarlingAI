@@ -2,12 +2,21 @@
  * A table read out of a tool's result, so that a stage (agent/stage.ts) shows what the tool returned
  * and not what a model copied from it. Tools answer in text: a JSON list, a Markdown table, or the
  * tab-separated rows of sql_query. Anything else is no table.
+ *
+ * Read for every result of a turn, whatever somebody wrote into it: the work grows with the length of
+ * the text and no faster.
  */
 
 export interface StageTable {
   columns: string[];
   rows: string[][];
+  /** How many of both there are, also those that are not here. */
+  total: { columns: number; rows: number };
 }
+
+/** More rows nobody reads on a stage; of the columns a call may pick the few it shows. */
+export const MAX_TABLE_ROWS = 200;
+const MAX_TABLE_COLUMNS = 60;
 
 /** One value as a cell shows it: on one line, a nested value as its JSON. */
 export function cellText(value: unknown): string {
@@ -18,20 +27,26 @@ export function cellText(value: unknown): string {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
-/** Rows given as objects, or as lists; undefined when they are neither, or a mix. */
-export function tableOfRows(rows: readonly unknown[], columns: readonly string[] = []): StageTable | undefined {
-  if (rows.length === 0) return undefined;
-  if (rows.every(isRecord)) {
-    const keys = [...new Set(rows.flatMap((row) => Object.keys(row)))];
-    return { columns: keys, rows: rows.map((row) => keys.map((key) => cellText(row[key]))) };
+/** Rows given as objects, or as lists; undefined when they are neither, or a mix. `all`: how many there
+ *  are when these are only the first of them. */
+export function tableOfRows(rows: readonly unknown[], columns: readonly string[] = [], all = rows.length): StageTable | undefined {
+  const first = rows.slice(0, MAX_TABLE_ROWS);
+  if (first.length === 0) return undefined;
+  if (first.every(isRecord)) {
+    const keys = new Set<string>();
+    for (const row of first) for (const key of Object.keys(row)) keys.add(key);
+    const kept = [...keys].slice(0, MAX_TABLE_COLUMNS);
+    return { columns: kept, rows: first.map((row) => kept.map((key) => cellText(row[key]))), total: { columns: keys.size, rows: all } };
   }
-  if (!rows.every(Array.isArray)) return undefined;
-  const lists = rows as readonly unknown[][];
-  const width = Math.max(columns.length, ...lists.map((row) => row.length));
-  if (width === 0) return undefined;
+  if (!first.every(Array.isArray)) return undefined;
+  const lists = first as readonly unknown[][];
+  const total = { columns: lists.reduce((most, row) => Math.max(most, row.length), columns.length), rows: all };
+  if (total.columns === 0) return undefined;
+  const kept = Array.from({ length: Math.min(total.columns, MAX_TABLE_COLUMNS) }, (_, at) => at);
   return {
-    columns: columns.length > 0 ? Array.from({ length: width }, (_, at) => columns[at] ?? "") : [],
-    rows: lists.map((row) => Array.from({ length: width }, (_, at) => cellText(row[at]))),
+    columns: columns.length > 0 ? kept.map((at) => columns[at] ?? "") : [],
+    rows: lists.map((row) => kept.map((at) => cellText(row[at]))),
+    total,
   };
 }
 
@@ -53,8 +68,13 @@ function tableOfJson(text: string): StageTable | undefined {
 const markdownCells = (line: string): string[] => line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "")
   .split(/(?<!\\)\|/).map((cell) => cellText(cell.replace(/\\\|/g, "|").replace(/\*\*|__|`/g, "")));
 
-const MARKDOWN_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
-const TAB_RULE = /^-{2,}(\t-{2,})+$/;
+/** The line under a table's headings, cell by cell: one expression for all of it takes minutes on a long line. */
+function isMarkdownRule(line: string): boolean {
+  const inner = line.trim();
+  return /^[|:\s-]+$/.test(inner) && inner.includes("|")
+    && inner.replace(/^\|/, "").replace(/\|$/, "").split("|").every((cell) => /^:?-{2,}:?$/.test(cell.trim()));
+}
+const isTabRule = (line: string): boolean => /^[\t-]+$/.test(line) && line.includes("\t") && line.split("\t").every((cell) => cell.length >= 2);
 
 /** The longest table among the text's lines: a header, a line of dashes, and the rows up to the first other line. */
 function tableOfLines(text: string): StageTable | undefined {
@@ -63,14 +83,15 @@ function tableOfLines(text: string): StageTable | undefined {
   for (let at = 1; at < lines.length; at += 1) {
     const header = lines[at - 1]!;
     const rule = lines[at]!;
-    const tabs = TAB_RULE.test(rule) && header.split("\t").length === rule.split("\t").length;
-    const pipes = !tabs && header.includes("|") && rule.includes("|") && MARKDOWN_RULE.test(rule);
-    if (!tabs && !pipes) continue;
+    const tabs = isTabRule(rule) && header.split("\t").length === rule.split("\t").length;
+    if (!tabs && !(header.includes("|") && isMarkdownRule(rule))) continue;
     const cells = tabs ? (line: string) => line.split("\t").map(cellText) : markdownCells;
-    const rows: string[][] = [];
-    for (let next = at + 1; next < lines.length && lines[next]!.includes(tabs ? "\t" : "|"); next += 1) rows.push(cells(lines[next]!));
-    const table = rows.length > 0 ? tableOfRows(rows, cells(header)) : undefined;
-    if (table && table.rows.length > (best?.rows.length ?? 0)) best = table;
+    let end = at + 1;
+    while (end < lines.length && lines[end]!.includes(tabs ? "\t" : "|")) end += 1;
+    const count = end - at - 1;
+    if (count > (best?.total.rows ?? 0)) best = tableOfRows(lines.slice(at + 1, Math.min(end, at + 1 + MAX_TABLE_ROWS)).map(cells), cells(header), count) ?? best;
+    // Its rows are read: a line of dashes among them opens no table of its own.
+    at = end;
   }
   return best;
 }
@@ -85,5 +106,9 @@ export function withColumns(table: StageTable, asked: readonly string[]): StageT
   const known = table.columns.map((column) => column.trim().toLowerCase());
   const at = [...new Set(asked.map((column) => known.indexOf(column.trim().toLowerCase())))].filter((index) => index >= 0);
   if (at.length === 0) return table;
-  return { columns: at.map((index) => table.columns[index]!), rows: table.rows.map((row) => at.map((index) => row[index] ?? "")) };
+  return {
+    columns: at.map((index) => table.columns[index]!),
+    rows: table.rows.map((row) => at.map((index) => row[index] ?? "")),
+    total: { columns: at.length, rows: table.total.rows },
+  };
 }

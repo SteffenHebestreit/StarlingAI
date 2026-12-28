@@ -32,7 +32,7 @@ vi.mock("../providers/index.js", async (importOriginal) => {
   };
   const complete = async (messages: Call["messages"], sent: Sent) => {
     record("complete", messages, sent);
-    return { content: specialist.says, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" };
+    return { content: script.context?.()?.agentName === "main" ? "At nine." : specialist.says, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" };
   };
   const provider = {
     checkHealth: async () => ({ healthy: true }),
@@ -165,6 +165,30 @@ describe("a turn with a stage", () => {
     script.stream = (call) => show(`Again ${call}`, { kind: "statement", text: `Once more, ${call}.` });
     await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage: stage });
     expect(script.streamed).toBeLessThan(10);
+  });
+
+  it.each([
+    ["more than there is room for", { kind: "statement", text: "A stop." }],
+    ["what cannot be shown", { kind: "statement" }],
+  ])("ends with the assistant's own sentence when it goes on showing %s, not with a specialist's text", async (_, args) => {
+    const { session, runTurn, stage } = await loadRuntime();
+    specialist.says = Array.from({ length: 20 }, (_line, at) => `- Stop ${at + 1} of the line to Moosgrund is reached at ${at + 10} minutes past nine.`).join("\n");
+    script.stream = (call) => (call === 1 ? delegate() : show(`Part ${call}`, { ...args, ...("text" in args ? { text: `Stop ${call}.` } : {}) }));
+    const { response } = await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+    expect(response).toBe("At nine.");
+    expect(script.streamed).toBeLessThan(10);
+  });
+
+  it("logs which surface it showed, not what stands on it", async () => {
+    const { logAudit } = await import("../audit/logger.js");
+    const { session, runTurn, stage } = await loadRuntime();
+    script.stream = (call) => (call === 1 ? show("Bus", { kind: "statement", text: "Leaves at nine from stop B." }) : answer("At nine."));
+    await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+    const logged = vi.mocked(logAudit).mock.calls.filter(([type, data]) => type === "tool_call_completed" && data?.["tool"] === "show_on_stage");
+    expect(logged).toHaveLength(1);
+    expect(logged[0]![1]).toMatchObject({ metadata: { stageSurface: { id: "s1", kind: "statement", chars: 27 } } });
+    expect(JSON.stringify(logged)).not.toContain("stop B");
+    expect(JSON.stringify(session.getHistory())).toContain("stop B");
   });
 
   it("leaves a turn nested in it without the stage, but notes what its tools return", async () => {

@@ -2083,7 +2083,7 @@ async function callPlaywrightOn(
     const reconnected = await reconnect();
     // Opening an address again shows the same page.
     const again = toolName === "browser_navigate" || mayCallAgain(err, toolOn(connection));
-    if (!again) throw new Error(`${err instanceof Error ? err.message : String(err)}. ${mayHaveRun(toolName)}.`, { cause: err });
+    if (!again) throw new Error(`${err instanceof Error ? err.message : String(err)}. ${mayHaveRun(toolName, err)}.`, { cause: err });
     if (!reconnected) throw err;
     answered = await call(reconnected);
   }
