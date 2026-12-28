@@ -404,19 +404,23 @@ function withoutNotes(markdown: string): { answer: string; notes: string[] } {
  * `rest` says that the screen shows more than is read.
  *
  * `notes`: for a caption (pages/Stage.vue), which is all a person sees or hears of an answer at first. What a
- * check noted at the end of it follows, in its first sentence. In a chat the note stands above the
- * answer, and a warning at its end is the assistant's own.
+ * check noted at the end of it follows, in its first sentence, unless all of it is short enough. `onlyNotes`:
+ * the answer itself opens with nothing to say. In a chat the note stands above the answer, and a warning at
+ * its end is the assistant's own.
  */
 export function spokenOpening(
   markdown: string,
   limits: { maxChars?: number; maxSentences?: number; notes?: boolean } = {},
-): { text: string; rest: boolean } {
-  const { answer, notes } = limits.notes ? withoutNotes(markdown) : { answer: markdown, notes: [] };
+): { text: string; rest: boolean; onlyNotes?: true } {
+  const whole = openingOf(markdown, limits.maxChars ?? 420, limits.maxSentences ?? 4);
+  const { answer, notes } = limits.notes && whole.rest ? withoutNotes(markdown) : { answer: markdown, notes: [] };
+  if (notes.length === 0) return whole;
   const said = notes.map(saidOfNote).join(" ");
   const opening = openingOf(answer, Math.max(1, (limits.maxChars ?? 420) - said.length), Math.max(1, (limits.maxSentences ?? 4) - notes.length));
   return {
     text: [opening.text, said].filter(Boolean).join(" "),
     rest: opening.rest || notes.some((note) => note.replace(CHECK_NOTE, "").trim() !== ""),
+    ...(!opening.text && answer.trim() ? { onlyNotes: true } : {}),
   };
 }
 

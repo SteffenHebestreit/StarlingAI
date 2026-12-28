@@ -221,6 +221,14 @@ describe("a spoken exchange", () => {
     }
   });
 
+  it("sums up an answer that opens with a table, and says the check's note after it", async () => {
+    const t = await talking({ notes: true });
+    await t.say("Was kostet das?");
+    await t.answer(`| Ware | Preis |\n|---|---|\n${"| Ein langes Kabel für den Garten | 9 Euro |\n".repeat(20)}\n⚠️ **Die Prüfung hat diese Antwort beanstandet.** Der Preis ist nicht belegt.`);
+    expect(world.heard.join(" ")).toBe("Die Kurzfassung. Die Prüfung hat diese Antwort beanstandet.");
+    expect(t.calls).toEqual(["summary"]);
+  });
+
   it("does not mark a message that was typed while the conversation is on", async () => {
     const t = await talking();
     expect(t.voice.spokenMark("Getippt")).toBeUndefined();

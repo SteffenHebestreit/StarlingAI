@@ -278,7 +278,7 @@ export function useVoice(options: UseVoiceOptions) {
     let spokenText = fullText;
     let summarized = false;
     const opening = opts.spoken ? spokenOpening(message.content, { notes: options.notes }) : null;
-    if (opening?.text && opening.rest) {
+    if (opening?.text && opening.rest && !opening.onlyNotes) {
       summarized = true;
       spokenText = opening.text;
     } else if (!isShortForSpeech(fullText)) {
@@ -286,6 +286,7 @@ export function useVoice(options: UseVoiceOptions) {
       preparingReply.value = true;
       try {
         spokenText = await summaryOf(message, abort.signal);
+        if (opening?.onlyNotes) spokenText = `${spokenText} ${opening.text}`;
       } catch {
         // Stopped, or replaced by another answer: nothing to say. Otherwise the summary failed or
         // took too long, and the answer's opening stands in for it.

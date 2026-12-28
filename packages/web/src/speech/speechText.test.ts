@@ -369,8 +369,9 @@ describe("spokenOpening", () => {
 });
 
 describe("a check's note after the answer", () => {
-  const NOTE = "⚠️ **Die Prüfung hat diese Antwort beanstandet.** „Die Lieferung kostet 6,90 Euro.“";
+  const NOTE = "⚠️ **Die Prüfung hat diese Antwort beanstandet.** Diese Sätze ließen sich nicht belegen:\n- „Die Lieferung kostet 6,90 Euro.“";
   const WARNING = "⚠️ **Achtung!** Das Ventil steht unter Druck. Öffne es nie ohne Handschuhe.";
+  const LONG = "Löse die Schrauben. Nimm den Deckel ab. Zieh den Stecker. Prüfe die Dichtung.";
   const captionOf = (answer: string) => spokenOpening(answer, { notes: true });
 
   it("is said in its first sentence, whatever else is left out", () => {
@@ -389,13 +390,24 @@ describe("a check's note after the answer", () => {
     expect(captionOf(`${"und noch ein Wort, ".repeat(40)}Ende.\n\n${NOTE}`).text.length).toBeLessThanOrEqual(421);
   });
 
+  it("is said to its end when all of it is short enough", () => {
+    expect(captionOf(`Löse die Schrauben am Deckel.\n\n${WARNING}`)).toEqual({ text: "Löse die Schrauben am Deckel. Achtung! Das Ventil steht unter Druck. Öffne es nie ohne Handschuhe.", rest: false });
+    expect(captionOf("Das geht.\n\n⚠️ **Das Ventil steht unter Druck.** Trage Handschuhe.")).toEqual({ text: "Das geht. Das Ventil steht unter Druck. Trage Handschuhe.", rest: false });
+  });
+
+  it("says that it is all there is to say of an answer that opens with a table", () => {
+    const table = "| Ware | Preis |\n|---|---|\n| Kabel | 9 € |";
+    expect(captionOf(`${table}\n\n${NOTE}`)).toEqual({ text: "Die Prüfung hat diese Antwort beanstandet.", rest: true, onlyNotes: true });
+    expect(captionOf(table)).toEqual({ text: "", rest: true });
+  });
+
   it("is none in the middle of an answer, or without a sentence of its own", () => {
-    expect(captionOf(`${NOTE}\n\nDas kostet 86 Euro.`).text).toMatch(/^Die Prüfung [^]+6,90 Euro[^]+ Das kostet 86 Euro\.$/);
+    expect(captionOf(`⚠️ **Das ist nicht belegt.** Die Lieferung kostet 6,90 Euro.\n\nDas kostet 86 Euro.`).text).toBe("Das ist nicht belegt. Die Lieferung kostet 6,90 Euro. Das kostet 86 Euro.");
     expect(captionOf("Das geht.\n\n⚠️ **Achtung:** nur bei Tag.").text).toBe("Das geht. Achtung: nur bei Tag.");
   });
 
   it("is said with its next sentence when its first is a word or two: that is the assistant's own warning", () => {
-    expect(captionOf(`Löse die Schrauben am Deckel.\n\n${WARNING}`).text).toBe("Löse die Schrauben am Deckel. Achtung! Das Ventil steht unter Druck.");
+    expect(captionOf(`${LONG}\n\n${WARNING}`)).toEqual({ text: "Löse die Schrauben. Nimm den Deckel ab. Zieh den Stecker. Achtung! Das Ventil steht unter Druck.", rest: true });
   });
 
   // In a chat a check's note stands above the answer, and what ends it in bold is the assistant's own.
