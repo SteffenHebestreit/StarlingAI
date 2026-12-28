@@ -9,7 +9,7 @@
       <p>{{ item.message }}</p>
       <div class="st-card__actions">
         <button v-if="item.action" type="button" class="st-link" @click="run(item)">{{ item.action.label }}</button>
-        <button v-else-if="item.sessionId && item.sessionId !== gateway.currentSessionId" type="button" class="st-link" @click="open(item)">{{ stageText.openNotice(language) }}</button>
+        <button v-else-if="ofConversation(item)" type="button" class="st-link" @click="open(item)">{{ stageText.openNotice(language) }}</button>
         <RouterLink v-else-if="item.targetPath && item.targetPath !== '/'" :to="item.targetPath" class="st-link">{{ stageText.openNotice(language) }}</RouterLink>
         <button type="button" class="st-link" @click="notifications.dismiss(item.id)">{{ chatText.dismiss(language) }}</button>
       </div>
@@ -43,6 +43,11 @@ function run(item: BrowserNotificationItem): void {
   notifications.dismiss(item.id);
   item.action?.run();
 }
+/** Whether it is about another conversation of the person's. A job's notice names a session too, the job's
+ *  own: what they say next would go into it. That one leads to the jobs. */
+const ofConversation = ({ sessionId, targetPath }: BrowserNotificationItem): boolean =>
+  targetPath === "/" && Boolean(sessionId) && sessionId !== gateway.currentSessionId;
+
 /** The conversation a notice is about, on this page. One that is gone opens in the list, which says so. */
 async function open(item: BrowserNotificationItem): Promise<void> {
   const sessionId = item.sessionId!;

@@ -53,6 +53,11 @@ export const stageText = {
   /** What the person says with a click on a draft: an ordinary message, so sending is asked for as ever.
    *  Its title is the assistant's, and stays out of words that count as the person's own. */
   changeWords: (l: TurnLanguage, id: string) => pick(l, `Change the draft ${id}: `, `Ändere den Entwurf ${id}: `),
+  /** The change of `id` in the place of what the field holds: another draft's change is this one's now. */
+  changeInstead: (l: TurnLanguage, id: string, typed: string) => {
+    const begun = new RegExp(`^${stageText.changeWords(l, "s\\d+")}`);
+    return stageText.changeWords(l, id) + typed.replace(begun, "").trimStart();
+  },
   sendWords: (l: TurnLanguage, id: string) => pick(l, `Send the draft ${id} as it is.`, `Sende den Entwurf ${id} so ab.`),
   notTaken: (l: TurnLanguage) => pick(l, "Your answer was not taken. Look at the card once more.", "Deine Antwort wurde nicht angenommen. Sieh dir die Karte noch einmal an."),
   unread: (l: TurnLanguage) => pick(l, "Did not get through: ", "Nicht angekommen: "),

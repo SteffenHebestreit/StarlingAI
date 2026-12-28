@@ -32,6 +32,13 @@ describe("what the page tells beside the stage", () => {
     expect(html.match(/Öffnen/g)).toHaveLength(1);
   });
 
+  it("leads from a job's notice to the jobs, not into the job's own conversation", async () => {
+    useNotificationStore().pushLocalNotification({ title: "Auftrag", message: "fertig", sessionId: "job-session", targetPath: "/jobs", sticky: true });
+    const html = await draw();
+    expect(html).toContain('<a href="/jobs" class="st-link">Öffnen</a>');
+    expect(html).not.toMatch(/<button[^>]*>Öffnen/);
+  });
+
   it("offers no way to the conversation that is on the page", async () => {
     const gateway = useGatewayStore();
     gateway.currentSessionId = "here";

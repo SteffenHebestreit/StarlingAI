@@ -336,8 +336,7 @@ async function submit(): Promise<void> {
 }
 /** Before what is being typed already: that is most likely the change itself. */
 async function changeDraft(surface: StageSurface): Promise<void> {
-  const words = stageText.changeWords(lang, surface.id);
-  if (!draft.value.startsWith(words)) draft.value = words + draft.value.trimStart();
+  draft.value = stageText.changeInstead(lang, surface.id, draft.value);
   await nextTick();
   field.value?.focus();
 }
