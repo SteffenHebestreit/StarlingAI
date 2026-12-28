@@ -247,6 +247,22 @@ describe("workflowStepPipeline", () => {
     expect(pipeline.remainingWorkflowStepAgents({ ...base, returned: new Set(["researcher"]), executedDelegations: 5 })).toEqual([]);
     expect(pipeline.remainingWorkflowStepAgents({ ...base, returned: new Set(["researcher"]), lastDelegationSucceeded: false })).toEqual([]);
   });
+
+  it("reads what a call returned: a graph's completed nodes even where another node failed, nothing from a failed delegation", async () => {
+    const { workflowStepAgentsReturnedBy } = (await loadModules()).pipeline;
+    const graph = {
+      completed: ["sources"],
+      failed: ["weigh"],
+      nodeRuns: { sources: { agentName: "researcher" }, weigh: { agentName: "evidence_analyst" } },
+    };
+
+    expect(workflowStepAgentsReturnedBy("run_task_graph", { success: false, metadata: graph }, PIPELINE)).toEqual(["researcher"]);
+    expect(workflowStepAgentsReturnedBy("run_task_graph", { success: true, metadata: { ...graph, completed: ["sources", "weigh"], failed: [] } }, PIPELINE))
+      .toEqual(["researcher", "evidence_analyst"]);
+    expect(workflowStepAgentsReturnedBy("run_task_graph", { success: false }, PIPELINE)).toEqual([]);
+    expect(workflowStepAgentsReturnedBy("delegate_to_agent", { success: true, metadata: { agentName: "researcher" } }, PIPELINE)).toEqual(["researcher"]);
+    expect(workflowStepAgentsReturnedBy("delegate_to_agent", { success: false, metadata: { agentName: "researcher" } }, PIPELINE)).toEqual([]);
+  });
 });
 
 describe("a scene or job step's turn runs the agents its task names, in the task's order", () => {
@@ -473,6 +489,40 @@ describe("a scene or job step's turn that does not delegate unprompted still run
       expect(messagesOfCall(1).some((message) => contentOf(message).startsWith(START))).toBe(false);
     });
   }
+
+  // A graph with one failed node is no success as a whole, and its completed node was read as nothing.
+  it("is not told to start again after a task graph of which one node completed and another failed", async () => {
+    const { registry, workspacePath } = await loadModules();
+    registry.registerTool({
+      name: "run_task_graph",
+      description: "graph",
+      parameters: { type: "object", properties: {} },
+      execute: async () => ({
+        success: false,
+        output: "sources: founded 1987, 146 employees. weigh: failed.",
+        error: "1 node failed",
+        metadata: {
+          completed: ["sources"], failed: ["weigh"],
+          nodeRuns: { sources: { agentName: "researcher" }, weigh: { agentName: "evidence_analyst" } },
+        },
+      }),
+    });
+    let call = 0;
+    streamMock.mockImplementation(() => {
+      call += 1;
+      return call === 1
+        ? toolCallStream("g1", "run_task_graph", { nodes: [{ id: "sources", agentName: "researcher", task: "Find sources." }, { id: "weigh", agentName: "evidence_analyst", task: "Weigh them." }] })
+        : textStream("Brief: founded 1987, 146 employees.");
+    });
+
+    await registry.getTool("run_workflow")!.execute(
+      { name: "sourced_brief", workflowType: "scene" },
+      { sessionId: "chat-start-graph", workspacePath },
+    );
+
+    expect(messagesOfCall(0).some((message) => contentOf(message).startsWith(START))).toBe(true);
+    expect(messagesOfCall(1).some((message) => contentOf(message).startsWith(START))).toBe(false);
+  });
 
   // verified_research_brief's pipeline opens with document_intake, which its task calls for only "when
   // the request starts from attached material", and its E2E scenario has none and forbids it. A

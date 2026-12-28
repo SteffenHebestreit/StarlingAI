@@ -85,7 +85,7 @@ import { CALCULATION_RETURNED_DIRECTIVE } from "./calculator.js";
 import { buildCalculationDelegation, CALCULATION_CALL_ID_PREFIX, calculationServiceConnected, CALCULATOR_AGENT, calculatorDelivered, judgeCalculatedDraft, ledgerOfTurn, resultsOfTurn, withEstimatedNote, withMissingCalculationNote, withUncalculatedNote } from "./calculation-guard.js";
 import { calculationRunner, recheckFigures, standsIn, type PlacedFigure, type RecheckOutcome } from "./calculation-recheck.js";
 import { buildDirectiveDelegationContext, delegationRanAgent, delegationRanOnlyAgent, isDelegationToAgent, nameDirectedAgentOnDelegation, nestedCallRanAgent } from "./directive-agent.js";
-import { remainingWorkflowStepAgents, renderWorkflowStepContinuationDirective, renderWorkflowStepStartDirective, WORKFLOW_STEP_DISCOVERY_TOOL_NAMES } from "./workflow-step-pipeline.js";
+import { remainingWorkflowStepAgents, renderWorkflowStepContinuationDirective, renderWorkflowStepStartDirective, workflowStepAgentsReturnedBy, WORKFLOW_STEP_DISCOVERY_TOOL_NAMES } from "./workflow-step-pipeline.js";
 import { longRunningGenerationManager } from "./long-running-generation.js";
 import { turnDocumentEvidence } from "./turn-document-evidence.js";
 import { recordUnconsumedSteering, turnSteeringManager, type SteeringMessage } from "./turn-steering.js";
@@ -5638,12 +5638,10 @@ async function _runTurn(
       if (tc.id === calculationDispatchId && result.success) {
         calculationReturned = stripDelegateRelayFrame(stripDelegatedRunRecord(result.output)) || undefined;
       }
-      if (result.success) {
-        for (const agent of workflowStepPipeline) {
-          if (delegationRanAgent(tc.name, result.metadata, agent)) workflowStepAgentsReturned.add(agent);
-        }
-        if (toolActsOutside(tc.name)) _turnActedOutside = true;
+      for (const agent of workflowStepAgentsReturnedBy(tc.name, result, workflowStepPipeline)) {
+        workflowStepAgentsReturned.add(agent);
       }
+      if (result.success && toolActsOutside(tc.name)) _turnActedOutside = true;
 
       // execute_plan delegates from INSIDE one tool call, so the loop above never sees those
       // delegations and the turn ended believing it had orchestrated nothing: the shared-facts

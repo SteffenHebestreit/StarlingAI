@@ -18,6 +18,7 @@
  * named agents are left.
  */
 import { getConfig } from "../config/loader.js";
+import { delegationRanAgent } from "./directive-agent.js";
 
 /**
  * Tools that run several agents, or a workflow, from one call. An agent with one coordinates the agents
@@ -67,6 +68,25 @@ export function workflowStepPipeline(authorTask: string | undefined, allowedAgen
     .map((mention) => mention.agent);
   const coordinatorAt = named.findIndex((agent) => (subAgents[agent]?.tools ?? []).some((tool) => FAN_OUT_TOOL_NAMES.has(tool)));
   return coordinatorAt === -1 ? named : named.slice(0, coordinatorAt + 1);
+}
+
+/**
+ * The agents of `pipeline` whose work a call returned. A failed delegation returned none. A task graph
+ * with one failed node is no success as a whole, and the work of the nodes it did complete stands: read
+ * as nothing returned, the step went on being told to start with the agent that had just run.
+ */
+export function workflowStepAgentsReturnedBy(
+  toolName: string,
+  result: { success: boolean; metadata?: Record<string, unknown> | undefined },
+  pipeline: readonly string[],
+): string[] {
+  if (toolName !== "run_task_graph") {
+    return result.success ? pipeline.filter((agent) => delegationRanAgent(toolName, result.metadata, agent)) : [];
+  }
+  const { completed, nodeRuns } = result.metadata ?? {};
+  if (!Array.isArray(completed) || nodeRuns === null || typeof nodeRuns !== "object") return [];
+  const done = Object.fromEntries(Object.entries(nodeRuns).filter(([nodeId]) => completed.includes(nodeId)));
+  return pipeline.filter((agent) => delegationRanAgent(toolName, { nodeRuns: done }, agent));
 }
 
 export interface WorkflowStepContinuationInput {
