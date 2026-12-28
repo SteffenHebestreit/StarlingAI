@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PRODUCT } from "../product/index.js";
 import type { Identity } from "../runtime/accounts.js";
+import { freeTestPort } from "./support/free-port.js";
 
 /**
  * GET /api/capability-gaps and GET /api/swarm/health hand no account another account's task text.
@@ -47,7 +48,7 @@ async function bootGateway(authEnabled: boolean) {
   tempDirs.push(tempDir);
   const configDir = join(tempDir, "config");
   mkdirSync(configDir, { recursive: true });
-  const port = 35_000 + Math.floor(Math.random() * 2_000);
+  const port = await freeTestPort();
   writeFileSync(join(configDir, "10-test.json"), JSON.stringify({
     gateway: { port, jwtSecret: "g".repeat(40) },
     workspacePath: tempDir,

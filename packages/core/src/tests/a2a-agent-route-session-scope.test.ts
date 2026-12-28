@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PRODUCT } from "../product/index.js";
 import type { SubAgentRunOptions } from "../agent/sub-agent.js";
+import { freeTestPort } from "./support/free-port.js";
 
 /**
  * A caller of the legacy A2A route cannot run its task in another account's session (found in
@@ -46,7 +47,7 @@ async function bootGateway(authEnabled: boolean) {
   tempDirs.push(tempDir);
   const configDir = join(tempDir, "config");
   mkdirSync(configDir, { recursive: true });
-  const port = 37_000 + Math.floor(Math.random() * 2_000);
+  const port = await freeTestPort();
   writeFileSync(join(configDir, "10-test.json"), JSON.stringify({
     gateway: { port, jwtSecret: "j".repeat(40) },
     workspacePath: tempDir,

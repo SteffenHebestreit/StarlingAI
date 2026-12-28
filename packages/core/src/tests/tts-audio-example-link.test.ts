@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PRODUCT } from "../product/index.js";
+import { freeTestPort } from "./support/free-port.js";
 
 function linkDir(target: string, at: string): void {
   try {
@@ -53,7 +54,7 @@ describe("POST /api/multimodal/tts", () => {
     });
     await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
     const upstreamPort = (upstream.address() as { port: number }).port;
-    const port = 26600 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     writeFileSync(configPath, JSON.stringify({
       workspacePath: ws,

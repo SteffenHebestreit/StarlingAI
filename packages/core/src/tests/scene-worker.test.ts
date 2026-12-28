@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import type { RunTurnOptions } from "../agent/turn-types.js";
 import { PRODUCT } from "../product/index.js";
 import { testAccount } from "./support/test-account.js";
+import { freeTestPort } from "./support/free-port.js";
 
 describe("scene job worker", () => {
   afterEach(async () => {
@@ -266,7 +267,7 @@ describe("scene job worker", () => {
 
   it("queues jobs via the gateway and supports cancellation", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-scene-cancel-"));
-    const port = 23000 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     writeFileSync(configPath, JSON.stringify({
@@ -427,7 +428,7 @@ describe("scene job worker", () => {
 
   it("executes webhook-authenticated scene jobs and persists completion audit events", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-scene-webhook-"));
-    const port = 23100 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     const auditLogPath = join(tempDir, PRODUCT.stateDirName, "audit.jsonl");
 

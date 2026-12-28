@@ -7,6 +7,7 @@ import WebSocket from "ws";
 import type { RunTurnOptions, TurnOutput } from "../agent/turn-types.js";
 import { PRODUCT } from "../product/index.js";
 import { testAccount } from "./support/test-account.js";
+import { freeTestPort } from "./support/free-port.js";
 
 // The browser view opens only for the owner of the browser session it names; that rule has its own
 // test (raw-surface-role-defaults.test.ts). Here the view is just one of the surfaces under test, so
@@ -295,7 +296,7 @@ describe("routes that take their token from a query string or a cookie", () => {
 
 describe("the gateway's WebSocket handshakes", () => {
   it("resolve the caller against the stores: the dashboard socket and the browser view", { timeout: 45_000 }, async () => {
-    const port = 19700 + Math.floor(Math.random() * 200);
+    const port = await freeTestPort();
     configure({ enabled: true, users: [root.record, alice.record] }, { port });
     const { createGateway } = await import("../gateway/index.js");
     const gateway = createGateway();

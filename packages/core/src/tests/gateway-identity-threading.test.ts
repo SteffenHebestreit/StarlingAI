@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import type { RunTurnOptions, TurnOutput } from "../agent/turn-types.js";
 import { PRODUCT } from "../product/index.js";
 import { testAccount } from "./support/test-account.js";
+import { freeTestPort } from "./support/free-port.js";
 
 /**
  * The entry points hand the caller on whole (S2): the account id travels with the username into
@@ -115,7 +116,7 @@ function configure(authEnabled: boolean, extra: Record<string, unknown> = {}): v
 
 describe("the gateway's /api routes", () => {
   it("resolve a signed-in account's files and runs by its id", { timeout: 60_000 }, async () => {
-    const port = 19900 + Math.floor(Math.random() * 90);
+    const port = await freeTestPort();
     configure(true, { gateway: { port } });
     // Alice's own file, and one under the bucket her username derives to (data from before ids).
     mkdirSync(join(workspace, "users", alice.id, "generated"), { recursive: true });

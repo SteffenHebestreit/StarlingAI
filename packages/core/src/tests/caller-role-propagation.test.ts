@@ -8,6 +8,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { SwarmState, ToolContext } from "../tools/registry.js";
 import { testAccount, testAccountId } from "./support/test-account.js";
 import { PRODUCT } from "../product/index.js";
+import { freeTestPort } from "./support/free-port.js";
 
 /**
  * THE CALLER'S ROLE REACHES EVERY RUN, AND AN EXTENSION CAN REFUSE A CALL BEFORE ANYONE IS ASKED TO
@@ -538,7 +539,7 @@ describe("the gateway's entries queue and run work with the caller's role", () =
   const WEBHOOK_KEY = "w".repeat(24);
 
   it("the legacy A2A route runs as the caller's role, and the scene and job run routes queue it", { timeout: 90_000 }, async () => {
-    const port = 41_000 + Math.floor(Math.random() * 2_000);
+    const port = await freeTestPort();
     const dir = deployment({
       gateway: { port, jwtSecret: "r".repeat(40), turnTimeoutMs: 30_000 },
       auth: { enabled: true, users: [VERA.record, OTTO.record, ADA.record] },
