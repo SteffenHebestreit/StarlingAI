@@ -1059,8 +1059,14 @@ function planStepsFailedThisCall(metadata: Record<string, unknown>): number {
   }).length;
 }
 
+/**
+ * What the turn owes after its delegations returned. `userCues: false` reads no question to the user
+ * into a result's wording (USER_INTERACTION_CUE_RE): a workflow step's turn passes it while agents its
+ * task names are still due.
+ */
 export function classifyPostOrchestrationDisposition(
   toolResultMessages: Array<LLMMessage & { metadata?: Record<string, unknown> }>,
+  options: { userCues?: boolean } = {},
 ): PostOrchestrationDisposition {
   // D2 (run e3cf6c22): a run_task_graph with failed/blocked nodes emits "Task graph finished with
   // incomplete status" (tool-result-format.ts) — the success-only "Task graph completed" match below
@@ -1167,7 +1173,7 @@ export function classifyPostOrchestrationDisposition(
       }
     }
 
-    if (USER_INTERACTION_CUE_RE.test(text)) {
+    if (options.userCues !== false && USER_INTERACTION_CUE_RE.test(text)) {
       return "ask_user";
     }
 
@@ -6004,7 +6010,19 @@ async function _runTurn(
     // When orchestration returns grounded evidence, inject a strong nudge
     // telling the model to synthesize NOW instead of re-delegating for the same data.
     {
-      const classifiedDisposition = classifyPostOrchestrationDisposition(toolResultMessages);
+      // A step's turn with agents its task names still due is not stopped for the user by a delegated
+      // report's wording ("please confirm", "clarify", "which one"): the next agent is due all the same,
+      // and a turn that needs the user asks with ask_user. Such a report refused the model its next
+      // delegation, so the agents after it never ran. With no agent left, the cue counts as before.
+      const stepAgentsDue = (getConfig().orchestration?.planDrivenContinuation ?? false) && remainingWorkflowStepAgents({
+        pipeline: workflowStepPipeline,
+        returned: workflowStepAgentsReturned,
+        executedDelegations: _turnDelegationCount + (workflowRunCompletedThisTurn ? 1 : 0),
+        delegationCap: getConfig().orchestration?.perTurnCaps?.["delegate_to_agent"] ?? 5,
+        lastDelegationSucceeded: maskedDelegatedRuns.length === 0,
+      }).length > 0;
+      const dispositionOptions = { userCues: !stepAgentsDue };
+      const classifiedDisposition = classifyPostOrchestrationDisposition(toolResultMessages, dispositionOptions);
       // A plan step or a workflow step whose run masked figures is recorded as failed, so nothing
       // builds on it (tools/plan-executor.ts, tools/workflow-catalog.ts), and the plan reads as a
       // failure here. What the turn owes the user then is the honest account a masked
@@ -6018,6 +6036,7 @@ async function _runTurn(
         && maskedDelegatedRuns.length > 0
         && classifyPostOrchestrationDisposition(
           toolResultMessages.filter((message) => !failureIsOnlyMaskedRuns(message.metadata ?? {})),
+          dispositionOptions,
         ) !== "failure"
         ? "synthesize"
         : classifiedDisposition;

@@ -131,7 +131,8 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function loadModules() {
+/** What a delegation to `agentName` returns where `outputs` names it, and the sourced findings otherwise. */
+async function loadModules(outputs: Readonly<Record<string, string>> = {}) {
   const written = writeTempConfig();
   tempDir = written.tempDir;
   process.env["SAI_CONFIG_PATH"] = written.configPath;
@@ -156,7 +157,7 @@ async function loadModules() {
       delegated.push(agentName);
       return {
         success: true,
-        output: `${agentName} returned the sourced findings: founded 1987, 146 employees, warehouses Nordhafen, Südtal and Westmark.`,
+        output: outputs[agentName] ?? `${agentName} returned the sourced findings: founded 1987, 146 employees, warehouses Nordhafen, Südtal and Westmark.`,
         metadata: { delegationOutcome: "success", delegationSucceeded: true, agentName },
       };
     },
@@ -282,6 +283,46 @@ describe("a scene or job step's turn runs the agents its task names, in the task
     expect(directives.map(directiveKind)).toEqual(["continue", "continue", "synthesis"]);
     expect(directives[0]).toContain("evidence_analyst, summarizer");
     expect(result.output).toContain("Brief: founded 1987");
+  });
+
+  describe("a report that reads like a question to the user", () => {
+    const report = (agent: string): string => `${agent} weighed the findings. Please confirm whether the brief should name both employee counts; one source says 146, the other 151.`;
+    const askedForTheUser = (): boolean => streamMock.mock.calls.some((call) => (call[0] as LLMMessage[])
+      .some((message) => typeof message.content === "string" && message.content.startsWith("[USER RESPONSE REQUIRED]")));
+    const runScene = async (outputs: Record<string, string>) => {
+      const modules = await loadModules(outputs);
+      const directives = scriptDirectiveFollowingModel("researcher");
+      const result = await modules.registry.getTool("run_workflow")!.execute(
+        { name: "sourced_brief", workflowType: "scene", params: { topic: "service charges" } },
+        { sessionId: "chat-pipeline-cue", workspacePath: modules.workspacePath },
+      );
+      return { result, delegated: modules.delegated, directives };
+    };
+
+    it("does not stop a step whose agents are still due", async () => {
+      const { result, delegated, directives } = await runScene({ evidence_analyst: report("evidence_analyst") });
+      expect(result.success).toBe(true);
+      expect(delegated).toEqual(PIPELINE);
+      expect(directives.map(directiveKind)).toEqual(["continue", "continue", "synthesis"]);
+      expect(askedForTheUser()).toBe(false);
+    });
+
+    it("counts as before once no agent is left", async () => {
+      const { delegated } = await runScene({ summarizer: report("summarizer") });
+      expect(delegated).toEqual(PIPELINE);
+      expect(askedForTheUser()).toBe(true);
+    });
+
+    it("counts as before on a chat turn, which is no step", async () => {
+      const { runtime, session, delegated, workspacePath } = await loadModules({ researcher: report("researcher") });
+      scriptDirectiveFollowingModel("researcher");
+      await runtime.runTurn({
+        session: new session.AgentSession({ channel: "test", workspacePath, systemPrompt: "test" }),
+        userMessage: "Use researcher for the sources, evidence_analyst to weigh them, and summarizer to write the brief.",
+      });
+      expect(delegated).toEqual(["researcher"]);
+      expect(askedForTheUser()).toBe(true);
+    });
   });
 
   it("job: the step's turn does the same", async () => {
