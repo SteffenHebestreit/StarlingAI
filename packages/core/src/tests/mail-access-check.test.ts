@@ -13,27 +13,40 @@ const RESET_LINK = "https://example.org/account/reset?token=Zq8vT2kLmN4pR7sX";
 /**
  * The routing-tier model, played by a stand-in that answers as a model would for these fixtures:
  * ACCESS for the code and the reset link, NONE for anything else. It sees only what the check
- * sends it, so a link the check failed to pass on is a NONE.
+ * sends it, so a link the check failed to pass on is a NONE. Asked for probabilities, it gives its
+ * answer as those of the two letters (or `access`, the probability itself), unless its server
+ * sends none.
  */
 const model = vi.hoisted(() => ({
   calls: [] as string[],
   active: 0,
   maxActive: 0,
   answer: undefined as undefined | ((user: string, signal?: AbortSignal) => Promise<string>),
+  access: undefined as undefined | number,
+  sendsProbabilities: true,
+  /** For each call, whether it asked for probabilities, and what it was asked. */
+  asked: [] as Array<{ letters: boolean; system: string }>,
+  provider: undefined as undefined | object,
 }));
 
 vi.mock("../agent/routing-tier-provider.js", () => ({
-  resolveRoutingTierProvider: () => ({
-    complete: async (messages: Array<{ role: string; content: string }>, _tools: unknown, signal?: AbortSignal) => {
+  // One provider for as long as the configuration stands, as in the gateway.
+  resolveRoutingTierProvider: () => (model.provider ??= {
+    complete: async (messages: Array<{ role: string; content: string }>, _tools: unknown, signal?: AbortSignal, options?: { logprobs?: boolean }) => {
       const user = messages.find((message) => message.role === "user")?.content ?? "";
+      const system = messages.find((message) => message.role === "system")?.content ?? "";
       model.calls.push(user);
+      model.asked.push({ letters: options?.logprobs === true, system });
       model.active += 1;
       model.maxActive = Math.max(model.maxActive, model.active);
       try {
         const content = model.answer
           ? await model.answer(user, signal)
           : (user.includes("482913") || user.includes("reset?token=") ? "ACCESS" : "NONE");
-        return { content, tool_calls: [] };
+        if (!options?.logprobs || !model.sendsProbabilities) return { content, tool_calls: [] };
+        const access = model.access ?? { ACCESS: 0.98, NONE: 0.02 }[content];
+        const top = access === undefined ? [["x", 0.6], ["y", 0.4]] as const : [["A", 1 - access], ["B", access]] as const;
+        return { content: "", tool_calls: [], logprobs: [{ token: top[0][0], logprob: 0, topLogprobs: top.map(([token, p]) => ({ token, logprob: Math.log(p) })) }] };
       } finally {
         model.active -= 1;
       }
@@ -146,6 +159,40 @@ describe("mail access check", () => {
     model.active = 0;
     model.maxActive = 0;
     model.answer = undefined;
+    model.access = undefined;
+    model.sendsProbabilities = true;
+    model.asked = [];
+    model.provider = undefined;
+  });
+
+  it("goes by which of the two answers is the likelier, not by a word drawn between them", async () => {
+    const { screenEmails, ACCESS_CHECK_QUESTION } = await import("../tools/mail-access-check.js");
+    const email = { from: "a@example.com", subject: "Invoice 1187", text: "412.50 EUR, due on 10 January." };
+    // Its written word says the opposite each time: nobody reads it.
+    for (const [access, word, verdict] of [[0.49, "ACCESS", "shown"], [0.51, "NONE", "access"]] as const) {
+      model.access = access;
+      model.answer = async () => word;
+      expect(await screenEmails([email])).toEqual([verdict]);
+    }
+    expect(model.asked).toHaveLength(2);
+    expect(model.asked.every(({ letters }) => letters)).toBe(true);
+    // "No" comes first (ACCESS_CHECK_QUESTION).
+    expect(Object.keys(ACCESS_CHECK_QUESTION.options)).toEqual(["none", "access"]);
+    expect(model.asked[0]!.system).toMatch(/\nA: No: [^\n]+\nB: Yes: /);
+  });
+
+  it("asks for the word where the server sends no probabilities, and for them no second time", async () => {
+    const { screenEmails, ACCESS_CHECK_SYSTEM } = await import("../tools/mail-access-check.js");
+    model.sendsProbabilities = false;
+    expect(await screenEmails([{ from: "a@example.com", subject: `Your code is ${CODE}`, text: "" }])).toEqual(["access"]);
+    expect(await screenEmails([{ from: "a@example.com", subject: "Invoice 1187", text: "" }])).toEqual(["shown"]);
+    expect(model.asked.map(({ letters }) => letters)).toEqual([true, false, false]);
+    expect(model.asked[1]!.system).toBe(ACCESS_CHECK_SYSTEM);
+    // Another server, another question.
+    model.provider = undefined;
+    model.sendsProbabilities = true;
+    expect(await screenEmails([{ from: "a@example.com", subject: "Invoice 1187", text: "" }])).toEqual(["shown"]);
+    expect(model.asked.at(-1)!.letters).toBe(true);
   });
 
   it("withholds a sign-in code email from a listing and from a read, keeps its envelope, and says why", async () => {
