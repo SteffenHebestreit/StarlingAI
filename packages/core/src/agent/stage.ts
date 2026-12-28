@@ -17,6 +17,7 @@ import { scanOutput } from "../guardrails/output.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { currentRequestContext } from "../runtime/request-context.js";
 import { isKnownAgentName } from "./directive-agent.js";
+import { localizedFixedText } from "./reply-language.js";
 import { stripDelegateRelayFrame } from "./runtime-evidence-dump.js";
 import { cellText, tableOfRows, tableOfText, withColumns, type StageTable } from "./stage-table.js";
 
@@ -210,11 +211,20 @@ const STAGE_ANSWER =
   + "This is no chat. The person sees your answer as one caption, or hears it, beside a stage. "
   + "Answer in one to three short sentences, the result first, with no heading, list, table or link, and with nothing below them.";
 
-/** Whether this turn's answer is a caption beside a stage. What a specialist wrote is then never the answer in its place. */
+/** Whether this turn's answer is a caption beside a stage. What a specialist wrote is then never the answer in its place (inPlaceOfAnswer). */
 export const besideStage = (): boolean => currentRequestContext()?.stage !== undefined;
 
 /** The length below which an answer counts as none, an apology most likely. Beside a stage every answer is a sentence or two. */
 export const shortestAnswer = (elsewhere: number): number => (besideStage() ? 1 : elsewhere);
+
+/** What the runtime sends where no model wrote an answer: what was found. Beside a stage that is no caption, and a sentence says how to see it. */
+export function inPlaceOfAnswer(found: string): string {
+  if (!besideStage()) return found;
+  return localizedFixedText({
+    de: "Der Lauf endete, bevor eine Antwort geschrieben war. Was er gefunden hat, kannst du dir zeigen lassen.",
+    en: "The run ended before an answer was written. You can ask to see what it found.",
+  });
+}
 
 /** How a forced synthesis answers on a stage: it has no tools left to show anything with. */
 export function stageAnswerGuidance(stage: Stage | undefined): string {

@@ -1,6 +1,7 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import JSON5 from "json5";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Stage, StageResults } from "../agent/stage.js";
 
@@ -67,9 +68,9 @@ async function* answer(text: string) {
   yield { type: "text_delta", content: text };
   yield { type: "done", finishReason: "stop", usage };
 }
-async function* delegate() {
+async function* delegate(task = "Read when the bus to Moosgrund leaves.") {
   yield { type: "tool_call_start", toolCallId: "call_1", toolName: "delegate_to_agent" };
-  yield { type: "tool_call_delta", toolCallId: "call_1", argumentsDelta: JSON.stringify({ agentName: "timetable_reader", task: "Read when the bus to Moosgrund leaves." }) };
+  yield { type: "tool_call_delta", toolCallId: "call_1", argumentsDelta: JSON.stringify({ agentName: "timetable_reader", task }) };
   yield { type: "done", finishReason: "tool_calls", usage };
 }
 async function* write() {
@@ -83,12 +84,16 @@ async function* show(title: string, args: Record<string, unknown>) {
   yield { type: "done", finishReason: "tool_calls", usage };
 }
 
-async function loadRuntime() {
+/** What this repository ships, where some of the rules on answers are on that are off by default. */
+const SHIPPED = (JSON5.parse(readFileSync(new URL("../../../../config/gateway/40-orchestration.jsonc", import.meta.url), "utf8")) as { orchestration: Record<string, unknown> }).orchestration;
+
+async function loadRuntime(orchestration: Record<string, unknown> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "sai-stage-turn-"));
   writeFileSync(join(dir, "starlingai.json"), JSON.stringify({
     workspacePath: dir,
     agents: { mainAssistant: { toolMode: "orchestration_only" } },
     subAgents: { timetable_reader: { description: "Reads timetables.", systemPrompt: "You read timetables.", tools: [], maxIterations: 2 } },
+    orchestration,
   }), "utf8");
   process.env["SAI_CONFIG_PATH"] = join(dir, "starlingai.json");
   vi.resetModules();
@@ -244,6 +249,73 @@ describe("a turn with a stage", () => {
     expect(await guarded(dump, { stage })).toEqual({ response: "At ten past nine.", asked: 1 });
     // In a chat both count as too little.
     expect((await guarded(CAPTION, {})).response).toContain("Stop 20 of the line");
+  });
+
+  // Every rule that sends what a specialist found where the answer is missing or looks like none, one by one.
+  describe.each([["with the settings as shipped", SHIPPED], ["with the settings' defaults", {}]])("%s", (_, orchestration) => {
+    const PARTIAL = `<final_answer status="partial">\n${TIMETABLE}\n</final_answer>`;
+    const SHORT = "The first stop is reached at ten past nine.";
+    const CANNOT = "I can't tell you when it leaves on Sundays, the timetable only has the weekdays.";
+    // In the language of the installation: the question is too short to tell its own by.
+    const NOT_WRITTEN = "Der Lauf endete, bevor eine Antwort geschrieben war. Was er gefunden hat, kannst du dir zeigen lassen.";
+    const shown = (call: number) => (call === 1 ? delegate() : call === 2 ? show("Stops", { kind: "output", source: "r1" }) : answer(SHORT));
+    const goesOnShowing = (call: number) => (call === 1 ? delegate() : show(`Part ${call}`, { kind: "statement", text: `Stop ${call}.` }));
+
+    it.each([
+      // As shipped, the answer is asked for again, to say what is missing.
+      ["after a specialist got only part of it", { says: PARTIAL, stream: shown, caption: CANNOT }, orchestration["failedResearchHonestyBackstop"] ? CANNOT : SHORT],
+      ["when nothing comes of asking again", { says: PARTIAL, stream: shown, caption: "" }, SHORT],
+      ["that begins with what it cannot say", { says: TIMETABLE, stream: goesOnShowing, caption: CANNOT }, CANNOT],
+      ["or says that there is none", { says: TIMETABLE, stream: goesOnShowing, caption: "" }, NOT_WRITTEN],
+      ["after the model broke off", { says: TIMETABLE, stream: (call: number) => { if (call > 1) throw new Error("socket hang up"); return delegate(); }, caption: "" }, NOT_WRITTEN],
+    ])("answers in the assistant's own sentence %s", async (_name, { says, stream, caption }, expected) => {
+      const { session, runTurn, stage } = await loadRuntime(orchestration);
+      specialist.says = says;
+      script.caption = caption;
+      script.stream = stream;
+      const { response } = await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+      expect(response).toBe(expected);
+      expect(script.streamed).toBeLessThan(10);
+    });
+
+    /** Its results name a next step, and so do not end the delegating by themselves. */
+    const stillAtIt = async (metadata: object = {}) => {
+      const { registerTool } = await import("../tools/registry.js");
+      const tasks: string[] = [];
+      registerTool({
+        name: "delegate_to_agent", description: "Delegate to a specialist.", parameters: { type: "object", properties: {} },
+        execute: async (args: Record<string, unknown>) => {
+          tasks.push(`${String(args["task"])}\n${String(args["context"] ?? "")}`);
+          return { success: true, output: `${TIMETABLE}\n\nNext step: read the timetable of the way back before deciding whether to stop here.`, metadata: { agentName: "timetable_reader", ...metadata } };
+        },
+      });
+      return tasks;
+    };
+
+    it.each([
+      ["the same task again", () => delegate(), {}],
+      ["the same task in other words", (call: number) => delegate(`Read the timetable, attempt ${call}.`), { reused: true }],
+      ["one task after another", (call: number) => delegate(`Read stop ${call} of the timetable.`), {}],
+    ])("answers in the assistant's own sentence after %s", async (_name, stream, metadata) => {
+      const { session, runTurn, stage } = await loadRuntime(orchestration);
+      const tasks = await stillAtIt(metadata);
+      script.caption = SHORT;
+      script.stream = stream;
+      const { response } = await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+      expect(response).toBe(SHORT);
+      expect(tasks.length).toBeLessThanOrEqual(5);
+      expect(script.streamed).toBeLessThan(10);
+    });
+
+    it("has a file built from what was found, not from the one sentence about it", async () => {
+      const { session, runTurn, stage } = await loadRuntime(orchestration);
+      const tasks = await stillAtIt();
+      script.caption = SHORT;
+      script.stream = (call) => delegate(`Read stop ${call} of the timetable.`);
+      const wanted = "Create an HTML page with the timetable of the bus to Moosgrund.";
+      await runTurn({ session, userMessage: wanted, userWords: wanted, stage });
+      expect(tasks.find((task) => task.startsWith("BUILD TASK"))).toContain("Stop 20 of the line");
+    });
   });
 
   it("says that nothing was done where another call was turned away as well", async () => {

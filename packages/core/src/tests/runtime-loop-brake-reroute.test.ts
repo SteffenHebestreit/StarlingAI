@@ -238,6 +238,23 @@ describe("a zero-delegation orchestration turn stopped by a loop brake", () => {
     expect(completeMock.mock.calls.some(([messages]) => JSON.stringify(messages).includes("tool-call limit"))).toBe(false);
   });
 
+  it("beside a stage, has the assistant answer from it in a sentence of its own", async () => {
+    const usual = completeMock.getMockImplementation()!;
+    const list = Array.from({ length: 20 }, (_, at) => `- Zeile ${at + 1} der Datei wurde gelesen und nicht geändert.`).join("\n");
+    for (const [written, response] of [["Die Datei gibt es nicht.", "Die Datei gibt es nicht."], ["", expect.stringMatching(/^Der Lauf endete, bevor eine Antwort geschrieben war\.[^\n]*$/)]] as const) {
+      const { session, runTurn } = await load({ specialistAnswer: list });
+      const { Stage } = await import("../agent/stage.js");
+      delegations.length = 0;
+      completeMock.mockImplementation(async () => ({ content: written, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" }));
+      scriptLoopingModel();
+      const result = await runTurn({ session, userMessage: REQUEST, stage: new Stage() });
+      expect(delegations).toEqual([{ task: REQUEST }]);
+      expect(result.response).toEqual(response);
+      expect(JSON.stringify(completeMock.mock.lastCall)).toContain("Zeile 20 der Datei");
+    }
+    completeMock.mockImplementation(usual);
+  });
+
   it("ships the specialist's short answer over what the looping model narrated beside its calls", async () => {
     const { session, runTurn } = await load();
     scriptLoopingModel(undefined, { narration: NARRATION });

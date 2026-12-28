@@ -501,7 +501,6 @@ import {
   sharedFindingsByTurn,
   getSharedFactsEvidenceForFinalSynthesis,
   formatRecoveryEvidenceForFinalUser,
-  buildRecoveryEvidenceUserMessage,
   buildResearchGatheredFallback,
   formatSourceSensitiveEvidenceBackstop,
   looksLikeWeakRecoveryEvidence,
@@ -792,10 +791,12 @@ function looksLikeUnderpoweredSynthesis(
   if (synthesized === null) return true;
   const trimmed = synthesized.trim();
   if (trimmed.length === 0) return true;
+  // A caption is short, also where it says what could not be found out.
+  if (besideStage()) return looksLikeGenericNoUsableReply(trimmed);
   // 300 chars is roughly two paragraphs of substantive text — anything
   // shorter for a turn that did real tool work is almost certainly an
   // apology, an empty acknowledgement, or a refusal.
-  if (trimmed.length < shortestAnswer(300) && !opts.shortByDesign) return true;
+  if (trimmed.length < 300 && !opts.shortByDesign) return true;
   if (looksLikeGenericNoUsableReply(trimmed)) return true;
   // Refusal / apology shapes that don't carry information.
   if (/^(?:i\s+(?:am\s+)?(?:sorry|unable|can(?:not|'?t)|wasn'?t\s+able)|sorry,\s+i)\b/i.test(trimmed)
@@ -5249,7 +5250,8 @@ async function _runTurn(
         const limitMessage = `Error: Tool '${tc.name}' call limit (${perTurnToolLimit}) reached for this turn. Stop calling this tool and synthesize your findings or ask the user for the missing information directly.`;
         if (opts.onToolResult) opts.onToolResult(tc.id, tc.name, limitMessage);
 
-        if (tc.name === "delegate_to_agent") {
+        // Beside a stage it is told to stop like the caller of any other tool, and writes its answer itself.
+        if (tc.name === "delegate_to_agent" && !opts.stage) {
           const finalResponse = buildDelegationLoopResponse(session, _lastToolResultByName.get(tc.name) ?? "", "limit");
           persistAssistantTurnState(session, finalResponse, getTurnSwarmState());
 
@@ -5782,6 +5784,7 @@ async function _runTurn(
       // misses (because each paraphrase mutates the args).
       if (
         tc.name === "delegate_to_agent"
+        && !opts.stage
         && result.success
         && (result.metadata as { reused?: unknown } | undefined)?.reused === true
       ) {
@@ -5862,7 +5865,7 @@ async function _runTurn(
             { sessionId: session.id, severity: "warn" },
           );
 
-          if (tc.name === "delegate_to_agent") {
+          if (tc.name === "delegate_to_agent" && !opts.stage) {
             const finalResponse = buildDelegationLoopResponse(session, result.output, "identical-output");
             persistAssistantTurnState(session, finalResponse, getTurnSwarmState());
 
@@ -6626,9 +6629,7 @@ async function _runTurn(
   // preamble before it becomes the final answer. The same evidence is the fallback of a synthesis
   // asked first (SYNTHESIS_FIRST_GIVE_UP_REASONS) that brought no answer.
   const fallbackMsg = (terminalEvidenceAnswers && terminalEvidenceBackstop)
-    ? (looksLikeRawSharedFactsDump(terminalEvidenceBackstop.evidence)
-        ? buildRecoveryEvidenceUserMessage(terminalEvidenceBackstop.evidence)
-        : terminalEvidenceBackstop.evidence)
+    ? formatRecoveryEvidenceForFinalUser(terminalEvidenceBackstop.evidence)
     : terminalFinishReason === "max_tool_iterations" || LOOP_BRAKE_FINISH_REASONS.includes(terminalFinishReason)
       ? "I've gathered partial results but reached the tool-call limit. Please review the tool outputs above for details."
       : resolveEmptyAssistantResponseFallback("", "", session);
@@ -6715,9 +6716,8 @@ async function _runTurn(
     }, { sessionId: session.id, severity: "warn" });
   }
   const evidenceForUserDisplay = terminalEvidenceBackstop
-    && looksLikeRawSharedFactsDump(terminalEvidenceBackstop.evidence)
-    ? buildRecoveryEvidenceUserMessage(terminalEvidenceBackstop.evidence)
-    : terminalEvidenceBackstop?.evidence;
+    ? formatRecoveryEvidenceForFinalUser(terminalEvidenceBackstop.evidence)
+    : undefined;
   const finalCandidate = useEvidenceOverSynthesis && evidenceForUserDisplay
     ? evidenceForUserDisplay
     : useSuppressedTextOverSynthesis && lastSuppressedAssistantText !== null
@@ -6763,8 +6763,9 @@ async function _runTurn(
     // do NOT land in the parent's shared-facts store (audit 9b5196ad: bestAutoMatchScore 0.25
     // → ephemeral → terminalSharedFactsEvidence empty → the build gate was starved and the app
     // never got built), yet the facts ARE in the assembled answer. Build from that.
-    const buildContext = curatedForBuild
-      ?? (evidenceBackstopMsg && !looksLikeRawToolEvidenceDump(evidenceBackstopMsg) ? evidenceBackstopMsg : "");
+    // Beside a stage the answer is one sentence: there the evidence itself.
+    const assembled = besideStage() ? terminalEvidenceBackstop?.evidence : evidenceBackstopMsg;
+    const buildContext = curatedForBuild ?? (assembled && !looksLikeRawToolEvidenceDump(assembled) ? assembled : "");
     const hasResearchBackedFacts = !!curatedForBuild && (terminalSharedFactsEvidence?.itemCount ?? 0) >= 3;
     // An interactive/served APP MUST end as a real file. Build it whenever we have ANY non-dump
     // context to build from — do NOT require curated shared facts (gated by finalResponseQaGate).

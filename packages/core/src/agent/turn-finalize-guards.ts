@@ -438,7 +438,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
       const finalResponseTransparent = looksLikeTransparentIncompleteReport(finalResponse);
       if (!finalResponseAnchored || !finalResponseTransparent) {
         finalResponse = await synthesizeSourceSensitiveEvidenceBackstop(session, provider, signal, recoveryEvidence.evidence)
-          ?? formatSourceSensitiveEvidenceBackstop(recoveryEvidence.evidence);
+          ?? (besideStage() && finalResponse.trim() ? finalResponse : formatSourceSensitiveEvidenceBackstop(recoveryEvidence.evidence));
         logAudit("guardrail_flagged", {
           type: "source_sensitive_failed_delegation_evidence_backstop",
           evidenceLength: recoveryEvidence.evidence.length,

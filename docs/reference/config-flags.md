@@ -21,7 +21,7 @@ Every public schema field, where it is declared, and how many production files r
 | `after` | packages/core/src/config/schema.ts:1805 | 415 |
 | `agents` | packages/core/src/config/schema.ts:1793 | 229 |
 | `alertmanager` | packages/core/src/config/schema.ts:1393 | 2 |
-| `all` | packages/core/src/config/schema.ts:1564 | 428 |
+| `all` | packages/core/src/config/schema.ts:1564 | 429 |
 | `allowedAgents` | packages/core/src/config/schema.ts:1584 | 32 |
 | `allowedPrivateHosts` | packages/core/src/config/schema.ts:1527 | 5 |
 | `allowedUserIds` | packages/core/src/config/schemas/channels.ts:11 | 6 |
@@ -158,7 +158,7 @@ Every public schema field, where it is declared, and how many production files r
 | `detectWriteChurnOverwrite` | packages/core/src/config/schemas/orchestration.ts:481 | 2 |
 | `deviceGroups` | packages/core/src/config/schemas/multimodal.ts:133 | 1 |
 | `digest` | packages/core/src/config/schema.ts:2395 | 80 |
-| `dir` | packages/core/src/config/schema.ts:2384 | 75 |
+| `dir` | packages/core/src/config/schema.ts:2384 | 76 |
 | `disabled` | packages/core/src/config/schema.ts:1052 | 130 |
 | `disabledGroups` | packages/core/src/config/schema.ts:2413 | 3 |
 | `disabledTools` | packages/core/src/config/schema.ts:2415 | 4 |
@@ -266,7 +266,7 @@ Every public schema field, where it is declared, and how many production files r
 | `labeledAt` | packages/core/src/config/schema.ts:1146 | 1 |
 | `labeledBy` | packages/core/src/config/schema.ts:1145 | 1 |
 | `landscape` | packages/core/src/config/schemas/multimodal.ts:333 | 4 |
-| `language` | packages/core/src/config/schemas/multimodal.ts:42 | 166 |
+| `language` | packages/core/src/config/schemas/multimodal.ts:42 | 167 |
 | `layaFirstMs` | packages/core/src/config/schemas/decisions.ts:71 | 3 |
 | `leanContextInjection` | packages/core/src/config/schema.ts:2198 | 3 |
 | `leanSynthesisPrompt` | packages/core/src/config/schemas/orchestration.ts:332 | 2 |
