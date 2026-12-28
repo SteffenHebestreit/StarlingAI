@@ -300,7 +300,7 @@
     <div
       v-if="lightboxUrl"
       ref="lightboxEl"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="Image preview"
@@ -321,7 +321,7 @@
     <div
       v-if="artifactPreview"
       ref="artifactPreviewEl"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       :aria-label="`Artifact preview: ${artifactPreview.title}`"

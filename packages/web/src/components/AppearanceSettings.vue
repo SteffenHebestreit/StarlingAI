@@ -13,7 +13,7 @@
           class="flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition"
           :class="preset.id === activePresetId
             ? 'border-purple-400/40 bg-purple-500/12'
-            : 'border-white/10 bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.06]'"
+            : 'border-white/10 bg-white/3 hover:border-white/20 hover:bg-white/6'"
           :aria-pressed="preset.id === activePresetId"
           @click="theme.applyPreset(preset.id)"
         >
@@ -45,7 +45,7 @@
           class="flex items-center gap-2 rounded-full border px-3 py-1.5 transition"
           :class="p.id === theme.palette
             ? 'border-purple-400/40 bg-purple-500/12 text-gray-100'
-            : 'border-white/10 bg-white/[0.03] text-gray-300 hover:border-white/20 hover:bg-white/[0.06]'"
+            : 'border-white/10 bg-white/3 text-gray-300 hover:border-white/20 hover:bg-white/6'"
           :aria-pressed="p.id === theme.palette"
           @click="theme.applyPalette(p.id)"
         >
@@ -73,7 +73,7 @@
           class="flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition"
           :class="t.id === theme.typeface
             ? 'border-purple-400/40 bg-purple-500/12'
-            : 'border-white/10 bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.06]'"
+            : 'border-white/10 bg-white/3 hover:border-white/20 hover:bg-white/6'"
           :aria-pressed="t.id === theme.typeface"
           @click="theme.applyTypeface(t.id)"
         >

@@ -1,11 +1,11 @@
 <template>
   <Teleport to="body">
     <div class="fixed inset-0 z-modal flex items-center justify-center p-4">
-      <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="onBackdropClick" />
+      <div class="absolute inset-0 bg-black/60 backdrop-blur-xs" @click="onBackdropClick" />
 
       <div
         ref="dialogEl"
-        class="relative z-[1] w-full max-w-lg overflow-hidden rounded-2xl border border-white/10 bg-gray-950/95 shadow-2xl shadow-black/50 outline-none"
+        class="relative z-1 w-full max-w-lg overflow-hidden rounded-2xl border border-white/10 bg-gray-950/95 shadow-2xl shadow-black/50 outline-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="model-connect-title"
@@ -82,7 +82,7 @@
                     autocomplete="off"
                     spellcheck="false"
                     placeholder="code#state"
-                    class="mt-1 w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 font-mono text-[12px] text-gray-100 outline-none transition focus:border-orange-400/40"
+                    class="mt-1 w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 font-mono text-[12px] text-gray-100 outline-hidden transition focus:border-orange-400/40"
                     :disabled="!started || store.oauthBusy"
                     @keyup.enter="complete"
                   />
@@ -137,7 +137,7 @@
               <select
                 id="model-connect-model"
                 v-model="selectedModel"
-                class="min-w-0 flex-1 rounded-lg border border-white/10 bg-gray-900 px-2.5 py-2 text-[12px] text-gray-100 outline-none transition focus:border-orange-400/40"
+                class="min-w-0 flex-1 rounded-lg border border-white/10 bg-gray-900 px-2.5 py-2 text-[12px] text-gray-100 outline-hidden transition focus:border-orange-400/40"
                 :disabled="store.modelSaving"
               >
                 <option v-for="choice in store.anthropicModelChoices" :key="choice.id" :value="choice.id">
@@ -161,7 +161,7 @@
               spellcheck="false"
               placeholder="claude-…"
               aria-label="Custom model id"
-              class="mt-2 w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 font-mono text-[12px] text-gray-100 outline-none transition focus:border-orange-400/40"
+              class="mt-2 w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 font-mono text-[12px] text-gray-100 outline-hidden transition focus:border-orange-400/40"
               :disabled="store.modelSaving"
             />
             <p class="mt-1.5 text-[11px] text-gray-500">

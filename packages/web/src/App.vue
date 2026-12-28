@@ -49,7 +49,7 @@
             class="h-9 w-9 shrink-0 object-contain drop-shadow-[0_8px_18px_rgba(34,211,238,0.22)]"
           />
           <div class="flex flex-col leading-none min-w-0">
-            <span class="font-display font-semibold text-base bg-gradient-to-r from-cyan-300 via-sky-300 to-violet-300 bg-clip-text text-transparent tracking-wide">
+            <span class="font-display font-semibold text-base bg-linear-to-r/srgb from-cyan-300 via-sky-300 to-violet-300 bg-clip-text text-transparent tracking-wide">
               {{ product.name }}
             </span>
             <span class="hidden sm:inline font-label text-[10px] uppercase tracking-[0.18em] text-cyan-200/70 mt-1">
@@ -121,7 +121,7 @@
                <body> so it escapes the header's stacking context — otherwise
                the chat content paints over it. -->
           <Teleport to="body">
-          <div v-if="navOpen" class="fixed inset-0 z-[225]" @click="navOpen = false" />
+          <div v-if="navOpen" class="fixed inset-0 z-225" @click="navOpen = false" />
           <Transition name="hud-pop">
           <div v-if="navOpen" ref="navPanelRef" class="app-nav-panel" :style="navPanelStyle">
             <div class="app-nav-panel__meta">
@@ -379,7 +379,7 @@
       v-if="!bareLayout"
       name="toast"
       tag="div"
-      class="pointer-events-none fixed right-4 top-[4.5rem] z-toast flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-3"
+      class="pointer-events-none fixed right-4 top-18 z-toast flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-3"
       :style="toastStackStyle"
     >
       <section
@@ -405,7 +405,7 @@
                 Dismiss
               </button>
             </div>
-            <p class="mt-2 max-h-60 overflow-y-auto whitespace-pre-line break-words text-sm leading-5 text-gray-300">{{ item.message }}</p>
+            <p class="mt-2 max-h-60 overflow-y-auto whitespace-pre-line wrap-break-word text-sm leading-5 text-gray-300">{{ item.message }}</p>
             <div class="mt-3 flex items-center justify-between gap-3 text-[11px] text-gray-500">
               <span>{{ formatNotificationTime(item.createdAt) }}</span>
               <!-- A toast that brings its own button (the update notice's Reload). -->
@@ -468,7 +468,7 @@
     <Teleport to="body">
       <div
         v-if="!bareLayout && themeOpen"
-        class="fixed inset-0 z-modal flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        class="fixed inset-0 z-modal flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
         @click.self="closeTheme"
       >
         <div

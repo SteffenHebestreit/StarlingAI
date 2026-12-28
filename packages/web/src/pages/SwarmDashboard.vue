@@ -60,7 +60,7 @@
             <div v-for="gap in health.capabilityGaps" :key="gap.id"
               class="rounded-lg p-3 text-xs border border-purple-500/20 bg-purple-900/10">
               <div class="flex justify-between items-start mb-1">
-                <span :class="['px-1.5 py-0.5 rounded text-[10px] font-bold', gapStatusClass(gap.status)]">
+                <span :class="['px-1.5 py-0.5 rounded-sm text-[10px] font-bold', gapStatusClass(gap.status)]">
                   {{ gap.status }}
                 </span>
                 <span class="text-gray-400">{{ gap.failureCount }} failure{{ gap.failureCount !== 1 ? 's' : '' }}</span>
@@ -119,7 +119,7 @@
               class="rounded-lg p-3 text-xs border border-green-500/20 bg-green-900/10">
               <div class="flex justify-between items-start mb-1">
                 <span class="font-mono text-green-300">{{ cand.fullName }}</span>
-                <span :class="['px-1.5 py-0.5 rounded text-[10px] font-bold', promotionStatusClass(cand.status)]">
+                <span :class="['px-1.5 py-0.5 rounded-sm text-[10px] font-bold', promotionStatusClass(cand.status)]">
                   {{ cand.status }}
                 </span>
               </div>
@@ -151,7 +151,7 @@
           <div v-if="!health.dynamicToolStats.length" class="text-sm text-gray-500">{{ emptyCopy(healthLoaded, "No self-developed tools deployed.") }}</div>
           <div v-else class="space-y-1.5 max-h-64 overflow-y-auto pr-1">
             <div v-for="tool in health.dynamicToolStats" :key="tool.fullName"
-              class="flex items-center justify-between text-xs p-2 rounded bg-white/5">
+              class="flex items-center justify-between text-xs p-2 rounded-sm bg-white/5">
               <span class="font-mono text-purple-300 truncate max-w-[55%]">{{ tool.fullName }}</span>
               <div class="flex items-center gap-2 text-gray-400 shrink-0">
                 <span :title="callsText(tool)">
