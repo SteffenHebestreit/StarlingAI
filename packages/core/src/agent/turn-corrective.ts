@@ -26,6 +26,7 @@ import {
 import { sanitizeUserFacingAssistantResponse } from "./response-finalization.js";
 import { stripLeadingReasoningPreamble, looksLikeTruncatedCodeDeliverable } from "./deliverable-relay.js";
 import { looksLikeDegenerateRepetition } from "./text-dedup.js";
+import { shortestAnswer } from "./stage.js";
 import { EVIDENCE_SECTION_RE } from "./interrupted-delegation-evidence.js";
 import { stripDelegateRelayFrame } from "./runtime-evidence-dump.js";
 import { IN_REPLY_LANGUAGE, localizedFixedText } from "./reply-language.js";
@@ -322,9 +323,9 @@ export const runCorrectiveBuild = async (
   logAudit("guardrail_flagged", {
     type: "final_qa_corrective_build_synthesized",
     artifacts: paths.length,
-    synthesized: Boolean(candidate && candidate.trim().length >= MIN_SUBSTANTIVE_REPLY_CHARS),
+    synthesized: Boolean(candidate && candidate.trim().length >= shortestAnswer(MIN_SUBSTANTIVE_REPLY_CHARS)),
   }, { sessionId: session.id, channel: session.channel, severity: "warn" });
-  return candidate && candidate.trim().length >= MIN_SUBSTANTIVE_REPLY_CHARS
+  return candidate && candidate.trim().length >= shortestAnswer(MIN_SUBSTANTIVE_REPLY_CHARS)
     ? candidate
     : `Die angeforderte Datei wurde erstellt: ${paths.join(", ")}.\n\n(The requested file was built: ${paths.join(", ")}.)`;
 };

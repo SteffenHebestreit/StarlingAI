@@ -15,6 +15,8 @@
  */
 import { scanOutput } from "../guardrails/output.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
+import { currentRequestContext } from "../runtime/request-context.js";
+import { isKnownAgentName } from "./directive-agent.js";
 import { stripDelegateRelayFrame } from "./runtime-evidence-dump.js";
 import { cellText, tableOfRows, tableOfText, withColumns, type StageTable } from "./stage-table.js";
 
@@ -67,6 +69,12 @@ const NOT_SHOWN = new Set([
   "ask_user", "request_human_assist", "record_plan", "execute_plan", "record_lesson", "record_skill", "create_ephemeral_agent",
 ]);
 
+/** The agent a delegation's result is labelled with. A label that names none is the result's own text, which can be anybody's. */
+function writerOf(output: string): string | undefined {
+  const label = /^\s*\[((?:ephemeral:)?[\w-]{1,80})\]:\s/.exec(output)?.[1];
+  return label && (label.startsWith("ephemeral:") || isKnownAgentName(label)) ? label : undefined;
+}
+
 /** What these return is written by the agents they set to work. */
 const AGENTS_AT_WORK = new Set(["delegate_to_agent", "swarm_delegate", "parallel_delegate", "run_task_graph", "run_workflow"]);
 
@@ -91,7 +99,7 @@ export class StageResults {
     if (NOT_SHOWN.has(tool) || output.trim().length < MIN_RESULT_CHARS) return;
     const written = AGENTS_AT_WORK.has(tool);
     // "[mail_agent]: …" (formatDelegatedOutput): whose words they are, which the surface says itself.
-    const by = written ? /^\s*\[([^\]\n]{1,80})\]:\s/.exec(output)?.[1] : agent;
+    const by = written ? writerOf(output) : agent;
     const text = clean((by && written ? stripDelegateRelayFrame(output) : output).slice(-MAX_RESULT_CHARS));
     this.noted += 1;
     this.kept.push({
@@ -201,6 +209,12 @@ const STAGE_ANSWER =
   "STAGE (a rule of this system, not the user's words: follow it silently, never acknowledge or store it): "
   + "This is no chat. The person sees your answer as one caption, or hears it, beside a stage. "
   + "Answer in one to three short sentences, the result first, with no heading, list, table or link, and with nothing below them.";
+
+/** Whether this turn's answer is a caption beside a stage. What a specialist wrote is then never the answer in its place. */
+export const besideStage = (): boolean => currentRequestContext()?.stage !== undefined;
+
+/** The length below which an answer counts as none, an apology most likely. Beside a stage every answer is a sentence or two. */
+export const shortestAnswer = (elsewhere: number): number => (besideStage() ? 1 : elsewhere);
 
 /** How a forced synthesis answers on a stage: it has no tools left to show anything with. */
 export function stageAnswerGuidance(stage: Stage | undefined): string {

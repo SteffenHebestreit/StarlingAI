@@ -18,6 +18,8 @@ const specialist = vi.hoisted(() => ({ says: "The bus to Moosgrund leaves at nin
 const script = vi.hoisted(() => ({
   stream: undefined as undefined | ((call: number) => AsyncGenerator<unknown>),
   streamed: 0,
+  /** What the assistant answers without tools. */
+  caption: "At nine.",
   /** currentRequestContext of the module graph under test: this mock outlives vi.resetModules(). */
   context: undefined as undefined | (() => Seen | undefined),
 }));
@@ -32,7 +34,7 @@ vi.mock("../providers/index.js", async (importOriginal) => {
   };
   const complete = async (messages: Call["messages"], sent: Sent) => {
     record("complete", messages, sent);
-    return { content: script.context?.()?.agentName === "main" ? "At nine." : specialist.says, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" };
+    return { content: script.context?.()?.agentName === "main" ? script.caption : specialist.says, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" };
   };
   const provider = {
     checkHealth: async () => ({ healthy: true }),
@@ -68,6 +70,11 @@ async function* answer(text: string) {
 async function* delegate() {
   yield { type: "tool_call_start", toolCallId: "call_1", toolName: "delegate_to_agent" };
   yield { type: "tool_call_delta", toolCallId: "call_1", argumentsDelta: JSON.stringify({ agentName: "timetable_reader", task: "Read when the bus to Moosgrund leaves." }) };
+  yield { type: "done", finishReason: "tool_calls", usage };
+}
+async function* write() {
+  yield { type: "tool_call_start", toolCallId: "write_1", toolName: "write_file" };
+  yield { type: "tool_call_delta", toolCallId: "write_1", argumentsDelta: JSON.stringify({ path: "stops.txt", content: "A stop." }) };
   yield { type: "done", finishReason: "tool_calls", usage };
 }
 async function* show(title: string, args: Record<string, unknown>) {
@@ -108,6 +115,7 @@ beforeAll(async () => { await import("../agent/runtime.js"); }, 180_000);
 afterEach(async () => {
   calls.length = 0;
   script.streamed = 0;
+  script.caption = "At nine.";
   specialist.says = "The bus to Moosgrund leaves at nine.";
   delete process.env["SAI_CONFIG_PATH"];
   vi.resetModules();
@@ -115,6 +123,12 @@ afterEach(async () => {
 });
 
 const MESSAGE = "When does the bus to Moosgrund leave?";
+/** One good sentence, longer than what the rules on short answers leave alone anyway (enforceDelegateCoverage). */
+const CAPTION = "There are twenty stops on the line to Moosgrund, and the first one is reached at ten past nine.";
+const TIMETABLE = Array.from({ length: 20 }, (_, at) => `- Stop ${at + 1} of the line to Moosgrund is reached at ${at + 10} minutes past nine, on every weekday, from platform B of the station.`).join("\n");
+const withoutTools = () => calls.filter((call) => call.via === "complete" && call.agentName === "main");
+/** What the assistant was told at the end of its calls without tools. */
+const told = (): string => withoutTools().map((call) => text(call.messages.at(-1)!)).join("\n");
 
 describe("a turn with a stage", () => {
   it("offers its assistant the tool and says what can be shown, a specialist's answer as well, and offers the specialist neither", async () => {
@@ -172,11 +186,80 @@ describe("a turn with a stage", () => {
     ["what cannot be shown", { kind: "statement" }],
   ])("ends with the assistant's own sentence when it goes on showing %s, not with a specialist's text", async (_, args) => {
     const { session, runTurn, stage } = await loadRuntime();
-    specialist.says = Array.from({ length: 20 }, (_line, at) => `- Stop ${at + 1} of the line to Moosgrund is reached at ${at + 10} minutes past nine.`).join("\n");
+    specialist.says = TIMETABLE;
+    script.caption = CAPTION;
     script.stream = (call) => (call === 1 ? delegate() : show(`Part ${call}`, { ...args, ...("text" in args ? { text: `Stop ${call}.` } : {}) }));
     const { response } = await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
-    expect(response).toBe("At nine.");
+    expect(response).toBe(CAPTION);
+    expect(told()).toContain("Nothing more can be put on the stage");
     expect(script.streamed).toBeLessThan(10);
+  });
+
+  it("keeps the one sentence beside a long list, and asks for no answer with every line of it", async () => {
+    const { session, runTurn, stage } = await loadRuntime();
+    specialist.says = TIMETABLE;
+    script.caption = TIMETABLE;
+    script.stream = (call) => (call === 1 ? delegate() : call === 2 ? show("Stops", { kind: "output", source: "r1" }) : answer(CAPTION));
+    const { response } = await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+    expect(response).toBe(CAPTION);
+    expect(told()).toBe("");
+    expect(stage.withShown("")).toContain("Stop 20 of the line");
+  });
+
+  it("asks for that sentence when the assistant goes on delegating, and does not send the specialist's list", async () => {
+    const { session, runTurn, stage } = await loadRuntime();
+    specialist.says = TIMETABLE;
+    script.caption = CAPTION;
+    script.stream = () => delegate();
+    const { response } = await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+    expect(response).toBe(CAPTION);
+    // Once: that it is short is no reason to ask again.
+    expect(withoutTools()).toHaveLength(1);
+    expect(script.streamed).toBeLessThan(10);
+  });
+
+  it("lets a short answer stand after a forced synthesis, and takes a short one for a raw dump", async () => {
+    const { session, runTurn, runWithRequestContext, stage } = await loadRuntime();
+    specialist.says = TIMETABLE;
+    script.stream = (call) => (call === 1 ? delegate() : answer(CAPTION));
+    await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+    const [{ applyTerminalResponseGuards }, { classifyDeliverableIntent }] = await Promise.all([import("../agent/turn-finalize-guards.js"), import("../agent/deliverable-intent.js")]);
+    const guarded = async (rawResponse: string, context: object) => {
+      let asked = 0;
+      const response = await runWithRequestContext(context, () => applyTerminalResponseGuards({
+        signal: new AbortController().signal, session, provider: {}, userMessage: MESSAGE, toolContext: { sessionId: session.id, workspacePath: session.getWorkspacePath() },
+        deliverableIntent: classifyDeliverableIntent(MESSAGE), initialDynamicGuidance: null, rawResponse, iterationCount: 2, effectiveToolIterations: 2,
+        terminalFinishReason: "stop", toolCallsRequested: 1, turnStartedAtMs: Date.now(), currentTurnHasExecutableOrchestration: true, forcedSynthesisFired: true,
+        consecutiveDelegationFailures: 0, turnToolCallCounts: new Map([["delegate_to_agent", 1]]), turnShareFindingCount: 0, turnKnowledgeBaseSourceUrls: new Set<string>(),
+        workflowRunCompletedThisTurn: false, releasedWithoutResearchEvidence: false, autoResearchAnswer: null, outputScan: { safe: true, redacted: rawResponse },
+        getTurnDelegationCount: () => 1, getQaCorrectiveBuildUsed: () => false, incrementDelegationCount: () => undefined, guardrailEvents: [],
+        finalizeUserFacingAssistantResponse: async (raw: string) => raw, forceSynthesis: async () => { asked += 1; return "At ten past nine."; },
+        collectTurnArtifactAttachments: () => [], runQaDeliveryGate: async () => ({}), runDeliverableConsistencyGate: async () => ({}),
+        runCorrectiveBuild: async () => null, runCorrectiveReroute: async () => null, logWarn: () => undefined,
+      } as never));
+      return { response, asked };
+    };
+    expect(await guarded(CAPTION, { stage })).toEqual({ response: CAPTION, asked: 0 });
+    const dump = Array.from({ length: 6 }, (_, at) => `- auto_stop_${at}a${at}: "Stop ${at} is reached at ${at} past nine."`).join("\n");
+    expect(await guarded(dump, { stage })).toEqual({ response: "At ten past nine.", asked: 1 });
+    // In a chat both count as too little.
+    expect((await guarded(CAPTION, {})).response).toContain("Stop 20 of the line");
+  });
+
+  it("says that nothing was done where another call was turned away as well", async () => {
+    const { session, runTurn, stage } = await loadRuntime();
+    script.stream = (call) => (call === 1 ? write() : show("Stops", { kind: "statement" }));
+    await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+    expect(told()).toContain("NOTHING was created or changed");
+    expect(told()).not.toContain("Nothing more can be put on the stage");
+  });
+
+  it("does not speak of a stage in a chat, where the assistant only remembers the tool", async () => {
+    const { session, runTurn } = await loadRuntime();
+    script.stream = () => show("Stops", { kind: "statement", text: "A stop." });
+    await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE });
+    expect(told()).not.toBe("");
+    expect(told()).not.toContain("on the stage");
   });
 
   it("logs which surface it showed, not what stands on it", async () => {

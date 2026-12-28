@@ -175,7 +175,7 @@ export { buildModelVisibleToolResult } from "./tool-result-format.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { executionRecordLine, noExecutionCompleted, readExecutionRecord, readMaskedRuns, stripDelegatedRunRecord, unbackedFiguresMasked } from "./delegated-run-record.js";
 import { spokenTurnGuidance } from "./spoken-turn.js";
-import { auditedMetadata, stageAnswerGuidance, STAGE_TOOL } from "./stage.js";
+import { auditedMetadata, besideStage, shortestAnswer, stageAnswerGuidance, STAGE_TOOL } from "./stage.js";
 import { IN_REPLY_LANGUAGE, buildReplyLanguageRule, buildTurnReplyLanguageInstruction, defaultReplyLanguage, detectTurnUserLanguage, isFirstUserTurn, localizedFixedText } from "./reply-language.js";
 import { createTurnProgressReporter, followPersonWaits, modelPhraser, progressBridgeTargets, type TurnProgressFacts, type TurnProgressReporter } from "./turn-progress.js";
 import { agentNameIsCoordinator } from "./coordinator-agents.js";
@@ -795,7 +795,7 @@ function looksLikeUnderpoweredSynthesis(
   // 300 chars is roughly two paragraphs of substantive text — anything
   // shorter for a turn that did real tool work is almost certainly an
   // apology, an empty acknowledgement, or a refusal.
-  if (trimmed.length < 300 && !opts.shortByDesign) return true;
+  if (trimmed.length < shortestAnswer(300) && !opts.shortByDesign) return true;
   if (looksLikeGenericNoUsableReply(trimmed)) return true;
   // Refusal / apology shapes that don't carry information.
   if (/^(?:i\s+(?:am\s+)?(?:sorry|unable|can(?:not|'?t)|wasn'?t\s+able)|sorry,\s+i)\b/i.test(trimmed)
@@ -820,6 +820,8 @@ export async function enforceDelegateCoverage(
   // the length of the evidence, a correct reply naming the four error codes asked for and the job's
   // three files was rewritten "for every item", and the job's whole answer shipped in its place.
   if (collectTurnArtifactAttachments(session).length > 0) return finalResponse;
+  // A caption lists nothing: the list is on the stage, or was not what the person asked for.
+  if (besideStage()) return finalResponse;
 
   // Coverage is about THIS turn's delegated evidence only — never a prior
   // turn's deliverable (which would otherwise win the richness score).
@@ -2589,6 +2591,8 @@ async function _runTurn(
   const TOOL_STREAK_THRESHOLD = 3;
   // Consecutive iterations where every tool call was blocked (per-turn limit / not-allowed).
   let _consecutiveFullyBlockedIterations = 0;
+  /** Whether nothing but showing on the stage was blocked in them. */
+  let _onlyShowsBlocked = false;
   // D16: Consecutive delegation failures — when ≥2, escalate to warden-stop synthesis.
   let _consecutiveDelegationFailures = 0;
   // Max-effort turn oversight (turn-oversight.ts): at `max` the watchdog + final-QA gate
@@ -3971,7 +3975,7 @@ async function _runTurn(
     const calculatorSpent = callsOnlyCalculator && !calculatorCalled && _turnDelegationCount > 0;
     // Putting something on the stage (agent/stage.ts) is part of giving the answer and no further step:
     // turned away, what a specialist found out could never be shown.
-    const onlyShows = llmResponse.tool_calls.length > 0 && llmResponse.tool_calls.every((toolCall) => toolCall.name === STAGE_TOOL);
+    const onlyShows = opts.stage !== undefined && llmResponse.tool_calls.length > 0 && llmResponse.tool_calls.every((toolCall) => toolCall.name === STAGE_TOOL);
 
     if (llmResponse.tool_calls.length > 0 && llmResponse.content?.trim()) {
       logAudit("assistant_text_with_tool_calls_suppressed", {
@@ -4924,14 +4928,14 @@ async function _runTurn(
               + "Findings:\n" + recovery.evidence.slice(0, 6_000),
             );
             const candidate = synthesized ? sanitizeUserFacingAssistantResponse(synthesized, 0) : null;
-            autoResearchAnswer = candidate && candidate.trim().length >= 200
+            autoResearchAnswer = candidate && candidate.trim().length >= shortestAnswer(200)
               ? candidate
               : formatSourceSensitiveEvidenceBackstop(recovery.evidence);
             logAudit("guardrail_flagged", {
               type: "source_sensitive_auto_research_synthesized",
               evidenceItems: recovery.itemCount,
               evidenceLength: recovery.evidence.length,
-              synthesized: Boolean(candidate && candidate.trim().length >= 200),
+              synthesized: Boolean(candidate && candidate.trim().length >= shortestAnswer(200)),
             }, { sessionId: session.id, severity: "warn" });
           }
         }
@@ -6186,7 +6190,7 @@ async function _runTurn(
         // explanation, advice, the rest of a draft it was asked to check). Nor anything where there is a
         // stage: what the specialist found is shown there, and the answer is a sentence beside it.
         const relayCandidate = (getConfig().orchestration?.relaySingleDeliverable ?? true) && !turnNeedsUnbuiltAppArtifact && !onlyCalculated
-          && currentRequestContext()?.stage === undefined
+          && !besideStage()
           ? extractSingleRelayableDeliverable(toolResultMessages, _turnDelegationCount)
           : null;
         // A turn the user directed to an agent (`--agent`) is not answered by another agent's
@@ -6405,6 +6409,7 @@ async function _runTurn(
         return !txt.startsWith("Error:") && !txt.includes("blocked by security policy") && !txt.includes("call limit");
       });
       if (executed.length === 0 && toolResultMessages.length > 0) {
+        _onlyShowsBlocked = onlyShows && (_onlyShowsBlocked || _consecutiveFullyBlockedIterations === 0);
         _consecutiveFullyBlockedIterations++;
       } else {
         _consecutiveFullyBlockedIterations = 0;
@@ -6415,7 +6420,7 @@ async function _runTurn(
           consecutiveBlockedIterations: _consecutiveFullyBlockedIterations,
           iterations: iterationCount,
         }, { sessionId: session.id, severity: "warn" });
-        if (onlyShows) {
+        if (_onlyShowsBlocked) {
           terminalFinishReason = STAGE_FULL;
           terminalSynthesisInstruction = STAGE_FULL_INSTRUCTION;
           _forcedSynthesisFired = true;
@@ -6556,7 +6561,7 @@ async function _runTurn(
   // it, as the reply instead (audit 2445da2e).
   const terminalEvidenceAnswers = !(terminalFinishReason === "synthesis_required_tool_call_rejected" && terminalInstructionNamesAttachedFiles)
     && shouldBypassTerminalSynthesisWithEvidence(terminalFinishReason, terminalEvidenceBackstop);
-  const bypassTerminalSynthesis = terminalEvidenceAnswers && !endedWithoutCalculation && !SYNTHESIS_FIRST_GIVE_UP_REASONS.has(terminalFinishReason);
+  const bypassTerminalSynthesis = terminalEvidenceAnswers && !endedWithoutCalculation && !besideStage() && !SYNTHESIS_FIRST_GIVE_UP_REASONS.has(terminalFinishReason);
   let synthesized = loopBrakeRerouteAnswer ?? (bypassTerminalSynthesis
     ? null
     : await forceSynthesis(
@@ -6669,9 +6674,9 @@ async function _runTurn(
   }
   // A short reply on a turn whose deliverables are attached files is what it was asked for, the
   // files listed: replaced by the evidence it shipped the files' text instead. So is one that gives the
-  // values and says that their total could not be calculated. And beside a stage every answer is a sentence or two.
+  // values and says that their total could not be calculated.
   const synthesisUnderpowered = looksLikeUnderpoweredSynthesis(synthesized, {
-    shortByDesign: endedWithoutCalculation || currentRequestContext()?.stage !== undefined || collectTurnArtifactAttachments(session).length > 0,
+    shortByDesign: endedWithoutCalculation || collectTurnArtifactAttachments(session).length > 0,
   });
   const useEvidenceOverSynthesis = !bypassTerminalSynthesis
     && !rerouteAnswered

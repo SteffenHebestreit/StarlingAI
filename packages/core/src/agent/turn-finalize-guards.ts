@@ -23,6 +23,7 @@ import { resolve as resolvePath } from "node:path";
 import { logAudit } from "../audit/logger.js";
 import { findUnfilledStubFiles, findBrokenBuiltPageFiles, type ArtifactScanScope } from "./sub-agent.js";
 import { MIN_SUBSTANTIVE_REPLY_CHARS, type CorrectiveBuildOptions } from "./turn-corrective.js";
+import { besideStage, shortestAnswer } from "./stage.js";
 import { getConfig } from "../config/loader.js";
 import { effectiveOrchestration } from "../runtime/effort-context.js";
 import { type ToolContext } from "../tools/registry.js";
@@ -373,7 +374,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     && (
       looksLikeRawSharedFactsDump(finalResponse)
       || looksLikeOrchestrationOnlyEvidence(finalResponse)
-      || (ctx.forcedSynthesisFired && finalResponse.length < 600)
+      || (ctx.forcedSynthesisFired && finalResponse.length < shortestAnswer(600))
     )
   ) {
     const sharedFactsEvidence = await getSharedFactsEvidenceForFinalSynthesis(session.id, 6_000);
@@ -389,7 +390,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
         + "Recovered evidence:\n" + recoveryEvidence.evidence.slice(0, 5_000),
       );
       const candidateResponse = synthesized && sanitizeUserFacingAssistantResponse(synthesized, 0);
-      if (candidateResponse && candidateResponse.length > finalResponse.length) {
+      if (candidateResponse && (besideStage() || candidateResponse.length > finalResponse.length)) {
         finalResponse = candidateResponse;
         logAudit("guardrail_flagged", {
           type: "general_shared_facts_synthesis_backstop",
@@ -928,7 +929,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
       // what the build repaired, or what it could not, as the files say once it has run.
       // Decided before the build, which then writes no confirmation: one synthesis call on the
       // slow model, whose text this path would discard.
-      const keepsAnswer = !describedInsteadOfBuilding && finalResponse.trim().length >= MIN_SUBSTANTIVE_REPLY_CHARS;
+      const keepsAnswer = !describedInsteadOfBuilding && finalResponse.trim().length >= shortestAnswer(MIN_SUBSTANTIVE_REPLY_CHARS);
       // What each file held before the build, so a repair is claimed only for a file it changed.
       const workspacePath = session.getWorkspacePath();
       const before = keepsAnswer
