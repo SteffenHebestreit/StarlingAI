@@ -22,6 +22,7 @@ const socketPath = process.platform === "win32"
 let daemon: net.Server;
 let proxy: net.Server;
 let proxyPort = 0;
+let createProxy: () => net.Server;
 
 beforeAll(async () => {
   // Like dockerd: answers an attach with 101, tolerates the client's half-close, and writes the
@@ -45,6 +46,7 @@ beforeAll(async () => {
   process.env["DOCKER_SOCKET_PATH"] = socketPath;
   // @ts-expect-error — plain .mjs, no types
   const { createProxyServer } = await import("../../../../docker/docker-socket-proxy/server.mjs");
+  createProxy = createProxyServer;
   proxy = createProxyServer();
   await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
   proxyPort = (proxy.address() as net.AddressInfo).port;
@@ -110,4 +112,40 @@ it("refuses a create whose body a half-close cut short", async () => {
   expect(got).toMatch(/^HTTP\/1\.1 400 /);
   expect(got).toContain("create/exec body incomplete");
   expect(closed).toBe(true);
+});
+
+// A refusal only ended the proxy's side of the connection. A client that never closes its own then
+// held the socket, outside every timeout, and the proxy's close() waited for it for good.
+it("closes a refused connection whose client never closes it, so the proxy's close() returns", async () => {
+  const server = createProxy();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const clients: net.Socket[] = [];
+  let closed = false;
+  try {
+    // The methods the Fetch standard forbids, in every spelling the proxy's parser takes, and an
+    // ordinary request off the allow-list: each is refused with the 403 of an endpoint off it, or the
+    // 400 of a head the proxy does not read (a method in lower case).
+    const requests = ["TRACE /_ping", "TRACK /_ping", "trace /_ping", "CONNECT 127.0.0.1:443", "GET /v1.55/secrets"];
+    const answers = await Promise.all(requests.map((request) => new Promise<string>((resolve) => {
+      // Half-open: the proxy's end of the connection does not end this side.
+      const client = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true });
+      clients.push(client);
+      let got = "";
+      client.on("error", () => { /* the proxy may reset it */ });
+      client.on("data", (chunk: Buffer) => { got += chunk.toString("latin1"); });
+      client.on("end", () => resolve(got));
+      client.write(`${request} HTTP/1.1\r\nHost: docker\r\n\r\n`);
+    })));
+    expect(answers.map((got) => got.split("\r\n")[0])).toEqual(requests.map((request) =>
+      request.startsWith("trace") ? "HTTP/1.1 400 Bad Request" : "HTTP/1.1 403 Forbidden"));
+    closed = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), 3_000);
+      server.close(() => { clearTimeout(timer); resolve(true); });
+    });
+    expect(closed).toBe(true);
+  } finally {
+    for (const client of clients) client.destroy();
+    if (!closed) await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

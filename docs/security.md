@@ -417,6 +417,15 @@ Browsers resolve dot segments themselves and percent-encode the rest, so the das
 
 The gateway refuses the same mismatch itself, whatever proxy is in front of it. A request whose path as sent (the part before `?`; for an absolute-form target, the part after its scheme and host) differs from the pathname the gateway reads from it gets a plain `400 Bad Request` when that pathname lies outside `/api`'s routes: `/a2a/*`, `/mcp`, `/.well-known/agent-card.json`, `/channels/*`, `/healthz`, `/readyz`, the WebSocket upgrades `/ws` and `/ws/browser-vnc/*`, and the two `/api` paths it answers before its router, `/api/chat/stream` and `/api/federation/delegate/stream`. So does a target it cannot read as a URL at all (`//x:99999/`), one of a scheme other than `http` or `https`, and one that carries a user or a password. A path in canonical form is never refused, and `/api`'s routes are matched as before, percent-encoded characters in a segment (`%20`, `%C3%A4`) included.
 
+A router cannot be handed a request with a method the Fetch standard forbids, so three servers answer such a request before it: the gateway, the gateway of a maintenance boot (`SAI_MAINTENANCE=account-migration`) and the remote access sidecar (`computer-remote`). On each of them:
+
+- `TRACE` gets `405 Method Not Allowed` at once, with an `Allow` header that names the methods this server serves. The connection closes once a body sent with it has been read and dropped (up to 64 MB, for at most 500 ms), so that the 405 arrives.
+- `CONNECT` gets the same status line, and its socket ends.
+- A WebSocket upgrade with such a method gets the 400 at the gateway and in a maintenance boot, and the 405 at the sidecar, which takes no upgrade.
+- `TRACK`, and these methods in lower case, get a 400 from Node's parser itself.
+
+The 400 of a refused upgrade and the 405 to `CONNECT` come after the answers to the requests a client pipelined in front of them, so none of those is lost or taken for the refusal. A maintenance boot and the sidecar also read a target as the gateway does, and check it before the method.
+
 That check leaves `/api` to its router, so a proxy of your own that forwards paths to the gateway as sent, and only some of them (a part of `/api`, say), still needs the four rules above: for nginx, copy them from `docker/web/nginx.conf` into each `server` that proxies to the gateway, before its first `location`.
 
 ---

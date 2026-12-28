@@ -18,9 +18,23 @@
  * Hono's, those added later included, and the /api paths the Node server answers before Hono
  * (RAW_API_PATHS). /api's routes are left to Hono's matching, as before: a proxy that forwards /api/
  * forwards every one of them in canonical form anyway. A request in canonical form is never refused.
+ *
+ * Only an http or https URL without credentials reaches Hono with the same path. Hono takes the path
+ * out of the URL's text, past the scheme and at least one character of host; an absolute-form
+ * target with another scheme can have an empty host (file:///api/healthz, x:///api/readyz), and
+ * there Hono skipped the first segment and served /healthz and /readyz. From a URL with a user name
+ * or password (//user:pass@host/..., http://user@host/...) the bridge to Hono cannot build a
+ * Request at all: the handler threw and the request went unanswered. Both are refused with the same
+ * 400, wherever their path lies.
+ *
+ * The gateway of a maintenance boot (./maintenance-gateway.ts), on the same port behind the same
+ * proxy, and the remote access sidecar (agent/computer-remote/server.ts) build a Request from every
+ * request as well, and read and refuse their targets the same way, before the method check of
+ * ./request-method.ts, as the gateway does.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import { afterEarlierAnswers } from "./request-method.js";
 import { discardUnreadBody } from "./unread-body.js";
 
 /**
@@ -79,8 +93,18 @@ export function refuseRequestTarget(req: IncomingMessage, res: ServerResponse): 
   res.end("Bad Request\n");
 }
 
-/** The answer to a WebSocket handshake with a refused target: the same 400, then the socket closes. */
+/**
+ * The answer to a WebSocket handshake with a refused target, or with a method no Request can carry
+ * (./request-method.ts): the same 400, once the requests in front of it on the connection are
+ * answered (afterEarlierAnswers), then the socket closes.
+ */
 export function refuseUpgradeTarget(socket: Duplex): void {
-  socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
-  socket.destroy();
+  // Node takes its own error listener off the socket before it emits "upgrade": a reset while the
+  // answers in front are still coming would be an uncaught exception.
+  socket.on("error", () => socket.destroy());
+  afterEarlierAnswers(socket, () => {
+    // An earlier answer that closed the connection has ended the socket already.
+    if (socket.writable) socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+    socket.destroy();
+  });
 }

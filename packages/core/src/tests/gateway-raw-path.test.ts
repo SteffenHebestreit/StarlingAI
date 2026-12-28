@@ -374,12 +374,10 @@ describe("a path read differently than it was sent, on the surfaces outside /api
     }
   });
 
-  it("answers a target with a user or password in it, and a method no Request can carry, instead of leaving them open", async () => {
+  it("answers a target with a user or password in it instead of leaving it open", async () => {
     for (const target of [`http://u:p@127.0.0.1:${port}/healthz`, "//u@x/api/auth/mode"]) {
       expectRefused(await send("GET", target), target);
     }
-    expectRefused(await send("TRACE", "/healthz"), "TRACE");
-    expectRefused(await send("TRACE", "/api/auth/mode"), "TRACE");
     expect((await send("GET", "/healthz")).status).toBe(200);
   });
 

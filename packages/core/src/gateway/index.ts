@@ -40,6 +40,7 @@ import { mountFederationRoutes } from "./federation-router.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { handleFederationDelegateStream } from "./federation-stream.js";
 import { refuseRequestTarget, refuseUpgradeTarget, routableRequestUrl } from "./request-target.js";
+import { isForbiddenMethod, refuseConnectRequest, refuseForbiddenMethod } from "./request-method.js";
 import { RpcConnection, steerChatTurn } from "./rpc.js";
 import { turnPrompts } from "./turn-prompts.js";
 import { probeDockerReachability } from "../agent/container-runner.js";
@@ -4102,6 +4103,16 @@ export function createGateway() {
       refuseRequestTarget(req, res);
       return;
     }
+
+    // ── A method no Request can carry ────────────────────────────────────────
+    // Hono takes a request as a Request, which the Fetch standard does not build for TRACE or
+    // TRACK: the bridge below threw, and the client went unanswered. Refused here, before every
+    // handler, wherever its path lies. CONNECT goes to the "connect" listener below instead
+    // (gateway/request-method.ts).
+    if (isForbiddenMethod(req.method)) {
+      refuseForbiddenMethod(req, res);
+      return;
+    }
     const pathname = requestUrl.pathname;
 
     // ── Federation streaming delegate ────────────────────────────────────────
@@ -4393,8 +4404,8 @@ export function createGateway() {
         signal: hangUp.signal,
       } as RequestInit & { duplex?: "half" });
     } catch {
-      // No Request can be built on it, as for TRACE, which fetch forbids. Thrown here, it left the
-      // client waiting on an open connection.
+      // No Request can be built on it, for a reason the two checks above do not know. Thrown here, it
+      // left the client waiting on an open connection.
       refuseRequestTarget(req, res);
       return;
     }
@@ -4409,6 +4420,11 @@ export function createGateway() {
     });
   });
 
+  // ── CONNECT ──────────────────────────────────────────────────────────────────
+  // Node hands a CONNECT request to this event, never to the handler above, and without a listener
+  // dropped the connection unanswered. The gateway is no proxy: a 405 status line, and the socket
+  // ends (gateway/request-method.ts).
+  httpServer.on("connect", (_req, socket) => refuseConnectRequest(socket));
 
   // Two WebSocket surfaces share the one HTTP server: the RPC channel at /ws and
   // the noVNC proxy at /ws/browser-vnc/:id. Both use `noServer` and a single
@@ -4539,8 +4555,10 @@ export function createGateway() {
 
     // Every upgrade surface lies outside /api's routes, so a target read differently than it was
     // sent never reaches one: it is refused before the handshake, as is one that does not read as a
-    // URL at all (gateway/request-target.ts).
-    if (!url) {
+    // URL at all, or not as an http or https URL without credentials (gateway/request-target.ts).
+    // So is a handshake with a method no Request can carry, which the policies below would decide
+    // as a GET (gateway/request-method.ts).
+    if (!url || isForbiddenMethod(req.method)) {
       refuseUpgradeTarget(socket);
       return;
     }
