@@ -437,9 +437,11 @@ describe("computer tools", () => {
     const ctx = { sessionId: "controller-sandbox", workspacePath: tempDir, approvalCallback: async (toolName: string) => { asked.push(toolName); return true; } };
     (configLoader.getConfig().computerUse!.nodes as Record<string, { sandbox?: boolean }>)["desktop"]!.sandbox = true;
 
-    for (const args of [{ node: "desktop" }, { node: "desktop", sandbox: false }, { adapter: "remote_vnc", host: "192.0.2.10", port: 5901 }]) {
+    // The list of nodes names the host without its port, and models write a number as a word.
+    const address = { host: "192.0.2.10" };
+    for (const args of [{ node: "desktop" }, { node: "desktop", sandbox: false }, { adapter: "remote_vnc", ...address, port: 5901 }, { ...address, port: "5901" }, address]) {
       const refused = await executeTool("computer_session_start", args, ctx);
-      expect(refused, JSON.stringify(args)).toMatchObject({ success: false, error: expect.stringContaining(`'${args.node ?? args.host}' is a sandbox desktop in a container. It is nobody's own computer`) });
+      expect(refused, JSON.stringify(args)).toMatchObject({ success: false, error: expect.stringContaining(`'${"node" in args ? args.node : args.host}' is a sandbox desktop in a container. It is nobody's own computer`) });
     }
     expect(asked).toEqual([]);
 

@@ -359,7 +359,7 @@ Every public schema field, where it is declared, and how many production files r
 | `network` | packages/core/src/config/schema.ts:923 | 66 |
 | `node` | packages/core/src/config/schema.ts:1300 | 330 |
 | `normalizeDelegationToEnglish` | packages/core/src/config/schemas/orchestration.ts:631 | 3 |
-| `notes` | packages/core/src/config/schema.ts:1033 | 89 |
+| `notes` | packages/core/src/config/schema.ts:1033 | 90 |
 | `oneLiner` | packages/core/src/config/schema.ts:1142 | 3 |
 | `openaiCompatible` | packages/core/src/config/schema.ts:128 | 5 |
 | `operator` | packages/core/src/config/schema.ts:580 | 169 |

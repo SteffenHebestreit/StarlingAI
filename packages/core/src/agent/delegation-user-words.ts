@@ -225,5 +225,6 @@ export function userWordsBlockForRun(
 
 /** What of the stage this task is about; nothing without a stage. */
 export function shownForTask(task: string, context: string | undefined, words: TurnUserWords | undefined): HandedOn {
-  return currentRequestContext()?.stageResults?.handOn(task, context ?? "", typedByPerson(words)) ?? { text: "", about: "" };
+  const said = { opening: words?.opening ?? "", added: typedByPerson({ opening: "", midTurn: words?.midTurn ?? [] }) };
+  return currentRequestContext()?.stageResults?.handOn(task, context ?? "", said) ?? { text: "", about: "" };
 }

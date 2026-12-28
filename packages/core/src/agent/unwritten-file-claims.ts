@@ -122,9 +122,16 @@ export function namedUnwrittenFiles(answer: string, targets: readonly string[], 
   });
 }
 
-/** The same beside a stage (citation-honesty.ts notedBeside). By their names, and not as code: the caption and the voice leave long code out. */
+/** Files as a caption and a voice say them: by their names, and by their paths where two have the same one. As
+ *  code, so that "__init__.py" keeps its marks, up to the length that is said (web/src/speech/speechText.ts). */
+export function filesSaid(files: readonly string[]): string[] {
+  const names = files.map((file) => file.split("/").pop() || file);
+  return names.map((name, at) => (names.indexOf(name) === names.lastIndexOf(name) ? name : files[at]!)).map((said) => (said.length <= 40 ? `\`${said}\`` : said));
+}
+
+/** The same beside a stage (citation-honesty.ts notedBeside). */
 export function unwrittenFilesBeside(files: readonly string[]): { de: string; en: string } {
-  const list = files.map((file) => file.split("/").pop() || file).join(", ");
+  const list = filesSaid(files).join(", ");
   return {
     de: `⚠️ **Nicht gespeichert: ${list}.** Das Schreiben ist fehlgeschlagen, und die Datei existiert nicht.`,
     en: `⚠️ **Not saved: ${list}.** Writing it failed, and the file does not exist.`,

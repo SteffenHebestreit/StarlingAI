@@ -210,7 +210,7 @@ describe("the terminal guards on a turn whose write failed", () => {
 
     it("notes a file that was not saved after the reply, in its language", async () => {
       expect(await beside(turnCtx(FALSE_REPLY, [REFUSAL])))
-        .toBe(`${FALSE_REPLY}\n\n⚠️ **Nicht gespeichert: abhaengigkeiten.md.** Das Schreiben ist fehlgeschlagen, und die Datei existiert nicht.`);
+        .toBe(`${FALSE_REPLY}\n\n⚠️ **Nicht gespeichert: \`abhaengigkeiten.md\`.** Das Schreiben ist fehlgeschlagen, und die Datei existiert nicht.`);
     });
 
     it("notes a file that is broken after the reply, in its language", async () => {

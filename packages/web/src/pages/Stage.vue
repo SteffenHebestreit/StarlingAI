@@ -358,7 +358,7 @@ async function startAnew(): Promise<void> {
 
 // ── The voice ───────────────────────────────────────────────────────────────
 const ttsAvailable = computed(() => Boolean(multimodal.status?.tts.ok));
-const voice = useVoice({ ttsAvailable, recordSilenceMs: ref(4_000), appendToComposer: addToDraft, submit: send });
+const voice = useVoice({ ttsAvailable, recordSilenceMs: ref(4_000), appendToComposer: addToDraft, submit: send, notes: true });
 const { conversation: talking, phase, activity, notice: voiceNotice, approvalBySpeech } = voice;
 const canTalk = computed(() => Boolean(multimodal.status?.stt.ok)
   && typeof navigator.mediaDevices?.getUserMedia === "function"

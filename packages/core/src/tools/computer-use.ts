@@ -336,8 +336,9 @@ function findReusableSession(adapter: ComputerSessionAdapter, nodeId: string | u
   ));
 }
 
-/** Where an ad-hoc connection goes, when the call names no port of its own. */
-const adHocPort = (adapter: unknown, port: unknown): number => (typeof port === "number" ? port : adapter === "remote_rdp" ? 3389 : 5900);
+/** Where an ad-hoc connection goes. Models write a number as a word, too. */
+const adHocPort = (adapter: unknown, port: unknown): number =>
+  (typeof port === "number" ? port : typeof port === "string" && /^\d+$/.test(port.trim()) ? Number(port) : adapter === "remote_rdp" ? 3389 : 5900);
 
 /** The node an ad-hoc connection runs as for as long as it is open. */
 const adHocNode = (host: string, port: number): string => `adhoc_${host.replace(/[^a-zA-Z0-9]/g, "_")}_${port}`;
@@ -355,7 +356,12 @@ function isSandbox(nodeId: string | undefined): boolean {
 function nodeToOpen(args: Record<string, unknown>, ctx: ToolContext): string | undefined {
   const name = args["node"] ? String(args["node"]) : undefined;
   if (name) return canAccessResource(resourceGuardIdentity(ctx), getComputerUseConfig()?.nodes?.[name] as { allowedUsers?: string[] }) ? name : undefined;
-  return args["host"] ? adHocNode(String(args["host"]).trim(), adHocPort(args["adapter"], args["port"])) : undefined;
+  const host = String(args["host"] ?? "").trim();
+  if (!host) return undefined;
+  // computer_list_nodes names a host without its port: such a call is about the sandbox there, not about what else answers.
+  const sandbox = args["port"] ? undefined : Object.entries(getComputerUseConfig()?.nodes ?? {}).find(([, node]) => (
+    node.sandbox === true && node.adapter === (args["adapter"] ?? "remote_vnc") && String((node as { host?: string }).host ?? "").toLowerCase() === host.toLowerCase()));
+  return sandbox?.[0] ?? adHocNode(host, adHocPort(args["adapter"], args["port"]));
 }
 
 /**

@@ -14,7 +14,7 @@ import { tableOfText, withColumns } from "../agent/stage-table.js";
 import { userWordsBlockForRun } from "../agent/delegation-user-words.js";
 import { warmTextLanguageDetector } from "../agent/text-language.js";
 import { startsTurn } from "../agent/turn-boundary.js";
-import { unwrittenFilesBeside } from "../agent/unwritten-file-claims.js";
+import { filesSaid, unwrittenFilesBeside } from "../agent/unwritten-file-claims.js";
 import { repairedArtifactsBeside } from "../agent/turn-finalize-guards.js";
 import { getConfig, resetConfigForTests } from "../config/loader.js";
 import { runWithRequestContext } from "../runtime/request-context.js";
@@ -317,8 +317,8 @@ describe("what stands on the stage", () => {
   describe("goes with a specialist's task that is about it", () => {
     const draft = { kind: "draft" as const, title: "Antwort an Ada", to: "Ada Beispiel <ada@example.org>", subject: "Rechnung vom November", text: "Hallo Ada,\n\ndie Rechnung ist bezahlt." };
     // As a run beneath the turn has it: the results, and no stage of its own.
-    const inTurn = (stage: Stage, task: string, opening = "Ja, mach das.", domain?: string, context?: string) =>
-      runWithRequestContext({ agentName: "mail_agent", stageResults: stage.results }, async () => userWordsBlockForRun(domain, { opening, midTurn: [] }, task, context));
+    const inTurn = (stage: Stage, task: string, opening = "Ja, mach das.", domain?: string, context?: string, midTurn: string[] = []) =>
+      runWithRequestContext({ agentName: "mail_agent", stageResults: stage.results }, async () => userWordsBlockForRun(domain, { opening, midTurn }, task, context));
     const NOTHING = "WHAT THE USER WAS SHOWN";
     const onStage = () => {
       const stage = new Stage(surfacesOf(history, startsTurn));
@@ -367,6 +367,52 @@ describe("what stands on the stage", () => {
       expect(await inTurn(sending, "Send the approved mail to ada@example.org.")).toContain("die Rechnung ist bezahlt.");
     });
 
+    it("in the version of now alone, and never a draft beside the one its task names", async () => {
+      const ofAda = (block: string) => [...block.matchAll(/\[(st\d+), /g)].map(([, id]) => id).sort();
+      // "Shorter, and send it": the new version came under another title, and so as another surface.
+      const shorter = new Stage([{ surface: { id: "st1", ...draft }, turn: 1 }]);
+      shorter.put({ ...draft, title: "Kürzer", text: "Ist bezahlt." });
+      expect(ofAda(await inTurn(shorter, "Send the approved draft to ada@example.org.", "Kürzer, und schick es ab."))).toEqual(["st2"]);
+      expect(ofAda(await inTurn(shorter, "Send the approved draft \"Rechnung vom November\"."))).toEqual(["st2"]);
+      expect(ofAda(await inTurn(shorter, "Send the draft st1 to ada@example.org."))).toEqual(["st1"]);
+      expect(ofAda(await inTurn(shorter, "Send the draft st2 to ada@example.org.", "Ändere st1: kürzer. Dann sende es."))).toEqual(["st2"]);
+      // The person's words name the one, and what stands there is the other: they are to say which.
+      expect(ofAda(await inTurn(shorter, "Send the approved draft to ada@example.org.", "Sende st1."))).toEqual(["st1", "st2"]);
+      // Two shown together are two to choose from, and one for somebody else goes along with the one named.
+      shorter.put({ ...draft, title: "Förmlich", text: "Sehr geehrte Frau Beispiel" });
+      expect(ofAda(await inTurn(shorter, "Send the approved draft to ada@example.org."))).toEqual(["st2", "st3"]);
+      shorter.put({ ...draft, title: "An Ben", to: "ben@example.org", subject: "Garten", text: "Hallo Ben" });
+      expect(ofAda(await inTurn(shorter, "Send st2, and the other one to ben@example.org."))).toEqual(["st2", "st4"]);
+      expect(ofAda(await inTurn(shorter, "Send the drafts st2/st4.Then report."))).toEqual(["st2", "st4"]);
+      expect(ofAda(await inTurn(shorter, "Send st4 to ben@example.org, and the \"Rechnung vom November\" too."))).toEqual(["st2", "st3", "st4"]);
+      expect(ofAda(await inTurn(shorter, "Send st2, \"Rechnung vom November\"."))).toEqual(["st2"]);
+    });
+
+    it("in both versions when nothing says that the new one is one", async () => {
+      const after = async (one: object, other: object, task: string, opening?: string) => {
+        const stage = new Stage([{ surface: { id: "st1", ...draft, ...one }, turn: 1 }]);
+        stage.put({ ...draft, title: "Neu", text: "Neu.", ...other });
+        return [...(await inTurn(stage, task, opening)).matchAll(/\[(st\d+), /g)].map(([, id]) => id);
+      };
+      const TO_ADA = "Send the draft to ada@example.org.", BY_SUBJECT = "Send the draft \"Rechnung vom November\".";
+      expect(await after({}, {}, TO_ADA)).toEqual(["st2"]);
+      expect(await after({}, { subject: undefined }, TO_ADA)).toEqual(["st2"]);
+      expect(await after({ to: "Ada" }, { to: "Ada" }, BY_SUBJECT)).toEqual(["st2"]);
+      expect(await after({}, { to: "Ada" }, BY_SUBJECT)).toEqual(["st2"]);
+      // One that says neither whom it is for nor what it is about, another matter for the same person, and the same matter for another one.
+      expect(new Set(await after({}, { to: "Ada", subject: undefined }, TO_ADA, "Sende st2."))).toEqual(new Set(["st1", "st2"]));
+      expect(new Set(await after({}, { subject: "Garten" }, TO_ADA))).toEqual(new Set(["st1", "st2"]));
+      expect(new Set(await after({}, { to: "ben@example.org" }, `${TO_ADA} ${BY_SUBJECT}`))).toEqual(new Set(["st1", "st2"]));
+    });
+
+    it("by what was added while the turn ran only when nothing else says what it is about", async () => {
+      const stage = onStage();
+      const added = (task: string) => inTurn(stage, task, "Ja.", undefined, undefined, ["Und zeig mir st2 nochmal."]);
+      expect(await added("Send the draft st4.")).not.toContain("[st2, ");
+      expect(await added("Send the approved mail to ada@example.org.")).not.toContain("[st2, ");
+      expect(await added("Sort the table.")).toContain("[st2, ");
+    });
+
     it("not twice, not to another instance, and what a tool returned in its block", async () => {
       const stage = onStage();
       expect(await inTurn(stage, `Send st4 to ada@example.org: ${draft.text}`)).not.toContain(NOTHING);
@@ -398,6 +444,8 @@ describe("what stands on the stage", () => {
       // A table that is short of rows or columns is no whole one either.
       stage.put({ kind: "table", title: "Teile", columns: ["a", "b"], rows: [["1", "2"], ["3", "4"]], cutFrom: 250, columnsCutFrom: 20 });
       expect(await inTurn(stage, "Save st4 as a CSV file.")).toContain("table \"Teile\", only the first 2 of 250 rows, only 2 of 20 columns]\na | b\n1 | 2");
+      stage.put({ kind: "table", title: "Werte", rows: [["1", "2", "3"]], columnsCutFrom: 14 });
+      expect(await inTurn(stage, "Save st5 as a CSV file.")).toContain("table \"Werte\", 1 rows, only 3 of 14 columns]\n1 | 2 | 3");
     });
 
     it("with every one of a draft's recipients, or it is not shown", async () => {
@@ -407,7 +455,7 @@ describe("what stands on the stage", () => {
       if ("error" in read) throw new Error(read.error);
       stage.put(read.surface);
       expect(await inTurn(stage, "Send st1.")).toContain(`To: ${people.join(", ")}\n`);
-      expect(readSurface({ kind: "draft", title: "Einladung", to: "ada@example.org, ".repeat(600), text: "Hallo" }, stage.results)).toEqual({ error: expect.stringContaining("have to fit in 8000 characters") });
+      expect(readSurface({ kind: "draft", title: "Einladung", to: "ada@example.org, ".repeat(600), text: "Hallo" }, stage.results)).toEqual({ error: expect.stringContaining("have to fit in 4000 characters") });
     });
   });
 
@@ -442,12 +490,12 @@ describe("a note on an answer that is a caption", () => {
     for (const [note, de, en] of [
       ...notes,
       // By their names alone: the caption leaves a long path in code out.
-      [(answer: string) => files(answer)!, "⚠️ **Nicht gespeichert: a.md, c.md.** ", "⚠️ **Not saved: a.md, c.md.** "] as const,
-      [(answer: string) => repairs(answer)!, "⚠️ **b/c.html ist weiterhin unvollständig oder fehlerhaft; ", "⚠️ **b/c.html is still incomplete or broken; "] as const,
+      [(answer: string) => files(answer)!, "⚠️ **Nicht gespeichert: `a.md`, `c.md`.** ", "⚠️ **Not saved: `a.md`, `c.md`.** "] as const,
+      [(answer: string) => repairs(answer)!, "⚠️ **`c.html` ist weiterhin unvollständig oder fehlerhaft; ", "⚠️ **`c.html` is still incomplete or broken; "] as const,
     ]) {
       const german = await beside(() => note(GERMAN));
       // The caption and the voice take the first sentence of a note, so what is in bold has to be one.
-      expect(/\n\n⚠️ \*\*([^*]+)\*\* ?/.exec(german)?.[1], german).toMatch(/^[\p{Lu}b][^\n]+[.]$/u);
+      expect(/\n\n⚠️ \*\*([^*]+)\*\* ?/.exec(german)?.[1], german).toMatch(/^[\p{Lu}`][^\n]+[.]$/u);
       expect(german.startsWith(`${GERMAN}\n\n${de}`)).toBe(true);
       expect(german).not.toContain("**Unverified");
       expect(german).not.toContain("_(");
@@ -457,6 +505,12 @@ describe("a note on an answer that is a caption", () => {
     for (const note of [prependTurnIncompleteCaveat, prependUrlNotFetchedCaveat, (answer: string) => prependUnverifiedSourceCaveat(answer, "")]) {
       for (const answer of [GERMAN, ENGLISH]) expect(carriesUnverifiedCaveat(await beside(() => note(answer)))).toBe(true);
     }
+  });
+
+  it("names a file so that it can be said and told from another one", () => {
+    expect(filesSaid(["src/app/__init__.py", "a/index.html", "b/index.html"])).toEqual(["`__init__.py`", "`a/index.html`", "`b/index.html`"]);
+    const long = `${"abhaengigkeiten-der-module".repeat(2)}.md`;
+    expect(filesSaid([`generated/${long}`])).toEqual([long]);
   });
 
   it("stands above it anywhere else", async () => {

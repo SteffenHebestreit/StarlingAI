@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SwarmState, ToolContext } from "../tools/registry.js";
 import type { SubAgentRunOptions, SubAgentRunResult } from "../agent/sub-agent.js";
+import type { Stage } from "../agent/stage.js";
 
 /**
  * A DELEGATION THAT NAMES ITS AGENT IS SERVED ONLY THAT AGENT'S OWN RESULT.
@@ -175,26 +176,36 @@ describe("signature reuse on a turn directed to an agent", () => {
       const turn = (minute: number, tasks: SwarmState["tasks"] = {}): ToolContext =>
         ({ sessionId: "s-stage", workspacePath: tempDir, swarmState: { ...freshSwarmState(), startedAt: `2026-12-28T10:0${minute}:00.000Z`, tasks: structuredClone(tasks) } });
       write("Hallo Ada, bis Montag.");
-      const show = (title: string) => stage.put({ kind: "statement", title, text: `${title}.` });
-      const retitle = (title: string) => stage.put({ kind: "draft", title, to: "ada@example.org", text: "Hallo Ada, bis Montag." }, "st1");
-      return { write, send, turn, show, retitle };
+      return { stage, write, send, turn };
     };
 
     // A mail went out twice: what stood beside the draft was part of what told the task from another.
-    it("is the same one whatever else is shown meanwhile, and with the draft's text beside it", async () => {
+    it("is the same one whatever else is shown or said meanwhile", async () => {
+      const draft = { kind: "draft" as const, to: "ada@example.org", text: "Hallo Ada, bis Montag." };
+      const meanwhile: Record<string, (stage: Stage, ctx: ToolContext) => string | void> = {
+        "something new": (stage) => { stage.put({ kind: "statement", title: "Gesendet", text: "Gesendet." }); },
+        "another title": (stage) => { stage.put({ ...draft, title: "Gesendet an Ada" }, "st1"); },
+        "the same draft as another surface": (stage) => { stage.put({ ...draft, title: "Verschickt" }); },
+        "its text beside the task": () => `The text: ${draft.text}`,
+        "a word about another surface": (stage, ctx) => {
+          stage.put({ kind: "table", title: "Termine", rows: [["Montag"]] });
+          ctx.turnUserWords = { opening: "Ja.", midTurn: ["Und zeig mir st2 nochmal."] };
+        },
+      };
       for (const task of [SEND, "Send the approved draft to ada@example.org as it is."]) {
-        const { send, turn, show, retitle } = await onStage();
-        const ctx = turn(0);
-        const before = ran().length;
-        await send(ctx, task);
-        show("Gesendet");
-        expect((await send(ctx, task)).metadata, task).toMatchObject({ reused: true });
-        retitle("Gesendet an Ada");
-        await send(ctx, task);
-        await send(ctx, task, "The text: Hallo Ada, bis Montag.");
-        expect(ran().length - before, task).toBe(1);
+        // Called by its id, it is that one, whatever else is written to the same person.
+        const more = task === SEND ? { "another draft to the same person": (stage: Stage) => { stage.put({ ...draft, title: "Nachfrage", text: "Hast du es gelesen?" }); } } : {};
+        for (const [what, happens] of Object.entries({ ...meanwhile, ...more })) {
+          const { stage, send, turn } = await onStage();
+          const ctx = turn(0);
+          const before = ran().length;
+          await send(ctx, task);
+          const context = happens(stage, ctx) ?? undefined;
+          expect((await send(ctx, task, context)).metadata, `${task} ${what}`).toMatchObject({ reused: true });
+          expect(ran().length - before, `${task} ${what}`).toBe(1);
+        }
       }
-    }, 30_000);
+    }, 60_000);
 
     it("is another one with a changed draft, and the same one with the same draft", async () => {
       const { write, send, turn } = await onStage();

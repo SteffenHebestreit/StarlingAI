@@ -115,6 +115,8 @@ export interface UseVoiceOptions {
   appendToComposer(text: string): void;
   /** The silence that ends a recording from the mic button. */
   recordSilenceMs: Ref<number>;
+  /** The page shows an answer as a caption (the stage): what a check noted at its end is said, as it is shown. */
+  notes?: boolean;
 }
 
 function errorText(error: unknown): string {
@@ -275,7 +277,7 @@ export function useVoice(options: UseVoiceOptions) {
     replyAbort = abort;
     let spokenText = fullText;
     let summarized = false;
-    const opening = opts.spoken ? spokenOpening(message.content) : null;
+    const opening = opts.spoken ? spokenOpening(message.content, { notes: options.notes }) : null;
     if (opening?.text && opening.rest) {
       summarized = true;
       spokenText = opening.text;

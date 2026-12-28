@@ -119,7 +119,7 @@ function invent() {
 }
 
 /** `before` is what the store holds when the page opens. */
-function setup(before: { messages?: Message[]; isLoading?: boolean } = {}) {
+function setup(before: { messages?: Message[]; isLoading?: boolean } = {}, page: { notes?: boolean } = {}) {
   const { gateway, calls } = invent();
   Object.assign(gateway, before);
   world.gateway = gateway;
@@ -127,6 +127,7 @@ function setup(before: { messages?: Message[]; isLoading?: boolean } = {}) {
   let refused = false;
   let delivery: Promise<void> | null = null;
   const voice = useVoice({
+    ...page,
     ttsAvailable: ref(true),
     recordSilenceMs: ref(1_200),
     appendToComposer: () => undefined,
@@ -190,8 +191,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function talking() {
-  const t = setup();
+async function talking(page: { notes?: boolean } = {}) {
+  const t = setup({}, page);
   await t.voice.toggleConversation();
   await t.pass();
   world.heard.length = 0;
@@ -207,6 +208,17 @@ describe("a spoken exchange", () => {
     expect(world.heard.join(" ")).toBe(PROSE);
     expect(t.calls).toEqual([]);
     expect(t.phase()).toBe("listening");
+  });
+
+  it("says what a check noted at the end of the answer on a page that shows it as a caption", async () => {
+    const NOTED = `${WITH_LIST}\n\n⚠️ **Die Prüfung hat diese Antwort beanstandet.** „Es bleibt nicht trocken.“`;
+    for (const [page, said] of [[{ notes: true }, `${PROSE} Die Prüfung hat diese Antwort beanstandet.`], [{}, PROSE]] as const) {
+      const t = await talking(page);
+      await t.say("Wie wird das Wetter?");
+      await t.answer(NOTED);
+      expect(world.heard.join(" ")).toBe(said);
+      world.heard.length = 0;
+    }
   });
 
   it("does not mark a message that was typed while the conversation is on", async () => {

@@ -209,7 +209,7 @@ describe("the completion gate's corrective build, on a turn that answered and le
     buildRan = false;
     const { Stage } = await import("../agent/stage.js");
     const caption = await runWithRequestContext({ agentName: "main", stage: new Stage() }, () => applyTerminalResponseGuards(ctx as never));
-    expect(caption).toBe(`${BRIEF}\n\n⚠️ **${LEDGER} ist weiterhin unvollständig oder fehlerhaft; die automatische Reparatur hat das nicht behoben.**`);
+    expect(caption).toBe(`${BRIEF}\n\n⚠️ **\`evidence_ledger.html\` ist weiterhin unvollständig oder fehlerhaft; die automatische Reparatur hat das nicht behoben.**`);
   }, 60_000);
 
   it("claims no repair for a file the build did not change, when the first verdict was a timeout", async () => {

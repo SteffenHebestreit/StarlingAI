@@ -33,7 +33,7 @@ import { requiresApproval } from "../guardrails/tool-tiers.js";
 import type { ChatProvider } from "../providers/lmstudio.js";
 import type { AgentSession } from "./session.js";
 import type { DeliverableIntent } from "./deliverable-intent.js";
-import { namedUnwrittenFiles, turnToolFailureLines, turnUnwrittenTargets, unwrittenFilesBanner, unwrittenFilesBeside } from "./unwritten-file-claims.js";
+import { filesSaid, namedUnwrittenFiles, turnToolFailureLines, turnUnwrittenTargets, unwrittenFilesBanner, unwrittenFilesBeside } from "./unwritten-file-claims.js";
 import type { DynamicTurnGuidance } from "./intent-classifier.js";
 import { timedPhase } from "./turn-metrics.js";
 import {
@@ -296,7 +296,7 @@ export function repairedArtifactsNote(repaired: readonly string[], unrepaired: r
 
 /** The same beside a stage (citation-honesty.ts notedBeside): all of it is for the caption, what is still broken last. */
 export function repairedArtifactsBeside(repaired: readonly string[], unrepaired: readonly string[]): { de: string; en: string } {
-  const { de, en } = repairedArtifactsSaid(repaired, unrepaired);
+  const { de, en } = repairedArtifactsSaid(filesSaid(repaired), filesSaid(unrepaired));
   return { de: `⚠️ **${de.join(" ")}**`, en: `⚠️ **${en.join(" ")}**` };
 }
 

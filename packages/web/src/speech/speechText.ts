@@ -403,7 +403,7 @@ function withoutNotes(markdown: string): { answer: string; notes: string[] } {
  * table, code block or rule, up to a few sentences. Empty when the answer opens with one of those.
  * `rest` says that the screen shows more than is read.
  *
- * `notes`: for a caption (stage/stageModel.ts), which is all a person sees of an answer at first. What a
+ * `notes`: for a caption (pages/Stage.vue), which is all a person sees or hears of an answer at first. What a
  * check noted at the end of it follows, in its first sentence. In a chat the note stands above the
  * answer, and a warning at its end is the assistant's own.
  */

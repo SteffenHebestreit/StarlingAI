@@ -50,8 +50,9 @@ export interface StageSurface {
 
 const MAX_COLUMNS = 12;
 const MAX_CELL_CHARS = 300;
-/** Whom a draft is for, and its subject: never cut, a longer one is turned away. */
-const MAX_LINE_OF_DRAFT_CHARS = 8_000;
+/** Whom a draft is for and its subject, together: never cut, longer ones are turned away. Short enough
+ *  that the review of an answer (MAX_REVIEWED_CHARS) gets to the text beneath them. */
+const MAX_DRAFT_HEAD_CHARS = 4_000;
 const MAX_TEXT_CHARS = 20_000;
 const MAX_OUTPUT_CHARS = 40_000;
 /** How much of an output or a table goes to a specialist with its task. A text to send goes whole. */
@@ -100,7 +101,7 @@ export class StageResults {
   private readonly kept: StageResult[] = [];
   private noted = 0;
   /** What of the stage goes to a specialist with its task (Stage.handOn). Here, because of the stage a run beneath the turn inherits only this. */
-  handOn: (task: string, context: string, words: string) => HandedOn = () => ({ text: "", about: "" });
+  handOn: (task: string, context: string, words: { opening: string; added: string }) => HandedOn = () => ({ text: "", about: "" });
 
   note(tool: string, output: string, agent?: string): void {
     if (NOT_SHOWN.has(tool) || output.trim().length < MIN_RESULT_CHARS) return;
@@ -210,31 +211,37 @@ export class Stage {
   }
 
   /**
-   * What stands there and a specialist's task is about, word for word, for the end of that task; "" when
-   * it is about nothing there. The specialist does not see the stage. Told to send "the approved draft",
-   * it searched the mailbox for one and found none, or could have found the version before the last change.
+   * What of the stage a specialist's task is about, word for word, for the end of that task. The
+   * specialist does not see the stage. Told to send "the approved draft", it searched the mailbox for one
+   * and found none, or could have found the version before the last change.
    *
-   * It is about what it, what stands beside it or the person names by its id, and about a draft of now
-   * when the task itself names whom that is for or its subject: beside a task stands what earlier steps
-   * found, and that can name anybody. There an id counts only as it is written here: "ST1" is a terminal
-   * strip, too, and "exports/st1.csv" a file.
+   * A task is about what it names by its id. Naming none, it is about what the person named when the turn
+   * began, and what the context beside it names. It is also about a draft of now that it calls by whom
+   * that is for or by its subject. A draft of now stands there. Or it stood there when the turn began,
+   * and no other version of it does now: a shorter one under another title is the one to send. What was
+   * added while the turn ran counts last.
    *
-   * `about` goes by what the surfaces say and by nothing around them. Something new on the stage, another
-   * title over the draft ("Sent"), or its text given with the task as well made the same task another one,
-   * and its mail went out twice.
+   * `about` is what those say and nothing around it. Something new on the stage, another title over the
+   * draft ("Sent"), or its text given with the task as well made the same task another one, and its mail
+   * went out twice.
    */
-  private handOn(task: string, context: string, words: string): HandedOn {
-    const named = (id: string): boolean => {
-      const alone = `(?<![\\w/\\\\.-])${id}(?![\\w-]|\\.\\w)`;
-      return new RegExp(alone, "i").test(`${task}\n${words}`) || new RegExp(alone).test(context);
-    };
-    const ofNow = (id: string): boolean => this.standing.includes(id) || this.stood.has(id);
-    const meant = [...this.known.values()].filter((surface) => named(surface.id)
-      || surface.kind === "draft" && ofNow(surface.id) && namesDraft(task, surface));
-    if (meant.length === 0) return { text: "", about: "" };
-    const about = JSON.stringify(meant.map(({ id, to, subject, text, columns, rows }) => [id, to, subject, text, columns, rows]));
+  private handOn(task: string, context: string, words: { opening: string; added: string }): HandedOn {
+    const all = [...this.known.values()];
+    const named = (text: string) => all.filter(({ id }) => new RegExp(`(?<![\\w-])${id}(?![\\w-])`, "i").test(text));
+    // What earlier steps found stands there: "ST1" is a terminal strip, too, and "exports/st1.csv" a file.
+    const beside = all.filter(({ id }) => new RegExp(`(?<![\\w/\\\\.-])${id}(?![\\w-]|\\.\\w)`).test(context));
+    const byTask = named(task);
+    const meant = new Set(byTask.length > 0 ? byTask : [...named(words.opening), ...beside]);
+    const called = all.filter((surface) => surface.kind === "draft" && namesDraft(task, surface, byTask));
+    for (const surface of called) if (this.standing.includes(surface.id)) meant.add(surface);
+    const newer = [...meant];
+    for (const surface of called) if (this.stood.has(surface.id) && !newer.some((other) => versionOf(other, surface))) meant.add(surface);
+    if (meant.size === 0) for (const surface of named(words.added)) meant.add(surface);
+    if (meant.size === 0) return { text: "", about: "" };
+
+    const about = [...new Set([...meant].map(({ to, subject, text, columns, rows }) => JSON.stringify([to, subject, text, columns, rows])))].sort().join("\n");
     const carried = squeezed(`${task}\n${context}`);
-    const missing = meant.filter(({ text }) => !(text && carried.includes(squeezed(text))));
+    const missing = [...meant].filter(({ text }) => !(text && carried.includes(squeezed(text))));
     if (missing.length === 0) return { text: "", about };
     const parts = missing.map((surface) => {
       const where = `${surface.id}, ${this.standing.includes(surface.id) ? "on the user's screen now" : "shown to the user before"}: `;
@@ -284,7 +291,7 @@ export function stageAnswerGuidance(stage: Stage | undefined): string {
 }
 
 const HANDED_ON = "[WHAT THE USER WAS SHOWN. Where the task is to send it, save it or work with it, use its text exactly as it stands here, "
-  + "and no draft saved before, which can be an older version. A text or a change the task itself gives counts before it. "
+  + "and no draft saved before, which can be an older version. A text or a change the task itself gives counts before it. Where two of them fit, go by the user's words. "
   + "Where the task is about something else, leave it out. Do not repeat this block.]";
 
 const squeezed = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
@@ -293,11 +300,23 @@ const squeezed = (text: string): string => text.replace(/\s+/g, " ").trim().toLo
 const addressesIn = (text: string): string[] =>
   text.toLowerCase().match(/[\p{L}\p{N}_%+][\p{L}\p{N}._%+'-]{0,63}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63})+/gu) ?? [];
 
-/** Whether a task calls a draft by an address it is for, or by its subject unless that is a word or two. */
-function namesDraft(task: string, { to, subject }: StageSurface): boolean {
-  const named = addressesIn(task);
+/**
+ * Whether a task calls a draft by an address it is for, or by its subject unless that is a word or two.
+ * What a draft in `butFor` is called by, too, calls that one.
+ */
+function namesDraft(task: string, { to, subject }: StageSurface, butFor: readonly StageSurface[]): boolean {
+  const theirs = butFor.flatMap((other) => addressesIn(other.to ?? ""));
+  const named = addressesIn(task).filter((address) => !theirs.includes(address));
   return addressesIn(to ?? "").some((address) => named.includes(address))
-    || subject !== undefined && subject.length >= 12 && squeezed(task).includes(squeezed(subject));
+    || subject !== undefined && subject.length >= 12 && squeezed(task).includes(squeezed(subject)) && !butFor.some((other) => squeezed(other.subject ?? "") === squeezed(subject));
+}
+
+/** Whether one draft can be another version of the other: the same subject to the same person, as far as either says so. */
+function versionOf(one: StageSurface, other: StageSurface): boolean {
+  const [people, others] = [addressesIn(one.to ?? ""), addressesIn(other.to ?? "")];
+  const [subject, its] = [squeezed(one.subject ?? ""), squeezed(other.subject ?? "")];
+  const shared = people.some((address) => others.includes(address));
+  return one.kind === "draft" && (shared || people.length === 0 || others.length === 0) && (subject === its || !subject || !its) && (shared || subject !== "" && subject === its);
 }
 
 function clip(text: string, chars: number): string {
@@ -320,7 +339,7 @@ function inWords({ kind, title, source, text, columns, rows, to, subject, cutFro
     ...(rows ?? []).map((row) => row.join(" | ")),
     ...(text ? [text] : []),
   ].join("\n");
-  const size = rows ? `, ${cutFrom ? `only the first ${rows.length} of ${cutFrom}` : rows.length} rows${columnsCutFrom ? `, only ${columns?.length ?? 0} of ${columnsCutFrom} columns` : ""}` : "";
+  const size = rows ? `, ${cutFrom ? `only the first ${rows.length} of ${cutFrom}` : rows.length} rows${columnsCutFrom ? `, only ${columns?.length || rows[0]?.length || 0} of ${columnsCutFrom} columns` : ""}` : "";
   const kept = cutFrom && !rows ? `; ${partOf(kind, text?.length ?? 0, cutFrom)} were kept${kind === "draft" ? ", so do not send it like this" : ""}` : "";
   const here = Math.max(0, room - title.length - 120);
   const cut = whole.length > here;
@@ -419,8 +438,8 @@ function surfaceOf(args: Record<string, unknown>, results: StageResults): Omit<S
   if (kind !== "draft") return { kind: "statement", ...shown };
   const to = lineOf(args["to"]);
   const subject = lineOf(args["subject"]);
-  if (Math.max(to.length, subject.length) > MAX_LINE_OF_DRAFT_CHARS) {
-    return { error: `A draft's to and its subject have to fit in ${MAX_LINE_OF_DRAFT_CHARS} characters each: show it in parts, each with some of the recipients.` };
+  if (to.length + subject.length > MAX_DRAFT_HEAD_CHARS) {
+    return { error: `A draft's to and subject have to fit in ${MAX_DRAFT_HEAD_CHARS} characters: show it in parts, each with some of the recipients.` };
   }
   return { kind, ...shown, title: title || clip(subject, MAX_LINE_CHARS), ...(to ? { to } : {}), ...(subject ? { subject } : {}) };
 }
