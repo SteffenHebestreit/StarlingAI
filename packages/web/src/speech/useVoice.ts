@@ -286,7 +286,6 @@ export function useVoice(options: UseVoiceOptions) {
       preparingReply.value = true;
       try {
         spokenText = await summaryOf(message, abort.signal);
-        if (opening?.onlyNotes) spokenText = `${spokenText} ${opening.text}`;
       } catch {
         // Stopped, or replaced by another answer: nothing to say. Otherwise the summary failed or
         // took too long, and the answer's opening stands in for it.
@@ -295,6 +294,7 @@ export function useVoice(options: UseVoiceOptions) {
       } finally {
         if (replyAbort === abort) preparingReply.value = false;
       }
+      if (opening?.onlyNotes) spokenText = `${spokenText} ${opening.text}`;
     }
     // The person may have begun to speak while the summary was made. What they say decides whether
     // this is still wanted: a stop or a new message aborts it.

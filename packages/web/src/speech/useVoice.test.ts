@@ -227,6 +227,12 @@ describe("a spoken exchange", () => {
     await t.answer(`| Ware | Preis |\n|---|---|\n${"| Ein langes Kabel für den Garten | 9 Euro |\n".repeat(20)}\n⚠️ **Die Prüfung hat diese Antwort beanstandet.** Der Preis ist nicht belegt.`);
     expect(world.heard.join(" ")).toBe("Die Kurzfassung. Die Prüfung hat diese Antwort beanstandet.");
     expect(t.calls).toEqual(["summary"]);
+    // Also when there is no summary to be had.
+    world.heard.length = 0;
+    t.gateway.summarizeForSpeech = async () => { throw new Error("busy"); };
+    await t.say("Und das andere?");
+    await t.answer(`| Ware | Preis |\n|---|---|\n${"| Ein kurzes Kabel für den Garten | 5 Euro |\n".repeat(20)}\n⚠️ **Die Prüfung hat diese Antwort beanstandet.** Der Preis ist nicht belegt.`);
+    expect(world.heard.join(" ")).toMatch(/Die Prüfung hat diese Antwort beanstandet\.$/);
   });
 
   it("does not mark a message that was typed while the conversation is on", async () => {
