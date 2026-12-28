@@ -32,6 +32,7 @@ import { buildDirectiveDelegationContext } from "./directive-agent.js";
 import { FigureLedger } from "./figure-ledger.js";
 import { numericDateForms } from "./figure-provenance.js";
 import { sourceText } from "./qa-source-block.js";
+import { unframeUntrusted } from "../guardrails/untrusted-content.js";
 import { localizedFixedText } from "./reply-language.js";
 import { currentTurnStartIndex } from "./turn-boundary.js";
 import { JUDGE_ANSWER_TOKEN_RE, parseUngroundedClaimVerdict } from "./ungrounded-claim-judge.js";
@@ -82,7 +83,7 @@ export function calculatorDelivered(history: readonly HistoryMessage[]): boolean
 
 const resultMessages = (history: readonly HistoryMessage[], calculated: boolean): HistoryMessage[] => history
   .slice(currentTurnStartIndex(history) + 1)
-  .filter((message) => message.role === "tool" && textOf(message).trim() && !/^Error:/i.test(textOf(message).trim())
+  .filter((message) => message.role === "tool" && textOf(message).trim() && !/^Error:/i.test(unframeUntrusted(textOf(message)).trim())
     && holdsCalculation(message.metadata) === calculated);
 
 /** What the turn's tools and specialists returned, what the calculator returned at the end. */

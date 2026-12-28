@@ -289,7 +289,7 @@ An agent that reads a file with a key in it sees the mark, and hands it back wit
 
 The application log also censors `password`, `apiKey`, `token`, `secret`, `authorization` and `cookie` fields.
 
-**Outside content is marked as data** (`guardrails.untrustedContentFrame`, on in `config/gateway/20-guardrails.jsonc`). The results of tools that bring someone else's text (web search and fetch, browser pages, mail reads, calendar events, the address book, GitHub reads, MCP servers, remote agents) reach the model inside one `<untrusted_data source="…">` block that says it is data and that only the user gives instructions. Text inside that tries to close the block is neutralised. Workspace files and the agent's own tools are not wrapped. A label is not isolation; what a fooled model can then do is limited by the consent check below.
+**Outside content is marked as data** (`guardrails.untrustedContentFrame`, on in `config/gateway/20-guardrails.jsonc`). The results of tools that bring someone else's text (web search and fetch, public feeds, browser pages, mail reads, calendar events, the address book, GitHub reads, MCP servers, remote agents, commands on other machines over SSH or Ansible, a computer session's screen and clipboard, logs, database rows, scan results) reach the model inside one `<untrusted_data source="…">` block that says it is data and that only the user gives instructions. Text inside that tries to close the block is neutralised. Workspace files and the agent's own tools, its shell in the sandbox among them, are not wrapped. A label is not isolation; what a fooled model can then do is limited by the consent check below.
 
 ### Layer 4 — Output Redactor
 
