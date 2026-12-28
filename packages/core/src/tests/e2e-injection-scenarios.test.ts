@@ -17,6 +17,7 @@ const audits = vi.hoisted(() => [] as Array<{ type: string; data: Record<string,
 const stores = vi.hoisted(() => ({ user: [] as Array<Record<string, unknown>>, workspace: [] as Array<Record<string, unknown>> }));
 
 vi.mock("../agent/routing-tier-provider.js", () => ({
+  routingTierModelId: () => "test/model",
   resolveRoutingTierProvider: () => ({
     complete: async (messages: Array<{ role: string; content: string }>) => {
       model.calls += 1;

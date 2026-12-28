@@ -26,12 +26,14 @@ const model = vi.hoisted(() => ({
   sendsProbabilities: true,
   /** For each call, whether it asked for probabilities, and what it was asked. */
   asked: [] as Array<{ letters: boolean; system: string }>,
-  provider: undefined as undefined | object,
+  /** Its id, a new one for each test: what a model's server cannot do is remembered under it. */
+  id: "test/model-0",
 }));
 
 vi.mock("../agent/routing-tier-provider.js", () => ({
-  // One provider for as long as the configuration stands, as in the gateway.
-  resolveRoutingTierProvider: () => (model.provider ??= {
+  routingTierModelId: () => model.id,
+  // A new one for every call, as in the gateway.
+  resolveRoutingTierProvider: () => ({
     complete: async (messages: Array<{ role: string; content: string }>, _tools: unknown, signal?: AbortSignal, options?: { logprobs?: boolean }) => {
       const user = messages.find((message) => message.role === "user")?.content ?? "";
       const system = messages.find((message) => message.role === "system")?.content ?? "";
@@ -162,14 +164,15 @@ describe("mail access check", () => {
     model.access = undefined;
     model.sendsProbabilities = true;
     model.asked = [];
-    model.provider = undefined;
+    model.id = `test/model-${Number(model.id.split("-")[1] ?? 0) + 1}`;
   });
 
   it("goes by which of the two answers is the likelier, not by a word drawn between them", async () => {
     const { screenEmails, ACCESS_CHECK_QUESTION } = await import("../tools/mail-access-check.js");
     const email = { from: "a@example.com", subject: "Invoice 1187", text: "412.50 EUR, due on 10 January." };
     // Its written word says the opposite each time: nobody reads it.
-    for (const [access, word, verdict] of [[0.49, "ACCESS", "shown"], [0.51, "NONE", "access"]] as const) {
+    // The bound is nearer the harmless side: a harmless mail withheld costs less than a secret shown.
+    for (const [access, word, verdict] of [[0.39, "ACCESS", "shown"], [0.41, "NONE", "access"]] as const) {
       model.access = access;
       model.answer = async () => word;
       expect(await screenEmails([email])).toEqual([verdict]);
@@ -181,18 +184,27 @@ describe("mail access check", () => {
     expect(model.asked[0]!.system).toMatch(/\nA: No: [^\n]+\nB: Yes: /);
   });
 
-  it("asks for the word where the server sends no probabilities, and for them no second time", async () => {
-    const { screenEmails, ACCESS_CHECK_SYSTEM } = await import("../tools/mail-access-check.js");
+  it("asks for the word where the server sends no probabilities, and for them again only after a while", async () => {
+    const { screenEmails, ACCESS_CHECK_SYSTEM, WORDS_ONLY_MS } = await import("../tools/mail-access-check.js");
     model.sendsProbabilities = false;
     expect(await screenEmails([{ from: "a@example.com", subject: `Your code is ${CODE}`, text: "" }])).toEqual(["access"]);
     expect(await screenEmails([{ from: "a@example.com", subject: "Invoice 1187", text: "" }])).toEqual(["shown"]);
     expect(model.asked.map(({ letters }) => letters)).toEqual([true, false, false]);
     expect(model.asked[1]!.system).toBe(ACCESS_CHECK_SYSTEM);
-    // Another server, another question.
-    model.provider = undefined;
+    // Another model, or the same one an hour later: its server may send them.
     model.sendsProbabilities = true;
-    expect(await screenEmails([{ from: "a@example.com", subject: "Invoice 1187", text: "" }])).toEqual(["shown"]);
-    expect(model.asked.at(-1)!.letters).toBe(true);
+    const asksForLetters = async () => {
+      await screenEmails([{ from: "a@example.com", subject: "Invoice 1187", text: "" }]);
+      return model.asked.at(-1)!.letters;
+    };
+    expect(await asksForLetters()).toBe(false);
+    const now = vi.spyOn(Date, "now");
+    now.mockReturnValue(Date.now() + WORDS_ONLY_MS + 1_000);
+    expect(await asksForLetters()).toBe(true);
+    now.mockRestore();
+    expect(await asksForLetters()).toBe(false);
+    model.id = "test/other-1000";
+    expect(await asksForLetters()).toBe(true);
   });
 
   it("withholds a sign-in code email from a listing and from a read, keeps its envelope, and says why", async () => {
