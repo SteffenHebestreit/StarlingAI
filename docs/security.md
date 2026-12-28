@@ -374,7 +374,7 @@ Default resolution:
 - existing `~/.starlingai/audit.jsonl` only if that legacy path already exists
 - `/workspace/.starlingai/audit.jsonl` in the Docker Compose setup, because Compose sets `SAI_AUDIT_LOG` explicitly
 
-**PostgreSQL sink (optional):** when Postgres is configured, the gateway also writes audit events to `audit_events`.
+**PostgreSQL sink (optional):** when Postgres is configured, the gateway also writes audit events to `audit_events`. A shutdown waits up to 5 s for the rows still on their way; what a database that does not answer misses then is in the JSONL file.
 
 **Real-time stream:** subscribe via WebSocket (`audit.subscribe` method) or view in the dashboard under the **Audit** tab. The stream delivers events as they are written.
 

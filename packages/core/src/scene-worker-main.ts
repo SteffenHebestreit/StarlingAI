@@ -1,8 +1,7 @@
 import "dotenv/config";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { initPostgresAudit } from "./audit/postgres.js";
-import { flushAuditLog } from "./audit/logger.js";
+import { closePostgresAudit, initPostgresAudit } from "./audit/postgres.js";
 import { initProviders } from "./providers/index.js";
 import { childLogger } from "./logger.js";
 import { initMcpServers, shutdownMcpServers } from "./mcp/registry.js";
@@ -107,9 +106,9 @@ export async function main() {
     await shutdownSceneJobStore();
     await runExtensionShutdown();
     stopAllCronJobs();
-    await flushAuditLog();
     // Session-store writes are coalesced (agent/session.ts): land the last window before exiting.
     await flushSessionStore();
+    await closePostgresAudit();
     process.exit(0);
   };
 

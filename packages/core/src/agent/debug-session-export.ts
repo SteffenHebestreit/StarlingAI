@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { AuditEvent } from "../audit/schema.js";
 import { sanitizeAuditData } from "../audit/logger.js";
-import { flushAuditLog, resolveAuditLogPath } from "../audit/logger.js";
+import { auditLogWritten, resolveAuditLogPath } from "../audit/logger.js";
 import { isSessionTurnActive } from "./warden.js";
 import {
   getSessionRecord,
@@ -321,7 +321,7 @@ async function appendAuditEventsAsync(lines: string[], auditEvents: AuditEvent[]
 }
 
 async function readSessionAuditEventsAsync(sessionId: string, workspacePath?: string): Promise<AuditEvent[]> {
-  await flushAuditLog();
+  await auditLogWritten();
 
   const candidates = [
     process.env["SAI_AUDIT_LOG"]?.trim(),

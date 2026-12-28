@@ -123,7 +123,7 @@ function stubWorkerBoot(): void {
     ...(await importActual<Record<string, unknown>>()),
     ...Object.fromEntries(names.map((name) => [name, vi.fn(async () => {})])),
   }));
-  stub("../audit/postgres.js", ["initPostgresAudit"]);
+  stub("../audit/postgres.js", ["initPostgresAudit", "closePostgresAudit"]);
   stub("../providers/index.js", ["initProviders"]);
   stub("../mcp/registry.js", ["initMcpServers", "shutdownMcpServers"]);
   stub("../swarm/bus.js", ["startSwarmBus", "stopSwarmBus"]);
