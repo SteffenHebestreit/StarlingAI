@@ -296,7 +296,9 @@ export function repairedArtifactsNote(repaired: readonly string[], unrepaired: r
 
 /** The same beside a stage (citation-honesty.ts notedBeside): all of it is for the caption, what is still broken last. */
 export function repairedArtifactsBeside(repaired: readonly string[], unrepaired: readonly string[]): { de: string; en: string } {
-  const { de, en } = repairedArtifactsSaid(filesSaid(repaired), filesSaid(unrepaired));
+  // Together: one name for two files said that the same file is repaired and still broken.
+  const said = filesSaid([...repaired, ...unrepaired]);
+  const { de, en } = repairedArtifactsSaid(said.slice(0, repaired.length), said.slice(repaired.length));
   return { de: `⚠️ **${de.join(" ")}**`, en: `⚠️ **${en.join(" ")}**` };
 }
 

@@ -215,39 +215,43 @@ export class Stage {
    * specialist does not see the stage. Told to send "the approved draft", it searched the mailbox for one
    * and found none, or could have found the version before the last change.
    *
-   * A task is about what it names by its id. Naming none, it is about what the person named when the turn
-   * began, and what the context beside it names. It is also about a draft of now that it calls by whom
-   * that is for or by its subject. A draft of now stands there. Or it stood there when the turn began,
-   * and no other version of it does now: a shorter one under another title is the one to send. What was
-   * added while the turn ran counts last.
+   * A task is about what it names by its id, what the person or the context beside it names, and a draft
+   * of now that it calls by whom that is for or by its subject. All of it goes along, and each says when it
+   * came there: "schick ihn ab" speaks of what stood there when it was written, "kürzer, dann ab damit" of
+   * what came after. Leaving out what looked like an older version left out the approved mail, too.
    *
-   * `about` is what those say and nothing around it. Something new on the stage, another title over the
-   * draft ("Sent"), or its text given with the task as well made the same task another one, and its mail
-   * went out twice.
+   * `about` is what the task itself names by id, or else all of that, and nothing around it. Something new
+   * on the stage, a word added while the turn ran, another title over the draft ("Sent"), or its text given
+   * with the task as well made the same task another one, and its mail went out twice.
    */
   private handOn(task: string, context: string, words: { opening: string; added: string }): HandedOn {
     const all = [...this.known.values()];
-    const named = (text: string) => all.filter(({ id }) => new RegExp(`(?<![\\w-])${id}(?![\\w-])`, "i").test(text));
-    // What earlier steps found stands there: "ST1" is a terminal strip, too, and "exports/st1.csv" a file.
+    // "exports/st1.csv" in a task is a file; "Send st1.Then report" is not.
+    const named = (text: string) => all.filter(({ id }) => new RegExp(`(?<![\\w-])[sS][tT]${id.slice(2)}(?![\\w-]|\\.[a-z0-9]{2,5}(?!\\w))`).test(text));
+    // What earlier steps found stands there, and "ST1" is a terminal strip, too.
     const beside = all.filter(({ id }) => new RegExp(`(?<![\\w/\\\\.-])${id}(?![\\w-]|\\.\\w)`).test(context));
     const byTask = named(task);
-    const meant = new Set(byTask.length > 0 ? byTask : [...named(words.opening), ...beside]);
-    const called = all.filter((surface) => surface.kind === "draft" && namesDraft(task, surface, byTask));
-    for (const surface of called) if (this.standing.includes(surface.id)) meant.add(surface);
-    const newer = [...meant];
-    for (const surface of called) if (this.stood.has(surface.id) && !newer.some((other) => versionOf(other, surface))) meant.add(surface);
-    if (meant.size === 0) for (const surface of named(words.added)) meant.add(surface);
+    const called = all.filter((surface) => surface.kind === "draft" && (this.standing.includes(surface.id) || this.stood.has(surface.id)) && namesDraft(task, surface, byTask));
+    const said = [...named(words.opening), ...beside, ...called];
+    const added = named(words.added);
+    const meant = new Set([...byTask, ...said, ...added]);
     if (meant.size === 0) return { text: "", about: "" };
 
-    const about = [...new Set([...meant].map(({ to, subject, text, columns, rows }) => JSON.stringify([to, subject, text, columns, rows])))].sort().join("\n");
+    const about = [...new Set([byTask, said, added].find((those) => those.length > 0)!.map(({ to, subject, text, columns, rows }) => JSON.stringify([to, subject, text, columns, rows])))].sort().join("\n");
     const carried = squeezed(`${task}\n${context}`);
     const missing = [...meant].filter(({ text }) => !(text && carried.includes(squeezed(text))));
     if (missing.length === 0) return { text: "", about };
     const parts = missing.map((surface) => {
-      const where = `${surface.id}, ${this.standing.includes(surface.id) ? "on the user's screen now" : "shown to the user before"}: `;
+      const where = `${surface.id}, ${this.cameThere(surface.id)}: `;
       return inWords(surface, surface.kind === "draft" ? Infinity : Math.round(MAX_HANDED_ON_CHARS / missing.length), where);
     });
     return { text: `\n\n${HANDED_ON}\n${parts.join("\n\n")}`, about };
+  }
+
+  /** When the person saw it, next to the words they opened the turn with. */
+  private cameThere(id: string): string {
+    if (this.shownNow.has(id)) return "put on the user's screen during this turn";
+    return this.stood.has(id) ? "on the user's screen when this turn began" : "shown to the user earlier";
   }
 
   guidance(): string {
@@ -290,8 +294,11 @@ export function stageAnswerGuidance(stage: Stage | undefined): string {
   return stage ? STAGE_ANSWER : "";
 }
 
-const HANDED_ON = "[WHAT THE USER WAS SHOWN. Where the task is to send it, save it or work with it, use its text exactly as it stands here, "
-  + "and no draft saved before, which can be an older version. A text or a change the task itself gives counts before it. Where two of them fit, go by the user's words. "
+// A mail agent takes "send the draft" for one that is saved, whatever the task says of a screen: told only to
+// use this text, it searched the mailbox for the draft in every fourth run, and reported that there is none.
+const HANDED_ON = "[WHAT THE USER WAS SHOWN. It stood on a screen, not in a mailbox or a file, so do not search for it there: what you find can be an older version. "
+  + "To send or save it, first make the mail or the file from the text below, or bring a draft you were given the id of to that text: letter for letter, except for what the task or the user wants changed. "
+  + "Then go on with that one. Where two of them fit, go by the user's words and by when each came on the screen. "
   + "Where the task is about something else, leave it out. Do not repeat this block.]";
 
 const squeezed = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
@@ -309,14 +316,6 @@ function namesDraft(task: string, { to, subject }: StageSurface, butFor: readonl
   const named = addressesIn(task).filter((address) => !theirs.includes(address));
   return addressesIn(to ?? "").some((address) => named.includes(address))
     || subject !== undefined && subject.length >= 12 && squeezed(task).includes(squeezed(subject)) && !butFor.some((other) => squeezed(other.subject ?? "") === squeezed(subject));
-}
-
-/** Whether one draft can be another version of the other: the same subject to the same person, as far as either says so. */
-function versionOf(one: StageSurface, other: StageSurface): boolean {
-  const [people, others] = [addressesIn(one.to ?? ""), addressesIn(other.to ?? "")];
-  const [subject, its] = [squeezed(one.subject ?? ""), squeezed(other.subject ?? "")];
-  const shared = people.some((address) => others.includes(address));
-  return one.kind === "draft" && (shared || people.length === 0 || others.length === 0) && (subject === its || !subject || !its) && (shared || subject !== "" && subject === its);
 }
 
 function clip(text: string, chars: number): string {
