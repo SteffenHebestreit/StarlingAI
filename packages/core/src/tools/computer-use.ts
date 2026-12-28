@@ -336,30 +336,51 @@ function findReusableSession(adapter: ComputerSessionAdapter, nodeId: string | u
   ));
 }
 
+/** Where an ad-hoc connection goes, when the call names no port of its own. */
+const adHocPort = (adapter: unknown, port: unknown): number => (typeof port === "number" ? port : adapter === "remote_rdp" ? 3389 : 5900);
+
+/** The node an ad-hoc connection runs as for as long as it is open. */
+const adHocNode = (host: string, port: number): string => `adhoc_${host.replace(/[^a-zA-Z0-9]/g, "_")}_${port}`;
+
+/** Whether a node is a sandbox desktop: by its name, or as the ad-hoc connection to the same address. */
+function isSandbox(nodeId: string | undefined): boolean {
+  return nodeId !== undefined && Object.entries(getComputerUseConfig()?.nodes ?? {}).some(([name, node]) => {
+    if (node.sandbox !== true) return false;
+    const { host, port, adapter } = node as { host?: string; port?: number; adapter?: string };
+    return name === nodeId || host !== undefined && adHocNode(host.trim(), adHocPort(adapter, port)).toLowerCase() === nodeId.toLowerCase();
+  });
+}
+
+/** What computer_session_start would open, for sandboxRefusal; undefined for a node this account may not use, which the call then does not find. */
+function nodeToOpen(args: Record<string, unknown>, ctx: ToolContext): string | undefined {
+  const name = args["node"] ? String(args["node"]) : undefined;
+  if (name) return canAccessResource(resourceGuardIdentity(ctx), getComputerUseConfig()?.nodes?.[name] as { allowedUsers?: string[] }) ? name : undefined;
+  return args["host"] ? adHocNode(String(args["host"]).trim(), adHocPort(args["adapter"], args["port"])) : undefined;
+}
+
 /**
  * Why a session on a sandbox desktop is not opened, or nothing. Asked to open the calculator on "my PC",
  * the computer agent opened it in the container every time and said it was open on the user's machine,
  * with the node's label and its own instructions both telling it otherwise. So a call has to say that the
  * sandbox is meant, and one that does not is told what this machine is before anybody is asked for approval.
+ * `called` is what the call itself named: a node's name is not told to an account that may not use it.
  */
-function sandboxRefusal(node: string | undefined, args: Record<string, unknown>): string | undefined {
-  const nodes = getComputerUseConfig()?.nodes ?? {};
-  const host = String(args["host"] ?? "").trim().toLowerCase();
-  const name = node ?? Object.keys(nodes).find((key) => host && String(nodes[key]!["host"]).toLowerCase() === host);
-  if (!name || !Object.hasOwn(nodes, name) || nodes[name]!.sandbox !== true || String(args["sandbox"]) === "true") return undefined;
-  return `'${name}' is a sandbox desktop in a container. It is nobody's own computer, and what is open or done there says nothing about one. `
-    + "If the task is about the user's own computer (\"my PC\", \"my screen\") or any other particular machine, do not go on here: report that this machine is not set up, "
-    + "and that an administrator can add it under computerUse.nodes. Only if the task means the sandbox, or any computer will do, call this again with sandbox: true.";
+function sandboxRefusal(nodeId: string | undefined, called: unknown, args: Record<string, unknown>): string | undefined {
+  if (!isSandbox(nodeId) || String(args["sandbox"]) === "true") return undefined;
+  return `'${String(called)}' is a sandbox desktop in a container. It is nobody's own computer, and what is open or done there says nothing about one. `
+    + "If the task is about the user's own computer (\"my PC\", \"my screen\") or any other particular machine, stop here: report that this machine is not set up, "
+    + "and that an administrator can add it under computerUse.nodes. Doing the task in the sandbox instead helps nobody, also when nothing else can be reached. "
+    + "Only if the task itself asks for the sandbox, or names no computer at all, call this again with sandbox: true.";
 }
 
 const SANDBOX_PARAMETER = {
   type: "boolean",
-  description: "true only when the task means the sandbox desktop, or any computer will do. Never for a task about the user's own computer.",
+  description: "true only when the task itself asks for the sandbox desktop, or names no computer at all. Never for a task about the user's own computer, also when that one cannot be reached: the sandbox is no stand-in for it.",
 };
 
 /** For the report on what was done there. */
-const sandboxNote = (node: string | undefined): string =>
-  (node && getComputerUseConfig()?.nodes?.[node]?.sandbox === true ? "This is the sandbox desktop and nobody's own computer: say so in your report.\n" : "");
+const sandboxNote = (nodeId: string | undefined): string =>
+  (isSandbox(nodeId) ? "This is the sandbox desktop and nobody's own computer: say so in your report.\n" : "");
 
 function summarizeSession(session: ComputerSession): string {
   const primary = session.displayTopology?.monitors?.find((monitor) => monitor.id === session.displayTopology?.primary)
@@ -509,7 +530,7 @@ registerTool({
       sandbox: SANDBOX_PARAMETER,
     },
   },
-  refuse: (args) => sandboxRefusal(args["node"] ? String(args["node"]) : undefined, args),
+  refuse: (args, ctx) => sandboxRefusal(nodeToOpen(args, ctx), args["node"] || args["host"], args),
   async execute(args, ctx) {
     let effectiveNodeId: string | undefined;
     let adapter: ComputerSessionAdapter | undefined;
@@ -521,7 +542,7 @@ registerTool({
     try {
       const cuCfg = requireEnabled();
       const nodeId = args["node"] ? String(args["node"]) : undefined;
-      const adHocHost = args["host"] ? String(args["host"]) : undefined;
+      const adHocHost = args["host"] ? String(args["host"]).trim() : undefined;
       let requestedAdapter: ComputerSessionAdapter | undefined;
       let adHocNodeId: string | undefined;
 
@@ -550,8 +571,7 @@ registerTool({
             `Ad-hoc connections (host parameter) only support remote_vnc or remote_rdp adapters, got '${adHocAdapter}'.`,
           );
         }
-        const defaultPort = adHocAdapter === "remote_rdp" ? 3389 : 5900;
-        const port = typeof args["port"] === "number" ? args["port"] : defaultPort;
+        const port = adHocPort(adHocAdapter, args["port"]);
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
           return fail(
             `Invalid port ${String(args["port"])} for ad-hoc ${adHocAdapter} connection — must be an integer in 1..65535.`,
@@ -563,7 +583,7 @@ registerTool({
         // configure a named node in computerUse.nodes with credentials.
 
         // Register as a transient node so createAdapter() can resolve it.
-        adHocNodeId = `adhoc_${adHocHost.replace(/[^a-zA-Z0-9]/g, "_")}_${port}`;
+        adHocNodeId = adHocNode(adHocHost, port);
         const transientNode = {
           adapter: adHocAdapter,
           host: adHocHost,
@@ -717,7 +737,7 @@ registerTool({
     },
     required: ["sessionId"],
   },
-  refuse: (args) => sandboxRefusal(computerSessionManager.getSession(String(args["sessionId"]))?.nodeId, args),
+  refuse: (args) => sandboxRefusal(computerSessionManager.getSession(String(args["sessionId"]))?.nodeId, args["sessionId"], args),
   async execute(args, ctx) {
     try {
       requireEnabled();

@@ -439,7 +439,7 @@ describe("computer tools", () => {
 
     for (const args of [{ node: "desktop" }, { node: "desktop", sandbox: false }, { adapter: "remote_vnc", host: "192.0.2.10", port: 5901 }]) {
       const refused = await executeTool("computer_session_start", args, ctx);
-      expect(refused, JSON.stringify(args)).toMatchObject({ success: false, error: expect.stringContaining("'desktop' is a sandbox desktop in a container. It is nobody's own computer") });
+      expect(refused, JSON.stringify(args)).toMatchObject({ success: false, error: expect.stringContaining(`'${args.node ?? args.host}' is a sandbox desktop in a container. It is nobody's own computer`) });
     }
     expect(asked).toEqual([]);
 
@@ -457,6 +457,25 @@ describe("computer tools", () => {
     const real = await executeTool("computer_session_start", { node: "win-workstation" }, ctx);
     expect(real.success).toBe(true);
     expect(real.output).not.toContain("sandbox");
+  });
+
+  it("knows the sandbox by its address, and no other service on that host", async () => {
+    const ctx = { sessionId: "controller-address", workspacePath: tempDir, approvalCallback: async () => true };
+    const nodes = configLoader.getConfig().computerUse!.nodes as Record<string, { sandbox?: boolean; allowedUsers?: string[] }>;
+    nodes["desktop"]!.sandbox = true;
+    const other = await executeTool("computer_session_start", { adapter: "remote_rdp", host: "192.0.2.10" }, ctx);
+    expect(other.success, other.error).toBe(true);
+    expect(other.output).not.toContain("sandbox");
+
+    const start = await executeTool("computer_session_start", { adapter: "remote_vnc", host: "192.0.2.10", port: 5901, sandbox: true }, ctx);
+    expect(start.output).toContain("This is the sandbox desktop and nobody's own computer: say so in your report.");
+    expect(await executeTool("computer_session_attach", { sessionId: String(start.metadata?.["sessionId"]) }, ctx)).toMatchObject({ success: false, error: expect.stringContaining("sandbox desktop") });
+
+    // An account that may not use the node is told what it is told of any node it may not use.
+    nodes["desktop"]!.allowedUsers = ["ada"];
+    const hidden = await executeTool("computer_session_start", { node: "desktop" }, { ...ctx, userId: "ben" });
+    expect(hidden).toMatchObject({ success: false, error: expect.stringContaining("Computer node 'desktop' not found") });
+    expect(hidden.error).not.toContain("sandbox");
   });
 
   it("reuses the same node session after lease handoff instead of starting another remote session", async () => {
