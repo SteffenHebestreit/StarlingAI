@@ -7,7 +7,7 @@
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
-import Jimp from "jimp";
+import { Jimp } from "jimp";
 import { cleanupConfiguredDockerMcpContainers, connectMcpServer, type McpClientConnection } from "./client.js";
 import { drainBrowserContextPool, leasePooledPlaywrightConnection, type PooledPlaywrightLease } from "./browser-pool.js";
 import { BLENDER_NOT_DRAWING, BLENDER_PIXEL_TOOLS, blenderWindowDraws } from "./blender-window.js";

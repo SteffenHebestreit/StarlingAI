@@ -11,7 +11,7 @@
  * would have produced a different picture from the one asked for.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import Jimp from "jimp";
+import { Jimp, JimpMime, type JimpInstance } from "jimp";
 
 import { transformImage, type ImageTransformOp } from "../multimodal/image-transform.js";
 
@@ -45,16 +45,29 @@ function jpegNaming20Components(): Buffer {
 
 /** A small image with structure, so a transform has something to preserve or change. */
 async function sample(width = 16, height = 12): Promise<Buffer> {
-  const image = new Jimp(width, height, 0x204060ff);
+  const image = new Jimp({ width, height, color: 0x204060ff });
   for (let x = 0; x < width; x += 1) {
     for (let y = 0; y < height; y += 1) {
       if ((x + y) % 4 === 0) image.setPixelColor(0xf0d080ff, x, y);
     }
   }
-  return Buffer.from(await image.getBufferAsync(Jimp.MIME_PNG));
+  return Buffer.from(await image.getBuffer(JimpMime.png));
 }
 
-const pixels = async (bytes: Buffer): Promise<Jimp> => Jimp.read(bytes);
+const pixels = async (bytes: Buffer): Promise<JimpInstance> => Jimp.read(bytes);
+
+/** Every picture read from here on has `method` replaced: Jimp gives each its own, not the prototype. */
+function stubMethod(method: "rotate" | "resize", stub: () => void): void {
+  const read = Jimp.read.bind(Jimp);
+  vi.spyOn(Jimp, "read").mockImplementation(async (...args) => {
+    const image = await read(...args);
+    image[method] = () => {
+      stub();
+      return image;
+    };
+    return image;
+  });
+}
 
 describe("local image transforms", () => {
   afterEach(() => {
@@ -149,41 +162,68 @@ describe("local image transforms", () => {
     }
   });
 
+  it("brightens toward white and darkens toward black by the amount given", async () => {
+    // Jimp's own brightness multiplies by a factor: 0.3 would darken to a third, and 1.3 leaves a
+    // black pixel black.
+    const source = await new Jimp({ width: 3, height: 1, color: 0x000000ff })
+      .setPixelColor(0x6496c880, 1, 0).setPixelColor(0xffffffff, 2, 0).getBuffer(JimpMime.png);
+    const after = async (amount: number) => [...(await pixels((await transformImage(source, [{ op: "brightness", amount }])).bytes)).bitmap.data];
+    expect(await after(0.3)).toEqual([76, 76, 76, 255, 146, 181, 216, 128, 255, 255, 255, 255]);
+    expect(await after(-0.3)).toEqual([0, 0, 0, 255, 70, 105, 140, 128, 178, 178, 178, 255]);
+    expect(await after(0)).toEqual([0, 0, 0, 255, 100, 150, 200, 128, 255, 255, 255, 255]);
+  });
+
+  it("flips, turns and crops the way round it was asked to", async () => {
+    // Every pixel its own grey, so a mirrored axis or a swapped side shows: 1 2 3 over 4 5 6.
+    const source = new Jimp({ width: 3, height: 2, color: 0x000000ff });
+    [1, 2, 3, 4, 5, 6].forEach((grey, index) => source.bitmap.data.fill(grey, index * 4, index * 4 + 3));
+    const png = await source.getBuffer(JimpMime.png);
+    const rows = async (operation: ImageTransformOp) => {
+      const { data, width, height } = (await pixels((await transformImage(png, [operation])).bytes)).bitmap;
+      return Array.from({ length: height }, (_, y) => Array.from({ length: width }, (__, x) => data[(y * width + x) * 4]));
+    };
+    expect(await rows({ op: "flip", horizontal: true })).toEqual([[3, 2, 1], [6, 5, 4]]);
+    expect(await rows({ op: "flip", vertical: true })).toEqual([[4, 5, 6], [1, 2, 3]]);
+    expect(await rows({ op: "rotate", degrees: 90 }), "counter-clockwise").toEqual([[3, 6], [2, 5], [1, 4]]);
+    expect(await rows({ op: "crop", x: 1, y: 0, width: 2, height: 1 })).toEqual([[2, 3]]);
+  });
+
   it("rotates by 90 degrees and swaps the axes", async () => {
     const out = await transformImage(await sample(16, 12), [{ op: "rotate", degrees: 90 }]);
     expect(out.after).toEqual({ width: 12, height: 16 });
   });
 
-  it("holds a turn by any other angle to the bound, measured on the canvas Jimp turns it on", async () => {
-    // The control: an angle within the bound still turns, to Jimp's own bounding box.
+  it("holds a turn by any other angle to the bound, measured on what comes out", async () => {
+    // The controls: an angle within the bound still turns, and so does a panorama whose long side
+    // alone, squared, is past it.
     const turned = await transformImage(await sample(16, 12), [{ op: "rotate", degrees: 45 }]);
-    expect(turned.after).toEqual({ width: 22, height: 22 });
+    expect(turned.after).toEqual({ width: 20, height: 20 });
+    expect((await transformImage(await sample(6400, 1), [{ op: "rotate", degrees: 1 }])).after).toEqual({ width: 6400, height: 113 });
 
-    // A 6400x1 strip turned 1° comes out 6402x114, under 1 MP, so a bound on the result lets it
-    // through; Jimp first fills a 6402x6402 canvas, 41 MP, and turns it into a second one.
-    const strip = await sample(6400, 1);
-    await expect(transformImage(strip, [{ op: "rotate", degrees: 1 }]))
-      .rejects.toThrow("rotate(1°) turns this 6400x1 picture on a 6402x6402 canvas, larger than the 40 MP transform_image works within."
-        + " Resize its longer side to 6323 or less first (one call can do both, in that order).");
+    // 9000 pixels, turned 45°, are the diagonal of a square of 40.5 MP.
+    const strip = await sample(9000, 1);
+    await expect(transformImage(strip, [{ op: "rotate", degrees: 45 }]))
+      .rejects.toThrow("rotate(45°) makes this 9000x1 picture 6366x6366, larger than the 40 MP transform_image works within."
+        + " Resize its longer side to 8941 or less first (one call can do both, in that order).");
 
-    // The way forward it names must BE one, and the longest: resized to 6323 the strip passes the
-    // bound, at 6324 it does not. Jimp's turn itself is stubbed, since a 40 MP canvas is seconds of
-    // work that proves nothing about the bound (measured separately: the real turn succeeds, 6324x114).
-    const turn = vi.spyOn(Jimp.prototype, "rotate").mockImplementation(function (this: Jimp) { return this; });
-    await transformImage(strip, [{ op: "resize", width: 6323 }, { op: "rotate", degrees: 1 }]);
+    // The way forward it names must BE one, and the longest: resized to 8941 the strip passes the
+    // bound, at 8942 it does not. Jimp's turn itself is stubbed, since 40 MP are seconds of work
+    // that prove nothing about the bound.
+    const turn = vi.fn();
+    stubMethod("rotate", turn);
+    await transformImage(strip, [{ op: "resize", width: 8941 }, { op: "rotate", degrees: 45 }]);
     expect(turn).toHaveBeenCalledTimes(1);
-    await expect(transformImage(strip, [{ op: "resize", width: 6324 }, { op: "rotate", degrees: 1 }]))
-      .rejects.toThrow("on a 6326x6326 canvas");
+    await expect(transformImage(strip, [{ op: "resize", width: 8942 }, { op: "rotate", degrees: 45 }]))
+      .rejects.toThrow("makes this 8942x1 picture 6325x6325");
   });
 
-  it("does not hold a right-angle turn to that canvas, and refuses an angle that is no number", async () => {
-    // A right angle only swaps the sides, so the same strip that 1° refuses turns 90° untouched —
+  it("does not hold a right-angle turn to that size, and refuses an angle that is no number", async () => {
+    // A right angle only swaps the sides, so the same strip that 45° refuses turns 90° untouched —
     // otherwise a 7000x5000 picture, 35 MP and allowed, would be refused a quarter turn.
-    expect((await transformImage(await sample(6400, 1), [{ op: "rotate", degrees: 90 }])).after)
-      .toEqual({ width: 1, height: 6400 });
+    expect((await transformImage(await sample(9000, 1), [{ op: "rotate", degrees: 90 }])).after)
+      .toEqual({ width: 1, height: 9000 });
 
-    // Infinity (JSON's 1e999) made the canvas NaN, which passed the bound, and Jimp then failed
-    // with a message about a buffer size.
+    // Infinity (JSON's 1e999) makes the turned size NaN, which passes the bound.
     await expect(transformImage(await sample(), [{ op: "rotate", degrees: Infinity }]))
       .rejects.toThrow("rotate needs its degrees as a finite number, not Infinity.");
 
@@ -224,10 +264,9 @@ describe("local image transforms", () => {
   });
 
   it("holds a resize to the sides Jimp makes, and refuses a side that is no size", async () => {
-    // Jimp reads -1 as the side that keeps the aspect ratio and rounds 0.4 up to 1: -1x8000 made
-    // 10667x8000, 85 MP, and 0.4x100000000 multiplied to 40 MP on the way to 1x100000000. Jimp's
-    // resize is stubbed to fail, so a bound that lets either through fails here in milliseconds.
-    vi.spyOn(Jimp.prototype, "resize").mockImplementation(() => {
+    // 0.4x100000000 multiplies to 40 MP, and Jimp rounds it up to 1x100000000. Jimp's resize is
+    // stubbed to fail, so a bound that lets either through fails here in milliseconds.
+    stubMethod("resize", () => {
       throw new Error("resized past the bound");
     });
     await expect(transformImage(await sample(), [{ op: "resize", width: -1, height: 8000 }]))
@@ -257,18 +296,18 @@ describe("local image transforms", () => {
     expect(out.applied).toEqual(["sharpen(3)", "brightness(1)", "contrast(-1)"]);
     // And that is what was done: a sharpen of 5 is the same picture as one of 3, on a picture
     // faint enough that neither is cut off at black or white (the sample is, by 3).
-    const faint = Buffer.from(await new Jimp(16, 12, 0x808080ff).setPixelColor(0x848484ff, 8, 6).getBufferAsync(Jimp.MIME_PNG));
+    const faint = Buffer.from(await new Jimp({ width: 16, height: 12, color: 0x808080ff }).setPixelColor(0x848484ff, 8, 6).getBuffer(JimpMime.png));
     const five = await transformImage(faint, [{ op: "sharpen", amount: 5 }]);
     const three = await transformImage(faint, [{ op: "sharpen", amount: 3 }]);
     expect(five.bytes.equals(three.bytes)).toBe(true);
   });
 
   it("softens no wider than Jimp can count, and says which radius it used", async () => {
-    // Past radius 144 Jimp's blur overflows its 32-bit sums: radius 300 left every pixel fully
-    // transparent black, and radius 200 half-transparent, each reported as a soften that worked.
-    for (const radius of [200, 300]) {
+    // Up to Jimp 0.22 the blur overflowed its 32-bit sums past radius 144: radius 300 left every
+    // pixel transparent black, and radius 200 half-transparent, each reported as a soften that worked.
+    for (const [radius, used] of [[200, 200], [300, 256]] as const) {
       const out = await transformImage(await sample(16, 12), [{ op: "soften", radius }]);
-      expect(out.applied).toEqual(["soften(radius 144)"]);
+      expect(out.applied).toEqual([`soften(radius ${used})`]);
       const softened = await pixels(out.bytes);
       softened.scan(0, 0, 16, 12, (x, y, index) => {
         const [red, green, blue, alpha] = softened.bitmap.data.subarray(index, index + 4);

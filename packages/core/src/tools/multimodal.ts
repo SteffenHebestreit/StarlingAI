@@ -527,7 +527,7 @@ registerTool({
         type: "array",
         description:
           "Operations applied IN ORDER, so one call can crop and then sharpen. Each item is"
-          + " {op, ...}: sharpen{amount 0-3, default 1}, soften{radius 1-144, default 2},"
+          + " {op, ...}: sharpen{amount 0-3, default 1}, soften{radius 1-256, default 2},"
           + " resize{width?, height?} (omit one to keep the aspect ratio), crop{x,y,width,height},"
           + " rotate{degrees}, flip{horizontal?, vertical?}, brightness{amount -1..1},"
           + " contrast{amount -1..1}, grayscale{}, normalize{}. Empty: an exact copy under outputPath.",

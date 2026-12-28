@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Jimp from "jimp";
+import { Jimp, JimpMime } from "jimp";
 
 // One fake MCP server answering from `answers` with content parts. Its code tool answers the
 // draw check (mcp/blender-window.ts) as `window.drawn` says: undefined = an add-on that cannot tell.
@@ -32,12 +32,12 @@ vi.mock("../mcp/client.js", () => ({
 }));
 
 async function png(draw: (x: number, y: number) => number): Promise<string> {
-  const image = new Jimp(64, 48, 0x1a1a1aff);
+  const image = new Jimp({ width: 64, height: 48, color: 0x1a1a1aff });
   image.scan(0, 0, 64, 48, (x, y, idx) => {
     const v = draw(x, y);
     image.bitmap.data[idx] = v; image.bitmap.data[idx + 1] = v; image.bitmap.data[idx + 2] = v; image.bitmap.data[idx + 3] = 255;
   });
-  return (await image.getBufferAsync(Jimp.MIME_PNG)).toString("base64");
+  return (await image.getBuffer(JimpMime.png)).toString("base64");
 }
 
 /**

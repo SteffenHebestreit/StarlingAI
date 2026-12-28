@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import Jimp from "jimp";
+import { Jimp, JimpMime } from "jimp";
 import type { ToolContext } from "../tools/registry.js";
 import { DECLINED_BY_USER_METADATA_KEY, isDeclinedByUser, type UserInputOutcome, type UserInputRequest } from "../agent/user-input.js";
 
@@ -85,13 +85,13 @@ function stubCluster(opts: { offline?: boolean; hang?: boolean; hangFirst?: bool
 }
 
 async function png(width: number, height: number): Promise<Buffer> {
-  return new Jimp(width, height, 0x336699ff).getBufferAsync(Jimp.MIME_PNG);
+  return new Jimp({ width, height, color: 0x336699ff }).getBuffer(JimpMime.png);
 }
 
 async function maskPng(width: number, height: number): Promise<Buffer> {
-  const image = new Jimp(width, height, 0x000000ff);
+  const image = new Jimp({ width, height, color: 0x000000ff });
   image.scan(0, 0, Math.floor(width / 2), height, (_x, _y, index) => { image.bitmap.data[index + 3] = 0; });
-  return image.getBufferAsync(Jimp.MIME_PNG);
+  return image.getBuffer(JimpMime.png);
 }
 
 type Ask = NonNullable<ToolContext["requestUserInput"]>;

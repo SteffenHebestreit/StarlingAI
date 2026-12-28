@@ -64,7 +64,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import Jimp from "jimp";
+import { Jimp, JimpMime } from "jimp";
 import JSON5 from "json5";
 
 import type { AgentEvaluationCaseResult, AgentEvaluationReport } from "../agent/evaluation.js";
@@ -335,7 +335,7 @@ function json(body: unknown, status = 200): Response {
 
 /** A plain synthetic sunset: the default base picture, and what the success case's render returns. */
 async function sunsetPng(width: number, height: number): Promise<Buffer> {
-  const image = new Jimp(width, height, 0x000000ff);
+  const image = new Jimp({ width, height, color: 0x000000ff });
   const horizon = Math.round(height / 3);
   const sun = { x: width / 2, y: horizon, r: Math.max(8, Math.round(width / 30)) };
   const mix = (a: number, b: number, t: number) => Math.round(a + (b - a) * t);
@@ -355,7 +355,7 @@ async function sunsetPng(width: number, height: number): Promise<Buffer> {
     data[index + 2] = rgb[2];
     data[index + 3] = 255;
   });
-  return image.getBufferAsync(Jimp.MIME_PNG);
+  return image.getBuffer(JimpMime.png);
 }
 
 // ── The agent's tools, wrapped where the case needs it ────────────────────────────────────────────

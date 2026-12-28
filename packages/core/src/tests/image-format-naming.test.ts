@@ -15,13 +15,13 @@
  * simply moved the failure somewhere harder to see.
  */
 import { describe, expect, it } from "vitest";
-import Jimp from "jimp";
+import { Jimp, JimpMime } from "jimp";
 
 import { encodeImageAs } from "../multimodal/image-transform.js";
 
 async function png(): Promise<Buffer> {
-  const image = new Jimp(8, 8, 0x3366ccff);
-  return Buffer.from(await image.getBufferAsync(Jimp.MIME_PNG));
+  const image = new Jimp({ width: 8, height: 8, color: 0x3366ccff });
+  return Buffer.from(await image.getBuffer(JimpMime.png));
 }
 
 const isPng = (b: Buffer) => b.subarray(0, 8).toString("hex") === "89504e470d0a1a0a";
@@ -33,7 +33,7 @@ describe("image output format", () => {
 
     expect(out.extension).toBe(".jpg");
     expect(isJpeg(out.bytes), "the bytes must actually be JPEG").toBe(true);
-    expect(out.mimeType).toBe(Jimp.MIME_JPEG);
+    expect(out.mimeType).toBe(JimpMime.jpeg);
     // Nothing was corrected: the caller got exactly what they asked for.
     expect(out.correctedFrom).toBeUndefined();
   });

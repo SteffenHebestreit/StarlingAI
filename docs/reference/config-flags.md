@@ -331,7 +331,7 @@ Every public schema field, where it is declared, and how many production files r
 | `mcpServer` | packages/core/src/config/schemas/multimodal.ts:19 | 3 |
 | `mechanism` | packages/core/src/config/schemas/models.ts:37 | 21 |
 | `memoryMb` | packages/core/src/config/schema.ts:1054 | 5 |
-| `message` | packages/core/src/config/schema.ts:1813 | 453 |
+| `message` | packages/core/src/config/schema.ts:1813 | 452 |
 | `messages` | packages/core/src/config/schemas/models.ts:98 | 137 |
 | `method` | packages/core/src/config/schema.ts:1281 | 117 |
 | `midTurnSteering` | packages/core/src/config/schemas/orchestration.ts:956 | 4 |
@@ -343,7 +343,7 @@ Every public schema field, where it is declared, and how many production files r
 | `minSamples` | packages/core/src/config/schemas/decisions.ts:80 | 6 |
 | `minStepsToAuthor` | packages/core/src/config/schema.ts:1842 | 2 |
 | `minVramMb` | packages/core/src/config/schema.ts:1065 | 1 |
-| `mode` | packages/core/src/config/schema.ts:681 | 172 |
+| `mode` | packages/core/src/config/schema.ts:681 | 173 |
 | `model` | packages/core/src/config/schema.ts:1510 | 391 |
 | `modelModeration` | packages/core/src/config/schema.ts:1506 | 4 |
 | `modelPresets` | packages/core/src/config/schema.ts:2102 | 3 |
@@ -523,7 +523,7 @@ Every public schema field, where it is declared, and how many production files r
 | `sourceHash` | packages/core/src/config/schema.ts:1144 | 2 |
 | `speakReplySummaryMaxSentences` | packages/core/src/config/schemas/multimodal.ts:68 | 3 |
 | `splitOrchestrationPrompt` | packages/core/src/config/schema.ts:2223 | 5 |
-| `square` | packages/core/src/config/schemas/multimodal.ts:335 | 19 |
+| `square` | packages/core/src/config/schemas/multimodal.ts:335 | 18 |
 | `stablePromptPrefix` | packages/core/src/config/schemas/orchestration.ts:29 | 2 |
 | `stableToolBlock` | packages/core/src/config/schemas/orchestration.ts:810 | 4 |
 | `stagedArtifactBuildDirective` | packages/core/src/config/schemas/orchestration.ts:526 | 1 |
@@ -591,7 +591,7 @@ Every public schema field, where it is declared, and how many production files r
 | `trustModelRouting` | packages/core/src/config/schema.ts:445 | 2 |
 | `trustProxyHeader` | packages/core/src/config/schema.ts:651 | 1 |
 | `turnTimeoutMs` | packages/core/src/config/schema.ts:486 | 23 |
-| `type` | packages/core/src/config/schema.ts:1216 | 680 |
+| `type` | packages/core/src/config/schema.ts:1216 | 681 |
 | `unbackedActionClaims` | packages/core/src/config/schemas/orchestration.ts:1010 | 1 |
 | `ungroundedFactualAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:166 | 2 |
 | `untrustedContentFrame` | packages/core/src/config/schema.ts:1505 | 1 |

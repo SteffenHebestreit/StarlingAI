@@ -21,7 +21,7 @@
  * render and enlarged by an upscaling model when the caller has one (comfyui-upscale.ts), and only
  * interpolated when it has none or the model does not answer.
  */
-import Jimp from "jimp";
+import { Jimp, JimpMime, ResizeStrategy, type JimpInstance } from "jimp";
 
 /** Above this share of the picture the edit is the picture, and nothing is kept from the original. */
 export const WHOLE_PICTURE_EDIT_SHARE = 0.6;
@@ -89,7 +89,7 @@ export async function compositeEditOntoOriginal(
   if (!base || !render) return { changedShare: 0, skipped: "undecodable" };
   const width = base.bitmap.width;
   const height = base.bitmap.height;
-  if (render.bitmap.width !== width || render.bitmap.height !== height) render.resize(width, height, Jimp.RESIZE_BILINEAR);
+  if (render.bitmap.width !== width || render.bitmap.height !== height) render.resize({ w: width, h: height });
 
   const mask = changeMask(base.bitmap.data, render.bitmap.data, width, height);
   if (mask.share === 0) return { changedShare: 0, skipped: "no_change" };
@@ -102,7 +102,7 @@ export async function compositeEditOntoOriginal(
   const outHeight = photo.bitmap.height;
   const region = maskBounds(mask.soft, width, height);
   const target = scaledRegion(region, outWidth / width, outHeight / height, outWidth, outHeight);
-  const crop = render.clone().crop(region.x, region.y, region.width, region.height);
+  const crop = render.clone().crop({ x: region.x, y: region.y, w: region.width, h: region.height });
   const { patch, scaling } = await enlargePatch(crop, target, options.upscale);
   const weights = weightsIn(target, mask.soft, width, height, outWidth, outHeight);
   const grain = grainToAdd(photo.bitmap.data, outWidth, patch.bitmap.data, target, weights);
@@ -110,8 +110,8 @@ export async function compositeEditOntoOriginal(
 
   const jpeg = original[0] === 0xff && original[1] === 0xd8;
   const bytes = jpeg
-    ? await photo.quality(JPEG_QUALITY).getBufferAsync(Jimp.MIME_JPEG)
-    : await photo.getBufferAsync(Jimp.MIME_PNG);
+    ? await photo.getBuffer(JimpMime.jpeg, { quality: JPEG_QUALITY })
+    : await photo.getBuffer(JimpMime.png);
   return {
     changedShare: mask.share,
     patchScaling: scaling,
@@ -205,23 +205,25 @@ function scaledRegion(region: Region, scaleX: number, scaleY: number, outWidth: 
 
 /** The cut-out region at the size it covers in the photo: enlarged by the model when there is one and it answers, else interpolated. */
 async function enlargePatch(
-  crop: Jimp, target: Region, upscale: EditCompositeOptions["upscale"],
-): Promise<{ patch: Jimp; scaling: "model" | "interpolated" }> {
+  crop: JimpInstance, target: Region, upscale: EditCompositeOptions["upscale"],
+): Promise<{ patch: JimpInstance; scaling: "model" | "interpolated" }> {
   const cropWidth = crop.bitmap.width;
   const cropHeight = crop.bitmap.height;
   if (upscale && target.width >= cropWidth * MODEL_UPSCALE_MIN_FACTOR) {
-    const bytes = await upscale(await crop.getBufferAsync(Jimp.MIME_PNG)).catch(() => undefined);
+    const bytes = await upscale(await crop.getBuffer(JimpMime.png)).catch(() => undefined);
     const upscaled = bytes ? await Jimp.read(bytes).catch(() => undefined) : undefined;
     // Larger, and still the crop's shape: anything else is not this region enlarged.
     const sameShape = upscaled
       && Math.abs(upscaled.bitmap.width / upscaled.bitmap.height - cropWidth / cropHeight) < 0.02;
     if (upscaled && sameShape && upscaled.bitmap.width > cropWidth) {
       // The default resampler averages when it shrinks the model's x4 to the photo's factor.
-      upscaled.resize(target.width, target.height);
+      upscaled.resize({ w: target.width, h: target.height });
       return { patch: upscaled, scaling: "model" };
     }
   }
-  crop.resize(target.width, target.height, Jimp.RESIZE_BICUBIC);
+  // Jimp's bilinear and bicubic modes line up the corners of the pixels, not their middles, which laid
+  // the patch about a pixel up and left of where it was cut. Lanczos and the default do not.
+  crop.resize({ w: target.width, h: target.height, mode: ResizeStrategy.LANCZOS });
   return { patch: crop, scaling: "interpolated" };
 }
 

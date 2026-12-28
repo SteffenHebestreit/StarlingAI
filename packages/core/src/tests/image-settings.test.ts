@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { crc32, deflateSync } from "node:zlib";
-import Jimp from "jimp";
+import { Jimp, JimpMime, PNGColorType } from "jimp";
 import { imageRequestFields } from "./helpers/image-request-fields.js";
 import {
   decodesWithinDeclaredSize,
@@ -54,19 +54,20 @@ const CONFIG: ImageGenerationBackendConfig = {
 };
 
 async function png(width: number, height: number, alpha = 255, rgba = true): Promise<Buffer> {
-  const image = new Jimp(width, height, (0x336699 * 256 + alpha) >>> 0);
-  return image.rgba(rgba).getBufferAsync(Jimp.MIME_PNG);
+  const image = new Jimp({ width, height, color: (0x336699 * 256 + alpha) >>> 0 });
+  return image.getBuffer(JimpMime.png, { colorType: rgba ? PNGColorType.COLOR_ALPHA : PNGColorType.COLOR });
 }
 
 /** Opaque black, with a transparent rectangle where the picture may change. */
 async function maskPng(width: number, height: number, hole?: { x: number; y: number; w: number; h: number }): Promise<Buffer> {
-  const image = new Jimp(width, height, 0x000000ff);
+  const image = new Jimp({ width, height, color: 0x000000ff });
   if (hole) {
     image.scan(hole.x, hole.y, hole.w, hole.h, (_x, _y, index) => {
       image.bitmap.data[index + 3] = 0;
     });
   }
-  return image.getBufferAsync(Jimp.MIME_PNG);
+  // With its alpha channel, as a browser's canvas writes it, also where every pixel is opaque.
+  return image.getBuffer(JimpMime.png, { colorType: PNGColorType.COLOR_ALPHA });
 }
 
 const dataUrl = (bytes: Buffer, mime = "image/png") => `data:${mime};base64,${bytes.toString("base64")}`;
@@ -204,6 +205,20 @@ describe("the settings proposal", () => {
     expect(wire).not.toContain("generated/");
   });
 
+  it("shows a photo with its own colour profile in the right colours, without sending the profile along", async () => {
+    const photo = new Jimp({ width: 320, height: 256, color: 0xff0000ff }).toColorSpace("display-p3");
+    const stored = await Jimp.read(await photo.getBuffer(JimpMime.jpeg, { quality: 100 }));
+    expect([stored.colorSpace, stored.bitmap.data[0]! < 245], "the control: red is another number in this photo").toEqual(["display-p3", true]);
+
+    const [candidate] = await collectBaseCandidates([
+      { relativePath: "uploads/phone.jpg", source: "attachment", read: async () => photo.getBuffer(JimpMime.jpeg, { quality: 100 }) },
+    ], 6);
+    const thumb = await Jimp.read(Buffer.from(candidate!.thumbDataUrl.split(",")[1]!, "base64"));
+    expect(thumb.iccProfile).toBeUndefined();
+    expect(thumb.bitmap.data[0]).toBeGreaterThan(250);
+    expect(thumb.bitmap.data[1]).toBeLessThan(6);
+  });
+
   it("keeps the first of each path, skips what cannot be read, decoded or edited at its size, and stops at the cap", async () => {
     const ok = await png(256, 256);
     const tooWide = await png(2112, 256);
@@ -224,9 +239,9 @@ describe("the settings proposal", () => {
   });
 
   it("hands the painter the agent's mask as alpha only", async () => {
-    const colourful = new Jimp(64, 64, 0xff0000ff);
+    const colourful = new Jimp({ width: 64, height: 64, color: 0xff0000ff });
     colourful.scan(0, 0, 32, 64, (_x, _y, index) => { colourful.bitmap.data[index + 3] = 0; });
-    const mask = await describeAgentMask(await colourful.getBufferAsync(Jimp.MIME_PNG), "generated/sky-mask.png");
+    const mask = await describeAgentMask(await colourful.getBuffer(JimpMime.png), "generated/sky-mask.png");
 
     expect(mask).toMatchObject({ width: 64, height: 64, relativePath: "generated/sky-mask.png" });
     const preview = await Jimp.read(Buffer.from(mask!.previewDataUrl.split(",")[1]!, "base64"));
@@ -537,7 +552,7 @@ function interlacedPng(width: number, height: number, rawBytes = adam7Bytes(widt
 
 /** A JPEG whose APP1 carries this EXIF body: a TIFF structure, as a camera writes it. */
 async function jpegWithExif(width: number, height: number, tiff: Buffer): Promise<Buffer> {
-  const plain = await new Jimp(width, height, 0x336699ff).getBufferAsync(Jimp.MIME_JPEG);
+  const plain = await new Jimp({ width, height, color: 0x336699ff }).getBuffer(JimpMime.jpeg);
   const body = Buffer.concat([Buffer.from("Exif\0\0", "latin1"), tiff]);
   const app1 = Buffer.concat([Buffer.from([0xff, 0xe1, (body.length + 2) >> 8, (body.length + 2) & 0xff]), body]);
   return Buffer.concat([plain.subarray(0, 2), app1, plain.subarray(2)]);
@@ -583,8 +598,8 @@ function jpegWithComponents(components: number, extra: Buffer[] = [], side = 204
 
 /**
  * A progressive grey 2048x2048 JPEG of `scans` scans: every block's DC, then tiny AC scans, each an
- * end-of-band run over every block. All it declares is honest, and jpeg-js walks the whole picture
- * once per scan.
+ * end-of-band run over every block. All it declares is honest, and Jimp's decoder walks the whole
+ * picture once per scan.
  */
 function jpegOfScans(scans: number): Buffer {
   const side = 2048;
@@ -653,11 +668,11 @@ describe("a picture's size is read from its header before anything decodes it", 
 
   it("reads PNG, JPEG, BMP, GIF, WebP and TIFF headers, and nothing else", async () => {
     expect(readImageHeaderSize(await png(320, 256))).toEqual({ width: 320, height: 256 });
-    expect(readImageHeaderSize(await new Jimp(300, 200, 0x336699ff).getBufferAsync(Jimp.MIME_JPEG))).toEqual({ width: 300, height: 200 });
-    expect(readImageHeaderSize(await new Jimp(64, 48, 0x336699ff).getBufferAsync(Jimp.MIME_BMP))).toEqual({ width: 64, height: 48 });
-    expect(readImageHeaderSize(await new Jimp(64, 48, 0x336699ff).getBufferAsync(Jimp.MIME_GIF))).toEqual({ width: 64, height: 48 });
+    expect(readImageHeaderSize(await new Jimp({ width: 300, height: 200, color: 0x336699ff }).getBuffer(JimpMime.jpeg))).toEqual({ width: 300, height: 200 });
+    expect(readImageHeaderSize(await new Jimp({ width: 64, height: 48, color: 0x336699ff }).getBuffer(JimpMime.bmp))).toEqual({ width: 64, height: 48 });
+    expect(readImageHeaderSize(await new Jimp({ width: 64, height: 48, color: 0x336699ff }).getBuffer(JimpMime.gif))).toEqual({ width: 64, height: 48 });
     expect(readImageHeaderSize(gif([640, 480], [640, 480]))).toEqual({ width: 640, height: 480 });
-    expect(readImageHeaderSize(await new Jimp(64, 48, 0x336699ff).getBufferAsync(Jimp.MIME_TIFF))).toEqual({ width: 64, height: 48 });
+    expect(readImageHeaderSize(await new Jimp({ width: 64, height: 48, color: 0x336699ff }).getBuffer(JimpMime.tiff))).toEqual({ width: 64, height: 48 });
     expect(readImageHeaderSize(webpDeclaring(800, 600))).toEqual({ width: 800, height: 600 });
     expect(readImageHeaderSize(pngDeclaring(20_000, 20_000))).toEqual({ width: 20_000, height: 20_000 });
     expect(readImageHeaderSize(Buffer.from("not an image"))).toBeUndefined();
@@ -711,7 +726,7 @@ describe("a picture decodes only within the size it declares", () => {
 
   it("refuses a picture that declares its size twice, without decoding it", async () => {
     const twice = pngDeclaringTwice(1500);
-    const frames = jpegWithSecondFrame(await new Jimp(64, 48, 0x336699ff).getBufferAsync(Jimp.MIME_JPEG), 2000, 2000);
+    const frames = jpegWithSecondFrame(await new Jimp({ width: 64, height: 48, color: 0x336699ff }).getBuffer(JimpMime.jpeg), 2000, 2000);
     expect(readImageHeaderSize(twice)).toBeUndefined();
     expect(readImageHeaderSize(frames)).toBeUndefined();
 
@@ -756,9 +771,9 @@ describe("a picture decodes only within the size it declares", () => {
     expect(read, "only the honest picture is decoded, for its thumbnail").toHaveBeenCalledTimes(1);
   });
 
-  it("decodes a JPEG only with components jpeg-js outputs and no more scans than an encoder writes", async () => {
-    // 187 bytes naming 20 components held the gateway 836 ms and took RSS to 1 GB before jpeg-js
-    // threw "Unsupported color mode"; 2000 scans of 16 bytes each walk the picture 2000 times.
+  it("decodes a JPEG only with components and no more scans than an encoder writes", async () => {
+    // 187 bytes naming 20 components took Jimp 0.22 to 1 GB before it refused them; 2000 scans of 17
+    // bytes each walk the picture 2000 times.
     const components = jpegWithComponents(20);
     const scans = jpegOfScans(2000);
     expect(components.length).toBeLessThan(200);
@@ -774,7 +789,7 @@ describe("a picture decodes only within the size it declares", () => {
     // The agent's own keeps the size it declares, without a thumbnail; the other is not offered.
     expect(candidates).toHaveLength(1);
     expect(candidates[0]).toMatchObject({ source: "agent", width: 2048, height: 2048, fitsBounds: true, thumbDataUrl: "" });
-    expect(read, "a JPEG jpeg-js would not keep to its size was decoded").not.toHaveBeenCalled();
+    expect(read, "a JPEG no encoder writes was decoded").not.toHaveBeenCalled();
   });
 
   it("reads a broken EXIF as Jimp does: no turn, and the size still read", async () => {
@@ -809,9 +824,9 @@ describe("a picture decodes only within the size it declares", () => {
   });
 
   it("stops a JPEG at its end, and holds a GIF's first frame to its screen", async () => {
-    const photo = await new Jimp(64, 48, 0x336699ff).getBufferAsync(Jimp.MIME_JPEG);
+    const photo = await new Jimp({ width: 64, height: 48, color: 0x336699ff }).getBuffer(JimpMime.jpeg);
     // A phone appends a second picture (a depth map) after EOI; the decoder never reads it.
-    const appended = Buffer.concat([photo, await new Jimp(96, 96, 0x336699ff).getBufferAsync(Jimp.MIME_JPEG)]);
+    const appended = Buffer.concat([photo, await new Jimp({ width: 96, height: 96, color: 0x336699ff }).getBuffer(JimpMime.jpeg)]);
     expect(readImageHeaderSize(appended)).toEqual({ width: 64, height: 48 });
 
     const outgrown = gif([320, 256], [4000, 4000]);
@@ -822,7 +837,7 @@ describe("a picture decodes only within the size it declares", () => {
   });
 
   it("reads a TIFF's size and an OS/2 bitmap's, and hands neither to the decoder", async () => {
-    const tiff = await new Jimp(640, 480, 0x336699ff).getBufferAsync(Jimp.MIME_TIFF);
+    const tiff = await new Jimp({ width: 640, height: 480, color: 0x336699ff }).getBuffer(JimpMime.tiff);
     const os2 = Buffer.alloc(32);
     os2.write("BM", 0, "latin1");
     os2.writeUInt32LE(12, 14);

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { extname } from "node:path";
 import { inflateSync } from "node:zlib";
 import { Agent as UndiciAgent } from "undici";
-import Jimp from "jimp";
+import { Jimp, JimpMime } from "jimp";
 import { compositeEditOntoOriginal, type EditComposite } from "./image-edit-composite.js";
 import { comfyUiUrl } from "./comfyui-client.js";
 import { upscaleWithComfyModel } from "./comfyui-upscale.js";
@@ -1054,9 +1054,14 @@ async function sendableEditBase(base64: string, baseSize: ImageSize | undefined,
   }
   const picture = await Jimp.read(Buffer.from(base64, "base64")).catch(() => undefined);
   if (!picture) return undefined;
-  const target = editSizeForBase({ width: picture.getWidth(), height: picture.getHeight() }, render.width * render.height);
-  picture.resize(target.width, target.height, Jimp.RESIZE_BILINEAR);
-  return (await picture.getBufferAsync(Jimp.MIME_PNG)).toString("base64");
+  const target = editSizeForBase({ width: picture.bitmap.width, height: picture.bitmap.height }, render.width * render.height);
+  // The default resampler averages what each new pixel covers, and lines up with the patch laid back
+  // onto the photo (image-edit-composite.ts).
+  picture.resize({ w: target.width, h: target.height });
+  // Without the photo's colour profile: an engine that honoured it would answer in other colours than
+  // the ones it was sent, and the photo's own values are what the render is compared with.
+  delete picture.iccProfile;
+  return (await picture.getBuffer(JimpMime.png)).toString("base64");
 }
 
 /**
@@ -1072,17 +1077,15 @@ export async function measureImage(base64: string): Promise<ImageSize | undefine
  * without decoding it; undefined for anything else, for a structure cut short, for a picture that
  * declares a size twice, and for a JPEG with more EXIF than a camera writes (MAX_EXIF_ENTRIES).
  *
- * Read BEFORE any decode, because the decoders allocate whatever the header declares and do it
- * synchronously: a 1.5 MB PNG declaring 20000x20000 held the event loop for 3 s and took RSS to
- * about 5 GB before it was rejected as the wrong size, and a chat of phone photos cost ~1.6 s of
- * blocked gateway per photo, each thrown away afterwards as larger than 2048.
+ * Read BEFORE any decode, because the decoders allocate what the header declares, up to 100 MP, and
+ * do it synchronously: a chat of phone photos cost ~1.6 s of blocked gateway per photo, each thrown
+ * away afterwards as larger than 2048.
  *
- * TWICE is "not known" because a decoder need not read the declaration read here. pngjs keeps the
- * LAST IHDR it parses: a 243 KB PNG declaring 320x256 and then 8000x8000 passed as a 320x256 mask
- * and was decoded at 8000x8000, the loop held for half a second and RSS up by 700 MB. jpeg-js
- * allocates for every frame header before it refuses a second one, and omggif sizes its buffer by
- * the first frame, not by the screen the GIF declares. So the whole structure is walked — chunk
- * and segment headers only, never the pixels.
+ * TWICE is "not known" because another reader need not take the declaration read here: a browser or
+ * a render engine may keep the last IHDR of a PNG where this kept the first, and a GIF's first frame
+ * may be larger than the screen it declares, which Jimp then grows to fit (a 40-byte file of a 10x10
+ * screen decodes at 9000x9000). So the whole structure is walked — chunk and segment headers only,
+ * never the pixels.
  *
  * A JPEG's size is the one it is SHOWN at: an EXIF orientation of 5–8 swaps the sides, as the
  * decoder, the browser and so the painted mask all do. Reading the stored sides had Auto render a
@@ -1147,16 +1150,16 @@ const isJpegFrameMarker = (marker: number): boolean =>
   marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
 
 /**
- * More scans than any encoder writes. jpeg-js walks every block of the picture once per scan, so a
- * progressive 2048x2048 JPEG of 16-byte scans held the gateway 5 s for 340 KB, and the 20 MB upload
- * cap allowed minutes. libjpeg's progressive scripts write 10 scans for colour, 24 at most for CMYK.
+ * More scans than any encoder writes. Jimp's decoder walks every block of the picture once per scan,
+ * so a progressive 2048x2048 JPEG costs it close to a millisecond for every 17 bytes, and the 20 MB
+ * upload cap allows a million of them. libjpeg's progressive scripts write 10 scans for colour, 24 at most for CMYK.
  */
 const MAX_JPEG_SCANS = 64;
 
 interface JpegStructure {
   frame: ImageSize;
   components: number;
-  /** Adobe's APP14, without which jpeg-js outputs no 4-component picture. */
+  /** Adobe's APP14, which says how a 4-component picture stores its colours. */
   adobe: boolean;
   scans: number;
 }
@@ -1388,7 +1391,7 @@ function readTiff(data: Buffer): TiffReader | undefined {
   };
 }
 
-/** GIF: the logical screen — with the first frame, which omggif sizes its buffer by, inside it. */
+/** GIF: the logical screen — with the first frame, which Jimp grows the picture to fit, inside it. */
 function readGifSize(data: Buffer): ImageSize | undefined {
   const screen = sized(data.readUInt16LE(6), data.readUInt16LE(8));
   if (!screen) return undefined;
@@ -1414,19 +1417,15 @@ function readGifSize(data: Buffer): ImageSize | undefined {
  * Whether Jimp decodes these bytes within the size they declare — asked once that size has been
  * judged (readImageHeaderSize), before the decode that would allocate it.
  *
- * One declaration is not enough for every decoder. pngjs inflates an INTERLACED PNG with no output
- * limit: a 597 KB PNG honestly declaring 320x256 inflated to 600 MB before it failed, so its pixel
- * stream is inflated here first, capped at exactly what that size needs. bmp-js reads 32-bit sides
- * from an OS/2 header, whose sides are 16-bit, and allocates what that misreading says. utif2
- * inflates a TIFF strip with no limit either, and Jimp decodes every page: a TIFF is not decoded.
+ * An honest size does not bound the work alone: a JPEG is walked once per scan (MAX_JPEG_SCANS), and
+ * a TIFF strip inflates with no limit, so a TIFF is not decoded.
  *
- * jpeg-js allocates for every component a frame names before it looks at how many there are, and
- * turns only 1 (grey), 3 (colour) or 4 (CMYK, behind Adobe's APP14) into pixels: a 187-byte JPEG
- * honestly declaring 2048x2048 with 20 components held the gateway 836 ms and took RSS to 1 GB
- * before it threw "Unsupported color mode". Never decoded, it never counted against the candidate
- * cap, so every generate_image call in that chat paid it again. And it walks the whole picture once
- * per scan (MAX_JPEG_SCANS). The first refusal loses no JPEG it decodes, the second none an encoder
- * writes.
+ * The other refusals are a second line. Jimp up to 0.22 inflated an INTERLACED PNG of 597 KB and
+ * 320x256 to 600 MB, allocated for each of the 20 components a 187-byte JPEG named before it looked
+ * at how many there were (836 ms, 1 GB), and read 32-bit sides from an OS/2 bitmap's 16-bit ones.
+ * Measured, 2.4 holds to the size on its own in all three; asked here as well, a picture built for
+ * that is refused for the price of its headers whatever the library does next. They lose no picture
+ * an encoder writes: a JPEG has 1 component (grey), 3 (colour) or 4 (CMYK, behind Adobe's APP14).
  */
 export function decodesWithinDeclaredSize(bytes: Uint8Array): boolean {
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);

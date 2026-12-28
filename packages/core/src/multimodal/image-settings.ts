@@ -13,7 +13,7 @@
  * painted mask is decoded and measured before it goes anywhere near the backend.
  */
 import { basename } from "node:path";
-import Jimp from "jimp";
+import { Jimp, JimpMime, type JimpInstance } from "jimp";
 import { checkInput } from "../guardrails/input.js";
 import type { UserInputFieldError, UserInputValidation } from "../agent/user-input.js";
 import {
@@ -272,7 +272,7 @@ function mimeOfPath(path: string): string {
  * stays inside that size (see decodesWithinDeclaredSize); undefined for anything else, and for
  * what does not decode.
  */
-async function decodeWithinDeclaredSize(bytes: Buffer): Promise<Jimp | undefined> {
+async function decodeWithinDeclaredSize(bytes: Buffer): Promise<JimpInstance | undefined> {
   if (!decodesWithinDeclaredSize(bytes)) return undefined;
   return Jimp.read(bytes).catch(() => undefined);
 }
@@ -282,8 +282,10 @@ async function decodeForThumbnail(bytes: Buffer): Promise<{ width: number; heigh
     const image = await decodeWithinDeclaredSize(bytes);
     if (!image) return undefined;
     const { width, height } = image.bitmap;
-    const thumb = await image.clone().scaleToFit(THUMB_SIDE, THUMB_SIDE).quality(72).getBufferAsync(Jimp.MIME_JPEG);
-    return { width, height, mime: image.getMIME(), thumbDataUrl: `data:image/jpeg;base64,${thumb.toString("base64")}` };
+    const thumb = await image.clone().scaleToFit({ w: THUMB_SIDE, h: THUMB_SIDE })
+      // In sRGB: a photo's colour profile would travel in every thumbnail, and may be megabytes.
+      .getBuffer(JimpMime.jpeg, { quality: 72, icc: false });
+    return { width, height, mime: image.mime ?? "application/octet-stream", thumbDataUrl: `data:image/jpeg;base64,${thumb.toString("base64")}` };
   } catch {
     return undefined;
   }
@@ -304,7 +306,7 @@ export async function describeAgentMask(bytes: Uint8Array, relativePath: string)
       data[index + 1] = 0;
       data[index + 2] = 0;
     }
-    const png = await image.getBufferAsync(Jimp.MIME_PNG);
+    const png = await image.getBuffer(JimpMime.png, { icc: false });
     return {
       relativePath,
       width: image.bitmap.width,
