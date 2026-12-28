@@ -1086,13 +1086,16 @@ services:
   # Upload storage via the S3 API. Internal-only (never published). To use real
   # AWS S3 instead, point the gateway's SAI_S3_* at your bucket and drop this
   # service — same API, drop-in swap. Single-node all-in-one; the S3 gateway
-  # listens on :8333 with the credentials in docker/seaweedfs/s3-config.json.
+  # listens on :8333 with the credentials of the file of docker/seaweedfs/ that
+  # SAI_SEAWEEDFS_S3_CONFIG_FILE names: the tracked s3-config.json holds the dev
+  # default, and setup writes the key it generates into s3-config.local.json,
+  # which git ignores (scripts/seaweedfs-credentials.mjs).
   seaweedfs:
     image: chrislusf/seaweedfs:3.80@sha256:1055999e08eed1789b0ae45d235126e4495e23d3fb9d6396293fd42539b1ae6a
     restart: unless-stopped
     command: ["server", "-s3", "-s3.config=/etc/seaweedfs/s3-config.json", "-dir=/data"]
     volumes:
-      - ./docker/seaweedfs/s3-config.json:/etc/seaweedfs/s3-config.json:ro
+      - ./docker/seaweedfs/${SAI_SEAWEEDFS_S3_CONFIG_FILE:-s3-config.json}:/etc/seaweedfs/s3-config.json:ro
       - gc-seaweedfs-data:/data
     networks:
       - starlingai-internal

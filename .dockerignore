@@ -11,3 +11,6 @@ node_modules
 **/.starlingai
 dist
 **/dist
+# Local config shards and files (the object store's generated key in docker/seaweedfs among them).
+**/*.local.json
+**/*.local.jsonc

@@ -41,6 +41,7 @@ import { handToFolderOwner } from "./folder-owner.mjs";
 import { decideMasterKey, findSealedStores, isPlaceholderSecret, keepReplacedKey, stateRoots } from "./master-key.mjs";
 import { PRODUCT } from "./product.mjs";
 import { askServer, SETUP_SHARD, writeSetupShard } from "./setup-models.mjs";
+import { writeLocalSeaweedfsS3Config } from "./seaweedfs-credentials.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, "..");
@@ -66,12 +67,10 @@ function writeEnv(env) {
 }
 /** Keep the bundled SeaweedFS's own credential file in sync with the gateway's rotated S3
  *  env, so the object store isn't left on the shipped `starlingai-dev-secret` default. The
- *  committed file keeps that dev default as a template; this rewrites the LOCAL copy. */
-function syncSeaweedfsS3Config(accessKey, secretKey) {
-  const p = join(REPO_ROOT, "docker", "seaweedfs", "s3-config.json");
-  if (!existsSync(p)) return;
-  const cfg = { identities: [{ name: "starlingai", credentials: [{ accessKey, secretKey }], actions: ["Admin", "Read", "Write", "List", "Tagging"] }] };
-  writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n");
+ *  tracked file keeps that dev default; the key goes into the ignored s3-config.local.json
+ *  beside it, which `env` then names for compose (scripts/seaweedfs-credentials.mjs). */
+function syncSeaweedfsS3Config(env, accessKey, secretKey) {
+  Object.assign(env, writeLocalSeaweedfsS3Config(REPO_ROOT, accessKey, secretKey) ?? {});
 }
 
 // ── HS256 JWT minting (mirrors scripts/gen-token.mjs) ────────────────────────
@@ -178,7 +177,7 @@ async function main() {
     if (!env.SAI_S3_SECRET_ACCESS_KEY || env.SAI_S3_SECRET_ACCESS_KEY === "starlingai-dev-secret") {
       env.SAI_S3_ACCESS_KEY_ID = env.SAI_S3_ACCESS_KEY_ID || "starlingai";
       env.SAI_S3_SECRET_ACCESS_KEY = randomBytes(24).toString("base64url");
-      syncSeaweedfsS3Config(env.SAI_S3_ACCESS_KEY_ID, env.SAI_S3_SECRET_ACCESS_KEY);
+      syncSeaweedfsS3Config(env, env.SAI_S3_ACCESS_KEY_ID, env.SAI_S3_SECRET_ACCESS_KEY);
       changed = true; ok("Generated SAI_S3_SECRET_ACCESS_KEY (object store) + synced SeaweedFS creds");
     }
     if (!changed) info("Secrets already present — preserving them.");

@@ -25,7 +25,10 @@ upload ──► ClamAV scan ──► [clean] ──► object store ──► 
 `docker compose up` brings up:
 
 - **`seaweedfs`** — S3-compatible object storage on `:8333` (internal-only, never
-  published). Credentials live in `docker/seaweedfs/s3-config.json`.
+  published). Its credentials: the dev default in `docker/seaweedfs/s3-config.json`,
+  or, once setup has generated a key, `docker/seaweedfs/s3-config.local.json`, which
+  git ignores and no image build takes; `.env` names it for compose
+  (`SAI_SEAWEEDFS_S3_CONFIG_FILE`).
 - **`clamav`** — `clamd` on `:3310`. Its signature database (~1 GB) loads on
   first start, so it's **~1–2 minutes before scans succeed** — uploads fail closed
   (503) until then, then work. ClamAV holds the DB in RAM, twice while it loads a new
@@ -45,6 +48,7 @@ Everything is env-driven (`.env` / config `storage`):
 | `SAI_S3_REGION` / `SAI_S3_BUCKET` | `us-east-1` / `starlingai-uploads` | |
 | `SAI_S3_ACCESS_KEY_ID` / `SAI_S3_SECRET_ACCESS_KEY` | dev creds | **change for production** |
 | `SAI_S3_FORCE_PATH_STYLE` | `true` | `true` for SeaweedFS/MinIO, `false` for AWS S3 |
+| `SAI_SEAWEEDFS_S3_CONFIG_FILE` | `s3-config.json` | the file of `docker/seaweedfs/` the bundled SeaweedFS takes its credentials from; setup sets `s3-config.local.json` |
 | `SAI_UPLOAD_SCAN` | `true` | `false` to disable ClamAV scanning |
 | `SAI_CLAMD_HOST` / `SAI_CLAMD_PORT` | `clamav` / `3310` | |
 
@@ -65,8 +69,19 @@ Then drop the bundled `seaweedfs` service — nothing else changes.
 
 ## Production notes
 
-- Change the SeaweedFS dev credentials (both `docker/seaweedfs/s3-config.json` and
-  `SAI_S3_*`), or use real AWS S3.
+- Change the SeaweedFS dev credentials, or use real AWS S3. Where `.env` holds no
+  `SAI_S3_SECRET_ACCESS_KEY` or the dev default, `pnpm sai setup` (and the first
+  `sai start` without a `.env`) generates one into `.env`, writes it into
+  `docker/seaweedfs/s3-config.local.json` (mode `0600`, as `.env`) and sets
+  `SAI_SEAWEEDFS_S3_CONFIG_FILE=s3-config.local.json`; it never writes the tracked
+  `s3-config.json`. To change the keys by hand, change `SAI_S3_*` and that local file.
+  The gateway's file tools read nothing under `docker/seaweedfs/`.
+- An older setup wrote the generated key into the tracked `s3-config.json`, where
+  `git commit -a` takes it. Move it: copy `docker/seaweedfs/s3-config.json` to
+  `docker/seaweedfs/s3-config.local.json`, add
+  `SAI_SEAWEEDFS_S3_CONFIG_FILE=s3-config.local.json` to `.env`, run
+  `git checkout -- docker/seaweedfs/s3-config.json`, then recreate the service
+  (`pnpm sai start`).
 - `clamav-update` keeps the signatures fresh with the image's built-in `freshclam`, and
   `clamav` loads them within a few minutes; the DB persists across restarts in the
   `gc-clamav-data` volume. `clamav-update` turns **unhealthy when the signatures are a

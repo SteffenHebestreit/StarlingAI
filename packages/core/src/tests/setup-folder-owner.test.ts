@@ -54,6 +54,12 @@ describe("what setup writes belongs to the owner of the folder (scripts/folder-o
     expect(handedOver(files, undefined, ".env")).toEqual({ ".env": "1000:1001", [PRODUCT.stateDirName]: "1000:1001", [state("dashboard-token.txt")]: "1000:1001" });
   });
 
+  // Written for its owner alone: left root's, whoever owns the folder can neither read nor change it.
+  it("hands over the object store's key file", () => {
+    const keyFile = join("docker", "seaweedfs", "s3-config.local.json");
+    expect(handedOver({ [keyFile]: "0:0" })).toEqual({ [keyFile]: "1000:1001" });
+  });
+
   // Setup run once more gave an .env back to root that its owner had just taken over, and one with a
   // group of its own to everybody in the folder's group.
   it("leaves alone what somebody gave to another owner, and a link, and keeps a file's group", () => {

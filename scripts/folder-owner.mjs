@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { DIGEST_FILE } from "./config-build.mjs";
 import { REPLACED_KEYS_FILE } from "./master-key.mjs";
 import { PRODUCT } from "./product.mjs";
+import { LOCAL_S3_CONFIG, SEAWEEDFS_CONFIG_DIR } from "./seaweedfs-credentials.mjs";
 import { SETUP_SHARD } from "./setup-models.mjs";
 
 /** What setup and the launcher's build of the configuration write, as paths in the folder they run in. */
@@ -29,6 +30,7 @@ export const SETUP_FILES = [
   ".env",
   PRODUCT.configFileName,
   SETUP_SHARD,
+  join(SEAWEEDFS_CONFIG_DIR, LOCAL_S3_CONFIG),
   PRODUCT.stateDirName,
   DIGEST_FILE,
   join(PRODUCT.stateDirName, "dashboard-token.txt"),
