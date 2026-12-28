@@ -314,9 +314,25 @@ describe("a turn with a stage", () => {
       expect(script.streamed).toBe(asked);
     });
 
+    it("ends it in the middle of a plan as well", async () => {
+      const { session, runTurn, stage } = await loadRuntime({ ...orchestration, planDrivenContinuation: true });
+      const { persistTurnPlan, normalizeTurnPlan } = await import("../agent/turn-plan.js");
+      const steps = Array.from({ length: 5 }, (_, at) => ({ id: `s${at + 1}`, kind: "delegate", agent: "timetable_reader", description: `Read part ${at + 1}` }));
+      await stillAtIt({ reused: true }, { output: TIMETABLE });
+      script.caption = SHORT;
+      script.stream = async function* (call) {
+        // Within the turn: one of an earlier turn is put away when it begins.
+        if (call === 1) await persistTurnPlan(session.id, normalizeTurnPlan({ objective: "Read the timetable", steps })!);
+        yield* delegate(`Read the timetable, attempt ${call}.`);
+      };
+      const { response } = await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+      expect(response).toBe(SHORT);
+      expect(script.streamed).toBe(2);
+    });
+
     it("does not have it said that nothing was done where a specialist has worked and another call is turned away", async () => {
       const { session, runTurn, stage } = await loadRuntime(orchestration);
-      await stillAtIt();
+      await stillAtIt({}, { output: "I have moved 50 mails to the archive. Next step: move the rest." });
       script.caption = SHORT;
       script.stream = (call) => (call === 1 ? delegate() : write());
       const { response } = await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });

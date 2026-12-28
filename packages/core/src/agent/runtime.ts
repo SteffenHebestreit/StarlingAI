@@ -6124,7 +6124,7 @@ async function _runTurn(
             lastDelegationSucceeded,
             enabled: true,
           });
-          if (planDecision.continue && continuationPlan) {
+          if (planDecision.continue && continuationPlan && !delegationLooped) {
             logAudit("guardrail_flagged", {
               type: "plan_driven_continuation",
               done: planDecision.done,
@@ -6564,7 +6564,7 @@ async function _runTurn(
   opts.onStatus?.({ phase: "synthesizing", message: localizedFixedText(TURN_STATUS.finalSynthesis), iteration: iterationCount });
   const terminalDelegateEvidence = findRecentDelegateEvidence(session.getHistory(), { scopeToCurrentTurn: true });
   // "NOTHING was created or changed" is no longer known once a specialist or a workflow has run.
-  if (opts.stage && terminalFinishReason === "all_tool_calls_blocked" && (terminalDelegateEvidence || workflowRunCompletedThisTurn)) {
+  if (opts.stage && terminalFinishReason === "all_tool_calls_blocked" && (_turnDelegationCount > 0 || workflowRunCompletedThisTurn)) {
     terminalSynthesisInstruction = limitTerminalSynthesisInstruction;
   }
   const terminalSharedFactsEvidence = await getSharedFactsEvidenceForFinalSynthesis(session.id);
