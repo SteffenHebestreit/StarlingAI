@@ -15,7 +15,7 @@
  *   sai dev [gateway|web]                  Start development mode
  */
 import { execFileSync, execSync, spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { release } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +26,7 @@ import { COMPANIONS_FILE, companionCompose, readCompanionStacks, servicesToKeepR
 import { BASE_COMPOSE_FILE, OLLAMA_COMPOSE_FILE, OVERRIDE_COMPOSE_FILE, composeFileArgs, stackNames } from "./compose-files.mjs";
 import { backfillInternalTokens } from "./internal-tokens.mjs";
 import { workspaceMountSource, workspaceMountSourceWarning, wslFolderWarning } from "./workspace-mount-warning.mjs";
+import { removeStates } from "./remove-state.mjs";
 
 // The environment `sai` was started with, before loadDotEnv adds this stack's .env to it. A companion
 // stack's compose reads its own .env, and a variable of ours of the same name would override it.
@@ -325,13 +326,19 @@ async function cmdStart() {
     // is not this stack's to wipe, so it goes down without its volumes.
     await stopCompanionStacks(composeFiles);
     hdr("Wiping existing volumes...");
-    try { execSync(dc("down", "-v").join(" "), { stdio: "inherit" }); } catch { /* ok */ }
-    ok("Volumes wiped");
+    let volumesGone = true;
+    try {
+      execSync(dc("down", "-v").join(" "), { stdio: "inherit" });
+      ok("Volumes wiped");
+    } catch {
+      volumesGone = false;
+      warn("Could not remove the volumes — see what docker compose said above");
+    }
     hdr("Clearing flat-file agent state (memory, skills, learning history, audit log)...");
-    wipeFlatFileMemory();
+    const memoryGone = await wipeFlatFileMemory();
     hdr("Clearing uploaded attachment files (document-RAG source files)...");
-    wipeUploadedFiles();
-    ok("Clean slate: DB volumes, flat-file memory + audit log, and uploaded files removed (credentials preserved).");
+    const uploadsGone = await wipeUploadedFiles();
+    reportWipe(volumesGone && memoryGone && uploadsGone, "Clean slate: DB volumes, flat-file memory + audit log, and uploaded files removed (credentials preserved).");
   }
 
   // HEAD and whether the tree has uncommitted changes, as SAI_BUILD_SHA / SAI_BUILD_DIRTY for the
@@ -463,25 +470,27 @@ const MEMORY_FLATFILE_ZONES = [
   `packages/core/workspace/${PRODUCT.stateDirName}`,
 ];
 
+/** Removes each of `targets` and says so; `clean` is what it says when none of them was there. False when one is still there. */
+async function wipeFromDisk(targets, clean) {
+  const { found, gone } = await removeStates(repoRoot, targets, {
+    removed: (rel) => ok(`Removed ${rel}`),
+    kept: (rel, err) => warn(`Could not remove ${rel} — ${(err?.message || "error").slice(0, 120)}`),
+  });
+  if (found === 0) info(clean);
+  return gone;
+}
+
+/** The last line of a wipe: `done`, unless something on the disk could not be removed. */
+function reportWipe(gone, done) {
+  if (gone) ok(done);
+  else warn("No clean slate: what could not be removed is named above. Close what holds it open and wipe again, or delete it by hand.");
+}
+
 function wipeFlatFileMemory() {
-  let removed = 0;
-  for (const zone of MEMORY_FLATFILE_ZONES) {
-    for (const target of MEMORY_FLATFILE_TARGETS) {
-      const rel = `${zone}/${target}`;
-      const abs = resolve(repoRoot, rel);
-      // Safety: never delete anything outside the repo root.
-      if (!abs.startsWith(repoRoot)) continue;
-      if (!existsSync(abs)) continue;
-      try {
-        rmSync(abs, { recursive: true, force: true });
-        ok(`Removed ${rel}`);
-        removed += 1;
-      } catch (err) {
-        warn(`Could not remove ${rel} — ${(err?.message || "error").slice(0, 120)}`);
-      }
-    }
-  }
-  if (removed === 0) info("No flat-file memory found on disk (already clean).");
+  return wipeFromDisk(
+    MEMORY_FLATFILE_ZONES.flatMap((zone) => MEMORY_FLATFILE_TARGETS.map((target) => `${zone}/${target}`)),
+    "No flat-file memory found on disk (already clean).",
+  );
 }
 
 // Files attached to chats are persisted under the workspace `uploads/` bind mount
@@ -495,20 +504,7 @@ const UPLOAD_ZONES = [
 ];
 
 function wipeUploadedFiles() {
-  let removed = 0;
-  for (const rel of UPLOAD_ZONES) {
-    const abs = resolve(repoRoot, rel);
-    if (!abs.startsWith(repoRoot)) continue; // never delete outside the repo
-    if (!existsSync(abs)) continue;
-    try {
-      rmSync(abs, { recursive: true, force: true });
-      ok(`Removed ${rel}`);
-      removed += 1;
-    } catch (err) {
-      warn(`Could not remove ${rel} — ${(err?.message || "error").slice(0, 120)}`);
-    }
-  }
-  if (removed === 0) info("No uploaded attachment files found on disk (already clean).");
+  return wipeFromDisk(UPLOAD_ZONES, "No uploaded attachment files found on disk (already clean).");
 }
 
 async function cmdStop() {
@@ -550,10 +546,10 @@ async function cmdStop() {
     // the uploaded attachment files survive on the host bind mount, so wipe those
     // here for a real clean slate.
     hdr("Clearing flat-file agent memory (memory store, skills, learning history)...");
-    wipeFlatFileMemory();
+    const memoryGone = await wipeFlatFileMemory();
     hdr("Clearing uploaded attachment files (document-RAG source files)...");
-    wipeUploadedFiles();
-    ok("Clean slate: containers, networks, DB volumes (incl. engram RAG + reranker cache), the models Ollama downloaded, flat-file memory + audit log, and uploaded files removed.");
+    const uploadsGone = await wipeUploadedFiles();
+    reportWipe(memoryGone && uploadsGone, "Clean slate: containers, networks, DB volumes (incl. engram RAG + reranker cache), the models Ollama downloaded, flat-file memory + audit log, and uploaded files removed.");
     info(`Preserved: credentials, JWT secret, dashboard token — delete ${PRODUCT.stateDirName} by hand for a full factory reset.`);
   } else {
     ok("All containers and networks removed. Data volumes preserved.");
@@ -579,6 +575,7 @@ async function cmdWipe() {
 
   // No `-f` in these calls: without one, Compose reads docker-compose.yml and a
   // docker-compose.override.yml next to it on its own.
+  let skipped = 0;
   const dcExec = (label, service, shellCmd) => {
     try {
       execSync(`docker compose exec -T ${service} ${shellCmd}`, { stdio: ["ignore", "pipe", "pipe"] });
@@ -586,6 +583,7 @@ async function cmdWipe() {
     } catch (err) {
       const detail = (err.stderr?.toString() || err.message || "").split("\n").find(Boolean) || "unavailable";
       warn(`${label} — skipped (${detail.slice(0, 120)})`);
+      skipped += 1;
     }
   };
 
@@ -630,6 +628,7 @@ async function cmdWipe() {
   } catch (err) {
     const detail = (err.stderr?.toString() || err.message || "").split("\n").find(Boolean) || "not running";
     warn(`engram document-RAG store — reload skipped (${detail.slice(0, 120)})`);
+    skipped += 1;
   }
 
   // On-disk audit-log mirror on the gateway data volume.
@@ -637,9 +636,9 @@ async function cmdWipe() {
 
   // Uploaded attachment files (document-RAG source files) on the workspace bind mount.
   hdr("Clearing uploaded attachment files...");
-  wipeUploadedFiles();
+  const uploadsGone = await wipeUploadedFiles();
 
-  hdr("Runtime data wiped.");
+  reportWipe(uploadsGone, skipped > 0 ? "Runtime data wiped, but for what is named as skipped above." : "Runtime data wiped.");
   info("Schemas are recreated lazily on next use; no restart required.");
 }
 
