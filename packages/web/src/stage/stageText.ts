@@ -55,7 +55,7 @@ export const stageText = {
   changeWords: (l: TurnLanguage, id: string) => pick(l, `Change the draft ${id}: `, `Ändere den Entwurf ${id}: `),
   /** The change of `id` in the place of what the field holds: another draft's change is this one's now. */
   changeInstead: (l: TurnLanguage, id: string, typed: string) => {
-    const begun = new RegExp(`^${stageText.changeWords(l, "s\\d+")}`);
+    const begun = new RegExp(`^${stageText.changeWords(l, "st\\d+")}`);
     return stageText.changeWords(l, id) + typed.replace(begun, "").trimStart();
   },
   sendWords: (l: TurnLanguage, id: string) => pick(l, `Send the draft ${id} as it is.`, `Sende den Entwurf ${id} so ab.`),

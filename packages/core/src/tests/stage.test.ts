@@ -436,8 +436,10 @@ describe("the tool", () => {
       expect(metadata).toMatchObject({ stageSurface: { columns: whole } });
     }
     for (const columns of [["package ", "NEW"], [], undefined]) expect((await show(columns)).output).not.toContain("Not every column");
-    const written = await runWithRequestContext({ stage }, () => executeTool(STAGE_TOOL, { kind: "table", title: "Eigene", columns: ["a", "b"], rows: [["1"]] }, ctx));
-    expect(written.output).not.toContain("Not every column");
+    // One of its own that is too wide is cut, which its size says.
+    const wide = Array.from({ length: 13 }, (_, at) => `c${at}`);
+    const written = await runWithRequestContext({ stage }, () => executeTool(STAGE_TOOL, { kind: "table", title: "Eigene", columns: wide, rows: [wide] }, ctx));
+    expect(written.output).toMatch(/1 rows, 12 of 13 columns\. The person sees it\.$/);
   });
 
   it("says so where there is no stage, and when a table was none", async () => {

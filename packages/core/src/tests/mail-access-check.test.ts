@@ -388,6 +388,16 @@ describe("mail access check", () => {
       expect(model.maxActive).toBe(6);
     });
 
+    it("does not ask again once its time is up", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { screenEmails, CHECK_TIMEOUT_MS } = await import("../tools/mail-access-check.js");
+      model.answer = (_user, signal) => new Promise<string>((_resolve, reject) => signal!.addEventListener("abort", () => reject(new Error("aborted"))));
+      const stopped = screenEmails(needsCheck(1));
+      await vi.advanceTimersByTimeAsync(CHECK_TIMEOUT_MS + 100);
+      expect(await stopped).toEqual(["unchecked"]);
+      expect(model.calls).toHaveLength(1);
+    });
+
     it("runs at most six checks at once, and starts a queued check's clock when it runs", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const { screenEmails } = await import("../tools/mail-access-check.js");
