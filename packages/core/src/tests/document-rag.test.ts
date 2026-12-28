@@ -229,6 +229,19 @@ describe("retrieveDocumentContextWithStatus confidence threading", () => {
     spy.mockRestore();
   });
 
+  it("a negative floor keeps a weak hit and frames it, and still drops an irrelevant one (the shipped logit thresholds)", async () => {
+    const spy = mockDocRagConfig({ minRerankScore: -3, confidenceDemotion: true, confidenceMinScoreGap: 0.05, confidenceMinTopRerank: 0 });
+    vi.spyOn(engram, "engramListDocuments").mockResolvedValue(docs);
+    mockSearch([
+      { ...hits[0]!, chunkId: "weak", text: "weak", rerankScore: -2.7 },
+      { ...hits[0]!, chunkId: "irrelevant", text: "irrelevant", rerankScore: -7.9 },
+    ], { topRerankScore: -2.7, scoreGap: 0.5 });
+    const outcome = await retrieveDocumentContextWithStatus("q", { sessionId: "s1" });
+    expect(outcome.chunks.map((c) => c.text)).toEqual(["weak"]);
+    expect(outcome.lowConfidence).toBe(true);
+    spy.mockRestore();
+  });
+
   it("stays false with the flag off (default) and on pre-v0.6.0 servers (null meta fields)", async () => {
     const flagOff = mockDocRagConfig({ confidenceDemotion: false });
     vi.spyOn(engram, "engramListDocuments").mockResolvedValue(docs);

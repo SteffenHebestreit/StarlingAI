@@ -224,7 +224,7 @@ This block holds the crawler's global safety rails; the per-KB bounds (`maxPages
 | `maxConcurrentCrawls` | `2` | How many KBs may crawl at the same time in this process. |
 | `allowPrivateHosts` | `false` | Allow crawling private/internal hosts (RFC1918, `*.internal` …). Off = the `web_fetch` SSRF guard applies per redirect hop. Turn on ONLY for instances that need to index an internal wiki and trust their operators. |
 
-KB retrieval additionally uses the Document RAG knobs `retrieval.documentRag.retrievalTopK` (6), `candidateTopK` (30), `minRerankScore` (0), and the `confidenceDemotion` flag — see the doc-comments in `packages/core/src/config/schemas/retrieval.ts`.
+KB retrieval additionally uses the Document RAG knobs `retrieval.documentRag.retrievalTopK` (6), `candidateTopK` (30), `minRerankScore` (−3 in the shipped config), and the `confidenceDemotion` flag with `confidenceMinTopRerank` (0) — see the doc-comments in `packages/core/src/config/schemas/retrieval.ts`.
 
 ## API Reference
 
