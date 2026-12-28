@@ -82,7 +82,7 @@ function highlightCode(code: string, lang: string): string {
 }
 
 function sanitizeSvgMarkup(raw: string): string | null {
-  const normalized = raw.replace(/^﻿/, "").replace(/^<\?xml[^>]*>\s*/i, "").trim();
+  const normalized = raw.replace(/^\uFEFF/, "").replace(/^<\?xml[^>]*>\s*/i, "").trim();
   const match = normalized.match(/<svg[\s\S]*?<\/svg>/i);
   if (!match) return null;
   const sanitized = DOMPurify.sanitize(match[0], {
