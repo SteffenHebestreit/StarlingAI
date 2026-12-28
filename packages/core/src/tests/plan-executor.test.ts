@@ -195,6 +195,18 @@ describe("execute_plan dispatches each step to the tool that runs that kind", ()
     expect((await run()).metadata?.["stageSurfaces"]).toEqual([surface("st1"), surface("st2")]);
   });
 
+  it("has nothing asked about a draft it shows: its result is the last word before the answer, and the next step's to read", async () => {
+    const { Stage } = await import("../agent/stage.js");
+    const { runWithRequestContext } = await import("../runtime/request-context.js");
+    const stage = new Stage();
+    const asked: boolean[] = [];
+    respond = () => { asked.push(stage.unread({ kind: "draft" })); return { success: true, output: "ok" }; };
+    await persistTurnPlan(SESSION, basePlan([{ id: "s1", description: "show it", kind: "direct", tool: "show_on_stage", toolArgs: { kind: "draft", title: "Brief" } }]));
+    expect(stage.unread({ kind: "draft" })).toBe(true);
+    await runWithRequestContext({ stage, stageResults: stage.results }, run);
+    expect(asked).toEqual([false]);
+  });
+
   it("refuses a plan that lists itself as one of its own steps", async () => {
     // The round limit is per-call, so it does not survive nesting: this would re-enter with the
     // same plan and the same pending step until the stack or the turn gave out.

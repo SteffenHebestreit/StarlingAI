@@ -49,6 +49,33 @@ describe("AgentSession collapsed history", () => {
     expect(collapsed[0]?.content).toContain("**job_finder**");
   });
 
+  it("shows the assistant whole what it wrote onto a stage itself, with a call or a plan's step", () => {
+    // With 80 characters of each argument it made up the rest of its own draft where it changed it or had it sent.
+    const session = new AgentSession({ channel: "test", workspacePath: "/workspace", systemPrompt: "You are a test agent." });
+    const letter = `Hallo Ada,\n\n${"ein Satz folgt dem anderen. ".repeat(20)}Der Schlüssel liegt unter dem dritten Stein.`;
+    const draft = { id: "st1", kind: "draft", title: "An Ada", to: "ada@example.org", subject: "Schlüssel", text: letter };
+    const call = (id: string, name: string, args: object, content: string, metadata: Record<string, unknown>) => {
+      session.addMessage({ role: "assistant", content: "", tool_calls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }] });
+      session.addMessage({ role: "tool", tool_call_id: id, content, metadata });
+    };
+    session.addMessage({ role: "user", content: "Schreib Ada, wo der Schlüssel liegt." });
+    call("a", "show_on_stage", { kind: "draft", title: "An Ada", text: letter }, "Shown as st1.", { stageSurface: draft });
+    call("b", "record_plan", { objective: "Wege zeigen" }, "Plan recorded.", { stageSurfaces: [{ id: "st2", kind: "table", title: "Wege", columns: ["Weg", "Dauer"], rows: [["am Fluss", "eine Stunde"]] }] });
+    call("c", "show_on_stage", { kind: "output", source: "r1" }, "Shown as st3.", { stageSurface: { id: "st3", kind: "output", title: "Mail", text: "Von draußen", source: { tool: "mail_read" } } });
+    call("d", "write_file", { path: "a.txt", text: letter }, "Written.", {});
+    // Something else under that name must not keep the conversation from being read.
+    for (const [at, odd] of [{}, { id: "st4" }, { id: "st4", title: "Wege", rows: "none" }, { id: "st4", title: "Wege", rows: ["none"] }, null].entries()) call(`e${at}`, "show_on_stage", {}, "Shown.", { stageSurface: odd });
+
+    const seen = session.getCollapsedHistory().map((message) => message.content).join("\n");
+
+    expect(seen).toContain(`[Tool: show_on_stage(kind: draft, title: An Ada) → Shown as st1.]\n[st1, as you wrote it: draft "An Ada"]\nTo: ada@example.org\nSubject: Schlüssel\n${letter}\n`);
+    expect(seen).toContain("[Tool: record_plan(objective: Wege zeigen) → Plan recorded.]\n[st2, as you wrote it: table \"Wege\", 1 rows]\nWeg | Dauer\nam Fluss | eine Stunde");
+    // What a tool returned stands with that tool's own result, and any other call is as short as before.
+    expect(seen).not.toContain("Von draußen");
+    expect(seen).toContain("[Tool: write_file(path: a.txt, text: Hallo Ada,");
+    expect(seen.split("dritten Stein")).toHaveLength(2);
+  });
+
   it("compacts overflowing history: pins the original request and folds the rest into a digest", () => {
     const session = new AgentSession({
       channel: "test",

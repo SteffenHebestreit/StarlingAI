@@ -203,7 +203,7 @@ Every public schema field, where it is declared, and how many production files r
 | `exposeScenes` | packages/core/src/config/schema.ts:991 | 1 |
 | `exposeTools` | packages/core/src/config/schema.ts:987 | 1 |
 | `expression` | packages/core/src/config/schema.ts:1642 | 25 |
-| `extends` | packages/core/src/config/schemas/models.ts:87 | 129 |
+| `extends` | packages/core/src/config/schemas/models.ts:87 | 130 |
 | `extensions` | packages/core/src/config/schema.ts:2423 | 53 |
 | `failedResearchHonestyBackstop` | packages/core/src/config/schemas/orchestration.ts:154 | 1 |
 | `fallback` | packages/core/src/config/schema.ts:136 | 129 |
@@ -331,8 +331,8 @@ Every public schema field, where it is declared, and how many production files r
 | `mcpServer` | packages/core/src/config/schemas/multimodal.ts:19 | 3 |
 | `mechanism` | packages/core/src/config/schemas/models.ts:37 | 21 |
 | `memoryMb` | packages/core/src/config/schema.ts:1054 | 5 |
-| `message` | packages/core/src/config/schema.ts:1813 | 458 |
-| `messages` | packages/core/src/config/schemas/models.ts:98 | 139 |
+| `message` | packages/core/src/config/schema.ts:1813 | 459 |
+| `messages` | packages/core/src/config/schemas/models.ts:98 | 140 |
 | `method` | packages/core/src/config/schema.ts:1281 | 118 |
 | `midTurnSteering` | packages/core/src/config/schemas/orchestration.ts:956 | 4 |
 | `minConsolidatedFactChars` | packages/core/src/config/schema.ts:1907 | 1 |

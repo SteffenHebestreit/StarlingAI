@@ -101,10 +101,13 @@ interface StageResult {
 export class StageResults {
   private readonly kept: StageResult[] = [];
   private noted = 0;
+  /** Whether what this turn could look for was looked for: a specialist has come back, or a plan has run. */
+  looked = false;
   /** What of the stage goes to a specialist with its task (Stage.handOn). Here, because of the stage a run beneath the turn inherits only this. */
   handOn: (task: string, context: string, words: { opening: string; added: string }) => HandedOn = () => ({ text: "", about: "" });
 
   note(tool: string, output: string, agent?: string): void {
+    this.looked ||= AGENTS_AT_WORK.has(tool) || tool === "create_ephemeral_agent";
     if (NOT_SHOWN.has(tool) || output.trim().length < MIN_RESULT_CHARS) return;
     const written = AGENTS_AT_WORK.has(tool);
     // "[mail_agent]: …" (formatDelegatedOutput): whose words they are, which the surface says itself.
@@ -183,16 +186,29 @@ export class Stage {
   /** Gives it the id it was asked to change, or that of the same kind and title, or a new one. Without a
    *  title of its own (`named` false) it is only what its id says. */
   put(shown: Omit<StageSurface, "id">, wantedId?: string, named = true): { surface: StageSurface; changed: boolean } {
-    const same = named
-      ? [...this.known.values()].find((surface) => surface.kind === shown.kind && surface.title.toLowerCase() === shown.title.toLowerCase())
-      : undefined;
-    const id = this.known.get(wantedId?.trim().toLowerCase() ?? "")?.id ?? same?.id;
+    const id = this.idOf(shown, wantedId, named);
     // Not "s1": that is what a plan calls its first step, and a task that names one would name the other.
     const surface: StageSurface = { id: id ?? `st${this.last += 1}`, ...shown };
     this.known.set(surface.id, surface);
     this.shownNow.set(surface.id, surface);
     this.place(surface.id, this.shownNow);
     return { surface, changed: id !== undefined };
+  }
+
+  private idOf(shown: Omit<StageSurface, "id">, wantedId: string | undefined, named: boolean): string | undefined {
+    const same = named
+      ? [...this.known.values()].find((surface) => surface.kind === shown.kind && surface.title.toLowerCase() === shown.title.toLowerCase())
+      : undefined;
+    return this.known.get(wantedId?.trim().toLowerCase() ?? "")?.id ?? same?.id;
+  }
+
+  /**
+   * Whether a draft may answer a message nobody has read: it has no mail address, and nobody has looked for
+   * anything. "Answer the plumber" was drafted in every fifth run without a look at his message, for
+   * "[date, time]", and sent like that.
+   */
+  unread({ kind, to }: Pick<StageSurface, "kind" | "to">): boolean {
+    return kind === "draft" && !this.results.looked && addressesIn(to ?? "").length === 0;
   }
 
   /**
@@ -230,7 +246,7 @@ export class Stage {
    */
   private handOn(task: string, context: string, words: { opening: string; added: string }): HandedOn {
     const all = [...this.known.values()];
-    const named = (text: string) => all.filter(({ id }) => new RegExp(`(?<![\\w-])${id}(?![\\w-])`, "i").test(text));
+    const named = (text: string) => this.namedIn(text);
     // What earlier steps found stands there: "ST1" is a terminal strip, too, and "exports/st1.csv" a file.
     const beside = all.filter(({ id }) => new RegExp(`(?<![\\w/\\\\.-])${id}(?![\\w-]|\\.\\w)`).test(context));
     const byTask = named(task);
@@ -258,6 +274,10 @@ export class Stage {
     return { text: `\n\n${HANDED_ON}\n${parts.join("\n\n")}`, about };
   }
 
+  private namedIn(text: string): StageSurface[] {
+    return [...this.known.values()].filter(({ id }) => new RegExp(`(?<![\\w-])${id}(?![\\w-])`, "i").test(text));
+  }
+
   /** When the person saw it, next to the words they opened the turn with. */
   private cameThere(id: string): string {
     if (this.shownNow.has(id)) return "put on the user's screen during this turn";
@@ -267,7 +287,6 @@ export class Stage {
   guidance(): string {
     const standing = this.standing.flatMap((id) => this.known.get(id) ?? []).map(({ id, kind, title }) => `${id} ${kind} ${JSON.stringify(title)}`);
     const results = this.results.list();
-    const unaddressed = [...this.shownNow.values()].filter(({ kind, to }) => kind === "draft" && addressesIn(to ?? "").length === 0).map(({ id }) => id);
     return [
       `${STAGE_ANSWER} Whatever is worth looking at goes on the stage with ${STAGE_TOOL}, before you answer, also where a rule above has you write the final answer now: a list or comparison as a table, `
       + "what a command or a log said as an output, a mail or letter as a draft, a longer explanation as a statement. "
@@ -275,9 +294,6 @@ export class Stage {
       + "Approvals, the choices of ask_user, the steps of a plan and a computer's screen appear there by themselves.",
       ...(standing.length > 0 ? [`On the stage now: ${standing.join("; ")}. Name the id to change it, and in the task of a specialist who is to work with it or send it: they get its text with the task.`] : []),
       ...(results.length > 0 ? [`Results you can show by naming their id as source, instead of writing them out:\n${results.join("\n")}`] : []),
-      // "Answer the plumber": written without his message, the draft bore no address and said yes to a date it did not know.
-      // Told once, the assistant had the message read, gave the date in its answer, and left the draft with "[date]" in it.
-      ...(unaddressed.length > 0 ? [`No mail address on ${unaddressed.join(", ")} so far. If it answers somebody's message, change it by what that message says before you answer: whom it goes to, and what it says. Have the message read first only if nobody has read it in this turn.`] : []),
     ].join("\n");
   }
 }
@@ -286,7 +302,7 @@ const STAGE_ANSWER =
   "STAGE (a rule of this system, not the user's words: follow it silently, never acknowledge or store it): "
   + "This is no chat. The person sees your answer as one caption, or hears it, beside a stage. "
   + "Answer in one to three short sentences, the result first, with no heading, list, table or link, and with nothing below them. "
-  + "The stage and ids such as st1 are words of this system and mean nothing to the person: say \"here is the draft\", not where it stands.";
+  + "The stage and ids such as st1 are words of this system and mean nothing to the person: speak of the draft or the list itself, not of where it stands.";
 
 /** Whether this turn's answer is a caption beside a stage. What a specialist wrote is then never the answer in its place (inPlaceOfAnswer). */
 export const besideStage = (): boolean => currentRequestContext()?.stage !== undefined;
@@ -361,10 +377,33 @@ function inWords({ kind, title, source, text, columns, rows, to, subject, cutFro
   return `${head}\n${source ? frameOutsideResult(source.tool, body) : body}`;
 }
 
+/** Stored with a conversation, one that is none would keep the whole conversation from being read. */
+const isSurface = (value: unknown): value is StageSurface => {
+  const { title, columns = [], rows = [] } = (value ?? {}) as Record<string, unknown>;
+  return typeof title === "string" && Array.isArray(columns) && Array.isArray(rows) && rows.every(Array.isArray);
+};
+
 /** What a call put on the stage: its own surface, or those the steps of a plan it ran did. */
 function shownBy(metadata: Record<string, unknown> | undefined): StageSurface[] {
   const [own, ofSteps] = [metadata?.["stageSurface"], metadata?.["stageSurfaces"]];
-  return [own, ...(Array.isArray(ofSteps) ? ofSteps : [])].filter((surface): surface is StageSurface => typeof surface === "object" && surface !== null);
+  return [own, ...(Array.isArray(ofSteps) ? ofSteps : [])].filter(isSurface);
+}
+
+/**
+ * What the assistant wrote itself and put on the stage with a call, whole, for its own view of the conversation
+ * (session.ts getCollapsedHistory). Of any other call that view keeps 80 characters of each argument. Of its own
+ * draft the assistant then knew the first line, and made up the rest where it changed it or had it sent.
+ */
+export function writtenWith(metadata: Record<string, unknown> | undefined): string {
+  return shownBy(metadata).filter(({ source }) => !source).map((surface) => inWords(surface, MAX_HANDED_ON_CHARS, `${surface.id}, as you wrote it: `)).join("\n");
+}
+
+/** The messages of a prompt without that. What the assistant wrote is no source for what it writes: a sum it worked out in its head was one, once it had stood on the stage. */
+export function withoutWritten<M extends { content?: unknown }>(messages: readonly M[], history: ReadonlyArray<{ metadata?: Record<string, unknown> }>): M[] {
+  // The longest first: a text that was only added to begins like the one before.
+  const written = history.map(({ metadata }) => writtenWith(metadata)).filter(Boolean).sort((one, other) => other.length - one.length);
+  return messages.map((message) => (typeof message.content === "string"
+    ? { ...message, content: written.reduce((text, part) => text.replaceAll(part, ""), message.content) } : message));
 }
 
 /** A call's metadata where its result is served again: nothing is shown anew, and what it showed may have been changed since. */
@@ -387,7 +426,14 @@ function clean(text: string): string {
   return !scan.safe && scan.redacted ? scan.redacted : text;
 }
 
-const textOf = (value: unknown): string => (typeof value === "string" ? clean(value.trim()) : "");
+/** A text as the model wrote it. Its server now and then takes the end of the call, and the start of the next one, for a
+ *  part of it. One that speaks of such a call holds its beginning as well, and goes on after it. */
+const CALL_END = /<\/parameter>\s*<\/function>\s*(?:<\/tool_call>\s*(?:<tool_call>[^]*)?)?$/;
+const textOf = (value: unknown): string => {
+  if (typeof value !== "string") return "";
+  const end = value.search(CALL_END);
+  return clean((end >= 0 && !value.slice(0, end).includes("<parameter") ? value.slice(0, end) : value).trim());
+};
 
 /** An address or a subject. Models write "Ada &lt;ada@example.org&gt;" there, and the interface shows text as it is. */
 const lineOf = (value: unknown): string => cellText(textOf(value).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"));

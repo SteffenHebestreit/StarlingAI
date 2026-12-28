@@ -85,6 +85,7 @@ import {
 import { defangFramingMarkers } from "../guardrails/framing-markers.js";
 import { isWantedDifferently } from "../guardrails/spoken-approval.js";
 import { STAGE_TOOL } from "../agent/stage.js";
+import { currentRequestContext } from "../runtime/request-context.js";
 // The report's results section and the leads of what follows it, shared with the reader that shows
 // the results to the user (agent/runtime-evidence-dump.ts planReportResultsForDisplay).
 import {
@@ -829,6 +830,9 @@ async function runStep(plan: TurnPlan, step: TurnPlanStep, results: ReadonlyMap<
   }
 
   try {
+    // A plan's result is the last word before the answer, and a step's goes to the next one: a draft shown here is not sent back.
+    const onStage = currentRequestContext()?.stageResults;
+    if (onStage) onStage.looked = true;
     // The step tells its own progress (reportStepProgress): its delegation, and whatever runs inside
     // it, post no milestone of their own.
     const result = await executeTool(dispatch.tool, dispatch.args, withoutProgressMilestones(ctx));

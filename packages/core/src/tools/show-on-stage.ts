@@ -18,6 +18,9 @@ const withOthers = (has: readonly string[], asked: unknown): string => {
     : "";
 };
 
+const UNREAD = (id: string): string => " But it has no mail address. If you know it, put it in. If the draft answers somebody's message, it is not finished: "
+  + `have that message read now, before you answer, then change ${id}: whom it goes to, and what the message calls for. If there is no such message, or it is no mail, leave it as it is.`;
+
 registerTool({
   name: STAGE_TOOL,
   description:
@@ -48,7 +51,8 @@ registerTool({
     if (!stage) return Promise.resolve({ success: false, output: "", error: "This conversation has no stage. Write the answer out." });
     const read = readSurface(args, stage.results);
     if ("error" in read) return Promise.resolve({ success: false, output: "", error: read.error });
-    const { surface, changed } = stage.put(read.surface, typeof args["id"] === "string" ? args["id"] : undefined, read.named);
+    const id = typeof args["id"] === "string" ? args["id"] : undefined;
+    const { surface, changed } = stage.put(read.surface, id, read.named);
     const asked = String(args["kind"]).trim().toLowerCase();
     // All its source has, also those that are not shown: by their names a next call can choose among them.
     const columns = surface.kind === "table" && surface.source ? stage.results.find(String(args["source"]))?.table?.columns ?? [] : [];
@@ -56,6 +60,7 @@ registerTool({
       success: true,
       output: `${changed ? "Changed" : "Shown"} as ${surface.id}: ${surface.kind} ${JSON.stringify(surface.title)}, ${madeOf(surface)}.`
         + `${asked === surface.kind ? "" : ` There is no ${asked} in it, so it is shown as kind ${surface.kind}.`}${columns.length > 0 ? withOthers(columns, args["columns"]) : ""} The person sees it.`
+        + `${!changed && stage.unread(surface) ? UNREAD(surface.id) : ""}`
         // They are the source's text, and marked as such.
         + `${columns.length > 0 && surface.source ? `\nIts columns:\n${frameOutsideResult(surface.source.tool, columns.join(" | "))}` : ""}`,
       metadata: { stageSurface: surface },

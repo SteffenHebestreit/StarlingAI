@@ -175,7 +175,7 @@ export { buildModelVisibleToolResult } from "./tool-result-format.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { executionRecordLine, noExecutionCompleted, readExecutionRecord, readMaskedRuns, stripDelegatedRunRecord, unbackedFiguresMasked } from "./delegated-run-record.js";
 import { spokenTurnGuidance } from "./spoken-turn.js";
-import { auditedMetadata, besideStage, shortestAnswer, stageAnswerGuidance, STAGE_TOOL } from "./stage.js";
+import { auditedMetadata, besideStage, shortestAnswer, stageAnswerGuidance, STAGE_TOOL, withoutWritten } from "./stage.js";
 import { IN_REPLY_LANGUAGE, buildReplyLanguageRule, buildTurnReplyLanguageInstruction, defaultReplyLanguage, detectTurnUserLanguage, isFirstUserTurn, localizedFixedText } from "./reply-language.js";
 import { createTurnProgressReporter, followPersonWaits, modelPhraser, progressBridgeTargets, type TurnProgressFacts, type TurnProgressReporter } from "./turn-progress.js";
 import { agentNameIsCoordinator } from "./coordinator-agents.js";
@@ -4723,7 +4723,7 @@ async function _runTurn(
         const ledger = ledgerOfTurn([
           { role: "user", content: userMessage },
           ...session.getHistory(),
-          ...messages.slice(1),
+          ...withoutWritten(messages.slice(1), session.getHistory()),
         ]);
         const figures = ledger.unaccounted(rawResponse);
         const connected = calculationServiceConnected();

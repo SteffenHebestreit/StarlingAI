@@ -389,6 +389,17 @@ describe("a turn with a stage", () => {
     expect(metadataServedAgain({ steps: 2, stageSurfaces: [{ id: "st1" }] })).toEqual({ steps: 2 });
   });
 
+  it("has what the assistant wrote there whole before its next call, and in its next turn", async () => {
+    const { session, runTurn, stage } = await loadRuntime();
+    const letter = `Dear neighbour, ${"the bus leaves at nine. ".repeat(8)}Yours, Ada`;
+    script.stream = (call) => (call === 1 ? show("Letter", { kind: "draft", to: "the neighbour", text: letter }) : answer("Here is the letter."));
+    await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+    await runTurn({ session, userMessage: "Shorter, please.", userWords: "Shorter, please.", stage });
+    expect(mainCalls().map((call) => call.messages.map(text).join("\n").split(letter).length - 1)).toEqual([0, 1, 1]);
+    // Among the rules it would crowd them out, and be read as one.
+    expect(mainCalls().flatMap((call) => call.messages).filter((message) => message.role === "system" && text(message).includes(letter))).toEqual([]);
+  });
+
   it("logs which surface it showed, not what stands on it", async () => {
     const { logAudit } = await import("../audit/logger.js");
     const { session, runTurn, stage } = await loadRuntime();

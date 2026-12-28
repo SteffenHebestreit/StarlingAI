@@ -35,6 +35,7 @@ import {
 
 import { PRODUCT } from "../product/index.js";
 import { CALCULATION_RETURNED_MARKER } from "./calculator.js";
+import { writtenWith } from "./stage.js";
 import { midTurnUserMessages, startsTurn } from "./turn-boundary.js";
 import { attachmentEntryKey, extractArtifactsFromMetadata } from "./artifact-metadata.js";
 import { currentChatRequestId } from "../runtime/request-context.js";
@@ -467,9 +468,12 @@ export class AgentSession {
         // Build a concise text summary replacing the raw JSON block
         const summaryLines = tc.map(call => {
           let argsStr = call.function.arguments;
+          // What it wrote onto a stage stands whole beneath the call instead (agent/stage.ts).
+          const written = writtenWith(resultMetadata.get(call.id));
           try {
             const parsed = JSON.parse(argsStr) as Record<string, unknown>;
             argsStr = Object.entries(parsed)
+              .filter(([k]) => !written || (k !== "text" && k !== "rows"))
               .map(([k, v]) => `${k}: ${String(v).substring(0, 80)}`)
               .join(", ");
           } catch { /* leave raw */ }
@@ -517,7 +521,7 @@ export class AgentSession {
           const resultSnippet = result.length > snippetLimit
             ? result.substring(0, snippetLimit) + ` [snippet summarized for prior-turn history; full result preserved in the original tool call above, ${result.length} chars total]`
             : result;
-          return `[Tool: ${call.function.name}(${argsStr}) → ${resultSnippet}]`;
+          return `[Tool: ${call.function.name}(${argsStr}) → ${resultSnippet}]${written ? `\n${written}` : ""}`;
         });
 
         const summaryText = (msg.content ? msg.content + "\n" : "") + summaryLines.join("\n");
