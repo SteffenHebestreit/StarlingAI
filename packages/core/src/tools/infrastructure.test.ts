@@ -453,11 +453,12 @@ describe("infrastructure tools", () => {
 
       expect(result.success).toBe(true);
       expect(execFileMock).toHaveBeenCalledTimes(1);
-      const [binary, args] = execFileMock.mock.calls[0] as [string, string[]];
+      const [binary, args, options] = execFileMock.mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
       expect(binary).toBe("sshpass");
+      expect(options.env["SSHPASS"]).toBe("super-secret");
+      expect(args).not.toContain("super-secret");
       expect(args).toEqual(expect.arrayContaining([
-        "-p",
-        "super-secret",
+        "-e",
         "ssh",
         "-T",
         "-p",

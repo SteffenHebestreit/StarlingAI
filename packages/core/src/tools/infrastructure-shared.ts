@@ -74,8 +74,9 @@ export function formatCliExecutionError(
   return "Execution failed. Check output for details.";
 }
 
+/** A host or user name that can stand in a command line: ssh reads one that begins with a dash as an option. */
 export function isSafeConnectionTarget(value: string): boolean {
-  return !(/[\s;&|`$<>\n\r]/.test(value));
+  return !value.startsWith("-") && !(/[\s;&|`$<>\n\r]/.test(value));
 }
 
 export function isSafeRemotePath(value: string): boolean {

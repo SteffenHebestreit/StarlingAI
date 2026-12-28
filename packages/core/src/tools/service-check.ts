@@ -9,6 +9,8 @@ import {
   isSafeConnectionTarget,
   normalizeExecutionTimeout,
 } from "./infrastructure-shared.js";
+import { firstKeyAccepted } from "./ssh-known-hosts.js";
+import { resolveSshTarget } from "./ssh-target.js";
 
 const log = childLogger("tool:service-check");
 const execFileAsync = promisify(execFile);
@@ -59,14 +61,14 @@ registerTool({
     },
     required: ["protocol"],
   },
-  async execute(args: Record<string, unknown>, _ctx: ToolContext): Promise<ToolResult> {
+  async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const protocol = String(args["protocol"] ?? "").trim().toLowerCase();
     const timeoutMs = normalizeExecutionTimeout(args["timeoutMs"], DEFAULT_TIMEOUT_MS);
     const intervalMs = Math.max(250, Math.min(60_000, Number(args["intervalMs"] ?? DEFAULT_INTERVAL_MS) || DEFAULT_INTERVAL_MS));
     const maxAttempts = Math.max(1, Math.min(120, Math.trunc(Number(args["maxAttempts"] ?? DEFAULT_ATTEMPTS) || DEFAULT_ATTEMPTS)));
 
     try {
-      const validationError = validateArgs(protocol, args);
+      const validationError = validateArgs(protocol, args, ctx);
       if (validationError) {
         return { success: false, output: "", error: validationError };
       }
@@ -142,7 +144,7 @@ async function runCheck(protocol: string, args: Record<string, unknown>, timeout
   }
 }
 
-function validateArgs(protocol: string, args: Record<string, unknown>): string | undefined {
+function validateArgs(protocol: string, args: Record<string, unknown>, ctx: ToolContext): string | undefined {
   if (!["http", "tcp", "ssh", "dns"].includes(protocol)) {
     return "protocol must be one of http, tcp, ssh, or dns";
   }
@@ -161,10 +163,9 @@ function validateArgs(protocol: string, args: Record<string, unknown>): string |
   }
 
   if (protocol === "ssh") {
-    const username = String(args["username"] ?? "root");
-    if (!isSafeConnectionTarget(username)) {
-      return "username must not contain whitespace or shell control characters";
-    }
+    // The machine itself is checked as for ssh_exec: this one runs a command on it too.
+    const target = resolveSshTarget(args, ctx);
+    if ("error" in target) return target.error;
   }
 
   return undefined;
@@ -249,7 +250,7 @@ async function runSshCheck(args: Record<string, unknown>, timeoutMs: number): Pr
   const command = String(args["command"] ?? "true").trim() || "true";
   const sshArgs = [
     "-o", "BatchMode=yes",
-    "-o", "StrictHostKeyChecking=accept-new",
+    ...firstKeyAccepted({ remember: false }),
     "-o", "ConnectTimeout=10",
     "-T",
   ];

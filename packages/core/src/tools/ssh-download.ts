@@ -1,19 +1,15 @@
-import { execFile } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { promisify } from "node:util";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import {
-  formatCliExecutionError,
-  isSafeConnectionTarget,
   isSafeRemotePath,
   normalizeExecutionTimeout,
   resolveWorkspaceRelativePath,
 } from "./infrastructure-shared.js";
+import { resolveSshTarget, runOnMachine, sshApprovalView } from "./ssh-target.js";
 
 const log = childLogger("tool:ssh-download");
-const execFileAsync = promisify(execFile);
 const DEFAULT_TIMEOUT_MS = 120_000;
 
 registerTool({
@@ -39,22 +35,19 @@ registerTool({
     },
     required: ["host", "sourcePath", "destinationPath"],
   },
+  approvalView: sshApprovalView,
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-    const host = String(args["host"] ?? "").trim();
-    const username = String(args["username"] ?? "root").trim();
     const sourcePath = String(args["sourcePath"] ?? "").trim();
     const destinationPathInput = String(args["destinationPath"] ?? "").trim();
-    const privateKeyPath = typeof args["privateKeyPath"] === "string" ? String(args["privateKeyPath"]).trim() : undefined;
     const recursive = args["recursive"] === true;
-    const port = normalizePort(args["port"]);
     const timeoutMs = normalizeExecutionTimeout(args["timeoutMs"], DEFAULT_TIMEOUT_MS);
 
-    if (!host || !sourcePath || !destinationPathInput) {
-      return { success: false, output: "", error: "host, sourcePath, and destinationPath are required" };
+    if (!sourcePath || !destinationPathInput) {
+      return { success: false, output: "", error: "sourcePath and destinationPath are required" };
     }
-    if (!isSafeConnectionTarget(host) || !isSafeConnectionTarget(username)) {
-      return { success: false, output: "", error: "Host and username must not contain whitespace or shell control characters." };
-    }
+    const target = resolveSshTarget(args, ctx);
+    if ("error" in target) return { success: false, output: "", error: target.error };
+    const { host, username, port } = target;
     if (!isSafeRemotePath(sourcePath)) {
       return { success: false, output: "", error: "sourcePath must not contain line breaks or shell separators." };
     }
@@ -62,62 +55,12 @@ registerTool({
     const destinationPath = resolveWorkspaceRelativePath(destinationPathInput, ctx.workspacePath);
     mkdirSync(dirname(destinationPath), { recursive: true });
 
-    const processArgs: string[] = [
-      "-o", "BatchMode=yes",
-      "-o", "StrictHostKeyChecking=accept-new",
-      "-o", "ConnectTimeout=10",
-      "-P", String(port),
-    ];
-
-    if (recursive) {
-      processArgs.push("-r");
-    }
-    if (privateKeyPath) {
-      processArgs.push("-i", privateKeyPath);
-    }
-
-    processArgs.push(`${username}@${host}:${sourcePath}`, destinationPath);
-
     log.debug({ host, username, sourcePath, destinationPathInput, recursive }, "Downloading file over SCP");
-
-    try {
-      const { stdout, stderr } = await execFileAsync("scp", processArgs, { timeout: timeoutMs });
-      return {
-        success: true,
-        output: `${stdout}\n${stderr}`.trim() || `Downloaded ${username}@${host}:${sourcePath} to ${destinationPathInput}`,
-        metadata: {
-          host,
-          username,
-          port,
-          sourcePath,
-          destinationPath: destinationPathInput,
-          recursive,
-        },
-      };
-    } catch (error: any) {
-      log.error({ err: error }, "SCP download failed");
-      return {
-        success: false,
-        output: `${error.stdout || ""}\n${error.stderr || ""}\n${error.message || ""}`.trim(),
-        error: formatCliExecutionError(
-          error,
-          "scp",
-          "Execution timed out. Ensure the host is reachable and the download completes within the timeout.",
-        ),
-      };
-    }
+    return runOnMachine("scp", args, target, [...(recursive ? ["-r"] : []), `${username}@${host}:${sourcePath}`, destinationPath], {
+      timeoutMs,
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
+      done: `Downloaded ${username}@${host}:${sourcePath} to ${destinationPathInput}`,
+      metadata: { host, username, port, sourcePath, destinationPath: destinationPathInput, recursive },
+    });
   },
 });
-
-function normalizePort(value: unknown): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return 22;
-  }
-
-  const port = Math.trunc(value);
-  if (port < 1 || port > 65_535) {
-    return 22;
-  }
-
-  return port;
-}

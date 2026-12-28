@@ -230,6 +230,8 @@ The tier says that a call needs approval, not who gives it. Without an [approval
 | `mcp__<server>__<tool>` (unlisted) | Any MCP tool not explicitly listed in Tier 0 | Per-call + audit |
 | `selfdev__<name>` | Self-developed dynamic tools (sandbox-loaded from `.starlingai/dynamic_tools/`) | Per-call + sandbox + audit |
 
+**Which machine an SSH tool reaches** (`ssh_exec`, `ssh_upload`, `ssh_download`, the SSH check of `service_check`): a machine configured under `computerUse.nodes` belongs to its `allowedUsers`, whether a call names it or its address, and is reached only with the host, port and login of its entry. The approval card shows the machine, and on the first connection the fingerprint of its key: approving the call accepts that key, which is kept in `ssh_known_hosts` beside the credential store. A machine that later answers with another key is refused until an administrator removes its line there. A call that is stopped or runs out of time says that what it started may still be running.
+
 **MCP tools default rule:** any MCP tool that is not explicitly classified in Tier 0 is automatically assigned Tier 3. This means new MCP servers get privileged-but-allowed behaviour by default — they require per-call approval and generate an audit entry, but they are not blocked outright.
 
 ### Tier 4 — Blocked (Never Executed)
