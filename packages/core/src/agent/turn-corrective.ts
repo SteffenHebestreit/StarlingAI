@@ -26,10 +26,10 @@ import {
 import { sanitizeUserFacingAssistantResponse } from "./response-finalization.js";
 import { stripLeadingReasoningPreamble, looksLikeTruncatedCodeDeliverable } from "./deliverable-relay.js";
 import { looksLikeDegenerateRepetition } from "./text-dedup.js";
-import { shortestAnswer } from "./stage.js";
+import { besideStage, inPlaceOfAnswer, shortestAnswer } from "./stage.js";
 import { EVIDENCE_SECTION_RE } from "./interrupted-delegation-evidence.js";
 import { stripDelegateRelayFrame } from "./runtime-evidence-dump.js";
-import { answerFromSpecialist } from "./evidence-recovery.js";
+import { writeCaption } from "./evidence-recovery.js";
 import { IN_REPLY_LANGUAGE, localizedFixedText } from "./reply-language.js";
 import { TURN_STATUS } from "./turn-status-text.js";
 
@@ -416,7 +416,9 @@ export const runCorrectiveReroute = async (
       (evidenceMatch ? answer.slice(evidenceMatch.index + evidenceMatch[0].length) : answer).trim(),
     );
     if (!body || looksLikeDegenerateRepetition(body) || looksLikeTruncatedCodeDeliverable(body)) return null;
-    return await answerFromSpecialist(session, ctx.getProvider(), signal, body);
+    if (!besideStage()) return body;
+    return await writeCaption(session, ctx.getProvider(), signal,
+      "A specialist has worked on the user's request, and its result above ends this turn. Write the final answer from it.", inPlaceOfAnswer(body));
   } catch (err) {
     ctx.logWarn({ err, sessionId: session.id }, reason === "loop_brake" ? "Loop-brake reroute delegation failed" : "Zero-work fabrication reroute delegation failed");
     return null;

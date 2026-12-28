@@ -5195,6 +5195,9 @@ async function _runTurn(
       _turnDelegationCount,
     );
 
+    // Beside a stage, a delegation that goes round in circles ends in the assistant's own sentence and
+    // not in the specialist's text (buildDelegationLoopResponse), at the same moment as in a chat.
+    let delegationLooped = false;
     for (const tc of llmResponse.tool_calls) {
       if (signal.aborted) break;
 
@@ -5250,8 +5253,8 @@ async function _runTurn(
         const limitMessage = `Error: Tool '${tc.name}' call limit (${perTurnToolLimit}) reached for this turn. Stop calling this tool and synthesize your findings or ask the user for the missing information directly.`;
         if (opts.onToolResult) opts.onToolResult(tc.id, tc.name, limitMessage);
 
-        // Beside a stage it is told to stop like the caller of any other tool, and writes its answer itself.
-        if (tc.name === "delegate_to_agent" && !opts.stage) {
+        if (tc.name === "delegate_to_agent" && opts.stage) delegationLooped = true;
+        else if (tc.name === "delegate_to_agent") {
           const finalResponse = buildDelegationLoopResponse(session, _lastToolResultByName.get(tc.name) ?? "", "limit");
           persistAssistantTurnState(session, finalResponse, getTurnSwarmState());
 
@@ -5784,12 +5787,12 @@ async function _runTurn(
       // misses (because each paraphrase mutates the args).
       if (
         tc.name === "delegate_to_agent"
-        && !opts.stage
         && result.success
         && (result.metadata as { reused?: unknown } | undefined)?.reused === true
       ) {
         _turnReusedDelegationCount += 1;
-        if (_turnReusedDelegationCount >= REUSED_DELEGATION_LOOP_THRESHOLD) {
+        if (_turnReusedDelegationCount >= REUSED_DELEGATION_LOOP_THRESHOLD && opts.stage) delegationLooped = true;
+        else if (_turnReusedDelegationCount >= REUSED_DELEGATION_LOOP_THRESHOLD) {
           logAudit(
             "tool_call_completed",
             {
@@ -5865,7 +5868,8 @@ async function _runTurn(
             { sessionId: session.id, severity: "warn" },
           );
 
-          if (tc.name === "delegate_to_agent" && !opts.stage) {
+          if (tc.name === "delegate_to_agent" && opts.stage) delegationLooped = true;
+          else if (tc.name === "delegate_to_agent") {
             const finalResponse = buildDelegationLoopResponse(session, result.output, "identical-output");
             persistAssistantTurnState(session, finalResponse, getTurnSwarmState());
 
@@ -6403,6 +6407,12 @@ async function _runTurn(
       continue;
     }
 
+    if (delegationLooped) {
+      terminalFinishReason = "delegate_loop_terminated";
+      _forcedSynthesisFired = true;
+      break;
+    }
+
     // ── All-blocked iteration guard ────────────────────────────────────────
     // If every tool call in this iteration was blocked (per-turn limit, not-allowed,
     // or parse error) the model is stuck — force synthesis after N such iterations.
@@ -6553,6 +6563,10 @@ async function _runTurn(
   // Exceeded max iterations (or iteration-level loop) — force a synthesis response from the LLM
   opts.onStatus?.({ phase: "synthesizing", message: localizedFixedText(TURN_STATUS.finalSynthesis), iteration: iterationCount });
   const terminalDelegateEvidence = findRecentDelegateEvidence(session.getHistory(), { scopeToCurrentTurn: true });
+  // "NOTHING was created or changed" is no longer known once a specialist or a workflow has run.
+  if (opts.stage && terminalFinishReason === "all_tool_calls_blocked" && (terminalDelegateEvidence || workflowRunCompletedThisTurn)) {
+    terminalSynthesisInstruction = limitTerminalSynthesisInstruction;
+  }
   const terminalSharedFactsEvidence = await getSharedFactsEvidenceForFinalSynthesis(session.id);
   const terminalEvidenceBackstop = chooseBetterRecoveryEvidence(
     terminalDelegateEvidence,

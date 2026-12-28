@@ -83,6 +83,7 @@ import {
   formatSourceSensitiveEvidenceBackstop,
   answerNeedsEvidenceAnchoringRepair,
   synthesizeSourceSensitiveEvidenceBackstop,
+  writeCaption,
   looksLikeWeakRecoveryEvidence,
   chooseBetterRecoveryEvidence,
 } from "./evidence-recovery.js";
@@ -454,7 +455,12 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
       // honest block — a from-memory fabrication that name-drops one while still dumping a dense
       // cluster of unsourced specifics (looksLikeUnsourcedSpecificClaims: ≥4 fact-shape tokens over
       // ≥2 categories) is exactly what must be blocked here.
-      finalResponse = [
+      finalResponse = besideStage() ? await writeCaption(session, provider, signal,
+        "The work on this request brought nothing that can be relied on. Write the final answer: say what did not work, as the results above tell it, and state none of the names, numbers or dates that were asked for.",
+        localizedFixedText({
+          de: "Dazu hat dieser Lauf nichts Belegtes ergeben. Soll ich es noch einmal versuchen?",
+          en: "This run found nothing it could back up. Shall I try again?",
+        })) : [
         "Research did not complete this run before verifiable source/tool evidence was gathered.",
         "I will not state the requested specifics — names, numbers, dates, sources, or claims — without inventing facts, so I am leaving them out.",
         "Please re-run the research, or narrow the scope, so a specialist can gather real evidence.",

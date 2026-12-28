@@ -279,32 +279,61 @@ describe("a turn with a stage", () => {
     });
 
     /** Its results name a next step, and so do not end the delegating by themselves. */
-    const stillAtIt = async (metadata: object = {}) => {
+    const stillAtIt = async (metadata: object = {}, result: object = {}) => {
       const { registerTool } = await import("../tools/registry.js");
       const tasks: string[] = [];
       registerTool({
         name: "delegate_to_agent", description: "Delegate to a specialist.", parameters: { type: "object", properties: {} },
         execute: async (args: Record<string, unknown>) => {
           tasks.push(`${String(args["task"])}\n${String(args["context"] ?? "")}`);
-          return { success: true, output: `${TIMETABLE}\n\nNext step: read the timetable of the way back before deciding whether to stop here.`, metadata: { agentName: "timetable_reader", ...metadata } };
+          return { success: true, output: `${TIMETABLE}\n\nNext step: read the timetable of the way back before deciding whether to stop here.`, metadata: { agentName: "timetable_reader", ...metadata }, ...result };
         },
       });
       return tasks;
     };
 
     it.each([
-      ["the same task again", () => delegate(), {}],
-      ["the same task in other words", (call: number) => delegate(`Read the timetable, attempt ${call}.`), { reused: true }],
-      ["one task after another", (call: number) => delegate(`Read stop ${call} of the timetable.`), {}],
-    ])("answers in the assistant's own sentence after %s", async (_name, stream, metadata) => {
+      ["the same task again", () => delegate(), {}, 3],
+      ["the same task in other words", (call: number) => delegate(`Read the timetable, attempt ${call}.`), { reused: true }, 2],
+      ["one task after another", (call: number) => delegate(`Read stop ${call} of the timetable.`), {}, 6],
+    ])("answers in the assistant's own sentence after %s, as soon as a chat would end", async (_name, stream, metadata, asked) => {
       const { session, runTurn, stage } = await loadRuntime(orchestration);
       const tasks = await stillAtIt(metadata);
       script.caption = SHORT;
       script.stream = stream;
       const { response } = await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
       expect(response).toBe(SHORT);
-      expect(tasks.length).toBeLessThanOrEqual(5);
-      expect(script.streamed).toBeLessThan(10);
+      expect(tasks).toHaveLength(Math.min(asked, 5));
+      expect(script.streamed).toBe(asked);
+      expect(told()).not.toContain("NOTHING was created or changed");
+
+      const chat = await loadRuntime(orchestration);
+      await stillAtIt(metadata);
+      script.streamed = 0;
+      await chat.runTurn({ session: chat.session, userMessage: MESSAGE, userWords: MESSAGE });
+      expect(script.streamed).toBe(asked);
+    });
+
+    it("does not have it said that nothing was done where a specialist has worked and another call is turned away", async () => {
+      const { session, runTurn, stage } = await loadRuntime(orchestration);
+      await stillAtIt();
+      script.caption = SHORT;
+      script.stream = (call) => (call === 1 ? delegate() : write());
+      const { response } = await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+      expect(response).toBe(SHORT);
+      expect(told()).not.toContain("NOTHING was created or changed");
+    });
+
+    it.each([
+      ["the assistant's own words", "The timetable does not answer at the moment.", "The timetable does not answer at the moment."],
+      ["one fixed sentence without them", "", "Dazu hat dieser Lauf nichts Belegtes ergeben. Soll ich es noch einmal versuchen?"],
+    ])("says in %s that nothing came of it", async (_name, caption, expected) => {
+      const { session, runTurn, stage } = await loadRuntime({ ...orchestration, failedResearchHonestyBackstop: true });
+      await stillAtIt({}, { success: false, output: "", error: "The timetable service is down." });
+      script.caption = caption;
+      script.stream = (call) => (call === 1 ? delegate() : answer("Das hat leider nicht geklappt, der Fahrplan antwortet gerade nicht."));
+      const { response } = await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+      expect(response).toBe(expected);
     });
 
     it("has a file built from what was found, not from the one sentence about it", async () => {

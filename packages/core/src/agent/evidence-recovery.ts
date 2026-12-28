@@ -244,11 +244,10 @@ export function formatRecoveryEvidenceForFinalUser(
   return inPlaceOfAnswer(evidence);
 }
 
-/** What a specialist wrote, where it would be sent as the answer. Beside a stage the assistant writes its own sentence from it, once it is in the history. */
-export async function answerFromSpecialist(session: AgentSession, provider: ChatProvider, signal: AbortSignal, words: string): Promise<string> {
-  if (!besideStage()) return words;
-  const written = await forceSynthesis(session, provider, signal, "A specialist has worked on the user's request, and its result above ends this turn. Write the final answer from it.");
-  return sanitizeUserFacingAssistantResponse(written ?? "", 0) || inPlaceOfAnswer(words);
+/** Beside a stage, where a chat gets a text no assistant wrote: its own sentence, or `otherwise` where none comes. */
+export async function writeCaption(session: AgentSession, provider: ChatProvider, signal: AbortSignal, instruction: string, otherwise: string): Promise<string> {
+  const written = await forceSynthesis(session, provider, signal, instruction);
+  return sanitizeUserFacingAssistantResponse(written ?? "", 0) || otherwise;
 }
 
 /**
