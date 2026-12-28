@@ -15,7 +15,7 @@ describe("self-improvement registry read helpers", () => {
   beforeEach(() => resetSelfImprovementForTests());
 
   it("starts empty and returns undefined for an unknown gap id", () => {
-    expect(listCapabilityGaps()).toEqual([]);
+    expect(listCapabilityGaps(() => true)).toEqual([]);
     expect(getCapabilityGap("does-not-exist")).toBeUndefined();
   });
 

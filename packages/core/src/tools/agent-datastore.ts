@@ -4,6 +4,15 @@
  *
  * Agents use a logical namespace; the ephemeral store routes to the
  * correct backend automatically. All entries expire after 24 hours.
+ *
+ * Only in the agents' own namespaces (AGENT_NAMESPACES). The same store keeps the platform's own
+ * records: the capability-gap ledger (each gap whole, with the account it was recorded for), the
+ * tool-development sessions, a turn's research notes. These tools check no account and no session,
+ * and over /mcp they reach every signed-in account (a viewer may call agent_store_read). They took
+ * any namespace, so one account listed another's capability gaps whole, task text and account
+ * included, past the ledger's own readers, and an operator could plant or delete a gap, which the
+ * gateway loads at boot into another account's list and the tool-proposal prompt. Every other
+ * namespace is refused now, one the platform adds later too.
  */
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import {
@@ -11,18 +20,30 @@ import {
   ephemeralGet,
   ephemeralQuery,
   ephemeralDelete,
-  NAMESPACE_ROUTES,
 } from "../runtime/ephemeral-store/index.js";
 import { childLogger } from "../logger.js";
 
 const log = childLogger("tool:agent-datastore");
 
-const AVAILABLE_NAMESPACES = Object.keys(NAMESPACE_ROUTES);
+/** The namespaces kept for agents' own data: key-value entries, and larger documents. */
+const AGENT_NAMESPACES = ["agent-kv", "agent-artifacts"] as const;
 
 const NAMESPACE_DESC =
   "Logical data namespace. Available namespaces: " +
-  AVAILABLE_NAMESPACES.map((ns) => `"${ns}"`).join(", ") +
-  '. Use "agent-kv" for general-purpose key-value storage.';
+  AGENT_NAMESPACES.map((ns) => `"${ns}"`).join(", ") +
+  '. Use "agent-kv" for general-purpose key-value storage and "agent-artifacts" for larger documents (drafts, reports, JSON).';
+
+/** The namespace parameter of each tool: its own copy, since a schema may be adapted in place. */
+const namespaceParam = () => ({ type: "string", enum: [...AGENT_NAMESPACES], description: NAMESPACE_DESC });
+
+/** Why a call cannot use `namespace`, or nothing for an agent namespace. */
+function refusedNamespace(tool: string, namespace: string, ctx: ToolContext): string | undefined {
+  if ((AGENT_NAMESPACES as readonly string[]).includes(namespace)) return undefined;
+  const named = namespace.slice(0, 64);
+  log.warn({ tool, namespace: named, sessionId: ctx.sessionId }, "agent data store refused a namespace that is not an agent's");
+  return `Namespace "${named}" is not available: the agent data store keeps agents' data in ` +
+    `${AGENT_NAMESPACES.map((ns) => `"${ns}"`).join(" and ")}. The store's other namespaces hold the platform's own records, which these tools neither read nor change.`;
+}
 
 // ── agent_store_write ───────────────────────────────────────────────────────
 
@@ -34,10 +55,7 @@ registerTool({
   parameters: {
     type: "object",
     properties: {
-      namespace: {
-        type: "string",
-        description: NAMESPACE_DESC,
-      },
+      namespace: namespaceParam(),
       key: {
         type: "string",
         description:
@@ -56,6 +74,8 @@ registerTool({
     const value = String(args["value"] ?? "");
 
     if (!namespace) return { success: false, output: "", error: "namespace is required" };
+    const refused = refusedNamespace("agent_store_write", namespace, ctx);
+    if (refused) return { success: false, output: "", error: refused };
     if (!key) return { success: false, output: "", error: "key is required" };
     if (key.length > 512) return { success: false, output: "", error: "key exceeds 512 character limit" };
     if (value.length > 1_048_576) return { success: false, output: "", error: "value exceeds 1MB limit" };
@@ -92,10 +112,7 @@ registerTool({
   parameters: {
     type: "object",
     properties: {
-      namespace: {
-        type: "string",
-        description: NAMESPACE_DESC,
-      },
+      namespace: namespaceParam(),
       key: {
         type: "string",
         description: "Exact key to retrieve. Omit to query by prefix.",
@@ -111,13 +128,15 @@ registerTool({
     },
     required: ["namespace"],
   },
-  async execute(args: Record<string, unknown>): Promise<ToolResult> {
+  async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const namespace = String(args["namespace"] ?? "").trim();
     const key = args["key"] ? String(args["key"]).trim() : undefined;
     const keyPrefix = args["keyPrefix"] ? String(args["keyPrefix"]).trim() : undefined;
     const limit = Math.min(Number(args["limit"]) || 20, 100);
 
     if (!namespace) return { success: false, output: "", error: "namespace is required" };
+    const refused = refusedNamespace("agent_store_read", namespace, ctx);
+    if (refused) return { success: false, output: "", error: refused };
 
     try {
       if (key) {
@@ -171,10 +190,7 @@ registerTool({
   parameters: {
     type: "object",
     properties: {
-      namespace: {
-        type: "string",
-        description: NAMESPACE_DESC,
-      },
+      namespace: namespaceParam(),
       key: {
         type: "string",
         description: "Key of the entry to delete.",
@@ -187,6 +203,8 @@ registerTool({
     const key = String(args["key"] ?? "").trim();
 
     if (!namespace) return { success: false, output: "", error: "namespace is required" };
+    const refused = refusedNamespace("agent_store_delete", namespace, ctx);
+    if (refused) return { success: false, output: "", error: refused };
     if (!key) return { success: false, output: "", error: "key is required" };
 
     try {

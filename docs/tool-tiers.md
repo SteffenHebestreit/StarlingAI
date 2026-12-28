@@ -64,7 +64,7 @@ This tier model is also the hard boundary for self-improvement. The swarm may re
 | `metric_query` | Run read-only SQL queries against QuestDB time-series data |
 | `metric_list_tables` | List available QuestDB time-series tables |
 | `log_stream` | Tail and filter Docker Compose service logs or workspace log files |
-| `agent_store_read` | Read from per-agent durable key-value storage |
+| `agent_store_read` | Read the agent data store's 24-hour entries in `agent-kv` and `agent-artifacts`, shared by the deployment; no other namespace of the ephemeral store |
 | `research_notes_read` / `research_notes_summary` | Read accumulated research scratchpad notes |
 | `assistant_personality_view` | Read the persistent main-assistant personality profile |
 | `graph_query` | Run read-only Cypher queries against the MemGraph knowledge graph |
@@ -116,7 +116,7 @@ All writes are confined to the configured `workspacePath`. The agent cannot writ
 | `pdf_fill` | Fill form fields in an existing PDF and write the result to the workspace | None |
 | `spreadsheet_write` | Write tabular data to a spreadsheet file (xlsx, csv) in the workspace | None |
 | `metric_write` | Write rows to QuestDB time-series tables | None |
-| `agent_store_write` / `agent_store_delete` | Per-agent durable key-value store (Redis/Postgres backed) | None |
+| `agent_store_write` / `agent_store_delete` | Write or delete 24-hour entries in the agent data store's `agent-kv` and `agent-artifacts` (Redis/Postgres backed); no other namespace of the ephemeral store | None |
 | `research_note` / `research_notes_clear` | Research scratchpad note write/clear | None |
 | `share_finding` / `share_evidence` | Publish a finding or evidence record to the shared swarm fact ledger | None |
 | `record_plan` | Record the orchestrator's structured plan (objective, steps, acceptance criteria) for a complex turn | None |

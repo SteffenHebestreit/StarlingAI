@@ -4,6 +4,7 @@
  */
 import { registerTool, getAllTools, type ToolContext, type ToolResult } from "./registry.js";
 import {
+  capabilityGapReader,
   recordCapabilityGap,
   listCapabilityGaps,
 } from "../agent/self-improve.js";
@@ -109,12 +110,26 @@ registerTool({
 
 // ── list_capability_gaps ────────────────────────────────────────────────────
 
+/**
+ * Whether the caller of list_capability_gaps reads every account's gaps: an admin does, as on the
+ * REST routes. Anyone else reads the gaps their own work recorded (capabilityGapReader); a gap's
+ * text is the task some account's turn could not route, and this tool printed every account's into
+ * any chat.
+ */
+async function readsEveryGap(ctx: ToolContext): Promise<boolean> {
+  if (!ctx.userRole) return false;
+  // Lazily, to keep this leaf tool module off the gateway import graph at load time.
+  const { roleRank } = await import("../gateway/auth.js");
+  return roleRank(ctx.userRole) >= roleRank("admin");
+}
+
 registerTool({
   name: "list_capability_gaps",
   description:
-    "List all detected capability gaps and their current status. " +
+    "List detected capability gaps and their current status. " +
     "Shows which gaps are being tracked, which have proposals in development, " +
-    "and which tools have been deployed to fill them.",
+    "and which tools have been deployed to fill them. With several accounts it lists the " +
+    "gaps the user's own work ran into (an admin sees every account's).",
   parameters: {
     type: "object",
     properties: {
@@ -125,10 +140,10 @@ registerTool({
       },
     },
   },
-  async execute(args: Record<string, unknown>): Promise<ToolResult> {
+  async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const statusFilter = args["status"] ? String(args["status"]).trim() : undefined;
 
-    let gaps = listCapabilityGaps();
+    let gaps = listCapabilityGaps(capabilityGapReader({ admin: await readsEveryGap(ctx) }));
     if (statusFilter) {
       gaps = gaps.filter((g) => g.status === statusFilter);
     }

@@ -95,7 +95,7 @@ import { deriveSharedSessionId } from "../tools/memory.js";
 import { userWorkspaceRoot } from "../tools/workspace-path.js";
 import { turnSteeringManager } from "../agent/turn-steering.js";
 import { getLoadedDynamicTools, listPromotionCandidates, approvePromotion, rejectPromotion, getDynamicToolStats } from "../tools/dynamic-tools.js";
-import { listCapabilityGaps } from "../agent/self-improve.js";
+import { capabilityGapReader, listCapabilityGaps } from "../agent/self-improve.js";
 import { getWardenAlerts } from "../agent/warden.js";
 import { ModelConfigSchema, RetrievalRerankerSchema, SkillLibrarySchema, ToolPipelineSchema, DocumentRagSchema, EffortSchema, EFFORT_TIERS, type Config } from "../config/schema.js";
 import { mergeOrchestrationConfigUpdate } from "./orchestration-config-merge.js";
@@ -4030,6 +4030,13 @@ export function createGateway() {
     });
   });
 
+  // The capability gaps a caller may read. A gap's text is the task some account's turn could not
+  // route, and both routes below handed every gap to any valid token, a viewer's too. With one
+  // operator every gap; under multi-user auth an admin every gap, anyone else the gaps their own
+  // work recorded (agent/self-improve.ts capabilityGapReader).
+  const readableCapabilityGaps = async (authHeader: string | undefined) =>
+    listCapabilityGaps(capabilityGapReader({ admin: userHasRole(await authenticatedUser(authHeader), "admin") }));
+
   // ── Swarm health dashboard — aggregated operator view ────────────────────
   app.get("/api/swarm/health", async (c) => {
     const token = extractBearerToken(c.req.header("Authorization"));
@@ -4045,7 +4052,7 @@ export function createGateway() {
     ));
     return c.json({
       wardenAlerts: shown.map((entry) => entry.alert),
-      capabilityGaps: listCapabilityGaps(),
+      capabilityGaps: await readableCapabilityGaps(c.req.header("Authorization")),
       promotionCandidates: listPromotionCandidates(),
       dynamicToolStats: getDynamicToolStats(),
     });
@@ -4109,7 +4116,7 @@ export function createGateway() {
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
 
     const status = c.req.query("status");
-    let gaps = listCapabilityGaps();
+    let gaps = await readableCapabilityGaps(c.req.header("Authorization"));
     if (status) gaps = gaps.filter(g => g.status === status);
     return c.json({ gaps });
   });

@@ -109,6 +109,8 @@ Outside the VNC bridge a viewer can still reach that browser, which may be signe
 
 In a deployment that has viewer accounts and a browser signed in to anything, keep `mcp.expose` off, or set `mcp.expose.exposeTools` to a list without these tools. That list applies to every caller, operators included.
 
+`agent_store_read` gives a viewer, too, what any account's agents wrote to the agent data store's two namespaces, `agent-kv` and `agent-artifacts`; an operator also writes and deletes there. It refuses every other namespace, so the records the platform keeps in the same store (the capability-gap ledger, the tool-development sessions, a turn's research notes) go only through their own readers.
+
 ---
 
 ## Credential Store
@@ -188,7 +190,7 @@ When `auth.enabled` is true, per-user stores are partitioned per caller, so diff
 
 The whole turn — and every `/api/*` route, the dashboard socket, AG-UI, MCP and A2A — runs under the caller's identity (`runWithRequestContext({ identity })`), set and replaced whole, and a delegated sub-agent inherits it, so prompt-assembly, memory, user-model, and personality all resolve to the caller. A tool call acts as one identity, never a name from one caller and an account from another. Under multi-user auth an identity with a name and no kind is a principal; when its name is an account's username, deriving its storage throws, so a path that forgot to carry the account fails loudly instead of reading the wrong bucket. With auth off there is one shared path and every check compares names, as always.
 
-Shared per deployment: the config zones, and the agent outcome ledger, flow memory and config-assistant proposals at the shared root's `.starlingai/`, whose entries each name their account (readers show an entry's text only to its account, see `docs/memory-context-overview.md` §6).
+Shared per deployment: the config zones, and the agent outcome ledger, flow memory and config-assistant proposals at the shared root's `.starlingai/`, whose entries each name their account (readers show an entry's text only to its account, see `docs/memory-context-overview.md` §6). The capability-gap ledger is shared the same way: under multi-user auth a gap names the account whose work recorded it, and `GET /api/capability-gaps`, `GET /api/swarm/health` and `list_capability_gaps` give it to that account and to an admin. No other reader has it: the agent data store tools (`agent_store_*`) reach only the agents' own namespaces of the ephemeral store, `agent-kv` and `agent-artifacts`, and those are shared by the whole deployment (`docs/memory-context-overview.md` §6).
 
 **Ownership.** A record is its owner's by identity: an account's record belongs to the caller with that account id, a principal's to the same kind of caller with the same name. Admin exemptions stay where they were. This one rule covers sessions (the REST routes, the dashboard socket, AG-UI, session search, questions a turn asks), scene and job runs, knowledge bases and documents, MCP session reuse, A2A `tasks/get`, schedules, the long-running dock and missions.
 
