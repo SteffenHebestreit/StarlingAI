@@ -759,7 +759,7 @@ A `/run` of a scene that names an `approvalChannel` sends the scene's `humanInLo
 
 ```json
 {
-  "id": "s1", "kind": "table", "title": "Unread mail",
+  "id": "st1", "kind": "table", "title": "Unread mail",
   "columns": ["from", "subject"], "rows": [["Ada Example", "Invoice"]],
   "source": { "tool": "mail_search", "agent": "mail_agent" }
 }

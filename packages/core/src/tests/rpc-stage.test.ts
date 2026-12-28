@@ -41,7 +41,7 @@ describe("chat.send stage", () => {
     const [{ RpcConnection }, session] = await Promise.all([import("../gateway/rpc.js"), import("../agent/session.js")]);
     const chat = session.createSession({ channel: "webchat", userId: "mira" });
     chat.addMessage({ role: "user", content: "Welche Mails sind neu?" });
-    chat.addMessage({ role: "tool", content: "Shown as s3.", metadata: { stageSurface: { id: "s3", kind: "table", title: "Mails", rows: [["Rechnung"]] } } });
+    chat.addMessage({ role: "tool", content: "Shown as st3.", metadata: { stageSurface: { id: "st3", kind: "table", title: "Mails", rows: [["Rechnung"]] } } });
     chat.addMessage({ role: "assistant", content: "Eine neue Mail." });
     runTurnMock.mockResolvedValue({
       response: "Um neun.", toolCallsExecuted: 0, guardrailEvents: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, blocked: false,
@@ -56,8 +56,8 @@ describe("chat.send stage", () => {
 
   it("gives the turn a stage on which stands what the last turn showed", async () => {
     const { stage } = await send({ stage: true });
-    expect(stage?.guidance()).toContain("On the stage now, name its id to change it: s3 table \"Mails\".");
-    expect(stage?.put({ kind: "statement", title: "", text: "Hallo" }).surface.id).toBe("s4");
+    expect(stage?.guidance()).toContain("On the stage now: st3 table \"Mails\".");
+    expect(stage?.put({ kind: "statement", title: "", text: "Hallo" }).surface.id).toBe("st4");
   });
 
   it("gives a chat none, whatever else its client sends", async () => {

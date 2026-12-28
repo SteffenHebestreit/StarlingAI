@@ -5,7 +5,7 @@ import SurfaceCard from "./SurfaceCard.vue";
 import type { StageSurface } from "./stageModel";
 
 const draw = (surface: Partial<StageSurface>, more: Record<string, unknown> = {}): Promise<string> =>
-  renderToString(createSSRApp(SurfaceCard, { surface: { id: "s1", kind: "statement", title: "Titel", ...surface }, language: "de", ...more }));
+  renderToString(createSSRApp(SurfaceCard, { surface: { id: "st1", kind: "statement", title: "Titel", ...surface }, language: "de", ...more }));
 
 describe("a surface on the page", () => {
   const MARKUP = "<img src=x onerror=alert(1)> [hier](https://example.org) **fett**";

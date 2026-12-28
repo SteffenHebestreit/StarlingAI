@@ -95,6 +95,8 @@ interface StageResult {
 export class StageResults {
   private readonly kept: StageResult[] = [];
   private noted = 0;
+  /** What of the stage goes to a specialist with its task (Stage.handOn). Here, because of the stage a run beneath the turn inherits only this. */
+  handOn: (task: string, words: string) => string = () => "";
 
   note(tool: string, output: string, agent?: string): void {
     if (NOT_SHOWN.has(tool) || output.trim().length < MIN_RESULT_CHARS) return;
@@ -137,7 +139,7 @@ export class StageResults {
 /** The stage of one turn: what stands on it, and the results that can be put there. */
 export class Stage {
   /** Every surface of the conversation by its id, as far as another call has to know it. */
-  private readonly known = new Map<string, Pick<StageSurface, "id" | "kind" | "title">>();
+  private readonly known = new Map<string, StageSurface>();
   /** What this turn put there, whole, for the review of its answer. */
   private readonly shownNow = new Map<string, StageSurface>();
   private standing: string[] = [];
@@ -151,7 +153,8 @@ export class Stage {
       this.known.set(surface.id, surface);
       this.place(surface.id, ofTurn.add(surface.id));
     });
-    this.last = Math.max(0, ...[...this.known.keys()].map((id) => Number(/^s(\d+)$/.exec(id)?.[1] ?? 0)));
+    this.last = Math.max(0, ...[...this.known.keys()].map((id) => Number(/^st(\d+)$/.exec(id)?.[1] ?? 0)));
+    results.handOn = (task, words) => this.handOn(task, words);
   }
 
   /**
@@ -169,7 +172,8 @@ export class Stage {
       ? [...this.known.values()].find((surface) => surface.kind === shown.kind && surface.title.toLowerCase() === shown.title.toLowerCase())
       : undefined;
     const id = this.known.get(wantedId?.trim().toLowerCase() ?? "")?.id ?? same?.id;
-    const surface: StageSurface = { id: id ?? `s${this.last += 1}`, ...shown };
+    // Not "s1": that is what a plan calls its first step, and a task that names one would name the other.
+    const surface: StageSurface = { id: id ?? `st${this.last += 1}`, ...shown };
     this.known.set(surface.id, surface);
     this.shownNow.set(surface.id, surface);
     this.place(surface.id, this.shownNow);
@@ -185,11 +189,30 @@ export class Stage {
     let room = MAX_REVIEWED_TOTAL_CHARS;
     const parts = [...this.shownNow.values()].reverse().flatMap((surface) => {
       if (room <= 0) return [];
-      const part = reviewed(surface, Math.min(room, MAX_REVIEWED_CHARS));
+      const part = inWords(surface, Math.min(room, MAX_REVIEWED_CHARS), "Part of the answer, shown beside it: ");
       room -= part.length;
       return [part];
     });
     return [answer, ...parts.reverse()].join("\n\n");
+  }
+
+  /**
+   * What stands there and a specialist's task is about, word for word, for the end of that task; "" when
+   * it is about nothing there. The specialist does not see the stage. Told to send "the approved draft",
+   * it searched the mailbox for one and found none, or could have found the version before the last change.
+   *
+   * It is about what it or the person names by its id, and about a draft that stands there now when it
+   * names whom that is for or its subject.
+   */
+  private handOn(task: string, words: string): string {
+    const said = `${task}\n${words}`;
+    const asked = squeezed(task);
+    const meant = [...this.known.values()].filter((surface) => (
+      new RegExp(`(?<![\\w-])${surface.id}(?![\\w-])`).test(said)
+      || surface.kind === "draft" && this.standing.includes(surface.id) && marksOf(surface).some((mark) => asked.includes(mark))
+    ) && !(surface.text && asked.includes(squeezed(surface.text))));
+    if (meant.length === 0) return "";
+    return `\n\n${HANDED_ON}\n${meant.map((surface) => inWords(surface, MAX_TEXT_CHARS + MAX_CELL_CHARS * 3, `${surface.id}, `)).join("\n\n")}`;
   }
 
   guidance(): string {
@@ -200,7 +223,7 @@ export class Stage {
       + "what a command or a log said as an output, a mail or letter as a draft, a longer explanation as a statement. "
       + "What a sentence answers needs nothing there. Do not repeat in the answer what stands on the stage. "
       + "Approvals, the choices of ask_user, the steps of a plan and a computer's screen appear there by themselves.",
-      ...(standing.length > 0 ? [`On the stage now, name its id to change it: ${standing.join("; ")}.`] : []),
+      ...(standing.length > 0 ? [`On the stage now: ${standing.join("; ")}. Name the id to change it, and in the task of a specialist who is to work with it or send it: they get it word for word.`] : []),
       ...(results.length > 0 ? [`Results you can show by naming their id as source, instead of writing them out:\n${results.join("\n")}`] : []),
     ].join("\n");
   }
@@ -231,6 +254,16 @@ export function stageAnswerGuidance(stage: Stage | undefined): string {
   return stage ? STAGE_ANSWER : "";
 }
 
+const HANDED_ON = "[ON THE USER'S SCREEN NOW. Where the task is to send it, save it or work with it, this is its exact text: use it word for word, "
+  + "and no draft saved before, which can be an older version. Where the task is about something else, leave it out. Do not repeat this block.]";
+
+const squeezed = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
+
+/** What a task calls a draft by: the addresses it is for, and its subject unless that is a word or two. */
+const marksOf = ({ to, subject }: StageSurface): string[] => [
+  ...(to?.match(/[^\s<>()",;:]+@[^\s<>()",;:]+/g) ?? []), ...(subject && subject.length >= 12 ? [subject] : []),
+].map(squeezed);
+
 function clip(text: string, chars: number): string {
   if (text.length <= chars) return text;
   return chars > 0 ? `${text.slice(0, chars - 1)}…` : "";
@@ -238,9 +271,9 @@ function clip(text: string, chars: number): string {
 
 /** One surface in words, no longer than `room`, under a line that says where the person sees it and whose
  *  words it is. What a tool brought from outside stands in its block here as in the tool's own result. */
-function reviewed({ kind, title, source, text, columns, rows, to, subject, cutFrom }: StageSurface, room: number): string {
+function inWords({ kind, title, source, text, columns, rows, to, subject, cutFrom }: StageSurface, room: number, where: string): string {
   const from = !source ? "" : source.written ? `, as ${source.agent ?? "the specialists"} wrote it` : `, as ${source.tool} returned it`;
-  const head = `[Part of the answer, shown beside it: ${kind} ${JSON.stringify(title)}${from}${rows ? `, ${cutFrom ?? rows.length} rows` : ""}]`;
+  const head = `[${where}${kind} ${JSON.stringify(title)}${from}${rows ? `, ${cutFrom ?? rows.length} rows` : ""}]`;
   const body = clip([
     ...(to ? [`To: ${to}`] : []),
     ...(subject ? [`Subject: ${subject}`] : []),
@@ -268,7 +301,7 @@ function clean(text: string): string {
 const textOf = (value: unknown): string => (typeof value === "string" ? clean(value.trim()) : "");
 
 /** A list the model wrote as a list, or as the JSON of one. */
-function listOf(value: unknown): unknown[] {
+export function listOf(value: unknown): unknown[] {
   if (Array.isArray(value)) return value;
   if (typeof value !== "string" || !value.trim().startsWith("[")) return [];
   try {

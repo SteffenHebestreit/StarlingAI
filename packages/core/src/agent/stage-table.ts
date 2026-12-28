@@ -101,11 +101,15 @@ export function tableOfText(text: string): StageTable | undefined {
   return tableOfJson(trimmed) ?? tableOfLines(trimmed);
 }
 
-/** The asked columns in the asked order; the whole table when none of them is there. */
+/**
+ * The asked columns in the asked order; the whole table when one of them is not there. A call that
+ * names a heading the table does not have worded them itself ("Absender" for "Sender"): the few that
+ * match by chance were no choice, and of six mails only their numbers stood there.
+ */
 export function withColumns(table: StageTable, asked: readonly string[]): StageTable {
   const known = table.columns.map((column) => column.trim().toLowerCase());
-  const at = [...new Set(asked.map((column) => known.indexOf(column.trim().toLowerCase())))].filter((index) => index >= 0);
-  if (at.length === 0) return table;
+  const at = [...new Set(asked.map((column) => known.indexOf(column.trim().toLowerCase())))];
+  if (at.length === 0 || at.includes(-1)) return table;
   return {
     columns: at.map((index) => table.columns[index]!),
     rows: table.rows.map((row) => at.map((index) => row[index] ?? "")),

@@ -386,7 +386,7 @@ describe("a turn with a stage", () => {
     await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
     const logged = vi.mocked(logAudit).mock.calls.filter(([type, data]) => type === "tool_call_completed" && data?.["tool"] === "show_on_stage");
     expect(logged).toHaveLength(1);
-    expect(logged[0]![1]).toMatchObject({ metadata: { stageSurface: { id: "s1", kind: "statement", chars: 27 } } });
+    expect(logged[0]![1]).toMatchObject({ metadata: { stageSurface: { id: "st1", kind: "statement", chars: 27 } } });
     expect(JSON.stringify(logged)).not.toContain("stop B");
     expect(JSON.stringify(session.getHistory())).toContain("stop B");
   });

@@ -21,7 +21,7 @@ Every public schema field, where it is declared, and how many production files r
 | `after` | packages/core/src/config/schema.ts:1805 | 415 |
 | `agents` | packages/core/src/config/schema.ts:1793 | 229 |
 | `alertmanager` | packages/core/src/config/schema.ts:1393 | 2 |
-| `all` | packages/core/src/config/schema.ts:1564 | 429 |
+| `all` | packages/core/src/config/schema.ts:1564 | 430 |
 | `allowedAgents` | packages/core/src/config/schema.ts:1584 | 32 |
 | `allowedPrivateHosts` | packages/core/src/config/schema.ts:1527 | 5 |
 | `allowedUserIds` | packages/core/src/config/schemas/channels.ts:11 | 6 |
@@ -278,7 +278,7 @@ Every public schema field, where it is declared, and how many production files r
 | `loginUrl` | packages/core/src/config/schema.ts:1028 | 7 |
 | `loopAwareDelegation` | packages/core/src/config/schemas/orchestration.ts:587 | 8 |
 | `loopBrake` | packages/core/src/config/schema.ts:2314 | 6 |
-| `match` | packages/core/src/config/schemas/models.ts:85 | 228 |
+| `match` | packages/core/src/config/schemas/models.ts:85 | 230 |
 | `matches` | packages/core/src/config/schema.ts:719 | 135 |
 | `maxActiveTimeMs` | packages/core/src/config/schema.ts:2036 | 2 |
 | `maxBaseCandidates` | packages/core/src/config/schemas/multimodal.ts:271 | 1 |
@@ -554,7 +554,7 @@ Every public schema field, where it is declared, and how many production files r
 | `systemPrompt` | packages/core/src/config/schema.ts:1163 | 23 |
 | `tags` | packages/core/src/config/schema.ts:777 | 84 |
 | `targetAgreement` | packages/core/src/config/schemas/decisions.ts:78 | 5 |
-| `task` | packages/core/src/config/schema.ts:1575 | 214 |
+| `task` | packages/core/src/config/schema.ts:1575 | 215 |
 | `taskConditionalPrompt` | packages/core/src/config/schema.ts:2212 | 1 |
 | `taskGraphFailureDisposition` | packages/core/src/config/schemas/orchestration.ts:546 | 1 |
 | `taskTimeoutMs` | packages/core/src/config/schema.ts:862 | 1 |

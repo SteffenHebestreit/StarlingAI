@@ -12,6 +12,7 @@
  * all key on `task`, and none of them should change because of this.
  */
 import { defangFramingMarkers } from "../guardrails/framing-markers.js";
+import { currentRequestContext } from "../runtime/request-context.js";
 import { SPECIALIST_REPLY_LANGUAGE_INSTRUCTION } from "./reply-language.js";
 import { currentTurnStartIndex, midTurnUserMessages, type TurnBoundaryMessage } from "./turn-boundary.js";
 
@@ -207,8 +208,9 @@ export function renderUserWordsBlock(words: TurnUserWords | undefined, alreadyCa
 }
 
 /**
- * The block for one specialist run. An A2A bridge agent forwards its task to another instance, so
- * the user's words are kept off it: they never leave this instance unless someone sends them.
+ * The block for one specialist run, and after it what the person has on their stage and the task is
+ * about (agent/stage.ts Stage.handOn). An A2A bridge agent forwards its task to another instance, so
+ * both are kept off it: they never leave this instance unless someone sends them.
  */
 export function userWordsBlockForRun(
   agentDomain: string | undefined,
@@ -217,5 +219,6 @@ export function userWordsBlockForRun(
   context: string | undefined,
 ): string {
   if (agentDomain === "a2a") return "";
-  return renderUserWordsBlock(words, `${task}\n${context ?? ""}`);
+  const given = `${task}\n${context ?? ""}`;
+  return renderUserWordsBlock(words, given) + (currentRequestContext()?.stageResults?.handOn(given, typedByPerson(words)) ?? "");
 }

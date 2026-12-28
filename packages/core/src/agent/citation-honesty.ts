@@ -1,6 +1,7 @@
 import { IN_REPLY_LANGUAGE, defaultReplyLanguage } from "./reply-language.js";
 import { detectTextLanguage } from "./text-language.js";
 import { UNOBSERVED_FIGURE_MARKER } from "./figure-provenance.js";
+import { besideStage } from "./stage.js";
 
 // isBroadSourceSensitiveAdvisoryRequest (a bilingual product/BOM/wiring/quality keyword scorer)
 // was DELETED in the de-lexicalization: it was a per-language keyword table and its only caller
@@ -124,7 +125,23 @@ export function bannerLeadsInGerman(answer: string, userMessage = ""): boolean {
  *  before anything checked it (runtime.ts, buildTimeoutDeliveryMessage). Each note has one of these in either
  *  language, and the notes themselves are not added twice by them. */
 export function carriesUnverifiedCaveat(answer: string): boolean {
-  return /NICHT mit aktuellen Online-Quellen|NOT verified against live web sources|did not finish normally|NICHT abgerufen|NOT fetched this turn|This turn (?:hit|was stopped at) its .{1,12} time budget/.test(answer);
+  return /NICHT mit aktuellen Online-Quellen|NOT verified against live web sources|did not finish normally|Dieser Durchlauf wurde nicht vollständig abgeschlossen|NICHT abgerufen|NOT fetched this turn|This turn (?:hit|was stopped at) its .{1,12} time budget/.test(answer);
+}
+
+/**
+ * A note on an answer, above it, in the answer's language with the other one beneath for a reader of
+ * neither. On a stage (agent/stage.ts) the answer is one caption, and what stands first is what the
+ * person reads or hears: there the answer keeps its place and the note follows it, once and in one
+ * language. `beside` is the note as it is said there, where its first sentence is all that may fit.
+ */
+function noted(answer: string, german: boolean, note: { de: string; en: string }, beside = note): string {
+  if (besideStage()) {
+    const said = (german ? beside.de : beside.en).replace(/^> /, "");
+    const lead = /\*\*.+?\*\*/.exec(said)?.[0];
+    return lead && answer.includes(lead) ? answer : `${answer.trim()}\n\n${said}`;
+  }
+  const [first, second] = german ? [note.de, note.en] : [note.en, note.de];
+  return `${first}\n> _(${second.replace(/^> /, "")})_\n\n${answer.trim()}`;
 }
 
 /**
@@ -143,6 +160,7 @@ export function prependUnverifiedSourceCaveat(answer: string, userMessage: strin
   const caveat = german
     ? "> ⚠️ **Ungeprüft:** Diese Antwort beruht auf allgemeinem Wissen und wurde NICHT mit aktuellen Online-Quellen verifiziert. Behandle konkrete Teilenummern, Spezifikationen, Preise und Herstellerangaben als unbestätigte Annahmen, die vor dem Verlass darauf noch zu prüfen sind."
     : "> ⚠️ **Unverified:** This answer is based on general knowledge and was NOT verified against live web sources. Treat specific part numbers, specifications, prices, and manufacturer claims as unconfirmed assumptions to verify before relying on them.";
+  if (besideStage()) return noted(answer, german, { de: caveat, en: caveat });
   return `${caveat}\n\n${answer}`;
 }
 
@@ -178,10 +196,10 @@ export function prependTurnIncompleteCaveat(text: string): string {
     + "work and was NOT verified against sources. Treat every specific (dates, figures, dimensions, and any "
     + "source or \"verified\" claims) as unconfirmed. Re-run at a higher effort tier (medium/high) or with a "
     + "longer timeout for the full, verified result.";
-  const caveat = german
-    ? `${de}\n> _(${en.replace(/^> /, "")})_`
-    : `${en}\n> _(${de.replace(/^> /, "")})_`;
-  return `${caveat}\n\n${text.trim()}`;
+  return noted(text, german, { de, en }, {
+    de: "⚠️ **Dieser Durchlauf wurde nicht vollständig abgeschlossen.** Nichts davon ist gegen Quellen geprüft.",
+    en: "⚠️ **This run did not finish normally.** Nothing of this was checked against sources.",
+  });
 }
 
 /**
@@ -206,10 +224,7 @@ export function prependUnverifiedQaCaveat(text: string): string {
   const en =
     "> ⚠️ **Unverified** — the QA check did NOT confirm this answer against concrete evidence "
     + "(tool results, artifacts). Treat specific claims (dates, figures, sources) as unconfirmed.";
-  const caveat = german
-    ? `${de}\n> _(${en.replace(/^> /, "")})_`
-    : `${en}\n> _(${de.replace(/^> /, "")})_`;
-  return `${caveat}\n\n${text.trim()}`;
+  return noted(text, german, { de, en });
 }
 
 const PLAN_STEPS_NOT_RUN_LISTED = 4;
@@ -237,11 +252,10 @@ export function prependPlanStepsNotRunCaveat(text: string, stepDescriptions: rea
     + "Was diese Antwort als geprüft, verifiziert oder bestätigt bezeichnet, ist durch diese Schritte NICHT belegt.";
   const en = `> ⚠️ **Not everything was checked** — planned steps did not run${enList}. `
     + "Anything this answer calls checked, verified or confirmed is NOT backed by those steps.";
-  const german = bannerLeadsInGerman(text);
-  const caveat = german
-    ? `${de}\n> _(${en.replace(/^> /, "")})_`
-    : `${en}\n> _(${de.replace(/^> /, "")})_`;
-  return `${caveat}\n\n${text.trim()}`;
+  return noted(text, bannerLeadsInGerman(text), { de, en }, {
+    de: `⚠️ **Nicht alles ist geprüft.** Geplante Schritte wurden nicht ausgeführt${deList}.`,
+    en: `⚠️ **Not everything was checked.** Planned steps did not run${enList}.`,
+  });
 }
 
 const QA_FLAWS_SHOWN_MAX_CHARS = 400;
@@ -268,11 +282,10 @@ export function prependQaFailedCaveat(text: string, flaws: string): string {
     + "Prüfe die betroffenen Angaben, bevor du dich auf sie verlässt.";
   const en = `> ⚠️ **Check failed** — the quality check objected to this answer, and the objection was not resolved${named ? `: “${named}”` : ""}. `
     + "Check the affected statements before you rely on them.";
-  const german = bannerLeadsInGerman(text);
-  const caveat = german
-    ? `${de}\n> _(${en.replace(/^> /, "")})_`
-    : `${en}\n> _(${de.replace(/^> /, "")})_`;
-  return `${caveat}\n\n${text.trim()}`;
+  return noted(text, bannerLeadsInGerman(text), { de, en }, {
+    de: `⚠️ **Die Prüfung hat diese Antwort beanstandet.**${named ? ` „${named}“` : ""}`,
+    en: `⚠️ **The check objected to this answer.**${named ? ` “${named}”` : ""}`,
+  });
 }
 
 /**

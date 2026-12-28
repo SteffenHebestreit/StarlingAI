@@ -4,12 +4,19 @@
  */
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { currentRequestContext } from "../runtime/request-context.js";
-import { readSurface, STAGE_KINDS, STAGE_TOOL, type StageSurface } from "../agent/stage.js";
+import { listOf, readSurface, STAGE_KINDS, STAGE_TOOL, type StageSurface } from "../agent/stage.js";
 import { registerTool, type ToolResult } from "./registry.js";
 
 const madeOf = ({ rows, columns, text, cutFrom, columnsCutFrom }: StageSurface): string => (rows
   ? `${rows.length}${cutFrom ? ` of ${cutFrom}` : ""} rows, ${columns?.length || rows[0]?.length || 0}${columnsCutFrom ? ` of ${columnsCutFrom}` : ""} columns`
   : `${(text ?? "").split("\n").length} lines`);
+/** Asked for headings its source does not have, a table is shown whole (stage-table.ts withColumns). */
+const shownWhole = ({ source, columns }: StageSurface, asked: unknown): string => {
+  const has = new Set(columns?.map((column) => column.trim().toLowerCase()));
+  return source && columns && listOf(asked).some((column) => !has.has(String(column).trim().toLowerCase()))
+    ? " Not every column asked for is in it by that name, so all of them are shown."
+    : "";
+};
 /** By their names a next call can choose among them. They are the source's text, and marked as such. */
 const headings = ({ source, columns }: StageSurface): string => (source && columns?.length
   ? `\nIts columns:\n${frameOutsideResult(source.tool, columns.join(" | "))}`
@@ -36,7 +43,7 @@ registerTool({
       text: { type: "string", description: "statement, draft, or output without a source: the text, without Markdown." },
       to: { type: "string", description: "draft: whom it is for." },
       subject: { type: "string", description: "draft: its subject." },
-      id: { type: "string", description: "The id of what to change, such as \"s1\". Without it, something new is shown." },
+      id: { type: "string", description: "The id of what to change, such as \"st1\". Without it, something new is shown." },
     },
     required: ["kind", "title"],
   },
@@ -50,7 +57,7 @@ registerTool({
     return Promise.resolve({
       success: true,
       output: `${changed ? "Changed" : "Shown"} as ${surface.id}: ${surface.kind} ${JSON.stringify(surface.title)}, ${madeOf(surface)}.`
-        + `${asked === surface.kind ? "" : ` There is no ${asked} in it, so it is shown as kind ${surface.kind}.`} The person sees it.${headings(surface)}`,
+        + `${asked === surface.kind ? "" : ` There is no ${asked} in it, so it is shown as kind ${surface.kind}.`}${shownWhole(surface, args["columns"])} The person sees it.${headings(surface)}`,
       metadata: { stageSurface: surface },
     });
   },

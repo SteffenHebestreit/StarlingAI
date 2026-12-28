@@ -74,7 +74,7 @@ export function readSurface(value: unknown): StageSurface | null {
   if (!value || typeof value !== "object") return null;
   const data = value as Record<string, unknown>;
   // As the stage numbers them (core agent/stage.ts). It goes into the person's own words, with a click on a draft.
-  const id = /^s\d+$/.exec(str(data["id"]) ?? "")?.[0];
+  const id = /^st\d+$/.exec(str(data["id"]) ?? "")?.[0];
   const kind = KINDS.find((known) => known === data["kind"]);
   if (!id || !kind) return null;
   const text = str(data["text"]);

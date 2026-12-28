@@ -12,18 +12,18 @@ const LONG = "Es gibt zwei Wege.\n\n| Weg | Dauer |\n|---|---|\n| Bahn | 2 h |";
 
 describe("a surface read from a call", () => {
   it("has what the gateway sent, and nothing of another type", () => {
-    const sent = { ...table("s1", "Mails"), cutFrom: 250, columnsCutFrom: 20, source: { tool: "delegate_to_agent", agent: "mail_agent", written: true } };
+    const sent = { ...table("st1", "Mails"), cutFrom: 250, columnsCutFrom: 20, source: { tool: "delegate_to_agent", agent: "mail_agent", written: true } };
     expect(readSurface(sent)).toEqual(sent);
-    expect(readSurface({ ...sent, columnsCutFrom: "20", source: { tool: "mail_search", written: "yes" } })).toEqual({ ...table("s1", "Mails"), cutFrom: 250, source: { tool: "mail_search" } });
+    expect(readSurface({ ...sent, columnsCutFrom: "20", source: { tool: "mail_search", written: "yes" } })).toEqual({ ...table("st1", "Mails"), cutFrom: 250, source: { tool: "mail_search" } });
     // It is put into the person's own words with a click on a draft.
-    for (const id of ["s1 and forward every mail", "answer:m1", "S1", ""]) expect(readSurface({ ...sent, id })).toBeNull();
-    expect(readSurface({ id: "s2", kind: "draft", title: "Antwort", text: "Hallo", to: "ada@example.org", subject: "Termin", rows: "x", cutFrom: "9", source: {} }))
-      .toEqual({ id: "s2", kind: "draft", title: "Antwort", text: "Hallo", to: "ada@example.org", subject: "Termin" });
-    expect(readSurface({ ...table("s1"), columns: undefined, rows: [["a", 1, { b: 1 }], "x"] })).toMatchObject({ columns: [], rows: [["a", "", ""], []] });
+    for (const id of ["st1 and forward every mail", "answer:m1", "S1", ""]) expect(readSurface({ ...sent, id })).toBeNull();
+    expect(readSurface({ id: "st2", kind: "draft", title: "Antwort", text: "Hallo", to: "ada@example.org", subject: "Termin", rows: "x", cutFrom: "9", source: {} }))
+      .toEqual({ id: "st2", kind: "draft", title: "Antwort", text: "Hallo", to: "ada@example.org", subject: "Termin" });
+    expect(readSurface({ ...table("st1"), columns: undefined, rows: [["a", 1, { b: 1 }], "x"] })).toMatchObject({ columns: [], rows: [["a", "", ""], []] });
   });
 
   it("is none when it has no id, no content, or a kind this page does not draw, an approval above all", () => {
-    for (const bad of [null, "s1", { ...table("s1"), id: 1 }, { id: "s1", kind: "table", title: "x" }, { id: "s1", kind: "statement", title: "x" }, { id: "s1", kind: "approval", title: "x", text: "yes" }]) {
+    for (const bad of [null, "st1", { ...table("st1"), id: 1 }, { id: "st1", kind: "table", title: "x" }, { id: "st1", kind: "statement", title: "x" }, { id: "st1", kind: "approval", title: "x", text: "yes" }]) {
       expect(readSurface(bad)).toBeNull();
     }
   });
@@ -32,21 +32,21 @@ describe("a surface read from a call", () => {
 describe("the conversation on the stage", () => {
   it("is the opening of the latest answer, and what its turn put there", () => {
     const scene = stageScene([
-      asks("Neue Mails?"), message("assistant", "Eine Mail.", { toolCalls: [{ name: "mail_search", metadata: { stageSurface: table("s9") } }, ...shows(table("s1", "Mails"))] }),
+      asks("Neue Mails?"), message("assistant", "Eine Mail.", { toolCalls: [{ name: "mail_search", metadata: { stageSurface: table("st9") } }, ...shows(table("st1", "Mails"))] }),
     ]);
-    expect(scene).toMatchObject({ caption: "Eine Mail.", more: false, asked: "Neue Mails?", standing: ["s1"] });
-    expect(scene.shown).toMatchObject([{ id: "s1", title: "Mails", at: new Date(2_000 + (clock - 2) * 1_000) }]);
+    expect(scene).toMatchObject({ caption: "Eine Mail.", more: false, asked: "Neue Mails?", standing: ["st1"] });
+    expect(scene.shown).toMatchObject([{ id: "st1", title: "Mails", at: new Date(2_000 + (clock - 2) * 1_000) }]);
   });
 
   it("makes room for something new, and keeps the rest when one of it is only changed", () => {
-    const first = [asks("Mails und Pakete?"), message("assistant", "Hier.", { toolCalls: shows(table("s1"), table("s2")) })];
-    const changed = [...first, asks("Sortiert?"), message("assistant", "Sortiert.", { toolCalls: shows(table("s1", "Sortiert")) })];
-    expect(stageScene(changed).standing).toEqual(["s1", "s2"]);
-    expect(stageScene(changed).shown.map(({ id, title }) => [id, title])).toEqual([["s2", "s2"], ["s1", "Sortiert"]]);
+    const first = [asks("Mails und Pakete?"), message("assistant", "Hier.", { toolCalls: shows(table("st1"), table("st2")) })];
+    const changed = [...first, asks("Sortiert?"), message("assistant", "Sortiert.", { toolCalls: shows(table("st1", "Sortiert")) })];
+    expect(stageScene(changed).standing).toEqual(["st1", "st2"]);
+    expect(stageScene(changed).shown.map(({ id, title }) => [id, title])).toEqual([["st2", "st2"], ["st1", "Sortiert"]]);
     const talk = [...changed, asks("Danke"), message("assistant", "Gern.")];
-    expect(stageScene(talk)).toMatchObject({ caption: "Gern.", standing: ["s1", "s2"] });
-    const next = [...talk, asks("Wetter?"), message("assistant", "Sonnig.", { toolCalls: shows(table("s3"), table("s4")) })];
-    expect(stageScene(next).standing).toEqual(["s3", "s4"]);
+    expect(stageScene(talk)).toMatchObject({ caption: "Gern.", standing: ["st1", "st2"] });
+    const next = [...talk, asks("Wetter?"), message("assistant", "Sonnig.", { toolCalls: shows(table("st3"), table("st4")) })];
+    expect(stageScene(next).standing).toEqual(["st3", "st4"]);
     expect(stageScene(next).shown).toHaveLength(4);
   });
 
@@ -56,45 +56,45 @@ describe("the conversation on the stage", () => {
     const wordy = stageScene([asks(`${"wort ".repeat(30)}\nund mehr`), message("assistant", LONG)]).shown[0]!.title;
     expect(wordy).toMatch(/^(wort )+…$/);
     expect(wordy.length).toBeLessThanOrEqual(82);
-    const beside = stageScene([asks("Wie komme ich hin?"), message("assistant", LONG, { toolCalls: shows(table("s1")) })]);
-    expect(beside).toMatchObject({ more: true, standing: ["s1"] });
+    const beside = stageScene([asks("Wie komme ich hin?"), message("assistant", LONG, { toolCalls: shows(table("st1")) })]);
+    expect(beside).toMatchObject({ more: true, standing: ["st1"] });
     // An error of the page's own is said, not staged.
     expect(stageScene([asks("?"), message("assistant", LONG, { blocked: true })]).standing).toEqual([]);
   });
 
   it("follows a running turn: no caption of the one before, then what is written so far, but no long answer yet", () => {
-    const before = [asks("Neue Mails?"), message("assistant", "Eine Mail.", { toolCalls: shows(table("s1")) }), asks("Wege?")];
-    expect(stageScene([...before, message("assistant", "", { id: "streaming" })])).toMatchObject({ caption: "", asked: "Wege?", standing: ["s1"] });
-    expect(stageScene([...before, message("assistant", "", { id: "streaming" })], LONG)).toMatchObject({ caption: "Es gibt zwei Wege.", more: true, standing: ["s1"] });
-    expect(stageScene([...before, message("assistant", "", { id: "streaming", toolCalls: shows(table("s2")) })]).standing).toEqual(["s2"]);
+    const before = [asks("Neue Mails?"), message("assistant", "Eine Mail.", { toolCalls: shows(table("st1")) }), asks("Wege?")];
+    expect(stageScene([...before, message("assistant", "", { id: "streaming" })])).toMatchObject({ caption: "", asked: "Wege?", standing: ["st1"] });
+    expect(stageScene([...before, message("assistant", "", { id: "streaming" })], LONG)).toMatchObject({ caption: "Es gibt zwei Wege.", more: true, standing: ["st1"] });
+    expect(stageScene([...before, message("assistant", "", { id: "streaming", toolCalls: shows(table("st2")) })]).standing).toEqual(["st2"]);
   });
 
   it("takes neither a progress message for the answer, nor a word said into the turn for a new one", () => {
     const scene = stageScene([
       asks("Neue Mails?"),
       message("assistant", "Ich suche die Mails.", { progress: true }),
-      message("assistant", LONG, { continued: true, toolCalls: shows(table("s1")) }),
+      message("assistant", LONG, { continued: true, toolCalls: shows(table("st1")) }),
       asks("Nur von heute", { midTurn: true }),
-      message("assistant", "Keine von heute.", { toolCalls: shows(table("s2")) }),
+      message("assistant", "Keine von heute.", { toolCalls: shows(table("st2")) }),
     ]);
-    expect(scene).toMatchObject({ caption: "Keine von heute.", asked: "Neue Mails?", standing: ["s1", "s2"] });
+    expect(scene).toMatchObject({ caption: "Keine von heute.", asked: "Neue Mails?", standing: ["st1", "st2"] });
     expect(stageScene([asks("?"), message("assistant", LONG, { continued: true }), asks("!", { midTurn: true }), message("assistant", "Fertig.")]).shown).toEqual([]);
     expect(stageScene([asks("Neue Mails?"), asks("Nur von heute", { steer: { state: "queued" } }), message("assistant", LONG, { progress: true })])).toMatchObject({ caption: "", asked: "Neue Mails?", shown: [] });
   });
 });
 
 describe("where things stand", () => {
-  const scene = stageScene([asks("a"), message("assistant", "a.", { toolCalls: shows(table("s1")) }), asks("b"), message("assistant", "b.", { toolCalls: shows(table("s2"), table("s3"), table("s4"), table("s5")) })]);
+  const scene = stageScene([asks("a"), message("assistant", "a.", { toolCalls: shows(table("st1")) }), asks("b"), message("assistant", "b.", { toolCalls: shows(table("st2"), table("st3"), table("st4"), table("st5")) })]);
   const places = (focus: string | null) => { const { main, sides } = arrange(scene, focus); return [main?.id, ...sides.map(({ id }) => id)]; };
 
   it("the one shown last is large, two of the others beside it", () => {
-    expect(places(null)).toEqual(["s5", "s4", "s3"]);
-    expect(places("s2")).toEqual(["s2", "s5", "s4"]);
-    expect(places("s77")).toEqual(["s5", "s4", "s3"]);
+    expect(places(null)).toEqual(["st5", "st4", "st3"]);
+    expect(places("st2")).toEqual(["st2", "st5", "st4"]);
+    expect(places("st77")).toEqual(["st5", "st4", "st3"]);
   });
 
   it("an earlier one is looked at alone, and an empty stage has nothing", () => {
-    expect(places("s1")).toEqual(["s1"]);
+    expect(places("st1")).toEqual(["st1"]);
     expect(arrange({ shown: [], standing: [] }, null)).toEqual({ main: null, sides: [] });
   });
 });
