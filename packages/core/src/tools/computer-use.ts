@@ -428,7 +428,7 @@ registerTool({
       if (adapters.local_vscode) entries.push({ name: "(default)", adapter: "local_vscode", label: "Local VS Code" });
 
       if (entries.length === 0) {
-        return ok("No computer nodes configured. Add nodes in computerUse.nodes in starlingai.json.");
+        return ok("No computer nodes configured, the user's own computer included. An administrator adds them under computerUse.nodes in the configuration.");
       }
 
       // A single-entry adapter has no node name: "(default)" is only how it is listed, and the

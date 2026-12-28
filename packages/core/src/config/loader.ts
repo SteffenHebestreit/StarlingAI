@@ -974,7 +974,8 @@ function mergeEnvOverrides(raw: Record<string, unknown>): Record<string, unknown
       ...(Object.keys(nextScan).length ? { scan: nextScan } : {}),
     };
   }
-  if (env["SAI_COMPUTER_USE_ENABLED"] || env["SAI_COMPUTER_REMOTE_NODE_URL"] || env["SAI_COMPUTER_REMOTE_NODE_TOKEN"] || env["SAI_COMPUTER_REMOTE_NODE_LABEL"]) {
+  const namesRemoteNode = Boolean(env["SAI_COMPUTER_REMOTE_NODE_URL"] || env["SAI_COMPUTER_REMOTE_NODE_TOKEN"] || env["SAI_COMPUTER_REMOTE_NODE_LABEL"]);
+  if (env["SAI_COMPUTER_USE_ENABLED"] || namesRemoteNode) {
     const computerUse = (raw["computerUse"] as Record<string, unknown> | undefined) ?? {};
     const adapters = (computerUse["adapters"] as Record<string, unknown> | undefined) ?? {};
     const remoteNode = (adapters["remote_node"] as Record<string, unknown> | undefined) ?? {};
@@ -991,12 +992,17 @@ function mergeEnvOverrides(raw: Record<string, unknown>): Record<string, unknown
         : {}),
       adapters: {
         ...adapters,
-        remote_node: {
-          ...remoteNode,
-          ...(env["SAI_COMPUTER_REMOTE_NODE_URL"] ? { baseUrl: env["SAI_COMPUTER_REMOTE_NODE_URL"] } : {}),
-          ...(env["SAI_COMPUTER_REMOTE_NODE_TOKEN"] ? { authToken: env["SAI_COMPUTER_REMOTE_NODE_TOKEN"] } : {}),
-          ...(env["SAI_COMPUTER_REMOTE_NODE_LABEL"] ? { label: env["SAI_COMPUTER_REMOTE_NODE_LABEL"] } : {}),
-        },
+        // Only where the environment names one: an empty entry has no address and refuses the whole config.
+        ...(namesRemoteNode
+          ? {
+              remote_node: {
+                ...remoteNode,
+                ...(env["SAI_COMPUTER_REMOTE_NODE_URL"] ? { baseUrl: env["SAI_COMPUTER_REMOTE_NODE_URL"] } : {}),
+                ...(env["SAI_COMPUTER_REMOTE_NODE_TOKEN"] ? { authToken: env["SAI_COMPUTER_REMOTE_NODE_TOKEN"] } : {}),
+                ...(env["SAI_COMPUTER_REMOTE_NODE_LABEL"] ? { label: env["SAI_COMPUTER_REMOTE_NODE_LABEL"] } : {}),
+              },
+            }
+          : {}),
       },
     };
   }

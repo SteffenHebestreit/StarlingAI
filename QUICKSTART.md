@@ -167,13 +167,13 @@ You can also point at the bundled ephemeral desktop with a named VNC node:
 	"port": 5901,
 	"protocol": "vnc",
 	"credentials": "starling",
-	"label": "Ephemeral VNC desktop"
+	"label": "Sandbox desktop in a container, not the user's computer"
 }
 ```
 
 Launch that bundled desktop container with `pnpm sai start --computer-desktop`.
 
-For controlling an external host, the `computer_use_agent` connects through the `computer-remote` service to a host on its access list (`remote_vnc`, `remote_rdp`, or `remote_ssh` adapters) — add the host's URL/credentials under `computerUse.adapters` in config.
+For controlling an external host, the `computer_use_agent` connects through the `computer-remote` service to a host on its access list (`remote_vnc`, `remote_rdp`, or `remote_ssh` adapters) — add the host as a node under `computerUse.nodes`, as above. That goes for your own computer too: no host program for it is shipped, so switch on its remote desktop (or VNC or SSH) and add it as a node. What is not set up there, the agent cannot reach, and it says so.
 
 ## Scenes: Missions for the Swarm
 

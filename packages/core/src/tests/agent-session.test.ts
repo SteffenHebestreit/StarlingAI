@@ -262,6 +262,9 @@ describe("AgentSession collapsed history", () => {
       expect(prompt).toContain("You are the main assistant inside StarlingAI");
       // Intent-routing rules render when taskConditionalPrompt is off:
       expect(prompt).toContain("computer-use tasks, not pentest tasks");
+      // No program for the user's own computer is shipped, so the prompt names none.
+      expect(prompt).toContain("Only a computer that is set up as a node can be reached");
+      expect(prompt).not.toContain("remote_node");
       expect(prompt).toContain("Requests asking how the pentest swarm works");
       expect(prompt).toContain("Tool Use Discipline");
       expect(prompt).toContain("swarm_maintainer");
