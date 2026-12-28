@@ -4,7 +4,7 @@
 # (tei + jina) — which TEI's classifier endpoint can't do — and, when EMBED_MODEL_NAME
 # is set, Qwen3-Embedding-0.6B at an OpenAI-compatible /v1/embeddings. docker-compose
 # runs it on the host GPU (USE_FP16=true); CPU also works for the 0.6B models.
-FROM python:3.12-slim
+FROM python:3.14-slim-trixie
 
 WORKDIR /srv/reranker
 
@@ -13,7 +13,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # On a CUDA host, transformers' Qwen3 forward pass reaches triton, which JIT-compiles a
-# small CUDA helper at first use and needs a C compiler to do it. python:3.12-slim ships
+# small CUDA helper at first use and needs a C compiler to do it. The slim image ships
 # none, so every /rerank answered 500 ("Failed to find C compiler") while /health — which
 # never touches the model — stayed green. After the pip layer, so the torch download
 # stays cached.

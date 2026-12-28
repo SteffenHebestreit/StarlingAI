@@ -85,10 +85,11 @@ def model():
                 import torch
                 from sentence_transformers import CrossEncoder
 
-                kwargs = {"max_length": MAX_LENGTH}
-                if USE_FP16 and torch.cuda.is_available():
-                    kwargs["model_kwargs"] = {"torch_dtype": torch.float16}
-                _model = CrossEncoder(MODEL_NAME, **kwargs)
+                # Named in both cases: transformers 5 otherwise takes the checkpoint's bfloat16,
+                # which is slow on a CPU and rounds the scores.
+                half = USE_FP16 and torch.cuda.is_available()
+                dtype = torch.float16 if half else torch.float32
+                _model = CrossEncoder(MODEL_NAME, max_length=MAX_LENGTH, model_kwargs={"dtype": dtype})
     return _model
 
 
@@ -105,12 +106,10 @@ def embed_model():
                 import torch
                 from sentence_transformers import SentenceTransformer
 
-                kwargs = {}
-                if torch.cuda.is_available():
-                    kwargs["device"] = "cuda"
-                    if USE_FP16:
-                        kwargs["model_kwargs"] = {"torch_dtype": torch.float16}
-                _embed_model = SentenceTransformer(EMBED_MODEL_NAME, **kwargs)
+                gpu = torch.cuda.is_available()
+                dtype = torch.float16 if gpu and USE_FP16 else torch.float32
+                kwargs = {"device": "cuda"} if gpu else {}
+                _embed_model = SentenceTransformer(EMBED_MODEL_NAME, model_kwargs={"dtype": dtype}, **kwargs)
     return _embed_model
 
 
