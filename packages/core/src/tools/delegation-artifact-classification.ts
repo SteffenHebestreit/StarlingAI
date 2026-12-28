@@ -895,12 +895,91 @@ export function isNarrativeOnlyDeliverableFailure(
   deliverable: DelegationDeliverable | undefined,
   run: { artifacts?: readonly unknown[]; failedToolNames?: readonly string[]; savedFiles?: readonly string[] } = {},
 ): boolean {
-  if (classification !== "failure") return false;
-  if (looksLikeContainerLevelFailure(output)) return false;
-  return looksLikePlanningOnlyResult(output)
-    || looksLikeArtifactDeliverableMiss(task, stats, agentCfg, deliverable, run.savedFiles)
-    // Pasted back as the error, the claim would tell the orchestrator the file exists.
-    || looksLikeClaimedWriteMiss(output, stats, run.artifacts ?? [], run.failedToolNames, run.savedFiles);
+  return narrativeOnlyReason(classification, output, task, stats, agentCfg, deliverable, run) !== undefined;
+}
+
+/**
+ * Why a failed delegation is narrative-only (isNarrativeOnlyDeliverableFailure): "plan", its reply
+ * opens as a plan and reports no outcome; "file_missed", it was declared to produce a file and
+ * called no tool that writes one; "write_claimed", its reply claims a file it never wrote.
+ */
+export type NarrativeOnlyReason = "plan" | "file_missed" | "write_claimed";
+
+/** The reason a failed delegation is narrative-only, or undefined when it is not. */
+export function narrativeOnlyReason(
+  classification: DelegationClassification,
+  output: string,
+  task: string,
+  stats: { toolCount: number; toolNames: string[] } | undefined,
+  agentCfg: import("../config/schema.js").SubAgentConfig | undefined,
+  deliverable: DelegationDeliverable | undefined,
+  run: { artifacts?: readonly unknown[]; failedToolNames?: readonly string[]; savedFiles?: readonly string[] } = {},
+): NarrativeOnlyReason | undefined {
+  if (classification !== "failure") return undefined;
+  if (looksLikeContainerLevelFailure(output)) return undefined;
+  if (looksLikePlanningOnlyResult(output)) return "plan";
+  if (looksLikeArtifactDeliverableMiss(task, stats, agentCfg, deliverable, run.savedFiles)) return "file_missed";
+  // Pasted back as the error, the claim would tell the orchestrator the file exists.
+  if (looksLikeClaimedWriteMiss(output, stats, run.artifacts ?? [], run.failedToolNames, run.savedFiles)) return "write_claimed";
+  return undefined;
+}
+
+/** The tools a narrative-only error names as the ones the run should have called. */
+const EXPECTED_WORK_TOOL_RE = /^(?:write_file|edit_file|generate_|bundle_artifact|shell_exec|send_|post_|browser_)/;
+const SUMMARIZED_TOOL_NAMES = 6;
+
+/**
+ * The error a narrative-only delegation hands the orchestrator: what the run did, and, where a
+ * file was its deliverable, the tools that write one. A run that called tools and then replied
+ * with a plan is told as that, with its calls; "never executed any work tool" is said only of a
+ * run that called none.
+ *
+ * WHY (a recorded run): researcher, asked for an answer, read three pages, searched once and had
+ * four web searches refused, then replied with a plan. The error said it "never
+ * executed any work tool" and expected write_file or edit_file, which its task never asked for;
+ * the orchestrator re-briefed it to call tools at all, not to report what they had returned.
+ */
+export function narrativeOnlyFailureText(
+  agentName: string,
+  reason: NarrativeOnlyReason,
+  run: {
+    stats?: { toolCount: number; toolNames: string[] };
+    failedToolNames?: readonly string[];
+    agentTools?: readonly string[];
+    deliverable?: DelegationDeliverable;
+  } = {},
+): string {
+  const calls = run.stats?.toolNames ?? [];
+  const what = reason === "write_claimed"
+    ? "its reply claims a file it never wrote"
+    : reason === "file_missed"
+      ? "it was to produce a file and called no tool that writes one"
+      : calls.length > 0
+        ? `its reply was a plan, not a result, after ${calls.length} tool call${calls.length === 1 ? "" : "s"}: ${summarizeToolCalls(calls, run.failedToolNames ?? [])}`
+        : "started planning, never executed any work tool";
+  const expectedTools = reason !== "plan" || run.deliverable === "file"
+    ? (run.agentTools ?? []).filter((name) => EXPECTED_WORK_TOOL_RE.test(name))
+    : [];
+  const expectedHint = expectedTools.length > 0
+    ? ` Expected the agent to call one of: ${expectedTools.slice(0, 4).join(", ")}.`
+    : "";
+  return `Sub-agent '${agentName}' returned a narrative-only result (${what}).${expectedHint} Restate the task as a single direct instruction naming the concrete deliverable, or pick a different specialist.`;
+}
+
+/** "web_fetch ×3, web_search ×4 (all failed)": each tool once, in the order first called. */
+function summarizeToolCalls(calls: readonly string[], failed: readonly string[]): string {
+  const counts = new Map<string, number>();
+  for (const name of calls) counts.set(name, (counts.get(name) ?? 0) + 1);
+  const failedCounts = new Map<string, number>();
+  for (const name of failed) failedCounts.set(name, (failedCounts.get(name) ?? 0) + 1);
+  const parts = [...counts].slice(0, SUMMARIZED_TOOL_NAMES).map(([name, count]) => {
+    const failedCount = Math.min(failedCounts.get(name) ?? 0, count);
+    const times = count > 1 ? ` ×${count}` : "";
+    const outcome = failedCount === 0 ? "" : failedCount === count ? (count > 1 ? " (all failed)" : " (failed)") : ` (${failedCount} failed)`;
+    return `${name}${times}${outcome}`;
+  });
+  const more = counts.size - SUMMARIZED_TOOL_NAMES;
+  return more > 0 ? `${parts.join(", ")} and ${more} more` : parts.join(", ");
 }
 
 export function formatArtifactReferencesForSharedContext(

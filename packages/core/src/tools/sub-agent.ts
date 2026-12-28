@@ -93,7 +93,8 @@ import {
   looksLikeOnlyFailureStubs,
   partialResultHasSubstantiveEvidence,
   classifyDelegationResult,
-  isNarrativeOnlyDeliverableFailure,
+  narrativeOnlyReason,
+  narrativeOnlyFailureText,
   formatArtifactReferencesForSharedContext,
 } from "./delegation-artifact-classification.js";
 import {
@@ -871,6 +872,22 @@ function shareReuseSubject(queryTokens: Set<string>, candidateText: string): boo
   return false;
 }
 
+/**
+ * Whether `task` tells the agent to call one of its own file-producing tools (ARTIFACT_PRODUCING_TOOLS)
+ * by name, as a whole identifier: "render the checked draft with generate_docx". Structural: the tool
+ * names the agent holds, no words.
+ */
+function taskNamesOwnArtifactTool(task: string, tools: readonly string[]): boolean {
+  const identifierChar = (ch: string | undefined): boolean => ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+  return tools.some((tool) => {
+    if (!ARTIFACT_PRODUCING_TOOLS.has(tool)) return false;
+    for (let at = task.indexOf(tool); at !== -1; at = task.indexOf(tool, at + 1)) {
+      if (!identifierChar(task[at - 1]) && !identifierChar(task[at + tool.length])) return true;
+    }
+    return false;
+  });
+}
+
 async function findReusableSessionEvidence(
   candidate: string,
   request: DelegationRequest,
@@ -887,6 +904,14 @@ async function findReusableSessionEvidence(
     delegationAsksForFile(request.task, request.deliverable)
     && (agentCfg?.tools ?? []).some((t) => ARTIFACT_PRODUCING_TOOLS.has(t))
   ) {
+    return null;
+  }
+  // Nor when the task names one of the agent's file-producing tools, whatever the delegation
+  // declared: what the turn gathered cannot call generate_docx. A task graph declared its render node
+  // an "answer" (it may only report that rendering is blocked), the node asked a writer to render the
+  // checked draft with generate_docx, and it was served the writer's earlier draft result in a second:
+  // the node read as completed, no file was rendered, and the step reported the render as done.
+  if (taskNamesOwnArtifactTool(request.task, agentCfg?.tools ?? [])) {
     return null;
   }
   if (!isResearchLikeDelegation(candidate, request.task, request.routingQuery, agentCfg)) {
@@ -3095,7 +3120,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
         // orchestrator into retrying with the same wording. Replace it with a
         // structured reason that names what was missing so the orchestrator
         // can adjust its next move.
-        const narrativeOnly = isNarrativeOnlyDeliverableFailure(
+        const narrativeOnlyWhy = narrativeOnlyReason(
           classification, output, request.task, stats, agentCfg, request.deliverable,
           {
             artifacts,
@@ -3103,16 +3128,16 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
             ...(runSavedFiles.length > 0 ? { savedFiles: runSavedFiles } : {}),
           },
         );
+        const narrativeOnly = narrativeOnlyWhy !== undefined;
         if (sawOnlyBlankTab) {
           taskState.error = `Sub-agent '${candidate}' saw only an empty browser tab (about:blank): no page was open for it to read, and it cannot open one.`;
-        } else if (narrativeOnly) {
-          const expectedTools = (agentCfg?.tools ?? []).filter((name) =>
-            /^(?:write_file|edit_file|generate_|bundle_artifact|shell_exec|send_|post_|browser_)/.test(name)
-          );
-          const expectedHint = expectedTools.length > 0
-            ? ` Expected the agent to call one of: ${expectedTools.slice(0, 4).join(", ")}.`
-            : "";
-          taskState.error = `Sub-agent '${candidate}' returned a narrative-only result (started planning, never executed any work tool).${expectedHint} Restate the task as a single direct instruction naming the concrete deliverable, or pick a different specialist.`;
+        } else if (narrativeOnlyWhy) {
+          taskState.error = narrativeOnlyFailureText(candidate, narrativeOnlyWhy, {
+            ...(stats ? { stats } : {}),
+            ...(runOwnFailedToolNames ? { failedToolNames: runOwnFailedToolNames } : {}),
+            agentTools: agentCfg?.tools ?? [],
+            ...(request.deliverable ? { deliverable: request.deliverable } : {}),
+          });
         } else {
           taskState.error = output.trim().slice(0, 4000) || summarizeText(output);
         }

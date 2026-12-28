@@ -6,6 +6,8 @@ import {
   inferCompletedRunOutcome,
   isWorkToolName,
   looksLikePlanningOnlyResult,
+  narrativeOnlyFailureText,
+  narrativeOnlyReason,
   parseFinalAnswerTag,
   readDelegationDeliverable,
 } from "../tools/delegation-artifact-classification.js";
@@ -1045,5 +1047,68 @@ describe("a run that wrote nothing but claims a file is a failure, declared or n
       .toBe<DelegationClassification>("success");
     expect(classifyDelegationResult("Done.", "success", savedOnly, holdsWrite, "mail_agent", task, [], { deliverable: "file" }))
       .toBe<DelegationClassification>("failure");
+  });
+});
+
+// The error a narrative-only delegation hands the orchestrator tells what the run did. In a recorded
+// run researcher, asked for an answer, called eight tools, had its four web searches
+// refused and replied with a plan. The error said it "never executed any work tool" and expected
+// write_file or edit_file, which its task never asked for.
+describe("narrativeOnlyFailureText: the reason told is the run's own", () => {
+  const researcherTools = ["web_fetch", "knowledge_search", "web_search", "write_file", "edit_file"];
+  const researcher = { tools: researcherTools } as never;
+  const calls = ["web_fetch", "web_fetch", "web_fetch", "knowledge_search", "web_search", "web_search", "web_search", "web_search"];
+  const refused = ["web_search", "web_search", "web_search", "web_search"];
+  const plan = "Ich werde jetzt die Quellen lesen und verwende dafür web_fetch.";
+  const advice = " Restate the task as a single direct instruction naming the concrete deliverable, or pick a different specialist.";
+
+  it("tells a plan after tool calls as that, with its calls, and names no file tool for an answer", () => {
+    const stats = { toolCount: calls.length, toolNames: calls };
+    const why = narrativeOnlyReason("failure", plan, "STEP s2: researcher reads the sources.", stats, researcher, "answer", { failedToolNames: refused });
+    expect(why).toBe("plan");
+    expect(narrativeOnlyFailureText("researcher", why!, { stats, failedToolNames: refused, agentTools: researcherTools, deliverable: "answer" }))
+      .toBe("Sub-agent 'researcher' returned a narrative-only result (its reply was a plan, not a result, after 8 tool calls: "
+        + `web_fetch ×3, knowledge_search, web_search ×4 (all failed)).${advice}`);
+  });
+
+  it("says only of a run that called no tool that it never executed one, and names the file tools only where a file was the deliverable", () => {
+    const none = { toolCount: 0, toolNames: [] };
+    expect(narrativeOnlyFailureText("researcher", "plan", { stats: none, agentTools: researcherTools }))
+      .toBe(`Sub-agent 'researcher' returned a narrative-only result (started planning, never executed any work tool).${advice}`);
+    expect(narrativeOnlyFailureText("researcher", "plan", { stats: none, agentTools: researcherTools, deliverable: "file" }))
+      .toBe("Sub-agent 'researcher' returned a narrative-only result (started planning, never executed any work tool). "
+        + `Expected the agent to call one of: write_file, edit_file.${advice}`);
+  });
+
+  it("names a missed file and a claimed write as such, with the tools that write one", () => {
+    const read = { toolCount: 1, toolNames: ["web_search"] };
+    expect(narrativeOnlyFailureText("researcher", "file_missed", { stats: read, agentTools: researcherTools, deliverable: "file" }))
+      .toBe("Sub-agent 'researcher' returned a narrative-only result (it was to produce a file and called no tool that writes one). "
+        + `Expected the agent to call one of: write_file, edit_file.${advice}`);
+    const claim = "I wrote research/notes.md with the findings.";
+    expect(narrativeOnlyReason("failure", claim, "Collect the I2S facts.", read, researcher, undefined)).toBe("write_claimed");
+    expect(narrativeOnlyFailureText("researcher", "write_claimed", { stats: read, agentTools: researcherTools }))
+      .toBe("Sub-agent 'researcher' returned a narrative-only result (its reply claims a file it never wrote). "
+        + `Expected the agent to call one of: write_file, edit_file.${advice}`);
+  });
+
+  it("counts calls that partly failed, and shortens a long list of tools", () => {
+    const many = ["read_file", "write_file", "write_file", "grep_files", "list_files", "web_search", "web_fetch", "memory_search"];
+    expect(narrativeOnlyFailureText("coder", "plan", { stats: { toolCount: many.length, toolNames: many }, failedToolNames: ["write_file"] }))
+      .toBe("Sub-agent 'coder' returned a narrative-only result (its reply was a plan, not a result, after 8 tool calls: "
+        + `read_file, write_file ×2 (1 failed), grep_files, list_files, web_search, web_fetch and 1 more).${advice}`);
+    expect(narrativeOnlyFailureText("coder", "plan", { stats: { toolCount: 1, toolNames: ["read_file"] }, failedToolNames: ["read_file"] }))
+      .toContain("after 1 tool call: read_file (failed))");
+  });
+
+  it("keeps the verdict of isNarrativeOnlyDeliverableFailure: a reason exactly where it said narrative-only", () => {
+    const stats = { toolCount: calls.length, toolNames: calls };
+    expect(narrativeOnlyReason("success", plan, "t", stats, researcher, "answer")).toBeUndefined();
+    expect(narrativeOnlyReason("failure", "Sub-agent 'researcher' timed out after 240000ms", "t", stats, researcher, "answer")).toBeUndefined();
+    expect(narrativeOnlyReason("failure", "Die Kosten betragen 412 EUR laut Rechnung [2].", "t", stats, researcher, "answer")).toBeUndefined();
+    for (const output of [plan, "Sub-agent 'researcher' timed out after 240000ms", "Die Kosten betragen 412 EUR laut Rechnung [2]."]) {
+      expect(isNarrativeOnlyDeliverableFailure("failure", output, "t", stats, researcher, "answer"))
+        .toBe(narrativeOnlyReason("failure", output, "t", stats, researcher, "answer") !== undefined);
+    }
   });
 });
