@@ -39,6 +39,19 @@ describe("what the page tells beside the stage", () => {
     expect(await draw()).not.toContain("Öffnen");
   });
 
+  it("does not say a second time what stands on a card of the page, and does say what has no card there", async () => {
+    const gateway = useGatewayStore();
+    gateway.currentSessionId = "here";
+    Object.defineProperty(gateway, "pendingApproval", { value: { approvalId: "a1" } });
+    Object.defineProperty(gateway, "pendingInputRequest", { value: { inputId: "q1" } });
+    for (const id of ["a1", "q1", "a2"]) {
+      useNotificationStore().pushLocalNotification({ id: `prompt:${id}`, title: `Wartet ${id}`, message: "wartet", sessionId: "here", category: "approval", sticky: true });
+    }
+    const html = await draw();
+    expect(html.match(/Wartet a2/g)).toHaveLength(1);
+    expect(html).not.toMatch(/Wartet (?:a1|q1)/);
+  });
+
   it("is also that no model answers, or that the account may not", async () => {
     const gateway = useGatewayStore();
     gateway.modelUnreachable = true;

@@ -18,8 +18,6 @@
       </span>
     </header>
 
-    <StageNotices :language="lang" />
-
     <!-- She stands on an interface of one's own; StarlingAI's own face is the orb, which takes her place where there is no avatar. -->
     <aside class="st-figure">
       <AvatarCanvas :ai-state="figure" :label="stageText.figure(lang)">
@@ -27,6 +25,12 @@
         <p class="st-figure__label">{{ stageText.figure(lang) }}</p>
       </AvatarCanvas>
     </aside>
+    <!-- Over the figure, where nothing is clicked: beside the stage they would cover its buttons. -->
+    <div class="st-aside">
+      <!-- What waits for a person outside of this conversation: a job's approval, a browser that needs help. -->
+      <OperatorRequestsDock v-if="gateway.connected" />
+      <StageNotices :language="lang" />
+    </div>
 
     <main class="st-main">
       <div v-if="needsSignIn" class="st-say">
@@ -152,8 +156,6 @@
       :language="lang"
       @close="gateway.closeUserInputForm()"
     />
-    <!-- What waits for a person outside of this conversation: a job's approval, a browser that needs help. -->
-    <OperatorRequestsDock v-if="gateway.connected" />
   </div>
 </template>
 

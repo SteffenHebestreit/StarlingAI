@@ -59,7 +59,12 @@
 .st-table .st-number { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .st-table .st-number:not(:last-child) { padding-right: 2.5rem; }
 
-.st-notices { position: absolute; z-index: 6; top: 3.2rem; right: 1.4rem; display: grid; gap: 0.6rem; width: min(22rem, calc(100% - 2.8rem)); }
+/* The figure's cell, down to the line that says she is an AI. */
+.st-aside { grid-area: 2 / 1 / 3 / 2; position: absolute; inset: 0.4rem 0 2.8rem; display: flex; flex-direction: column; align-items: flex-start; gap: 0.6rem; padding: 0 1.4rem; overflow-y: auto; pointer-events: none; }
+.st-aside > * { flex: none; pointer-events: auto; }
+.st-aside > div.operator-dock { position: static; max-width: 100%; }
+.st-aside .dock-panel { max-width: 100%; }
+.st-notices { display: grid; gap: 0.6rem; width: min(22rem, 100%); }
 .st-notice { margin: 0; padding: 0.7rem 0.95rem; border: 1px solid var(--st-line); border-left: 3px solid var(--st-accent); border-radius: 0.6rem; background: var(--st-card); font-size: 0.85rem; box-shadow: 0 0.8rem 2rem #0008; overflow-wrap: anywhere; }
 .st-notice p { margin: 0.2rem 0 0.4rem; max-height: 9rem; overflow-y: auto; white-space: pre-line; }
 .st-notice--warn { border-left-color: var(--st-ask); }

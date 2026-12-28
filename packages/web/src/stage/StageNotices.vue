@@ -34,8 +34,10 @@ defineProps<{ language: TurnLanguage }>();
 const gateway = useGatewayStore();
 const notifications = useNotificationStore();
 const router = useRouter();
-/** As many as fit beside the stage; the next one comes up when one of them goes. */
-const latest = computed(() => notifications.items.slice(0, 3));
+/** What the store calls the notice of a card (gateway.ts promptNotice): said twice where the card stands on this page. */
+const onCard = computed(() => [gateway.pendingApproval?.approvalId, gateway.pendingInputRequest?.inputId].map((id) => `prompt:${id}`));
+/** As many as fit over the figure; the next one comes up when one of them goes. */
+const latest = computed(() => notifications.items.filter(({ id }) => !onCard.value.includes(id)).slice(0, 3));
 
 function run(item: BrowserNotificationItem): void {
   notifications.dismiss(item.id);
