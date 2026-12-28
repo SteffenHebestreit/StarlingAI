@@ -4,6 +4,7 @@ import { inflateSync } from "node:zlib";
 import { Agent as UndiciAgent } from "undici";
 import Jimp from "jimp";
 import { compositeEditOntoOriginal, type EditComposite } from "./image-edit-composite.js";
+import { comfyUiUrl } from "./comfyui-client.js";
 import { upscaleWithComfyModel } from "./comfyui-upscale.js";
 import { createConcurrencyGateFamily } from "../runtime/concurrency-gate.js";
 import { assertModelEndpointAllowed, ModelEndpointRefusedError, modelEndpointRefusal } from "../providers/endpoint-policy.js";
@@ -348,14 +349,14 @@ export async function checkImageGenerationHealth(config: ImageGenerationBackendC
   const refusal = modelEndpointRefusal({ purpose: "image", baseUrl: config.baseUrl, inquiry: true });
   if (refusal) return { ok: false, error: new ModelEndpointRefusedError(refusal).message };
 
-  const path = config.api === "comfyui"
-    ? "/system_stats"
+  const probe = config.api === "comfyui"
+    ? comfyUiUrl(config.baseUrl, "/system_stats")
     // An OpenAI-compatible endpoint has no /sdapi; `/models` is its own liveness check and
     // the doc calls it authoritative, so a tier that has been unloaded still answers here.
-    : config.api === "openai-compatible" ? "/models" : "/sdapi/v1/sd-models";
+    : upstreamUrl(config.baseUrl, config.api === "openai-compatible" ? "/models" : "/sdapi/v1/sd-models");
   try {
     const response = await fetchWithTimeout(
-      upstreamUrl(config.baseUrl, path),
+      probe,
       { method: "GET", headers: upstreamHeaders(config.apiKey) },
       Math.min(config.timeoutMs, 5000),
     );
@@ -1948,7 +1949,7 @@ async function requestComfyUiImageGeneration(
   }
 
   const promptResponse = await fetchWithTimeout(
-    upstreamUrl(config.baseUrl, "/prompt"),
+    comfyUiUrl(config.baseUrl, "/prompt"),
     {
       method: "POST",
       headers: upstreamHeaders(config.apiKey, { "Content-Type": "application/json" }),
@@ -1974,7 +1975,7 @@ async function requestComfyUiImageGeneration(
   const deadline = Date.now() + budget.timeoutMs;
   while (Date.now() < deadline) {
     const historyResponse = await fetchWithTimeout(
-      upstreamUrl(config.baseUrl, `/history/${encodeURIComponent(promptId)}`),
+      comfyUiUrl(config.baseUrl, `/history/${encodeURIComponent(promptId)}`),
       { method: "GET", headers: upstreamHeaders(config.apiKey) },
       Math.min(5000, Math.max(1000, deadline - Date.now())),
     );
@@ -1992,7 +1993,7 @@ async function requestComfyUiImageGeneration(
 
     const imageRef = extractFirstComfyUiImageRef(historyEntry);
     if (imageRef) {
-      const viewUrl = new URL(upstreamUrl(config.baseUrl, "/view"));
+      const viewUrl = new URL(comfyUiUrl(config.baseUrl, "/view"));
       viewUrl.searchParams.set("filename", imageRef.filename);
       viewUrl.searchParams.set("subfolder", imageRef.subfolder ?? "");
       viewUrl.searchParams.set("type", imageRef.type ?? "output");

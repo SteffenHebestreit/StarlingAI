@@ -22,7 +22,7 @@ Starting it also hands the gateway its address. `SAI_COMFYUI_URL` (default `http
 
 ## The container (`docker/comfyui`)
 
-- ComfyUI is pinned to a release tag (`COMFYUI_REF`, currently `v0.48.0`) and uses PyTorch cu130.
+- ComfyUI is pinned to a release tag (`COMFYUI_REF`, currently `v0.50.0`) and uses PyTorch cu130.
 - One custom node is baked in: [workflow-to-api-converter-endpoint](https://github.com/SethRobinson/comfyui-workflow-to-api-converter-endpoint), pinned to a reviewed commit. It turns a workflow saved in the editor into the API format that `/prompt` runs. ComfyUI has no server-side converter of its own. The node is a pure data transform with no file, network or process access.
 - Our own workflows ship in `docker/comfyui/starlingai-node`, copied to `custom_nodes/starlingai`. The folder has no nodes. ComfyUI lists the files in its `example_workflows/` at `/workflow_templates`, and the editor shows them among its templates. The tools offer them as `template:<name>` next to the official ones; an official template of the same name wins. Each file says what it is in `extra.template` (title, description, category, models), and its loaders name their files in `properties.models`, which is how the catalogue tells whether it runs here.
 - ComfyUI-Manager is not installed, so nothing installs nodes or pulls code at run time.

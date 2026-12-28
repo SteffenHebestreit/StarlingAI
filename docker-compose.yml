@@ -665,7 +665,7 @@ services:
       # Egress for the model downloads only; the server itself runs --offline.
       - starlingai-public
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8188/system_stats', timeout=8)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8188/api/system_stats', timeout=8)"]
       interval: 30s
       timeout: 10s
       retries: 5

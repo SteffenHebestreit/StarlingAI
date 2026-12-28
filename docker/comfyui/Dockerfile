@@ -9,7 +9,7 @@
 FROM python:3.13-slim-trixie
 
 ARG COMFYUI_REPO=https://github.com/Comfy-Org/ComfyUI.git
-ARG COMFYUI_REF=v0.48.0
+ARG COMFYUI_REF=v0.50.0
 # Converts a workflow saved in the ComfyUI editor into the API format /prompt runs.
 # Reviewed at this commit: pure data transform (json, logging, aiohttp, ComfyUI's nodes),
 # no file, network or process access.
@@ -60,6 +60,6 @@ EXPOSE 8188
 VOLUME ["/opt/comfyui/models", "/data"]
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=180s --retries=3 \
-    CMD python -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:8188/system_stats', timeout=8); sys.exit(0)" || exit 1
+    CMD python -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:8188/api/system_stats', timeout=8); sys.exit(0)" || exit 1
 
 ENTRYPOINT ["/opt/starlingai/entrypoint.sh"]
