@@ -99,7 +99,8 @@ import { listCapabilityGaps } from "../agent/self-improve.js";
 import { getWardenAlerts } from "../agent/warden.js";
 import { ModelConfigSchema, RetrievalRerankerSchema, SkillLibrarySchema, ToolPipelineSchema, DocumentRagSchema, EffortSchema, EFFORT_TIERS, type Config } from "../config/schema.js";
 import { mergeOrchestrationConfigUpdate } from "./orchestration-config-merge.js";
-import { callerMayUseBrowserSession, callerMayUseSession, visibleSessionsFor } from "./session-route-access.js";
+import { agentNameOutsideItsWork, callerHasRank, callerMayNameEphemeralAgents, callerMayReadAuditEvent, callerMayUseBrowserSession, callerMayUseSession, owningChatSessionId, visibleSessionsFor } from "./session-route-access.js";
+import { unexpectedErrorAnswer } from "./error-answer.js";
 import { checkMultimodalConfigSave, mergeMultimodalConfigUpdate } from "./multimodal-config-merge.js";
 import {
   agentModelSecretDestinations,
@@ -1131,7 +1132,12 @@ export function createGateway() {
 
     const limit = Math.min(200, Math.max(1, Number(c.req.query("limit")) || 50));
     const { getRecentFederationEvents } = await import("../federation/index.js");
-    const events = getRecentFederationEvents(limit);
+    // What the socket's audit stream carried before the page opened, so by the stream's rule: every
+    // caller that signed in read the tasks and searches of every account, with its session ids (found
+    // in review, 2026-12-22). The limit is taken of what the caller may read.
+    const caller = await authenticatedUser(c.req.header("Authorization"));
+    const recent = getRecentFederationEvents(200);
+    const events = recent.filter((event) => callerMayReadAuditEvent(caller, event)).slice(-limit);
     return c.json({ events });
   });
 
@@ -1148,14 +1154,31 @@ export function createGateway() {
 
     const range = Math.min(90, Math.max(1, Number(c.req.query("range")) || 30));
     const cfg = getConfig().cost;
-    const { getCostSummary } = await import("../observability/cost.js");
+    // Of the sessions, those the caller may open, by the rule GET /api/status and the socket's session
+    // list follow, archived ones included (this is a history): the id, tokens and cost of every
+    // account's sessions went to any caller that signed in (found in review, 2026-12-22). A nested
+    // run's row is its chat's; usage no session holds is an admin's, and not the account's that
+    // started a chat under that row's name.
+    // The totals stay the deployment's, as the budgets they are read against are. Of the agents in them
+    // an ephemeral one is "ephemeral" to whoever does not reach every account's work: its name is the
+    // model's word for what it works on.
+    const caller = await authenticatedUser(c.req.header("Authorization"));
+    const { getCostSummary, UNATTRIBUTED_SESSION } = await import("../observability/cost.js");
+    const listsSession = (sessionId: string): boolean => (
+      sessionId !== UNATTRIBUTED_SESSION && callerMayUseSession(caller, owningChatSessionId(sessionId))
+    );
+    // Whoever reaches every session gets the largest rows as they are booked, read as such.
+    const reader = {
+      ...(callerHasRank(caller, "admin") ? {} : { session: (sessionId: string) => (listsSession(sessionId) ? sessionId : undefined) }),
+      ...(callerMayNameEphemeralAgents(caller) ? {} : { agent: agentNameOutsideItsWork }),
+    };
     const { getCostSummaryFromTimeseries } = await import("../observability/telemetry.js");
-    const durable = await getCostSummaryFromTimeseries(range);
+    const durable = await getCostSummaryFromTimeseries(range, reader);
     return c.json({
       enabled: cfg.enabled,
       budgets: cfg.budgets,
       source: durable ? "questdb" : "memory",
-      summary: durable ?? getCostSummary(range),
+      summary: durable ?? getCostSummary(range, reader),
     });
   });
 
@@ -2277,7 +2300,7 @@ export function createGateway() {
     try {
       return c.json(await fetchTtsVoiceCatalog(multimodalConfig.tts));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 502);
+      return unexpectedErrorAnswer(c, error, 502);
     }
   });
 
@@ -2515,7 +2538,7 @@ export function createGateway() {
     try {
       return c.json(await listTrainingJobs(hub));
     } catch (error) {
-      return hubVoiceFailure(c, error);
+      return unexpectedErrorAnswer(c, error, 502);
     }
   });
 
@@ -2949,7 +2972,7 @@ export function createGateway() {
       const jobs = listCronJobs().filter((job) => !own.has(job.id));
       return c.json({ jobs });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
@@ -2980,7 +3003,7 @@ export function createGateway() {
       if (error instanceof Error && error.message.includes("Session not found")) {
         return c.json({ error: error.message }, 404);
       }
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      return unexpectedErrorAnswer(c, error);
     }
   });
 
@@ -3010,7 +3033,7 @@ export function createGateway() {
       if (error instanceof Error && error.message.includes("Session not found")) {
         return c.json({ error: error.message }, 404);
       }
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      return unexpectedErrorAnswer(c, error);
     }
   });
 
@@ -3040,7 +3063,7 @@ export function createGateway() {
         .sort((a, b) => (a.auto === b.auto ? a.key.localeCompare(b.key) : (a.auto ? 1 : -1)));
       return c.json({ sessionId, sharedSessionId, count: items.length, facts: items });
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      return unexpectedErrorAnswer(c, error);
     }
   });
 
@@ -3962,11 +3985,25 @@ export function createGateway() {
     const token = extractBearerToken(c.req.header("Authorization"));
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
 
-    const concurrency = getConcurrencySnapshot();
+    const caller = await authenticatedUser(c.req.header("Authorization"));
+    // An ephemeral agent's name is the model's word for its work: "ephemeral" where no session says
+    // whose that is, and for whoever may not open the one it works for (GET /api/cost/summary).
+    const everyName = callerMayNameEphemeralAgents(caller);
+    const shownName = (agentName: string): string => (everyName ? agentName : agentNameOutsideItsWork(agentName));
+    const concurrency = getConcurrencySnapshot().map((entry) => ({ ...entry, agentName: shownName(entry.agentName) }));
     const globalConcurrency = getGlobalConcurrencySnapshot();
     const busConnected = isSwarmBusConnected();
-    const capabilities = getAgentCapabilitySnapshot();
-    const directMessages = await getAgentMessageBacklog();
+    // The agents and their load are the swarm's, for everyone. The session an agent works for, with its
+    // task, and the sessions with messages waiting are named to whoever may open them (found in review,
+    // 2026-12-22: every account's went to any caller that signed in).
+    const agents = getAgentCapabilitySnapshot();
+    const backlog = await getAgentMessageBacklog();
+    const mayOpen = (sessionId: string): boolean => callerMayUseSession(caller, owningChatSessionId(sessionId));
+    const capabilities = agents.map(({ sessionId, activeTaskId, ...agent }) => {
+      if (sessionId === undefined) return { ...agent, agentName: shownName(agent.agentName), activeTaskId };
+      return mayOpen(sessionId) ? { ...agent, sessionId, activeTaskId } : { ...agent, agentName: agentNameOutsideItsWork(agent.agentName) };
+    });
+    const directMessages = backlog.filter((entry) => mayOpen(entry.sessionId));
     const bottlenecks = concurrency
       .filter(s => s.oldestQueuedMs > 0 || s.utilization >= 0.9)
       .sort((left, right) => right.oldestQueuedMs - left.oldestQueuedMs || right.utilization - left.utilization);
@@ -3998,8 +4035,16 @@ export function createGateway() {
     const token = extractBearerToken(c.req.header("Authorization"));
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
 
+    // Every token reads this route. An alert about a session's work names the session and says what
+    // happened there: it is shown to whoever may open its chat (found in review, 2026-12-22: every
+    // account's went to any caller that signed in). One about work whose account it cannot name (a
+    // channel's sender, a computer session) is an admin's.
+    const caller = await authenticatedUser(c.req.header("Authorization"));
+    const shown = getWardenAlerts().filter(({ sessionId, adminOnly }) => (
+      adminOnly ? callerHasRank(caller, "admin") : sessionId === undefined || callerMayUseSession(caller, owningChatSessionId(sessionId))
+    ));
     return c.json({
-      wardenAlerts: getWardenAlerts(),
+      wardenAlerts: shown.map((entry) => entry.alert),
       capabilityGaps: listCapabilityGaps(),
       promotionCandidates: listPromotionCandidates(),
       dynamicToolStats: getDynamicToolStats(),
@@ -4011,7 +4056,14 @@ export function createGateway() {
     const token = extractBearerToken(c.req.header("Authorization"));
     if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
 
-    return c.json({ tools: getLoadedDynamicTools(), stats: getDynamicToolStats() });
+    // A definition carries the tool's source, its test runs and who approved it: an admin reads it
+    // whole, everyone else what the tool is called and does.
+    const caller = await authenticatedUser(c.req.header("Authorization"));
+    const tools = getLoadedDynamicTools();
+    return c.json({
+      tools: callerHasRank(caller, "admin") ? tools : tools.map(({ name, description }) => ({ name, description })),
+      stats: getDynamicToolStats(),
+    });
   });
 
   app.get("/api/tools/dynamic/promotion", async (c) => {

@@ -13,6 +13,7 @@ import type { Hono, Context } from "hono";
 import { verifyToken, extractBearerToken, authenticatedUser, callerIdentity, userHasRole, type AuthenticatedUser } from "./auth.js";
 import { registerRoutePolicies } from "./route-policies.js";
 import { callerMayUseSession } from "./session-route-access.js";
+import { unexpectedErrorAnswer } from "./error-answer.js";
 import { getConfig } from "../config/loader.js";
 import type { KbAccessContext } from "../retrieval/knowledge-bases.js";
 import type { PrincipalKind } from "../runtime/accounts.js";
@@ -87,7 +88,7 @@ export function registerKnowledgeBaseRoutes(app: Hono): void {
         ragConfigured: engramConfigured(),
       });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
@@ -120,7 +121,7 @@ export function registerKnowledgeBaseRoutes(app: Hono): void {
         crawling: isCrawlActive(kb.id) || kb.status === "crawling",
       });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 

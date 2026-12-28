@@ -13,10 +13,28 @@
  * auth-gated and degrades gracefully when its backing store (durable memory /
  * MemGraph) is offline. Closure-free — module-level auth/getConfig + lazy imports.
  */
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { verifyToken, extractBearerToken, authenticatedUser, userHasRole } from "./auth.js";
+import { unexpectedErrorAnswer } from "./error-answer.js";
 import { getConfig } from "../config/loader.js";
 import { userWorkspaceRoot } from "../tools/workspace-path.js";
+
+/**
+ * The refusal of a caller who may not view the graph, or null for one who may. Under multi-user auth
+ * the graph holds every account's memory, and the overview, and after it was fixed the label counts,
+ * checked the token alone (found 2026-10-08 and 2026-12-22): both are an operator's, and show the
+ * caller's own memory nodes and the shared root's, never another account's (graphMemoryReader). Auth
+ * off: any signed token, every node, as before.
+ */
+async function graphViewRefusal(c: Context): Promise<Response | null> {
+  const authHeader = c.req.header("Authorization");
+  const token = extractBearerToken(authHeader);
+  if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
+  if (getConfig().auth?.enabled !== true) return null;
+  const user = await authenticatedUser(authHeader);
+  if (!user) return c.json({ error: "Unauthorized" }, 401);
+  return userHasRole(user, "operator") ? null : c.json({ error: "Operator role required" }, 403);
+}
 
 export function registerMemoryGraphRoutes(app: Hono): void {
   app.get("/api/memory/entries", async (c) => {
@@ -45,7 +63,7 @@ export function registerMemoryGraphRoutes(app: Hono): void {
       const paged = filtered.slice(0, limit);
       return c.json({ scope, total: filtered.length, returned: paged.length, records: paged });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
@@ -72,7 +90,7 @@ export function registerMemoryGraphRoutes(app: Hono): void {
       if (!record) return c.json({ error: "Memory entry not found" }, 404);
       return c.json({ scope, record });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
@@ -90,7 +108,7 @@ export function registerMemoryGraphRoutes(app: Hono): void {
       if (!deleted) return c.json({ error: "Memory entry not found" }, 404);
       return c.json({ scope, key, deleted: true });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
@@ -105,7 +123,7 @@ export function registerMemoryGraphRoutes(app: Hono): void {
       const cfg = getConfig();
       return c.json(computeMemoryCurationReport(userWorkspaceRoot(cfg.workspacePath)));
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
@@ -121,41 +139,34 @@ export function registerMemoryGraphRoutes(app: Hono): void {
       const after = compactWorkspaceMemoryRecords(root);
       return c.json({ before, after });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
   app.get("/api/graph/labels", async (c) => {
-    const token = extractBearerToken(c.req.header("Authorization"));
-    if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
+    const refused = await graphViewRefusal(c);
+    if (refused) return refused;
     try {
       const { isGraphDbAvailable, runCypher, toPlainRecords } = await import("../db/neo4j.js");
+      const { graphMemoryReader, graphMemoryReadablePredicate } = await import("../memory/graph-service.js");
       if (!isGraphDbAvailable()) return c.json({ available: false, labels: [] });
+      const reader = graphMemoryReader();
       const result = await runCypher(`
-        MATCH (n)
+        MATCH (n)${reader ? ` WHERE ${graphMemoryReadablePredicate("n")}` : ""}
         UNWIND labels(n) AS label
         RETURN label, count(*) AS count
         ORDER BY count DESC
-      `);
+      `, { ...reader });
       const labels = result ? toPlainRecords(result).map((r) => ({ label: String(r["label"]), count: Number(r["count"] ?? 0) })) : [];
       return c.json({ available: true, labels });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
   app.get("/api/graph/overview", async (c) => {
-    const authHeader = c.req.header("Authorization");
-    const token = extractBearerToken(authHeader);
-    if (!token || !await verifyToken(token)) return c.json({ error: "Unauthorized" }, 401);
-    // Under multi-user auth the graph holds every account's memory, and this view checked the token
-    // alone (found 2026-10-08): it is an operator's, and shows the caller's own memory nodes and the
-    // shared root's, never another account's. Auth off: any signed token, every node, as before.
-    if (getConfig().auth?.enabled === true) {
-      const user = await authenticatedUser(authHeader);
-      if (!user) return c.json({ error: "Unauthorized" }, 401);
-      if (!userHasRole(user, "operator")) return c.json({ error: "Operator role required" }, 403);
-    }
+    const refused = await graphViewRefusal(c);
+    if (refused) return refused;
     try {
       const { isGraphDbAvailable, runCypher } = await import("../db/neo4j.js");
       const { graphMemoryReader, graphMemoryReadablePredicate, isGraphMemoryReadable } = await import("../memory/graph-service.js");
@@ -250,7 +261,7 @@ export function registerMemoryGraphRoutes(app: Hono): void {
         truncated: nodesById.size >= limit,
       });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 }

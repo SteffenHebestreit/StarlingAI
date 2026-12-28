@@ -4,7 +4,7 @@
  * through resolvePathWithinWorkspace so a request can never escape the workspace
  * boundary. Extracted verbatim from gateway/index.ts (god-file seam).
  */
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { readFile, writeFile, stat, lstat, readdir, mkdir, realpath, unlink } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ZipFile } from "yazl";
@@ -25,6 +25,7 @@ import { runWithRequestContext, currentUserId } from "../runtime/request-context
 import { AccountNotThreadedError } from "../runtime/user-scope.js";
 import { getServedApp, injectBaseHref } from "../tools/serve-app.js";
 import { buildContentDisposition } from "./content-disposition.js";
+import { logUnexpectedError, unexpectedErrorAnswer } from "./error-answer.js";
 import { logAudit } from "../audit/logger.js";
 
 // CSP for agent-authored workspace previews. The artifact renders inside a
@@ -74,6 +75,14 @@ async function bareTokenCaller(token: string | undefined | null): Promise<{ iden
   const payload = await verifyToken(token);
   if (!payload) return null;
   return { identity: typeof payload.sub === "string" ? { userId: payload.sub } : undefined };
+}
+
+/** An archive refused for an entry that is no file, directory or link (a socket, a pipe): it names the entry. */
+class UnsupportedArchiveEntryError extends Error {
+  constructor(archivePath: string) {
+    super(`Unsupported workspace entry for archive: ${archivePath}`);
+    this.name = "UnsupportedArchiveEntryError";
+  }
 }
 
 /** What emptying a generated/ removed, and what stayed. */
@@ -211,17 +220,19 @@ export function registerWorkspaceRoutes(app: Hono): void {
     return containedWorkspaceRealPath(resolved, userWorkspaceRoot(getConfig().workspacePath));
   }
 
-  function mapWorkspaceRouteError(error: unknown): { status: 400 | 404 | 500; message: string } {
+  /** The answer to an error of a workspace path: what it says about the path the caller named, else
+   *  that of an unexpected error (a file system's own text repeats the server's whole path). */
+  function workspaceErrorAnswer(c: Context, error: unknown): Response {
+    if (error instanceof UnsupportedArchiveEntryError) return c.json({ error: error.message }, 400);
     if (error instanceof Error) {
       if (/workspace boundary|relative path within the workspace/i.test(error.message)) {
-        return { status: 400, message: "Path must stay within the workspace" };
+        return c.json({ error: "Path must stay within the workspace" }, 400);
       }
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return { status: 404, message: "Workspace path not found" };
+        return c.json({ error: "Workspace path not found" }, 404);
       }
-      return { status: 500, message: error.message };
     }
-    return { status: 500, message: String(error) };
+    return unexpectedErrorAnswer(c, error);
   }
 
   async function addWorkspacePathToZip(zipFile: ZipFile, absolutePath: string, archivePath: string): Promise<void> {
@@ -238,7 +249,7 @@ export function registerWorkspaceRoutes(app: Hono): void {
     }
 
     if (!fileStat.isDirectory()) {
-      throw new Error(`Unsupported workspace entry for archive: ${archivePath}`);
+      throw new UnsupportedArchiveEntryError(normalizedArchivePath);
     }
 
     const entries = await readdir(absolutePath, { withFileTypes: true });
@@ -333,8 +344,7 @@ export function registerWorkspaceRoutes(app: Hono): void {
       subdir = resolvedSubdir.relativePath;
       targetDir = resolvedSubdir.resolved;
     } catch (error) {
-      const mapped = mapWorkspaceRouteError(error);
-      return c.json({ error: mapped.message }, mapped.status);
+      return workspaceErrorAnswer(c, error);
     }
     const targetPath = resolve(targetDir, safeName);
 
@@ -377,7 +387,7 @@ export function registerWorkspaceRoutes(app: Hono): void {
         filename: safeName,
       });
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      return unexpectedErrorAnswer(c, error);
     }
   });
 
@@ -414,8 +424,7 @@ export function registerWorkspaceRoutes(app: Hono): void {
         "X-Workspace-Path": relativePath,
       });
     } catch (error) {
-      const mapped = mapWorkspaceRouteError(error);
-      return c.json({ error: mapped.message }, mapped.status);
+      return workspaceErrorAnswer(c, error);
     }
   });
 
@@ -486,8 +495,7 @@ export function registerWorkspaceRoutes(app: Hono): void {
       await unlink(resolved);
       return c.body(null, 204, { "X-Workspace-Path": relativePath });
     } catch (error) {
-      const mapped = mapWorkspaceRouteError(error);
-      return c.json({ error: mapped.message }, mapped.status);
+      return workspaceErrorAnswer(c, error);
     }
   });
 
@@ -560,8 +568,7 @@ export function registerWorkspaceRoutes(app: Hono): void {
       return c.json({ removed: tally.removed });
     } catch (error) {
       if (error instanceof AccountNotThreadedError) return c.json({ error: `No workspace root of your own to empty: ${error.message}` }, 403);
-      const mapped = mapWorkspaceRouteError(error);
-      return c.json({ error: mapped.message }, mapped.status);
+      return workspaceErrorAnswer(c, error);
     }
   });
 
@@ -664,8 +671,7 @@ export function registerWorkspaceRoutes(app: Hono): void {
         "X-Workspace-Path": relativePath,
       });
     } catch (error) {
-      const mapped = mapWorkspaceRouteError(error);
-      return c.json({ error: mapped.message }, mapped.status);
+      return workspaceErrorAnswer(c, error);
     }
   });
 
@@ -855,7 +861,8 @@ export function registerWorkspaceRoutes(app: Hono): void {
     try {
       upstream = await fetch(target, { method, headers: fwdHeaders, body, redirect: "manual" });
     } catch (err) {
-      return c.text(`App '${id}' is not reachable: ${err instanceof Error ? err.message : String(err)}`, 502);
+      logUnexpectedError(c, err, 502);
+      return c.text(`App '${id}' is not reachable.`, 502);
     }
 
     const respHeaders = new Headers(upstream.headers);

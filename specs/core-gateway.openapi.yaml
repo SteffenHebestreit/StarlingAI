@@ -82,7 +82,6 @@ components:
       type: object
       properties:
         status: { type: string, enum: [ready, not_ready] }
-        sessions: { type: integer }
         deployment:
           type: object
           properties:
@@ -227,7 +226,7 @@ paths:
     get:
       tags: [Health]
       security: []
-      summary: Readiness probe with session count
+      summary: Readiness probe
       responses:
         '200':
           description: Ready
@@ -793,7 +792,7 @@ paths:
     get: { tags: [Swarm], summary: Swarm bus liveness, worker status, and warden alerts, responses: { '200': { description: OK } } }
 
   /api/tools/dynamic:
-    get: { tags: [DynamicTools], summary: List loaded self-developed tools, responses: { '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/DynamicTool' } } } } } } }
+    get: { tags: [DynamicTools], summary: List loaded self-developed tools (whole definitions for an admin; name and description for other accounts under multi-user auth), responses: { '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/DynamicTool' } } } } } } }
   /api/tools/dynamic/promotion:
     get: { tags: [DynamicTools], summary: List tools pending promotion, responses: { '200': { description: OK } } }
   /api/tools/dynamic/{name}/promote:

@@ -13,6 +13,7 @@
 import type { Hono } from "hono";
 import { verifyToken, extractBearerToken, authenticatedUser, callerIdentity, type AuthenticatedUser } from "./auth.js";
 import { callerMayUseSession } from "./session-route-access.js";
+import { unexpectedErrorAnswer } from "./error-answer.js";
 import { getConfig } from "../config/loader.js";
 
 /**
@@ -90,7 +91,7 @@ export function registerDocumentRoutes(app: Hono): void {
         : {};
       return c.json({ documents, engramAvailable: docs !== null, currentUser: user?.username ?? null, ...currentUserSources });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
@@ -154,7 +155,7 @@ export function registerDocumentRoutes(app: Hono): void {
         keywords: outcome.result.keywords,
       });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
@@ -189,7 +190,7 @@ export function registerDocumentRoutes(app: Hono): void {
         ? c.json({ id, invalidated: true })
         : c.json({ error: "Document not found or RAG unavailable" }, 502);
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
@@ -226,7 +227,7 @@ export function registerDocumentRoutes(app: Hono): void {
       const ok = await forgetDocument(id, scope, ctx);
       return ok ? c.json({ id, removed: true, scope: scope ?? "all" }) : c.json({ error: "Document not found or RAG unavailable" }, 502);
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
@@ -269,7 +270,7 @@ export function registerDocumentRoutes(app: Hono): void {
         },
       });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 }

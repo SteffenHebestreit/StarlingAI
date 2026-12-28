@@ -306,7 +306,8 @@ async function readStore(): Promise<KnowledgeBaseRecord[]> {
   } catch (err) {
     if (fsErrorCode(err) === "ENOENT") return []; // no registry yet: genuinely no knowledge bases
     throw new KnowledgeBaseRegistryUnreadableError(
-      `the knowledge-base registry (${STORE_LABEL}) could not be read: ${fsErrorCode(err) ?? (err instanceof Error ? err.message : String(err))}`,
+      // The code alone: a file system's own sentence holds the host path the label leaves out.
+      `the knowledge-base registry (${STORE_LABEL}) could not be read: ${fsErrorCode(err) ?? "no error code"}`,
       { cause: err },
     );
   }

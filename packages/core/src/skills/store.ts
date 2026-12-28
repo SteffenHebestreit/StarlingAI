@@ -186,6 +186,15 @@ export class SkillCredentialError extends Error {
   }
 }
 
+/** A support file the store cannot give: its path is none a skill keeps files under, or nothing is kept
+ *  there (`missing`). The message is written for whoever named the path. */
+export class SkillSupportFileError extends Error {
+  constructor(message: string, readonly missing = false) {
+    super(message);
+    this.name = "SkillSupportFileError";
+  }
+}
+
 // ── Public API ───────────────────────────────────────────────────────────────
 
 export function slugifySkillName(name: string): string {
@@ -400,13 +409,13 @@ export function writeSkillSupportFile(
 
 export function readSkillSupportFile(workspacePath: string, slug: string, filePath: string): string {
   const { target, relativePath } = resolveSupportFileTarget(workspacePath, slug, filePath);
-  if (!existsSync(target)) throw new Error(`Support file not found: ${relativePath}`);
+  if (!existsSync(target)) throw new SkillSupportFileError(`Support file not found: ${relativePath}`, true);
   return readFileSync(target, "utf-8");
 }
 
 export function removeSkillSupportFile(workspacePath: string, slug: string, filePath: string): Skill {
   const { skill, target, relativePath } = resolveSupportFileTarget(workspacePath, slug, filePath);
-  if (!existsSync(target)) throw new Error(`Support file not found: ${relativePath}`);
+  if (!existsSync(target)) throw new SkillSupportFileError(`Support file not found: ${relativePath}`, true);
   const existing = readFileSync(target, "utf-8");
   unlinkSync(target);
   appendSkillHistory(workspacePath, skill.frontmatter.slug, {
@@ -958,24 +967,24 @@ function resolveSupportFileTarget(
   const target = resolve(skillDir, relativePath);
   const rel = relative(skillDir, target);
   if (rel.startsWith("..") || isAbsolute(rel)) {
-    throw new Error("Support file path escapes the skill directory");
+    throw new SkillSupportFileError("Support file path escapes the skill directory");
   }
   return { skill, target, relativePath };
 }
 
 function normalizeSupportPath(filePath: string): string {
   const normalized = filePath.trim().replace(/\\/g, "/");
-  if (!normalized) throw new Error("filePath is required");
-  if (normalized.includes("\0")) throw new Error("filePath contains an invalid null byte");
+  if (!normalized) throw new SkillSupportFileError("filePath is required");
+  if (normalized.includes("\0")) throw new SkillSupportFileError("filePath contains an invalid null byte");
   if (normalized.startsWith("/") || isAbsolute(normalized) || /^[A-Za-z]:/.test(normalized)) {
-    throw new Error("Support file path must be relative to the skill directory");
+    throw new SkillSupportFileError("Support file path must be relative to the skill directory");
   }
 
   const parts = normalized.split("/").filter((part) => part.length > 0 && part !== ".");
-  if (parts.length < 2) throw new Error("Support file path must include a directory and filename");
-  if (parts.some((part) => part === "..")) throw new Error("Path traversal is not allowed in support file paths");
+  if (parts.length < 2) throw new SkillSupportFileError("Support file path must include a directory and filename");
+  if (parts.some((part) => part === "..")) throw new SkillSupportFileError("Path traversal is not allowed in support file paths");
   if (!SUPPORT_FILE_DIRS.has(parts[0]!)) {
-    throw new Error(`Support file must live under one of: ${[...SUPPORT_FILE_DIRS].sort().join(", ")}`);
+    throw new SkillSupportFileError(`Support file must live under one of: ${[...SUPPORT_FILE_DIRS].sort().join(", ")}`);
   }
   return parts.join("/");
 }

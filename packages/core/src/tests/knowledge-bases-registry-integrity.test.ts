@@ -18,6 +18,8 @@ const renameControl = vi.hoisted(() => ({
   impl: null as null | ((from: string, to: string, real: (from: string, to: string) => Promise<void>) => Promise<void>),
   calls: 0,
   readRefusals: 0,
+  /** What a refused read says and the code it carries. */
+  readRefusal: { message: "EBUSY: resource busy or locked, open", code: "EBUSY" } as { message: string; code?: string },
 }));
 // A temp-file write a test can cut short: part of the text lands, then the disk is full.
 const writeControl = vi.hoisted(() => ({ cutTempWrites: 0 }));
@@ -39,7 +41,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const readFile = ((...args: Parameters<typeof actual.readFile>) => {
     if (renameControl.readRefusals > 0 && String(args[0]).endsWith(".knowledge-bases.json")) {
       renameControl.readRefusals -= 1;
-      return Promise.reject(Object.assign(new Error("EBUSY: resource busy or locked, open"), { code: "EBUSY" }));
+      const { message, ...code } = renameControl.readRefusal;
+      return Promise.reject(Object.assign(new Error(message), code));
     }
     return actual.readFile(...args);
   }) as typeof actual.readFile;
@@ -134,6 +137,17 @@ describe("knowledge-base registry: only a missing file is empty", () => {
   it("a read error other than ENOENT throws instead of reading as empty", async () => {
     mkdirSync(storeFile(), { recursive: true });   // EISDIR: the path exists but is not readable as a file
     await expect(listKnowledgeBases()).rejects.toBeInstanceOf(KnowledgeBaseRegistryUnreadableError);
+  });
+
+  it("names the registry and an error's code, never the file system's own sentence with the host path", async () => {
+    const usual = renameControl.readRefusal;
+    renameControl.readRefusals = 1;
+    renameControl.readRefusal = { message: "the volume behind /srv/data/secret-place is gone" };
+    try {
+      await expect(listKnowledgeBases()).rejects.toThrow("the knowledge-base registry (uploads/.knowledge-bases.json) could not be read: no error code");
+    } finally {
+      renameControl.readRefusal = usual;
+    }
   });
 
   it("list_knowledge_bases says the registry is unreadable, never that none exist", async () => {

@@ -126,6 +126,24 @@ export interface CostSummary {
   bySession: CostBySourceEntry[];
 }
 
+/** The id usage that names no session is booked under, here and in the `llm_usage` series. A chat may
+ *  have the same id: a client picks its chat's. */
+export const UNATTRIBUTED_SESSION = "unknown";
+
+/**
+ * How a summary shows its reader a row of usage, asked of what it is booked under: the name the row
+ * goes by (rows of one name are one row), or undefined for a row the reader is not to see. Asked before
+ * a list is cut to its largest rows, so nobody's usage pushes another's off it.
+ */
+export type RowName = (source: string) => string | undefined;
+
+/** The rows of a summary its reader may not see as they are booked: an agent by its name, a session by
+ *  its id (a chat's, a nested run's `sub:<chat>:…`, or UNATTRIBUTED_SESSION). */
+export interface SummaryReader {
+  agent?: RowName;
+  session?: RowName;
+}
+
 export interface CostProjection {
   windowDays: number;
   averageDailyCost: number;
@@ -197,8 +215,9 @@ export function _resetCostStateForTests(): void {
   if (_subscribeUnsub) { _subscribeUnsub(); _subscribeUnsub = null; }
 }
 
-/** Build the rolling-window summary used by the dashboard endpoint. */
-export function getCostSummary(rangeDays = 30): CostSummary {
+/** Build the rolling-window summary used by the dashboard endpoint, as `reader` may see it (every
+ *  row as booked without one). The totals count all usage either way. */
+export function getCostSummary(rangeDays = 30, reader: SummaryReader = {}): CostSummary {
   const cfg = getConfig().cost;
   const windowMs = Math.max(1, rangeDays) * MS_PER_DAY;
   const cutoff = Date.now() - windowMs;
@@ -221,9 +240,9 @@ export function getCostSummary(rangeDays = 30): CostSummary {
     totalCost: round2(totalCost),
     currency: cfg.currency,
     byDay,
-    byAgent: topBySource(_byAgent, cutoff, 25),
-    byModel: topBySource(_byModel, cutoff, 25),
-    bySession: topBySource(_bySession, cutoff, 25),
+    byAgent: topBySource(_byAgent, cutoff, reader.agent),
+    byModel: topBySource(_byModel, cutoff),
+    bySession: topBySource(_bySession, cutoff, reader.session),
   };
 }
 
@@ -337,7 +356,7 @@ function handleEvent(event: AuditEvent, opts?: { rehydrate?: boolean }): void {
   const cost = priceUsage(model ?? "", usage.promptTokens, usage.completionTokens, cfg);
   const day = formatDay(new Date(event.timestamp));
   const hour = formatHour(new Date(event.timestamp));
-  const sessionId = event.sessionId ?? "unknown";
+  const sessionId = event.sessionId ?? UNATTRIBUTED_SESSION;
 
   ingestDay(day, usage, cost);
   ingestHour(hour, usage, cost);
@@ -434,15 +453,41 @@ function emitBucket(b: UsageRecord): CostBucket {
   };
 }
 
-function topBySource(store: Map<string, UsageRecord & { lastSeen: string }>, cutoff: number, limit: number): CostBySourceEntry[] {
+function topBySource(store: Map<string, UsageRecord & { lastSeen: string }>, cutoff: number, nameOf?: RowName): CostBySourceEntry[] {
   const entries: CostBySourceEntry[] = [];
   for (const [source, bucket] of store) {
     const lastSeenMs = new Date(bucket.lastSeen).getTime();
     if (Number.isFinite(lastSeenMs) && lastSeenMs < cutoff) continue;
-    entries.push({ source, lastSeen: bucket.lastSeen, ...emitBucket(bucket) });
+    entries.push({ source, ...bucket });
   }
-  entries.sort((a, b) => b.totalTokens - a.totalTokens);
-  return entries.slice(0, limit);
+  return largestRows(entries, nameOf);
+}
+
+/** How many rows a rollup by agent, model or session shows, the largest first. */
+export const SOURCES_SHOWN = 25;
+
+/** The rows a rollup shows of `rows`, whose cost is not rounded yet: each as `nameOf` names it (as booked without it). */
+export function largestRows(rows: readonly CostBySourceEntry[], nameOf: RowName = (source) => source): CostBySourceEntry[] {
+  const shown = new Map<string, CostBySourceEntry>();
+  for (const row of rows) {
+    const source = nameOf(row.source);
+    if (source === undefined) continue;
+    const sum = shown.get(source);
+    if (!sum) {
+      shown.set(source, { ...row, source });
+      continue;
+    }
+    sum.promptTokens += row.promptTokens;
+    sum.completionTokens += row.completionTokens;
+    sum.totalTokens += row.totalTokens;
+    sum.estimatedCost += row.estimatedCost;
+    sum.count += row.count;
+    if (row.lastSeen > sum.lastSeen) sum.lastSeen = row.lastSeen;
+  }
+  return [...shown.values()]
+    .sort((a, b) => b.totalTokens - a.totalTokens)
+    .slice(0, SOURCES_SHOWN)
+    .map((row) => ({ ...row, estimatedCost: round2(row.estimatedCost) }));
 }
 
 function evictOldest(store: Map<string, unknown>): void {

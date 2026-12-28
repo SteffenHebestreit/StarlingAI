@@ -22,8 +22,8 @@
 import { subscribeToAudit } from "../audit/logger.js";
 import type { AuditEvent } from "../audit/schema.js";
 import { isQuestDbAvailable, questWrite, questQuery, escapeLineTag } from "../db/questdb.js";
-import { estimateCostUsd } from "./cost.js";
-import type { CostSummary, CostByDayEntry, CostBySourceEntry } from "./cost.js";
+import { estimateCostUsd, largestRows, SOURCES_SHOWN } from "./cost.js";
+import type { CostSummary, CostByDayEntry, CostBySourceEntry, RowName, SummaryReader } from "./cost.js";
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
 
@@ -183,9 +183,10 @@ function emitToolLatency(event: AuditEvent): void {
  * Build the dashboard cost summary from the QuestDB `llm_usage` series instead
  * of the in-process rings, so it survives restarts and reflects full history.
  * Returns null when QuestDB is unavailable or the series is empty/unreadable so
- * the caller can fall back to the in-memory aggregator.
+ * the caller can fall back to the in-memory aggregator. It is the summary as `reader` may see it
+ * (every row as booked without one); the totals count all usage either way.
  */
-export async function getCostSummaryFromTimeseries(rangeDays = 30): Promise<CostSummary | null> {
+export async function getCostSummaryFromTimeseries(rangeDays = 30, reader: SummaryReader = {}): Promise<CostSummary | null> {
   if (!isQuestDbAvailable()) return null;
   const days = Math.max(1, Math.floor(rangeDays));
   const currency = getConfig().cost.currency;
@@ -212,9 +213,9 @@ export async function getCostSummaryFromTimeseries(rangeDays = 30): Promise<Cost
     const totalCost = round2(byDay.reduce((sum, d) => sum + d.estimatedCost, 0));
 
     const [byAgent, byModel, bySession] = await Promise.all([
-      bySource("agent", since),
+      bySource("agent", since, reader.agent),
       bySource("model", since),
-      bySource("session", since),
+      bySource("session", since, reader.session),
     ]);
 
     return { rangeDays: days, totalTokens, totalCost, currency, byDay, byAgent, byModel, bySession };
@@ -224,21 +225,31 @@ export async function getCostSummaryFromTimeseries(rangeDays = 30): Promise<Cost
   }
 }
 
-async function bySource(column: "agent" | "model" | "session", since: string): Promise<CostBySourceEntry[]> {
+/**
+ * How many rows are read for a rollup that does not show all of them as they are booked. Which session a
+ * row belongs to is told by its id's nesting, which the query cannot follow, so the rows are read and
+ * then named. A bound on the answer's size, set far above the rows of a busy range (each sub-agent run
+ * has one).
+ */
+const SOURCES_READ = 50_000;
+
+async function bySource(column: "agent" | "model" | "session", since: string, nameOf?: RowName): Promise<CostBySourceEntry[]> {
+  const limit = nameOf ? SOURCES_READ : SOURCES_SHOWN;
   const rows = await questQuery(
     `SELECT ${column}, sum(prompt_tokens) p, sum(completion_tokens) c, sum(total_tokens) t, ` +
     `sum(cost_usd) cost, count() n, max(timestamp) last FROM llm_usage ` +
-    `WHERE timestamp >= ${since} GROUP BY ${column} ORDER BY t DESC LIMIT 25`,
+    `WHERE timestamp >= ${since} GROUP BY ${column} ORDER BY t DESC LIMIT ${limit}`,
+    limit,
   );
-  return rows.map((row) => ({
+  return largestRows(rows.map((row) => ({
     source: String(row[column] ?? "unknown"),
     lastSeen: String(row["last"] ?? ""),
     promptTokens: num(row["p"]),
     completionTokens: num(row["c"]),
     totalTokens: num(row["t"]),
-    estimatedCost: round2(num(row["cost"])),
+    estimatedCost: num(row["cost"]),
     count: num(row["n"]),
-  }));
+  })), nameOf);
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────

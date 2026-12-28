@@ -45,13 +45,24 @@ Scene webhooks are the main exception: `POST /api/scenes/:name/run` can authenti
 | Method | Path | Notes |
 | --- | --- | --- |
 | `GET` | `/healthz` | returns `{ "status": "ok" }` |
-| `GET` | `/readyz` | returns readiness, active-session count, deployment-mode dependencies, latest event-loop lag, and in-flight provider activity (producing / prefill / stalled); clustered modes return `503` when Redis or PostgreSQL is unavailable |
+| `GET` | `/readyz` | answers without a token: readiness, deployment-mode dependencies, latest event-loop lag, and in-flight provider activity (producing / prefill / stalled), and no number of sessions (`GET /api/status` lists the caller's); clustered modes return `503` when Redis or PostgreSQL is unavailable |
 | `GET` | `/api/status` | authenticated summary of uptime and active sessions; under multi-user auth only the sessions the caller may see (its own and unowned ones, every one for an admin), as the socket's session list |
+| `GET` | `/api/cost/summary` | authenticated token use and estimated cost of the last `?range=` days (1 to 90, default 30): the deployment's totals, by day, by agent and by model (every ephemeral agent as one `ephemeral`, since the model named it after its work, except to an admin), and `bySession`, the 25 largest sessions (a sub-agent run is listed under its own id); under multi-user auth only those the caller may open, its own and unowned ones, archived ones included, every one for an admin; with auth off every session |
 | `GET` | `/api/runtime/status` | authenticated component health snapshot |
 | `GET` | `/api/health/subsystems` | authenticated deep self-checks (embeddings, vector store, graph, telemetry, event loop, provider activity, and a sandbox canary: a `docker run` through shell_exec must hand back what it printed on stdout and on stderr, else `degraded`, never 503; a verdict serves 5 minutes, carries `checkedAt` and `ageMs` (its age on the gateway's clock), and is not re-measured while a turn is running); 503 if any subsystem is unavailable |
 | `GET` | `/api/observability/recovery-nets` | authenticated firing counts per orchestration recovery net (which autopilots actually fire) |
 
 ## REST Endpoints
+
+### Unexpected Errors
+
+An error a route did not expect (a store that is down, a file that does not parse) is answered with the route's own status, `500` or `502`, and a fixed text:
+
+```json
+{ "error": "The gateway could not complete this request. Its log says why.", "code": "internal_error" }
+```
+
+The error itself is in the gateway's log alone, with the route it ended. `/api/app/:id/*` answers a page and not a client of the API: an app that cannot be reached is `502` with the plain text `App '<id>' is not reachable.` What a route says of the request itself (a missing field, a path outside the workspace, something that is not there) keeps its own text, and so does a refusal that says what to change: a model service the locality policy keeps out (`providers.locality`, [Security Model](security.md)), or a knowledge-base registry that cannot be read, both with the route's status. Some routes that change something still answer the operator who called them with the error's own text.
 
 ### Avatar
 

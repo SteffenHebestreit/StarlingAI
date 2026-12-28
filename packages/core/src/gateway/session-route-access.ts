@@ -1,6 +1,7 @@
 import { getConfig } from "../config/loader.js";
 import { getAllSessions, getSessionRecord, type AgentSession } from "../agent/session.js";
 import { owningChatSessionId } from "../agent/session-ids.js";
+import type { AuditEvent } from "../audit/schema.js";
 import type { ComputerSession } from "../agent/computer-session.js";
 import type { BrowserSession } from "../agent/browser-session.js";
 import type { Identity } from "../runtime/accounts.js";
@@ -33,6 +34,33 @@ export function callerMayUseSession(caller: AuthenticatedUser | null, sessionId:
   if (!session) return false;
   const owner = session.identity();
   return !recordHasOwner(owner) || ownsRecord(callerIdentity(caller), owner);
+}
+
+/**
+ * Whether an HTTP caller may read an audit event, by the rule of the socket's audit stream (rpc.ts
+ * mayWatchAuditEvent), for a route that hands out what the stream carries. An event goes as its chat
+ * does, a nested run's as the chat's it runs for. One of no session names at most a user, by name
+ * alone, and is an admin's.
+ */
+export function callerMayReadAuditEvent(caller: AuthenticatedUser | null, event: Pick<AuditEvent, "sessionId">): boolean {
+  if (getConfig().auth?.enabled !== true) return true;
+  if (!event.sessionId) return userHasRole(caller, "admin");
+  return callerMayUseSession(caller, owningChatSessionId(event.sessionId));
+}
+
+/**
+ * Whether the caller is told an ephemeral agent's name where nothing says whose work it runs in (a
+ * total by agent, a queue's load). The model wrote it (`ephemeral:<name>`), and it can say what the
+ * work is about. So only whoever reaches every account's work is: an admin, and with auth off the one
+ * operator.
+ */
+export function callerMayNameEphemeralAgents(caller: AuthenticatedUser | null): boolean {
+  return callerHasRank(caller, "admin");
+}
+
+/** An agent's name for a caller who may not see the work it runs in: an ephemeral agent is "ephemeral". */
+export function agentNameOutsideItsWork(agentName: string): string {
+  return agentName.startsWith("ephemeral:") ? "ephemeral" : agentName;
 }
 
 /** The ids a client may start a session under: letters, digits, `_` and `-`, at most 128 of them.
