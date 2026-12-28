@@ -22,7 +22,7 @@
  * them, and because the executor records per-step outcomes, calling it again after doing them
  * continues where it stopped.
  */
-import { registerTool, executeTool, type ToolContext, type ToolResult } from "./registry.js";
+import { registerTool, executeTool, getTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import { logAudit } from "../audit/logger.js";
 import {
@@ -493,6 +493,7 @@ function dispatchFor(plan: TurnPlan, step: TurnPlanStep, results: ReadonlyMap<st
     if (BLOCKED_STEP_TOOLS.has(step.tool)) {
       return { manual: `\`${step.tool}\` fans out to other agents — make it a delegate or reuse step so the plan accounts for it, or run it yourself` };
     }
+    if (lacksArguments(step)) return { manual: `the plan gives no \`toolArgs\` for \`${step.tool}\` — call it yourself` };
     return { tool: step.tool, args: { ...(step.toolArgs ?? {}) } };
   }
   if (step.kind === "reuse") {
@@ -514,13 +515,23 @@ function dispatchFor(plan: TurnPlan, step: TurnPlanStep, results: ReadonlyMap<st
 }
 
 /**
+ * Whether a direct step names a tool that needs arguments, and none. It could only fail: a plan said
+ * "put the shorter version on the stage" that way, and the answer then took the mail that the next step
+ * had sent for one that had not gone out.
+ */
+function lacksArguments(step: TurnPlanStep): boolean {
+  const required = getTool(step.tool ?? "")?.parameters?.["required"];
+  return Object.keys(step.toolArgs ?? {}).length === 0 && Array.isArray(required) && required.length > 0;
+}
+
+/**
  * The tool a step will dispatch to, or null when it is the orchestrator's own work. Kept beside
  * dispatchFor so the per-turn budget is charged to the same tool the step actually calls.
  */
 function dispatchTargetOf(step: TurnPlanStep): string | null {
   if (step.kind === "delegate") return "delegate_to_agent";
   if (step.kind === "reuse") return step.workflow ? "run_workflow" : null;
-  return step.tool && step.tool !== "execute_plan" && !BLOCKED_STEP_TOOLS.has(step.tool) ? step.tool : null;
+  return step.tool && step.tool !== "execute_plan" && !BLOCKED_STEP_TOOLS.has(step.tool) && !lacksArguments(step) ? step.tool : null;
 }
 
 /**

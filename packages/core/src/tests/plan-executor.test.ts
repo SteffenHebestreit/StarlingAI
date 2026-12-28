@@ -36,7 +36,7 @@ vi.mock("../tools/registry.js", async (importOriginal) => {
 
 const { getTool } = await import("../tools/registry.js");
 const { WANTED_DIFFERENTLY_METADATA } = await import("../guardrails/spoken-approval.js");
-await import("../tools/plan-executor.js");
+const { planHasDispatchableStep } = await import("../tools/plan-executor.js");
 const { buildModelVisibleToolResult } = await import("../agent/tool-result-format.js");
 const { persistTurnPlan, loadTurnPlan } = await import("../agent/turn-plan.js");
 
@@ -146,6 +146,27 @@ describe("execute_plan dispatches each step to the tool that runs that kind", ()
     expect(result.metadata?.["failed"] ?? 0).toBe(0);
     // Nor is the person told that it did not work.
     expect(told).toEqual([]);
+  });
+
+  it("hands back a step that names a tool and nothing to call it with, unless the tool needs nothing", async () => {
+    // "Put the shorter version on the stage", without the version: run like that it failed, and the
+    // answer took the mail the next step had sent for one that had not gone out.
+    await import("../tools/show-on-stage.js");
+    await import("../tools/documents.js");
+    const step = { id: "s1", description: "show the shorter version", kind: "direct" as const, tool: "show_on_stage" };
+    for (const plan of [step, { ...step, toolArgs: {} }]) {
+      calls.length = 0;
+      await persistTurnPlan(SESSION, basePlan([plan, { id: "s2", description: "send it", kind: "delegate", agent: "mail_agent" }]));
+      const result = await run();
+      expect(calls.map((c) => c.name)).toEqual(["delegate_to_agent"]);
+      expect(result.output).toMatch(/YOURS TO DO[\s\S]*s1[\s\S]*no `toolArgs` for `show_on_stage`/);
+      expect(result.output).not.toContain("FAILED");
+      expect(planHasDispatchableStep({ steps: [plan] })).toBe(false);
+    }
+    calls.length = 0;
+    await persistTurnPlan(SESSION, basePlan([{ ...step, tool: "list_documents" }, { ...step, id: "s2", toolArgs: { kind: "draft", title: "Kürzer" } }]));
+    await run();
+    expect(calls.map((c) => c.name)).toEqual(["list_documents", "show_on_stage"]);
   });
 
   it("refuses a plan that lists itself as one of its own steps", async () => {
