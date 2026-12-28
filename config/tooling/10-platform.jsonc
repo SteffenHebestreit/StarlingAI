@@ -152,15 +152,16 @@
       "label": "Remote access sidecar"
     },
     "nodes": {
-      // The bundled ephemeral VNC desktop (starts with the `computer-desktop` profile). The model
-      // reads the label: it says that this is not the user's own computer.
+      // The bundled ephemeral VNC desktop (starts with the `computer-desktop` profile). `sandbox`: it
+      // is nobody's own computer, so a session on it is opened only for a task that means it.
       "desktop": {
         "adapter": "remote_vnc",
         "host": "computer-desktop",
         "port": 5901,
         "protocol": "vnc",
         "credentials": "starling",
-        "label": "Sandbox desktop in a container, not the user's computer"
+        "label": "Sandbox desktop in a container, not the user's computer",
+        "sandbox": true
       }
       // Add your own remote machines below. Bind each to specific accounts with
       // `allowedUsers` under multi-user auth, and store passwords as secrets

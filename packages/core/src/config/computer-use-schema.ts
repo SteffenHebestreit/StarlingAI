@@ -86,6 +86,12 @@ const AdaptersSchema = Joi.object({
 
 const NODE_ADAPTER_TYPES = ["remote_vnc", "remote_rdp", "remote_ssh", "remote_node"] as const;
 
+/** What every node has beside its adapter's own settings. */
+const nodeKeys = {
+  /** A throw-away desktop that is nobody's own computer: a session on it is opened only for a task that means it (tools/computer-use.ts). */
+  sandbox: Joi.boolean().optional(),
+};
+
 const NodeEntrySchema = Joi.alternatives().conditional(".adapter", {
   switch: [
     {
@@ -93,6 +99,7 @@ const NodeEntrySchema = Joi.alternatives().conditional(".adapter", {
       then: RemoteAdapterSchema.keys({
         adapter: Joi.string().valid("remote_vnc").required(),
         label: Joi.string().default(""),
+        ...nodeKeys,
       }),
     },
     {
@@ -100,6 +107,7 @@ const NodeEntrySchema = Joi.alternatives().conditional(".adapter", {
       then: RemoteAdapterSchema.keys({
         adapter: Joi.string().valid("remote_rdp").required(),
         label: Joi.string().default(""),
+        ...nodeKeys,
       }),
     },
     {
@@ -107,12 +115,14 @@ const NodeEntrySchema = Joi.alternatives().conditional(".adapter", {
       then: SshAdapterSchema.keys({
         adapter: Joi.string().valid("remote_ssh").required(),
         label: Joi.string().default(""),
+        ...nodeKeys,
       }),
     },
     {
       is: "remote_node",
       then: RemoteNodeAdapterSchema.keys({
         adapter: Joi.string().valid("remote_node").required(),
+        ...nodeKeys,
       }),
     },
   ],
@@ -180,6 +190,7 @@ export const computerUseSchema = Joi.object({
 export interface NodeEntry {
   adapter: "remote_vnc" | "remote_rdp" | "remote_ssh" | "remote_node";
   label?: string;
+  sandbox?: boolean;
   /* Adapter-specific fields are spread into the same object. */
   [key: string]: unknown;
 }

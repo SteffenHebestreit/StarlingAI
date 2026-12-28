@@ -336,6 +336,31 @@ function findReusableSession(adapter: ComputerSessionAdapter, nodeId: string | u
   ));
 }
 
+/**
+ * Why a session on a sandbox desktop is not opened, or nothing. Asked to open the calculator on "my PC",
+ * the computer agent opened it in the container every time and said it was open on the user's machine,
+ * with the node's label and its own instructions both telling it otherwise. So a call has to say that the
+ * sandbox is meant, and one that does not is told what this machine is before anybody is asked for approval.
+ */
+function sandboxRefusal(node: string | undefined, args: Record<string, unknown>): string | undefined {
+  const nodes = getComputerUseConfig()?.nodes ?? {};
+  const host = String(args["host"] ?? "").trim().toLowerCase();
+  const name = node ?? Object.keys(nodes).find((key) => host && String(nodes[key]!["host"]).toLowerCase() === host);
+  if (!name || !Object.hasOwn(nodes, name) || nodes[name]!.sandbox !== true || String(args["sandbox"]) === "true") return undefined;
+  return `'${name}' is a sandbox desktop in a container. It is nobody's own computer, and what is open or done there says nothing about one. `
+    + "If the task is about the user's own computer (\"my PC\", \"my screen\") or any other particular machine, do not go on here: report that this machine is not set up, "
+    + "and that an administrator can add it under computerUse.nodes. Only if the task means the sandbox, or any computer will do, call this again with sandbox: true.";
+}
+
+const SANDBOX_PARAMETER = {
+  type: "boolean",
+  description: "true only when the task means the sandbox desktop, or any computer will do. Never for a task about the user's own computer.",
+};
+
+/** For the report on what was done there. */
+const sandboxNote = (node: string | undefined): string =>
+  (node && getComputerUseConfig()?.nodes?.[node]?.sandbox === true ? "This is the sandbox desktop and nobody's own computer: say so in your report.\n" : "");
+
 function summarizeSession(session: ComputerSession): string {
   const primary = session.displayTopology?.monitors?.find((monitor) => monitor.id === session.displayTopology?.primary)
     ?? session.displayTopology?.monitors?.[0];
@@ -344,7 +369,7 @@ function summarizeSession(session: ComputerSession): string {
     `• ${session.id}`,
     `state=${session.state}`,
     `adapter=${session.adapter}`,
-    session.nodeId ? `node=${session.nodeId}` : null,
+    session.nodeId ? `node=${session.nodeId}${sandboxNote(session.nodeId) ? " (sandbox, nobody's own computer)" : ""}` : null,
     session.leaseOwner ? `owner=${session.leaseOwner}` : null,
     `display=${display}`,
   ].filter(Boolean).join(" | ");
@@ -438,7 +463,8 @@ registerTool({
       );
       return ok(
         `Available computer nodes:\n${lines.join("\n")}\n\n` +
-        `IMPORTANT: Use the node name to connect. The protocol (VNC/RDP/SSH) is pre-configured per node — do NOT override it.`,
+        `IMPORTANT: Use the node name to connect. The protocol (VNC/RDP/SSH) is pre-configured per node — do NOT override it. ` +
+        `When the task is about the user's own computer and none of these is it, report that it is not set up.`,
       );
     } catch (error) {
       return fail(error instanceof Error ? error.message : String(error));
@@ -480,8 +506,10 @@ registerTool({
         type: "boolean",
         description: "Whether to record the session for replay (default: from config)",
       },
+      sandbox: SANDBOX_PARAMETER,
     },
   },
+  refuse: (args) => sandboxRefusal(args["node"] ? String(args["node"]) : undefined, args),
   async execute(args, ctx) {
     let effectiveNodeId: string | undefined;
     let adapter: ComputerSessionAdapter | undefined;
@@ -606,6 +634,7 @@ registerTool({
           `Adapter: ${reused.adapter}\n` +
           `State: ${reused.state}\n` +
           (topology?.monitors?.[0] ? `Primary display: ${topology.monitors[0].width}x${topology.monitors[0].height}\n` : "") +
+            sandboxNote(reused.nodeId) +
             `Next: call computer_list_windows and then computer_snapshot before taking any action.`,
           { sessionId: reused.id, adapter: reused.adapter, requestedAdapter, nodeId: effectiveNodeId, reused: true },
         );
@@ -642,6 +671,7 @@ registerTool({
         `Adapter: ${adapter}\n` +
         `State: active\n` +
         (topology?.monitors?.[0] ? `Primary display: ${topology.monitors[0].width}x${topology.monitors[0].height}\n` : "") +
+        sandboxNote(effectiveNodeId) +
         `Next: call computer_list_windows and then computer_snapshot before taking any action.`,
         { sessionId: session.id, adapter, requestedAdapter, nodeId: effectiveNodeId },
       );
@@ -683,9 +713,11 @@ registerTool({
     properties: {
       sessionId: { type: "string", description: "Session ID to attach to" },
       force: { type: "boolean", description: "Force-attach even if another controller holds the lease" },
+      sandbox: SANDBOX_PARAMETER,
     },
     required: ["sessionId"],
   },
+  refuse: (args) => sandboxRefusal(computerSessionManager.getSession(String(args["sessionId"]))?.nodeId, args),
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -695,7 +727,7 @@ registerTool({
       const session = computerSessionManager.attachSession(sessionId, ctx.sessionId, force);
       emitSessionState(ctx, sessionId, session.state);
       return ok(
-        `Attached to computer session ${sessionId}.\nAdapter: ${session.adapter}\nState: ${session.state}`,
+        `Attached to computer session ${sessionId}.\nAdapter: ${session.adapter}\nState: ${session.state}\n${sandboxNote(session.nodeId)}`.trimEnd(),
         { sessionId },
       );
     } catch (error) {

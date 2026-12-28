@@ -167,9 +167,12 @@ You can also point at the bundled ephemeral desktop with a named VNC node:
 	"port": 5901,
 	"protocol": "vnc",
 	"credentials": "starling",
-	"label": "Sandbox desktop in a container, not the user's computer"
+	"label": "Sandbox desktop in a container, not the user's computer",
+	"sandbox": true
 }
 ```
+
+`sandbox` says that it is nobody's own computer. The agent then opens it only for a task that means it, and "open the calculator on my PC" is answered with what is missing instead of being done in the container.
 
 Launch that bundled desktop container with `pnpm sai start --computer-desktop`.
 

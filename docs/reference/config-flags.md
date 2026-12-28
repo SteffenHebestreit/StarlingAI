@@ -21,7 +21,7 @@ Every public schema field, where it is declared, and how many production files r
 | `after` | packages/core/src/config/schema.ts:1805 | 415 |
 | `agents` | packages/core/src/config/schema.ts:1793 | 229 |
 | `alertmanager` | packages/core/src/config/schema.ts:1393 | 2 |
-| `all` | packages/core/src/config/schema.ts:1564 | 430 |
+| `all` | packages/core/src/config/schema.ts:1564 | 429 |
 | `allowedAgents` | packages/core/src/config/schema.ts:1584 | 32 |
 | `allowedPrivateHosts` | packages/core/src/config/schema.ts:1527 | 5 |
 | `allowedUserIds` | packages/core/src/config/schemas/channels.ts:11 | 6 |
@@ -348,7 +348,7 @@ Every public schema field, where it is declared, and how many production files r
 | `modelModeration` | packages/core/src/config/schema.ts:1506 | 4 |
 | `modelPresets` | packages/core/src/config/schema.ts:2102 | 3 |
 | `modelPresetScope` | packages/core/src/config/schema.ts:2117 | 5 |
-| `models` | packages/core/src/config/schema.ts:728 | 107 |
+| `models` | packages/core/src/config/schema.ts:728 | 108 |
 | `moderateInputs` | packages/core/src/config/schema.ts:1512 | 1 |
 | `moderateToolOutputs` | packages/core/src/config/schema.ts:1513 | 1 |
 | `monthlyUsd` | packages/core/src/config/schema.ts:731 | 2 |
@@ -359,7 +359,7 @@ Every public schema field, where it is declared, and how many production files r
 | `network` | packages/core/src/config/schema.ts:923 | 66 |
 | `node` | packages/core/src/config/schema.ts:1300 | 330 |
 | `normalizeDelegationToEnglish` | packages/core/src/config/schemas/orchestration.ts:631 | 3 |
-| `notes` | packages/core/src/config/schema.ts:1033 | 87 |
+| `notes` | packages/core/src/config/schema.ts:1033 | 88 |
 | `oneLiner` | packages/core/src/config/schema.ts:1142 | 3 |
 | `openaiCompatible` | packages/core/src/config/schema.ts:128 | 5 |
 | `operator` | packages/core/src/config/schema.ts:580 | 169 |
@@ -554,7 +554,7 @@ Every public schema field, where it is declared, and how many production files r
 | `systemPrompt` | packages/core/src/config/schema.ts:1163 | 23 |
 | `tags` | packages/core/src/config/schema.ts:777 | 84 |
 | `targetAgreement` | packages/core/src/config/schemas/decisions.ts:78 | 5 |
-| `task` | packages/core/src/config/schema.ts:1575 | 215 |
+| `task` | packages/core/src/config/schema.ts:1575 | 216 |
 | `taskConditionalPrompt` | packages/core/src/config/schema.ts:2212 | 1 |
 | `taskGraphFailureDisposition` | packages/core/src/config/schemas/orchestration.ts:546 | 1 |
 | `taskTimeoutMs` | packages/core/src/config/schema.ts:862 | 1 |

@@ -247,6 +247,7 @@ function buildSafeConfigurationSnapshot(targetAgent?: string): Record<string, un
           port: node.port,
           protocol: node.protocol,
           label: node.label,
+          sandbox: node.sandbox,
           displayResolution: node.displayResolution,
         }]),
       ),

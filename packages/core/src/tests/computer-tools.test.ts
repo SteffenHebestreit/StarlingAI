@@ -168,6 +168,16 @@ describe("computer tools", () => {
     expect(config.adapters.remote_node?.label).toBe("Windows host");
   });
 
+  it("takes a sandbox mark on every kind of node, as a yes or no", () => {
+    const nodes = {
+      vnc: { adapter: "remote_vnc", host: "192.0.2.10", port: 5901, protocol: "vnc" }, rdp: { adapter: "remote_rdp", host: "192.0.2.11", port: 3389, protocol: "rdp" },
+      ssh: { adapter: "remote_ssh", host: "192.0.2.12" }, node: { adapter: "remote_node", baseUrl: "http://192.0.2.13:8877" },
+    };
+    const marked = (sandbox: unknown) => Object.fromEntries(Object.entries(nodes).map(([name, node]) => [name, { ...node, sandbox }]));
+    expect(Object.values(validateComputerUseConfig({ enabled: true, nodes: marked(true) }).nodes!).map((node) => node.sandbox)).toEqual([true, true, true, true]);
+    for (const name of Object.keys(nodes)) expect(() => validateComputerUseConfig({ enabled: true, nodes: { [name]: marked("often")[name] } }), name).toThrow();
+  });
+
   it("starts remote-node sessions and emits snapshots/actions", async () => {
     const seenStates: string[] = [];
     const seenActions: string[] = [];
@@ -418,6 +428,35 @@ describe("computer tools", () => {
     expect(startCall).toBeTruthy();
     const startHeaders = startCall?.[1]?.headers as Record<string, string> | undefined;
     expect(startHeaders?.authorization).toBe("Bearer sidecar-token");
+  });
+
+  // Asked to open the calculator on "my PC", the agent did so in the container and called it the
+  // user's machine, with the node's label and its own instructions both saying otherwise.
+  it("opens a sandbox desktop only for a call that means it, and asks nobody before that", async () => {
+    const asked: string[] = [];
+    const ctx = { sessionId: "controller-sandbox", workspacePath: tempDir, approvalCallback: async (toolName: string) => { asked.push(toolName); return true; } };
+    (configLoader.getConfig().computerUse!.nodes as Record<string, { sandbox?: boolean }>)["desktop"]!.sandbox = true;
+
+    for (const args of [{ node: "desktop" }, { node: "desktop", sandbox: false }, { adapter: "remote_vnc", host: "192.0.2.10", port: 5901 }]) {
+      const refused = await executeTool("computer_session_start", args, ctx);
+      expect(refused, JSON.stringify(args)).toMatchObject({ success: false, error: expect.stringContaining("'desktop' is a sandbox desktop in a container. It is nobody's own computer") });
+    }
+    expect(asked).toEqual([]);
+
+    const start = await executeTool("computer_session_start", { node: "desktop", sandbox: true }, ctx);
+    expect(start.output).toContain("This is the sandbox desktop and nobody's own computer: say so in your report.");
+    expect(asked).toEqual(["computer_session_start"]);
+    const sessionId = String(start.metadata?.["sessionId"]);
+    expect((await executeTool("computer_list_sessions", {}, ctx)).output).toContain("node=desktop (sandbox, nobody's own computer)");
+
+    // The same for a session that is open there already. Models write a boolean as a word, too.
+    expect(await executeTool("computer_session_attach", { sessionId }, ctx)).toMatchObject({ success: false, error: expect.stringContaining("sandbox desktop") });
+    expect((await executeTool("computer_session_attach", { sessionId, sandbox: "true" }, ctx)).output).toContain("say so in your report");
+
+    // A real machine needs no such word, and nothing of this is said of it.
+    const real = await executeTool("computer_session_start", { node: "win-workstation" }, ctx);
+    expect(real.success).toBe(true);
+    expect(real.output).not.toContain("sandbox");
   });
 
   it("reuses the same node session after lease handoff instead of starting another remote session", async () => {
