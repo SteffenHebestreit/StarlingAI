@@ -105,6 +105,13 @@ function headline(asked: string): string {
   return line.length <= 80 ? line : `${line.slice(0, 80).replace(/\s+\S*$/, "")} …`;
 }
 
+/** What a call put on the stage: its own surface, or those the steps of the plan it ran did (core tools/plan-executor.ts). */
+function shownBy({ name, metadata }: { name: string; metadata?: Record<string, unknown> }): unknown[] {
+  if (name === STAGE_TOOL) return [metadata?.["stageSurface"]];
+  const ofSteps = name === "record_plan" || name === "execute_plan" ? metadata?.["stageSurfaces"] : undefined;
+  return Array.isArray(ofSteps) ? ofSteps : [];
+}
+
 const opensTurn = (message: StageMessage): boolean => message.role === "user" && !message.midTurn && !message.steer;
 
 /** The conversation as the stage shows it. `live`: what the running turn has written of its answer so far. */
@@ -135,8 +142,10 @@ export function stageScene(messages: readonly StageMessage[], live = ""): StageS
     }
     if (message.role !== "assistant" || message.progress) continue;
     for (const call of message.toolCalls ?? []) {
-      const surface = call.name === STAGE_TOOL ? readSurface(call.metadata?.["stageSurface"]) : null;
-      if (surface) show(surface, message.timestamp);
+      for (const shown of shownBy(call)) {
+        const surface = readSurface(shown);
+        if (surface) show(surface, message.timestamp);
+      }
     }
     const said = message.id === LIVE ? live : message.content;
     if (!said.trim()) continue;

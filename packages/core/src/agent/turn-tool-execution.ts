@@ -27,6 +27,7 @@ import { answerStaleAfterFileChange, UNREPORTED_FILE_CHANGE_TOOLS, writtenVisibl
 import type { LLMMessage } from "../providers/lmstudio.js";
 import type { ToolResult } from "../tools/registry.js";
 import type { AgentSession } from "./session.js";
+import { metadataServedAgain } from "./stage.js";
 
 /** The per-call inputs + mutable collectors the moved span reads and writes. The tool
  * call, its executed result, the classified intervention and the arg signature are the
@@ -143,7 +144,7 @@ export const postProcessToolResult = async (
   ctx.lastToolCallSig.set(tc.name, {
     args: argsSig,
     result: resultText,
-    metadata: result.metadata,
+    metadata: metadataServedAgain(result.metadata),
     // A FAILED call is not a result to replay. Without this the cache stored the failure text and
     // the replay reported it as success:true — a tool that had errored came back as one that had
     // worked, and the model wrote its answer as though the work were done. The sub-agent loop has

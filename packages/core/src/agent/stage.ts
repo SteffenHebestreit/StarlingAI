@@ -57,6 +57,7 @@ const MAX_TEXT_CHARS = 20_000;
 const MAX_OUTPUT_CHARS = 40_000;
 /** How much of an output or a table goes to a specialist with its task. A text to send goes whole. */
 const MAX_HANDED_ON_CHARS = 12_000;
+const MIN_HANDED_ON_CHARS = 600;
 const MAX_LINE_CHARS = 160;
 /** What a turn keeps of its results to show, and how many of them it names to the assistant. */
 const MAX_RESULT_CHARS = 400_000;
@@ -220,30 +221,39 @@ export class Stage {
    * came there: "schick ihn ab" speaks of what stood there when it was written, "kürzer, dann ab damit" of
    * what came after. Leaving out what looked like an older version left out the approved mail, too.
    *
-   * `about` is what the task itself names by id, or else all of that, and nothing around it. Something new
-   * on the stage, a word added while the turn ran, another title over the draft ("Sent"), or its text given
-   * with the task as well made the same task another one, and its mail went out twice.
+   * `about` is what tells the task from another one: what it names and calls itself, and what is said beside
+   * it unless it names a draft by its id. "The approved one" is known only from there, and what was said can
+   * be about something else, too: then the task runs again and its mail is asked for twice, where a changed
+   * draft would otherwise have stayed behind and been called sent. Nothing around that counts: something new
+   * on the stage, a word added while the turn ran, another title over the draft ("Sent"), its text given
+   * with the task as well.
    */
   private handOn(task: string, context: string, words: { opening: string; added: string }): HandedOn {
     const all = [...this.known.values()];
-    // "exports/st1.csv" in a task is a file; "Send st1.Then report" is not.
-    const named = (text: string) => all.filter(({ id }) => new RegExp(`(?<![\\w-])[sS][tT]${id.slice(2)}(?![\\w-]|\\.[a-z0-9]{2,5}(?!\\w))`).test(text));
-    // What earlier steps found stands there, and "ST1" is a terminal strip, too.
+    const named = (text: string) => all.filter(({ id }) => new RegExp(`(?<![\\w-])${id}(?![\\w-])`, "i").test(text));
+    // What earlier steps found stands there: "ST1" is a terminal strip, too, and "exports/st1.csv" a file.
     const beside = all.filter(({ id }) => new RegExp(`(?<![\\w/\\\\.-])${id}(?![\\w-]|\\.\\w)`).test(context));
     const byTask = named(task);
     const called = all.filter((surface) => surface.kind === "draft" && (this.standing.includes(surface.id) || this.stood.has(surface.id)) && namesDraft(task, surface, byTask));
-    const said = [...named(words.opening), ...beside, ...called];
+    const own = [...byTask, ...called];
+    const said = byTask.some(({ kind }) => kind === "draft") ? own : [...own, ...named(words.opening), ...beside];
     const added = named(words.added);
-    const meant = new Set([...byTask, ...said, ...added]);
+    const meant = new Set([...own, ...named(words.opening), ...beside, ...added]);
     if (meant.size === 0) return { text: "", about: "" };
 
-    const about = [...new Set([byTask, said, added].find((those) => those.length > 0)!.map(({ to, subject, text, columns, rows }) => JSON.stringify([to, subject, text, columns, rows])))].sort().join("\n");
+    const about = [...new Set((said.length > 0 ? said : added).map(({ to, subject, text, columns, rows }) => JSON.stringify([to, subject, text, columns, rows])))].sort().join("\n");
     const carried = squeezed(`${task}\n${context}`);
     const missing = [...meant].filter(({ text }) => !(text && carried.includes(squeezed(text))));
     if (missing.length === 0) return { text: "", about };
-    const parts = missing.map((surface) => {
-      const where = `${surface.id}, ${this.cameThere(surface.id)}: `;
-      return inWords(surface, surface.kind === "draft" ? Infinity : Math.round(MAX_HANDED_ON_CHARS / missing.length), where);
+    // What the task names comes first, and what is only said beside it gets the room that is left.
+    let room = MAX_HANDED_ON_CHARS;
+    const parts = [missing.filter((surface) => own.includes(surface)), missing.filter((surface) => !own.includes(surface))].flatMap((those) => {
+      const each = Math.max(MIN_HANDED_ON_CHARS, Math.round(room / Math.max(1, those.length)));
+      return those.map((surface) => {
+        const part = inWords(surface, surface.kind === "draft" ? Infinity : each, `${surface.id}, ${this.cameThere(surface.id)}: `);
+        room -= surface.kind === "draft" ? 0 : part.length;
+        return part;
+      });
     });
     return { text: `\n\n${HANDED_ON}\n${parts.join("\n\n")}`, about };
   }
@@ -257,6 +267,7 @@ export class Stage {
   guidance(): string {
     const standing = this.standing.flatMap((id) => this.known.get(id) ?? []).map(({ id, kind, title }) => `${id} ${kind} ${JSON.stringify(title)}`);
     const results = this.results.list();
+    const unaddressed = [...this.shownNow.values()].filter(({ kind, to }) => kind === "draft" && addressesIn(to ?? "").length === 0).map(({ id }) => id);
     return [
       `${STAGE_ANSWER} Whatever is worth looking at goes on the stage with ${STAGE_TOOL}, before you answer, also where a rule above has you write the final answer now: a list or comparison as a table, `
       + "what a command or a log said as an output, a mail or letter as a draft, a longer explanation as a statement. "
@@ -264,6 +275,9 @@ export class Stage {
       + "Approvals, the choices of ask_user, the steps of a plan and a computer's screen appear there by themselves.",
       ...(standing.length > 0 ? [`On the stage now: ${standing.join("; ")}. Name the id to change it, and in the task of a specialist who is to work with it or send it: they get its text with the task.`] : []),
       ...(results.length > 0 ? [`Results you can show by naming their id as source, instead of writing them out:\n${results.join("\n")}`] : []),
+      // "Answer the plumber": written without his message, the draft bore no address and said yes to a date it did not know.
+      // Told once, the assistant had the message read, gave the date in its answer, and left the draft with "[date]" in it.
+      ...(unaddressed.length > 0 ? [`No mail address on ${unaddressed.join(", ")} so far. If it answers somebody's message, change it by what that message says before you answer: whom it goes to, and what it says. Have the message read first only if nobody has read it in this turn.`] : []),
     ].join("\n");
   }
 }
@@ -347,12 +361,24 @@ function inWords({ kind, title, source, text, columns, rows, to, subject, cutFro
   return `${head}\n${source ? frameOutsideResult(source.tool, body) : body}`;
 }
 
-/** A call's metadata for the audit log: which surface it is and how large, not all that stands on it. */
+/** What a call put on the stage: its own surface, or those the steps of a plan it ran did. */
+function shownBy(metadata: Record<string, unknown> | undefined): StageSurface[] {
+  const [own, ofSteps] = [metadata?.["stageSurface"], metadata?.["stageSurfaces"]];
+  return [own, ...(Array.isArray(ofSteps) ? ofSteps : [])].filter((surface): surface is StageSurface => typeof surface === "object" && surface !== null);
+}
+
+/** A call's metadata where its result is served again: nothing is shown anew, and what it showed may have been changed since. */
+export function metadataServedAgain(metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!metadata?.["stageSurface"] && !metadata?.["stageSurfaces"]) return metadata;
+  const { stageSurface: _own, stageSurfaces: _ofSteps, ...rest } = metadata;
+  return rest;
+}
+
+/** A call's metadata for the audit log: which surfaces it showed and how large, not all that stands on them. */
 export function auditedMetadata(metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-  const surface = metadata?.["stageSurface"] as StageSurface | undefined;
-  if (!surface) return metadata;
-  const { id, kind, source, rows, text } = surface;
-  return { ...metadata, stageSurface: { id, kind, ...(source ? { source } : {}), ...(rows ? { rows: rows.length } : { chars: text?.length ?? 0 }) } };
+  const measured = shownBy(metadata).map(({ id, kind, source, rows, text }) => ({ id, kind, ...(source ? { source } : {}), ...(rows ? { rows: rows.length } : { chars: text?.length ?? 0 }) }));
+  if (measured.length === 0) return metadata;
+  return { ...metadata, ...(metadata?.["stageSurface"] ? { stageSurface: measured[0] } : { stageSurfaces: measured }) };
 }
 
 /** Without the secrets a tool's answer may repeat: the model reads it cleaned too. */
@@ -453,8 +479,8 @@ export function surfacesOf(
   let turn = 0;
   for (const message of history) {
     if (startsTurn(message)) turn += 1;
-    const surface = message.role === "tool" ? message.metadata?.["stageSurface"] : undefined;
-    if (surface && /^st\d+$/.test(String((surface as StageSurface).id))) shown.push({ surface: surface as StageSurface, turn });
+    if (message.role !== "tool") continue;
+    for (const surface of shownBy(message.metadata)) if (/^st\d+$/.test(String(surface.id))) shown.push({ surface, turn });
   }
   return shown;
 }

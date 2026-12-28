@@ -84,6 +84,7 @@ import {
 // defanged rather than left for checkToolOutput to block.
 import { defangFramingMarkers } from "../guardrails/framing-markers.js";
 import { isWantedDifferently } from "../guardrails/spoken-approval.js";
+import { STAGE_TOOL } from "../agent/stage.js";
 // The report's results section and the leads of what follows it, shared with the reader that shows
 // the results to the user (agent/runtime-evidence-dump.ts planReportResultsForDisplay).
 import {
@@ -447,6 +448,8 @@ interface StepRun {
   result?: string;
   /** Artifacts the step produced, propagated so the parent turn can surface them as downloads. */
   artifacts?: unknown[];
+  /** What the step put on the stage. */
+  surface?: unknown;
   /** Tool calls that failed inside the step's specialist, propagated so the report can list them. */
   toolFailures?: unknown[];
   /** The metadata of the step's result, read for the record of the code its run executed. */
@@ -493,7 +496,6 @@ function dispatchFor(plan: TurnPlan, step: TurnPlanStep, results: ReadonlyMap<st
     if (BLOCKED_STEP_TOOLS.has(step.tool)) {
       return { manual: `\`${step.tool}\` fans out to other agents — make it a delegate or reuse step so the plan accounts for it, or run it yourself` };
     }
-    if (lacksArguments(step)) return { manual: `the plan gives no \`toolArgs\` for \`${step.tool}\` — call it yourself` };
     return { tool: step.tool, args: { ...(step.toolArgs ?? {}) } };
   }
   if (step.kind === "reuse") {
@@ -515,23 +517,13 @@ function dispatchFor(plan: TurnPlan, step: TurnPlanStep, results: ReadonlyMap<st
 }
 
 /**
- * Whether a direct step names a tool that needs arguments, and none. It could only fail: a plan said
- * "put the shorter version on the stage" that way, and the answer then took the mail that the next step
- * had sent for one that had not gone out.
- */
-function lacksArguments(step: TurnPlanStep): boolean {
-  const required = getTool(step.tool ?? "")?.parameters?.["required"];
-  return Object.keys(step.toolArgs ?? {}).length === 0 && Array.isArray(required) && required.length > 0;
-}
-
-/**
  * The tool a step will dispatch to, or null when it is the orchestrator's own work. Kept beside
  * dispatchFor so the per-turn budget is charged to the same tool the step actually calls.
  */
 function dispatchTargetOf(step: TurnPlanStep): string | null {
   if (step.kind === "delegate") return "delegate_to_agent";
   if (step.kind === "reuse") return step.workflow ? "run_workflow" : null;
-  return step.tool && step.tool !== "execute_plan" && !BLOCKED_STEP_TOOLS.has(step.tool) && !lacksArguments(step) ? step.tool : null;
+  return step.tool && step.tool !== "execute_plan" && !BLOCKED_STEP_TOOLS.has(step.tool) ? step.tool : null;
 }
 
 /**
@@ -618,9 +610,9 @@ function argsOf(raw: string | undefined): Record<string, unknown> {
 }
 
 /**
- * The plan's dispatchable steps that did not run this turn: pending, still running, or failed, and
- * not done by hand either (the orchestrator delegating to the step's agent, running its workflow or
- * calling its tool itself, with a result that is not an error). Empty when the executor never ran
+ * The plan's dispatchable steps that did not run this turn: pending, still running, failed, or handed
+ * back for want of arguments, and not done by hand either (the orchestrator delegating to the step's
+ * agent, running its workflow or calling its tool itself, with a result that is not an error). Empty when the executor never ran
  * the plan: its outcomes are the only record of which step ran, and without them a step the
  * orchestrator worked through call by call cannot be told from one nobody did.
  *
@@ -637,7 +629,7 @@ export function planStepsNotRunThisTurn(
   const statuses = new Map(plan.outcomes.map((outcome) => [outcome.id, outcome.status]));
   const owed = plan.steps.filter((step) => {
     const status = statuses.get(step.id) ?? "pending";
-    return dispatchTargetOf(step) !== null && (status === "pending" || status === "running" || status === "failed");
+    return dispatchTargetOf(step) !== null && (status === "pending" || status === "running" || status === "failed" || status === "manual" && lacksArguments(step));
   });
   if (owed.length === 0) return [];
   // What the turn ran itself, call by call, and got a result from.
@@ -802,6 +794,16 @@ function reportStepProgress(
   });
 }
 
+/**
+ * Whether a direct step names a tool that needs arguments, and none. It could only fail. A plan said "put
+ * the shorter version on the stage" that way, and the answer then took the mail that the next step had
+ * sent for one that had not gone out. It stays a step of that tool: nobody has done it before the tool ran.
+ */
+function lacksArguments(step: TurnPlanStep): boolean {
+  const required = step.kind === "direct" && step.tool ? getTool(step.tool)?.parameters?.["required"] : undefined;
+  return Object.keys(step.toolArgs ?? {}).length === 0 && Array.isArray(required) && required.length > 0;
+}
+
 /** Dispatch one step to the tool that already knows how to run that kind of work. */
 async function runStep(plan: TurnPlan, step: TurnPlanStep, results: ReadonlyMap<string, string>, ctx: ToolContext): Promise<StepRun> {
   const dispatch = dispatchFor(plan, step, results);
@@ -821,6 +823,9 @@ async function runStep(plan: TurnPlan, step: TurnPlanStep, results: ReadonlyMap<
   });
   if (!stepToolReachable(dispatch.tool, ctx)) {
     return { status: "failed", detail: `'${dispatch.tool}' is not in this agent's allowed tool set` };
+  }
+  if (lacksArguments(step)) {
+    return { status: "manual", detail: `the plan gives no \`toolArgs\` for \`${dispatch.tool}\` — call it yourself` };
   }
 
   try {
@@ -894,6 +899,9 @@ async function runStep(plan: TurnPlan, step: TurnPlanStep, results: ReadonlyMap<
     // aggregate the same way.
     const stepArtifacts = result.metadata?.["artifacts"];
     const forwardedArtifacts = Array.isArray(stepArtifacts) && stepArtifacts.length > 0 ? { artifacts: stepArtifacts } : {};
+    // The same for the stage, which the interface draws from the turn's tool messages (agent/stage.ts surfacesOf): dropped
+    // here, the answer said "the draft is ready" beside an empty stage.
+    const surface = dispatch.tool === STAGE_TOOL ? result.metadata?.["stageSurface"] : undefined;
     // A STEP WHOSE FIGURES WERE MADE UP IS NOT A RESULT. Its run stated figures that no tool of it
     // returned, and they came back masked (agent/delegated-run-record.ts). In review such a coder
     // step came back partial, was recorded `done`, and its masked text went to the next step under
@@ -916,6 +924,7 @@ async function runStep(plan: TurnPlan, step: TurnPlanStep, results: ReadonlyMap<
       result: result.output,
       call: made(true, false, result.metadata),
       ...forwardedArtifacts,
+      ...(surface ? { surface } : {}),
       ...failures,
     };
   } catch (err) {
@@ -1033,6 +1042,7 @@ registerTool({
     // dependent — and still report it. Results the first call held only in memory were lost.
     const results = new Map<string, string>((plan.outcomes ?? []).flatMap((o) => (o.result ? [[o.id, o.result]] : [])));
     const artifacts: unknown[] = [];
+    const stageSurfaces: unknown[] = [];
     const specialistToolFailures: unknown[] = [];
     // The code each dispatched step's run executed (see parallel_delegate).
     const stepExecutions = createFanOutExecutionRecords();
@@ -1209,7 +1219,7 @@ registerTool({
 
     /** The steps of `steps` the per-turn budget still allows; the rest are deferred. */
     const affordable = (steps: readonly TurnPlanStep[]): TurnPlanStep[] => steps.filter((step) => {
-      const tool = dispatchTargetOf(step);
+      const tool = lacksArguments(step) ? null : dispatchTargetOf(step);
       const limit = tool ? getPerTurnToolCallLimit(tool) : undefined;
       if (!tool || limit === undefined) return true;
       if (spentOnTurn(tool) >= limit) { capHit = tool; deferred.add(step.id); return false; }
@@ -1280,6 +1290,7 @@ registerTool({
       if (statuses.get(member.id) !== "dropped") noteUnread.push(...unreadNoteIds([member]));
       // The plan's own step: a run held across a re-recorded plan carries the step it started as.
       const step = byId.get(ranStep.id) ?? ranStep;
+      if (run.surface) stageSurfaces.push(run.surface);
       if (statuses.get(step.id) === "dropped") {
         if (run.call) nestedCalls.push({ ...run.call, success: false });
         return;
@@ -1452,6 +1463,7 @@ registerTool({
           planCreatedAt: plan.createdAt,
           nestedCalls,
           ...(artifacts.length > 0 ? { artifacts } : {}),
+          ...(stageSurfaces.length > 0 ? { stageSurfaces } : {}),
           ...(specialistToolFailures.length > 0 ? { specialistToolFailures } : {}),
           ...stepExecutions.metadata(),
         },
@@ -1579,6 +1591,7 @@ registerTool({
           }
           : {}),
         ...(artifacts.length > 0 ? { artifacts } : {}),
+        ...(stageSurfaces.length > 0 ? { stageSurfaces } : {}),
         ...(specialistToolFailures.length > 0 ? { specialistToolFailures } : {}),
         ...stepExecutions.metadata(),
         ...(maskedSteps.length > 0 ? { maskedSteps } : {}),

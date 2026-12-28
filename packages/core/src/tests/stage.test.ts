@@ -291,6 +291,14 @@ describe("what stands on the stage", () => {
     expect(stageAnswerGuidance(undefined)).toBe("");
   });
 
+  it("is known from the steps of a plan as from a call of its own", () => {
+    const said = [
+      { role: "user" }, { role: "tool", metadata: { stageSurface: { id: "st1", kind: "statement", title: "Eins", text: "1" } } },
+      { role: "user" }, { role: "tool", metadata: { planExecution: true, stageSurfaces: [{ id: "st2", kind: "draft", title: "Zwei", text: "2" }, null, { id: "x", kind: "draft", title: "x", text: "x" }, { id: "st3", kind: "draft", title: "Drei", text: "3" }] } },
+    ];
+    expect(surfacesOf(said, ({ role }) => role === "user").map(({ surface, turn }) => [surface.id, turn])).toEqual([["st1", 1], ["st2", 2], ["st3", 2]]);
+  });
+
   it("is reviewed with the caption as the answer the person gets, as far as this turn put it there", () => {
     const stage = new Stage(surfacesOf(history, startsTurn));
     expect(stage.withShown("Zwei Mails.")).toBe("Zwei Mails.");
@@ -309,6 +317,9 @@ describe("what stands on the stage", () => {
     expect(auditedMetadata({ kept: 1, stageSurface: { id: "st1", kind: "table", title: "Mails", columns: ["from"], rows: [["Ada"], ["Ben"]], source } }))
       .toEqual({ kept: 1, stageSurface: { id: "st1", kind: "table", source, rows: 2 } });
     expect(auditedMetadata({ stageSurface: { id: "st2", kind: "draft", title: "Antwort", text: "Hallo" } })).toEqual({ stageSurface: { id: "st2", kind: "draft", chars: 5 } });
+    const [first, second] = [{ id: "st1", kind: "draft", title: "Eins", text: "Hallo" }, { id: "st2", kind: "table", title: "Zwei", rows: [["Ada"]] }];
+    expect(auditedMetadata({ planExecution: true, stageSurfaces: [first, second] })).toEqual({ planExecution: true, stageSurfaces: [{ id: "st1", kind: "draft", chars: 5 }, { id: "st2", kind: "table", rows: 1 }] });
+    expect(auditedMetadata({ stageSurface: "x", stageSurfaces: [null] })).toEqual({ stageSurface: "x", stageSurfaces: [null] });
     const other = { mcpServer: "notes" };
     expect(auditedMetadata(other)).toBe(other);
     expect(auditedMetadata(undefined)).toBeUndefined();
@@ -388,7 +399,7 @@ describe("what stands on the stage", () => {
       expect(ids(await inTurn(stage, "Add the rows of st4 to the approved draft and send it.", "Ändere st3: mit der Tabelle, dann ab damit."))).toEqual(["st3", "st4"]);
       expect(ids(await inTurn(stage, "Send the approved draft with the table st4.", "Ja.", undefined, "The approved draft is st3."))).toEqual(["st3", "st4"]);
       expect(ids(await inTurn(stage, "Shorten the other draft.", "Sende st2 so ab.", undefined, undefined, ["Ändere den Entwurf st3: kürzer."]))).toEqual(["st2", "st3"]);
-      expect(ids(await inTurn(stage, "Send the drafts st2/st3.Then report."))).toEqual(["st2", "st3"]);
+      expect(ids(await inTurn(stage, "Send the drafts st2/st3.then report."))).toEqual(["st2", "st3"]);
       stage.put({ ...draft, title: "An Ben", to: "ben@example.org", subject: "Garten", text: "Hallo Ben" });
       expect(ids(await inTurn(stage, "Send st3, and the other one to ben@example.org."))).toEqual(["st3", "st5"]);
     });
@@ -401,12 +412,27 @@ describe("what stands on the stage", () => {
       expect(first).toContain("die Rechnung ist bezahlt.");
       expect(about("Send the draft st4 to ada@example.org.", "Sende st1.", ["Zeig mir st2 nochmal."], "It is not st3.")).toBe(first);
       expect(about("Send the approved mail to ada@example.org.", "Ja.", ["Zeig mir st2 nochmal."])).toBe(first);
-      // A file is no surface, and a word added counts when nothing else says what the task is about.
-      expect(about("Attach exports/st2.csv to the approved draft.", "Sende st4 so.")).toBe(first);
+      // A word added counts when nothing else says what the task is about.
       expect(about("Send it.", "Ja.", ["Sende st4."])).toBe(first);
       expect(about("Sort the table st2.")).not.toBe(first);
+      // Changed meanwhile, it is another task, whether the draft is named by its id, by its person or subject beside another id, or only by the person or the context.
+      const ways = [
+        () => about("Send the draft st4."),
+        () => about("Send the approved mail to ada@example.org with the table st2 below it."),
+        () => about("Send st1 and the mail \"Rechnung vom November\"."),
+        () => about("Send the approved draft together with the table st2.", "Sende den Entwurf st4 so ab."),
+        () => about("Send the approved draft together with the table st2.", "Ja.", [], "The draft is st4."),
+      ];
+      const before = ways.map((way) => way());
       stage.put({ ...draft, text: "Hallo Ada, noch eine Fassung." }, "st4");
-      expect(about("Send the draft st4.")).not.toBe(first);
+      ways.forEach((way, at) => expect(way(), String(at)).not.toBe(before[at]));
+      // Also the second of two, known only from the context beside one that the task calls itself.
+      const ben = { ...draft, title: "An Ben", to: "ben@example.org", subject: "Garten", text: "Hallo Ben" };
+      stage.put(ben);
+      const both = () => about("Send the approved mail to ada@example.org and the other one.", "Ja.", [], "The other one is st5.");
+      const earlier = both();
+      stage.put({ ...ben, text: "Lieber Ben" }, "st5");
+      expect(both()).not.toBe(earlier);
     });
 
     it("not twice, not to another instance, and what a tool returned in its block", async () => {
@@ -437,6 +463,15 @@ describe("what stands on the stage", () => {
       stage.put({ kind: "table", title: "Mails", columns: ["from"], rows: Array.from({ length: 200 }, (_, at) => [`${at} ${"y".repeat(200)}`]) });
       expect(await inTurn(stage, "Sort st3.")).toMatch(/table "Mails", 200 rows; here only the first \d+ of 4\d+ characters\]\nfrom\n0 y/);
       expect((await inTurn(stage, "Compare st2 and st3.")).length).toBeLessThan(14_000);
+      // The one the task names has the room before those that are only named beside it.
+      const both = new Stage();
+      for (const title of ["Mails", "Kunden", "Orte"]) both.put({ kind: "table", title, columns: ["from"], rows: Array.from({ length: 200 }, (_, at) => [`${at} ${"y".repeat(40)}`]) });
+      const named = await inTurn(both, "Add up the column of st1.", "Ja.", undefined, "Beside it stand st2 and st3.");
+      expect(named).toContain("table \"Mails\", 200 rows]\nfrom\n0 y");
+      expect(named).toMatch(/table "Kunden", 200 rows; here only the first \d{3,4} of \d+ characters\]/);
+      expect(named.length).toBeLessThan(15_000);
+      // Named together they fill it, and what is beside them is still there with its beginning.
+      expect(await inTurn(both, "Compare st1 and st2.", "Ja.", undefined, "Beside it stands st3.")).toMatch(/table "Orte", 200 rows; here only the first [1-9]\d\d of \d+ characters\]\nfrom\n0 y/);
       // A table that is short of rows or columns is no whole one either.
       stage.put({ kind: "table", title: "Teile", columns: ["a", "b"], rows: [["1", "2"], ["3", "4"]], cutFrom: 250, columnsCutFrom: 20 });
       expect(await inTurn(stage, "Save st4 as a CSV file.")).toContain("table \"Teile\", only the first 2 of 250 rows, only 2 of 20 columns]\na | b\n1 | 2");
@@ -582,8 +617,21 @@ describe("the tool", () => {
   });
 
   it("says when a text was too long to be kept whole", async () => {
-    const outcome = await runWithRequestContext({ stage: new Stage() }, () => executeTool(STAGE_TOOL, { kind: "draft", title: "Brief", text: "x".repeat(20_001) }, ctx));
+    const outcome = await runWithRequestContext({ stage: new Stage() }, () => executeTool(STAGE_TOOL, { kind: "draft", to: "ada@example.org", title: "Brief", text: "x".repeat(20_001) }, ctx));
     expect(outcome.output).toBe("Shown as st1: draft \"Brief\", 1 lines, only the first 20000 of 20001 characters. The person sees it.");
+  });
+
+  // "Answer the plumber" was drafted in every third run without a look at his message. No such draft bore an address.
+  // Told once, the assistant had it read, and left the draft as it was: so it is told until the draft is changed.
+  it("asks for the message a draft answers while it bears no address", () => {
+    const stage = new Stage();
+    const text = "Der Termin passt.";
+    stage.put({ kind: "draft", title: "Antwort", text });
+    stage.put({ kind: "draft", title: "Zweite Antwort", to: "Klempner (Adresse noch offen)", text });
+    stage.put({ kind: "statement", title: "Wartung", text });
+    expect(stage.guidance()).toContain("No mail address on st1, st2 so far. If it answers somebody's message, change it by what that message says before you answer");
+    for (const id of ["st1", "st2"]) stage.put({ kind: "draft", title: "Antwort", to: "Rohrbach <termin@example.org>", text }, id);
+    expect(stage.guidance()).not.toContain("No mail address");
   });
 
   it("says so where there is no stage, and when a table was none", async () => {

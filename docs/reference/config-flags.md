@@ -332,7 +332,7 @@ Every public schema field, where it is declared, and how many production files r
 | `mechanism` | packages/core/src/config/schemas/models.ts:37 | 21 |
 | `memoryMb` | packages/core/src/config/schema.ts:1054 | 5 |
 | `message` | packages/core/src/config/schema.ts:1813 | 458 |
-| `messages` | packages/core/src/config/schemas/models.ts:98 | 138 |
+| `messages` | packages/core/src/config/schemas/models.ts:98 | 139 |
 | `method` | packages/core/src/config/schema.ts:1281 | 118 |
 | `midTurnSteering` | packages/core/src/config/schemas/orchestration.ts:956 | 4 |
 | `minConsolidatedFactChars` | packages/core/src/config/schema.ts:1907 | 1 |
@@ -579,7 +579,7 @@ Every public schema field, where it is declared, and how many production files r
 | `toolName` | packages/core/src/config/schemas/multimodal.ts:20 | 83 |
 | `toolPolicy` | packages/core/src/config/schema.ts:1769 | 1 |
 | `toolRerankMinTools` | packages/core/src/config/schemas/orchestration.ts:716 | 2 |
-| `tools` | packages/core/src/config/schema.ts:902 | 330 |
+| `tools` | packages/core/src/config/schema.ts:902 | 331 |
 | `topK` | packages/core/src/config/schema.ts:193 | 7 |
 | `topLogprobs` | packages/core/src/config/schemas/decisions.ts:164 | 7 |
 | `topP` | packages/core/src/config/schema.ts:192 | 5 |

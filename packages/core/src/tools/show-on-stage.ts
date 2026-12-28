@@ -30,7 +30,7 @@ registerTool({
       kind: {
         type: "string",
         enum: [...STAGE_KINDS],
-        description: "statement: a text to read. table: rows to compare. output: what a command or log said. draft: a mail or letter to approve of. If it answers one, have that one read first.",
+        description: "statement: a text to read. table: rows to compare. output: what a command or log said. draft: a mail or letter to approve of.",
       },
       title: { type: "string", description: "A few words above it, in the person's language." },
       source: { type: "string", description: "table, output: the id of the result to show, such as \"r2\". It is shown as the tool returned it." },

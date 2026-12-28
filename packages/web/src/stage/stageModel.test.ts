@@ -38,6 +38,12 @@ describe("the conversation on the stage", () => {
     expect(scene.shown).toMatchObject([{ id: "st1", title: "Mails", at: new Date(2_000 + (clock - 2) * 1_000) }]);
   });
 
+  it("is also what the steps of a plan put there, and nothing another tool says of itself", () => {
+    const ran = (name: string, ...stageSurfaces: unknown[]) => ({ name, metadata: { stageSurfaces } });
+    const scene = stageScene([asks("Schick die erste ab und zeig mir die zweite."), message("assistant", "Erledigt.", { toolCalls: [ran("record_plan", table("st1"), null, table("st2")), ran("notes_search", table("st7")), ran("execute_plan", table("st3"))] })]);
+    expect(scene.standing).toEqual(["st1", "st2", "st3"]);
+  });
+
   it("says what a check noted on the answer, however much of that is only shown", () => {
     const noted = `${LONG}\n\n⚠️ **Die Prüfung hat diese Antwort beanstandet.** „Es gibt drei.“`;
     expect(stageScene([asks("Wie komme ich hin?"), message("assistant", noted)]).caption).toBe("Es gibt zwei Wege. Die Prüfung hat diese Antwort beanstandet.");

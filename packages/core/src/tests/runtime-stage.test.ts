@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import JSON5 from "json5";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { Stage, StageResults } from "../agent/stage.js";
+import { metadataServedAgain, type Stage, type StageResults } from "../agent/stage.js";
 
 /**
  * A turn from an interface with a stage (RunTurnOptions.stage): its assistant, and nobody beneath it, is
@@ -377,6 +377,16 @@ describe("a turn with a stage", () => {
     await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE });
     expect(told()).not.toBe("");
     expect(told()).not.toContain("on the stage");
+  });
+
+  it("does not show again what an earlier call showed when that call's result is served a second time", async () => {
+    // A plan recorded twice put the first version of its draft back over the one the person had asked for.
+    const { session, runTurn, stage } = await loadRuntime();
+    script.stream = (call) => (call <= 2 ? show("Bus", { kind: "statement", text: "Leaves at nine." }) : answer("At nine."));
+    const shown: unknown[] = [];
+    await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage, onToolResult: (_id: string, _name: string, _result: string, metadata?: Record<string, unknown>) => { shown.push(metadata); } });
+    expect(shown).toEqual([{ stageSurface: expect.objectContaining({ id: "st1" }) }, {}]);
+    expect(metadataServedAgain({ steps: 2, stageSurfaces: [{ id: "st1" }] })).toEqual({ steps: 2 });
   });
 
   it("logs which surface it showed, not what stands on it", async () => {
