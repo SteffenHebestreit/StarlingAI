@@ -27,6 +27,7 @@ import { BASE_COMPOSE_FILE, OLLAMA_COMPOSE_FILE, OVERRIDE_COMPOSE_FILE, composeF
 import { backfillInternalTokens } from "./internal-tokens.mjs";
 import { workspaceMountSource, workspaceMountSourceWarning, wslFolderWarning } from "./workspace-mount-warning.mjs";
 import { removeStates } from "./remove-state.mjs";
+import { wipeEngramStore } from "./wipe-engram.mjs";
 
 // The environment `sai` was started with, before loadDotEnv adds this stack's .env to it. A companion
 // stack's compose reads its own .env, and a variable of ours of the same name would override it.
@@ -612,22 +613,18 @@ async function cmdWipe() {
   // MemGraph — drop every node + relationship.
   dcExec("MemGraph cleared", "memgraph", `sh -lc "echo 'MATCH (n) DETACH DELETE n;' | mgconsole"`);
 
-  // engram — under the embedded engramdb backend (STORE_BACKEND=engramdb) the store
-  // is an in-process vector+BM25+graph snapshotted to a single pickle at ENGRAMDB_PATH
-  // inside the engram-data volume — there is NO engram-neo4j service. (The old
-  // cypher-shell wipe targeted that non-existent service, so dcExec always swallowed
-  // the error and engram was silently never cleared.) Delete the snapshot and restart
-  // engram so it reloads an empty store; the in-memory store would otherwise re-snapshot
-  // the still-populated data back to disk. If engram isn't running (the `rag` profile is
-  // off by default) both steps skip cleanly — there is nothing to clear.
-  const engramDbPath = process.env.ENGRAM_ENGRAMDB_PATH || "/data/engramdb.pkl";
-  dcExec("engram store snapshot removed", "engram", `sh -lc "rm -f '${engramDbPath}'"`);
+  // engram — the embedded engramdb backend's store on the engram-data volume (scripts/wipe-engram.mjs).
+  // The `rag` profile is off by default; without it there is nothing to clear.
   try {
-    execSync("docker compose restart engram", { stdio: ["ignore", "pipe", "pipe"] });
-    ok("engram document-RAG store cleared (reloaded empty)");
+    const engram = wipeEngramStore(process.env.ENGRAM_ENGRAMDB_PATH || "/data/engramdb.pkl");
+    if (engram === "cleared") ok("engram document-RAG store cleared (reloaded empty)");
+    else {
+      warn("engram document-RAG store — skipped (engram is not running; documents it kept earlier are still on its volume)");
+      skipped += 1;
+    }
   } catch (err) {
-    const detail = (err.stderr?.toString() || err.message || "").split("\n").find(Boolean) || "not running";
-    warn(`engram document-RAG store — reload skipped (${detail.slice(0, 120)})`);
+    const detail = (err.stderr?.toString() || err.message || "").split("\n").find(Boolean) || "unavailable";
+    warn(`engram document-RAG store NOT cleared (${detail.slice(0, 160)})`);
     skipped += 1;
   }
 
