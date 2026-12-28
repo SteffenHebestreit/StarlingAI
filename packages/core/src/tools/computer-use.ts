@@ -352,16 +352,24 @@ function isSandbox(nodeId: string | undefined): boolean {
   });
 }
 
+/** The sandbox a call without a port is about. computer_list_nodes names a host without its port: such a call means the sandbox there, not what else answers. */
+function sandboxAt(args: Record<string, unknown>): string | undefined {
+  const host = String(args["host"] ?? "").trim().toLowerCase();
+  if (!host || args["port"]) return undefined;
+  return Object.entries(getComputerUseConfig()?.nodes ?? {}).find(([, node]) => (
+    node.sandbox === true && node.adapter === (args["adapter"] ?? "remote_vnc") && String((node as { host?: string }).host ?? "").toLowerCase() === host))?.[0];
+}
+
+const mayOpen = (node: string, ctx: ToolContext): boolean =>
+  canAccessResource(resourceGuardIdentity(ctx), getComputerUseConfig()?.nodes?.[node] as { allowedUsers?: string[] });
+
 /** What computer_session_start would open, for sandboxRefusal; undefined for a node this account may not use, which the call then does not find. */
 function nodeToOpen(args: Record<string, unknown>, ctx: ToolContext): string | undefined {
   const name = args["node"] ? String(args["node"]) : undefined;
-  if (name) return canAccessResource(resourceGuardIdentity(ctx), getComputerUseConfig()?.nodes?.[name] as { allowedUsers?: string[] }) ? name : undefined;
+  if (name) return mayOpen(name, ctx) ? name : undefined;
   const host = String(args["host"] ?? "").trim();
   if (!host) return undefined;
-  // computer_list_nodes names a host without its port: such a call is about the sandbox there, not about what else answers.
-  const sandbox = args["port"] ? undefined : Object.entries(getComputerUseConfig()?.nodes ?? {}).find(([, node]) => (
-    node.sandbox === true && node.adapter === (args["adapter"] ?? "remote_vnc") && String((node as { host?: string }).host ?? "").toLowerCase() === host.toLowerCase()));
-  return sandbox?.[0] ?? adHocNode(host, adHocPort(args["adapter"], args["port"]));
+  return sandboxAt(args) ?? adHocNode(host, adHocPort(args["adapter"], args["port"]));
 }
 
 /**
@@ -547,7 +555,8 @@ registerTool({
     let adHocNodeIdForCleanup: string | undefined;
     try {
       const cuCfg = requireEnabled();
-      const nodeId = args["node"] ? String(args["node"]) : undefined;
+      const sandbox = sandboxAt(args);
+      const nodeId = args["node"] ? String(args["node"]) : sandbox && mayOpen(sandbox, ctx) ? sandbox : undefined;
       const adHocHost = args["host"] ? String(args["host"]).trim() : undefined;
       let requestedAdapter: ComputerSessionAdapter | undefined;
       let adHocNodeId: string | undefined;

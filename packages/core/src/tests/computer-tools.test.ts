@@ -480,6 +480,23 @@ describe("computer tools", () => {
     expect(hidden.error).not.toContain("sandbox");
   });
 
+  it("opens the sandbox itself for its host without a port, and not whatever answers at the usual one", async () => {
+    const ctx = { sessionId: "controller-host", workspacePath: tempDir, approvalCallback: async () => true };
+    const nodes = configLoader.getConfig().computerUse!.nodes as Record<string, { sandbox?: boolean; allowedUsers?: string[] }>;
+    nodes["desktop"]!.sandbox = true;
+    const beside = await executeTool("computer_session_start", { host: "192.0.2.10", port: 5999 }, ctx);
+    expect(beside.success, beside.error).toBe(true);
+    expect(beside.output).not.toContain("sandbox");
+
+    const byHost = await executeTool("computer_session_start", { host: "192.0.2.10", sandbox: true }, ctx);
+    expect(byHost.output).toContain("This is the sandbox desktop and nobody's own computer: say so in your report.");
+    expect((await executeTool("computer_list_sessions", {}, ctx)).output).toMatch(new RegExp(`${String(byHost.metadata?.["sessionId"])}[^\\n]+node=desktop `));
+
+    nodes["desktop"]!.allowedUsers = ["ada"];
+    const hidden = await executeTool("computer_session_start", { host: "192.0.2.10", sandbox: true }, { ...ctx, sessionId: "controller-ben", userId: "ben" });
+    expect(`${hidden.error}${hidden.output}`).not.toContain("desktop'");
+  });
+
   it("reuses the same node session after lease handoff instead of starting another remote session", async () => {
     const firstCtx = {
       sessionId: "sub:parent-session:computer_use_agent:1",
