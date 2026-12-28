@@ -235,7 +235,8 @@ export class Stage {
    * A task is about what it names by its id, what the person or the context beside it names, and a draft
    * of now that it calls by whom that is for or by its subject. All of it goes along, and each says when it
    * came there: "schick ihn ab" speaks of what stood there when it was written, "kürzer, dann ab damit" of
-   * what came after. Leaving out what looked like an older version left out the approved mail, too.
+   * what came after. Leaving out what looked like an older version left out the approved mail, too. Only what the
+   * task holds already does not go along: of a draft a line says that it is to be taken from there.
    *
    * `about` is what tells the task from another one: what it names and calls itself, and what is said beside
    * it unless it names a draft by its id. "The approved one" is known only from there, and what was said can
@@ -255,12 +256,20 @@ export class Stage {
     const said = byTask.some(({ kind }) => kind === "draft") ? own : [...own, ...named(words.opening), ...beside];
     const added = named(words.added);
     const meant = new Set([...own, ...named(words.opening), ...beside, ...added]);
-    if (meant.size === 0) return { text: "", about: "" };
+    // A second copy would stand against what the task adds to it, such as the person's name beneath. Told
+    // nothing, the mail agent wrote a text from its task anew in every fifth run.
+    const carried = squeezed(`${task}\n${context}`);
+    const inTask = squeezed(task);
+    const held = all.filter((surface) => surface.kind === "draft" && isCarried(surface, carried) && (meant.has(surface) || isCarried(surface, inTask) && (surface.text ?? "").length >= MIN_RESULT_CHARS));
+    // The same text can stand in two drafts: then it is that of the one the task means.
+    const ofOwn = squeezed(held.filter((surface) => own.includes(surface)).map(({ text }) => text).join("\n"));
+    const given = held.filter((surface) => own.includes(surface) || !isCarried(surface, ofOwn));
+    const line = given.length === 0 || carried.includes(squeezed(HANDED_ON)) || carried.includes(squeezed(GIVEN)) ? "" : `\n\n[${given.map(({ id, to, subject }) => `${id}${to ? `, to ${to} unless the task says otherwise` : ""}${subject ? `, subject ${JSON.stringify(subject)}` : ""}`).join("; ")}: ${GIVEN}`;
+    if (meant.size === 0) return { text: line, about: "" };
 
     const about = [...new Set((said.length > 0 ? said : added).map(({ to, subject, text, columns, rows }) => JSON.stringify([to, subject, text, columns, rows])))].sort().join("\n");
-    const carried = squeezed(`${task}\n${context}`);
-    const missing = [...meant].filter(({ text }) => !(text && carried.includes(squeezed(text))));
-    if (missing.length === 0) return { text: "", about };
+    const missing = [...meant].filter((surface) => !isCarried(surface, carried));
+    if (missing.length === 0) return { text: line, about };
     // What the task names comes first, and what is only said beside it gets the room that is left.
     let room = MAX_HANDED_ON_CHARS;
     const parts = [missing.filter((surface) => own.includes(surface)), missing.filter((surface) => !own.includes(surface))].flatMap((those) => {
@@ -271,7 +280,7 @@ export class Stage {
         return part;
       });
     });
-    return { text: `\n\n${HANDED_ON}\n${parts.join("\n\n")}`, about };
+    return { text: `${line}\n\n${HANDED_ON}\n${parts.join("\n\n")}`, about };
   }
 
   private namedIn(text: string): StageSurface[] {
@@ -331,7 +340,13 @@ const HANDED_ON = "[WHAT THE USER WAS SHOWN. It stood on a screen, not in a mail
   + "Then go on with that one. Where two of them fit, go by the user's words and by when each came on the screen. "
   + "Where the task is about something else, leave it out. Do not repeat this block.]";
 
+/** After the ids of the drafts whose text the task holds already. */
+const GIVEN = "the text of this draft, which the user was shown on a screen, is in what you were given above. To send or save it, make the mail or the file from it as it stands there, "
+  + "or bring a draft you were given the id of to that text: letter for letter, except for what the task or the user wants changed. "
+  + "Do not search for it in a mailbox or a file: what you find can be an older version. Where the task is about something else, leave this out. Do not repeat this line.]";
+
 const squeezed = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
+const isCarried = ({ text }: StageSurface, carried: string): boolean => Boolean(text) && carried.includes(squeezed(text ?? ""));
 
 /** The mail addresses in a text, whole: "ann@example.org" is not in "joann@example.org". */
 const addressesIn = (text: string): string[] =>
