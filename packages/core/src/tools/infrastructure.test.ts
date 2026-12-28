@@ -489,7 +489,7 @@ describe("infrastructure tools", () => {
     });
 
     expect(result.success).toBe(false);
-    expect(result.error).toContain("must not contain whitespace or shell control characters");
+    expect(result.error).toContain("one plain name or one IP address");
     expect(execFileMock).not.toHaveBeenCalled();
   });
 

@@ -531,7 +531,7 @@ Every public schema field, where it is declared, and how many production files r
 | `steeringCheckpoints` | packages/core/src/config/schemas/orchestration.ts:968 | 1 |
 | `steps` | packages/core/src/config/schema.ts:1683 | 131 |
 | `stopPhrases` | packages/core/src/config/schemas/multimodal.ts:279 | 3 |
-| `store` | packages/core/src/config/schema.ts:2011 | 210 |
+| `store` | packages/core/src/config/schema.ts:2011 | 211 |
 | `stub` | packages/core/src/config/schema.ts:1770 | 35 |
 | `subAgentArithmeticCheck` | packages/core/src/config/schemas/orchestration.ts:460 | 1 |
 | `subAgentDisagreementVerify` | packages/core/src/config/schemas/orchestration.ts:703 | 2 |
