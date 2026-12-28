@@ -314,7 +314,7 @@ const canvasEl = ref<HTMLCanvasElement | null>(null);
 let renderer:    THREE.WebGLRenderer;
 let scene:       THREE.Scene;
 let camera:      THREE.PerspectiveCamera;
-let clock:       THREE.Clock;
+let clock:       THREE.Timer;
 let animId:      number;
 let resizeObserver: ResizeObserver | null = null;
 let orbGroup:    THREE.Group;          // scaled root for the whole orb
@@ -562,8 +562,9 @@ function animate() {
   if (!isAnimating) return;
   animId = requestAnimationFrame(animate);
 
+  clock.update();
   const delta = Math.min(clock.getDelta(), 0.1);
-  const time  = clock.elapsedTime;
+  const time  = clock.getElapsed();
 
   // ── Transition ──────────────────────────────────────────────────────────────
   if (transitionProgress < 1) {
@@ -872,9 +873,9 @@ function buildControlNode(id: string): ControlNode {
 function startAnimation() {
   if (isAnimating) return;
   isAnimating = true;
-  clock.start();
-  // clock.start() resets elapsedTime to 0, so anything keyed to absolute
-  // clock time must be re-anchored or stale pulses linger forever.
+  // A new clock starts at 0 and leaves out the time the page was hidden, so anything
+  // keyed to absolute clock time must be re-anchored or stale pulses linger forever.
+  clock = new THREE.Timer();
   activePulses.length = 0;
   lastPulseTime = 0;
   if (transitionProgress < 1) transitionStart = -1;
@@ -887,7 +888,6 @@ function startAnimation() {
 function stopAnimation() {
   isAnimating = false;
   cancelAnimationFrame(animId);
-  clock?.stop();
 }
 
 /** Size the drawing buffer, frame the orb in it, and scale the points to the orb's size on screen. */
@@ -943,8 +943,6 @@ onMounted(() => {
   camera = new THREE.PerspectiveCamera(BASE_FOV_DEG, w / h, 0.1, 100);
   camera.position.set(0, 0, 5.0);
   frameCanvas(w, h);
-
-  clock = new THREE.Clock();
 
   dustUniforms = {
     uTime:             { value: 0 },
