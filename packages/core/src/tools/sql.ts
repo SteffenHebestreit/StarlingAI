@@ -91,6 +91,15 @@ function detectDialect(connectionString: string): "postgres" | "mysql" | null {
   return null;
 }
 
+interface SqlResult {
+  columns: string[];
+  rows: Record<string, unknown>[];
+  rowCount: number;
+  durationMs: number;
+  /** Rows a statement without a result set changed (INSERT, UPDATE, DDL …); absent for one that has rows. */
+  changed?: number;
+}
+
 /** Serialise result rows to a compact table string for the agent. */
 function rowsToText(
   columns: string[],
@@ -126,7 +135,7 @@ async function runPostgres(
   sql: string,
   params: unknown[],
   maxRows: number,
-): Promise<{ columns: string[]; rows: Record<string, unknown>[]; rowCount: number; durationMs: number }> {
+): Promise<SqlResult> {
   const { default: pg } = await import("pg");
   const { Pool } = pg;
 
@@ -149,6 +158,7 @@ async function runPostgres(
     const durationMs = Date.now() - t0;
 
     const columns: string[] = result.fields.map((f) => f.name);
+    if (columns.length === 0) return { columns, rows: [], rowCount: 0, durationMs, changed: result.rowCount ?? 0 };
     const rawRows: unknown[][] = (result.rows as unknown[][]);
     const slicedRows = rawRows.slice(0, maxRows);
     const rows: Record<string, unknown>[] = slicedRows.map((row) => {
@@ -170,7 +180,7 @@ async function runMysql(
   sql: string,
   params: unknown[],
   maxRows: number,
-): Promise<{ columns: string[]; rows: Record<string, unknown>[]; rowCount: number; durationMs: number }> {
+): Promise<SqlResult> {
   const mysql2 = await import("mysql2/promise");
 
   // mysql2 only understands the mysql:// scheme — normalise mariadb:// before connecting.
@@ -187,6 +197,10 @@ async function runMysql(
      
     const [rawRows, rawFields] = await conn.execute(sql, params as any);
     const durationMs = Date.now() - t0;
+
+    // A statement without a result set answers with a header and no fields. Read as rows it threw, and the
+    // agent was told that a write had failed which the database had carried out.
+    if (!Array.isArray(rawRows)) return { columns: [], rows: [], rowCount: 0, durationMs, changed: rawRows.affectedRows };
 
     const fieldsMeta = rawFields as Array<{ name: string }>;
     const columns = fieldsMeta.map((f) => f.name);
@@ -266,7 +280,7 @@ registerTool({
     log.info({ dialect, sessionId: _ctx.sessionId }, "sql_query executing");
 
     try {
-      let result: { columns: string[]; rows: Record<string, unknown>[]; rowCount: number; durationMs: number };
+      let result: SqlResult;
 
       if (dialect === "postgres") {
         result = await runPostgres(connectionString, sqlText, params, maxRows);
@@ -276,7 +290,9 @@ registerTool({
 
       const capped = result.rowCount > maxRows;
       const slicedRows = result.rows.slice(0, maxRows);
-      const tableText = rowsToText(result.columns, slicedRows, result.rowCount, capped);
+      const tableText = result.changed === undefined
+        ? rowsToText(result.columns, slicedRows, result.rowCount, capped)
+        : `Statement executed; ${result.changed} row(s) changed.`;
 
       let output = tableText;
       if (output.length > MAX_OUTPUT_CHARS) {
@@ -291,6 +307,7 @@ registerTool({
           columns: result.columns,
           rowCount: result.rowCount,
           rowsReturned: slicedRows.length,
+          ...(result.changed === undefined ? {} : { rowsChanged: result.changed }),
           capped,
           durationMs: result.durationMs,
         },

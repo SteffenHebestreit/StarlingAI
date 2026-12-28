@@ -8,7 +8,16 @@ const { query } = vi.hoisted(() => ({
     if (q.text.includes("BOOM")) {
       throw new Error("connect ECONNREFUSED postgres://user:secret@host:5432/db");
     }
+    if (q.text.startsWith("UPDATE")) return { fields: [], rows: [], rowCount: 3 };
+    if (q.text.startsWith("CREATE")) return { fields: [], rows: [], rowCount: null };
     return { fields: [{ name: "id" }, { name: "name" }], rows: [[1, "Ann"]] };
+  }),
+}));
+// mysql2 answers rows and their fields, or for a statement without a result set its header and no fields.
+vi.mock("mysql2/promise", () => ({
+  createConnection: async () => ({
+    execute: async (text: string) => text.startsWith("SELECT") ? [[{ id: 1, name: "Ann" }], [{ name: "id" }, { name: "name" }]] : [{ affectedRows: 3, insertId: 0 }, undefined],
+    end: async () => undefined,
   }),
 }));
 class FakePool {
@@ -31,10 +40,12 @@ const sql = (): ToolHandler => {
 
 beforeAll(() => {
   process.env["SAI_DB_TEST_URL"] = "postgres://user:pw@host:5432/db";
+  process.env["SAI_DB_MYTEST_URL"] = "mysql://user:pw@host:3306/db";
   process.env["SAI_DB_BADSCHEME_URL"] = "sqlite://nope";
 });
 afterAll(() => {
   delete process.env["SAI_DB_TEST_URL"];
+  delete process.env["SAI_DB_MYTEST_URL"];
   delete process.env["SAI_DB_BADSCHEME_URL"];
 });
 
@@ -70,6 +81,19 @@ describe("sql_query", () => {
     expect(r.metadata?.["rowCount"]).toBe(1);
     expect(r.metadata?.["columns"]).toEqual(["id", "name"]);
     expect(r.output).toContain("Ann");
+  });
+
+  it.each(["test", "mytest"])("reports a write as carried out, with the rows it changed (%s)", async (connection) => {
+    const r = await sql().execute({ connection, sql: "UPDATE t SET a = 1" }, ctx);
+    expect(r).toMatchObject({ success: true, output: "Statement executed; 3 row(s) changed.", metadata: { rowsChanged: 3 } });
+    const read = await sql().execute({ connection, sql: "SELECT id, name FROM t" }, ctx);
+    expect(read.output).toContain("1\tAnn");
+    expect(read.metadata).not.toHaveProperty("rowsChanged");
+  });
+
+  it("reports a statement that names no count, such as CREATE TABLE in Postgres", async () => {
+    const r = await sql().execute({ connection: "test", sql: "CREATE TABLE t(a int)" }, ctx);
+    expect(r).toMatchObject({ success: true, output: "Statement executed; 0 row(s) changed." });
   });
 
   it("redacts credentials from a driver error message", async () => {
