@@ -105,10 +105,13 @@ const schemaFieldEntries = schemaFiles.flatMap(schemaEntries);
 const fieldNames = [...new Set(schemaFieldEntries.map((entry) => entry.name))].sort((left, right) => left.localeCompare(right));
 const schemaFileSet = new Set(schemaFiles.map(normalized));
 
+// What tests share (tests/, a double of the server under testing/) reads no field in production:
+// counted, it could hide a dead field from --strict, and a word in a test helper's comment changed the page.
 const sourceFiles = SOURCE_ROOTS.flatMap((root) => walk(root, (path) => {
   const normalizedPath = normalized(path);
   return /\.(ts|vue|mjs)$/.test(normalizedPath)
     && !normalizedPath.endsWith(".test.ts")
+    && !/\/(tests|testing)\//.test(normalizedPath)
     && !schemaFileSet.has(normalizedPath);
 }));
 const sourceContents = sourceFiles.map((path) => ({ path: normalized(path), text: readFileSync(path, "utf8") }));

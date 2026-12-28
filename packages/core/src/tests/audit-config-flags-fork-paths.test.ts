@@ -63,8 +63,13 @@ describe("audit-config-flags: a fork's own read sites", () => {
     put("packages/web/src/extensions/acme/Panel.vue", "<template>{{ cfg.gammaFlag }}</template>\n");
     // The underscore template ships with upstream: its read sites are upstream's.
     put("packages/core/src/extensions/_example/index.ts", "export const c = (cfg: any) => cfg.betaFlag;\n");
-    // Tests are not read sites.
+    // Tests are not read sites, nor is what they share: a helper beside them, a double of the server.
     put("packages/core/src/extensions/acme-desk/tests/x.test.ts", "cfg.gammaFlag;\n");
+    put("packages/core/src/tests/support/fixture.ts", "// alphaFlag, in a word of a comment\nexport const d = { betaFlag: \"x\" };\n");
+    put("packages/core/src/extensions/acme-desk/tests/support/desk.ts", "cfg.alphaFlag;\n");
+    put("packages/web/src/testing/double.ts", "cfg.gammaFlag;\n");
+    // A name that only begins like one is production code.
+    put("packages/core/src/tests-runner/run.ts", "cfg.betaFlag;\n");
   });
 
   afterAll(() => {
@@ -79,7 +84,7 @@ describe("audit-config-flags: a fork's own read sites", () => {
       forkReadSites: ["packages/core/src/extensions/acme-desk/index.ts"],
     });
     expect(field(registry, "betaFlag")).toEqual({
-      readSites: ["packages/core/src/extensions/_example/index.ts", "packages/core/src/extensions/acme-desk/index.ts"],
+      readSites: ["packages/core/src/extensions/_example/index.ts", "packages/core/src/extensions/acme-desk/index.ts", "packages/core/src/tests-runner/run.ts"],
       forkReadSites: ["packages/core/src/extensions/acme-desk/index.ts"],
     });
     // Read only by the fork: not dead (--strict passed), and all of it the fork's.
