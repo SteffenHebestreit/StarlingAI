@@ -973,6 +973,8 @@ services:
       retries: 5
       start_period: 20s
 
+  # Redis 7 does not start on data Redis 8 has written ("Can't handle RDB format version"): to be able to
+  # go back, copy the volume gc-redis-data before the first start of 8.
   redis:
     image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     restart: unless-stopped
@@ -1033,6 +1035,7 @@ services:
       start_period: 15s
 
   # ── QuestDB (time-series — agent metrics, event timelines, research logs) ──
+  # Its release notes say the same of tables that 10.3 or later has changed: copy the volume first.
   questdb:
     image: questdb/questdb:10.4.0@sha256:0f76204aadafb6ce23a82807a272f219ad56a5685e78d6dbca71ef7478e85d00
     restart: unless-stopped
@@ -1100,7 +1103,11 @@ services:
   seaweedfs:
     image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
     restart: unless-stopped
-    command: ["server", "-s3", "-s3.config=/etc/seaweedfs/s3-config.json", "-dir=/data"]
+    # The image drops from root to the user seaweed before it reads anything, and the file with the generated
+    # key is readable for its owner alone: root's, or whoever ran setup. While still root it is copied for
+    # that user; the copy lives in the container.
+    entrypoint: ["sh", "-c", 'install -o seaweed -g seaweed -m 600 /etc/seaweedfs/s3-config.json /tmp/s3-config.json && exec /entrypoint.sh "$$@"', "sh"]
+    command: ["server", "-s3", "-s3.config=/tmp/s3-config.json", "-dir=/data"]
     volumes:
       - ./docker/seaweedfs/${SAI_SEAWEEDFS_S3_CONFIG_FILE:-s3-config.json}:/etc/seaweedfs/s3-config.json:ro
       - gc-seaweedfs-data:/data

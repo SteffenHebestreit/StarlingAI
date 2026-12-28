@@ -44,7 +44,7 @@ Starting it also hands the gateway its address. `SAI_COMFYUI_URL` (default `http
 | `3d-multiview` | Pixal3D multi-view int8: front, back, left and right pictures to one model. Optional: loads only when named | ~6 GB | MIT |
 | `3d-refine` | Direct3D-V3 int8, its 512 and 1024 stages and their DINOv3 ViT-H encoder: a model and a picture of its front to finer geometry, our template `3d_refine_model_direct3d_v3`. Needs the `3d` set. Optional: loads only when named | ~4.4 GB | MIT; the encoder under the DINOv3 License |
 
-The file names match ComfyUI's official templates, so those templates run unchanged. Direct3D-V3 is the 1.0 release: the 1.1 files in the same repository need ComfyUI code that came after v0.48.0.
+The file names match ComfyUI's official templates, so those templates run unchanged. Direct3D-V3 is the 1.0 release, the one our template was tried with; the same repository also holds 1.1 files.
 
 - `COMFYUI_MODEL_SETS` picks sets by name, comma separated. Empty means every set not marked optional, `none` means nothing.
 - `COMFYUI_FETCH_MODELS=0` turns the download off.

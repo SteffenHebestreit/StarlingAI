@@ -141,6 +141,15 @@ describe("compose and git agree with it about the file", () => {
     expect(mounts).toEqual([`- ./${SEAWEEDFS_CONFIG_DIR}/\${${S3_CONFIG_FILE_VARIABLE}:-${SHIPPED_S3_CONFIG}}:/etc/seaweedfs/s3-config.json:ro`]);
   });
 
+  // SeaweedFS from 4.x on reads it as a user of its own: "permission denied" and a restart loop where
+  // root ran setup, seen with the pinned image.
+  it("compose has the file copied for the user SeaweedFS runs as, and passes the copy", () => {
+    const service = read("docker-compose.yml").replaceAll("\r\n", "\n").split(/\n(?=  [a-z][\w-]*:\n)/).find((block) => block.startsWith("  seaweedfs:"))!;
+    const [, copy] = /install -o seaweed -g seaweed -m 600 \/etc\/seaweedfs\/s3-config\.json (\S+) && exec \/entrypoint\.sh "\$\$@"/.exec(service) ?? [];
+    expect(copy).toBe("/tmp/s3-config.json");
+    expect(service).toContain(`"-s3.config=${copy}"`);
+  });
+
   it("the committed file holds the dev default the base file's SAI_S3_* defaults name, and no other key", () => {
     // From git's index, not from disk: a checkout an older setup wrote its key into is not wrong until it is staged.
     const committed = execFileSync("git", ["show", `:${SHIPPED}`], { cwd: root, encoding: "utf8" });

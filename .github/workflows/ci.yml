@@ -30,7 +30,7 @@ jobs:
     # in-process fallback; only the scoped integration step below points at this.
     services:
       redis:
-        image: redis:7-alpine
+        image: redis:8-alpine
         ports:
           - 6379:6379
         options: >-

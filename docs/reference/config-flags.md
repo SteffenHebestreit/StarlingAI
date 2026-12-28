@@ -223,7 +223,7 @@ Every public schema field, where it is declared, and how many production files r
 | `guidanceScale` | packages/core/src/config/schemas/multimodal.ts:118 | 7 |
 | `guildIds` | packages/core/src/config/schemas/channels.ts:42 | 6 |
 | `harnessLab` | packages/core/src/config/schema.ts:1754 | 2 |
-| `headers` | packages/core/src/config/schema.ts:942 | 127 |
+| `headers` | packages/core/src/config/schema.ts:942 | 128 |
 | `helmBinary` | packages/core/src/config/schema.ts:1326 | 1 |
 | `hideAccessSecrets` | packages/core/src/config/schema.ts:1458 | 1 |
 | `hint` | packages/core/src/config/schema.ts:1806 | 56 |
@@ -356,7 +356,7 @@ Every public schema field, where it is declared, and how many production files r
 | `name` | packages/core/src/config/schema.ts:2394 | 551 |
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:119 | 8 |
-| `network` | packages/core/src/config/schema.ts:923 | 65 |
+| `network` | packages/core/src/config/schema.ts:923 | 66 |
 | `node` | packages/core/src/config/schema.ts:1300 | 328 |
 | `normalizeDelegationToEnglish` | packages/core/src/config/schemas/orchestration.ts:631 | 3 |
 | `notes` | packages/core/src/config/schema.ts:1033 | 86 |
@@ -376,7 +376,7 @@ Every public schema field, where it is declared, and how many production files r
 | `pageTimeoutMs` | packages/core/src/config/schemas/retrieval.ts:202 | 1 |
 | `params` | packages/core/src/config/schema.ts:1583 | 67 |
 | `parseParams` | packages/core/src/config/schema.ts:1660 | 4 |
-| `password` | packages/core/src/config/schema.ts:1027 | 59 |
+| `password` | packages/core/src/config/schema.ts:1027 | 60 |
 | `passwordHash` | packages/core/src/config/schema.ts:537 | 5 |
 | `passwordSelector` | packages/core/src/config/schema.ts:1031 | 5 |
 | `path` | packages/core/src/config/schemas/decisions.ts:130 | 386 |

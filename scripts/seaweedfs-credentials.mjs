@@ -22,7 +22,8 @@ export const SHIPPED_S3_CONFIG = "s3-config.json";
 export const LOCAL_S3_CONFIG = "s3-config.local.json";
 /** The .env variable naming the file of SEAWEEDFS_CONFIG_DIR that compose binds. */
 export const S3_CONFIG_FILE_VARIABLE = "SAI_SEAWEEDFS_S3_CONFIG_FILE";
-/** Readable for its owner alone, as .env. The SeaweedFS image runs as root, so it reads the file. */
+/** Readable for its owner alone, as .env. The container's start copies it for the user SeaweedFS runs as
+ *  (docker-compose.yml, service seaweedfs). */
 const KEY_FILE_MODE = 0o600;
 
 /** SeaweedFS's -s3.config for one identity with these keys. */
