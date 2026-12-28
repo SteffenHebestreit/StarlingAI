@@ -1,0 +1,50 @@
+import { createPinia, setActivePinia } from "pinia";
+import { beforeEach, describe, expect, it } from "vitest";
+import { createSSRApp } from "vue";
+import { createMemoryHistory, createRouter } from "vue-router";
+import { renderToString } from "vue/server-renderer";
+import { useGatewayStore } from "@/stores/gateway";
+import { useNotificationStore } from "@/stores/notifications";
+import StageNotices from "./StageNotices.vue";
+
+const page = { template: "<div />" };
+let pinia: ReturnType<typeof createPinia>;
+beforeEach(() => { pinia = createPinia(); setActivePinia(pinia); });
+
+async function draw(): Promise<string> {
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: page }, { path: "/jobs", component: page }] });
+  return renderToString(createSSRApp(StageNotices, { language: "de" }).use(pinia).use(router));
+}
+
+describe("what the page tells beside the stage", () => {
+  it("is nothing where there is nothing to tell", async () => {
+    expect(await draw()).not.toContain("st-notice");
+  });
+
+  it("is a notice as text, the latest three, with a way to what it is about", async () => {
+    const notices = useNotificationStore();
+    for (const at of [1, 2, 3, 4]) notices.pushLocalNotification({ id: `n${at}`, title: `Hinweis ${at}`, message: "<b>zu spät</b>", sticky: true });
+    notices.pushLocalNotification({ id: "n4", title: "Freigabe", message: "wartet", sessionId: "other", targetPath: "/", sticky: true });
+    const html = await draw();
+    expect(html.match(/role="status"/g)).toHaveLength(3);
+    expect(html).toContain("&lt;b&gt;zu spät&lt;/b&gt;");
+    expect(html).not.toContain("Hinweis 1");
+    expect(html.match(/Öffnen/g)).toHaveLength(1);
+  });
+
+  it("offers no way to the conversation that is on the page", async () => {
+    const gateway = useGatewayStore();
+    gateway.currentSessionId = "here";
+    useNotificationStore().pushLocalNotification({ title: "Frage", message: "wartet", sessionId: "here", targetPath: "/", sticky: true });
+    expect(await draw()).not.toContain("Öffnen");
+  });
+
+  it("is also that no model answers, or that the account may not", async () => {
+    const gateway = useGatewayStore();
+    gateway.modelUnreachable = true;
+    expect(await draw()).toContain("kein Modell erreichbar");
+    gateway.modelUnreachable = false;
+    gateway.accessDenied = true;
+    expect(await draw()).toContain("keinen Zugang");
+  });
+});

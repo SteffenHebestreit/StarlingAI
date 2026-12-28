@@ -22,6 +22,7 @@
 .st-asked { margin: 0 0 0.35rem; color: var(--st-dim); font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-caption { margin: 0; max-width: 36em; font-size: clamp(1.15rem, 1.6vw, 1.45rem); line-height: 1.4; color: #f3fafb; }
 .st-say--status .st-caption { color: var(--st-dim); }
+.st-unread { margin: 0.35rem 0 0; color: #f0a59f; font-size: 0.85rem; }
 .st-empty { margin: auto; color: #5f7f89; }
 
 .st-stage { flex: 1 1 0; min-height: 14rem; display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); }
@@ -57,6 +58,13 @@
 .st-table td { padding: 0.45rem 0.8rem 0.45rem 0; border-top: 1px solid #14303a; vertical-align: top; overflow-wrap: anywhere; }
 .st-table .st-number { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .st-table .st-number:not(:last-child) { padding-right: 2.5rem; }
+
+.st-notices { position: absolute; z-index: 6; top: 3.2rem; right: 1.4rem; display: grid; gap: 0.6rem; width: min(22rem, calc(100% - 2.8rem)); }
+.st-notice { margin: 0; padding: 0.7rem 0.95rem; border: 1px solid var(--st-line); border-left: 3px solid var(--st-accent); border-radius: 0.6rem; background: var(--st-card); font-size: 0.85rem; box-shadow: 0 0.8rem 2rem #0008; overflow-wrap: anywhere; }
+.st-notice p { margin: 0.2rem 0 0.4rem; max-height: 9rem; overflow-y: auto; white-space: pre-line; }
+.st-notice--warn { border-left-color: var(--st-ask); }
+.st-notice--error { border-left-color: #b4554d; }
+.st-notice--success { border-left-color: #58d68d; }
 
 .st-work { margin: 0; padding: 0; list-style: none; }
 .st-work__item { display: grid; grid-template-columns: 1.4rem minmax(0, 1fr) auto; gap: 0.3rem; padding: 0.45rem 0; border-top: 1px solid #14303a; }

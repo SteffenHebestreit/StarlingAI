@@ -24,10 +24,12 @@ export interface StageSurface {
   rows?: string[][];
   /** How many rows or characters there were when not all of them are here. */
   cutFrom?: number;
+  /** How many columns there were when not all of them are here. */
+  columnsCutFrom?: number;
   to?: string;
   subject?: string;
-  /** The tool whose result this is, unchanged. Absent: the assistant wrote it. */
-  source?: { tool: string; agent?: string };
+  /** The tool whose result this is, unchanged. `written`: a specialist's own words. Absent: the assistant wrote it. */
+  source?: { tool: string; agent?: string; written?: true };
 }
 
 /** A surface and when it was last shown or changed. */
@@ -71,7 +73,8 @@ const cells = (value: unknown): string[] => (Array.isArray(value) ? value.map((c
 export function readSurface(value: unknown): StageSurface | null {
   if (!value || typeof value !== "object") return null;
   const data = value as Record<string, unknown>;
-  const id = str(data["id"]);
+  // As the stage numbers them (core agent/stage.ts). It goes into the person's own words, with a click on a draft.
+  const id = /^s\d+$/.exec(str(data["id"]) ?? "")?.[0];
   const kind = KINDS.find((known) => known === data["kind"]);
   if (!id || !kind) return null;
   const text = str(data["text"]);
@@ -81,6 +84,7 @@ export function readSurface(value: unknown): StageSurface | null {
   const tool = str(source?.["tool"]);
   const agent = str(source?.["agent"]);
   const cutFrom = data["cutFrom"];
+  const columnsCutFrom = data["columnsCutFrom"];
   const to = str(data["to"]);
   const subject = str(data["subject"]);
   return {
@@ -88,9 +92,10 @@ export function readSurface(value: unknown): StageSurface | null {
     ...(text !== undefined ? { text } : {}),
     ...(rows ? { rows, columns: cells(data["columns"]) } : {}),
     ...(typeof cutFrom === "number" ? { cutFrom } : {}),
+    ...(typeof columnsCutFrom === "number" ? { columnsCutFrom } : {}),
     ...(to ? { to } : {}),
     ...(subject ? { subject } : {}),
-    ...(tool ? { source: { tool, ...(agent ? { agent } : {}) } } : {}),
+    ...(tool ? { source: { tool, ...(agent ? { agent } : {}), ...(source?.["written"] === true ? { written: true as const } : {}) } } : {}),
   };
 }
 

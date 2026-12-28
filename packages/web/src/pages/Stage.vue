@@ -18,6 +18,8 @@
       </span>
     </header>
 
+    <StageNotices :language="lang" />
+
     <!-- She stands on an interface of one's own; StarlingAI's own face is the orb, which takes her place where there is no avatar. -->
     <aside class="st-figure">
       <AvatarCanvas :ai-state="figure" :label="stageText.figure(lang)">
@@ -37,6 +39,10 @@
           <p class="st-caption">
             {{ caption }}
             <button v-if="scene.more && !gateway.isLoading" type="button" class="st-link" @click="transcriptOpen = true">{{ stageText.wholeAnswer(lang) }}</button>
+          </p>
+          <p v-for="message in unread" :key="message.id" class="st-unread">
+            {{ stageText.unread(lang) }}{{ message.content }}
+            <button type="button" class="st-link" :title="chatText.resendTitle(lang)" @click="gateway.resendSteer(message.id)">{{ chatText.resend(lang) }}</button>
           </p>
         </div>
 
@@ -131,8 +137,8 @@
         <li v-for="message in said" :key="message.id" :class="`st-said--${message.role}`">
           <small>{{ message.role === "user" ? stageText.you(lang) : stageText.figure(lang) }} · {{ timeOf(message.timestamp) }}</small>
           <p v-if="message.role === 'user'">{{ message.content }}</p>
-          <!-- eslint-disable-next-line vue/no-v-html -- sanitized in composables/markdown.ts -->
-          <div v-else class="prose prose-invert" v-html="memoizedRenderMarkdown(message.id, message.content)" />
+          <!-- eslint-disable-next-line vue/no-v-html -- sanitized in stage/answerMarkup.ts -->
+          <div v-else class="prose prose-invert" v-html="answerHtml(message.id, message.content)" />
         </li>
       </ol>
     </aside>
@@ -146,6 +152,8 @@
       :language="lang"
       @close="gateway.closeUserInputForm()"
     />
+    <!-- What waits for a person outside of this conversation: a job's approval, a browser that needs help. -->
+    <OperatorRequestsDock v-if="gateway.connected" />
   </div>
 </template>
 
@@ -160,13 +168,13 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import AvatarCanvas from "@/components/AvatarCanvas.vue";
 import ImageSettingsModal from "@/components/input/ImageSettingsModal.vue";
 import UserInputCard from "@/components/input/UserInputCard.vue";
+import OperatorRequestsDock from "@/components/OperatorRequestsDock.vue";
 import OrbCanvas from "@/components/OrbCanvas.vue";
 import { sanitizeAssistantMessageContent } from "@/composables/assistantContent";
 import { useAnswerDraft, useCardAnswer } from "@/composables/cardAnswer";
 import { browserLanguage, chatText } from "@/composables/chatText";
 import { canObserveComputerSession } from "@/composables/computerSessions";
 import { readImageSettingsPayload } from "@/composables/imageSettings";
-import { memoizedRenderMarkdown } from "@/composables/markdown";
 import { forbiddenReason } from "@/composables/rpcErrors";
 import { STREAMING_ID, turnBubbles } from "@/composables/turnSegments";
 import { stepsFor } from "@/composables/turnSteps";
@@ -174,10 +182,12 @@ import { useEscapeToClose } from "@/composables/useEscapeToClose";
 import { formatCountdown } from "@/composables/userInputs";
 import { useNow } from "@/composables/useNow";
 import { useVoice } from "@/speech/useVoice";
+import { answerHtml } from "@/stage/answerMarkup";
 import ApprovalCard from "@/stage/ApprovalCard.vue";
 import QuestionCard from "@/stage/QuestionCard.vue";
 import ScreenCard from "@/stage/ScreenCard.vue";
 import { arrange, figureState, stageScene, workBoard, type ShownSurface, type StageSurface } from "@/stage/stageModel";
+import StageNotices from "@/stage/StageNotices.vue";
 import { stageText } from "@/stage/stageText";
 import SurfaceCard from "@/stage/SurfaceCard.vue";
 import WorkBoard from "@/stage/WorkBoard.vue";
@@ -210,6 +220,8 @@ const caption = computed(() => {
   return scene.value.asked ? "" : stageText.greeting(lang);
 });
 const said = computed(() => gateway.messages.filter(({ id, role, progress, content }) => role !== "system" && !progress && id !== STREAMING_ID && content.trim() !== ""));
+/** Written into a turn that ended before it read them. They stay in the conversation, and are offered to be sent again. */
+const unread = computed(() => gateway.messages.filter(({ steer }) => steer?.state === "undelivered"));
 
 // ── What stands where ───────────────────────────────────────────────────────
 const focus = ref<string | null>(null);
@@ -256,7 +268,11 @@ const { ready: approvalReady, answer: giveApproval } = useCardAnswer(() => gatew
 const { ready: questionReady, answer: giveAnswer } = useCardAnswer(() => gateway.pendingInputRequest?.inputId, tellNotSent);
 async function approve(approved: boolean): Promise<void> {
   const approval = gateway.pendingApproval;
-  if (approval) await giveApproval(() => gateway.respondApproval(approval.approvalId, approved));
+  if (!approval) return;
+  note.value = "";
+  const taken = await giveApproval(() => gateway.respondApproval(approval.approvalId, approved));
+  // One that was over is gone from here, and told as a notice.
+  if (taken === false && gateway.pendingApproval?.approvalId === approval.approvalId) note.value = stageText.notTaken(lang);
 }
 const { text: answerText, take: takeAnswer } = useAnswerDraft(
   () => gateway.pendingInputRequest, () => gateway.openQuestions,
@@ -282,6 +298,10 @@ function addToDraft(text: string): void {
   draft.value = [draft.value.trim(), text.trim()].filter(Boolean).join(" ");
 }
 
+/** Words that did not go out, back where they can be sent again; not over what has been typed since. */
+function putBack(words: string): void {
+  if (!draft.value.trim()) draft.value = words;
+}
 /** Sends words as an ordinary message, or into the running turn. False when they did not get there. */
 async function send(words: string): Promise<boolean> {
   note.value = "";
@@ -293,6 +313,8 @@ async function send(words: string): Promise<boolean> {
       return true;
     }
     const state = await gateway.steerRunningTurn(words, { spoken });
+    // Nothing went out. What the turn did not take is in the conversation, and must not come back here as well.
+    if (state === null) putBack(words);
     if (state === "undelivered") note.value = chatText.steerUndelivered(lang);
     else if (state === "held") note.value = chatText.steerHeld(lang);
     else if (state === "queued") note.value = chatText.steerQueued(lang);
@@ -300,6 +322,7 @@ async function send(words: string): Promise<boolean> {
   } catch (error) {
     const noAccess = forbiddenReason(reasonOf(error));
     note.value = noAccess === null ? chatText.notSent(lang, reasonOf(error)) : chatText.noAccess(lang, noAccess);
+    putBack(words);
     return false;
   }
 }
@@ -307,15 +330,16 @@ async function submit(): Promise<void> {
   const words = draft.value.trim();
   if (!words) return;
   draft.value = "";
-  if (!await send(words) && !draft.value) draft.value = words;
+  await send(words);
 }
-const nameOf = (surface: StageSurface): string => surface.title || stageText.kind(lang, surface.kind);
+/** Before what is being typed already: that is most likely the change itself. */
 async function changeDraft(surface: StageSurface): Promise<void> {
-  draft.value = stageText.changeWords(lang, surface.id, nameOf(surface));
+  const words = stageText.changeWords(lang, surface.id);
+  if (!draft.value.startsWith(words)) draft.value = words + draft.value.trimStart();
   await nextTick();
   field.value?.focus();
 }
-const sendDraft = (surface: StageSurface): Promise<boolean> => send(stageText.sendWords(lang, surface.id, nameOf(surface)));
+const sendDraft = (surface: StageSurface): Promise<boolean> => send(stageText.sendWords(lang, surface.id));
 
 const stopping = ref(false);
 async function stop(): Promise<void> {

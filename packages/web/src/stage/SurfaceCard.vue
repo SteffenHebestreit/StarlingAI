@@ -24,9 +24,8 @@
       </dl>
       <div class="st-card__body st-text" tabindex="0">{{ surface.text }}</div>
     </template>
-    <!-- The assistant's own answer, drawn as the chat draws it. -->
-    <!-- eslint-disable-next-line vue/no-v-html -- sanitized in composables/markdown.ts -->
-    <div v-else-if="surface.kind === 'answer'" class="st-card__body st-text st-answer prose prose-invert" tabindex="0" v-html="answerHtml" />
+    <!-- eslint-disable-next-line vue/no-v-html -- sanitized in answerMarkup.ts -->
+    <div v-else-if="surface.kind === 'answer'" class="st-card__body st-text st-answer prose prose-invert" tabindex="0" v-html="answerHtml(surface.id, surface.text ?? '')" />
     <div v-else class="st-card__body st-text" tabindex="0">{{ surface.text }}</div>
 
     <footer class="st-card__foot">
@@ -46,8 +45,8 @@
 /** One surface of the stage (stageModel.ts), large or beside the large one. */
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { writeClipboard } from "@/composables/clipboard";
-import { memoizedRenderMarkdown } from "@/composables/markdown";
 import type { TurnLanguage } from "@/composables/turnText";
+import { answerHtml } from "./answerMarkup";
 import { figureColumns, type StageSurface } from "./stageModel";
 import { stageText } from "./stageText";
 
@@ -63,11 +62,15 @@ const props = defineProps<{
 const emit = defineEmits<{ open: []; change: []; send: [] }>();
 
 const title = computed(() => props.surface.title || stageText.kind(props.language, props.surface.kind));
-const answerHtml = computed(() => (props.surface.kind === "answer" ? memoizedRenderMarkdown(props.surface.id, props.surface.text ?? "") : ""));
 const cut = computed(() => {
-  const { cutFrom, kind, rows } = props.surface;
+  const { cutFrom, columnsCutFrom, kind, rows, columns } = props.surface;
+  if (kind === "table") {
+    return [
+      ...(cutFrom ? [stageText.firstRows(props.language, rows?.length ?? 0, cutFrom)] : []),
+      ...(columnsCutFrom ? [stageText.firstColumns(props.language, columns?.length || (rows?.[0]?.length ?? 0), columnsCutFrom)] : []),
+    ].join(" · ");
+  }
   if (!cutFrom) return "";
-  if (kind === "table") return stageText.firstRows(props.language, rows?.length ?? 0, cutFrom);
   return kind === "output" ? stageText.lastPart(props.language) : stageText.firstPart(props.language);
 });
 const figures = computed(() => figureColumns(props.surface.rows ?? []));

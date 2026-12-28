@@ -33,12 +33,14 @@ export const stageText = {
   talk: (l: TurnLanguage) => pick(l, "Talk", "Sprechen"),
   endTalk: (l: TurnLanguage) => pick(l, "End talk", "Gespräch beenden"),
   kind: (l: TurnLanguage, kind: StageSurface["kind"]) => KIND_NAMES[l][kind],
-  /** Where a surface comes from: a tool's own result, or the assistant's words. */
+  /** Where a surface comes from: a tool's own result, a specialist's words, or the assistant's. */
   from: (l: TurnLanguage, { source, kind }: Pick<StageSurface, "source" | "kind">) => {
+    if (source?.written) return source.agent ? pick(l, "Written by ", "Geschrieben von ") + agentLabel(source.agent) : pick(l, "Written by specialists", "Von Spezialisten geschrieben");
     if (source) return pick(l, "Taken from: ", "Übernommen aus: ") + toolLabel(source.tool, l) + (source.agent ? ` · ${agentLabel(source.agent)}` : "");
     return kind === "answer" ? "" : pick(l, "Written by the assistant", "Von der KI geschrieben");
   },
   firstRows: (l: TurnLanguage, shown: number, all: number) => pick(l, `The first ${shown} of ${all} rows`, `Die ersten ${shown} von ${all} Zeilen`),
+  firstColumns: (l: TurnLanguage, shown: number, all: number) => pick(l, `${shown} of ${all} columns`, `${shown} von ${all} Spalten`),
   lastPart: (l: TurnLanguage) => pick(l, "Only the end of it", "Nur das Ende davon"),
   firstPart: (l: TurnLanguage) => pick(l, "Only the beginning of it", "Nur der Anfang davon"),
   to: (l: TurnLanguage) => pick(l, "To", "An"),
@@ -48,9 +50,15 @@ export const stageText = {
   copyFailed: (l: TurnLanguage) => pick(l, "Copy failed", "Kopieren fehlgeschlagen"),
   change: (l: TurnLanguage) => pick(l, "Change…", "Ändern …"),
   sendDraft: (l: TurnLanguage) => pick(l, "Send like this", "So senden"),
-  /** What the person says with a click on a draft: an ordinary message, so sending is asked for as ever. */
-  changeWords: (l: TurnLanguage, id: string, title: string) => pick(l, `Change the draft "${title}" (${id}): `, `Ändere den Entwurf „${title}“ (${id}): `),
-  sendWords: (l: TurnLanguage, id: string, title: string) => pick(l, `Send the draft "${title}" (${id}) as it is.`, `Sende den Entwurf „${title}“ (${id}) so ab.`),
+  /** What the person says with a click on a draft: an ordinary message, so sending is asked for as ever.
+   *  Its title is the assistant's, and stays out of words that count as the person's own. */
+  changeWords: (l: TurnLanguage, id: string) => pick(l, `Change the draft ${id}: `, `Ändere den Entwurf ${id}: `),
+  sendWords: (l: TurnLanguage, id: string) => pick(l, `Send the draft ${id} as it is.`, `Sende den Entwurf ${id} so ab.`),
+  notTaken: (l: TurnLanguage) => pick(l, "Your answer was not taken. Look at the card once more.", "Deine Antwort wurde nicht angenommen. Sieh dir die Karte noch einmal an."),
+  unread: (l: TurnLanguage) => pick(l, "Did not get through: ", "Nicht angekommen: "),
+  openNotice: (l: TurnLanguage) => pick(l, "Open", "Öffnen"),
+  modelUnreachable: (l: TurnLanguage) => pick(l, "No model can be reached at the moment, so there will be no answer.", "Gerade ist kein Modell erreichbar, deshalb kommt keine Antwort."),
+  accessDenied: (l: TurnLanguage) => pick(l, "This account has no access to live conversations.", "Dieses Konto hat keinen Zugang zu laufenden Gesprächen."),
   work: (l: TurnLanguage) => pick(l, "Working on it", "In Arbeit"),
   workStatus: (l: TurnLanguage, status: WorkItem["status"]) => ({
     running: pick(l, "running", "läuft"), done: pick(l, "done", "fertig"), failed: pick(l, "failed", "fehlgeschlagen"),

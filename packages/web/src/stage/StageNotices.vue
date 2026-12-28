@@ -1,0 +1,50 @@
+<template>
+  <div v-if="gateway.modelUnreachable || gateway.accessDenied || latest.length > 0" class="st-notices">
+    <p v-if="gateway.modelUnreachable" class="st-notice st-notice--warn" role="alert">{{ stageText.modelUnreachable(language) }}</p>
+    <p v-if="gateway.accessDenied" class="st-notice st-notice--warn" role="alert">
+      {{ stageText.accessDenied(language) }} <RouterLink to="/" class="st-link">{{ stageText.toDashboard(language) }}</RouterLink>
+    </p>
+    <section v-for="item in latest" :key="item.id" class="st-notice" :class="`st-notice--${item.level}`" role="status">
+      <strong>{{ item.title }}</strong>
+      <p>{{ item.message }}</p>
+      <div class="st-card__actions">
+        <button v-if="item.action" type="button" class="st-link" @click="run(item)">{{ item.action.label }}</button>
+        <button v-else-if="item.sessionId && item.sessionId !== gateway.currentSessionId" type="button" class="st-link" @click="open(item)">{{ stageText.openNotice(language) }}</button>
+        <RouterLink v-else-if="item.targetPath && item.targetPath !== '/'" :to="item.targetPath" class="st-link">{{ stageText.openNotice(language) }}</RouterLink>
+        <button type="button" class="st-link" @click="notifications.dismiss(item.id)">{{ chatText.dismiss(language) }}</button>
+      </div>
+    </section>
+  </div>
+</template>
+
+<script setup lang="ts">
+/**
+ * What the dashboard tells in its toasts and banners. A bare page has none of them (App.vue), and an
+ * approval that was over when it was clicked, or one that waits in another conversation, is told nowhere else.
+ */
+import { computed } from "vue";
+import { useRouter } from "vue-router";
+import { chatText } from "@/composables/chatText";
+import type { TurnLanguage } from "@/composables/turnText";
+import { useGatewayStore } from "@/stores/gateway";
+import { useNotificationStore, type BrowserNotificationItem } from "@/stores/notifications";
+import { stageText } from "./stageText";
+
+defineProps<{ language: TurnLanguage }>();
+const gateway = useGatewayStore();
+const notifications = useNotificationStore();
+const router = useRouter();
+/** As many as fit beside the stage; the next one comes up when one of them goes. */
+const latest = computed(() => notifications.items.slice(0, 3));
+
+function run(item: BrowserNotificationItem): void {
+  notifications.dismiss(item.id);
+  item.action?.run();
+}
+/** The conversation a notice is about, on this page. One that is gone opens in the list, which says so. */
+async function open(item: BrowserNotificationItem): Promise<void> {
+  const sessionId = item.sessionId!;
+  notifications.dismiss(item.id);
+  await gateway.switchSession(sessionId).catch(() => router.push({ path: "/sessions", query: { sessionId } }));
+}
+</script>

@@ -27,6 +27,12 @@ describe("a surface on the page", () => {
     const taken = await draw({ kind: "table", rows: [["a"], ["b"]], cutFrom: 90, source: { tool: "mail_search", agent: "mail_agent" } });
     expect(taken).toContain("Übernommen aus: ");
     expect(taken).toMatch(/2[^<]*90/);
+    const written = { tool: "delegate_to_agent", agent: "mail_agent", written: true } as const;
+    const report = await draw({ kind: "output", text: "x", source: written });
+    expect(report).toContain("Geschrieben von ");
+    expect(report).not.toContain("Übernommen aus");
+    expect(await draw({ kind: "output", text: "x", source: { ...written, agent: undefined } })).toContain("Von Spezialisten geschrieben");
+    expect(await draw({ kind: "table", rows: [["a", "b"]], columns: ["1", "2"], columnsCutFrom: 20 })).toContain("2 von 20 Spalten");
   });
 
   it("lets a draft be sent only while it stands there, no turn runs, and it says to whom", async () => {
