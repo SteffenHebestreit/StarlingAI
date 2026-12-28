@@ -171,12 +171,30 @@ describe("signature reuse on a turn directed to an agent", () => {
       const { runWithRequestContext } = await import("../runtime/request-context.js");
       const stage = new Stage();
       const write = (text: string) => stage.put({ kind: "draft", title: "Termin", to: "ada@example.org", text }, "st1");
-      const send = (ctx: ToolContext, task = SEND) => runWithRequestContext({ agentName: "main", stage, stageResults: stage.results }, () => run({ agentName: "code_analyst", task }, ctx));
+      const send = (ctx: ToolContext, task = SEND, context?: string) => runWithRequestContext({ agentName: "main", stage, stageResults: stage.results }, () => run({ agentName: "code_analyst", task, ...(context ? { context } : {}) }, ctx));
       const turn = (minute: number, tasks: SwarmState["tasks"] = {}): ToolContext =>
         ({ sessionId: "s-stage", workspacePath: tempDir, swarmState: { ...freshSwarmState(), startedAt: `2026-12-28T10:0${minute}:00.000Z`, tasks: structuredClone(tasks) } });
       write("Hallo Ada, bis Montag.");
-      return { write, send, turn };
+      const show = (title: string) => stage.put({ kind: "statement", title, text: `${title}.` });
+      const retitle = (title: string) => stage.put({ kind: "draft", title, to: "ada@example.org", text: "Hallo Ada, bis Montag." }, "st1");
+      return { write, send, turn, show, retitle };
     };
+
+    // A mail went out twice: what stood beside the draft was part of what told the task from another.
+    it("is the same one whatever else is shown meanwhile, and with the draft's text beside it", async () => {
+      for (const task of [SEND, "Send the approved draft to ada@example.org as it is."]) {
+        const { send, turn, show, retitle } = await onStage();
+        const ctx = turn(0);
+        const before = ran().length;
+        await send(ctx, task);
+        show("Gesendet");
+        expect((await send(ctx, task)).metadata, task).toMatchObject({ reused: true });
+        retitle("Gesendet an Ada");
+        await send(ctx, task);
+        await send(ctx, task, "The text: Hallo Ada, bis Montag.");
+        expect(ran().length - before, task).toBe(1);
+      }
+    }, 30_000);
 
     it("is another one with a changed draft, and the same one with the same draft", async () => {
       const { write, send, turn } = await onStage();

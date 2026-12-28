@@ -140,7 +140,7 @@ export function stageScene(messages: readonly StageMessage[], live = ""): StageS
     }
     const said = message.id === LIVE ? live : message.content;
     if (!said.trim()) continue;
-    const opening = spokenOpening(said);
+    const opening = spokenOpening(said, { notes: true });
     caption = opening.text;
     more = opening.rest;
     // Still being written, or the turn went on after it: whether it stays this long is not known yet.

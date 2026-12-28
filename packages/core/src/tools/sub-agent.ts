@@ -750,10 +750,10 @@ function buildCalculationSignature(request: Pick<DelegationRequest, "task" | "co
   return `${CALCULATOR_AGENT}::${hash([request.task, request.context ?? "", dependsOn, ctx.swarmState?.startedAt ?? "", known])}`;
 }
 
-/** What a task is handed of the stage, for its signature; like a calculation's result, one worked out with it does not outlive its turn. */
+/** What of the stage a task is about, for its signature; like a calculation's result, one worked out with it does not outlive its turn. */
 function shownSignature(request: Pick<DelegationRequest, "task" | "context">, ctx: ToolContext): string {
-  const shown = shownForTask(request.task, request.context, ctx.turnUserWords);
-  return shown && `::shown:${createHash("sha256").update(`${ctx.swarmState?.startedAt ?? ""}\n${shown}`).digest("hex")}`;
+  const { about } = shownForTask(request.task, request.context, ctx.turnUserWords);
+  return about && `::shown:${createHash("sha256").update(`${ctx.swarmState?.startedAt ?? ""}\n${about}`).digest("hex")}`;
 }
 
 function findReusableSwarmTask(ctx: ToolContext, signatures: readonly string[], requiredAgent?: string): SwarmTaskState | undefined {

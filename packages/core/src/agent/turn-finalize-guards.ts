@@ -289,6 +289,18 @@ export function answerReferencedFileExists(session: Pick<AgentSession, "getWorks
  * the person wrote in (localizedFixedText); file paths as the workspace names them.
  */
 export function repairedArtifactsNote(repaired: readonly string[], unrepaired: readonly string[]): string | null {
+  const { de, en } = repairedArtifactsSaid(repaired, unrepaired);
+  if (de.length === 0) return null;
+  return localizedFixedText({ de: `Hinweis: ${de.join(" ")}`, en: `Note: ${en.join(" ")}` });
+}
+
+/** The same beside a stage (citation-honesty.ts notedBeside): all of it is for the caption, what is still broken last. */
+export function repairedArtifactsBeside(repaired: readonly string[], unrepaired: readonly string[]): { de: string; en: string } {
+  const { de, en } = repairedArtifactsSaid(repaired, unrepaired);
+  return { de: `⚠️ **${de.join(" ")}**`, en: `⚠️ **${en.join(" ")}**` };
+}
+
+function repairedArtifactsSaid(repaired: readonly string[], unrepaired: readonly string[]): { de: string[]; en: string[] } {
   const de: string[] = [];
   const en: string[] = [];
   if (repaired.length > 0) {
@@ -309,8 +321,7 @@ export function repairedArtifactsNote(repaired: readonly string[], unrepaired: r
       ? `${files} is still incomplete or broken; the automatic repair did not fix it.`
       : `${files} are still incomplete or broken; the automatic repair did not fix them.`);
   }
-  if (de.length === 0) return null;
-  return localizedFixedText({ de: `Hinweis: ${de.join(" ")}`, en: `Note: ${en.join(" ")}` });
+  return { de, en };
 }
 
 /**
@@ -983,7 +994,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
             && artifactFingerprint(resolvePath(workspacePath, file)) !== before.get(file));
           const unrepaired = faultyArtifacts.filter((file) => faulty.has(file));
           const note = repairedArtifactsNote(repaired, unrepaired);
-          if (note) finalResponse = `${finalResponse.trimEnd()}\n\n${note}`;
+          if (note) finalResponse = notedBeside(finalResponse, repairedArtifactsBeside(repaired, unrepaired), userMessage) ?? `${finalResponse.trimEnd()}\n\n${note}`;
           if (repaired.length > 0) guardrailEvents.push({ type: "guardrail_flagged", details: "final_qa_corrective_build_repaired_artifact" });
           logAudit("guardrail_flagged", {
             type: "final_qa_corrective_build_repair_checked",
@@ -1190,7 +1201,10 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
   } else if (verification.status === "repaired") {
     guardrailEvents.push({ type: "guardrail_flagged", details: "artifact_verification_repaired" });
   } else if (verification.status === "unverifiable" && verification.failures) {
-    finalResponse += buildUnverifiableCaveat(verification.failures);
+    finalResponse = notedBeside(finalResponse, {
+      de: `⚠️ **Die Datei ließ sich nicht prüfen.** ${verification.failures} Öffne sie bitte und sieh nach, ob sie so ist, wie du sie erwartest.`,
+      en: `⚠️ **The file could not be checked.** ${verification.failures} Please open it to confirm it is what you expect.`,
+    }, userMessage) ?? finalResponse + buildUnverifiableCaveat(verification.failures);
     guardrailEvents.push({ type: "guardrail_flagged", details: "artifact_verification_unverifiable" });
   }
 

@@ -38,6 +38,11 @@ describe("the conversation on the stage", () => {
     expect(scene.shown).toMatchObject([{ id: "st1", title: "Mails", at: new Date(2_000 + (clock - 2) * 1_000) }]);
   });
 
+  it("says what a check noted on the answer, however much of that is only shown", () => {
+    const noted = `${LONG}\n\n⚠️ **Die Prüfung hat diese Antwort beanstandet.** „Es gibt drei.“`;
+    expect(stageScene([asks("Wie komme ich hin?"), message("assistant", noted)]).caption).toBe("Es gibt zwei Wege. Die Prüfung hat diese Antwort beanstandet.");
+  });
+
   it("makes room for something new, and keeps the rest when one of it is only changed", () => {
     const first = [asks("Mails und Pakete?"), message("assistant", "Hier.", { toolCalls: shows(table("st1"), table("st2")) })];
     const changed = [...first, asks("Sortiert?"), message("assistant", "Sortiert.", { toolCalls: shows(table("st1", "Sortiert")) })];

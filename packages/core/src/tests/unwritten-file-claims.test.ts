@@ -210,7 +210,7 @@ describe("the terminal guards on a turn whose write failed", () => {
 
     it("notes a file that was not saved after the reply, in its language", async () => {
       expect(await beside(turnCtx(FALSE_REPLY, [REFUSAL])))
-        .toBe(`${FALSE_REPLY}\n\n⚠️ **Nicht gespeichert: \`${TARGET}\`.** Das Schreiben ist fehlgeschlagen, und die Datei existiert nicht.`);
+        .toBe(`${FALSE_REPLY}\n\n⚠️ **Nicht gespeichert: abhaengigkeiten.md.** Das Schreiben ist fehlgeschlagen, und die Datei existiert nicht.`);
     });
 
     it("notes a file that is broken after the reply, in its language", async () => {
@@ -221,6 +221,15 @@ describe("the terminal guards on a turn whose write failed", () => {
       expect((await beside(ctx as never)).startsWith(`${reply}\n\n⚠️ **Die Datei hat die automatische Prüfung nicht bestanden.** `)).toBe(true);
       // A chat has its own words for it.
       expect(await applyTerminalResponseGuards(ctx as never)).toContain("⚠️ **Automated file check failed.**");
+    });
+
+    it("notes a file nobody could check after the reply, in its language", async () => {
+      Object.assign(getConfig().orchestration, { verifyArtifacts: true, verifyArtifactsRepair: false });
+      writeFileSync(join(workspace, "generated", "plan.dwg"), "binary-ish content", "utf8");
+      const reply = "Der Plan der Werkstatt ist fertig und liegt für dich bereit.";
+      const ctx = { ...turnCtx(reply, []), collectTurnArtifactAttachments: () => [{ relativePath: "generated/plan.dwg", filename: "plan.dwg" }] };
+      expect((await beside(ctx as never)).startsWith(`${reply}\n\n⚠️ **Die Datei ließ sich nicht prüfen.** `)).toBe(true);
+      expect(await applyTerminalResponseGuards(ctx as never)).toContain("ℹ️ **Note:**");
     });
   });
 

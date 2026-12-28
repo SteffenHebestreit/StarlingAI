@@ -204,6 +204,12 @@ describe("the completion gate's corrective build, on a turn that answered and le
     expect(added).toContain(LEDGER);
     expect(added).not.toMatch(/nachträglich repariert|repaired since/);
     expect(ctx.guardrailEvents).toEqual([]);
+
+    // Beside a stage as a note, whose first sentence is part of the caption (agent/stage.ts).
+    buildRan = false;
+    const { Stage } = await import("../agent/stage.js");
+    const caption = await runWithRequestContext({ agentName: "main", stage: new Stage() }, () => applyTerminalResponseGuards(ctx as never));
+    expect(caption).toBe(`${BRIEF}\n\n⚠️ **${LEDGER} ist weiterhin unvollständig oder fehlerhaft; die automatische Reparatur hat das nicht behoben.**`);
   }, 60_000);
 
   it("claims no repair for a file the build did not change, when the first verdict was a timeout", async () => {

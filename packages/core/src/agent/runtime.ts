@@ -7542,8 +7542,8 @@ async function runDeliverableConsistencyGate(
  * Only `completed` and `partial` tasks are carried forward. `failed`, `running`,
  * `pending`, and `blocked` tasks are dropped so they can be re-attempted cleanly.
  *
- * After a turn in which a person was asked to approve something, the tasks are carried without their
- * signatures, so none answers for a new one (tools/sub-agent.ts findReusableSwarmTask, which reads the
+ * After a turn that used a tool a person has to approve (asked for or approved beforehand: `sql_query`
+ * is one, too, and then costs a second look), the tasks are carried without their signatures, so none answers for a new one (tools/sub-agent.ts findReusableSwarmTask, which reads the
  * start of a task alone). What was sent or declined then is no result of today's request: "send it"
  * asked again, or with a changed text, was answered with the "Sent" of the time before.
  */

@@ -384,6 +384,12 @@ function opensLayout(line: string, next: string | undefined): boolean {
 /** A check's note after an answer (core agent/citation-honesty.ts noteAfter): what it says first is a sentence in bold. */
 const CHECK_NOTE = /^⚠\uFE0F?\s*\*\*([^\n]+?[.!?])\*\*/u;
 
+/** What a note says first. A word or two in bold ("**Achtung!**", which is the assistant's own) says nothing without the sentence after it. */
+function saidOfNote(note: string): string {
+  const lead = toSpeakableText(CHECK_NOTE.exec(note)![1]!);
+  return lead.split(/\s+/).length > 2 ? lead : leadSentences(toSpeakableText(note));
+}
+
 /** An answer without the notes that end it, and those notes. */
 function withoutNotes(markdown: string): { answer: string; notes: string[] } {
   const paragraphs = markdown.replace(/\r\n?/g, "\n").trim().split(/\n{2,}/);
@@ -394,16 +400,19 @@ function withoutNotes(markdown: string): { answer: string; notes: string[] } {
 
 /**
  * The opening of an answer as it is read aloud: the paragraphs before its first heading, list,
- * table, code block or rule, up to a few sentences, and then what a check noted on it, in its first
- * sentence. Empty when the answer opens with one of those. `rest` says that the screen shows more than
- * is read.
+ * table, code block or rule, up to a few sentences. Empty when the answer opens with one of those.
+ * `rest` says that the screen shows more than is read.
+ *
+ * `notes`: for a caption (stage/stageModel.ts), which is all a person sees of an answer at first. What a
+ * check noted at the end of it follows, in its first sentence. In a chat the note stands above the
+ * answer, and a warning at its end is the assistant's own.
  */
 export function spokenOpening(
   markdown: string,
-  limits: { maxChars?: number; maxSentences?: number } = {},
+  limits: { maxChars?: number; maxSentences?: number; notes?: boolean } = {},
 ): { text: string; rest: boolean } {
-  const { answer, notes } = withoutNotes(markdown);
-  const said = notes.map((note) => toSpeakableText(CHECK_NOTE.exec(note)![1]!)).join(" ");
+  const { answer, notes } = limits.notes ? withoutNotes(markdown) : { answer: markdown, notes: [] };
+  const said = notes.map(saidOfNote).join(" ");
   const opening = openingOf(answer, Math.max(1, (limits.maxChars ?? 420) - said.length), Math.max(1, (limits.maxSentences ?? 4) - notes.length));
   return {
     text: [opening.text, said].filter(Boolean).join(" "),

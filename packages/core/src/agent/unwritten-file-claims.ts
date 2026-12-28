@@ -122,9 +122,9 @@ export function namedUnwrittenFiles(answer: string, targets: readonly string[], 
   });
 }
 
-/** The same beside a stage (citation-honesty.ts notedBeside). */
+/** The same beside a stage (citation-honesty.ts notedBeside). By their names, and not as code: the caption and the voice leave long code out. */
 export function unwrittenFilesBeside(files: readonly string[]): { de: string; en: string } {
-  const list = files.map((file) => `\`${file}\``).join(", ");
+  const list = files.map((file) => file.split("/").pop() || file).join(", ");
   return {
     de: `⚠️ **Nicht gespeichert: ${list}.** Das Schreiben ist fehlgeschlagen, und die Datei existiert nicht.`,
     en: `⚠️ **Not saved: ${list}.** Writing it failed, and the file does not exist.`,
