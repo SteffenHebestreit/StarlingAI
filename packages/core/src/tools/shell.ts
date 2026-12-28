@@ -4,12 +4,13 @@
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import { posix } from "node:path";
 import { promisify } from "node:util";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import { callerSandboxMounts, sandboxMappedRoot, toSandboxCommand, toSandboxPath } from "./workspace-mount.js";
 import { assertSafeDockerRunArgs, ownImageFlags } from "./docker-safety.js";
-import { isSensitiveWorkspacePath } from "./filesystem.js";
+import { isInstallationSettingsPath, isSecretPath, isSensitiveWorkspacePath } from "./filesystem.js";
 import { resolveLiteralWorkspacePath, resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "./workspace-path.js";
 import { producedSince, snapshotSandboxWritableFiles } from "./sandbox-produced-files.js";
 
@@ -51,7 +52,7 @@ registerTool({
     if (!workdir) {
       return { success: false, output: "", error: "workdir must stay within /workspace" };
     }
-    const sensitiveReference = findSensitiveWorkspaceReference(command);
+    const sensitiveReference = findSensitiveWorkspaceReference(command, workdir, ctx.workspacePath);
     if (sensitiveReference) {
       return { success: false, output: "", error: `Command references protected workspace data: ${sensitiveReference}` };
     }
@@ -164,19 +165,34 @@ function printedChars(output: string): number {
  *
  * Rather than hand-roll a second denylist (which drifts from the file tools and
  * mis-anchors on `./`, subdirs, and shell metacharacters), split the command
- * into path-like tokens and test each against the SAME isSensitiveWorkspacePath
- * the file tools use — so the two guards stay in sync and `.env.example` (the
- * public template that helper deliberately allows) is never falsely blocked.
+ * into path-like tokens and test each against the SAME rules the file tools use
+ * — so the two guards stay in sync and `.env.example` (the public template they
+ * deliberately allow) is never falsely blocked. What is refused by its place in
+ * the workspace is looked for from the folder the command is in at that point:
+ * `settings.local.json` is a shard at the root and a project's file in generated/app.
  * It is still string-level, not a shell parser, so variable indirection
  * (`X=.env; cat $X`) or script *contents* are out of scope — the mount policy
  * is the deeper backstop. Returns the offending path, not a regex source.
  */
-function findSensitiveWorkspaceReference(command: string): string | null {
-  const tokens = command.split(/[\s'"=|;&<>()`]+/);
-  for (const token of tokens) {
-    if (isSensitiveCommandToken(token)) return normalizeCommandToken(token);
+export function findSensitiveWorkspaceReference(command: string, workdir: string, workspaceRoot: string): string | null {
+  let folder = workdir;
+  for (const part of command.split(/[|;&\n]+/)) {
+    for (const token of part.split(/[\s'"=<>()`]+/)) {
+      if (!RUNTIME_ENV_ACCESSOR.test(normalizeCommandToken(token)) && isSensitiveReference(token, folder, workspaceRoot)) return normalizeCommandToken(token);
+    }
+    const into = /^[\s({]*cd\s+["']?([^\s"')]+)/.exec(part)?.[1];
+    if (into) folder = posix.resolve(folder, into);
   }
   return null;
+}
+
+/** Whether `path`, named in the sandbox folder `folder`, is one the file tools refuse. */
+function isSensitiveReference(path: string, folder: string, workspaceRoot: string): boolean {
+  const named = normalizeCommandToken(path);
+  if (named.length === 0) return false;
+  if (isSecretPath(named)) return true;
+  const place = posix.relative(SANDBOX_ROOT, posix.resolve(folder, path.replace(/\\/g, "/")));
+  return !place.startsWith("../") && isInstallationSettingsPath(place, workspaceRoot);
 }
 
 /** Strip a `/workspace/` prefix, `./` segments and leading slashes so the token
@@ -194,10 +210,8 @@ function normalizeCommandToken(token: string): string {
  *  not a path. Only the bare accessor is exempt; `config/process.env` is still a file. */
 const RUNTIME_ENV_ACCESSOR = /^(?:process|import\.meta|Deno|Bun)\.env$/;
 
-function isSensitiveCommandToken(token: string): boolean {
-  const rel = normalizeCommandToken(token);
-  return rel.length > 0 && !RUNTIME_ENV_ACCESSOR.test(rel) && isSensitiveWorkspacePath(rel);
-}
+/** Where the workspace is mounted in the sandbox. */
+const SANDBOX_ROOT = "/workspace";
 
 function normalizeWorkdir(workdir: string): string | null {
   const trimmed = workdir.trim() || "/workspace";
@@ -284,15 +298,15 @@ registerTool({
     if (!scriptPath || scriptPath.includes("..")) {
       return { success: false, output: "", error: "Invalid script path" };
     }
-    if (isSensitiveWorkspacePath(scriptPath)) {
+    if (isSensitiveWorkspacePath(scriptPath, ctx.workspacePath)) {
       return { success: false, output: "", error: "Script path references protected workspace data" };
     }
     // Also reject protected paths passed as arguments (e.g. a generic `cat.sh`
     // invoked with `/workspace/.env`). Script *contents* can still reach any
     // mounted path — the mount policy is the deeper backstop there.
-    const sensitiveArg = scriptArgs.map(normalizeCommandToken).find((arg) => arg.length > 0 && isSensitiveWorkspacePath(arg));
+    const sensitiveArg = scriptArgs.find((arg) => isSensitiveReference(arg, SANDBOX_ROOT, ctx.workspacePath));
     if (sensitiveArg) {
-      return { success: false, output: "", error: `Script argument references protected workspace data: ${sensitiveArg}` };
+      return { success: false, output: "", error: `Script argument references protected workspace data: ${normalizeCommandToken(sensitiveArg)}` };
     }
 
     // Determine interpreter from extension

@@ -1,5 +1,5 @@
 import { readdirSync, statSync, lstatSync, existsSync } from "node:fs";
-import { basename, resolve, extname, join, relative } from "node:path";
+import { basename, dirname, resolve, extname, join, relative } from "node:path";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import { logAudit } from "../audit/logger.js";
@@ -16,6 +16,7 @@ import {
   withContainedWorkspaceFile,
   type OpenContainedFile,
 } from "./workspace-containment.js";
+import { NON_CONFIG_WORKSPACE_ZONES, USERS_SUBDIR } from "./workspace-zones.js";
 import { UNFINISHED_STUB_MARKER } from "../agent/sub-agent-prompt-guidance.js";
 import { buildArtifactTextPreview } from "./artifact-preview.js";
 import { OFFICE_TEXT_EXTENSIONS, officeDocumentText } from "./office-document-text.js";
@@ -152,6 +153,36 @@ const SENSITIVE_READ_PATTERNS: RegExp[] = [
   /(^|\/)\.jwt_secret$/,
 ];
 
+// Settings of this installation that hold credentials, by their place below the workspace: what the
+// dashboard saved, where it is not told to keep that elsewhere. The others lie in the workspace only
+// where that is the whole repository, as with one config file named on its own (SAI_CONFIG_PATH without
+// SAI_WORKSPACE_CONFIG_PATH): the mail accounts, the object store's key and the compiled config.
+const SETTINGS_FILE_PATTERNS: RegExp[] = [
+  /^runtime\/runtime\.overrides\.json$/,
+  /^config\/mail\/accounts(\.json|\.d(\/.*)?)$/,
+  /^docker\/seaweedfs(\/|$)/,
+  compiledConfigPattern([PRODUCT.configFileName, "starlingai.json"]),
+];
+
+/**
+ * Whether a workspace path is one of those, or a local shard (`zz-own.local.jsonc`,
+ * `agents/01-setup.local.jsonc`): git ignores them because they may hold an installation's own keys.
+ * Where no shard is read from, such a name is a file of the user's own: in the working zones
+ * (generated/, uploads/, …), and anywhere below an account's own root (users/<segment>).
+ */
+export function isInstallationSettingsPath(relativePath: string, workspaceRoot?: string): boolean {
+  if (workspaceRoot !== undefined && basename(dirname(workspaceRoot)) === USERS_SUBDIR) return false;
+  const place = comparablePath(relativePath).replace(/^workspace\//, "");
+  if (SETTINGS_FILE_PATTERNS.some((re) => re.test(place))) return true;
+  return /\.local\.jsonc?$/.test(place) && !(place.includes("/") && NON_CONFIG_WORKSPACE_ZONES.has(place.slice(0, place.indexOf("/"))));
+}
+
+/** The compiled config, at the root or beside a package started on its own. */
+function compiledConfigPattern(names: readonly string[]): RegExp {
+  const escaped = [...new Set(names.map((name) => name.toLowerCase()))].map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(`^(?:packages/[^/]+/)?(?:${escaped.join("|")})$`);
+}
+
 // Dotenv files at ANY depth and under any name shape (security finding S1, 2026-10-05).
 // The pattern used to be root-only `^\.env(\..+)?$`, so `prod.env`, `docker/staging.env` and
 // `packages/x/.env` were ordinary readable files — workspace_search returned the contents of
@@ -172,8 +203,15 @@ const DOTENV_TEMPLATE = /(^|\/)(\.env\.(example|sample|template|dist)|(example|s
  *  Matched case-INSENSITIVELY: the repo is bind-mounted from Windows/macOS hosts whose
  *  Docker Desktop mounts are case-insensitive, so `.ENV` resolves to the real `.env` —
  *  a case-sensitive denylist would wave it straight through. */
-export function isSensitiveWorkspacePath(relativePath: string): boolean {
-  const rel = relativePath.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+export function isSensitiveWorkspacePath(relativePath: string, workspaceRoot?: string): boolean {
+  return isSecretPath(relativePath) || isInstallationSettingsPath(relativePath, workspaceRoot);
+}
+
+const comparablePath = (path: string): string => path.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+
+/** The part of it that a path says of itself, wherever it lies: dotenv files, .git, the state directory. */
+export function isSecretPath(path: string): boolean {
+  const rel = comparablePath(path);
   // NTFS alternate data streams: `.env::$DATA` opens `.env` itself on a Windows host.
   if (process.platform === "win32" && rel.includes(":")) return true;
   if (pathHasStateDirSegment(rel)) return true;
@@ -188,13 +226,13 @@ export function guardPath(path: string, workspacePath: string): { safe: boolean;
     // Refuse secrets / VCS internals — on the lexical path AND, when the target exists,
     // its realpath, so a planted symlink (e.g. generated/notes.txt -> ../.env) can't
     // alias a denied file or escape the workspace under an innocent name.
-    if (isSensitiveWorkspacePath(relative(workspacePath, resolved))) {
+    if (isSensitiveWorkspacePath(relative(workspacePath, resolved), workspacePath)) {
       return { safe: false, resolved };
     }
     // The resolver above held the path to its zone through any link (containedWorkspaceRealPath);
     // where it really leads must not be a denied file either.
     const real = containedWorkspaceRealPath(resolved, workspacePath);
-    if (!real || isSensitiveWorkspacePath(relative(real.root, real.real))) {
+    if (!real || isSensitiveWorkspacePath(relative(real.root, real.real), workspacePath)) {
       return { safe: false, resolved };
     }
     return { safe: true, resolved };
@@ -463,7 +501,7 @@ registerTool({
       const bytes = uploaded ?? withContainedWorkspaceFile(
         resolved,
         ctx.workspacePath,
-        { mode: "read", refuse: isSensitiveWorkspacePath },
+        { mode: "read", refuse: (real) => isSensitiveWorkspacePath(real, ctx.workspacePath) },
         (file) => file.read(),
       );
       let content: string;

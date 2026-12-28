@@ -33,28 +33,29 @@ const TEXT_EXTS = new Set([
 ]);
 
 /**
- * True when `abs` is a secret or VCS-internal path as seen from ANY of `roots`.
+ * True when `abs` is a secret or VCS-internal path as seen from the workspace root.
  *
  * Security finding S1 (2026-10-05): this walk never consulted the file tools' denylist, and the
  * gateway mounts the repository root as /workspace, so workspace_search("canary") returned the
- * contents of ".env" and "prod.env". The check runs on the path relative to the search root AND
- * to the workspace root: a search rooted inside a protected directory (a zone under .starlingai/,
- * say) sees entries like "memory/x.json" that only the workspace-relative form names as protected.
+ * contents of ".env" and "prod.env". The check runs on the path relative to the workspace root, not
+ * to the search root: a search rooted inside a protected directory (a zone under .starlingai/, say)
+ * sees entries like "memory/x.json" that only that form names as protected, and one rooted in
+ * generated/ would take a file of the user's own there for one of the installation's settings.
  * Directories are tested too, so a protected tree is never descended at all.
  */
-function isSensitiveUnder(roots: readonly string[], abs: string): boolean {
-  return roots.some((root) => isSensitiveWorkspacePath(relative(root, abs)));
+function isSensitiveUnder(workspaceRoot: string, abs: string): boolean {
+  return isSensitiveWorkspacePath(relative(workspaceRoot, abs), workspaceRoot);
 }
 
-function* walkDir(dir: string, roots: readonly string[], depth = 0): Generator<string> {
+function* walkDir(dir: string, workspaceRoot: string, depth = 0): Generator<string> {
   if (depth > MAX_DEPTH) return;
   let entries;
   try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const entry of entries) {
     const full = join(dir, entry.name);
-    if (isSensitiveUnder(roots, full)) continue;
+    if (isSensitiveUnder(workspaceRoot, full)) continue;
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) yield* walkDir(full, roots, depth + 1);
+      if (!SKIP_DIRS.has(entry.name)) yield* walkDir(full, workspaceRoot, depth + 1);
     } else if (entry.isFile()) {
       const dot = entry.name.lastIndexOf(".");
       if (dot >= 0 && TEXT_EXTS.has(entry.name.slice(dot))) yield full;
@@ -78,9 +79,8 @@ export interface WorkspaceSearchMatch {
  */
 export function searchWorkspace(workspacePath: string, query: string, maxResults: number, workspaceRoot: string = workspacePath): WorkspaceSearchMatch[] {
   const matches: WorkspaceSearchMatch[] = [];
-  const roots = workspaceRoot === workspacePath ? [workspacePath] : [workspacePath, workspaceRoot];
   try {
-    for (const filePath of walkDir(workspacePath, roots)) {
+    for (const filePath of walkDir(workspacePath, workspaceRoot)) {
       if (matches.length >= maxResults) break;
       const snippets = extractSnippets(filePath, query);
       if (snippets.length > 0) matches.push({ file: relative(workspacePath, filePath), snippets });

@@ -83,7 +83,7 @@ export async function callerUploadKey(relativePath: string): Promise<{ key: stri
   }
   // Loaded on use: the denylist lives with the file tools, which this store must not load eagerly.
   const { isSensitiveWorkspacePath } = await import("../tools/filesystem.js");
-  if (isSensitiveWorkspacePath(withinRoot)) throw new UploadPathRefusedError(relativePath, "it names protected workspace data");
+  if (isSensitiveWorkspacePath(withinRoot, root)) throw new UploadPathRefusedError(relativePath, "it names protected workspace data");
   return { key: toKey(sharedRoot, file), file };
 }
 
@@ -121,7 +121,7 @@ async function realFileAllowed(key: string, file: string): Promise<boolean> {
     const realFile = await realpath(file);
     if (!isWithin(realRoot, realFile)) return false;
     const { isSensitiveWorkspacePath } = await import("../tools/filesystem.js");
-    return !isSensitiveWorkspacePath(relative(realRoot, realFile));
+    return !isSensitiveWorkspacePath(relative(realRoot, realFile), realRoot);
   } catch {
     return false;   // missing: nothing to read
   }

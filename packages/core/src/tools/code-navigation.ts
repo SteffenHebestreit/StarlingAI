@@ -113,7 +113,8 @@ function walk(
       if (++seen > MAX_WALK_ENTRIES) { report.stoppedAfter = MAX_WALK_ENTRIES; return report; }
       const abs = join(dir, entry.name);
       const rel = relative(root, abs).split(sep).join("/");
-      if (isSensitiveWorkspacePath(rel) || isSensitiveWorkspacePath(relative(workspaceRoot, abs))) continue;
+      // By its place below the workspace: below the searched folder, generated/app/config/x.local.json was taken for a shard.
+      if (isSensitiveWorkspacePath(relative(workspaceRoot, abs), workspaceRoot)) continue;
       if (entry.isDirectory()) {
         // A directory the caller's glob names (`dist/**`, `**/node_modules/x/*.ts`) is what they
         // asked for; skipping it anyway answered "No files match" for files that were there.

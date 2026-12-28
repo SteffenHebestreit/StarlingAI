@@ -96,7 +96,7 @@ registerTool({
       // lexical path and, when it exists, the realpath (symlink defense).
       let realRel: string | null = null;
       try { realRel = relative(ctx.workspacePath, realpathSync(resolved)); } catch { /* not-yet-existing handled by readFile below */ }
-      if (isSensitiveWorkspacePath(relative(ctx.workspacePath, resolved)) || (realRel !== null && isSensitiveWorkspacePath(realRel))) {
+      if (isSensitiveWorkspacePath(relative(ctx.workspacePath, resolved), ctx.workspacePath) || (realRel !== null && isSensitiveWorkspacePath(realRel, ctx.workspacePath))) {
         return fail(`Refusing to ingest a protected path: ${path}`);
       }
       try {

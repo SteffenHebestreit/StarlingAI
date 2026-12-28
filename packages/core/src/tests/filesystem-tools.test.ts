@@ -489,6 +489,75 @@ describe("filesystem tools — sensitive-path denylist (#9)", () => {
     expect(isSensitiveWorkspacePath("workspace/agents/00-platform.jsonc")).toBe(false);
   });
 
+  // The local shards lie in the workspace, and where the whole repository is the workspace, the mail
+  // accounts, the object store's key and the compiled config lie in it too.
+  it("refuses the installation's settings that may hold credentials", async () => {
+    for (const folder of ["agents", "runtime", "docker/seaweedfs", "config/gateway"]) mkdirSync(join(tempDir, folder), { recursive: true });
+    const files = [
+      "zz-own.local.jsonc", "agents/01-setup.local.jsonc", "runtime/runtime.overrides.json",
+      "docker/seaweedfs/s3-config.local.json", PRODUCT.configFileName, "config/gateway/99-site.local.jsonc",
+    ];
+    for (const file of files) writeFileSync(join(tempDir, file), "synthetic-credential");
+    const { getTool } = await import("../tools/registry.js");
+    const { isSensitiveWorkspacePath } = await import("../tools/filesystem.js");
+    const read = getTool("read_file")!;
+    for (const path of files) {
+      const result = await read.execute({ path }, { sessionId: "s-denylist-config", workspacePath: tempDir });
+      expect(result.success, path).toBe(false);
+      expect(result.output, path).not.toContain("synthetic-");
+    }
+    for (const path of [
+      "docker/seaweedfs/s3-config.json", "DOCKER/SEAWEEDFS/S3-CONFIG.LOCAL.JSON",
+      "starlingai.json", `packages/core/${PRODUCT.configFileName}`,
+      "config/providers/60-x.local.jsonc", "config/x.local.json", "Agents\\01-SETUP.local.jsonc",
+      "workspace/zz-own.local.jsonc", "workspace/runtime/runtime.overrides.json",
+      "config/mail/accounts.json", "config/mail/accounts.d", "config/mail/accounts.d/eval.json",
+    ]) {
+      expect(isSensitiveWorkspacePath(path), path).toBe(true);
+    }
+    // Shards, templates and manifests stay readable, and so does a file of the user's own with such a name.
+    for (const path of [
+      "config/gateway/10-gateway.jsonc", "config/mail/accounts.example.json", "package.json", "packages/core/package.json",
+      "agents/00-platform.jsonc", "uploads/a1/appsettings.local.json", "generated/app/settings.local.json",
+      "users/u1/generated/settings.local.json", "workspace/generated/settings.local.json",
+      "generated/starlingai.json", "docs/starlingai.json.md",
+    ]) {
+      expect(isSensitiveWorkspacePath(path), path).toBe(false);
+    }
+  });
+
+  it("takes such a name for a file of the user's own below an account's root, where no shard is read", async () => {
+    const account = join(tempDir, "users", "u1");
+    mkdirSync(join(account, "myproj"), { recursive: true });
+    writeFileSync(join(account, "myproj", "appsettings.local.json"), "own-setting");
+    writeFileSync(join(account, ".env"), "SAI_JWT_SECRET=supersecret\n");
+    const { getTool } = await import("../tools/registry.js");
+    const read = getTool("read_file")!;
+    const ctx = { sessionId: "s-denylist-account", workspacePath: account };
+    expect((await read.execute({ path: "myproj/appsettings.local.json" }, ctx)).output).toContain("own-setting");
+    expect((await read.execute({ path: ".env" }, ctx)).success).toBe(false);
+  });
+
+  // The guard answers before a sandbox starts; what it lets through is read off the function itself.
+  it("judges a name on a command line from the folder the command is in", async () => {
+    const { findSensitiveWorkspaceReference: find } = await import("../tools/shell.js");
+    const shared = "/repo/workspace";
+    const refused: Array<[string, string?]> = [
+      ["cat zz-own.local.jsonc"], ["cat agents/01-setup.local.jsonc"], ["cat /workspace/zz-own.local.jsonc", "/workspace/generated/app"],
+      ["cat ../../zz-own.local.jsonc", "/workspace/generated/app"], ["cd generated && cd .. && cat zz-own.local.jsonc"], ["cat runtime/runtime.overrides.json"],
+      ["cat .env", "/workspace/generated/app"], ["cat /tmp/x/.env"],
+    ];
+    for (const [command, workdir = "/workspace"] of refused) expect(find(command, workdir, shared), command).not.toBeNull();
+    const allowed: Array<[string, string?]> = [
+      ["cat settings.local.json", "/workspace/generated/app"], ["cd generated/app && cat appsettings.local.json"],
+      ["cd generated/app && echo '*.local.json' >> .gitignore"], ["cat /workspace/generated/app/settings.local.json"],
+      ["cp generated/a.json /tmp/a.local.json"], ["node -e \"console.log(process.env)\""], ["cat .env.example"],
+    ];
+    for (const [command, workdir = "/workspace"] of allowed) expect(find(command, workdir, shared), command).toBeNull();
+    expect(find("cat myproj/x.local.json", "/workspace", "/repo/workspace/users/u1")).toBeNull();
+    expect(find("cat myproj/.env", "/workspace", "/repo/workspace/users/u1")).not.toBeNull();
+  });
+
   it("blocks shell commands and scripts that target protected workspace paths", async () => {
     await import("../tools/shell.js");
     const { getTool } = await import("../tools/registry.js");

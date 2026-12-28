@@ -121,6 +121,27 @@ describe("directory walkers skip protected workspace data", () => {
     }
   });
 
+  it("a search leaves the installation's local settings out, and finds a file of the user's own with such a name", async () => {
+    mkdirSync(join(ws, "agents"), { recursive: true });
+    mkdirSync(join(ws, "generated", "app", "config"), { recursive: true });
+    writeFileSync(join(ws, "agents", "01-setup.local.jsonc"), `{ "apiKey": "${SECRETS.dotenv}" }`);
+    writeFileSync(join(ws, "zz-own.local.jsonc"), `{ "apiKey": "${SECRETS.dotenv}" }`);
+    writeFileSync(join(ws, "generated", "app", "config", "app.local.json"), '{ "canary": "own-setting" }');
+    writeFileSync(join(ws, "generated", "starlingai.json"), '{ "canary": "own-export" }');
+    const { searchWorkspace } = await import("../tools/workspace-search.js");
+    const grep = await tool("grep_files", "../tools/code-navigation.js");
+    // Rooted in the workspace, and below it, where the same file is found.
+    for (const path of [".", "generated", "generated/app"]) {
+      const found = String((await grep.execute({ pattern: "canary", path }, ctx())).output);
+      expect(found, path).toContain("own-setting");
+      expect(found.includes("own-export"), path).toBe(path !== "generated/app");
+      expectNoSecret(found);
+    }
+    const scoped = searchWorkspace(join(ws, "generated"), "canary", 30, ws).map((match) => match.file.replace(/\\/g, "/")).sort();
+    expect(scoped).toEqual(["app/config/app.local.json", "starlingai.json"]);
+    expectNoSecret(JSON.stringify(searchWorkspace(ws, "canary", 30)));
+  });
+
   it("glob_files rooted inside a protected directory lists none of it", async () => {
     const t = await tool("glob_files", "../tools/code-navigation.js");
     const r = await t.execute({ pattern: "**/*", path: PRODUCT.stateDirName }, ctx());
