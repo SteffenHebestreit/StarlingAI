@@ -40,6 +40,23 @@ export function stampBuildRevision(env, git) {
   env[BUILD_DIRTY_ARG] = status === "" ? "false" : "true";
 }
 
+/** Where what goes into the images comes from. */
+const IMAGE_SOURCES = ["packages", "docker", "tutorials", "pnpm-lock.yaml"];
+
+/**
+ * What `sai start` says when it starts images that are older than the checkout, or null. Without --build it
+ * builds only images that are missing, while the configuration is built at every start: after a `git pull` the
+ * old code ran with the new configuration, and nothing said so. Null as well when git does not know the commit.
+ *
+ * @param {string} revision the commit the gateway image is labelled with, or "" without a label
+ * @param {(args: string[]) => string | null} git trimmed stdout, or null when git failed
+ */
+export function oldImagesWarning(revision, git) {
+  if (!COMMIT_SHA.test(revision)) return null;
+  if (!git(["diff", "--name-only", revision, "HEAD", "--", ...IMAGE_SOURCES])) return null;
+  return `The images are older than this checkout: they were built from ${revision.slice(0, 8)}, so the old code runs with the new configuration. Build them anew with: pnpm sai start --build`;
+}
+
 /** What `imageFromInspect` reads: the image's build time and its labels, tab-separated. */
 export const IMAGE_INSPECT_FORMAT = "{{json .Created}}\t{{json .Config.Labels}}";
 

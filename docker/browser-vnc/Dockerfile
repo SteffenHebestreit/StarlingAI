@@ -13,7 +13,7 @@
 # on 0.0.0.0:$CDP_PORT (9222) and (a) rewrites the inbound Host to localhost so
 # Chrome accepts it, and (b) rewrites the webSocketDebuggerUrl in /json responses
 # back to browser-vnc:9222 so the client's follow-up WS connect returns here.
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
     DISPLAY=:1 \

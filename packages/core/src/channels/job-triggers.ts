@@ -34,7 +34,8 @@ function applyTemplate(template: string, params: Record<string, string>): string
 
 export function parseChannelTriggerKeyValuePairs(raw: string): Record<string, string> {
   const params: Record<string, string> = {};
-  for (const match of raw.matchAll(/(\w+)=("(?:[^"\\]|\\.)*"|\S+)/g)) {
+  // From the beginning of a word only: tried from each of its letters, one long word took the square of its length.
+  for (const match of raw.matchAll(/\b(\w+)=("(?:[^"\\]|\\.)*"|\S+)/g)) {
     params[match[1]!] = (match[2] ?? "").replace(/^"|"$/g, "").replace(/\\"/g, '"');
   }
   return params;

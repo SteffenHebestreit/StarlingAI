@@ -40,6 +40,7 @@ vi.mock("imapflow", async () => ({
     }
     async *fetch() { /* no messages */ }
     async logout() {}
+    close() {}
   },
 }));
 

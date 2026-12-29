@@ -12,6 +12,7 @@ const sendDraftMock = vi.fn();
 
 vi.mock("../imap-client.js", () => ({
   MailAccountClient: class {
+    async onOneConnection<T>(work: () => Promise<T>) { return work(); }
     async listMailboxes() {
       return listMailboxesMock();
     }

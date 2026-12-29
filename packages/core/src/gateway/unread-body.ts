@@ -15,6 +15,9 @@
  * cost the reply itself: Node closes the socket right after the reply, a socket closed with unread
  * bytes in it is reset, and the client then often never sees the 401 or 413 that went out just
  * before. The drain gives the reply that time to arrive and still reads no more than the bounds.
+ *
+ * The 405 to a TRACE (./request-method.ts) drops a body within the same bounds before its
+ * connection closes, for the same reason.
  */
 import type { IncomingMessage } from "node:http";
 
@@ -34,31 +37,45 @@ export const UNREAD_BODY_LIMITS: UnreadBodyLimits = { maxBytes: 64 * 1024 * 1024
  */
 export function discardUnreadBody(req: IncomingMessage, limits: UnreadBodyLimits = UNREAD_BODY_LIMITS): void {
   if (req.readableEnded || req.destroyed) return;
+  dropRequestBody(req, limits, (cut) => {
+    if (cut) req.socket.destroySoon();
+  });
+}
+
+/**
+ * Reads the rest of `req`'s body and drops it, within `limits`, and calls `settled` once: with
+ * false when the body has ended, or the request closed before its end; with true when the limits
+ * cut it short, because more than `limits.maxBytes` came or its end did not come within
+ * `limits.timeoutMs`. Bytes that come after that are still dropped, until the socket closes.
+ */
+export function dropRequestBody(req: IncomingMessage, limits: UnreadBodyLimits, settled: (cut: boolean) => void): void {
+  if (req.readableEnded || req.destroyed) {
+    settled(false);
+    return;
+  }
   // The web stream handed to Hono reads through a 'data' listener and pauses the request when its
   // queue is full. Nothing reads that stream any more: without the listener, resume() drops each
   // chunk as it arrives.
   req.removeAllListeners("data");
   let bytes = 0;
-  const stop = () => {
+  const stop = (cut: boolean) => {
     clearTimeout(timer);
     req.off("data", onData);
-    req.off("end", stop);
-    req.off("error", stop);
-    req.off("close", stop);
+    req.off("end", onEndOrClose);
+    req.off("error", onEndOrClose);
+    req.off("close", onEndOrClose);
+    settled(cut);
   };
-  const giveUp = () => {
-    stop();
-    req.socket.destroySoon();
-  };
+  const onEndOrClose = () => stop(false);
   const onData = (chunk: Buffer) => {
     bytes += chunk.length;
-    if (bytes > limits.maxBytes) giveUp();
+    if (bytes > limits.maxBytes) stop(true);
   };
-  const timer = setTimeout(giveUp, limits.timeoutMs);
+  const timer = setTimeout(() => stop(true), limits.timeoutMs);
   timer.unref();
   req.on("data", onData);
-  req.once("end", stop);
-  req.once("error", stop);
-  req.once("close", stop);
+  req.once("end", onEndOrClose);
+  req.once("error", onEndOrClose);
+  req.once("close", onEndOrClose);
   req.resume();
 }

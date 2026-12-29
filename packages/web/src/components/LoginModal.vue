@@ -1,6 +1,6 @@
 <template>
   <div ref="dialogEl"
-       class="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-modal p-4"
+       class="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-modal p-4"
        role="dialog" aria-modal="true" aria-labelledby="login-heading"
        @click.self="onBackdrop">
     <div class="glass-card modal-pop relative w-full max-w-sm p-8 shadow-2xl shadow-purple-500/10">
@@ -23,7 +23,7 @@
           :alt="`${product.name} logo`"
           class="h-20 w-20 mx-auto mb-4 object-contain drop-shadow-[0_14px_34px_rgba(34,211,238,0.2)]"
         />
-        <h1 id="login-heading" class="text-xl font-semibold bg-gradient-to-r from-cyan-300 via-sky-300 to-violet-300 bg-clip-text text-transparent mb-1">
+        <h1 id="login-heading" class="text-xl font-semibold bg-linear-to-r/srgb from-cyan-300 via-sky-300 to-violet-300 bg-clip-text text-transparent mb-1">
           {{ product.name }}
         </h1>
         <p class="text-xs uppercase tracking-[0.18em] text-cyan-200/70 mb-3">- {{ product.tagline }} -</p>
@@ -128,13 +128,13 @@
           </div>
         </template>
 
-        <p v-if="errorMessage" role="alert" class="text-xs text-red-300 -mt-2">
+        <p v-if="errorMessage" role="alert" class="text-xs text-red-300">
           {{ errorMessage }}
         </p>
 
         <button
           type="submit"
-          class="btn-grad w-full py-2.5 rounded-xl text-sm mt-2 disabled:opacity-60"
+          class="btn-grad w-full py-2.5 rounded-xl text-sm disabled:opacity-60"
           :disabled="submitting"
         >
           {{ submitting ? "Connecting…" : "Connect" }}

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
-import { checkChannelIngress, resetChannelIngressForTests } from "../channels/base.js";
+import { checkChannelIngress, countedSendersForTests, resetChannelIngressForTests } from "../channels/base.js";
 import { verifyWhatsappSignature } from "../channels/whatsapp.js";
 import { ChannelSlackSchema } from "../config/schemas/channels.js";
 import { getEffectiveChannelConfig, saveChannelConfig, type StoredChannelConfig } from "../credentials/channels.js";
@@ -14,6 +14,7 @@ vi.mock("../credentials/store.js", async (importOriginal) => ({
 
 describe("channel ingress guards", () => {
   afterEach(() => {
+    vi.useRealTimers();
     resetChannelIngressForTests();
   });
 
@@ -49,6 +50,24 @@ describe("channel ingress guards", () => {
     expect(checkChannelIngress("discord", "U123", config).allowed).toBe(true);
     expect(checkChannelIngress("slack", "U123", config).allowed).toBe(false);
     expect(checkChannelIngress("discord", "U123", config).allowed).toBe(false);
+  });
+
+  it("forgets the senders that have been quiet for the whole window, and no other", () => {
+    vi.useFakeTimers({ now: new Date("2027-01-04T09:00:00Z") });
+    const config = { enabled: true, dmPolicy: "open" as const, allowFrom: [], historyLimit: 50, perSenderRateLimitCount: 1, perSenderRateLimitWindowMs: 60_000 };
+    for (let i = 0; i < 500; i++) checkChannelIngress("email", `somebody-${i}@example.org`, config);
+    // Counted for an hour on this channel.
+    checkChannelIngress("slack", "U123", { ...config, perSenderRateLimitWindowMs: 3_600_000 });
+    expect(countedSendersForTests()).toBe(501);
+
+    vi.advanceTimersByTime(30_000);
+    checkChannelIngress("email", "robin@example.org", config);
+    vi.advanceTimersByTime(30_000);
+    checkChannelIngress("email", "casey@example.org", config);
+    expect(countedSendersForTests()).toBe(3);
+
+    expect(checkChannelIngress("email", "robin@example.org", config).allowed).toBe(false);
+    expect(checkChannelIngress("slack", "U123", { ...config, perSenderRateLimitWindowMs: 3_600_000 }).allowed).toBe(false);
   });
 });
 

@@ -46,10 +46,15 @@ for p in 3001 3002 8765; do
 done
 
 # ── 3. First-run guided setup (inside Docker — no host Node needed) ───────────
-if [ ! -f .env ] || [ ! -f starlingai.json ]; then
+configured=1
+[ -f .env ] || configured=""
+# An .env the setup has not written, copied from .env.example, say, on a machine that never started.
+if [ ! -f starlingai.json ] && [ -r .env ] && ! grep -q '^SAI_MODEL_BACKEND=' .env; then configured=""; fi
+if [ -z "$configured" ]; then
   section "First-run setup"
   echo "Launching the guided setup wizard..."
-  docker run --rm -it -v "$PWD:/work" -w /work node:22-alpine node scripts/setup-wizard.mjs
+  # It asks the model server what it has: on Linux only this option gives it the name of this computer.
+  docker run --rm -it --add-host=host.docker.internal:host-gateway -v "$PWD:/work" -w /work node:26-alpine node scripts/setup-wizard.mjs
   if [ ! -f .env ]; then
     warn "Setup did not complete. Run the launcher again to retry."
     exit 1
@@ -59,14 +64,16 @@ else
 fi
 # On Linux an .env from a setup before v0.54.1 is root's, and nobody else can read it.
 if [ ! -r .env ]; then
-  docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/folder-owner.mjs
+  docker run --rm -v "$PWD:/work" -w /work node:26-alpine node scripts/folder-owner.mjs
 fi
 if [ ! -r .env ]; then
   warn "You cannot read .env: it belongs to another user, and so does this folder. Run this, then start again:  sudo chown \"$(id -un)\" .env"
   exit 1
 fi
 # A service added since the setup needs its token, or it restarts without end.
-docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/internal-tokens.mjs
+docker run --rm -v "$PWD:/work" -w /work node:26-alpine node scripts/internal-tokens.mjs
+# starlingai.json, from config/ and workspace/, on every start: an update brings its configuration along.
+docker run --rm --add-host=host.docker.internal:host-gateway -v "$PWD:/work" -w /work node:26-alpine node scripts/launcher-config.mjs
 
 # ── 4. Compose file stack (Ollama overlay + opt-in RAG/GPU) ───────────────────
 backend="$(sed -n 's/^SAI_MODEL_BACKEND=//p' .env | head -n1 | tr -d '[:space:]')"
@@ -78,9 +85,9 @@ if [ "$backend" = "ollama" ]; then
 fi
 # Document-RAG (engram + reranker) is opt-in — the reranker reserves a GPU, so it
 # is OFF unless SAI_ENABLE_RAG is set. Add the GPU overlay only when a GPU exists.
-rag="$(sed -n 's/^SAI_ENABLE_RAG=//p' .env | head -n1 | tr -d '[:space:]')"
+rag="$(sed -n 's/^SAI_ENABLE_RAG=//p' .env | head -n1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
 case "$rag" in
-  1|true|yes|on|TRUE|Yes|On)
+  1|true|yes|on)
     profile_args+=(--profile rag)
     if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
       compose_files+=(-f docker-compose.gpu.yml); ok "Document-RAG enabled — GPU detected (reranker on GPU)"
@@ -98,6 +105,15 @@ fi
 
 # Host path for sandbox/sub-container bind mounts (mirrors scripts/sai.mjs).
 export SAI_WORKSPACE_MOUNT_SOURCE="$PWD"
+# Inside WSL, Docker Desktop's engine has another name for this folder than its command line
+# (scripts/workspace-mount-warning.mjs).
+if grep -qi microsoft /proc/version 2>/dev/null && [ "$(docker info --format '{{.OperatingSystem}}')" = "Docker Desktop" ]; then
+  export SAI_PROXY_WORKSPACE_SOURCE="$PWD"
+  case "$PWD" in
+    /mnt/[a-z]/*) export SAI_WORKSPACE_MOUNT_SOURCE="/run/desktop/mnt/host/${PWD#/mnt/}" ;;
+    *) warn "This folder is in the file system of WSL ($PWD), and Docker Desktop's engine cannot see it there: every shell command, script, git call and served app fails. Move it to a Windows drive (/mnt/c/...), or install a Docker Engine in WSL and use that." ;;
+  esac
+fi
 # The gateway runs no container with a folder from there (scripts/workspace-mount-warning.mjs).
 case "$PWD/" in
   /etc/*|/root/*|/proc/*|/sys/*|/boot/*|/dev/*)
@@ -109,6 +125,10 @@ section "Building and starting StarlingAI"
 printf "${gray}First run builds the images and can take several minutes. Later starts are fast.${reset}\n"
 # The gateway starts these two itself, on demand, so `up` builds neither.
 docker compose "${compose_files[@]}" --profile build-only build agent-worker sandbox
+# The server for the Blender open on this computer (docs/blender.md) is a third one.
+case "$(sed -n 's/^SAI_BLENDER_DESKTOP=//p' .env | head -n1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on) docker compose "${compose_files[@]}" --profile blender build blender-mcp ;;
+esac
 # profile_args is empty by default, and the Bash macOS ships (3.2) takes an empty list for an unset
 # variable, which `set -u` ends the script at.
 docker compose "${compose_files[@]}" ${profile_args[@]+"${profile_args[@]}"} up -d --build
@@ -129,7 +149,7 @@ if [ -n "$ready" ]; then ok "Gateway is healthy"; else warn "Gateway not healthy
 # ── 7. Open the dashboard (auto-signed-in via a freshly-minted token) ────────
 # Re-mint every start so a returning user is never locked out by an expired token.
 section "Dashboard login"
-token="$(docker run --rm -v "$PWD:/work" -w /work node:22-alpine node scripts/gen-token.mjs --ttl 30d 2>/dev/null | tr -d '[:space:]' || true)"
+token="$(docker run --rm -v "$PWD:/work" -w /work node:26-alpine node scripts/gen-token.mjs --ttl 30d 2>/dev/null | tr -d '[:space:]' || true)"
 url="http://localhost:3001"
 [ -n "$token" ] && url="http://localhost:3001/?token=$token"
 echo "$url"

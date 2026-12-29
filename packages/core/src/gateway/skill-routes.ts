@@ -8,6 +8,8 @@
 import type { Hono } from "hono";
 import { getConfig } from "../config/loader.js";
 import { verifyToken, extractBearerToken } from "./auth.js";
+import { unexpectedErrorAnswer } from "./error-answer.js";
+import type { SkillSupportFileError } from "../skills/store.js";
 
 /** Coerce a JSON body value to a trimmed non-empty string list, or undefined when absent. */
 function toStringArray(v: unknown): string[] | undefined {
@@ -79,7 +81,7 @@ export function registerSkillLibraryRoutes(app: Hono): void {
       }));
       return c.json({ total: records.length, records });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
@@ -167,7 +169,7 @@ export function registerSkillLibraryRoutes(app: Hono): void {
       if (!getSkill(cfg.workspacePath, slug)) return c.json({ error: "Skill not found" }, 404);
       return c.json({ slug, history: listSkillHistory(cfg.workspacePath, slug) });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 
@@ -245,7 +247,8 @@ export function registerSkillLibraryRoutes(app: Hono): void {
       if (!filePath) return c.json({ error: "filePath is required" }, 400);
       return c.json({ slug, filePath, content: readSkillSupportFile(cfg.workspacePath, slug, filePath) });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      if (err instanceof Error && err.name === "SkillSupportFileError") return c.json({ error: err.message }, (err as SkillSupportFileError).missing ? 404 : 400);
+      return unexpectedErrorAnswer(c, err);
     }
   });
 

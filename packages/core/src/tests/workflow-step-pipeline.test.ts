@@ -131,7 +131,8 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function loadModules() {
+/** What a delegation to `agentName` returns where `outputs` names it, and the sourced findings otherwise. */
+async function loadModules(outputs: Readonly<Record<string, string>> = {}) {
   const written = writeTempConfig();
   tempDir = written.tempDir;
   process.env["SAI_CONFIG_PATH"] = written.configPath;
@@ -156,7 +157,7 @@ async function loadModules() {
       delegated.push(agentName);
       return {
         success: true,
-        output: `${agentName} returned the sourced findings: founded 1987, 146 employees, warehouses Nordhafen, Südtal and Westmark.`,
+        output: outputs[agentName] ?? `${agentName} returned the sourced findings: founded 1987, 146 employees, warehouses Nordhafen, Südtal and Westmark.`,
         metadata: { delegationOutcome: "success", delegationSucceeded: true, agentName },
       };
     },
@@ -247,6 +248,22 @@ describe("workflowStepPipeline", () => {
     expect(pipeline.remainingWorkflowStepAgents({ ...base, returned: new Set(["researcher"]), executedDelegations: 5 })).toEqual([]);
     expect(pipeline.remainingWorkflowStepAgents({ ...base, returned: new Set(["researcher"]), lastDelegationSucceeded: false })).toEqual([]);
   });
+
+  it("reads what a call returned: a graph's completed nodes even where another node failed, nothing from a failed delegation", async () => {
+    const { workflowStepAgentsReturnedBy } = (await loadModules()).pipeline;
+    const graph = {
+      completed: ["sources"],
+      failed: ["weigh"],
+      nodeRuns: { sources: { agentName: "researcher" }, weigh: { agentName: "evidence_analyst" } },
+    };
+
+    expect(workflowStepAgentsReturnedBy("run_task_graph", { success: false, metadata: graph }, PIPELINE)).toEqual(["researcher"]);
+    expect(workflowStepAgentsReturnedBy("run_task_graph", { success: true, metadata: { ...graph, completed: ["sources", "weigh"], failed: [] } }, PIPELINE))
+      .toEqual(["researcher", "evidence_analyst"]);
+    expect(workflowStepAgentsReturnedBy("run_task_graph", { success: false }, PIPELINE)).toEqual([]);
+    expect(workflowStepAgentsReturnedBy("delegate_to_agent", { success: true, metadata: { agentName: "researcher" } }, PIPELINE)).toEqual(["researcher"]);
+    expect(workflowStepAgentsReturnedBy("delegate_to_agent", { success: false, metadata: { agentName: "researcher" } }, PIPELINE)).toEqual([]);
+  });
 });
 
 describe("a scene or job step's turn runs the agents its task names, in the task's order", () => {
@@ -266,6 +283,46 @@ describe("a scene or job step's turn runs the agents its task names, in the task
     expect(directives.map(directiveKind)).toEqual(["continue", "continue", "synthesis"]);
     expect(directives[0]).toContain("evidence_analyst, summarizer");
     expect(result.output).toContain("Brief: founded 1987");
+  });
+
+  describe("a report that reads like a question to the user", () => {
+    const report = (agent: string): string => `${agent} weighed the findings. Please confirm whether the brief should name both employee counts; one source says 146, the other 151.`;
+    const askedForTheUser = (): boolean => streamMock.mock.calls.some((call) => (call[0] as LLMMessage[])
+      .some((message) => typeof message.content === "string" && message.content.startsWith("[USER RESPONSE REQUIRED]")));
+    const runScene = async (outputs: Record<string, string>) => {
+      const modules = await loadModules(outputs);
+      const directives = scriptDirectiveFollowingModel("researcher");
+      const result = await modules.registry.getTool("run_workflow")!.execute(
+        { name: "sourced_brief", workflowType: "scene", params: { topic: "service charges" } },
+        { sessionId: "chat-pipeline-cue", workspacePath: modules.workspacePath },
+      );
+      return { result, delegated: modules.delegated, directives };
+    };
+
+    it("does not stop a step whose agents are still due", async () => {
+      const { result, delegated, directives } = await runScene({ evidence_analyst: report("evidence_analyst") });
+      expect(result.success).toBe(true);
+      expect(delegated).toEqual(PIPELINE);
+      expect(directives.map(directiveKind)).toEqual(["continue", "continue", "synthesis"]);
+      expect(askedForTheUser()).toBe(false);
+    });
+
+    it("counts as before once no agent is left", async () => {
+      const { delegated } = await runScene({ summarizer: report("summarizer") });
+      expect(delegated).toEqual(PIPELINE);
+      expect(askedForTheUser()).toBe(true);
+    });
+
+    it("counts as before on a chat turn, which is no step", async () => {
+      const { runtime, session, delegated, workspacePath } = await loadModules({ researcher: report("researcher") });
+      scriptDirectiveFollowingModel("researcher");
+      await runtime.runTurn({
+        session: new session.AgentSession({ channel: "test", workspacePath, systemPrompt: "test" }),
+        userMessage: "Use researcher for the sources, evidence_analyst to weigh them, and summarizer to write the brief.",
+      });
+      expect(delegated).toEqual(["researcher"]);
+      expect(askedForTheUser()).toBe(true);
+    });
   });
 
   it("job: the step's turn does the same", async () => {
@@ -298,7 +355,7 @@ describe("a scene or job step's turn runs the agents its task names, in the task
   // Step turns still get record_plan, and a plan recorded alone runs in the same call
   // (orchestration.planRoundFold). A finished plan does not continue, and the pipeline was consulted
   // only when no plan existed, so a one-step plan of researcher ended the turn as before (review of
-  // 5564404b, 2026-10-09).
+  // a7edfc5f, 2026-10-09).
   it("a plan the step's turn recorded and finished does not end it before the agents named after the plan's", async () => {
     const { registry, delegated, workspacePath } = await loadModules();
     await import("../tools/plan-executor.js");
@@ -474,10 +531,44 @@ describe("a scene or job step's turn that does not delegate unprompted still run
     });
   }
 
+  // A graph with one failed node is no success as a whole, and its completed node was read as nothing.
+  it("is not told to start again after a task graph of which one node completed and another failed", async () => {
+    const { registry, workspacePath } = await loadModules();
+    registry.registerTool({
+      name: "run_task_graph",
+      description: "graph",
+      parameters: { type: "object", properties: {} },
+      execute: async () => ({
+        success: false,
+        output: "sources: founded 1987, 146 employees. weigh: failed.",
+        error: "1 node failed",
+        metadata: {
+          completed: ["sources"], failed: ["weigh"],
+          nodeRuns: { sources: { agentName: "researcher" }, weigh: { agentName: "evidence_analyst" } },
+        },
+      }),
+    });
+    let call = 0;
+    streamMock.mockImplementation(() => {
+      call += 1;
+      return call === 1
+        ? toolCallStream("g1", "run_task_graph", { nodes: [{ id: "sources", agentName: "researcher", task: "Find sources." }, { id: "weigh", agentName: "evidence_analyst", task: "Weigh them." }] })
+        : textStream("Brief: founded 1987, 146 employees.");
+    });
+
+    await registry.getTool("run_workflow")!.execute(
+      { name: "sourced_brief", workflowType: "scene" },
+      { sessionId: "chat-start-graph", workspacePath },
+    );
+
+    expect(messagesOfCall(0).some((message) => contentOf(message).startsWith(START))).toBe(true);
+    expect(messagesOfCall(1).some((message) => contentOf(message).startsWith(START))).toBe(false);
+  });
+
   // verified_research_brief's pipeline opens with document_intake, which its task calls for only "when
   // the request starts from attached material", and its E2E scenario has none and forbids it. A
   // directive that pointed at "the first one" of the list pointed the turn at that agent (review of
-  // b0a5b7ce, 2026-10-11).
+  // baac7e93, 2026-10-11).
   it("a pipeline that opens with an agent the task calls for under a condition: the turn is not pointed at the head of the list", async () => {
     const { registry, workspacePath } = await loadModules();
     scriptDirectiveFollowingModel("researcher", ["document_intake", "researcher", "summarizer"]);

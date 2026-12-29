@@ -759,7 +759,7 @@ registerTool({
         destinationMailbox,
         createDestination: Boolean(args["createDestination"] ?? false),
       }),
-    });
+    }, items.length);
     if (response.status >= 400) {
       return fail(formatMailServiceError(response));
     }
@@ -800,7 +800,7 @@ registerTool({
         items,
         permanent: Boolean(args["permanent"] ?? false),
       }),
-    });
+    }, items.length);
     if (response.status >= 400) {
       return fail(formatMailServiceError(response));
     }

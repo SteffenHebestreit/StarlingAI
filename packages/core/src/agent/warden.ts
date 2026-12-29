@@ -118,8 +118,8 @@ const SELF_IMPROVE_LOOP_THRESHOLD = 3;               // rejections per session
 /** sessionId → hit timestamps */
 const _toolCallsBySession = new Map<string, number[]>();
 
-/** agentName → failure timestamps */
-const _agentFailures = new Map<string, number[]>();
+/** agentName → its failures: when, and the run each came from */
+const _agentFailures = new Map<string, Array<{ ts: number; sessionId?: string }>>();
 
 /** sessionId → suspicious tool issues */
 const _toolIssuesBySession = new Map<string, Array<{ ts: number; issueCode: string; toolName?: string }>>();
@@ -130,8 +130,8 @@ const _blockedAttempts = new Map<string, { agentName: string; count: number }>()
 /** "channel:senderId" → rate-limit hit timestamps */
 const _rateLimitHits = new Map<string, number[]>();
 
-/** "sessionId:agentName" → agent-message timestamps */
-const _agentMessagesBySender = new Map<string, number[]>();
+/** "sessionId:agentName" → the session, and agent-message timestamps */
+const _agentMessagesBySender = new Map<string, { sessionId: string; hits: number[] }>();
 
 /** "sessionId:agentName" → suppression expiry timestamp */
 const _agentMessageSuppression = new Map<string, number>();
@@ -174,9 +174,9 @@ let _alertsEmitted = 0;
 let _wardenInterval: ReturnType<typeof setInterval> | null = null;
 let _unsubscribeAudit: (() => void) | null = null;
 
-/** Ring buffer of the last 200 alerts — queryable by the dashboard. */
+/** Ring buffer of the last 200 alerts — queryable by the dashboard — with the work each is about (AlertScope). */
 const ALERT_RING_SIZE = 200;
-const _alertRing: Array<WardenAlert & { ts: string }> = [];
+const _alertRing: RecentWardenAlert[] = [];
 
 // ── Mid-turn abort registry ───────────────────────────────────────────────────
 // Allows the Warden to abort an in-flight runTurn() when a severe anomaly fires.
@@ -270,6 +270,11 @@ export interface WardenAlert {
   intervention?: InterventionNotice;
 }
 
+/** An alert as the ring keeps it, with the work it is about: what the reader of a listing may see is asked of that. */
+export interface RecentWardenAlert extends AlertScope {
+  alert: WardenAlert & { ts: string };
+}
+
 export function getWardenStats(): { running: boolean; alertsEmitted: number } {
   return { running: _wardenInterval !== null, alertsEmitted: _alertsEmitted };
 }
@@ -345,7 +350,7 @@ export function startWarden(): void {
       const agentName = String(event.data["agentName"] ?? "");
       if (agentName) {
         const failures = _agentFailures.get(agentName) ?? [];
-        failures.push(now);
+        failures.push({ ts: now, ...(event.sessionId ? { sessionId: event.sessionId } : {}) });
         _agentFailures.set(agentName, failures);
       }
     }
@@ -400,9 +405,9 @@ export function startWarden(): void {
       const fromAgent = String(event.data["fromAgent"] ?? "");
       if (fromAgent) {
         const key = `${event.sessionId}:${fromAgent}`;
-        const hits = _agentMessagesBySender.get(key) ?? [];
-        hits.push(now);
-        _agentMessagesBySender.set(key, hits);
+        const sent = _agentMessagesBySender.get(key) ?? { sessionId: event.sessionId, hits: [] };
+        sent.hits.push(now);
+        _agentMessagesBySender.set(key, sent);
       }
     }
 
@@ -456,7 +461,7 @@ export function startWarden(): void {
         `Dynamic tool '${attemptedName}' tried to shadow a Tier-${collidingTier ?? "?"} built-in (${stage}). Hard-blocked; investigate the proposing agent.`,
         "logged",
       );
-      emitAlert(alert);
+      emitAlert(alert, scopeOfSession(event.sessionId));
     }
 
     // ── Computer-use action accumulation ────────────────────────────────────
@@ -522,7 +527,7 @@ export function startWarden(): void {
         `Tool '${toolName}' returned identical output repeatedly in session ${event.sessionId.slice(0, 20)} — loop detected`,
         "logged",
       );
-      emitAlert(alert);
+      emitAlert(alert, scopeOfSession(event.sessionId));
     }
 
     // ── Docker daemon unreachable (mid-session infra failure) ───────────────
@@ -540,7 +545,7 @@ export function startWarden(): void {
         `Docker daemon unreachable while delegating to '${agentName}' (source: ${source})${errorMessage ? `: ${errorMessage}` : ""}`,
         "logged",
       );
-      emitAlert(alert);
+      emitAlert(alert, scopeOfSession(event.sessionId));
     }
 
     // ── Turn SLO breach detection ────────────────────────────────────────────
@@ -598,7 +603,7 @@ export function startWarden(): void {
             `${isSubAgent ? "Sub-agent" : "Orchestrator"} session ${event.sessionId.slice(0, 20)} exceeded ${breachType} SLO: ${breachMs}ms > ${sloUsed}ms budget${dominant ? ` (dominant: ${dominant})` : ""}`,
             "logged",
           );
-          emitAlert(alert);
+          emitAlert(alert, scopeOfSession(event.sessionId));
         }
       }
     }
@@ -689,7 +694,7 @@ function sweepAnomalies(): WardenAlert[] {
         `Session accumulated ${recent.length} tool calls in the last 5 minutes — aborting the runaway turn`,
         "session_emergency_stopped",
       );
-      emitAlert(alert);
+      emitAlert(alert, scopeOfSession(sessionId));
       alerts.push(alert);
       // Reset window so we don't re-fire on the same spike
       _toolCallsBySession.set(sessionId, []);
@@ -713,7 +718,7 @@ function sweepAnomalies(): WardenAlert[] {
         `Session is on a tool-storm trajectory: ${velocityRecent.length} tool calls in the last 60s (hard threshold: ${TOOL_STORM_THRESHOLD}/5min)`,
         "logged",
       );
-      emitAlert(alert);
+      emitAlert(alert, scopeOfSession(sessionId));
       alerts.push(alert);
     }
   }
@@ -739,15 +744,15 @@ function sweepAnomalies(): WardenAlert[] {
         `Session accumulated ${recent.length} suspicious tool failures/returns in the last 2 minutes (${issueSummary})`,
         "logged",
       );
-      emitAlert(alert);
+      emitAlert(alert, scopeOfSession(sessionId));
       alerts.push(alert);
       _toolIssuesBySession.set(sessionId, []);
     }
   }
 
   // 3. Repeated agent failures ─────────────────────────────────────────────────
-  for (const [agentName, timestamps] of _agentFailures) {
-    const recent = timestamps.filter(t => now - t < FAILURE_WINDOW_MS);
+  for (const [agentName, failures] of _agentFailures) {
+    const recent = failures.filter(failure => now - failure.ts < FAILURE_WINDOW_MS);
     if (recent.length === 0) {
       _agentFailures.delete(agentName);
       continue;
@@ -775,7 +780,7 @@ function sweepAnomalies(): WardenAlert[] {
         `Agent '${agentName}' failed ${recent.length} times within 2 minutes — circuit breaker reinforced`,
         "circuit_tripped",
       );
-      emitAlert(alert);
+      emitAlert(alert, scopeOfFailures(agentName, recent));
       alerts.push(alert);
       _agentFailures.delete(agentName);
     }
@@ -801,7 +806,7 @@ function sweepAnomalies(): WardenAlert[] {
         `Sub-agent '${agentName}' attempted ${count} blocked tool calls — circuit breaker reinforced`,
         "circuit_tripped",
       );
-      emitAlert(alert);
+      emitAlert(alert, scopeOfSession(sessionId));
       alerts.push(alert);
       _blockedAttempts.delete(sessionId);
     }
@@ -824,20 +829,20 @@ function sweepAnomalies(): WardenAlert[] {
         `Sender '${key}' hit rate limits ${recent.length} times in 1 minute`,
         "logged",
       );
-      emitAlert(alert);
+      emitAlert(alert, ADMIN_ONLY);
       alerts.push(alert);
       _rateLimitHits.set(key, []);
     }
   }
 
   // 6. Agent message flood ───────────────────────────────────────────────────
-  for (const [key, timestamps] of _agentMessagesBySender) {
-    const recent = timestamps.filter(t => now - t < AGENT_MESSAGE_WINDOW_MS);
+  for (const [key, { sessionId, hits }] of _agentMessagesBySender) {
+    const recent = hits.filter(t => now - t < AGENT_MESSAGE_WINDOW_MS);
     if (recent.length === 0) {
       _agentMessagesBySender.delete(key);
       continue;
     }
-    _agentMessagesBySender.set(key, recent);
+    _agentMessagesBySender.set(key, { sessionId, hits: recent });
 
     if (recent.length >= AGENT_MESSAGE_THRESHOLD) {
       _agentMessageSuppression.set(key, now + AGENT_MESSAGE_SUPPRESSION_MS);
@@ -848,9 +853,9 @@ function sweepAnomalies(): WardenAlert[] {
         `Agent '${key}' sent ${recent.length} direct/broadcast messages in 1 minute — messaging suppressed for 60 seconds`,
         "message_suppressed",
       );
-      emitAlert(alert);
+      emitAlert(alert, scopeOfSession(sessionId));
       alerts.push(alert);
-      _agentMessagesBySender.set(key, []);
+      _agentMessagesBySender.set(key, { sessionId, hits: [] });
       continue;
     }
 
@@ -868,7 +873,7 @@ function sweepAnomalies(): WardenAlert[] {
         `Agent '${key}' is on a flood trajectory: ${velocityRecent.length} messages in the last 20s (hard threshold: ${AGENT_MESSAGE_THRESHOLD}/1min)`,
         "logged",
       );
-      emitAlert(alert);
+      emitAlert(alert, scopeOfSession(sessionId));
       alerts.push(alert);
     }
   }
@@ -890,7 +895,7 @@ function sweepAnomalies(): WardenAlert[] {
         `Session generated ${recent.length} config proposals in 10 minutes — possible self-improvement runaway. Further proposals suspended until operator review.`,
         "logged",
       );
-      emitAlert(alert);
+      emitAlert(alert, scopeOfSession(sessionId));
       alerts.push(alert);
       // Reset window so the alert fires at most once per burst
       _configProposalsBySession.set(sessionId, []);
@@ -914,7 +919,7 @@ function sweepAnomalies(): WardenAlert[] {
         `Session authored ${recent.length} skills in 10 minutes — possible procedural-memory thrashing. Review distilled/recorded skills for quality.`,
         "logged",
       );
-      emitAlert(alert);
+      emitAlert(alert, scopeOfSession(sessionId));
       alerts.push(alert);
       // Reset window so the alert fires at most once per burst.
       _skillAuthoringBySession.set(sessionId, []);
@@ -940,7 +945,7 @@ function sweepAnomalies(): WardenAlert[] {
         `Session has ${recent.length} self-improvement rejections in 30 minutes — possible thrashing or guardrail probing. Investigate proposing agent.`,
         "logged",
       );
-      emitAlert(alert);
+      emitAlert(alert, scopeOfSession(sessionId));
       alerts.push(alert);
       // Reset window so the alert fires at most once per burst
       _selfImproveRejectionsBySession.set(sessionId, []);
@@ -964,7 +969,7 @@ function sweepAnomalies(): WardenAlert[] {
         `Computer session ${csId.slice(0, 20)} switched focus ${recent.length} times in 1 minute`,
         "logged",
       );
-      emitAlert(alert);
+      emitAlert(alert, ADMIN_ONLY);
       alerts.push(alert);
       _computerFocusSwitches.set(csId, []);
     }
@@ -988,7 +993,7 @@ function sweepAnomalies(): WardenAlert[] {
         `Computer session ${csId.slice(0, 20)} produced ${recent.length} clicks in 1 minute — lease auto-approve revoked`,
         "lease_auto_revoked",
       );
-      emitAlert(alert);
+      emitAlert(alert, ADMIN_ONLY);
       alerts.push(alert);
       _computerClicks.set(csId, []);
     }
@@ -1012,7 +1017,7 @@ function sweepAnomalies(): WardenAlert[] {
         `Computer session ${csId.slice(0, 20)} encountered ${recent.length} credential prompts in 5 minutes — session emergency-stopped`,
         "session_emergency_stopped",
       );
-      emitAlert(alert);
+      emitAlert(alert, ADMIN_ONLY);
       alerts.push(alert);
       _computerCredentialPrompts.delete(csId);
     }
@@ -1036,7 +1041,7 @@ function sweepAnomalies(): WardenAlert[] {
         `Computer session ${csId.slice(0, 20)} read clipboard ${recent.length} times in 1 minute — session emergency-stopped`,
         "session_emergency_stopped",
       );
-      emitAlert(alert);
+      emitAlert(alert, ADMIN_ONLY);
       alerts.push(alert);
       _computerClipboardReads.delete(csId);
     }
@@ -1055,7 +1060,7 @@ function sweepAnomalies(): WardenAlert[] {
           `Computer session ${csId.slice(0, 20)} produced ${COMPUTER_STALE_LOOP_THRESHOLD} identical screenshots — agent may be stuck`,
           "logged",
         );
-        emitAlert(alert);
+        emitAlert(alert, ADMIN_ONLY);
         alerts.push(alert);
         _computerScreenshotHashes.set(csId, []);
       }
@@ -1144,10 +1149,39 @@ function maybeAbortSession(alert: WardenAlert): void {
   }
 }
 
-function emitAlert(alert: WardenAlert): void {
+/**
+ * Of which work an alert is: the run it names. An alert that names a session says so here: whoever may
+ * not open the chat is not shown it (GET /api/swarm/health), and its audit line goes as the chat's
+ * other lines do.
+ */
+interface AlertScope {
+  sessionId?: string;
+  /** Of one account's work, and it does not say whose: an admin alone is shown it. */
+  adminOnly?: true;
+}
+
+/** An alert about a sender on a channel, or a computer session, whose chat its events do not name. */
+const ADMIN_ONLY: AlertScope = { adminOnly: true };
+
+/** The scope of an alert about the run `sessionId`. */
+function scopeOfSession(sessionId: string | undefined): AlertScope | undefined {
+  return sessionId ? { sessionId } : undefined;
+}
+
+/**
+ * The scope of an alert about an agent's failures across runs. An agent the deployment configured is
+ * everyone's, and its alert names no run; an ephemeral one is the work's that made it, whose name it
+ * carries: the run it failed in last.
+ */
+function scopeOfFailures(agentName: string, failures: ReadonlyArray<{ sessionId?: string }>): AlertScope | undefined {
+  return agentName.startsWith("ephemeral:") ? scopeOfSession(failures.at(-1)?.sessionId) : undefined;
+}
+
+/** Records and reports an alert. One about a session's work passes its scope (scopeOfSession); one about work of an account it cannot name passes ADMIN_ONLY; one without either is shown to every caller. */
+function emitAlert(alert: WardenAlert, scope?: AlertScope): void {
   _alertsEmitted++;
-  // Push to ring buffer for dashboard queries
-  _alertRing.push({ ...alert, ts: new Date().toISOString() });
+  // Push to ring buffer for dashboard queries, with the work it is about.
+  _alertRing.push({ alert: { ...alert, ts: new Date().toISOString() }, ...scope });
   if (_alertRing.length > ALERT_RING_SIZE) _alertRing.shift();
   logAudit(
     "warden_alert",
@@ -1158,7 +1192,7 @@ function emitAlert(alert: WardenAlert): void {
       action: alert.action,
       intervention: alert.intervention,
     },
-    { severity: alert.severity, channel: "warden" },
+    { severity: alert.severity, channel: "warden", ...(scope?.sessionId ? { sessionId: scope.sessionId } : {}) },
   );
   log[alert.severity]({ alertType: alert.type, subject: alert.subject }, `Warden: ${alert.detail}`);
 
@@ -1175,7 +1209,10 @@ function emitAlert(alert: WardenAlert): void {
   maybeAbortSession(alert);
 }
 
-/** Return recent warden alerts (up to last 200) for the operator dashboard. */
-export function getWardenAlerts(): Array<WardenAlert & { ts: string }> {
+/**
+ * Recent warden alerts (up to the last 200) for the operator dashboard, each with the work it is about.
+ * The route shows a caller those whose session it may open, and those of no account's work.
+ */
+export function getWardenAlerts(): RecentWardenAlert[] {
   return [..._alertRing];
 }

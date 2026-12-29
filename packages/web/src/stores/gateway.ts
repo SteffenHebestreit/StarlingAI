@@ -1026,6 +1026,8 @@ export const useGatewayStore = defineStore("gateway", () => {
   const promptsHere = computed(() => openPrompts.value.filter((prompt) => prompt.sessionId === currentSessionId.value));
   /** The chat page is on screen (pages/Chat.vue sets it): the cards are there and nowhere else. */
   const chatOnScreen = ref(false);
+  /** The page with a stage is on screen (pages/Stage.vue sets it): what is sent asks for an answer made for one. */
+  const stageOnScreen = ref(false);
   const pendingApprovals = computed(() => promptsHere.value.filter((prompt) => prompt.kind === "approval"));
   // The oldest first. The newest took the place of one that was still open, under the person's cursor.
   const pendingApproval = computed(() => pendingApprovals.value[0] ?? null);
@@ -4417,6 +4419,8 @@ export const useGatewayStore = defineStore("gateway", () => {
       ...(enableThinking !== undefined && { enableThinking }),
       // Answered for the ear: the opening of the answer is read aloud (core agent/spoken-turn.ts).
       ...spoken,
+      // Answered in a caption, with the rest on the stage beside it (core agent/stage.ts).
+      ...(stageOnScreen.value ? { stage: true } : {}),
       // A time of day the person names is theirs: the gateway runs in UTC and knows no other.
       ...browserTimeZone(),
     }) as { accepted?: unknown; unreadSteering?: unknown } | undefined;
@@ -5038,6 +5042,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     pendingInputRequest,
     openQuestions,
     chatOnScreen,
+    stageOnScreen,
     pendingIntervention,
     userInputs,
     sessionUserInputs,

@@ -556,6 +556,8 @@ describe("English", () => {
       ["It costs €5-10, €5 – €10 or $5-10k.", "It costs 5 to 10 euros, 5 to 10 euros or $5 thousand to $10 thousand."],
       ["It is €50k, €1 more or €5/month.", "It is 50 thousand euros, 1 euro more or 5 euros per month."],
       ["Plan A costs €5 – 10 km away.", "Plan A costs 5 euros – 10 kilometers away."],
+      ["It costs 500-1000 dollars for 100–1500 people.", "It costs 500 to 1000 dollars for 100 to 1500 people."],
+      ["A phone costs 725-1350 euros.", "A phone costs 725 to 1350 euros."],
     ]);
   });
 
@@ -565,6 +567,10 @@ describe("English", () => {
       "No. I mean it.",
       "Version 2.3 runs at 192.0.2.1 for $19.99.",
       "Call 555-0123 at 15:30.",
+      "The number is 500-1000, or 555-1000 at night.",
+      "She is at 650-1234 or 555-1000 now.",
+      "Try (212) 450-4000, 1 800 500-1000 or 212 750-1200.",
+      "The hotline is 500-1000. Dial 350-1000. Our fax is 450-1000.",
       "Take vitamin C. Moosgrund is north.",
       "They live at 5 Elm Dr. Then turn left.",
       "No. 3 people replied, not 5.",

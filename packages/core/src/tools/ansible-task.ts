@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
+import { refuseMarkSentOut } from "./redaction-mark.js";
 import {
   executeAutomationWebhook,
   formatCliExecutionError,
@@ -17,6 +18,7 @@ const execFileAsync = promisify(execFile);
 const DEFAULT_TIMEOUT_MS = 60_000;
 registerTool({
   name: "ansible_task",
+  refuse: refuseMarkSentOut(),
   description: "Run a single Ansible ad-hoc module command against an inventory. Use for repeatable remote actions that do not need a full playbook.",
   parameters: {
     type: "object",

@@ -41,6 +41,8 @@ const PER_TURN_TOOL_CALL_LIMITS: Partial<Record<string, number>> = {
   search_workflows: 2,
   run_workflow: 2,
   create_ephemeral_agent: 1,
+  // Several things shown one after the other are no loop: a tool with a limit is not taken for one.
+  show_on_stage: 6,
   computer_session_start: 1,
   computer_focus_window: 2,
   computer_snapshot: 3,

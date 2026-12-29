@@ -3,12 +3,12 @@
 # previews with Cycles on the CPU. No GPU, no network at run time: it reads the model it is sent
 # and answers with the result.
 #
-# Blender 5.2 LTS, pinned by version and checksum (download.blender.org/release/Blender5.2/
-# blender-5.2.5.sha256). Its own Python runs ops.py; Debian's runs the small HTTP server.
+# Blender 5.3, pinned by version and checksum (download.blender.org/release/Blender5.3/
+# blender-5.3.1.sha256). Its own Python runs ops.py; Debian's runs the small HTTP server.
 
 FROM debian:trixie-slim AS fetch
-ARG BLENDER_VERSION=5.2.5
-ARG BLENDER_SHA256=6a93f1316ea794dec3027129fbc05f48b368184be25a8f993dd0301a6020a204
+ARG BLENDER_VERSION=5.3.1
+ARG BLENDER_SHA256=32949925325bb85ee4273ea4c05841aa7abad81c5549c1543409f6824bc182fe
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /tmp/blender.tar.xz \

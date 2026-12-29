@@ -184,16 +184,18 @@ describe("the entry points (read from the syntax tree: comments, try/catch and n
     expect(check.pos).toBeLessThan(firstOf(sites, "startSceneJobWorker", "main").pos);
   });
 
-  it("the standalone scene worker loads, boots and refuses before any job, channel or MCP bridge", () => {
+  it("the standalone scene worker loads, boots and refuses before any job or MCP bridge, and starts no channel", () => {
     const sites = sitesOf("scene-worker-main.ts");
     const load = firstOf(sites, "loadCoreExtensions", "main");
     const boot = firstOf(sites, "runExtensionBoot", "main");
     const check = guardIn(sites, "assertRequiredExtensions", "main");
     expect(load.pos).toBeLessThan(firstOf(sites, "initProviders", "main").pos);
     expect(boot.pos).toBeLessThan(check.pos);
-    for (const later of ["initMcpServers", "syncAllChannels", "startSceneJobWorker"]) {
+    for (const later of ["initMcpServers", "startSceneJobWorker"]) {
       expect(check.pos, later).toBeLessThan(firstOf(sites, later, "main").pos);
     }
+    // The gateway listens on them. With a worker beside it that did so too, each mail got two answers.
+    expect(sites.filter((site) => /Channel|TelegramBot/.test(site.name))).toEqual([]);
   });
 
   it("the stdio MCP server loads and checks them before it connects a client", () => {

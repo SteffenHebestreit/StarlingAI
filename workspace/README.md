@@ -45,6 +45,8 @@ Files here are merged on top of `config/` (infrastructure zone) during config lo
 
 Protected paths (providers, gateway, guardrails, channels, credentials, etc.) are structurally blocked — the agent cannot modify infrastructure config.
 
+`agents/01-setup.local.jsonc` (written by setup: the models your server has) and `zz-own.local.jsonc` (yours, read last) belong to this installation alone; git ignores both. See [config/README.md](../config/README.md#settings-of-one-installation).
+
 ## Creating Workflows
 
 StarlingAI has two reusable workflow layers:

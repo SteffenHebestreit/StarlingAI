@@ -13,7 +13,7 @@
  *   push an above-floor entry under it.
  *
  * That is not caution for its own sake. The 0.72 floor is an ABSOLUTE gate on a rescaled
- * cosine, calibrated and reachable; commit e1151d8 moved scores against it while leaving the
+ * cosine, calibrated and reachable; commit 4c5e80d moved scores against it while leaving the
  * ranking intact and took production down — 0 of 49 agents matched anything. A fusion that
  * can move a score across that gate reintroduces exactly that failure mode, now driven by a
  * small model's label instead of an embedding prefix. Two of the four candidate designs

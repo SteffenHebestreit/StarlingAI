@@ -2,8 +2,9 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { promisify } from "node:util";
+import { refuseMarkSentOut } from "./redaction-mark.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import {
@@ -23,6 +24,9 @@ const execFileAsync = promisify(execFile);
 const EXEC_TIMEOUT_MS = 120_000; // Playbooks can take a while
 registerTool({
   name: "ansible_playbook",
+  refuse: refuseMarkSentOut((args) => [
+    typeof args["projectDir"] === "string" ? posix.join(args["projectDir"], String(args["playbookPath"] ?? "")) : args["playbookPath"],
+  ]),
   description: "Execute an Ansible playbook on the host. Use for privileged infrastructure changes such as provisioning VMs or configuring remote systems.",
   parameters: {
     type: "object",

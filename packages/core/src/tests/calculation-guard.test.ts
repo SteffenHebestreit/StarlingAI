@@ -15,6 +15,7 @@ import {
 import { WEB_TABLE_FIRST } from "../agent/calculator.js";
 import { buildSubAgentToolInventory, OUT_OF_REACH_GUIDANCE } from "../agent/sub-agent-prompt-guidance.js";
 import { getToolTier, requiresSandbox } from "../guardrails/tool-tiers.js";
+import { frameUntrusted } from "../guardrails/untrusted-content.js";
 import type { ChatProvider } from "../providers/index.js";
 
 const today = new Date(2026, 11, 22);
@@ -69,6 +70,13 @@ describe("what the turn's tools returned", () => {
     expect(calculationsOfTurn(history)).toBe("1.245,42 €\n\n---\n\n91,88 € mehr");
     expect(resultsOfTurn(history)).toMatch(/^Der Leitzins steht bei 2 %\.\n\n---\n\nDelegated result[^]+1\.245,42 €\n\n---\n\n91,88 € mehr$/);
     expect(calculationsOfTurn(history.slice(0, 4))).toBe("");
+  });
+
+  it("a failed call on another machine is no result either, inside its block of outside text", () => {
+    const turn = (content: string) => resultsOfTurn([{ role: "user", content: "Wie voll ist die Platte?" }, { role: "tool", content: frameUntrusted("another machine", content) }]);
+
+    expect(turn("Error: exit code 255, port 22 refused")).toBe("");
+    expect(turn("/dev/sda1 81%")).toContain("/dev/sda1 81%");
   });
 
   it("a calculator that failed returned no result, however long its report is", () => {

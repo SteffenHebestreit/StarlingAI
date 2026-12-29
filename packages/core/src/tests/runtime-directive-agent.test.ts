@@ -447,7 +447,7 @@ describe("a turn the user directed to one agent", () => {
 
   it("streams none of the prose it replaces with the delegation", async () => {
     // The prose was held back while the response might still call a tool, then flushed to the
-    // user when none came: a draft the turn discarded a moment later (review of a3773aa, 2026-10-08).
+    // user when none came: a draft the turn discarded a moment later (review of 3842498, 2026-10-08).
     const { AgentSession, runTurn } = await loadRuntime();
     let call = 0;
     streamMock.mockImplementation(() => {
@@ -469,7 +469,7 @@ describe("a turn the user directed to one agent", () => {
   // call's prose was continued like an answer, at the cost of slow-model calls whose text was then
   // thrown away, and on iteration 0 streamed to the user (integration review, 2026-10-08).
   it("neither continues nor streams cut prose it replaces with the delegation", async () => {
-    // Forcing off, the turn's first call is unforced; only its own text was held back (6dbbe90).
+    // Forcing off, the turn's first call is unforced; only its own text was held back (3ec7141).
     const { AgentSession, runTurn } = await loadRuntime({ orchestration: { forceToolChoiceWhenOrchestrationRequired: false } });
     let call = 0;
     streamMock.mockImplementation((_messages: unknown, tools: unknown[]) => {
@@ -578,7 +578,7 @@ describe("a turn the user directed to one agent", () => {
   });
 
   // The dispatch handed the agent the bare request, and a specialist starts from its task and
-  // context alone (review of a3773aa, 2026-10-08).
+  // context alone (review of 3842498, 2026-10-08).
   it("hands the named agent the excerpts of the attached file the orchestrator was shown", async () => {
     // The upload reaches the turn only as the orchestrator's [DOCUMENT CONTEXT] message, and its
     // path is never given to the model (E2E core-build-data-csv-total).
@@ -608,7 +608,7 @@ describe("a turn the user directed to one agent", () => {
     // The excerpts went into the dispatched call's `context` argument, and the call is kept: in the
     // session history and the audited tool_call_requested row. The [DOCUMENT CONTEXT] note they came
     // from is pruned at the next turn so a document does not outlive the turn it was attached to,
-    // and the arguments still held a CSV's rows after the next turn (review of bf095a1, 2026-10-08).
+    // and the arguments still held a CSV's rows after the next turn (review of 52c1b01, 2026-10-08).
     const ROW = "Jul;Nord;18432";
     rag.contextBlock = ["umsatz-q3-2026.csv", "Monat;Gebiet;Umsatz", ROW, "Aug;Nord;18011"].join("\n");
     const { AgentSession, runTurn } = await loadRuntime();
@@ -699,7 +699,7 @@ describe("a turn the user directed to one agent", () => {
     it("leaves a turn directed to an agent to that agent, small talk or not", async () => {
       // The fast lane decided before the directive was read, so "Hallo, stell dich kurz vor
       // --agent researcher" got the front desk's greeting and researcher never ran (review of
-      // 0b5089e, 2026-10-08). A pinned evaluation with a greeting-shaped case measured the front desk.
+      // 75aa697, 2026-10-08). A pinned evaluation with a greeting-shaped case measured the front desk.
       frontDeskAnswers();
       const { AgentSession, runTurn } = await loadRuntime({ receptionist: { enabled: true } });
       streamMock.mockImplementation(() => answerStream(ANSWER));
@@ -726,7 +726,7 @@ describe("a turn the user directed to one agent", () => {
 
   // The directive used to be released by the delegation tally, which is kept on the REQUEST: a call
   // that never reached the named agent released it, and a call that did reach it without counting
-  // (the agent's name called as a tool) left it pending (review of 0b5089e/a3773aa, 2026-10-08).
+  // (the agent's name called as a tool) left it pending (review of 75aa697/3842498, 2026-10-08).
   it.each([
     ["the delegation's arguments could not be parsed", () => toolStream("delegate_to_agent", "<<not json>>")],
     ["a delegation to another agent was refused", () => toolStream("delegate_to_agent", { agentName: "coder", task: "Find the bug in invoices.py." })],
@@ -811,7 +811,7 @@ describe("a turn the user directed to one agent", () => {
     // A task graph's result names no agent of its own; its nodes' attempts are in the swarm state it
     // reports. The release read only delegate_to_agent's and swarm_delegate's results, so after a
     // graph had run the agent the turn stayed directed to it: the next iteration was forced, and the
-    // model's answer was replaced by a second run of the same agent (review of 6955e34, 2026-10-08).
+    // model's answer was replaced by a second run of the same agent (review of d5bc749, 2026-10-08).
     const { AgentSession, runTurn } = await loadRuntime();
     let call = 0;
     streamMock.mockImplementation(() => {
@@ -834,7 +834,7 @@ describe("a turn the user directed to one agent", () => {
     // A slice that names no agent is routed within the turn's grant, and when routing finds no
     // match the architect fallback, which no grant binds, answers with an ephemeral agent. The
     // release counted every nested delegation that succeeded as the named agent's, so the
-    // orchestrator's own answer shipped and code_analyst never ran (review of 6955e34, 2026-10-08).
+    // orchestrator's own answer shipped and code_analyst never ran (review of d5bc749, 2026-10-08).
     realTools.add("parallel_delegate");
     const { AgentSession, runTurn } = await loadRuntime({ subAgents: { code_analyst: CODE_ANALYST } });
     let call = 0;
@@ -941,7 +941,7 @@ describe("a turn the user directed to one agent", () => {
     // whose id repeats one of them keeps that task's attempts. Node n1 was turned away this turn
     // (a research task redirected to an agent outside the grant) and still showed code_analyst's
     // attempt from the turn before: the directive was released, the orchestrator's answer shipped,
-    // and code_analyst never ran (review of faeee22, 2026-10-08).
+    // and code_analyst never ran (review of 0bba129, 2026-10-08).
     realTools.add("run_task_graph");
     const { AgentSession, runTurn } = await loadRuntime({
       subAgents: {
@@ -1079,7 +1079,7 @@ describe("a turn the user directed to one agent", () => {
   it("runs no workflow a catalog search matched in place of another delegation before the named agent ran", async () => {
     // The workflow-run check let only the directed delegation through. Another delegation was
     // dropped with "Call run_workflow now" and, made again, rewritten into the matched workflow, so
-    // the turn ran a workflow nobody asked for before the named agent (review of f607ce0, 2026-10-08).
+    // the turn ran a workflow nobody asked for before the named agent (review of 71d2057, 2026-10-08).
     const { AgentSession, runTurn } = await loadRuntime();
     let call = 0;
     streamMock.mockImplementation(() => {
@@ -1120,7 +1120,7 @@ describe("a turn the user directed to one agent", () => {
   });
 
   describe("when the request matches a job's catalog triggers", () => {
-    // The user named the agent; a catalog match is the runtime's guess (review of 6955e34, 2026-10-08).
+    // The user named the agent; a catalog match is the runtime's guess (review of d5bc749, 2026-10-08).
     const DECK_REQUEST = "Create a cited slide deck about Dresden with real photos and sources";
     const CATALOG_JOB = {
       subAgents: { content_writer: { description: "Writes documents and decks.", capabilities: ["writing"], tags: ["write"], tools: ["write_file"], maxIterations: 4 } },

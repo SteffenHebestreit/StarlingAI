@@ -22,6 +22,11 @@ services:
       - gc-ollama-models:/root/.ollama
     environment:
       - SAI_OLLAMA_MODEL=${SAI_OLLAMA_MODEL:-qwen2.5:7b}
+      # Ollama's own default is 4096 tokens below 24 GiB of graphics memory
+      # (docs.ollama.com/context-length), less than StarlingAI's instructions alone, and it cuts
+      # off what is over without a word. The same number as DEFAULT_CONTEXT in
+      # scripts/setup-models.mjs, which setup writes down as the model's window.
+      - OLLAMA_CONTEXT_LENGTH=32768
     # Start the server, wait for it to answer, pull the configured model once,
     # then hand the foreground back to the server process.
     entrypoint:

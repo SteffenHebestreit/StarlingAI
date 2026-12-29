@@ -22,7 +22,7 @@ describe("channel job triggers", () => {
     delete process.env["SAI_CONFIG_PATH"];
     delete process.env["DATABASE_URL"];
     vi.resetModules();
-    vi.unmock("../agent/jobs.js");
+    vi.doUnmock("../agent/jobs.js");
   });
 
   it("matches prefix triggers and parses key=value overrides from the remainder", async () => {
@@ -51,6 +51,16 @@ describe("channel job triggers", () => {
       topic: "prod incident",
       priority: "high",
     });
+  });
+
+  it("parses a message that is one long word at once", async () => {
+    const { parseChannelTriggerKeyValuePairs } = await import("../channels/job-triggers.js");
+    const word = "a".repeat(200_000);
+    const began = performance.now();
+    expect(parseChannelTriggerKeyValuePairs(word)).toEqual({});
+    expect(parseChannelTriggerKeyValuePairs(`${word}=1 (topic=news`)).toEqual({ [word]: "1", topic: "news" });
+    // Tried from every letter it took about sixteen seconds.
+    expect(performance.now() - began).toBeLessThan(2_000);
   });
 
   it("queues the first matching channel-triggered job with contextual params", async () => {

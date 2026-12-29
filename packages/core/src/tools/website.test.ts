@@ -324,7 +324,10 @@ describe("generate_presentation", () => {
     expect(html).toContain("<strong>barockes</strong>");
     expect(html).toContain("<li>Kronentor</li>");
     expect(html).toContain('<aside class="notes">');
-    expect(html).toContain("reveal.js@4.6.1/dist/reveal.js");
+    expect(html).toContain("reveal.js@6.0.2/dist/reveal.js");
+    // Version 6 keeps its plugins under dist/plugin; at the old path the deck would stay blank.
+    expect(html).toContain("reveal.js@6.0.2/dist/plugin/markdown.js");
+    expect(html).not.toContain("reveal.js@6.0.2/plugin/");
     expect(html).toContain("theme/white.css");
   });
 
@@ -338,7 +341,8 @@ describe("generate_presentation", () => {
       slides: [{ title: "One", content: "Body" }],
     }, { sessionId: "s1", workspacePath: ws });
     let html = readFileSync(join(ws, "generated", "deck", "index.html"), "utf8");
-    expect(html).toContain("reveal.js@5.0.4/");
+    expect(html).toContain("reveal.js@5.0.4/plugin/markdown/markdown.js");
+    expect(html).not.toContain("reveal.js@5.0.4/dist/plugin/");
     expect(html).toContain("theme/night.css");
 
     const ws2 = tempWorkspace();
@@ -349,7 +353,7 @@ describe("generate_presentation", () => {
       slides: [{ title: "One", content: "Body" }],
     }, { sessionId: "s1", workspacePath: ws2 });
     html = readFileSync(join(ws2, "generated", "deck", "index.html"), "utf8");
-    expect(html).toContain("reveal.js@4.6.1/");
+    expect(html).toContain("reveal.js@6.0.2/");
     expect(html).not.toContain("passwd");
   });
 

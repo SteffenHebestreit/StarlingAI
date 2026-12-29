@@ -1,6 +1,6 @@
-FROM node:22-slim AS base
+FROM node:26-slim AS base
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/* \
-    && npm install -g pnpm@10.6.0
+    && npm install -g pnpm@12.31.0
 WORKDIR /app
 
 FROM base AS deps
@@ -17,7 +17,7 @@ COPY scripts/clean-path.mjs ./scripts/clean-path.mjs
 COPY packages/mail-service ./packages/mail-service
 RUN pnpm --filter @starlingai/mail-service build
 
-FROM node:22-slim AS runtime
+FROM node:26-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 

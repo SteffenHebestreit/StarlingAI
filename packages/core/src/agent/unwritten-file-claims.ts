@@ -122,6 +122,22 @@ export function namedUnwrittenFiles(answer: string, targets: readonly string[], 
   });
 }
 
+/** Files as a caption and a voice say them: by their names, and by their paths where two have the same one. As
+ *  code, so that "__init__.py" keeps its marks, up to the length that is said (web/src/speech/speechText.ts). */
+export function filesSaid(files: readonly string[]): string[] {
+  const names = files.map((file) => file.split("/").pop() || file);
+  return names.map((name, at) => (names.indexOf(name) === names.lastIndexOf(name) ? name : files[at]!)).map((said) => (said.length <= 40 ? `\`${said}\`` : said));
+}
+
+/** The same beside a stage (citation-honesty.ts notedBeside). */
+export function unwrittenFilesBeside(files: readonly string[]): { de: string; en: string } {
+  const list = filesSaid(files).join(", ");
+  return {
+    de: `⚠️ **Nicht gespeichert: ${list}.** Das Schreiben ist fehlgeschlagen, und die Datei existiert nicht.`,
+    en: `⚠️ **Not saved: ${list}.** Writing it failed, and the file does not exist.`,
+  };
+}
+
 /** The fixed banner for an answer that names unwritten files as saved (both languages, as its siblings). */
 export function unwrittenFilesBanner(files: readonly string[]): string {
   const list = files.map((file) => `\`${file}\``).join(", ");

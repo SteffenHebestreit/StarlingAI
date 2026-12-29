@@ -1,12 +1,10 @@
 import "dotenv/config";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { initPostgresAudit } from "./audit/postgres.js";
-import { flushAuditLog } from "./audit/logger.js";
+import { closePostgresAudit, initPostgresAudit } from "./audit/postgres.js";
 import { initProviders } from "./providers/index.js";
 import { childLogger } from "./logger.js";
 import { initMcpServers, shutdownMcpServers } from "./mcp/registry.js";
-import { stopManagedChannels, syncAllChannels } from "./channels/runtime.js";
 import { initSceneJobStore, shutdownSceneJobStore } from "./agent/jobs.js";
 import { startSceneJobWorker, stopSceneJobWorker } from "./agent/scene-worker.js";
 import { flushSessionStore } from "./agent/session.js";
@@ -75,7 +73,7 @@ export async function main() {
   // (agent/scene-worker.ts), a role nobody declares signs nobody in (gateway/auth.ts declaredRole), and an
   // extension's credential backend is the only store its accounts are in. Registered first (imports only), before
   // anything here runs work for an account; booted once providers are up, as the gateway does; checked before any
-  // job, channel or MCP bridge runs. `ctx.host` tells a boot hook to leave process-wide duties to the gateway.
+  // job or MCP bridge runs. `ctx.host` tells a boot hook to leave process-wide duties to the gateway.
   // The audit sink first, so the extensions' load and boot failures (and a refused start) reach it too.
   await initPostgresAudit();
   const extensions = await loadCoreExtensions({ host: "scene-worker" });
@@ -89,7 +87,8 @@ export async function main() {
   await assertRequiredExtensions();
   syncWebhookTools();
   await initMcpServers();
-  await syncAllChannels();
+  // No channel is started here: what people write there is the gateway's to answer, and both answered it. A job sends
+  // over them all the same (channels/telegram.ts sendTelegramMessage, channels/discord.ts, channels/slack.ts).
   await startSwarmBus();
   startAutonomousBidding();
   await initSceneJobStore();
@@ -103,14 +102,13 @@ export async function main() {
     await stopSceneJobWorker();
     stopAutonomousBidding();
     await stopSwarmBus();
-    await stopManagedChannels();
     await shutdownMcpServers();
     await shutdownSceneJobStore();
     await runExtensionShutdown();
     stopAllCronJobs();
-    await flushAuditLog();
     // Session-store writes are coalesced (agent/session.ts): land the last window before exiting.
     await flushSessionStore();
+    await closePostgresAudit();
     process.exit(0);
   };
 

@@ -1,4 +1,4 @@
-// GROUP "new" — a message added mid-turn reaches the specialist doing the work (commit 252be2c).
+// GROUP "new" — a message added mid-turn reaches the specialist doing the work (commit 76e114c).
 //
 // Before: the orchestrator folded a steering message in at its own next iteration, which waits for
 // the running delegation to return — in session ffe08297 the user's message reached the orchestrator
@@ -24,7 +24,7 @@
   title: "A mid-turn message reaches the running research specialist and narrows the answer to one category",
   group: "new",
   tags: ["steering", "site", "slow"],
-  description: "Guards 252be2c (session ffe08297): a steer sent while a specialist works must be folded into THAT run (sub_agent_steering_injected for a research-capable agent), not only into the orchestrator after the delegation returns. The reply must honour the steer: Messwerkzeug articles only, none of the 14 articles of the other five categories.",
+  description: "Guards 76e114c (session ffe08297): a steer sent while a specialist works must be folded into THAT run (sub_agent_steering_injected for a research-capable agent), not only into the orchestrator after the delegation returns. The reply must honour the steer: Messwerkzeug articles only, none of the 14 articles of the other five categories.",
   requires: ["model", "e2e-site"],
   identity: "eval",
   timeoutMs: 1200000,

@@ -303,7 +303,33 @@ Consequences for the two demotion signals:
      dropping — pairs with the existence path so "I have docs but they don't answer this"
      stays honest.
 
-Shipped state: `confidenceDemotion = true`, `confidenceMinScoreGap = 0.05`,
-`confidenceMinTopRerank = null` (disabled) — the mechanism is correct and safe; enable and
-tune the top-rerank threshold against a real corpus. The demote-vs-suppress guarantee and the
+**Measured 2026-12-28, and tuning 2 chosen.** 564 requests against engram v0.12.0 with the live
+embedding model and reranker: 362 with an answer in the store, 190 without one (100 chat
+messages, 90 questions on a related topic), 12 that only refer to "the document". Two stores,
+one of short notes (de/en/fr/es) and one of long passages. The texts are public data sets
+(Belebele, GermanQuAD) and invented office notes, not documents of a real workspace.
+
+| `minRerankScore` | passage with the answer shown | chat message gets passages | unanswerable question gets passages |
+|---|---|---|---|
+| 0 (before) | 81 % | 1 % | 2 % |
+| −2 | 86 % | 4 % | 12 % |
+| **−3** | **87 %** | **6 %** | **22 %** |
+| −4 | 89 % | 14 % | 32 % |
+| −5 | 91 % | 32 % | 48 % |
+
+- The gain from 0 to −3 is +6 points (95 % interval 4 to 9). It comes from colloquial questions
+  and questions in another language than the document: 65 % to 76 %. Direct questions and
+  keywords were at 94 % before.
+- Below −3 the useless passages grow faster than the useful ones, and they are not free: any
+  excerpt sets `documentRagFoundDocs`, which turns the ungrounded-answer checks off.
+- `confidenceMinTopRerank = 0` then marks 23 of the 26 unanswerable requests that still get
+  passages as low confidence, and 27 of the 327 answerable ones. The injected context and
+  `search_knowledge_base` say so; `search_documents` and `recall_context` carry no such note.
+- The local model (`USE_FP16`, 512 tokens) and the remote one behind `REMOTE_RERANK_MODEL` score
+  alike: 400 pairs, correlation 0.999, the same side of −3 in 99.8 %.
+- 8 % of the passages with the answer never reach the results; no threshold brings them back.
+
+Shipped state: `confidenceDemotion = true`, `confidenceMinScoreGap = 0.05`, `minRerankScore = −3`,
+`confidenceMinTopRerank = 0`. Both thresholds are Qwen3 logits, so another reranker needs its own;
+the schema defaults stay at 0 and `null` for that reason. The demote-vs-suppress guarantee and the
 retrieval-failure / existence honesty notes hold regardless of the thresholds.

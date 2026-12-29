@@ -186,7 +186,7 @@
 
     <!-- The list scrolls by itself. Its floor keeps it tall enough to read when the summary
          cards stack on a phone; the page then scrolls to reach it. -->
-    <div class="flex-1 min-h-[60vh] md:min-h-[16rem] overflow-y-auto space-y-1 font-mono text-xs">
+    <div class="flex-1 min-h-[60vh] md:min-h-64 overflow-y-auto space-y-1 font-mono text-xs">
       <!-- An empty list is one of two things: nothing has happened yet, or the search and the
            filters hide every event there is. -->
       <div v-if="!audit.events.length" class="empty-state font-sans">
@@ -201,24 +201,24 @@
         v-for="ev in eventWindow.visible"
         :key="ev.id"
         :class="[
-          'px-3 py-3 rounded border space-y-2',
+          'px-3 py-3 rounded-sm border space-y-2',
           ev.severity === 'error' ? 'bg-red-950/40 border-red-900/50 text-red-300' :
           ev.severity === 'warn' ? 'bg-yellow-950/40 border-yellow-900/50 text-yellow-300' :
           'bg-gray-900 border-gray-800 text-gray-400'
         ]"
       >
         <div class="flex gap-3 items-start">
-          <time class="text-gray-600 flex-shrink-0" :datetime="isoTimestamp(ev.timestamp)" :title="isoTimestamp(ev.timestamp)">{{ formatTs(ev.timestamp) }}</time>
+          <time class="text-gray-600 shrink-0" :datetime="isoTimestamp(ev.timestamp)" :title="isoTimestamp(ev.timestamp)">{{ formatTs(ev.timestamp) }}</time>
           <span :class="[
-            'flex-shrink-0 w-40',
+            'shrink-0 w-40',
             ev.severity === 'error' ? 'text-red-400' :
             ev.severity === 'warn' ? 'text-yellow-400' : 'text-indigo-400'
           ]">{{ ev.type }}</span>
-          <span v-if="ev.sessionId" class="text-gray-600 flex-shrink-0">{{ ev.sessionId.substring(0, 8) }}</span>
-          <span v-if="ev.channel" class="text-gray-600 flex-shrink-0">{{ ev.channel }}</span>
+          <span v-if="ev.sessionId" class="text-gray-600 shrink-0">{{ ev.sessionId.substring(0, 8) }}</span>
+          <span v-if="ev.channel" class="text-gray-600 shrink-0">{{ ev.channel }}</span>
         </div>
 
-        <div class="pl-[10.5rem] sm:pl-[11.5rem]">
+        <div class="pl-42 sm:pl-46">
           <div class="text-gray-200 text-sm">{{ summarizeEvent(ev) }}</div>
 
           <div v-if="eventIntervention(ev)" class="mt-2 rounded-lg border border-amber-900/40 bg-amber-950/20 px-3 py-2">
@@ -331,7 +331,7 @@
 
           <details class="mt-2">
             <summary class="cursor-pointer text-gray-500 hover:text-gray-300 transition-colors">Details</summary>
-            <pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-black/20 border border-gray-800 p-3 text-[11px] text-gray-400">{{ formatEventData(ev.data) }}</pre>
+            <pre class="mt-2 whitespace-pre-wrap wrap-break-word rounded-lg bg-black/20 border border-gray-800 p-3 text-[11px] text-gray-400">{{ formatEventData(ev.data) }}</pre>
           </details>
         </div>
       </div>

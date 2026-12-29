@@ -128,6 +128,25 @@ describe("a message the turn never read", () => {
     expect(sends[1]?.params?.["message"]).toBe("Only the strongest variant, with accessories.");
   });
 
+  it("asks for an answer made for a stage while the page with one is on screen, as the message before did", async () => {
+    for (const onStage of [true, false]) {
+      setActivePinia(createPinia());
+      steerBodies = [];
+      useGatewayStore().stageOnScreen = onStage;
+      const { gateway, socket, requestId } = await startTurn();
+      await gateway.steerRunningTurn("Only the strongest one.");
+      await settle();
+      socket.push({ type: "status", data: {
+        status: "ok", requestId, response: "The standard shelf holds 80 kg.",
+        unconsumedSteering: [{ id: String(steerBodies[0]?.["clientMessageId"]), text: "Only the strongest one." }],
+      } });
+      await settle();
+      const sends = socket.sent.filter((frame) => frame.method === "chat.send");
+      expect(sends).toHaveLength(2);
+      expect(sends.map((frame) => frame.params?.["stage"])).toEqual(onStage ? [true, true] : [undefined, undefined]);
+    }
+  });
+
   it("keeps the mark of one that was spoken, and gives none to one that was typed", async () => {
     for (const spoken of [true, false]) {
       setActivePinia(createPinia());

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { PRODUCT } from "../product/index.js";
+import { freeTestPort } from "./support/free-port.js";
 
 /**
  * POST /api/multimodal/generate-image answered steps or a size outside what may be rendered with a
@@ -19,7 +20,7 @@ describe("POST /api/multimodal/generate-image", () => {
 
   it("answers a request outside the bounds with 400, and sends nothing to the backend", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "starlingai-image-route-"));
-    const port = 19500 + Math.floor(Math.random() * 400);
+    const port = await freeTestPort();
     const configDir = join(tempDir, "config");
     mkdirSync(configDir, { recursive: true });
     writeFileSync(join(configDir, "10-gateway.json"), JSON.stringify({ gateway: { port, jwtSecret: "q".repeat(32) } }), "utf8");

@@ -9,7 +9,7 @@
  * DECISION mode needs nothing but this repo, so it runs in CI and guards the rule order.
  * LIVE mode needs the generated catalog and a reachable embedding backend, and guards
  * retrieval. Neither can stand in for the other: the rules can be perfect while the
- * embedding gate admits nothing, which is exactly the shape of the e1151d8 regression.
+ * embedding gate admits nothing, which is exactly the shape of the 4c5e80d regression.
  *
  * Exit codes: 0 pass · 1 the gate failed · 2 INCONCLUSIVE — the run could not measure.
  * `pnpm` collapses any non-zero code to 1, so the distinction lives in the output too.

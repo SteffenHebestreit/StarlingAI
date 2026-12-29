@@ -22,7 +22,6 @@ const DEFAULTS = {
   tagline: "Guarded Agent Swarm",
   stateDirName: ".starlingai",
   configFileName: "starlingai.json",
-  exampleConfigFileName: "starlingai.example.json",
   envPrefix: "STARLINGAI",
   legacyStateDirNames: [],
   legacyEnvPrefixes: [],

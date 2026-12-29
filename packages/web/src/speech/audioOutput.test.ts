@@ -152,9 +152,10 @@ async function flush(): Promise<void> {
   for (let round = 0; round < 5; round += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
-const made = vi.fn(function AudioContext() { return context; });
+/** Contexts the page has made, from the first test on. */
+let made = 0;
 vi.stubGlobal("window", {
-  AudioContext: made,
+  AudioContext: function AudioContext() { made += 1; return context; },
   setTimeout: (run: () => void, ms: number) => setTimeout(run, ms),
   clearTimeout: (timer: ReturnType<typeof setTimeout>) => { clearTimeout(timer); },
 });
@@ -827,7 +828,7 @@ describe("heardNow", () => {
 describe("the page's context", () => {
   it("is one for everything, and woken by a click", () => {
     expect(audioContext()).toBe(audioContext());
-    expect(made).toHaveBeenCalledTimes(1);
+    expect(made).toBe(1);
     context.state = "suspended";
     unlockAudio();
     expect(context.state).toBe("running");

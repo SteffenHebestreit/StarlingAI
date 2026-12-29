@@ -8,6 +8,7 @@ import { DEFAULT_TTS_CHUNK_MAX_CHARS } from "../multimodal/tts-chunking.js";
 
 import { PRODUCT } from "../product/index.js";
 import { testAccountId } from "./support/test-account.js";
+import { freeTestPort } from "./support/free-port.js";
 
 function createPcmWav(sampleCount: number, seed = 0): Buffer {
   const dataSize = sampleCount * 2;
@@ -88,7 +89,7 @@ describe("gateway HTTP bridge", () => {
 
   it("forwards authenticated JSON request bodies to Hono routes", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-gateway-"));
-    const port = 18000 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     writeFileSync(configPath, JSON.stringify({
@@ -161,7 +162,7 @@ describe("gateway HTTP bridge", () => {
     // throws away a long build's staged work. This route reaches the graceful wind-down
     // latch instead, so the run synthesises a best-available result on its next poll.
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-stop-"));
-    const port = 18200 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     writeFileSync(configPath, JSON.stringify({
@@ -256,7 +257,7 @@ describe("gateway HTTP bridge", () => {
   // gate matched role names exactly, so the operator-only KB routes refused the higher built-in role.
   it("lets a higher built-in role through an operator-only route policy, and still refuses a viewer", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "starlingai-route-policy-rank-"));
-    const port = 19300 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     const users = [["carol", "admin"], ["olga", "operator"], ["vic", "viewer"]].map(([username, role]) => ({
       username, passwordHash: "scrypt$placeholder-hash-not-used-here", role, createdAt: "2026-10-06T00:00:00Z", id: testAccountId(username!),
@@ -311,7 +312,7 @@ describe("gateway HTTP bridge", () => {
     // Steering text joins a running turn and reaches every specialist delegated after it as that
     // user's own words. The route used to check only that the token was valid.
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-steer-"));
-    const port = 18300 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     const users = ["alice", "bob"].map((username) => ({
       username, passwordHash: "scrypt$placeholder-hash-not-used-here", role: "operator", createdAt: "2026-09-23T00:00:00Z", id: testAccountId(username),
@@ -422,7 +423,7 @@ describe("gateway HTTP bridge", () => {
     // shared-facts, debug-markdown and audit-markdown checked only that the token was valid: any
     // account could read another user's findings (image paths included) and whole transcript.
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-session-read-"));
-    const port = 18400 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     const users = ["alice", "bob"].map((username) => ({
       username, passwordHash: "scrypt$placeholder-hash-not-used-here", role: "operator", createdAt: "2026-09-23T00:00:00Z", id: testAccountId(username),
@@ -501,7 +502,7 @@ describe("gateway HTTP bridge", () => {
     // the whole section, so the Settings page, which sends the fields it shows, erased the
     // quality tier, image editing and the engine names, and the overlay made that permanent.
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-multimodal-merge-"));
-    const port = 18500 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configDir = join(tempDir, "config");
     const imageUrl = "http://127.0.0.1:9/v1";
     mkdirSync(configDir, { recursive: true });
@@ -627,7 +628,7 @@ describe("gateway HTTP bridge", () => {
 
   it("allows configured browser origins for direct gateway access", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-cors-"));
-    const port = 18100 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     const allowedOrigin = "https://chat.internal.example";
 
@@ -677,7 +678,7 @@ describe("gateway HTTP bridge", () => {
 
   it("exposes GET /api/auth/mode unauthenticated so the login screen can pick its default tab", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-authmode-"));
-    const port = 18300 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     // auth disabled (the single-operator default): there are no accounts, so the
@@ -721,7 +722,7 @@ describe("gateway HTTP bridge", () => {
 
   it("reports provider 'oidc' on /api/auth/mode so the login screen shows SSO", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-oidcmode-"));
-    const port = 18400 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     writeFileSync(configPath, JSON.stringify({
       gateway: { port, jwtSecret: "z".repeat(32) },
@@ -756,7 +757,7 @@ describe("gateway HTTP bridge", () => {
 
   it("rejects dashboard writes to config-owned resources and preserves stored site credential refs", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-settings-"));
-    const port = 19000 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     writeFileSync(configPath, JSON.stringify({
@@ -861,7 +862,7 @@ describe("gateway HTTP bridge", () => {
 
   it("round-trips the structured personality profile through the gateway API", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-personality-api-"));
-    const port = 19150 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     writeFileSync(configPath, JSON.stringify({
@@ -983,7 +984,7 @@ describe("gateway HTTP bridge", () => {
 
   it("lists scene metadata from config and runtime storage through the gateway API", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-scenes-catalog-"));
-    const port = 19250 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     writeFileSync(configPath, JSON.stringify({
@@ -1099,7 +1100,7 @@ describe("gateway HTTP bridge", () => {
 
   it("lists recent scene jobs and supports status filtering", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-scene-jobs-"));
-    const port = 19500 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     writeFileSync(configPath, JSON.stringify({
@@ -1174,7 +1175,7 @@ describe("gateway HTTP bridge", () => {
 
   it("persists websocket auth failures to the audit log", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-audit-log-"));
-    const port = 19750 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     const auditLogPath = join(tempDir, PRODUCT.stateDirName, "audit.jsonl");
 
@@ -1226,7 +1227,7 @@ describe("gateway HTTP bridge", () => {
 
   it("serves effective channel config and accepts telegram dashboard settings", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-channels-"));
-    const port = 20000 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     writeFileSync(configPath, JSON.stringify({
@@ -1325,7 +1326,7 @@ describe("gateway HTTP bridge", () => {
 
   it("reconciles channel runtime state after dashboard updates and deletes", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-channel-runtime-"));
-    const port = 21000 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     writeFileSync(configPath, JSON.stringify({
@@ -1403,7 +1404,7 @@ describe("gateway HTTP bridge", () => {
 
   it("exposes channel latency and SLO metrics via channel APIs", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-channel-metrics-"));
-    const port = 21500 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     writeFileSync(configPath, JSON.stringify({
@@ -1527,7 +1528,7 @@ describe("gateway HTTP bridge", () => {
 
   it("exposes runtime reconciliation status for operators", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-runtime-status-"));
-    const port = 22000 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     writeFileSync(configPath, JSON.stringify({
@@ -1586,8 +1587,8 @@ describe("gateway HTTP bridge", () => {
 
   it("round-trips model routing config and persists sub-agent endpoint patches", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-model-routing-"));
-    const port = 22500 + Math.floor(Math.random() * 1000);
-    const upstreamPort = 25500 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
+    const upstreamPort = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     const upstreamBaseUrl = `http://127.0.0.1:${upstreamPort}/v1`;
 
@@ -1872,7 +1873,7 @@ describe("gateway HTTP bridge", () => {
     // Drafting keeps proposals under agents/subAgents/scenes and away from credential paths, but an
     // endpoint path is neither: `agents.defaults.model.baseUrl` moved the default key with it.
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-proposal-apply-"));
-    const port = 23600 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     writeFileSync(configPath, JSON.stringify({
       gateway: { port, jwtSecret: "p".repeat(32) },
@@ -1948,8 +1949,8 @@ describe("gateway HTTP bridge", () => {
 
   it("exposes provider runtime status for failover chains", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-provider-status-"));
-    const port = 22600 + Math.floor(Math.random() * 1000);
-    const upstreamPort = 25600 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
+    const upstreamPort = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     const upstreamBaseUrl = `http://127.0.0.1:${upstreamPort}/v1`;
 
@@ -2076,7 +2077,7 @@ describe("gateway HTTP bridge", () => {
 
   it("resolves agent routing through the dashboard API", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-agent-resolve-"));
-    const port = 23000 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     writeFileSync(configPath, JSON.stringify({
@@ -2163,8 +2164,8 @@ describe("gateway HTTP bridge", () => {
     // A 5 MB picture attached in the chat: the vision model answered after the file converter's
     // timeout (60 s) and inside its own (120 s), and the route had waited the former.
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-gateway-"));
-    const port = 18000 + Math.floor(Math.random() * 1000);
-    const upstreamPort = 19000 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
+    const upstreamPort = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     let visionRequests = 0;
 
@@ -2245,8 +2246,8 @@ describe("gateway HTTP bridge", () => {
 
   it("proxies multimodal file, STT, TTS, and voice listing routes", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-multimodal-"));
-    const port = 23500 + Math.floor(Math.random() * 1000);
-    const upstreamPort = 24500 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
+    const upstreamPort = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     upstreamServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -2511,8 +2512,8 @@ describe("gateway HTTP bridge", () => {
   // speech was decoded as English. The service now detects the language unless one is named.
   it("lets the speech service detect the spoken language, asks for it back, and pins it only when named", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sai-stt-language-"));
-    const port = 23500 + Math.floor(Math.random() * 1000);
-    const upstreamPort = 24500 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
+    const upstreamPort = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     const seen: Array<Record<string, string>> = [];
     let refuseVerbose = false;
@@ -2599,8 +2600,8 @@ describe("gateway HTTP bridge", () => {
   // only at its saved-voice route. The dashboard's TTS route picks the voice by the reply's language.
   it("speaks each language with its configured voice on a TTS-STT gateway, and warms the voice on request", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sai-tts-hub-"));
-    const port = 23500 + Math.floor(Math.random() * 1000);
-    const upstreamPort = 24500 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
+    const upstreamPort = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     const seen: Array<{ path: string; body: Record<string, string> }> = [];
 
@@ -2714,8 +2715,8 @@ describe("gateway HTTP bridge", () => {
     // Such a server keeps its list beside /v1/audio/speech and serves nothing at /models: the status
     // check reported TTS offline (404) while every speech request succeeded (2026-10-11).
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-openai-tts-"));
-    const port = 23500 + Math.floor(Math.random() * 1000);
-    const upstreamPort = 24500 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
+    const upstreamPort = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     const requested: string[] = [];
 
@@ -2806,8 +2807,8 @@ describe("gateway HTTP bridge", () => {
 
   it("falls back to plain qwen TTS when config supplies a default voice sample but the selected model lacks voice_clone", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-multimodal-fallback-"));
-    const port = 23500 + Math.floor(Math.random() * 1000);
-    const upstreamPort = 24500 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
+    const upstreamPort = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     writeFileSync(join(tempDir, "voice-sample.wav"), Buffer.from([0x52, 0x49, 0x46, 0x46]));
 
@@ -2921,8 +2922,8 @@ describe("gateway HTTP bridge", () => {
 
   it("splits long qwen TTS requests into smaller synth calls and merges the WAV output", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-multimodal-chunked-"));
-    const port = 25700 + Math.floor(Math.random() * 1000);
-    const upstreamPort = 26700 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
+    const upstreamPort = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     const upstreamTexts: string[] = [];
 
@@ -3040,8 +3041,8 @@ describe("gateway HTTP bridge", () => {
 
   it("returns a clear error when plain qwen TTS is requested against a voice-clone-only model", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-multimodal-voice-clone-only-"));
-    const port = 24600 + Math.floor(Math.random() * 1000);
-    const upstreamPort = 25600 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
+    const upstreamPort = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     upstreamServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {

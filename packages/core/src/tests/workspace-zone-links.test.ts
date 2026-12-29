@@ -13,9 +13,8 @@
  */
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error — plain .mjs, no types
@@ -258,14 +257,10 @@ describe("the e2e setup's shard scan (scanAuthUsers)", () => {
 /** `config build` itself (scripts/config-layout.mjs), run on a copy of its scripts beside `layout`. */
 function runBuild(repo: string): { status: number | null; stdout: string; stderr: string } {
   const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
-  mkdirSync(join(repo, "scripts"), { recursive: true });
-  for (const script of ["config-layout.mjs", "config-shards.mjs", "config-zones.mjs", "product.mjs"]) {
+  mkdirSync(join(repo, "scripts", "vendor"), { recursive: true });
+  for (const script of ["config-build.mjs", "config-layout.mjs", "config-shards.mjs", "config-zones.mjs", "product.mjs", "vendor/json5.mjs"]) {
     copyFileSync(join(repoRoot, "scripts", script), join(repo, "scripts", script));
   }
-  // The build's one dependency, where node resolves it from the copy.
-  const json5 = dirname(createRequire(join(repoRoot, "scripts", "config-layout.mjs")).resolve("json5/package.json"));
-  mkdirSync(join(repo, "node_modules"), { recursive: true });
-  linkDirectory(json5, join(repo, "node_modules", "json5"));
   const run = spawnSync(process.execPath, [join(repo, "scripts", "config-layout.mjs"), "build"], { cwd: repo, encoding: "utf8" });
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 }

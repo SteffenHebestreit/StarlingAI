@@ -80,7 +80,10 @@ function stubComfy(server: Server) {
     const url = new URL(String(input));
     const method = init?.method ?? "GET";
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-    const path = decodeURIComponent(url.pathname);
+    const asked = decodeURIComponent(url.pathname);
+    // The API answers under /api alone, as ComfyUI has announced; the official templates are plain files.
+    if (!asked.startsWith("/api/") && !asked.startsWith("/templates/")) return new Response(`unprefixed ${method} ${asked}`, { status: 500 });
+    const path = asked.replace(/^\/api\//, "/");
     if (path === "/object_info") return json(CATALOG);
     if (path === "/models") return json(["diffusion_models", "loras"]);
     if (path === "/models/diffusion_models") return json(["qwen_image_2.1_int8_convrot.safetensors"]);
@@ -99,8 +102,8 @@ function stubComfy(server: Server) {
       return json({ nodes: [{ id: 1, type: "UNETLoader", properties: { models: [{ name: "qwen_image_2.1_int8_convrot.safetensors" }] } }], links: [] });
     }
     if (path === "/workflow_templates") return json(server.shipped ?? {});
-    if (path.startsWith("/api/workflow_templates/")) {
-      const file = server.shippedFiles?.[path.slice("/api/workflow_templates/".length)];
+    if (path.startsWith("/workflow_templates/")) {
+      const file = server.shippedFiles?.[path.slice("/workflow_templates/".length)];
       return file ? json(file) : new Response("missing", { status: 404 });
     }
     // An official template the package does not have: v0.48's handler answers 404.
@@ -672,7 +675,7 @@ describe("comfyui tools", () => {
 
     vi.unstubAllGlobals();
     const noFiles = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (new URL(String(input)).pathname.startsWith("/history/")) {
+      if (new URL(String(input)).pathname.startsWith("/api/history/")) {
         return new Response(JSON.stringify({ p1: { status: { status_str: "success", completed: true, messages: [] }, outputs: {} } }), { status: 200 });
       }
       return fetchMock(input, init);

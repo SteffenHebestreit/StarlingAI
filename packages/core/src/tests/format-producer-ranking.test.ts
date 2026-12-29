@@ -9,7 +9,7 @@
  * writer; it wrote a python-docx script it could not run, then HTML, and the turn delivered no
  * document. paper_author (#2, 0.850) and content_writer (#5, 0.822) both hold generate_docx.
  *
- * Re-measured against the live embedding model after the catalog wording change (8bb09d8), the top
+ * Re-measured against the live embedding model after the catalog wording change (e0a5643), the top
  * four did not move: the ranking needs a capability key, the same shape as the research reorder.
  * The search_agents tests below replay that ranking: same five agents, same order, same scores.
  */
@@ -25,7 +25,7 @@ import {
   type AgentRoutingCandidate,
 } from "../tools/agent-routing.js";
 
-// Tool lists verbatim from the deployed shards (workspace/agents/*.jsonc at 6cd93a6).
+// Tool lists verbatim from the deployed shards (workspace/agents/*.jsonc at 4a686fa).
 const TOOLS = {
   document_intake: [
     "extract_file_content", "extract_notebook", "extract_email", "extract_calendar", "transcribe_audio",

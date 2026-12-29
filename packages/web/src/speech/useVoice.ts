@@ -115,6 +115,8 @@ export interface UseVoiceOptions {
   appendToComposer(text: string): void;
   /** The silence that ends a recording from the mic button. */
   recordSilenceMs: Ref<number>;
+  /** The page shows an answer as a caption (the stage): what a check noted at its end is said, as it is shown. */
+  notes?: boolean;
 }
 
 function errorText(error: unknown): string {
@@ -275,8 +277,8 @@ export function useVoice(options: UseVoiceOptions) {
     replyAbort = abort;
     let spokenText = fullText;
     let summarized = false;
-    const opening = opts.spoken ? spokenOpening(message.content) : null;
-    if (opening?.text && opening.rest) {
+    const opening = opts.spoken ? spokenOpening(message.content, { notes: options.notes }) : null;
+    if (opening?.text && opening.rest && !opening.onlyNotes) {
       summarized = true;
       spokenText = opening.text;
     } else if (!isShortForSpeech(fullText)) {
@@ -292,6 +294,7 @@ export function useVoice(options: UseVoiceOptions) {
       } finally {
         if (replyAbort === abort) preparingReply.value = false;
       }
+      if (opening?.onlyNotes) spokenText = `${spokenText} ${opening.text}`;
     }
     // The person may have begun to speak while the summary was made. What they say decides whether
     // this is still wanted: a stop or a new message aborts it.

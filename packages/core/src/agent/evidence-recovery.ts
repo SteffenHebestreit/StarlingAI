@@ -39,6 +39,8 @@ import { forceSynthesis } from "./runtime.js";
 import type { AgentSession } from "./session.js";
 import type { ChatProvider } from "../providers/lmstudio.js";
 import { IN_REPLY_LANGUAGE, localizedFixedText } from "./reply-language.js";
+import { sanitizeUserFacingAssistantResponse } from "./response-finalization.js";
+import { besideStage, inPlaceOfAnswer } from "./stage.js";
 
 const log = childLogger("agent:runtime");
 
@@ -237,9 +239,15 @@ export function formatRecoveryEvidenceForFinalUser(
   evidence: string,
   options?: { sourceSensitive?: boolean },
 ): string {
-  if (looksLikeRawSharedFactsDump(evidence)) return buildRecoveryEvidenceUserMessage(evidence);
+  if (looksLikeRawSharedFactsDump(evidence)) return inPlaceOfAnswer(buildRecoveryEvidenceUserMessage(evidence));
   if (options?.sourceSensitive) return formatSourceSensitiveEvidenceBackstop(evidence);
-  return evidence;
+  return inPlaceOfAnswer(evidence);
+}
+
+/** Beside a stage, where a chat gets a text no assistant wrote: its own sentence, or `otherwise` where none comes. */
+export async function writeCaption(session: AgentSession, provider: ChatProvider, signal: AbortSignal, instruction: string, otherwise: string): Promise<string> {
+  const written = await forceSynthesis(session, provider, signal, instruction);
+  return sanitizeUserFacingAssistantResponse(written ?? "", 0) || otherwise;
 }
 
 /**
@@ -279,7 +287,9 @@ export function buildResearchGatheredFallback(curatedEvidence: string | null, is
         en: "Here are the researched, sourced facts for your request.",
       });
   const heading = localizedFixedText({ de: "## Recherchierte Fakten & Quellen", en: "## Researched facts & sources" });
-  return `${head}\n\n${heading}\n\n${formatSharedFactsRecoveryForUserDisplay(curated)}`;
+  const facts = `${head}\n\n${heading}\n\n${formatSharedFactsRecoveryForUserDisplay(curated)}`;
+  // About a file the head alone says it all: that it is not there, and what to do.
+  return isArtifactRequest && besideStage() ? head : inPlaceOfAnswer(facts);
 }
 
 function compactSourceSensitiveEvidenceForDisplay(evidence: string): string {
@@ -314,7 +324,7 @@ function compactSourceSensitiveEvidenceForDisplay(evidence: string): string {
 
 export function formatSourceSensitiveEvidenceBackstop(evidence: string): string {
   const compactEvidence = compactSourceSensitiveEvidenceForDisplay(evidence);
-  return [
+  return inPlaceOfAnswer([
     localizedFixedText({
       de: "Die bisher belastbare Evidenz aus diesem Lauf:",
       en: "The evidence this run could establish so far:",
@@ -324,7 +334,7 @@ export function formatSourceSensitiveEvidenceBackstop(evidence: string): string 
       de: "Alle übrigen angefragten Aussagen bleiben unverifiziert oder unvollständig, bis eine erfolgreiche Quellenrecherche vorliegt.",
       en: "Everything else you asked about stays unverified or incomplete until a source search succeeds.",
     }),
-  ].join("\n\n");
+  ].join("\n\n"));
 }
 
 /**
@@ -369,9 +379,10 @@ export async function synthesizeSourceSensitiveEvidenceBackstop(
   // Lighter gate than the model's free draft: this pass is prompt-constrained to
   // evidence-only with explicit unverified-marking, so accept it as long as it
   // demonstrably USED the evidence. Requiring the full per-spec anchoring here just
-  // discards a usable hedged partial for the raw-dump fallback (audit f7928f57).
-  if (!sharesEvidenceVocabulary(cleaned, evidence)) return null;
-  return cleaned;
+  // discards a usable hedged partial for the raw-dump fallback (audit f7928f57). A caption is too
+  // short to show it.
+  if (!besideStage() && !sharesEvidenceVocabulary(cleaned, evidence)) return null;
+  return cleaned || null;
 }
 
 export function looksLikeWeakRecoveryEvidence(evidence: string): boolean {

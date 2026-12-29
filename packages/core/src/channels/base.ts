@@ -26,9 +26,22 @@ export interface ChannelBaseConfig {
 
 interface SenderWindowState {
   hits: number[];
+  /** When the last of the hits no longer counts. */
+  until: number;
 }
 
 const _senderWindows = new Map<string, SenderWindowState>();
+const SENDER_SWEEP_MS = 60_000;
+let _nextSenderSweep = 0;
+
+/** Forgets the senders whose hits no longer count. A bot open to everybody kept one entry for each address that ever wrote. */
+function forgetQuietSenders(now: number): void {
+  if (now < _nextSenderSweep) return;
+  _nextSenderSweep = now + SENDER_SWEEP_MS;
+  for (const [key, { until }] of _senderWindows) {
+    if (until <= now) _senderWindows.delete(key);
+  }
+}
 
 /** Result of a dm-policy check */
 export type PolicyDecision = "allow" | "pair" | "deny";
@@ -83,7 +96,8 @@ export function checkChannelIngress(
   const windowMs = config.perSenderRateLimitWindowMs;
   const key = `${channelType}:${senderId}`;
   const now = Date.now();
-  const existing = _senderWindows.get(key) ?? { hits: [] };
+  forgetQuietSenders(now);
+  const existing = _senderWindows.get(key) ?? { hits: [], until: 0 };
   existing.hits = existing.hits.filter((timestamp) => now - timestamp < windowMs);
 
   if (existing.hits.length >= maxMessages) {
@@ -102,12 +116,18 @@ export function checkChannelIngress(
   }
 
   existing.hits.push(now);
+  existing.until = now + windowMs;
   _senderWindows.set(key, existing);
   return { allowed: true };
 }
 
 export function resetChannelIngressForTests(): void {
   _senderWindows.clear();
+  _nextSenderSweep = 0;
+}
+
+export function countedSendersForTests(): number {
+  return _senderWindows.size;
 }
 
 // ─── Per-channel session map helpers ─────────────────────────────────────────

@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import type { RunTurnOptions } from "../agent/turn-types.js";
 import { PRODUCT } from "../product/index.js";
 import { testAccount } from "./support/test-account.js";
+import { freeTestPort } from "./support/free-port.js";
 
 describe("scene job worker", () => {
   afterEach(async () => {
@@ -59,7 +60,7 @@ describe("scene job worker", () => {
     delete process.env["DATABASE_URL"];
 
     vi.resetModules();
-    vi.unmock("../agent/runtime.js");
+    vi.doUnmock("../agent/runtime.js");
   });
 
   it("executes queued scene jobs and records progress", async () => {
@@ -117,6 +118,32 @@ describe("scene job worker", () => {
       expect(completed.progress.toolCallsRequested).toBe(1);
       expect(completed.progress.toolCallsCompleted).toBe(1);
       expect(completed.progress.stage).toBe("completed");
+    } finally {
+      await flushAuditLogForTests();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("without a database, ends a job that is stopped with the gateway, and does not say that a person did it", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-scene-worker-stop-"));
+    writeFileSync(join(tempDir, "starlingai.json"), JSON.stringify({ gateway: { jwtSecret: "s".repeat(32) }, workspacePath: tempDir }), "utf8");
+    process.env["SAI_CONFIG_PATH"] = join(tempDir, "starlingai.json");
+    vi.doMock("../agent/runtime.js", () => ({
+      runTurn: ({ signal }: { signal: AbortSignal }) => new Promise((resolve) => {
+        signal.addEventListener("abort", () => resolve({
+          response: "Request cancelled or timed out", blocked: true, toolCallsExecuted: 0, guardrailEvents: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        }));
+      }),
+    }));
+    try {
+      const jobs = await import("../agent/jobs.js");
+      const worker = await import("../agent/scene-worker.js");
+      const job = await jobs.createJob({ sceneName: "long_scene", userId: "scene:long_scene", task: "Watch the kiln.", turnTimeoutMs: 30_000 });
+      await worker.runSceneJobWorkerTick();
+      await worker.stopSceneJobWorker();
+      expect(await jobs.getJob(job.id)).toMatchObject({
+        status: "cancelled", error: "Scene job stopped together with the gateway, which keeps no jobs without a database",
+      });
     } finally {
       await flushAuditLogForTests();
       rmSync(tempDir, { recursive: true, force: true });
@@ -240,7 +267,7 @@ describe("scene job worker", () => {
 
   it("queues jobs via the gateway and supports cancellation", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-scene-cancel-"));
-    const port = 23000 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
 
     writeFileSync(configPath, JSON.stringify({
@@ -401,7 +428,7 @@ describe("scene job worker", () => {
 
   it("executes webhook-authenticated scene jobs and persists completion audit events", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-scene-webhook-"));
-    const port = 23100 + Math.floor(Math.random() * 1000);
+    const port = await freeTestPort();
     const configPath = join(tempDir, "starlingai.json");
     const auditLogPath = join(tempDir, PRODUCT.stateDirName, "audit.jsonl");
 

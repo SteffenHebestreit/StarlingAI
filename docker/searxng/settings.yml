@@ -9,7 +9,17 @@
 #   - server.method must allow GET (stock default is POST-only)
 # The bot `limiter` is disabled because requests come from a trusted internal
 # service, not browsers — the limiter otherwise blocks programmatic queries.
-use_default_settings: true
+#
+# Wikipedia, Wikidata and OpenStreetMap are left out. SearXNG starts none of them without a contact
+# address of the operator, which it would send them with every search. web_search loses nothing by it:
+# from the first two SearXNG takes only the box beside its results, which web_search does not read
+# (Wikipedia's pages come in through the other engines), and the third it never asks.
+use_default_settings:
+  engines:
+    remove:
+      - wikipedia
+      - wikidata
+      - openstreetmap
 
 general:
   instance_name: "StarlingAI Search"

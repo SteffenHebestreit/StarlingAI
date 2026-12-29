@@ -16,6 +16,10 @@ import { testAccountId } from "./support/test-account.js";
  *
  * The fake graph below answers every query with every node, whatever the query asks for, so what an
  * account gets back is decided by the route itself.
+ *
+ * GET /api/graph/labels, the counts beside that view, kept checking the token alone after the
+ * overview was fixed, and counted every account's nodes (found in review, 2026-12-22). It takes the
+ * overview's rule, whole.
  */
 const { runCypher } = vi.hoisted(() => ({ runCypher: vi.fn() }));
 vi.mock("../db/neo4j.js", async (importOriginal) => ({
@@ -60,7 +64,11 @@ async function load(authEnabled: boolean) {
     const token = await auth.createToken(username, { role, aid: testAccountId(username) });
     return app.request(`/api/graph/overview${query}`, { headers: { Authorization: `Bearer ${token}` } });
   };
-  return { overview, scope };
+  const labels = async (username: string, role: string) => {
+    const token = await auth.createToken(username, { role, aid: testAccountId(username) });
+    return app.request("/api/graph/labels", { headers: { Authorization: `Bearer ${token}` } });
+  };
+  return { overview, labels, scope };
 }
 
 let identity = 0;
@@ -173,6 +181,47 @@ describe("GET /api/graph/overview under multi-user auth", () => {
       readerWorkspaceTenant: testAccountId("alice"),
       sharedWorkspaceTenant: "shared",
     });
+  });
+});
+
+describe("GET /api/graph/labels", () => {
+  const answerWithCounts = () => runCypher.mockResolvedValue({
+    records: [{ keys: ["label", "count"], get: (key: string) => ({ label: "MemoryRecord", count: int(7) } as Record<string, unknown>)[key] ?? null }],
+  });
+
+  it("refuses a viewer before reading the graph", async () => {
+    const { labels } = await load(true);
+    answerWithCounts();
+    const response = await labels("vera", "viewer");
+    expect(response.status).toBe(403);
+    expect(runCypher).not.toHaveBeenCalled();
+  });
+
+  it("counts for an account the memory it may read, never another account's", async () => {
+    const { labels } = await load(true);
+    answerWithCounts();
+    const response = await labels("alice", "operator");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ available: true, labels: [{ label: "MemoryRecord", count: 7 }] });
+    const [query, params] = runCypher.mock.calls[0] as [string, Record<string, unknown>];
+    const flat = query.replace(/\s+/g, " ");
+    // Only the readable nodes are counted: the filter comes before they are unwound to labels.
+    expect(flat).toContain("MATCH (n) WHERE (NOT n:MemoryRecord OR (n.scope = 'user' AND n.tenant = $readerUserTenant)");
+    expect(flat.indexOf("$sharedWorkspaceTenant]))")).toBeLessThan(flat.indexOf("UNWIND labels(n)"));
+    expect(params).toMatchObject({
+      readerUserTenant: testAccountId("alice"),
+      readerWorkspaceTenant: testAccountId("alice"),
+      sharedWorkspaceTenant: "shared",
+    });
+  });
+
+  it("with auth off, counts every node for any signed token, as before", async () => {
+    const { labels } = await load(false);
+    answerWithCounts();
+    const response = await labels("operator", "viewer");
+    expect(response.status).toBe(200);
+    const [query] = runCypher.mock.calls[0] as [string];
+    expect(query.replace(/\s+/g, " ").trim()).toBe("MATCH (n) UNWIND labels(n) AS label RETURN label, count(*) AS count ORDER BY count DESC");
   });
 });
 

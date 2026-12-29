@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendOutcome, formatOutcomesForPrompt } from "../agent/outcomes.js";
+import { appendOutcome, computeAgentCostProfile, computeOutcomeRoutingMultiplier, formatOutcomesForPrompt } from "../agent/outcomes.js";
 
 describe("outcome prompt formatting", () => {
   const dirs: string[] = [];
@@ -100,5 +100,23 @@ describe("outcome prompt formatting", () => {
     }
 
     expect(formatOutcomesForPrompt(workspacePath)).toContain("**researcher**: 0 failure(s), 2 partial(s) [25 success(es)]");
+  });
+
+  it("does not judge an agent by runs whose machine could not be reached", () => {
+    const workspacePath = mkdtempSync(join(tmpdir(), "starlingai-outcomes-unreachable-"));
+    dirs.push(workspacePath);
+    const run = (outcome: "success" | "failure" | "partial", unreachable?: true) => appendOutcome(workspacePath, {
+      ts: new Date().toISOString(), agent: "computer_use_agent", task: "open the editor", outcome, iterations: 1, totalTokens: 10,
+      taskKeywords: ["editor", "open"], ...(unreachable ? { unreachable } : {}),
+    });
+    for (let i = 0; i < 14; i += 1) { run("failure", true); run("partial", true); }
+
+    expect(formatOutcomesForPrompt(workspacePath)).toBe("");
+    expect(computeAgentCostProfile("computer_use_agent", workspacePath)).toBeNull();
+    expect(computeOutcomeRoutingMultiplier("computer_use_agent", ["editor", "open"], workspacePath)).toBe(1);
+
+    for (let i = 0; i < 3; i += 1) run("failure");
+    expect(formatOutcomesForPrompt(workspacePath)).toContain("**computer_use_agent**: 3 failure(s), 0 partial(s) [0 success(es)]");
+    expect(computeAgentCostProfile("computer_use_agent", workspacePath)).toMatchObject({ runs: 3, successRate: 0 });
   });
 });

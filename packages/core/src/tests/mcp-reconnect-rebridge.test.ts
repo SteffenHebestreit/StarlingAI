@@ -10,13 +10,16 @@ import { join } from "node:path";
 const fake = vi.hoisted(() => {
   const USUAL: Record<string, string[]> = {
     playwright: ["browser_navigate", "browser_snapshot", "browser_screenshot", "browser_evaluate"],
-    reader: ["read_page", "list_pages"],
+    reader: ["read_page", "list_pages", "send_page"],
   };
+  // The tools that say of themselves that they only read.
+  const READS = new Set(["browser_snapshot", "browser_take_screenshot", "read_page", "list_pages"]);
   type Connection = {
     id: number;
     serverName: string;
-    dead: boolean;
-    tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>;
+    /** What a call throws once the connection is dead. */
+    dead?: Error;
+    tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown>; repeatable?: boolean }>;
     client: { callTool: (input: { name: string; arguments: Record<string, unknown> }) => Promise<unknown> };
     disconnect: () => Promise<void>;
     disconnects: number;
@@ -26,17 +29,23 @@ const fake = vi.hoisted(() => {
   const calls: string[] = [];
   const answers: Record<string, string> = {};
   const queued: Record<string, Array<() => Promise<string[]>>> = {};
+  /** What the next connections made die of at once. */
+  const dying: Error[] = [];
   async function connect(serverName: string): Promise<Connection> {
     const next = queued[serverName]?.shift();
     const toolNames = next ? await next() : USUAL[serverName]!;
     const conn: Connection = {
       id: made.length + 1,
       serverName,
-      dead: false,
-      tools: toolNames.map((name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } })),
+      tools: toolNames.map((name) => ({
+        name,
+        description: name,
+        inputSchema: { type: "object", properties: {} },
+        ...(READS.has(name) ? { repeatable: true } : {}),
+      })),
       client: {
         callTool: async (input) => {
-          if (conn.dead) throw new Error("MCP error -32000: Connection closed");
+          if (conn.dead) throw conn.dead;
           const url = input.name === "browser_navigate" ? ` ${String(input.arguments["url"])}` : "";
           calls.push(`#${conn.id} ${input.name}${url}`);
           return { content: [{ type: "text", text: answers[input.name] ?? "" }] };
@@ -48,11 +57,12 @@ const fake = vi.hoisted(() => {
       },
       disconnects: 0,
       disconnectHolds: [],
+      dead: dying.shift(),
     };
     made.push(conn);
     return conn;
   }
-  return { USUAL, made, calls, answers, queued, connect };
+  return { USUAL, made, calls, answers, queued, dying, connect };
 });
 
 vi.mock("../mcp/client.js", () => ({
@@ -101,9 +111,10 @@ describe("an MCP server reconnected after a failed call is bridged again", () =>
     return handler.execute(args, ctx);
   };
   /** Marks the server's connection dead, as a crashed or restarted server leaves it. */
-  const blip = (server: string) => {
+  const closed = () => new Error("MCP error -32000: Connection closed");
+  const blip = (server: string, error: Error = closed()) => {
     const conn = live(server)!;
-    conn.dead = true;
+    conn.dead = error;
     return conn;
   };
   /** The next connect of `server` waits for `release` and lists the tools given to it. */
@@ -227,6 +238,48 @@ describe("an MCP server reconnected after a failed call is bridged again", () =>
     });
     expect(fake.calls).toEqual([]);
     expect(bridged("reader")).toEqual(["mcp__reader__list_pages"]);
+  });
+
+  describe("a call that may have been carried out", () => {
+    const http = (status: number) => Object.assign(new Error(`Streamable HTTP error: ${status}`), { code: status });
+    const network = (code: string) => Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error(code), { code }) });
+
+    it.each([
+      ["whose connection closed", closed(), "The connection was lost while send_page was at work"],
+      ["that ran out of time", Object.assign(new Error("MCP error -32001: Request timed out"), { code: -32001 }), "send_page gave no result"],
+      ["whose answer never came", network("ECONNRESET"), "send_page gave no result"],
+      ["that the server failed at", http(502), "send_page gave no result"],
+      ["that failed inside the server", Object.assign(new Error("MCP error -32603: Internal error"), { code: -32603 }), "send_page gave no result"],
+    ])("is not sent a second time: one %s", async (_which, error, why) => {
+      const old = blip("reader", error);
+      const r = await call("mcp__reader__send_page");
+      expect(r).toMatchObject({ success: false, dispatchUncertain: true });
+      expect(r.error).toContain(why);
+      expect(r.error).toContain("it may have been carried out");
+      expect(fake.calls).toEqual([]);
+      // The server is connected again for the next call.
+      expect(live("reader")!.id).not.toBe(old.id);
+      expect(await call("mcp__reader__send_page")).toMatchObject({ success: true });
+    });
+
+    it.each([
+      ["no connection was there", new Error("Not connected")],
+      ["nothing was listening", network("ECONNREFUSED")],
+      ["the restarted server did not know the session", http(404)],
+      ["the server refused the request itself", Object.assign(new Error("MCP error -32600: Invalid Request"), { code: -32600 })],
+    ])("is sent again where it cannot have been: %s", async (_why, error) => {
+      blip("reader", error);
+      expect(await call("mcp__reader__send_page")).toMatchObject({ success: true });
+      expect(fake.calls).toEqual([`#${live("reader")!.id} send_page`]);
+    });
+
+    it("is said to be one also when the second attempt met the same end", async () => {
+      blip("reader", new Error("Not connected"));
+      fake.dying.push(closed());
+      const r = await call("mcp__reader__send_page");
+      expect(r).toMatchObject({ success: false, dispatchUncertain: true });
+      expect(r.error).toMatch(/^MCP call failed after reconnect: .*it may have been carried out/);
+    });
   });
 
   it("leaves none of the server's tools and no connection when the reconnect fails", async () => {
@@ -375,7 +428,7 @@ describe("an MCP server reconnected after a failed call is bridged again", () =>
     const old = live("reader")!;
     const sync = registry.syncMcpServers();
     await syncConnect.reached;
-    old.dead = true;
+    old.dead = new Error("Not connected");
     const pending = handler.execute({}, ctx);
     await reconnectConnect.reached;
     syncConnect.release(fake.USUAL["reader"]!);
@@ -399,7 +452,7 @@ describe("an MCP server reconnected after a failed call is bridged again", () =>
     const old = live("reader")!;
     const sync = registry.syncMcpServers();
     await syncConnect.reached;
-    old.dead = true;
+    old.dead = new Error("Not connected");
     const pending = handler.execute({}, ctx);
     await reconnectConnect.reached;
     reconnectConnect.release(["read_page", "write_page"]);
@@ -491,6 +544,27 @@ describe("an MCP server reconnected after a failed call is bridged again", () =>
       expect(now.id).not.toBe(old.id);
       expect(old.disconnects).toBe(1);
       expect(fake.calls).toEqual([`#${now.id} browser_snapshot`]);
+    });
+
+    it("press nothing twice: a click whose answer was lost is reported, on a browser that is back", async () => {
+      const old = blip("playwright");
+      await expect(callPlaywrightTool("browser_click", { ref: "e1" })).rejects.toThrow(/Connection closed.*browser_click was at work.*may have been carried out/);
+      expect(fake.calls).toEqual([]);
+      expect(live("playwright")!.id).not.toBe(old.id);
+    });
+
+    it("press it where the connection had gone before the click", async () => {
+      blip("playwright", new Error("Not connected"));
+      await callPlaywrightTool("browser_click", { ref: "e1" });
+      expect(fake.calls).toEqual([`#${live("playwright")!.id} browser_click`]);
+    });
+
+    it.each(["browser_navigate", "browser_screenshot"])("repeat %s, which changes nothing", async (tool) => {
+      fake.queued["playwright"] = [async () => ["browser_navigate", "browser_take_screenshot"]];
+      live("playwright")!.tools.splice(0, 9, ...["browser_navigate", "browser_take_screenshot"].map((name) => ({ name, description: name, inputSchema: {}, repeatable: name !== "browser_navigate" })));
+      blip("playwright");
+      await callPlaywrightTool(tool, { url: PUBLIC });
+      expect(fake.calls).toHaveLength(1);
     });
 
     it("leave a call the server may still be running alone: a timeout is not a lost connection", async () => {

@@ -13,7 +13,7 @@
  *
  *  1. A GATED result is a MISS, never an exclusion from the denominator. The previous
  *     routing benchmark ran at `minConfidence: "low"` and measured ranking while the
- *     production gate is absolute — it could not have observed the e1151d8 floor
+ *     production gate is absolute — it could not have observed the 4c5e80d floor
  *     regression, in which the ranking stayed perfect and 0 of 49 queries matched.
  *  2. Zero scored cases is INCONCLUSIVE, not a pass. A suite that measures nothing
  *     reports green, which is worse than reporting nothing.

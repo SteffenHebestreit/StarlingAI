@@ -226,6 +226,107 @@ function applyRemovals(merged: Record<string, unknown>, warnings: string[]): voi
   }
 }
 
+/** The `{{name}}` / `{{name|default}}` placeholders of a template: names, and whether each has an inline default. */
+function placeholders(template: string): Array<{ name: string; inlineDefault: boolean }> {
+  return [...template.matchAll(/\{\{(\w+)(\|[^}]*)?\}\}/g)].map((match) => ({ name: match[1]!, inlineDefault: match[2] !== undefined }));
+}
+
+/** The names a params record (scene or job `params`: name → {default?}) gives a default. */
+function namesWithDefault(raw: unknown): Set<string> {
+  if (!isPlainObject(raw)) return new Set();
+  return new Set(Object.entries(raw).filter(([, def]) => isPlainObject(def) && def["default"] !== undefined).map(([name]) => name));
+}
+
+/**
+ * Approval gates and workflow wiring that the schema cannot see. All of it is warnings: an error here
+ * would refuse every save of any other entry (tools/swarm-authoring-tools.ts), and a gated tool may
+ * only be missing for now, because its MCP server is down or its profile is off.
+ *
+ * - A scene's `humanInLoopSteps` entry has to name a registered tool: the gate is matched by tool
+ *   name, so any other name never fires, and nothing said so.
+ * - A scene's `approvalChannel` has to name an entry of `approvalChannels`, or every call it gates
+ *   is refused at run time. Only checked when the config/ tree was merged (a container mount sees
+ *   the workspace alone).
+ * - A cron trigger without `timeZone` runs on UTC, which may not be meant.
+ * - A placeholder no job run can fill stays in the step's task as literal `{{name}}`: the scene's
+ *   task is filled from the scene's param defaults and the step's params, and a step param's value
+ *   from the job's params. A job param without a default is one the run is to bring, so it counts.
+ *   In a scene's task only a declared param is meant: a task that is about templates may write
+ *   `{{params}}` as an example.
+ */
+function checkWorkflowGates(
+  merged: Record<string, unknown>,
+  scenes: Record<string, unknown>,
+  jobs: Record<string, unknown>,
+  knownToolNames: Set<string>,
+  sawConfigTree: boolean,
+  warnings: string[],
+): void {
+  const tools = isPlainObject(merged["tools"]) ? merged["tools"] : {};
+  const disabled = new Set(Array.isArray(tools["disabledTools"]) ? tools["disabledTools"].map(String) : []);
+  const channels = isPlainObject(merged["approvalChannels"]) ? merged["approvalChannels"] : {};
+
+  for (const [sceneName, rawScene] of Object.entries(scenes)) {
+    if (!isPlainObject(rawScene)) continue;
+    const gated = Array.isArray(rawScene["humanInLoopSteps"]) ? rawScene["humanInLoopSteps"].map(String) : [];
+    for (const toolName of gated) {
+      if (knownToolNames.has(toolName)) continue;
+      if (disabled.has(toolName)) {
+        warnings.push(`scene "${sceneName}".humanInLoopSteps names "${toolName}", which config disables: the gate is moot while the tool is off`);
+      } else {
+        warnings.push(`scene "${sceneName}".humanInLoopSteps names "${toolName}", which is no registered tool: unless a tool of that name is added later, this approval gate never fires`);
+      }
+    }
+    const channel = rawScene["approvalChannel"];
+    if (sawConfigTree && typeof channel === "string" && channel && !Object.hasOwn(channels, channel)) {
+      warnings.push(`scene "${sceneName}".approvalChannel names "${channel}", which approvalChannels does not define: the calls it gates are refused`);
+    }
+  }
+
+  for (const [jobName, rawJob] of Object.entries(jobs)) {
+    if (!isPlainObject(rawJob)) continue;
+    const triggers = Array.isArray(rawJob["triggers"]) ? rawJob["triggers"].filter(isPlainObject) : [];
+    for (const trigger of triggers) {
+      if (trigger["type"] === "cron" && trigger["enabled"] !== false && !trigger["timeZone"]) {
+        warnings.push(`job "${jobName}": cron trigger "${String(trigger["expression"] ?? "")}" has no timeZone, so it runs on UTC`);
+      }
+    }
+    const jobFilled = new Set(isPlainObject(rawJob["params"]) ? Object.keys(rawJob["params"]) : []);
+    for (const trigger of triggers) {
+      if (isPlainObject(trigger["params"])) for (const name of Object.keys(trigger["params"])) jobFilled.add(name);
+      if (trigger["type"] !== "channel") continue;
+      // What a message brings (channels/job-triggers.ts).
+      for (const name of ["channel", "senderId", "sender_id", "message", trigger["captureMessageAs"], trigger["captureRemainderAs"]]) {
+        if (typeof name === "string") jobFilled.add(name);
+      }
+    }
+    // Unless a channel trigger says no, its sender fills any name with `name=value`: which ones, no file says.
+    const senderFillsAny = triggers.some((trigger) => trigger["type"] === "channel" && trigger["parseParams"] !== false);
+    const steps = Array.isArray(rawJob["steps"]) ? rawJob["steps"] : [];
+    steps.forEach((step, index) => {
+      if (!isPlainObject(step)) return;
+      const scene = scenes[String(step["scene"] ?? "")];
+      if (!isPlainObject(scene)) return;
+      const stepParams = isPlainObject(step["params"]) ? step["params"] : {};
+      for (const [param, value] of Object.entries(stepParams)) {
+        for (const placeholder of placeholders(String(value))) {
+          if (!placeholder.inlineDefault && !senderFillsAny && !jobFilled.has(placeholder.name)) {
+            warnings.push(`job "${jobName}".steps[${index}].params.${param} uses {{${placeholder.name}}}, which the job neither declares as a param nor gets from a trigger: it stays literal`);
+          }
+        }
+      }
+      const sceneParams = isPlainObject(scene["params"]) ? scene["params"] : {};
+      const sceneFilled = namesWithDefault(sceneParams);
+      for (const name of Object.keys(stepParams)) sceneFilled.add(name);
+      for (const placeholder of placeholders(String(scene["task"] ?? ""))) {
+        if (!placeholder.inlineDefault && Object.hasOwn(sceneParams, placeholder.name) && !sceneFilled.has(placeholder.name)) {
+          warnings.push(`job "${jobName}".steps[${index}] runs scene "${String(step["scene"])}", whose task uses {{${placeholder.name}}}, which neither the scene's param defaults nor the step's params fill: it stays literal`);
+        }
+      }
+    });
+  }
+}
+
 /**
  * Validate the on-disk workspace config: JSON5 parse → Zod schema → cross-refs.
  * `knownToolNames` is the set of currently registered tool names; unknown tool
@@ -309,6 +410,8 @@ export function validateWorkspaceConfig(workspacePath: string, knownToolNames: S
       }
     });
   }
+
+  checkWorkflowGates(merged, scenes, jobs, knownToolNames, dirs.includes(join(repoRoot, "config")), warnings);
 
   for (const [agentName, rawAgent] of Object.entries(subAgents)) {
     if (!isPlainObject(rawAgent)) continue;

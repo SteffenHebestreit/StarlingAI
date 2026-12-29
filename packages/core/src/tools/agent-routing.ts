@@ -14,7 +14,7 @@ import { routingEnglish } from "../agent/routing-english.js";
 import type { SubAgentConfig } from "../config/schema.js";
 import { getEmbeddingProvider } from "../providers/index.js";
 import { readPromotedAgents } from "../agent/promoted-agents.js";
-import { readRecentOutcomes, computeAgentCostProfile, computeOutcomeRoutingMultiplier, extractTaskKeywords, type AgentCostProfile } from "../agent/outcomes.js";
+import { readJudgedOutcomes, computeAgentCostProfile, computeOutcomeRoutingMultiplier, extractTaskKeywords, type AgentCostProfile } from "../agent/outcomes.js";
 import { rerankCandidates } from "../retrieval/reranker.js";
 import { logAudit } from "../audit/logger.js";
 import { resolveRoutingTaxonomy, type TaxonomyBearing } from "../agent/routing-taxonomy.js";
@@ -236,24 +236,29 @@ function compareRoutingResults(
   return left.name.localeCompare(right.name);
 }
 
-// Circuit breaker: if an agent fails ≥60% of its last 10 calls (min 3 samples),
-// its circuit is "open" and it is excluded from routing until outcomes improve.
+// Circuit breaker: if an agent fails more than 60% of its last 10 calls (min 3 samples), its circuit
+// is "open" and it is left out of routing for CIRCUIT_COOLDOWN_MS after its last failure. Then it is
+// offered again: if it still fails, that failure opens the circuit anew. Without the time limit it
+// stayed open until its calls had left the log's window, as an agent nobody is sent to cannot do better.
 const CIRCUIT_LOOKBACK = 10;
 const CIRCUIT_MIN_SAMPLES = 3;
 const CIRCUIT_FAILURE_THRESHOLD = 0.60;
+const CIRCUIT_COOLDOWN_MS = 5 * 60_000;
 
-// Read a wide GLOBAL window before filtering per-agent: readRecentOutcomes returns the last-N
+// Read a wide GLOBAL window before filtering per-agent: readJudgedOutcomes reads the last-N
 // across ALL agents, so a low-traffic agent's own recent calls get drowned out of a small window
 // by a busy pool — its circuit could then never open (or its boost never compute) despite a real
 // failure streak. 200 gives ~4x headroom so an agent's last CIRCUIT_LOOKBACK calls survive churn.
 const OUTCOME_READ_WINDOW = 200;
 
 export function isCircuitOpen(agentName: string, workspacePath: string): boolean {
-  const outcomes = readRecentOutcomes(workspacePath, OUTCOME_READ_WINDOW);
+  const outcomes = readJudgedOutcomes(workspacePath, OUTCOME_READ_WINDOW);
   const recent = outcomes.filter(o => o.agent === agentName).slice(-CIRCUIT_LOOKBACK);
   if (recent.length < CIRCUIT_MIN_SAMPLES) return false;
-  const failures = recent.filter(o => o.outcome === "failure").length;
-  return failures / recent.length > CIRCUIT_FAILURE_THRESHOLD;
+  const failures = recent.filter(o => o.outcome === "failure");
+  if (failures.length / recent.length <= CIRCUIT_FAILURE_THRESHOLD) return false;
+  // Either way: a container's clock that ran ahead and was set back leaves entries from the future.
+  return Math.abs(Date.now() - Date.parse(failures.at(-1)!.ts)) < CIRCUIT_COOLDOWN_MS;
 }
 
 /** The swarm's own bookkeeping tools, which any agent may hold. They do none of an agent's work. */
@@ -307,7 +312,7 @@ export function agentCfgDomainTools(cfg: { tools?: string[] } | undefined): stri
  * Range: approximately [-0.125, +0.125]. Returns 0 when no history exists.
  */
 function computeOutcomeBoost(agentName: string, workspacePath: string): number {
-  const outcomes = readRecentOutcomes(workspacePath, OUTCOME_READ_WINDOW);
+  const outcomes = readJudgedOutcomes(workspacePath, OUTCOME_READ_WINDOW);
   const relevant = outcomes.filter(o => o.agent === agentName);
   if (relevant.length === 0) return 0;
   const successRate =
@@ -689,7 +694,7 @@ export async function resolveAgentRouting(
   // computeHybridRoutingScore turns any sub-floor semantic score into a hard 0 and the
   // ranking then filters `> 0`, so a query where every agent scored 0.71 against a 0.72 gate
   // is indistinguishable in the logs from a query where nothing scored at all. Both report
-  // resultCount 0, weakCount 0, gated false. That is precisely the shape of the e1151d8
+  // resultCount 0, weakCount 0, gated false. That is precisely the shape of the 4c5e80d
   // incident — 49 agents at 0.7059 against a 0.72 floor — and of a German paraphrase landing
   // a few hundredths under a gate its English twin clears.
   //

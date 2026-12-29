@@ -1,6 +1,7 @@
 import { IN_REPLY_LANGUAGE, defaultReplyLanguage } from "./reply-language.js";
 import { detectTextLanguage } from "./text-language.js";
 import { UNOBSERVED_FIGURE_MARKER } from "./figure-provenance.js";
+import { besideStage } from "./stage.js";
 
 // isBroadSourceSensitiveAdvisoryRequest (a bilingual product/BOM/wiring/quality keyword scorer)
 // was DELETED in the de-lexicalization: it was a per-language keyword table and its only caller
@@ -124,7 +125,31 @@ export function bannerLeadsInGerman(answer: string, userMessage = ""): boolean {
  *  before anything checked it (runtime.ts, buildTimeoutDeliveryMessage). Each note has one of these in either
  *  language, and the notes themselves are not added twice by them. */
 export function carriesUnverifiedCaveat(answer: string): boolean {
-  return /NICHT mit aktuellen Online-Quellen|NOT verified against live web sources|did not finish normally|NICHT abgerufen|NOT fetched this turn|This turn (?:hit|was stopped at) its .{1,12} time budget/.test(answer);
+  return /NICHT mit aktuellen Online-Quellen|NOT verified against live web sources|did not finish normally|Dieser Durchlauf wurde nicht vollständig abgeschlossen|NICHT abgerufen|NOT fetched this turn|This turn (?:hit|was stopped at) its .{1,12} time budget/.test(answer);
+}
+
+/**
+ * A note on an answer, above it, in the answer's language with the other one beneath for a reader of
+ * neither. On a stage (agent/stage.ts) the answer is one caption, and what stands first is what the
+ * person reads or hears: there the answer keeps its place and the note follows it, once and in one
+ * language. `beside` is the note as it is said there (noteAfter).
+ */
+function noted(answer: string, german: boolean, note: { de: string; en: string }, beside: { de: string; en: string }): string {
+  if (besideStage()) return noteAfter(answer, german ? beside.de : beside.en);
+  const [first, second] = german ? [note.de, note.en] : [note.en, note.de];
+  return `${first}\n> _(${second.replace(/^> /, "")})_\n\n${answer.trim()}`;
+}
+
+/** `said` begins "⚠️ **A whole sentence.**": the caption and the voice add that one to the answer's opening
+ *  (web/src/speech/speechText.ts spokenOpening), and the rest of the note is a click away. */
+function noteAfter(answer: string, said: string): string {
+  const lead = /\*\*.+?\*\*/.exec(said)?.[0];
+  return lead && answer.includes(lead) ? answer : `${answer.trim()}\n\n${said}`;
+}
+
+/** The answer with a note as it is said beside a stage; undefined in a chat, where the caller words its own. */
+export function notedBeside(answer: string, beside: { de: string; en: string }, userMessage = ""): string | undefined {
+  return besideStage() ? noteAfter(answer, bannerLeadsInGerman(answer, userMessage) ? beside.de : beside.en) : undefined;
 }
 
 /**
@@ -143,7 +168,10 @@ export function prependUnverifiedSourceCaveat(answer: string, userMessage: strin
   const caveat = german
     ? "> ⚠️ **Ungeprüft:** Diese Antwort beruht auf allgemeinem Wissen und wurde NICHT mit aktuellen Online-Quellen verifiziert. Behandle konkrete Teilenummern, Spezifikationen, Preise und Herstellerangaben als unbestätigte Annahmen, die vor dem Verlass darauf noch zu prüfen sind."
     : "> ⚠️ **Unverified:** This answer is based on general knowledge and was NOT verified against live web sources. Treat specific part numbers, specifications, prices, and manufacturer claims as unconfirmed assumptions to verify before relying on them.";
-  return `${caveat}\n\n${answer}`;
+  return notedBeside(answer, {
+    de: "⚠️ **Das wurde NICHT mit aktuellen Online-Quellen verifiziert.** Es beruht auf allgemeinem Wissen. Prüfe konkrete Angaben, bevor du dich auf sie verlässt.",
+    en: "⚠️ **This was NOT verified against live web sources.** It rests on general knowledge. Check specific claims before you rely on them.",
+  }, userMessage) ?? `${caveat}\n\n${answer}`;
 }
 
 /**
@@ -178,10 +206,10 @@ export function prependTurnIncompleteCaveat(text: string): string {
     + "work and was NOT verified against sources. Treat every specific (dates, figures, dimensions, and any "
     + "source or \"verified\" claims) as unconfirmed. Re-run at a higher effort tier (medium/high) or with a "
     + "longer timeout for the full, verified result.";
-  const caveat = german
-    ? `${de}\n> _(${en.replace(/^> /, "")})_`
-    : `${en}\n> _(${de.replace(/^> /, "")})_`;
-  return `${caveat}\n\n${text.trim()}`;
+  return noted(text, german, { de, en }, {
+    de: "⚠️ **Dieser Durchlauf wurde nicht vollständig abgeschlossen.** Nichts davon ist gegen Quellen geprüft.",
+    en: "⚠️ **This run did not finish normally.** Nothing of this was checked against sources.",
+  });
 }
 
 /**
@@ -206,10 +234,10 @@ export function prependUnverifiedQaCaveat(text: string): string {
   const en =
     "> ⚠️ **Unverified** — the QA check did NOT confirm this answer against concrete evidence "
     + "(tool results, artifacts). Treat specific claims (dates, figures, sources) as unconfirmed.";
-  const caveat = german
-    ? `${de}\n> _(${en.replace(/^> /, "")})_`
-    : `${en}\n> _(${de.replace(/^> /, "")})_`;
-  return `${caveat}\n\n${text.trim()}`;
+  return noted(text, german, { de, en }, {
+    de: "⚠️ **Die Prüfung konnte diese Antwort nicht an Ergebnissen bestätigen.** Behandle Daten, Zahlen und Quellen darin als unbestätigt.",
+    en: "⚠️ **The check could not confirm this answer against results.** Treat dates, figures and sources in it as unconfirmed.",
+  });
 }
 
 const PLAN_STEPS_NOT_RUN_LISTED = 4;
@@ -237,11 +265,10 @@ export function prependPlanStepsNotRunCaveat(text: string, stepDescriptions: rea
     + "Was diese Antwort als geprüft, verifiziert oder bestätigt bezeichnet, ist durch diese Schritte NICHT belegt.";
   const en = `> ⚠️ **Not everything was checked** — planned steps did not run${enList}. `
     + "Anything this answer calls checked, verified or confirmed is NOT backed by those steps.";
-  const german = bannerLeadsInGerman(text);
-  const caveat = german
-    ? `${de}\n> _(${en.replace(/^> /, "")})_`
-    : `${en}\n> _(${de.replace(/^> /, "")})_`;
-  return `${caveat}\n\n${text.trim()}`;
+  return noted(text, bannerLeadsInGerman(text), { de, en }, {
+    de: `⚠️ **Nicht alles ist geprüft.** Geplante Schritte wurden nicht ausgeführt${deList}.`,
+    en: `⚠️ **Not everything was checked.** Planned steps did not run${enList}.`,
+  });
 }
 
 const QA_FLAWS_SHOWN_MAX_CHARS = 400;
@@ -268,11 +295,10 @@ export function prependQaFailedCaveat(text: string, flaws: string): string {
     + "Prüfe die betroffenen Angaben, bevor du dich auf sie verlässt.";
   const en = `> ⚠️ **Check failed** — the quality check objected to this answer, and the objection was not resolved${named ? `: “${named}”` : ""}. `
     + "Check the affected statements before you rely on them.";
-  const german = bannerLeadsInGerman(text);
-  const caveat = german
-    ? `${de}\n> _(${en.replace(/^> /, "")})_`
-    : `${en}\n> _(${de.replace(/^> /, "")})_`;
-  return `${caveat}\n\n${text.trim()}`;
+  return noted(text, bannerLeadsInGerman(text), { de, en }, {
+    de: `⚠️ **Die Prüfung hat diese Antwort beanstandet.**${named ? ` „${named}“` : ""}`,
+    en: `⚠️ **The check objected to this answer.**${named ? ` “${named}”` : ""}`,
+  });
 }
 
 /**
@@ -403,8 +429,7 @@ const CURRENCY_CODES = "kr|dkk|sek|nok|isk|øre|zł|pln|kč|czk|huf|bgn|uah|rub|
 // dollar vs computer-aided design), "RON" (Romanian leu vs a name). Matched ONLY in their uppercase
 // currency-code form — via a SEPARATE case-sensitive regex (no `i` flag) below — so lowercase prose
 // ("try 2 threads", "ron said 3 times") isn't counted as a monetary token, the same case-sensitive
-// discipline the voltage [VW] branch uses. (A single-regex inline modifier like (?-i:…) would be
-// cleaner but older V8 / Node 22 — the deployment runtime — rejects inline flag groups.)
+// discipline the voltage [VW] branch uses.
 const CURRENCY_CODES_UPPER = "TRY|CAD|RON";
 // Abbreviated metric/tech PLUS spelled-out volume/mass/imperial units (common in prose and in
 // non-English answers, e.g. "1,5 Liter"). Multi-char only — bare single letters (l/g/t/m/w) are
@@ -414,8 +439,7 @@ const UNIT_TOKENS = "mm|cm|km|kg|mg|ghz|mhz|khz|hz|mah|ma|kw|kwh|wh|nm|px|mb|gb|
   + "|meter|metre|meters|metres|gram|grams|tonne|tonnes";
 
 // A category maps to one regex, or SEVERAL that all contribute to the same category/token
-// set (used by `currency` to mix a case-insensitive pass with a case-sensitive one without
-// inline flag-modifier groups, which older V8 / Node 22 — the container runtime — reject).
+// set (used by `currency` to mix a case-insensitive pass with a case-sensitive one).
 const SPECIFICITY_CATEGORIES: Record<string, RegExp | RegExp[]> = {
   percent: /\d[\d.,]*\s?%/g,                                                       // 3,75 %
   currency: [
@@ -440,15 +464,50 @@ const SPECIFICITY_CATEGORIES: Record<string, RegExp | RegExp[]> = {
   code: /\b(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*\d)[a-z0-9]+(?:-[a-z0-9]+)*\b/gi,       // contiguous alnum w/ letter+digit: IM73A135V01
 };
 
+/** The numbers in a token or a text ("38,5" in "38,5 °C", "07.12.2026"), the decimal comma read as a point. */
+const NUMBER_CORE = /\d+(?:[.,]\d+)*/g;
+const normalizeNumber = (n: string): string => n.replace(/,/g, ".");
+const isWordChar = (c: string | undefined): boolean => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+
+/** `needle` occurs in `haystack` with no letter or digit right before or after it. Both lower case. */
+function containsStandalone(haystack: string, needle: string): boolean {
+  for (let i = haystack.indexOf(needle); i !== -1; i = haystack.indexOf(needle, i + 1)) {
+    if (!isWordChar(haystack[i - 1]) && !isWordChar(haystack[i + needle.length])) return true;
+  }
+  return false;
+}
+
+interface SuppliedSpecifics { lower: string; numbers: Set<string> }
+
+/** A date's digits ("2026-12-07" → 2026, 12, 07) supply no values: a date matches only as a whole. */
+const DATE_LIKE = /\b\d{1,4}[./-]\d{1,2}[./-]\d{1,4}\b/g;
+
+function suppliedSpecifics(text: string): SuppliedSpecifics {
+  const values = text.replace(DATE_LIKE, " ");
+  return { lower: text.toLowerCase(), numbers: new Set([...values.matchAll(NUMBER_CORE)].map((m) => normalizeNumber(m[0]))) };
+}
+
+/** The token is already in the supplied text: as written, or (all but codes) by its numbers, each of two
+ * or more characters. "38,5 °C" is supplied by "Fieber bis 38,5"; "3 mg" is not supplied by "3 Tage". */
+function isSuppliedToken(token: string, category: string, supplied: SuppliedSpecifics): boolean {
+  if (containsStandalone(supplied.lower, token)) return true;
+  if (category === "code") return false;
+  const numbers = [...token.matchAll(NUMBER_CORE)].map((m) => normalizeNumber(m[0]));
+  return numbers.length > 0 && numbers.every((n) => n.length >= 2 && supplied.numbers.has(n));
+}
+
 /** How many distinct fact-SHAPE tokens the text carries, and across how many distinct categories.
+ * Tokens the supplied text already holds are not counted.
  * String.matchAll works on a clone, so reusing the module-level global regexes across calls is safe. */
-function specificityProfile(text: string): { tokens: number; categories: number } {
+function specificityProfile(text: string, supplied?: SuppliedSpecifics): { tokens: number; categories: number } {
   const tokens = new Set<string>();
   const categoriesHit = new Set<string>();
   for (const [category, matcher] of Object.entries(SPECIFICITY_CATEGORIES)) {
     for (const re of Array.isArray(matcher) ? matcher : [matcher]) {
       for (const m of text.matchAll(re)) {
-        tokens.add(m[0].toLowerCase());
+        const token = m[0].toLowerCase();
+        if (supplied && isSuppliedToken(token, category, supplied)) continue;
+        tokens.add(token);
         categoriesHit.add(category);
       }
     }
@@ -456,10 +515,33 @@ function specificityProfile(text: string): { tokens: number; categories: number 
   return { tokens: tokens.size, categories: categoriesHit.size };
 }
 
-export function looksLikeUnsourcedSpecificClaims(text: string): boolean {
+/**
+ * The text the user supplied in this conversation, for `looksLikeUnsourcedSpecificClaims`: their
+ * messages, and today's date in its numeric forms (the prompt states today's date, so a draft that
+ * dates itself recites nothing). A document written from the user's notes repeats their values
+ * ("Fieber bis 38,5" → "38,5 °C") and is dated today; neither comes from training memory. Pure.
+ */
+export function suppliedSpecificsText(userTexts: readonly string[], now: Date = new Date()): string {
+  const p = (n: number): string => String(n).padStart(2, "0");
+  const d = now.getDate();
+  const m = now.getMonth() + 1;
+  const y = now.getFullYear();
+  const dates = [
+    `${p(d)}.${p(m)}.${y}`, `${d}.${m}.${y}`, `${p(d)}.${p(m)}.${String(y).slice(2)}`,
+    `${y}-${p(m)}-${p(d)}`, `${p(m)}/${p(d)}/${y}`, `${p(d)}/${p(m)}/${y}`,
+  ];
+  return [...userTexts, dates.join(" ")].join("\n");
+}
+
+/**
+ * A substantial draft dense with fact-shape tokens (≥ 4 over ≥ 2 categories). With `supplied`
+ * (see suppliedSpecificsText), only the tokens the user did not supply count: a SOAP note written
+ * from the user's notes ("Fieber bis 38,5, RR 135/85") and dated today states nothing from memory.
+ */
+export function looksLikeUnsourcedSpecificClaims(text: string, supplied?: string): boolean {
   const t = text ?? "";
   if (t.trim().length < 400) return false;
-  const p = specificityProfile(t);
+  const p = specificityProfile(t, supplied ? suppliedSpecifics(supplied) : undefined);
   return p.tokens >= 4 && p.categories >= 2;
 }
 
@@ -503,8 +585,8 @@ export function prependUrlNotFetchedCaveat(text: string, userMessage = ""): stri
     "> ⚠️ **The linked page was NOT fetched this turn** — any details attributed to it are unverified and "
     + "may be fabricated. Ask me to fetch it for a grounded answer.";
   // Bilingual, but lead with the answer's language; the secondary line is parenthesized+italic.
-  const caveat = german
-    ? `${de}\n> _(${en.replace(/^> /, "")})_`
-    : `${en}\n> _(${de.replace(/^> /, "")})_`;
-  return `${caveat}\n\n${text.trim()}`;
+  return noted(text, german, { de, en }, {
+    de: "⚠️ **Die verlinkte Seite wurde NICHT abgerufen.** Was hier über sie steht, ist ungeprüft und möglicherweise erfunden.",
+    en: "⚠️ **The linked page was NOT fetched this turn.** What is said about it here is unverified and may be made up.",
+  });
 }

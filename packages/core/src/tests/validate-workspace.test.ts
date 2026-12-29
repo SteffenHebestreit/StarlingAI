@@ -13,6 +13,7 @@ function buildRepo(shards: {
   subAgents?: Record<string, unknown>;
   scenes?: Record<string, unknown>;
   jobs?: Record<string, unknown>;
+  extraConfig?: Record<string, unknown>;
 }): { repoRoot: string; workspacePath: string } {
   const repoRoot = mkdtempSync(join(tmpdir(), "starlingai-validate-"));
   mkdirSync(join(repoRoot, "config", "providers"), { recursive: true });
@@ -25,6 +26,9 @@ function buildRepo(shards: {
     join(repoRoot, "config", "providers", "10-providers.jsonc"),
     JSON.stringify({ providers: shards.providers ?? { lmstudio: { baseUrl: "http://x/v1" } } }),
   );
+  if (shards.extraConfig) {
+    writeFileSync(join(repoRoot, "config", "providers", "20-extra.jsonc"), JSON.stringify(shards.extraConfig));
+  }
   if (shards.subAgents) {
     writeFileSync(join(repoRoot, "workspace", "agents", "20-subagents.jsonc"), JSON.stringify({ subAgents: shards.subAgents }));
   }
@@ -139,5 +143,104 @@ describe("validateWorkspaceConfig", () => {
     expect(result.ok).toBe(false);
     expect(result.summary).toEqual({ subAgents: 0, scenes: 0, jobs: 0 });
     expect(result.referenceErrors.some((e) => e.includes("No agent, scene, or job definitions"))).toBe(true);
+  });
+});
+
+describe("validateWorkspaceConfig: approval gates and workflow wiring", () => {
+  let cleanup: string[] = [];
+  beforeEach(() => { cleanup = []; });
+  afterEach(() => { for (const dir of cleanup) rmSync(dir, { recursive: true, force: true }); });
+
+  it("warns about a humanInLoopSteps entry that names no registered tool, and refuses nothing over it", () => {
+    const { repoRoot, workspacePath } = buildRepo({
+      subAgents: { researcher: AGENT },
+      scenes: { brief: { description: "d", task: "t", allowedAgents: ["researcher"], humanInLoopSteps: ["write_file", "approve_letter"] } },
+    });
+    cleanup.push(repoRoot);
+    const result = validateWorkspaceConfig(workspacePath, KNOWN_TOOLS);
+    // No error: a save of any other entry would be refused, and the tool's MCP server may only be down.
+    expect(result.ok).toBe(true);
+    expect(result.warnings).toEqual([
+      'scene "brief".humanInLoopSteps names "approve_letter", which is no registered tool: unless a tool of that name is added later, this approval gate never fires',
+    ]);
+  });
+
+  it("only warns about a gate on a tool that config disables", () => {
+    const { repoRoot, workspacePath } = buildRepo({
+      subAgents: { researcher: AGENT },
+      scenes: { brief: { description: "d", task: "t", allowedAgents: ["researcher"], humanInLoopSteps: ["serve_app"] } },
+      extraConfig: { tools: { disabledTools: ["serve_app"] } },
+    });
+    cleanup.push(repoRoot);
+    const result = validateWorkspaceConfig(workspacePath, KNOWN_TOOLS);
+    expect(result.referenceErrors).toEqual([]);
+    expect(result.warnings.some((w) => w.includes('"serve_app", which config disables'))).toBe(true);
+  });
+
+  it("warns about an approvalChannel that approvalChannels does not define, and passes a defined one", () => {
+    const { repoRoot, workspacePath } = buildRepo({
+      subAgents: { researcher: AGENT },
+      scenes: {
+        brief: { description: "d", task: "t", allowedAgents: ["researcher"], humanInLoopSteps: ["write_file"], approvalChannel: "reviewers" },
+        memo: { description: "d", task: "t", allowedAgents: ["researcher"], humanInLoopSteps: ["write_file"], approvalChannel: "nobody" },
+      },
+      extraConfig: { approvalChannels: { reviewers: { type: "sync_webhook", url: "https://approvals.example.org/ask" } } },
+    });
+    cleanup.push(repoRoot);
+    const result = validateWorkspaceConfig(workspacePath, KNOWN_TOOLS);
+    expect(result.ok).toBe(true);
+    expect(result.warnings).toEqual([
+      'scene "memo".approvalChannel names "nobody", which approvalChannels does not define: the calls it gates are refused',
+    ]);
+  });
+
+  it("warns about a cron trigger without a time zone, and about placeholders a job run cannot fill", () => {
+    const { repoRoot, workspacePath } = buildRepo({
+      subAgents: { researcher: AGENT },
+      scenes: {
+        digest: { description: "d", task: "Digest for {{team}} in {{language|German}} since {{since}}, titled like {{example}}", allowedAgents: ["researcher"], params: { team: { description: "t" }, since: { description: "s", default: "yesterday" } } },
+      },
+      jobs: {
+        morning: {
+          description: "d",
+          params: { office: { description: "o", default: "Berlin" }, room: { description: "given by each run" } },
+          steps: [{ scene: "digest", params: { team: "{{office}} {{room}} {{floor}}" } }],
+          triggers: [{ type: "cron", expression: "0 7 * * 1-5" }, { type: "cron", expression: "0 9 * * 6", timeZone: "Europe/Berlin" }],
+        },
+        evening: { description: "d", steps: [{ scene: "digest" }] },
+      },
+    });
+    cleanup.push(repoRoot);
+    const result = validateWorkspaceConfig(workspacePath, KNOWN_TOOLS);
+    expect(result.ok).toBe(true);
+    expect(result.warnings).toContain('job "morning": cron trigger "0 7 * * 1-5" has no timeZone, so it runs on UTC');
+    expect(result.warnings.some((w) => w.includes('"0 9 * * 6"'))).toBe(false);
+    // {{floor}} in a step param: no job param, no trigger param. {{room}} is one the run brings.
+    expect(result.warnings.filter((w) => w.includes(".params.team"))).toEqual([
+      'job "morning".steps[0].params.team uses {{floor}}, which the job neither declares as a param nor gets from a trigger: it stays literal',
+    ]);
+    // evening's step gives no {{team}}; {{language}} has an inline default, {{since}} a scene default, and
+    // {{example}} is no param of the scene: its task writes about it.
+    expect(result.warnings).toContain('job "evening".steps[0] runs scene "digest", whose task uses {{team}}, which neither the scene\'s param defaults nor the step\'s params fill: it stays literal');
+    expect(result.warnings.filter((w) => /\{\{(?:language|since|example)\}\}/.test(w))).toEqual([]);
+    expect(result.warnings.filter((w) => w.startsWith('job "morning".steps[0] runs scene'))).toEqual([]);
+  });
+
+  it("knows what a channel message fills, and leaves a cron trigger that is switched off alone", () => {
+    const job = (trigger: Record<string, unknown>) => ({
+      description: "d",
+      steps: [{ scene: "digest", params: { team: "{{subject}} {{message}} {{sender_id}} {{floor}}" } }],
+      triggers: [{ type: "channel", pattern: "/digest", captureRemainderAs: "subject", ...trigger }, { type: "cron", expression: "0 7 * * *", enabled: false }],
+    });
+    const { repoRoot, workspacePath } = buildRepo({
+      subAgents: { researcher: AGENT },
+      scenes: { digest: { description: "d", task: "Digest for {{team}}", allowedAgents: ["researcher"], params: { team: { description: "t" } } } },
+      jobs: { strict: job({ parseParams: false }), open: job({}) },
+    });
+    cleanup.push(repoRoot);
+    // `open` takes name=value from its sender, so nobody can say {{floor}} stays empty.
+    expect(validateWorkspaceConfig(workspacePath, KNOWN_TOOLS).warnings.filter((w) => w.startsWith("job "))).toEqual([
+      'job "strict".steps[0].params.team uses {{floor}}, which the job neither declares as a param nor gets from a trigger: it stays literal',
+    ]);
   });
 });

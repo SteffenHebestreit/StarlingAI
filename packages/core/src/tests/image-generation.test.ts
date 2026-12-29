@@ -119,14 +119,14 @@ describe("image generation adapters", () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
 
-      if (url === "http://comfy/prompt") {
+      if (url === "http://comfy/api/prompt") {
         expect(init?.method).toBe("POST");
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         expect(body["prompt"]).toBeTruthy();
         return responseJson({ prompt_id: "prompt-123" });
       }
 
-      if (url === "http://comfy/history/prompt-123") {
+      if (url === "http://comfy/api/history/prompt-123") {
         return responseJson({
           "prompt-123": {
             outputs: {
@@ -138,7 +138,7 @@ describe("image generation adapters", () => {
         });
       }
 
-      if (url === "http://comfy/view?filename=starling.webp&subfolder=&type=output") {
+      if (url === "http://comfy/api/view?filename=starling.webp&subfolder=&type=output") {
         return responseBytes(webpBytes, {
           status: 200,
           headers: { "Content-Type": "image/webp" },
@@ -177,10 +177,10 @@ describe("image generation adapters", () => {
   it("surfaces nested ComfyUI error messages from history polling", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url === "http://comfy/prompt") {
+      if (url === "http://comfy/api/prompt") {
         return responseJson({ prompt_id: "prompt-123" });
       }
-      if (url === "http://comfy/history/prompt-123") {
+      if (url === "http://comfy/api/history/prompt-123") {
         return responseJson({
           "prompt-123": {
             status: {

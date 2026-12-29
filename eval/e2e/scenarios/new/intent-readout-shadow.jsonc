@@ -1,5 +1,5 @@
-// GROUP "new" — the intent readout in shadow (orchestration.intentReadout "shadow", commits 1d3209a
-// and f731513).
+// GROUP "new" — the intent readout in shadow (orchestration.intentReadout "shadow", commits 2c63711
+// and 1174a7d).
 //
 // After a top-level turn has delivered its reply, the shadow asks the routing tier for the request's
 // intent facets in both option orders (and the pre-route question when the turn had a capsule), and
@@ -32,7 +32,7 @@
   title: "An ordinary turn gets exactly one intent readout shadow row after its reply, and the readout does not fail",
   group: "new",
   tags: ["intent", "shadow", "smoke"],
-  description: "Guards the intent readout shadow (1d3209a, f731513): after an ordinary turn delivers, one intent_readout_shadow row must follow, named by the turn's request id, carrying the both-orders readout version, and not failing for any reason but a timeout, nor with a readout that failed by itself (readoutFailure other than aborted) behind a timeout reason. A missing row means the shadow stopped running; a failed one means the readout (grammar, logprobs, routing tier) broke.",
+  description: "Guards the intent readout shadow (2c63711, 1174a7d): after an ordinary turn delivers, one intent_readout_shadow row must follow, named by the turn's request id, carrying the both-orders readout version, and not failing for any reason but a timeout, nor with a readout that failed by itself (readoutFailure other than aborted) behind a timeout reason. A missing row means the shadow stopped running; a failed one means the readout (grammar, logprobs, routing tier) broke.",
   requires: ["model"],
   identity: "eval",
   timeoutMs: 420000,

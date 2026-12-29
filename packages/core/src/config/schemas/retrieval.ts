@@ -106,9 +106,9 @@ export const DocumentRagSchema = z.object({
   /** Drop retrieved chunks whose engram rerank score is below this. RANGE IS
    *  RERANKER-SPECIFIC (unclamped): for a sigmoid/[0,1] reranker 0 keeps all; the shipped
    *  Qwen3-Reranker emits raw LOGITS (relevant ≫ 0, irrelevant ≪ 0; measured live), so 0
-   *  acts as a relevance cut (drops negatives) and a NEGATIVE floor (e.g. −8) keeps weak
-   *  but non-garbage chunks — see docs/engram-reevaluation-2026-07.md "CRAG tuning", where
-   *  this interacts with confidenceMinTopRerank. Default 0. */
+   *  acts as a relevance cut (drops negatives) and a NEGATIVE floor keeps weak but
+   *  non-garbage chunks — see docs/engram-reevaluation-2026-07.md "CRAG tuning", where this
+   *  interacts with confidenceMinTopRerank. Default 0; the shipped config sets −3. */
   minRerankScore: z.number().default(0),
   /** Cap on the total characters of injected document context per turn. It is also the budget
    *  the retrieval results of one turn share (search_documents and the other retrieval tools,

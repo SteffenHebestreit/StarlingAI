@@ -82,7 +82,7 @@ function highlightCode(code: string, lang: string): string {
 }
 
 function sanitizeSvgMarkup(raw: string): string | null {
-  const normalized = raw.replace(/^﻿/, "").replace(/^<\?xml[^>]*>\s*/i, "").trim();
+  const normalized = raw.replace(/^\uFEFF/, "").replace(/^<\?xml[^>]*>\s*/i, "").trim();
   const match = normalized.match(/<svg[\s\S]*?<\/svg>/i);
   if (!match) return null;
   const sanitized = DOMPurify.sanitize(match[0], {
@@ -198,12 +198,13 @@ function textHash(value: string): string {
   return (hash >>> 0).toString(36);
 }
 
-export function memoizedRenderMarkdown(id: string, raw: string): string {
-  if (id === "streaming") return renderMarkdown(raw);
+/** `render`: another way to draw it, under ids of its own (stage/answerMarkup.ts). */
+export function memoizedRenderMarkdown(id: string, raw: string, render = renderMarkdown): string {
+  if (id === "streaming") return render(raw);
   const key = `${id}:${raw.length}:${textHash(raw)}`;
   const cached = renderedMarkdownCache.get(key);
   if (cached !== undefined) return cached;
-  const html = renderMarkdown(raw);
+  const html = render(raw);
   renderedMarkdownCache.set(key, html);
   if (renderedMarkdownCache.size > RENDERED_MARKDOWN_CACHE_MAX) {
     const oldest = renderedMarkdownCache.keys().next().value;

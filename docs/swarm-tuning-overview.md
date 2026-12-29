@@ -156,7 +156,7 @@ The swarm autonomously improves along these loops. **Most memory/skill loops are
 | **Sleep-time consolidation** | Compacts near-duplicate durable memories, backfills embeddings | idle, every 30 min | `memory.sleepTimeConsolidation`(**on**), `consolidationIntervalMs` |
 | **Session auto-consolidation** | Promotes a closing session's durable facts into long-term memory | session archive | `memory.autoConsolidateSessions`(**on**), `maxConsolidatedPerSession`(8) |
 | **Temporal supersession** | Marks an older same-subject fact stale when a new one arrives | conflicting durable write | `memory.supersedeStaleFacts`(**on**) |
-| **Self-improvement driver** | Detects capability gaps → LLM-designs → sandbox-builds → **human-approves** a new tool | failure threshold crossed | `selfImprovement.enabled`(**off**), `minFailuresBeforeProposal`(3), `promotionMinSuccessRate`(0.8) |
+| **Self-improvement driver** | Detects capability gaps → LLM-designs → sandbox-builds → **human-approves** a new tool | failure threshold crossed (under multi-user auth per account: a failure merges only into a gap of the same account) | `selfImprovement.enabled`(**off**), `minFailuresBeforeProposal`(3), `promotionMinSuccessRate`(0.8) |
 | **Ephemeral auto-generation** | Spins an ephemeral agent when a skill/capability match is strong | request-time match | `agents.ephemeralGeneration.enabled`(on), `skillMatchThreshold`(0.7) |
 | **`request_new_capability`** | An agent flags a missing capability for the improvement loop | agent call | tool granted per-agent |
 | **Warden** | Watches ~20 anomaly classes; aborts runaway turns, reinforces breakers, emergency-stops | 30 s sweep + audit stream | **always on** (no flag); SLO budgets via `agents.performance.*SloMs` |

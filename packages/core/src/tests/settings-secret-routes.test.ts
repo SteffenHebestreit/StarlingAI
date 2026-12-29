@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PRODUCT } from "../product/index.js";
 import type { Config } from "../config/schema.js";
+import { freeTestPort } from "./support/free-port.js";
 
 /**
  * The moved-key rule (config-secrets.ts) on the REAL routes that restore masked keys beside an
@@ -425,7 +426,7 @@ describe("the moved-key rule with a primary provider key", () => {
     tempDirs.push(tempDir);
     const configDir = join(tempDir, "config");
     mkdirSync(configDir, { recursive: true });
-    const port = 31_000 + Math.floor(Math.random() * 2_000);
+    const port = await freeTestPort();
     writeFileSync(join(configDir, "10-test.json"), JSON.stringify({
       gateway: { port, jwtSecret: "s".repeat(40) },
       workspacePath: tempDir,

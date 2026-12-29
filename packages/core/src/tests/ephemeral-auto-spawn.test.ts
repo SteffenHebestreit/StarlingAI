@@ -171,6 +171,34 @@ describe("G34: ephemeral auto-spawn", () => {
     expect(runSubAgentWithStatsMock).toHaveBeenCalled();
   }, 30_000);
 
+  it("promotes the drafted agent once enough runs succeeded, whatever became of those whose machine was off", async () => {
+    const attempt = async (unreachable: boolean) => {
+      const ws = mkdtempSync(join(tmpdir(), "sai-g34-judged-"));
+      mkdirSync(join(ws, PRODUCT.stateDirName), { recursive: true });
+      tempDirs.push(ws);
+      const run = (outcome: "success" | "failure") => ({
+        ts: new Date().toISOString(), agent: "ephemeral:niche_specialist", task: "niche", outcome, iterations: 1, totalTokens: 1,
+        ...(outcome === "failure" && unreachable ? { unreachable: true } : {}),
+      });
+      const runs = [...Array.from({ length: 3 }, () => run("success")), ...Array.from({ length: 4 }, () => run("failure"))];
+      writeFileSync(join(ws, PRODUCT.stateDirName, "agent_outcomes.ndjson"), runs.map((entry) => JSON.stringify(entry)).join("\n") + "\n", "utf-8");
+      const cfgPath = join(ws, "starlingai.json");
+      writeFileSync(cfgPath, JSON.stringify(makeConfig(ws)), "utf-8");
+      process.env["SAI_CONFIG_PATH"] = cfgPath;
+      vi.resetModules();
+      const [{ getTool }] = await Promise.all([import("../tools/registry.js"), import("../tools/sub-agent.js")]);
+      vi.mocked((await import("../agent/sub-agent.js")).runSubAgent).mockResolvedValue(JSON.stringify(MOCK_SPEC));
+      const result = await getTool("delegate_to_agent")!.execute(
+        { task: "Fetch the current status of the experimental niche-data-api endpoint and parse the JSON response" },
+        { sessionId: "session-g34-judged", workspacePath: ws, swarmState: { objective: "niche", startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), tasks: {} } },
+      );
+      expect(result.success).toBe(true);
+      return Object.keys((await import("../agent/promoted-agents.js")).readPromotedAgents(ws));
+    };
+    expect(await attempt(true)).toEqual(["niche_specialist"]);
+    expect(await attempt(false)).toEqual([]);
+  }, 30_000);
+
   it("ephemeral fallback is skipped when architect generation is disabled", async () => {
     const ws = mkdtempSync(join(tmpdir(), "sai-g34-disabled-"));
     mkdirSync(join(ws, PRODUCT.stateDirName), { recursive: true });

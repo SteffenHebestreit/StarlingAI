@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { shouldRequireWorkflowExecutionAfterSearch } from "../agent/runtime.js";
+import { mergeWorkflowCatalogMatches, type WorkflowCatalogMatch } from "../agent/workflow-catalog-routing.js";
 
-type Match = { name: string; workflowType: "scene" | "job"; score: number; matchedTerms: string[] };
+type Match = WorkflowCatalogMatch;
 const m = (score: number, matchedTerms: string[]): Match => ({ name: "x", workflowType: "job", score, matchedTerms });
 
 describe("shouldRequireWorkflowExecutionAfterSearch", () => {
@@ -59,5 +60,40 @@ describe("shouldRequireWorkflowExecutionAfterSearch", () => {
 
   it("still forces on a strong pure-semantic match", () => {
     expect(shouldRequireWorkflowExecutionAfterSearch([m(0.82, [])])).toBe(true);
+  });
+
+  // `score` ranks, and blends an entry that shares no word down to three quarters of its meaning.
+  it("judges by meaning, not by the ranking score that was blended down", () => {
+    const byMeaning = (semanticScore: number): Match => ({ ...m(semanticScore * 0.75, []), semanticScore });
+    expect(shouldRequireWorkflowExecutionAfterSearch([byMeaning(0.82)])).toBe(true);
+    expect(shouldRequireWorkflowExecutionAfterSearch([byMeaning(0.74)])).toBe(false);
+    // The unrelated entry is at 0.41 in the ranking and at 0.55 by meaning: no margin to speak of.
+    expect(shouldRequireWorkflowExecutionAfterSearch([{ ...m(0.56, ["image", "workflow"]), unrelatedScore: 0.5537 }, byMeaning(0.5537)])).toBe(false);
+    expect(shouldRequireWorkflowExecutionAfterSearch([{ ...m(0.62, ["image", "workflow"]), unrelatedScore: 0.55 }, byMeaning(0.55)])).toBe(true);
+  });
+
+  it("knows the nearest unrelated entry when the list was cut above it", () => {
+    expect(shouldRequireWorkflowExecutionAfterSearch([{ ...m(0.56, ["deck"]), unrelatedScore: 0.55 }, m(0.555, ["deck"])])).toBe(false);
+  });
+
+  it("keeps the scores of one search together when two are merged", () => {
+    const weak = { ...m(0.4, ["deck"]), semanticScore: 0.5, unrelatedScore: 0.55 };
+    const strong = { ...m(0.62, ["slides"]), semanticScore: 0.7, unrelatedScore: 0.5 };
+    for (const groups of [[[weak], [strong]], [[strong], [weak]]]) {
+      expect(mergeWorkflowCatalogMatches(...groups)).toEqual([{ ...strong, matchedTerms: expect.arrayContaining(["deck", "slides"]) }]);
+    }
+  });
+
+  // A run_workflow with a name that does not exist adds the nearest entries by their words, without a score by meaning.
+  it("keeps the nearest unrelated entry of the search when a match by words alone is stronger", () => {
+    const searched = { ...m(0.575, ["deck"]), semanticScore: 0.6, unrelatedScore: 0.64 };
+    const unrelated: Match = { ...m(0.48, []), name: "other", semanticScore: 0.64 };
+    const byName = m(0.62, ["deck", "images"]);
+    for (const groups of [[[searched, unrelated], [byName]], [[byName], [searched, unrelated]]]) {
+      const merged = mergeWorkflowCatalogMatches(...groups);
+      expect(merged[0]).toMatchObject({ score: 0.62, unrelatedScore: 0.64 });
+      expect(shouldRequireWorkflowExecutionAfterSearch(merged)).toBe(false);
+    }
+    expect(shouldRequireWorkflowExecutionAfterSearch([byName, unrelated])).toBe(false);
   });
 });

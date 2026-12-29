@@ -23,7 +23,7 @@ import { canWriteWorkspaceFiles } from "../agent/sub-agent-model-config.js";
 import { getConfig } from "../config/loader.js";
 import { logAudit } from "../audit/logger.js";
 import { childLogger } from "../logger.js";
-import { readRecentOutcomes } from "../agent/outcomes.js";
+import { readJudgedOutcomes } from "../agent/outcomes.js";
 import { getToolTier, ToolTier } from "../guardrails/tool-tiers.js";
 import { promoteEphemeralAgent, withPromotedAgents, PROMOTION_MIN_SUCCESSES, PROMOTION_MIN_SUCCESS_RATE } from "../agent/promoted-agents.js";
 import { buildAgentIndex } from "../providers/embeddings.js";
@@ -390,7 +390,7 @@ function maybePromoteEphemeral(
   // and the success rate deciding it was computed from one account's slice of the history. An
   // ephemeral agent that earned its place therefore never appeared, silently.
   const workspacePath = getConfig().workspacePath;
-  const outcomes = readRecentOutcomes(workspacePath, 100);
+  const outcomes = readJudgedOutcomes(workspacePath, 100);
   const relevant = outcomes.filter(o => o.agent === agentName);
   const successes = relevant.filter(o => o.outcome === "success").length;
   if (successes < PROMOTION_MIN_SUCCESSES) return;

@@ -49,7 +49,8 @@ const CONDITION_RESULT_CHARS = 8_000;
 
 /** How a scheduled run ended, as the worker saw it. */
 export type ScheduledRunEnd =
-  | { kind: "completed"; response: string; blocked: boolean }
+  /** `gaveUpBecause`: why it is blocked, when no guardrail did that. */
+  | { kind: "completed"; response: string; blocked: boolean; gaveUpBecause?: string }
   | { kind: "failed"; error: string }
   | { kind: "cancelled" };
 
@@ -233,7 +234,7 @@ export async function settleScheduledRun(
     const answer = end.kind === "completed" ? end.response.trim() : "";
     const error = end.kind === "failed"
       ? end.error
-      : end.blocked ? "its answer was blocked by the guardrails" : answer ? "" : "it returned no answer";
+      : end.blocked ? end.gaveUpBecause ?? "its answer was blocked by the guardrails" : answer ? "" : "it returned no answer";
     const failed = error !== "";
     const met = !failed && rec.until ? (await conditionMet(rec.until, answer)) === true : false;
     const settlement = decideSettlement(rec, failed, met);

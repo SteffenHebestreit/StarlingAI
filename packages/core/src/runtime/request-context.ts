@@ -12,6 +12,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { UserInputChannel } from "../agent/user-input.js";
 import type { SpokenTurn } from "../agent/spoken-turn.js";
+import type { Stage, StageResults } from "../agent/stage.js";
 import type { OutcomeRun } from "../agent/outcomes.js";
 import type { Identity } from "./accounts.js";
 import type { ApprovalPendingListener } from "../approval/routed.js";
@@ -111,6 +112,16 @@ export interface RequestContext {
    * The turn's prompt and a forced synthesis read it (agent/spoken-turn.ts).
    */
   spoken?: SpokenTurn;
+  /**
+   * The person's interface has a stage beside the answer (RunTurnOptions.stage, agent/stage.ts), set by
+   * runTurn and never inherited: only the turn's own assistant puts something there.
+   */
+  stage?: Stage;
+  /**
+   * What the tools of a turn with a stage returned, for it to show by reference. Inherited by every run
+   * beneath the turn, whose results are noted here as well (tools/registry.ts executeTool).
+   */
+  stageResults?: StageResults;
   /**
    * The IANA time zone of the person's browser, sent with the message (chat.send `timeZone`). A
    * time of day they name is wall-clock time in it (runtime/user-time.ts). Absent on a channel, a

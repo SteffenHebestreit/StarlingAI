@@ -58,12 +58,17 @@
       // top hits) and top_rerank_score (best hit weak). MEASURED (2026-07-06, live): the
       // shipped Qwen3-Reranker emits raw LOGITS with WIDE query variance — a strong match
       // scores ~+10, a vaguer phrasing of the same topic ~+0.4, a clearly-irrelevant query
-      // ~−11 — and minRerankScore=0 already drops the negatives. So the top_rerank
-      // threshold needs per-corpus tuning (see docs/engram-reevaluation-2026-07.md §5 "CRAG
-      // tuning") and is left OFF here; score_gap demotion is on but rarely fires on a small
-      // corpus. WATCH: false-negative class ("you have no CV") must NOT reappear.
+      // ~−11. score_gap demotion rarely fires on a small corpus.
+      // The two thresholds belong together (measured 2026-12-28 on 564 requests, see
+      // docs/engram-reevaluation-2026-07.md "CRAG tuning"): a floor of 0 dropped passages that
+      // hold the answer, above all for colloquial questions and questions in another language
+      // than the document. −3 keeps them, and a best hit below 0 is framed as possibly-relevant.
+      // Do not go much lower: any excerpt counts as grounding and turns the ungrounded-answer
+      // checks off. Both values are Qwen3 logits; another reranker needs its own.
+      // WATCH: false-negative class ("you have no CV") must NOT reappear.
+      "minRerankScore": -3,
       "confidenceDemotion": true,
-      "confidenceMinTopRerank": null,
+      "confidenceMinTopRerank": 0,
       // Server-side scope filter: /search carries the active scope sources so the
       // engram store filters in-store (engram v0.9.0+). The client post-filter stays
       // on as defense-in-depth. WATCH:
@@ -152,14 +157,16 @@
       "label": "Remote access sidecar"
     },
     "nodes": {
-      // The bundled ephemeral VNC desktop (starts with the `computer-desktop` profile).
+      // The bundled ephemeral VNC desktop (starts with the `computer-desktop` profile). `sandbox`: it
+      // is nobody's own computer, so a session on it is opened only for a task that means it.
       "desktop": {
         "adapter": "remote_vnc",
         "host": "computer-desktop",
         "port": 5901,
         "protocol": "vnc",
         "credentials": "starling",
-        "label": "Ephemeral VNC desktop"
+        "label": "Sandbox desktop in a container, not the user's computer",
+        "sandbox": true
       }
       // Add your own remote machines below. Bind each to specific accounts with
       // `allowedUsers` under multi-user auth, and store passwords as secrets
@@ -227,7 +234,8 @@
       // network: nothing else the stack runs is on it but the gateway.
       "playwright": {
         "transport": "docker",
-        "image": "mcp/playwright:latest",
+        // By digest, as in docker-compose.yml: "latest" alone stays at whatever was fetched first.
+        "image": "mcp/playwright:latest@sha256:8771dc4666e7c11440bfc6a0c6b00480e9a15b8891b45f29a52d7d995f8d1492",
         // Must be the EXPLICIT network name (no compose project-prefix): the
         // starlingai-browser network is declared `name: starlingai-browser` in
         // docker-compose.yml so raw `docker run --network` can attach to it.

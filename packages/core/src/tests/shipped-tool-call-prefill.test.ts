@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PRODUCT } from "../product/index.js";
 import { ModelConfigSchema, type ModelConfig } from "../config/schema.js";
 import type { LLMMessage, LLMToolDef, StreamCallOptions } from "../providers/lmstudio.js";
+import { freeTestPort } from "./support/free-port.js";
 
 /**
  * THE SHIPPED ORCHESTRATOR MODEL STARTS ITS FORCED --agent AND BUILD CALLS INSIDE THE CALL, AND
@@ -219,7 +220,7 @@ describe("a model id that replaces the shipped one gets no opener", () => {
     tempDirs.push(tempDir);
     const configDir = join(tempDir, "config");
     mkdirSync(configDir, { recursive: true });
-    const port = 33_000 + Math.floor(Math.random() * 2_000);
+    const port = await freeTestPort();
     writeFileSync(join(configDir, "10-test.json"), JSON.stringify({ gateway: { port, jwtSecret: "s".repeat(40) }, workspacePath: tempDir, ...config }), "utf8");
     process.env["SAI_CONFIG_PATH"] = configDir;
     process.env["SAI_MASTER_KEY"] = "m".repeat(32);

@@ -27,6 +27,10 @@ export interface WorkflowCatalogMatch {
   workflowType: "scene" | "job";
   score: number;
   matchedTerms: string[];
+  /** The match by meaning alone, where the search had one. `score` ranks: it blends in the shared words. */
+  semanticScore?: number;
+  /** The best match by meaning, in the whole catalog, among the entries that share no word with the query. */
+  unrelatedScore?: number;
 }
 
 export interface WorkflowCatalogSignal {
@@ -188,7 +192,13 @@ export function extractWorkflowCatalogMatchesFromMetadata(metadata: Record<strin
         ? record["matchedTerms"].map(String).filter(Boolean)
         : [];
       if (!name || !workflowType) return null;
-      return { name, workflowType, score, matchedTerms } satisfies WorkflowCatalogMatch;
+      const semanticScore = record["semanticScore"];
+      const unrelatedScore = record["unrelatedScore"];
+      return {
+        name, workflowType, score, matchedTerms,
+        ...(typeof semanticScore === "number" ? { semanticScore } : {}),
+        ...(typeof unrelatedScore === "number" ? { unrelatedScore } : {}),
+      } satisfies WorkflowCatalogMatch;
     })
     .filter((match): match is WorkflowCatalogMatch => Boolean(match))
     .sort((left, right) => right.score - left.score);
@@ -209,9 +219,12 @@ export function mergeWorkflowCatalogMatches(...groups: WorkflowCatalogMatch[][])
         continue;
       }
 
+      // The scores of one search belong together: the stronger match brings all of its own. One found by
+      // its words alone (a wrong name's nearest entries) has none by meaning, and takes the other's.
+      const [stronger, weaker] = match.score > existing.score ? [match, existing] : [existing, match];
       merged.set(key, {
-        ...existing,
-        score: Math.max(existing.score, match.score),
+        ...weaker,
+        ...stronger,
         matchedTerms: [...new Set([...existing.matchedTerms, ...match.matchedTerms])],
       });
     }
@@ -244,16 +257,19 @@ export function shouldRequireWorkflowExecutionAfterSearch(matches: WorkflowCatal
     // noise floor and the shared word incidental. "ComfyUI image generation workflow" forced
     // deck_images at 0.56 ("image", "workflow") over deep_research at 0.55 and content_creation
     // at 0.55, and the turn went looking for stock photos.
-    const nearestUnrelated = matches.slice(1).find((match) => match.matchedTerms.length === 0);
-    if (nearestUnrelated && topMatch.score - nearestUnrelated.score < NOISE_FLOOR_MARGIN) return false;
+    // Compared by meaning (unrelatedScore): the ranking score of an entry without a shared word is
+    // blended down, which would open a margin the embedding never gave.
+    const unrelated = matches.slice(1).find((match) => match.matchedTerms.length === 0);
+    const nearestUnrelated = topMatch.unrelatedScore ?? unrelated?.semanticScore ?? unrelated?.score;
+    if (nearestUnrelated !== undefined && topMatch.score - nearestUnrelated < NOISE_FLOOR_MARGIN) return false;
     return topMatch.score >= 0.5 || (topMatch.matchedTerms.length >= 3 && topMatch.score >= 0.3);
   }
   // Pure-semantic matches with NO keyword overlap need a much higher bar.
   // Embedding similarity routinely produces 0.5–0.7 for unrelated topics
   // (session b15e2099 forced apply_jobs at 0.65 against an unrelated
   // CPSA-F learning-website request and burned 12 minutes of browser
-  // automation). Only force on a strong semantic-only match.
-  return topMatch.score >= 0.78;
+  // automation). Only force on a strong semantic-only match, measured by meaning alone.
+  return (topMatch.semanticScore ?? topMatch.score) >= 0.78;
 }
 
 export function formatWorkflowExecutionPromptFromSearch(matches: WorkflowCatalogMatch[]): string {

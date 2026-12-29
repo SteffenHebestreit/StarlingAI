@@ -112,7 +112,7 @@ async function walkDir(absoluteRoot: string, workspaceRoot: string): Promise<str
     }
     for (const e of entries) {
       const full = join(dir, e.name);
-      if (isSensitiveWorkspacePath(relative(workspaceRoot, full))) continue;
+      if (isSensitiveWorkspacePath(relative(workspaceRoot, full), workspaceRoot)) continue;
       if (e.isDirectory()) await visit(full);
       else if (e.isFile()) out.push(full);
     }

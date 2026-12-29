@@ -17,6 +17,15 @@ const PREPASS_MAX_UIDS = 10_000;
 /** Longest a move or a delete waits for an earlier one of the same mail, which may hang on a silent server. */
 const LONGEST_WAIT_MS = 60_000;
 
+/** Bytes read of a mail's text for the 240 letters of it that a listing shows. All of it was read, whatever its length. */
+const PREVIEW_BYTES = 32 * 1024;
+
+/** Letters of an address list or a subject in a listing. How long they are, the sender decides. */
+const LISTED_LETTERS = 1_000;
+
+/** Longest a finished request waits for the server's answer to its goodbye. */
+const GOODBYE_MS = 3_000;
+
 /** The mails being moved or deleted at the moment, each with the last request for it. */
 const inWork = new Map<string, Promise<unknown>>();
 
@@ -167,10 +176,41 @@ function decodeBodyPart(buf: Buffer, encoding?: string, charset?: string): strin
   return buf.toString(cs);
 }
 
-/** Strip tags from an html-only preview so it reads as prose. */
 function previewText(raw: string, isHtml: boolean): string {
-  const text = isHtml ? raw.replace(/<[^>]+>/g, " ") : raw;
-  return text.replace(/\s+/g, " ").trim().slice(0, 240);
+  return (isHtml ? withoutTags(raw) : raw).replace(/\s+/g, " ").trim().slice(0, 240);
+}
+
+/**
+ * What a reader sees of an HTML text: no tags, comments, style sheets or scripts, and nothing of one that the cut at
+ * PREVIEW_BYTES left open. It never looks back: a pattern that searched each "<" of a long row of them for its ">" took
+ * the square of its length.
+ */
+function withoutTags(html: string): string {
+  let text = "";
+  let at = 0;
+  while (at < html.length) {
+    const start = html.indexOf("<", at);
+    if (start < 0) return text + html.slice(at);
+    text += html.slice(at, start);
+    // As in a browser, "5 < 6" opens nothing.
+    if (!/[a-z/!?]/i.test(html.charAt(start + 1))) {
+      text += "<";
+      at = start + 1;
+      continue;
+    }
+    const unread = /^<(style|script)(?![\w-])/i.exec(html.slice(start, start + 8))?.[1];
+    const ending = html.startsWith("<!--", start) ? /-->/g : unread ? new RegExp(`(?=</${unread})`, "gi") : />/g;
+    ending.lastIndex = start + 1;
+    if (!ending.test(html)) return text;
+    text += " ";
+    at = ending.lastIndex;
+  }
+  return text;
+}
+
+/** A text for a listing, cut where it is longer than anybody reads. */
+function listed(text: string): string {
+  return text.length > LISTED_LETTERS ? `${text.slice(0, LISTED_LETTERS)}…` : text;
 }
 
 /** A folder as the server lists it. */
@@ -199,8 +239,25 @@ export class MailAccountClient {
   private mailboxList: MailboxEntry[] = [];
   /** Whether the server answered the last command with a refusal, NO or BAD. */
   private refused = false;
+  /** Whether the connection is kept for more to come (onOneConnection). */
+  private kept = false;
+  private farewell: NodeJS.Timeout | undefined;
 
   constructor(private readonly account: MailAccountConfig) {}
+
+  /**
+   * Does all of `work` on one connection. Each mail of a batch logged in and out for itself: with 20 to 40 of them
+   * that took longer than the gateway waits, and a move that was still going on was reported as failed.
+   */
+  async onOneConnection<T>(work: () => Promise<T>): Promise<T> {
+    this.kept = true;
+    try {
+      return await work();
+    } finally {
+      this.kept = false;
+      await this.disconnect();
+    }
+  }
 
   async listMailboxes(): Promise<MailboxInfo[]> {
     await this.connect();
@@ -288,12 +345,11 @@ export class MailAccountClient {
   }
 
   /**
-   * The uids a search matched. The library answers `false` when the server refuses the search or the
-   * connection is lost in it. Read as "nothing matched", that told the user they had no unread mail.
+   * The uids a search matched. The library answers `false` when the server refuses the search, and throws when
+   * no answer came or it could not be read. Read as "nothing matched", that told the user they had no unread mail.
    */
   private async searchUids(mailbox: string, imapQuery: Record<string, unknown>): Promise<number[]> {
-    this.refused = false;
-    const uids = await this.client!.search(imapQuery, { uid: true });
+    const uids = await this.outcome(this.client!.search(imapQuery, { uid: true }));
     if (Array.isArray(uids)) return uids;
     const searched = `${mailbox} of ${this.account.id}`;
     throw new Error(this.refused
@@ -303,18 +359,25 @@ export class MailAccountClient {
 
   /**
    * The messages with these uids. Once the server has said goodbye or the connection is closed, the library
-   * sends no FETCH and ends without an error, as if there were no such message: a search that had matched 30
+   * sends no FETCH. It throws then, or ends as if there were no such message: a search that had matched 30
    * was answered as one that had matched none.
    */
   private async *fetchMessages(uids: string | number[], query: FetchQueryObject): AsyncGenerator<FetchMessageObject> {
     let none = true;
-    for await (const message of this.client!.fetch(uids, query, { uid: true })) {
-      none = false;
-      yield message;
-    }
     // The library's types do not name the two properties.
-    const { state, states } = this.client as ImapFlow & { state?: number; states?: { SELECTED?: number } };
-    if (none && state !== states?.SELECTED) throw new Error("The connection to the mail server was lost before the messages could be read. Try again.");
+    const lost = (): boolean => {
+      const { state, states } = this.client as ImapFlow & { state?: number; states?: { SELECTED?: number } };
+      return none && state !== states?.SELECTED;
+    };
+    try {
+      for await (const message of this.client!.fetch(uids, query, { uid: true })) {
+        none = false;
+        yield message;
+      }
+    } catch (err) {
+      if (!lost()) throw err;
+    }
+    if (lost()) throw new Error("The connection to the mail server was lost before the messages could be read. Try again.");
   }
 
   /**
@@ -382,7 +445,8 @@ export class MailAccountClient {
           uid: message.uid,
           envelope: message.envelope as unknown as Record<string, unknown> | undefined,
           attachmentCount: countAttachmentLeaves(message.bodyStructure as unknown as BodyNode),
-          textPart: leaf?.part,
+          // The library gives a mail that is one text and nothing else no number for it, and no such mail had a preview.
+          textPart: leaf ? leaf.part ?? "1" : undefined,
           textEncoding: leaf?.encoding,
           textCharset: leaf?.parameters?.["charset"] ?? undefined,
           textIsHtml: (leaf?.type ?? "").toLowerCase() === "text/html",
@@ -394,7 +458,8 @@ export class MailAccountClient {
       const distinctParts = [...new Set(metas.map((m) => m.textPart).filter((p): p is string => Boolean(p)))];
       const previewByUid = new Map<number, string>();
       if (distinctParts.length > 0) {
-        for await (const message of this.fetchMessages(recentUids, { uid: true, bodyParts: distinctParts })) {
+        const bodyParts = distinctParts.map((key) => ({ key, start: 0, maxLength: PREVIEW_BYTES }));
+        for await (const message of this.fetchMessages(recentUids, { uid: true, bodyParts })) {
           const meta = metas.find((m) => m.uid === message.uid);
           if (!meta?.textPart) continue;
           const buf = message.bodyParts?.get(meta.textPart);
@@ -410,10 +475,10 @@ export class MailAccountClient {
           mailbox,
           uid: meta.uid,
           messageId: env.messageId ?? "",
-          from: formatEnvelopeAddresses(env.from) || "Unknown",
-          to: formatEnvelopeAddresses(env.to) || "Unknown",
-          cc: formatEnvelopeAddresses(env.cc),
-          subject: env.subject ?? "(No Subject)",
+          from: listed(formatEnvelopeAddresses(env.from)) || "Unknown",
+          to: listed(formatEnvelopeAddresses(env.to)) || "Unknown",
+          cc: listed(formatEnvelopeAddresses(env.cc)),
+          subject: listed(env.subject ?? "(No Subject)"),
           date: Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString(),
           attachmentCount: meta.attachmentCount,
           textPreview: previewByUid.get(meta.uid) ?? "",
@@ -437,7 +502,7 @@ export class MailAccountClient {
             envelope: message.envelope
               ? {
                   subject: message.envelope.subject ?? undefined,
-                  date: message.envelope.date ?? undefined,
+                  date: message.envelope.date instanceof Date ? message.envelope.date : undefined,
                   messageId: message.envelope.messageId ?? undefined,
                   from: message.envelope.from?.map((entry) => ({ name: entry.name ?? undefined, address: entry.address ?? undefined })),
                   to: message.envelope.to?.map((entry) => ({ name: entry.name ?? undefined, address: entry.address ?? undefined })),
@@ -664,10 +729,9 @@ export class MailAccountClient {
   }
 
   /**
-   * What became of a command that the library answers with `false` whatever went wrong: its result, `false`
-   * when the server refused it, undefined when nobody knows. Nobody does when the connection was lost, for
-   * which the library throws if that was before the command went out, nor when it could not read the answer:
-   * the server may have done the work.
+   * What became of a command: its result, `false` when the server refused it, undefined when nobody knows.
+   * The library answers some failures with `false` too and throws at others. Nobody knows when the connection
+   * was lost, nor when the answer could not be read: the server may have done the work.
    */
   private async outcome<T>(command: Promise<T | false>): Promise<T | false | undefined> {
     this.refused = false;
@@ -684,7 +748,12 @@ export class MailAccountClient {
   }
 
   private async connect(): Promise<void> {
-    if (this.client) return;
+    // On a connection kept from the mail before: the server's answer says which mails another connection has moved
+    // out of the folder since, which would still seem to be there. And if the server has hung up in the meantime,
+    // that shows here, before anything is done.
+    if (this.kept && this.client?.usable) await this.client.noop().catch(() => undefined);
+    if (this.client?.usable) return;
+    await this.disconnect();
     this.client = new ImapFlow({
       host: this.account.imap.host,
       port: this.account.imap.port,
@@ -705,15 +774,41 @@ export class MailAccountClient {
     // refuses them, so whoever sends one looks at its answer.
     this.client.on("error", (err) => log.warn({ err, accountId: this.account.id }, "IMAP connection lost"));
     this.client.on("response", ({ response }) => { this.refused = /^(?:NO|BAD)$/i.test(response); });
-    await this.client.connect();
-    this.mailboxList = await this.client.list();
+    this.hangUpAfterGoodbye(this.client);
+    try {
+      await this.client.connect();
+      this.mailboxList = await this.client.list();
+    } catch (err) {
+      await this.disconnect();
+      throw err;
+    }
+  }
+
+  /**
+   * Closes the connection once the server has said goodbye. The server should do that, and some leave the line
+   * open: the library then waited five minutes for the answer to its last command.
+   */
+  private hangUpAfterGoodbye(client: ImapFlow): void {
+    // The library's types do not name the two properties.
+    const { states } = client as ImapFlow & { states?: { LOGOUT?: number } };
+    let saidGoodbye = false;
+    this.farewell = setInterval(() => {
+      if (states?.LOGOUT === undefined || (client as ImapFlow & { state?: number }).state !== states.LOGOUT) return;
+      // Not at once: the answer can be on its way.
+      if (saidGoodbye) client.close();
+      saidGoodbye = true;
+    }, 1_000).unref();
   }
 
   private async disconnect(): Promise<void> {
-    if (!this.client) return;
-    await this.client.logout().catch(() => undefined);
+    const client = this.client;
+    if (!client || (this.kept && client.usable)) return;
     this.client = null;
     this.mailboxList = [];
+    clearInterval(this.farewell);
+    await Promise.race([client.logout().catch(() => undefined), pause(GOODBYE_MS, undefined, { ref: false })]);
+    // After a goodbye of the server's own the library leaves this to it.
+    client.close();
   }
 
   /**
@@ -809,7 +904,7 @@ export class MailAccountClient {
     });
     // A server may take a path that it does not list, such as those from before a move to another server.
     const unlisted = await this.client!.status(wanted, { uidValidity: true }).catch(() => undefined);
-    if (unlisted?.uidValidity !== undefined) return unlisted.path;
+    if (unlisted && unlisted.uidValidity !== undefined) return unlisted.path;
     if (!this.client!.usable) throw new Error(`${this.noAnswer()} before message ${message} of ${this.account.id} was moved: it is still where it was. Try again.`);
     const theirs = this.matchMailboxes(wanted, this.foldersOfMail());
     throw new HTTPException(404, {
@@ -873,7 +968,7 @@ export class MailAccountClient {
           envelope: message.envelope
             ? {
                 subject: message.envelope.subject ?? undefined,
-                date: message.envelope.date ?? undefined,
+                date: message.envelope.date instanceof Date ? message.envelope.date : undefined,
                 messageId: message.envelope.messageId ?? undefined,
                 from: message.envelope.from?.map((entry) => ({ name: entry.name ?? undefined, address: entry.address ?? undefined })),
                 to: message.envelope.to?.map((entry) => ({ name: entry.name ?? undefined, address: entry.address ?? undefined })),

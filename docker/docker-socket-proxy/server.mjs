@@ -78,13 +78,29 @@ const MAX_INSPECT = 4 * 1024 * 1024;
 
 const message = (err) => (err instanceof Error ? err.message : String(err));
 
+/** How long a refused client may go on sending after its answer before its socket is destroyed. */
+const DENY_LINGER_MS = 500;
+
+/**
+ * The refusal of a request: its answer, then the socket ends, and is destroyed once the client has
+ * closed its side too, or DENY_LINGER_MS after the answer.
+ *
+ * The server keeps half-open sockets (createProxyServer), so ending ours closed only our side: a
+ * client that never closed its own held the socket, outside every timeout, and the server's close()
+ * waited for it for good. What the client still sends meanwhile is read and dropped, so the socket
+ * is not reset while the answer is on its way, as the gateway drops the body of a request it
+ * refused (packages/core/src/gateway/unread-body.ts).
+ */
 function deny(client, code, reason, method, path) {
   log({ decision: "DENY", method, path, reason, code });
   const body = JSON.stringify({ message: `docker-socket-proxy refused: ${reason}` });
   try {
-    client.write(`HTTP/1.1 ${code} ${http.STATUS_CODES[code] ?? "Forbidden"}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
-    client.end();
-  } catch { try { client.destroy(); } catch { /* ignore */ } }
+    client.end(`HTTP/1.1 ${code} ${http.STATUS_CODES[code] ?? "Forbidden"}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+  } catch { try { client.destroy(); } catch { /* ignore */ } return; }
+  const linger = setTimeout(() => { try { client.destroy(); } catch { /* ignore */ } }, DENY_LINGER_MS);
+  linger.unref();
+  client.once("close", () => clearTimeout(linger));
+  client.resume();
 }
 
 /**

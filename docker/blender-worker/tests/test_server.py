@@ -83,7 +83,7 @@ def running(server_module, tmp_path, monkeypatch):
     fake = tmp_path / "fake_blender.py"
     fake.write_text(FAKE_BLENDER)
     monkeypatch.setattr(server_module, "blender_command", lambda job_path: [sys.executable, str(fake), "--", job_path])
-    monkeypatch.setattr(server_module, "_version", "5.2.5")
+    monkeypatch.setattr(server_module, "_version", "5.3.1")
     server = server_module.http.server.ThreadingHTTPServer(("127.0.0.1", 0), server_module.Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server.server_address[1]
@@ -117,4 +117,4 @@ def test_a_refused_spec_and_a_failed_blender_say_why(running):
 def test_health_names_the_blender(running):
     connection = http.client.HTTPConnection("127.0.0.1", running, timeout=10)
     connection.request("GET", "/health")
-    assert json.loads(connection.getresponse().read()) == {"status": "ok", "blender": "5.2.5"}
+    assert json.loads(connection.getresponse().read()) == {"status": "ok", "blender": "5.3.1"}

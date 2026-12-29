@@ -256,8 +256,8 @@ describe("a mail to the bot", () => {
     // As when the machine is short of memory and the system ends a process.
     read.mockRejectedValueOnce(new Error("its reader ended with SIGKILL"));
     receive("ops@example.com", "status?");
-    // The parser breaks down at this header every time.
-    receive("ops@example.com", "hello", "Content-Type: text/plain; __proto__*0=x\r\n");
+    // The parser refuses a mail of so many parts every time, where nobody catches it.
+    receive("ops@example.com", `${"--b\r\n\r\n".repeat(2_000)}--b--`, "Content-Type: multipart/mixed; boundary=b\r\n");
     receive("anna@example.com", "hello");
     await start({ dmPolicy: "open", allowFrom: [] });
     expect(turns).toEqual(["anna@example.com: hello"]);

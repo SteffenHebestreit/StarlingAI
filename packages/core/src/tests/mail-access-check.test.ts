@@ -13,27 +13,42 @@ const RESET_LINK = "https://example.org/account/reset?token=Zq8vT2kLmN4pR7sX";
 /**
  * The routing-tier model, played by a stand-in that answers as a model would for these fixtures:
  * ACCESS for the code and the reset link, NONE for anything else. It sees only what the check
- * sends it, so a link the check failed to pass on is a NONE.
+ * sends it, so a link the check failed to pass on is a NONE. Asked for probabilities, it gives its
+ * answer as those of the two letters (or `access`, the probability itself), unless its server
+ * sends none.
  */
 const model = vi.hoisted(() => ({
   calls: [] as string[],
   active: 0,
   maxActive: 0,
   answer: undefined as undefined | ((user: string, signal?: AbortSignal) => Promise<string>),
+  access: undefined as undefined | number,
+  sendsProbabilities: true,
+  /** For each call, whether it asked for probabilities, and what it was asked. */
+  asked: [] as Array<{ letters: boolean; system: string }>,
+  /** Its id, a new one for each test: what a model's server cannot do is remembered under it. */
+  id: "test/model-0",
 }));
 
 vi.mock("../agent/routing-tier-provider.js", () => ({
+  routingTierModelId: () => model.id,
+  // A new one for every call, as in the gateway.
   resolveRoutingTierProvider: () => ({
-    complete: async (messages: Array<{ role: string; content: string }>, _tools: unknown, signal?: AbortSignal) => {
+    complete: async (messages: Array<{ role: string; content: string }>, _tools: unknown, signal?: AbortSignal, options?: { logprobs?: boolean }) => {
       const user = messages.find((message) => message.role === "user")?.content ?? "";
+      const system = messages.find((message) => message.role === "system")?.content ?? "";
       model.calls.push(user);
+      model.asked.push({ letters: options?.logprobs === true, system });
       model.active += 1;
       model.maxActive = Math.max(model.maxActive, model.active);
       try {
         const content = model.answer
           ? await model.answer(user, signal)
           : (user.includes("482913") || user.includes("reset?token=") ? "ACCESS" : "NONE");
-        return { content, tool_calls: [] };
+        if (!options?.logprobs || !model.sendsProbabilities) return { content, tool_calls: [] };
+        const access = model.access ?? { ACCESS: 0.98, NONE: 0.02 }[content];
+        const top = access === undefined ? [["x", 0.6], ["y", 0.4]] as const : [["A", 1 - access], ["B", access]] as const;
+        return { content: "", tool_calls: [], logprobs: [{ token: top[0][0], logprob: 0, topLogprobs: top.map(([token, p]) => ({ token, logprob: Math.log(p) })) }] };
       } finally {
         model.active -= 1;
       }
@@ -146,6 +161,50 @@ describe("mail access check", () => {
     model.active = 0;
     model.maxActive = 0;
     model.answer = undefined;
+    model.access = undefined;
+    model.sendsProbabilities = true;
+    model.asked = [];
+    model.id = `test/model-${Number(model.id.split("-")[1] ?? 0) + 1}`;
+  });
+
+  it("goes by which of the two answers is the likelier, not by a word drawn between them", async () => {
+    const { screenEmails, ACCESS_CHECK_QUESTION } = await import("../tools/mail-access-check.js");
+    const email = { from: "a@example.com", subject: "Invoice 1187", text: "412.50 EUR, due on 10 January." };
+    // Its written word says the opposite each time: nobody reads it.
+    // The bound is nearer the harmless side: a harmless mail withheld costs less than a secret shown.
+    for (const [access, word, verdict] of [[0.39, "ACCESS", "shown"], [0.41, "NONE", "access"]] as const) {
+      model.access = access;
+      model.answer = async () => word;
+      expect(await screenEmails([email])).toEqual([verdict]);
+    }
+    expect(model.asked).toHaveLength(2);
+    expect(model.asked.every(({ letters }) => letters)).toBe(true);
+    // "No" comes first (ACCESS_CHECK_QUESTION).
+    expect(Object.keys(ACCESS_CHECK_QUESTION.options)).toEqual(["none", "access"]);
+    expect(model.asked[0]!.system).toMatch(/\nA: No: [^\n]+\nB: Yes: /);
+  });
+
+  it("asks for the word where the server sends no probabilities, and for them again only after a while", async () => {
+    const { screenEmails, ACCESS_CHECK_SYSTEM, WORDS_ONLY_MS } = await import("../tools/mail-access-check.js");
+    model.sendsProbabilities = false;
+    expect(await screenEmails([{ from: "a@example.com", subject: `Your code is ${CODE}`, text: "" }])).toEqual(["access"]);
+    expect(await screenEmails([{ from: "a@example.com", subject: "Invoice 1187", text: "" }])).toEqual(["shown"]);
+    expect(model.asked.map(({ letters }) => letters)).toEqual([true, false, false]);
+    expect(model.asked[1]!.system).toBe(ACCESS_CHECK_SYSTEM);
+    // Another model, or the same one an hour later: its server may send them.
+    model.sendsProbabilities = true;
+    const asksForLetters = async () => {
+      await screenEmails([{ from: "a@example.com", subject: "Invoice 1187", text: "" }]);
+      return model.asked.at(-1)!.letters;
+    };
+    expect(await asksForLetters()).toBe(false);
+    const now = vi.spyOn(Date, "now");
+    now.mockReturnValue(Date.now() + WORDS_ONLY_MS + 1_000);
+    expect(await asksForLetters()).toBe(true);
+    now.mockRestore();
+    expect(await asksForLetters()).toBe(false);
+    model.id = "test/other-1000";
+    expect(await asksForLetters()).toBe(true);
   });
 
   it("withholds a sign-in code email from a listing and from a read, keeps its envelope, and says why", async () => {
@@ -339,6 +398,16 @@ describe("mail access check", () => {
       expect(settled).toBe(true);
       expect(await next).toEqual(Array(6).fill("shown"));
       expect(model.maxActive).toBe(6);
+    });
+
+    it("does not ask again once its time is up", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { screenEmails, CHECK_TIMEOUT_MS } = await import("../tools/mail-access-check.js");
+      model.answer = (_user, signal) => new Promise<string>((_resolve, reject) => signal!.addEventListener("abort", () => reject(new Error("aborted"))));
+      const stopped = screenEmails(needsCheck(1));
+      await vi.advanceTimersByTimeAsync(CHECK_TIMEOUT_MS + 100);
+      expect(await stopped).toEqual(["unchecked"]);
+      expect(model.calls).toHaveLength(1);
     });
 
     it("runs at most six checks at once, and starts a queued check's clock when it runs", async () => {

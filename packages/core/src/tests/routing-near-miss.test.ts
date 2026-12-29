@@ -4,7 +4,7 @@
  * computeHybridRoutingScore turns any sub-floor semantic score into a hard 0, and the
  * ranking then filters `> 0`. So a query where every agent scored 0.71 against the 0.72 gate
  * produced exactly the same log row as a query nothing matched at all — resultCount 0,
- * weakCount 0, gated false. That is the shape of the e1151d8 incident (49 agents at 0.7059)
+ * weakCount 0, gated false. That is the shape of the 4c5e80d incident (49 agents at 0.7059)
  * and of a German paraphrase landing a few hundredths under a gate its English twin clears.
  *
  * Measured against the live backend before this was added: "ich braeuchte jemanden im schwarm

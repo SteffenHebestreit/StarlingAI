@@ -1,7 +1,7 @@
 /**
  * Routing canary — a label-free guard on the routing SCORE DISTRIBUTION.
  *
- * WHY THIS EXISTS. Commit e1151d8 wrapped the routing query in the embedding model's
+ * WHY THIS EXISTS. Commit 4c5e80d wrapped the routing query in the embedding model's
  * instruct prefix. Ranking was untouched, every ranking-shaped assertion still passed, and
  * production broke: `web_task_coordinator` fell from 0.8461 to 0.7059 against an absolute
  * 0.72 floor and 0 of 49 agents matched anything. A top-1/MRR eval cannot see that, because
@@ -347,7 +347,7 @@ export function buildSnapshot(
 /**
  * Compare a fresh report against the committed snapshot.
  *
- * A floor crossing fails outright — that is the e1151d8 shape, and it is a production
+ * A floor crossing fails outright — that is the 4c5e80d shape, and it is a production
  * outage rather than a metric wobble. A mean shift beyond `maxMeanShift` fails too: the same
  * commit moved EVERY agent by a similar amount, so the distribution moving as a block is the
  * earliest visible symptom even when nothing has crossed yet.
@@ -375,7 +375,7 @@ export function diffSnapshot(
   const probed = new Set(report.probedEntries);
   for (const [entry, before] of Object.entries(snapshot.scores)) {
     // Still in the catalog but no longer scoring anywhere = it fell through the floor. This
-    // is the e1151d8 case and it must never be filed as "entry removed": the entry is still
+    // is the 4c5e80d case and it must never be filed as "entry removed": the entry is still
     // configured, it just became unreachable.
     if (!(entry in current.scores)) {
       if (probed.has(entry)) floorCrossings.push({ entry, before, after: null, direction: "fell_below" });

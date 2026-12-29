@@ -51,8 +51,6 @@ export interface ProductIdentity {
   stateDirName: string;
   /** Root config file name ("starlingai.json"). */
   configFileName: string;
-  /** Example config file name shipped in the repo ("starlingai.example.json"). */
-  exampleConfigFileName: string;
   /** Env-var prefix for product-scoped variables ("STARLINGAI" → STARLINGAI_PLUGINS_DIR). */
   envPrefix: string;
   /** Previous state-dir names honored as read fallbacks after a fork rename. */
@@ -76,7 +74,6 @@ const STARLINGAI_DEFAULTS: ProductIdentity = Object.freeze({
   tagline: "Guarded Agent Swarm",
   stateDirName: ".starlingai",
   configFileName: "starlingai.json",
-  exampleConfigFileName: "starlingai.example.json",
   envPrefix: "STARLINGAI",
   legacyStateDirNames: [],
   legacyEnvPrefixes: [],
@@ -171,9 +168,6 @@ function loadProduct(): ProductIdentity {
       (stateDirName && (STATE_DIR_RE.test(stateDirName) ? stateDirName : reject("stateDirName", stateDirName, STATE_DIR_RE))) ??
       STARLINGAI_DEFAULTS.stateDirName,
     configFileName: str(raw["configFileName"]) ?? STARLINGAI_DEFAULTS.configFileName,
-    exampleConfigFileName:
-      str(raw["exampleConfigFileName"]) ??
-      (str(raw["configFileName"])?.replace(/\.json$/, ".example.json") ?? STARLINGAI_DEFAULTS.exampleConfigFileName),
     envPrefix:
       (envPrefix && (ENV_PREFIX_RE.test(envPrefix) ? envPrefix : reject("envPrefix", envPrefix, ENV_PREFIX_RE))) ??
       STARLINGAI_DEFAULTS.envPrefix,

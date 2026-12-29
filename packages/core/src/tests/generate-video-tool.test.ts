@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Jimp from "jimp";
+import { Jimp, JimpMime } from "jimp";
 
 const sharedFacts: Array<[string, string]> = [];
 vi.mock("../swarm/memory.js", async (importOriginal) => ({
@@ -49,7 +49,7 @@ function service(overrides: { create?: Response } = {}) {
 }
 
 async function png(width: number, height: number): Promise<Buffer> {
-  return new Jimp(width, height, 0x336699ff).getBufferAsync(Jimp.MIME_PNG);
+  return new Jimp({ width, height, color: 0x336699ff }).getBuffer(JimpMime.png);
 }
 
 describe("generate_video", () => {

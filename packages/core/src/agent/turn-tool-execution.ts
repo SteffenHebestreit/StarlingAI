@@ -22,10 +22,12 @@ import { moderateToolResultText } from "../guardrails/moderation.js";
 import { classifyToolIntervention, type InterventionNotice } from "./interventions.js";
 import { buildModelVisibleToolResult, type RetrievalEvidenceTally } from "./tool-result-format.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
+import { currentRequestContext } from "../runtime/request-context.js";
 import { answerStaleAfterFileChange, UNREPORTED_FILE_CHANGE_TOOLS, writtenVisibly } from "./unreported-file-changes.js";
 import type { LLMMessage } from "../providers/lmstudio.js";
 import type { ToolResult } from "../tools/registry.js";
 import type { AgentSession } from "./session.js";
+import { metadataServedAgain } from "./stage.js";
 
 /** The per-call inputs + mutable collectors the moved span reads and writes. The tool
  * call, its executed result, the classified intervention and the arg signature are the
@@ -142,7 +144,7 @@ export const postProcessToolResult = async (
   ctx.lastToolCallSig.set(tc.name, {
     args: argsSig,
     result: resultText,
-    metadata: result.metadata,
+    metadata: metadataServedAgain(result.metadata),
     // A FAILED call is not a result to replay. Without this the cache stored the failure text and
     // the replay reported it as success:true — a tool that had errored came back as one that had
     // worked, and the model wrote its answer as though the work were done. The sub-agent loop has
@@ -157,6 +159,9 @@ export const postProcessToolResult = async (
       if (answerStaleAfterFileChange(tool, tc.name)) ctx.lastToolCallSig.delete(tool);
     }
   }
+
+  // Nor is it offered to be shown on a stage (agent/stage.ts).
+  if (outputBlocked) currentRequestContext()?.stageResults?.withhold(result.output);
 
   if (ctx.onToolResult) ctx.onToolResult(tc.id, tc.name, resultText, result.metadata);
 

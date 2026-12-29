@@ -98,7 +98,7 @@ export function isAllowedBindSource(src, allowedPrefixes) {
  * For a configured workspace prefix, also emit the form the Docker daemon may
  * actually receive. On Docker Desktop (Windows/WSL2) a Windows host path
  * `X:\dir` is presented to the Linux daemon as `/run/desktop/mnt/host/x/dir`
- * (mirrors scripts/sai.mjs resolveWorkspaceMount). Emitting both variants means
+ * (as scripts/workspace-mount-warning.mjs workspaceMountSource does). Emitting both variants means
  * the allow-list matches regardless of which form the gateway's docker CLI put
  * in the create body — without a fragile manual socket tap. Both variants point
  * at the SAME workspace, so this widens nothing outside it. */
@@ -140,8 +140,8 @@ export const WORKSPACE_VIEW = "/host-workspace";
  *     directory (/srv/starlingai), which the gateway has at /workspace; a source
  *     /srv/starlingai/workspace/users/a is looked up at <view>/workspace/users/a, its case as given.
  *   - Docker Desktop on Windows: the drive path (F:\StarlingAI, what `sai start` sets when Windows'
- *     own Node runs it) or the VM's path for it (/run/desktop/mnt/host/f/StarlingAI, set from WSL
- *     or an MSYS working directory). The gateway appends its offset with forward slashes
+ *     own Node runs it) or the VM's path for it (/run/desktop/mnt/host/f/StarlingAI, set inside
+ *     WSL). The gateway appends its offset with forward slashes
  *     (F:\StarlingAI/workspace/users/a), and Docker Desktop hands the daemon either form. Both are
  *     taken and map to <view>/workspace/users/a, case folded, as the drive does.
  */

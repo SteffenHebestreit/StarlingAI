@@ -60,16 +60,16 @@ export async function questWrite(lines: string | string[]): Promise<void> {
  * Execute a SQL query and return rows as plain objects.
  * QuestDB SQL is largely standard SQL with time-series extensions.
  *
- * Returns empty array if QuestDB is unavailable.
+ * Returns empty array if QuestDB is unavailable, and never more than `maxRows` rows.
  */
-export async function questQuery(sql: string): Promise<Record<string, unknown>[]> {
+export async function questQuery(sql: string, maxRows = 1000): Promise<Record<string, unknown>[]> {
   const url = baseUrl();
   if (!url) return [];
 
   try {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), QUESTDB_TIMEOUT_MS);
-    const res = await fetch(`${url}/exec?${new URLSearchParams({ query: sql, limit: "1000" })}`, {
+    const res = await fetch(`${url}/exec?${new URLSearchParams({ query: sql, limit: String(maxRows) })}`, {
       method: "GET",
       headers: { Accept: "application/json" },
       signal: ac.signal,

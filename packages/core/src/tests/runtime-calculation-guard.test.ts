@@ -80,6 +80,7 @@ vi.mock("../tools/registry.js", async (importOriginal) => {
     executeTool: vi.fn(async (name: string, args: Record<string, unknown>, ctx: { delegationDocuments?: string; delegationQuotesRequest?: boolean; turnUserWords?: TurnUserWords; _turnAgentCounts?: Map<string, number> }) => {
       executed.push({ name, args, ...(ctx.delegationDocuments ? { documents: ctx.delegationDocuments } : {}), ...(ctx.delegationQuotesRequest ? { quotesRequest: true } : {}) });
       if (name === "mcp__calc__run_calculation") return { success: true, output: beside.said };
+      if (name === "show_on_stage") return { success: true, output: "Shown as st1.", metadata: { stageSurface: { id: "st1", ...args } } };
       // The report of a fan-out names its agents in the calls it made, never as its own.
       if (name === "parallel_delegate") {
         const slices = args["tasks"] as Array<{ agentName: string }>;
@@ -250,6 +251,26 @@ describe("a draft that calculated in the model's head", () => {
     expect(flagged()).not.toContain("tool_free_research_answer_rejected");
     // Two model calls: the draft and the answer. The delegation is the runtime's own.
     expect(streamMock).toHaveBeenCalledTimes(2);
+  }, 90_000);
+
+  it("also when it stood on the stage before: what the assistant wrote itself is no source, in this turn or a later one", async () => {
+    const { session, runTurn } = await loadRuntime(ON);
+    await import("../tools/show-on-stage.js");
+    const { Stage } = await import("../agent/stage.js");
+    script(["show_on_stage", { kind: "statement", title: "Dein Kredit", text: HEAD_DRAFT }], "Die Rate liegt bei rund 1.306 €, offen sind noch 210.752 €.", FINAL);
+    expect((await runTurn({ session, userMessage: REQUEST, stage: new Stage() })).response).toContain("212.713,33");
+    expect(delegations().map((call) => call.args["agentName"])).toEqual(["calculator"]);
+
+    executed.length = 0;
+    script("Im ersten Jahr zahlst du 10.080 € Zinsen.", FINAL);
+    await runTurn({ session, userMessage: "Und die Zinsen im ersten Jahr?", stage: new Stage() });
+    expect(delegations().map((call) => call.args["agentName"])).toEqual(["calculator"]);
+
+    // The same text with a figure added begins like the one before.
+    executed.length = 0;
+    script(["show_on_stage", { kind: "statement", title: "Dein Kredit", text: `${HEAD_DRAFT} Zusammen zahlst du 156.713 €.` }], "Zusammen sind das 156.713 €.", FINAL);
+    await runTurn({ session, userMessage: "Schreib noch die Summe darunter.", stage: new Stage() });
+    expect(delegations().map((call) => call.args["agentName"])).toEqual(["calculator"]);
   }, 90_000);
 
   it("goes to the calculator before the count of its numbers can send it to research", async () => {
@@ -875,7 +896,8 @@ describe("the count of numbers no longer decides alone", () => {
     const { session, runTurn } = await loadRuntime(orchestration);
     verdicts.ungrounded = verdict;
     script(HEAT_DRAFT);
-    await runTurn({ session, userMessage: HEAT_REQUEST });
+    // Without the figures of HEAT_REQUEST: those the user typed do not count (suppliedSpecificsText).
+    await runTurn({ session, userMessage: "Wie lange braucht der Heizstab, um das Wasser im Speicher warm zu machen?" });
 
     expect(flagged().includes("tool_free_research_answer_rejected")).toBe(rejected);
     expect(flagged().includes("ungrounded_counter_overruled")).toBe(overruled);

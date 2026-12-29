@@ -46,7 +46,7 @@
          Teleported to <body> so no overlay or stacking context can swallow their clicks. They are
          chat controls and only exist while connected, so they never float above the login modal. -->
     <Teleport to="body">
-    <div v-if="(actionsOpen || sessionOpen) && gateway.connected" class="fixed inset-0 z-[210]" @click="actionsOpen = false; sessionOpen = false" />
+    <div v-if="(actionsOpen || sessionOpen) && gateway.connected" class="fixed inset-0 z-210" @click="actionsOpen = false; sessionOpen = false" />
 
     <!-- Session: whether there is one, the picker behind it, and a new one. Starting a session
          stood at the head of the actions' list, among what can be done WITH a session. -->
@@ -83,7 +83,7 @@
               type="button"
               @click="copySessionId"
               :title="sessionIdCopied ? chatText.sessionIdCopied(uiLanguage) : chatText.copySessionId(uiLanguage, gateway.currentSessionId)"
-              class="font-mono text-gray-300 inline-flex items-center gap-1 rounded px-1 hover:text-purple-300 hover:bg-purple-500/10 transition-colors cursor-pointer text-xs"
+              class="font-mono text-gray-300 inline-flex items-center gap-1 rounded-sm px-1 hover:text-purple-300 hover:bg-purple-500/10 transition-colors cursor-pointer text-xs"
             >
               <code class="font-mono">{{ gateway.currentSessionId.substring(0, 8) }}…</code>
               <span class="text-[10px]" aria-hidden="true">{{ sessionIdCopied ? '✓' : '⧉' }}</span>
@@ -520,7 +520,7 @@
               :placeholder="chatText.answerPlaceholder(uiLanguage)"
               @keydown="onInputRequestKeydown"
               aria-label="Free-text answer to the agent's question"
-              class="flex-1 rounded-xl bg-gray-800/60 border border-white/10 px-3 py-2 text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:border-sky-500/50" />
+              class="flex-1 rounded-xl bg-gray-800/60 border border-white/10 px-3 py-2 text-sm text-gray-100 placeholder-gray-500 focus:outline-hidden focus:border-sky-500/50" />
             <button
               @click="submitInputFreeText"
               :disabled="!questionReady || !inputRequestText.trim()"
@@ -602,14 +602,14 @@
           <button
             type="button"
             @click="previewModalUrl = img.previewUrl"
-            class="shrink-0 rounded-l-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70"
+            class="shrink-0 rounded-l-xl focus:outline-hidden focus-visible:ring-2 focus-visible:ring-cyan-300/70"
             :title="chatText.previewImage(uiLanguage)"
             :aria-label="chatText.previewFile(uiLanguage, img.filename)"
           >
             <img :src="img.previewUrl" :alt="img.filename" class="h-9 w-9 object-cover rounded-l-xl" />
           </button>
           <!-- Filename -->
-          <span class="text-xs text-purple-300 max-w-[8rem] truncate select-none">{{ img.filename }}</span>
+          <span class="text-xs text-purple-300 max-w-32 truncate select-none">{{ img.filename }}</span>
           <!-- Remove -->
           <button
             type="button"
@@ -629,7 +629,7 @@
           class="flex items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-900/20 pl-2 pr-1 py-1"
         >
           <span class="text-cyan-300 text-sm leading-none" aria-hidden="true">📄</span>
-          <span class="text-xs text-cyan-200 max-w-[10rem] truncate select-none" :title="doc.filename">{{ doc.filename }}</span>
+          <span class="text-xs text-cyan-200 max-w-40 truncate select-none" :title="doc.filename">{{ doc.filename }}</span>
           <button
             type="button"
             @click="removeDocument(idx)"
@@ -1090,7 +1090,7 @@
                       <span>{{ Math.round(job.progress.percent ?? 0) }}%</span>
                     </div>
                     <div class="mt-1 h-1.5 overflow-hidden rounded-full bg-black/30">
-                      <div class="h-full rounded-full bg-gradient-to-r from-sky-400 via-cyan-300 to-emerald-300 transition-[width] duration-300" :style="{ width: `${Math.max(0, Math.min(100, job.progress.percent ?? 0))}%` }" />
+                      <div class="h-full rounded-full bg-linear-to-r/srgb from-sky-400 via-cyan-300 to-emerald-300 transition-[width] duration-300" :style="{ width: `${Math.max(0, Math.min(100, job.progress.percent ?? 0))}%` }" />
                     </div>
                   </div>
 
@@ -1396,7 +1396,7 @@
     <div
       v-if="previewModalUrl"
       ref="previewModalEl"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="Image preview"

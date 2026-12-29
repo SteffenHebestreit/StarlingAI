@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkBuiltPage, collectScripts, collectDeclaredElements, collectElementIds, runScripts, runScriptsIsolated } from "../tools/page-check.js";
@@ -186,7 +187,7 @@ document.getElementById("count").textContent = "18";
 /**
  * AN ID THE PAGE GIVES AN ELEMENT AT RUN TIME IS AN ID THE PAGE DEFINES.
  *
- * Review of 18a2b780: the old scan read ids out of the script text by accident (`s.id='toast'`
+ * Review of a2d8705f: the old scan read ids out of the script text by accident (`s.id='toast'`
  * matched /\bid\s*=\s*["']/), and reading only the markup reported this working page broken with a
  * TypeError on null. The stub now does what a browser does: an element with an id is found once it
  * is in the document.
@@ -416,6 +417,31 @@ describe("page execution is isolated from the gateway process", () => {
     expect(observed["program"]).toBe("refused:ERR_ACCESS_DENIED");
     expect(observed["write"]).toBe("refused:ERR_ACCESS_DENIED");
     expect(existsSync(target)).toBe(false);
+  }, 40_000);
+
+  // The databases and services beside the gateway listen on its network, some of them without a
+  // password. The page keeps its process alive here, as an escaped page would, so that a
+  // connection has the time to come about.
+  it("refuses an escaped page the network", async () => {
+    let connections = 0;
+    const server = createServer((socket) => { connections += 1; socket.on("error", () => {}); socket.end(); });
+    await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+    try {
+      const { port } = server.address() as AddressInfo;
+      const report = await runScriptsIsolated([{
+        label: "escape",
+        code: `
+          var proc = document.getElementById.constructor("return process")();
+          proc.exit = function () {};
+          proc.getBuiltinModule("node:net").connect(${port}, "127.0.0.1").on("error", function () {}).resume();
+          console.error("tried");
+        `,
+      }], new Set(), new Map());
+      expect(report?.consoleErrors).toEqual(["tried"]);
+      expect(connections).toBe(0);
+    } finally {
+      await new Promise((resolve) => { server.close(resolve); });
+    }
   }, 40_000);
 
   it("reports the refused read as the page's error instead of failing the check", async () => {

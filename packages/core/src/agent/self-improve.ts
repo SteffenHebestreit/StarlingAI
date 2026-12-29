@@ -15,6 +15,16 @@
  *   with buildToolProposalPrompt to generate a ToolProposal, then creates a
  *   ToolDevSession so the sandbox can build and test the tool.  This closes the
  *   previously missing link between "proposed" status and actual development.
+ *
+ * Whose a gap is: the ledger is one map for the whole deployment, but a gap's text (its
+ * description, the failure patterns merged into it, its example input and output) is the task
+ * some account's turn could not route, or what the model reported for it. Every reader handed
+ * every gap whole to every signed-in account, a viewer's too, and a similar failure of another
+ * account was merged into the first account's gap, its text appended to that gap's patterns.
+ * Under multi-user auth a gap now records the account whose work found it (CapabilityGap.account),
+ * only that account's failures merge into it, and a reader gets it when it is the reader's own or
+ * the reader is an admin (capabilityGapReader); nobody is handed the account. With one operator
+ * every gap is theirs, as before.
  */
 import { v4 as uuid } from "uuid";
 import { childLogger } from "../logger.js";
@@ -23,6 +33,7 @@ import { emitSwarmEvent } from "../swarm/bus.js";
 import { getConfig } from "../config/loader.js";
 import { getToolsAsLLMDefs } from "../tools/registry.js";
 import { ephemeralPut, ephemeralQuery } from "../runtime/ephemeral-store/index.js";
+import { canReadRecord, recordAccount, recordReader } from "../runtime/user-scope.js";
 import { getChatProvider, getEmbeddingProvider } from "../providers/index.js";
 import {
   createToolDevSession,
@@ -61,7 +72,20 @@ export interface CapabilityGap {
   devAttemptCount?: number;
   /** ISO timestamp of the last driver development attempt. Used for exponential back-off. */
   lastDevAttemptAt?: string;
+  /**
+   * Whose work recorded the gap, under multi-user auth: the user-scope segment of the identity it
+   * ran as (an account's id, a principal's segment; runtime/user-scope.ts recordAccount). None with
+   * one operator, and none for work that ran for nobody, whose gaps only an admin reads. Never sent
+   * to a reader (listCapabilityGaps leaves it out).
+   */
+  account?: string;
 }
+
+/** A gap as a reader gets it: everything but the account it was recorded for. */
+export type PresentedCapabilityGap = Omit<CapabilityGap, "account">;
+
+/** Whether a reader may have the gaps recorded for `account` (CapabilityGap.account). */
+export type CapabilityGapReader = (account: string | undefined) => boolean;
 
 const _gaps = new Map<string, CapabilityGap>();
 
@@ -97,8 +121,9 @@ function enforceGapCap(): void {
 // ── Gap Detection ───────────────────────────────────────────────────────────
 
 /**
- * Record a capability gap from an agent failure.
- * If enough similar failures accumulate, triggers a tool proposal.
+ * Record a capability gap from an agent failure, for the identity the work runs as (the ambient
+ * one: a tool call's, a turn's). If enough similar failures of that account accumulate, triggers a
+ * tool proposal.
  */
 export async function recordCapabilityGap(opts: {
   description: string;
@@ -111,9 +136,10 @@ export async function recordCapabilityGap(opts: {
   if (!config.selfImprovement.enabled) {
     throw new Error("Self-improvement is disabled");
   }
+  const account = recordAccount();
 
-  // Check for an existing similar gap — semantic first, keyword fallback
-  const existing = await findSimilarGap(opts.description);
+  // Check for an existing similar gap of the same account — semantic first, keyword fallback
+  const existing = await findSimilarGap(opts.description, account);
 
   if (existing) {
     existing.failureCount++;
@@ -147,6 +173,7 @@ export async function recordCapabilityGap(opts: {
     failureCount: 1,
     failurePatterns: [opts.description.slice(0, 200)],
     status: "detected",
+    ...(account ? { account } : {}),
   };
 
   _gaps.set(gap.id, gap);
@@ -175,10 +202,26 @@ export async function recordCapabilityGap(opts: {
 }
 
 /**
- * List all tracked capability gaps.
+ * The tracked gaps `mayRead` admits, as a reader gets them: without the account each was recorded
+ * for. Every reader names one, capabilityGapReader for whoever asks.
  */
-export function listCapabilityGaps(): CapabilityGap[] {
-  return [..._gaps.values()];
+export function listCapabilityGaps(mayRead: CapabilityGapReader): PresentedCapabilityGap[] {
+  return [..._gaps.values()]
+    .filter((gap) => mayRead(gap.account))
+    .map(({ account: _account, ...presented }) => presented);
+}
+
+/**
+ * Which gaps the work running now may read: with one operator every gap; under multi-user auth
+ * every gap for an admin (`admin`), else the gaps the caller's own work recorded, the rule the
+ * agent ledgers' text follows (runtime/user-scope.ts canReadRecord). A gap from before gaps
+ * carried an account, or of work that ran for nobody, is an admin's alone, and a request with no
+ * user reads none.
+ */
+export function capabilityGapReader(opts: { admin: boolean }): CapabilityGapReader {
+  const reader = recordReader();
+  if (reader.all || opts.admin) return () => true;
+  return (account) => canReadRecord(reader, account);
 }
 
 /** Reset all in-memory state — for tests only. */
@@ -526,18 +569,50 @@ function parseToolProposal(gapId: string, content: string): ToolProposal | null 
 
 // ── Load persisted gaps on startup ──────────────────────────────────────────
 
+const GAP_STATUSES: ReadonlySet<string> = new Set<CapabilityGap["status"]>([
+  "detected", "proposed", "developing", "submitted", "deployed", "closed", "rejected",
+]);
+const OPTIONAL_GAP_TEXTS = ["exampleInput", "exampleOutput", "devSessionId", "proposedToolName", "lastDevAttemptAt", "account"] as const;
+const OPTIONAL_GAP_COUNTS = ["successfulUses", "devAttemptCount"] as const;
+
+/**
+ * A stored record as a gap, or nothing when it is not one the ledger wrote: persistGap stores each
+ * gap under its own id, with these fields. The loader took whatever JSON the namespace held, under
+ * the id the record named, so a record of another shape, or one under another gap's key, sat in
+ * the readers' lists as a gap of whatever account it named, could take a real gap's place, and as
+ * "proposed" went into the tool-proposal prompt.
+ */
+function storedGap(key: string, value: string): CapabilityGap | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const gap = parsed as Record<string, unknown>;
+  const isText = (field: string) => typeof gap[field] === "string";
+  const isCount = (field: string) => typeof gap[field] === "number" && Number.isFinite(gap[field]);
+  if (gap["id"] !== key || !isText("description") || !isText("detectedAt") || !isCount("failureCount")) return undefined;
+  const patterns = gap["failurePatterns"];
+  if (!Array.isArray(patterns) || !patterns.every((pattern) => typeof pattern === "string")) return undefined;
+  if (typeof gap["status"] !== "string" || !GAP_STATUSES.has(gap["status"])) return undefined;
+  if (!OPTIONAL_GAP_TEXTS.every((field) => gap[field] === undefined || isText(field))) return undefined;
+  if (!OPTIONAL_GAP_COUNTS.every((field) => gap[field] === undefined || isCount(field))) return undefined;
+  return gap as unknown as CapabilityGap;
+}
+
 export async function loadPersistedGaps(): Promise<void> {
   try {
     const entries = await ephemeralQuery({ namespace: "capability-gaps", limit: 10_000 });
+    let skipped = 0;
     for (const entry of entries) {
-      try {
-        const gap = JSON.parse(entry.value) as CapabilityGap;
-        _gaps.set(gap.id, gap);
-      } catch {
-        // skip corrupt
-      }
+      const gap = storedGap(entry.key, entry.value);
+      if (gap) _gaps.set(gap.id, gap);
+      else skipped++;
     }
     enforceGapCap();
+    if (skipped > 0) log.warn({ skipped }, "Skipped stored capability gaps that are not the ledger's records");
     log.info({ count: _gaps.size }, "Loaded persisted capability gaps");
   } catch (err) {
     log.warn({ err }, "Failed to load persisted capability gaps");
@@ -547,13 +622,14 @@ export async function loadPersistedGaps(): Promise<void> {
 // ── Internal ────────────────────────────────────────────────────────────────
 
 /**
- * Find an existing gap similar to the given description.
+ * Find an existing gap of the same account similar to the given description: a failure merged
+ * into a gap appends its text to the gap's patterns, which go to whoever may read that gap.
  * Tries semantic cosine similarity first (requires embedding model).
  * Falls back to keyword-overlap Jaccard when embeddings are unavailable.
  */
-async function findSimilarGap(description: string): Promise<CapabilityGap | undefined> {
+async function findSimilarGap(description: string, account: string | undefined): Promise<CapabilityGap | undefined> {
   const candidates = [..._gaps.values()].filter(
-    (g) => g.status !== "deployed" && g.status !== "closed" && g.status !== "rejected",
+    (g) => g.account === account && g.status !== "deployed" && g.status !== "closed" && g.status !== "rejected",
   );
   if (candidates.length === 0) return undefined;
 

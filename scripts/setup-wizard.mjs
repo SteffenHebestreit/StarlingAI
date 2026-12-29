@@ -2,10 +2,10 @@
 /**
  * StarlingAI guided setup wizard — Docker-only first-run.
  *
- * Runs inside a bare `node:22-alpine` container (no pnpm, no dependency
+ * Runs inside a bare `node:26-alpine` container (no pnpm, no dependency
  * install) with the repo mounted, so the *only* host prerequisite is Docker.
- * It uses Node built-ins exclusively (its sibling modules folder-owner.mjs,
- * master-key.mjs and product.mjs do too).
+ * It uses Node built-ins exclusively (its sibling modules do too, with the
+ * copy of json5 in vendor/).
  *
  * What it does:
  *   1. Generates the core secrets (JWT, master key, Postgres password); a
@@ -16,9 +16,11 @@
  *           endpoint (LM Studio, vLLM, llama.cpp, OpenAI, …)
  *        B) a local model via Ollama — no API key, pulled automatically
  *   3. Optionally wires one chat channel (Telegram) now.
- *   4. Writes everything to `.env`, bootstraps `starlingai.json` from the
- *      shipped example (the gateway re-parses it as JSON5), and mints a
- *      dashboard login token so the browser opens already signed in.
+ *   4. Writes everything to `.env`, asks the model server what it has and
+ *      writes the model settings for it into a shard of the configuration
+ *      (setup-models.mjs), and mints a dashboard login token so the browser
+ *      opens already signed in. The launcher builds `starlingai.json` after
+ *      it (launcher-config.mjs), `sai start` does from source.
  *
  * Flags:
  *   --defaults   Non-interactive. Uses sensible defaults (OpenAI-compatible
@@ -28,22 +30,23 @@
  *                SAI_SETUP_MODEL, SAI_SETUP_URL, SAI_SETUP_API_KEY.
  */
 import { randomBytes, createHmac } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync, copyFileSync, mkdirSync } from "node:fs";
+import { existsSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { homedir } from "node:os";
+import { readEnvFile } from "./env-file.mjs";
 import { handToFolderOwner } from "./folder-owner.mjs";
 import { decideMasterKey, findSealedStores, isPlaceholderSecret, keepReplacedKey, stateRoots } from "./master-key.mjs";
 import { PRODUCT } from "./product.mjs";
+import { askServer, SETUP_SHARD, writeSetupShard } from "./setup-models.mjs";
+import { writeLocalSeaweedfsS3Config } from "./seaweedfs-credentials.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, "..");
 const CWD = process.cwd();
 const ENV_FILE = join(CWD, ".env");
-const CONFIG_FILE = join(CWD, PRODUCT.configFileName);
-const EXAMPLE_CONFIG = join(REPO_ROOT, PRODUCT.exampleConfigFileName);
 const TOKEN_DIR = join(CWD, PRODUCT.stateDirName);
 const TOKEN_FILE = join(TOKEN_DIR, "dashboard-token.txt");
 
@@ -57,28 +60,17 @@ const ok = (m) => console.log(`${GREEN}✓${RESET} ${m}`);
 const warn = (m) => console.log(`${YELLOW}⚠${RESET} ${m}`);
 const info = (m) => console.log(`${CYAN}ℹ${RESET} ${m}`);
 
-// ── .env read/merge/write (order-preserving, never clobbers existing keys) ───
-function readEnv() {
-  const env = {};
-  if (!existsSync(ENV_FILE)) return env;
-  for (const line of readFileSync(ENV_FILE, "utf8").split(/\r?\n/)) {
-    const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
-    if (m) env[m[1]] = m[2];
-  }
-  return env;
-}
+// ── .env write (order-preserving, never clobbers existing keys) ──────────────
 function writeEnv(env) {
   const body = Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n";
   writeFileSync(ENV_FILE, body, { mode: 0o600 });
 }
 /** Keep the bundled SeaweedFS's own credential file in sync with the gateway's rotated S3
  *  env, so the object store isn't left on the shipped `starlingai-dev-secret` default. The
- *  committed file keeps that dev default as a template; this rewrites the LOCAL copy. */
-function syncSeaweedfsS3Config(accessKey, secretKey) {
-  const p = join(REPO_ROOT, "docker", "seaweedfs", "s3-config.json");
-  if (!existsSync(p)) return;
-  const cfg = { identities: [{ name: "starlingai", credentials: [{ accessKey, secretKey }], actions: ["Admin", "Read", "Write", "List", "Tagging"] }] };
-  writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n");
+ *  tracked file keeps that dev default; the key goes into the ignored s3-config.local.json
+ *  beside it, which `env` then names for compose (scripts/seaweedfs-credentials.mjs). */
+function syncSeaweedfsS3Config(env, accessKey, secretKey) {
+  Object.assign(env, writeLocalSeaweedfsS3Config(REPO_ROOT, accessKey, secretKey) ?? {});
 }
 
 // ── HS256 JWT minting (mirrors scripts/gen-token.mjs) ────────────────────────
@@ -96,27 +88,6 @@ function mintToken(secret, { userId = "admin", role = "admin", ttlSeconds = 30 *
   return `${header}.${payload}.${sig}`;
 }
 
-// ── model-endpoint probe — validate the chosen model actually answers BEFORE
-// declaring setup done, and list the loaded ids so the user picks a real one
-// (no guessing). Best-effort: a failure never throws into setup.
-async function probeOpenAi(baseUrl, apiKey) {
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 6000);
-    const res = await fetch(`${baseUrl.replace(/\/$/, "")}/models`, {
-      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
-      signal: ctrl.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) return { reachable: true, models: [], status: res.status };
-    const body = await res.json().catch(() => ({}));
-    const models = Array.isArray(body?.data) ? body.data.map((m) => m?.id).filter(Boolean) : [];
-    return { reachable: true, models };
-  } catch {
-    return { reachable: false, models: [] };
-  }
-}
-
 async function main() {
   log(`\n${BOLD}🐦 StarlingAI — guided setup${RESET}\n`);
   if (NON_INTERACTIVE) {
@@ -126,7 +97,7 @@ async function main() {
     else warn("No interactive terminal detected — using DEFAULTS (local model at host.docker.internal:1234). Re-run `pnpm sai setup` in a real terminal to choose a backend.");
   }
 
-  const env = readEnv();
+  const env = readEnvFile(ENV_FILE);
   const rl = NON_INTERACTIVE ? null : createInterface({ input, output });
   const ask = async (q, def = "") => {
     if (!rl) return def;
@@ -206,7 +177,7 @@ async function main() {
     if (!env.SAI_S3_SECRET_ACCESS_KEY || env.SAI_S3_SECRET_ACCESS_KEY === "starlingai-dev-secret") {
       env.SAI_S3_ACCESS_KEY_ID = env.SAI_S3_ACCESS_KEY_ID || "starlingai";
       env.SAI_S3_SECRET_ACCESS_KEY = randomBytes(24).toString("base64url");
-      syncSeaweedfsS3Config(env.SAI_S3_ACCESS_KEY_ID, env.SAI_S3_SECRET_ACCESS_KEY);
+      syncSeaweedfsS3Config(env, env.SAI_S3_ACCESS_KEY_ID, env.SAI_S3_SECRET_ACCESS_KEY);
       changed = true; ok("Generated SAI_S3_SECRET_ACCESS_KEY (object store) + synced SeaweedFS creds");
     }
     if (!changed) info("Secrets already present — preserving them.");
@@ -259,15 +230,14 @@ async function main() {
       env.SAI_PRIMARY_MODEL_URL = "http://ollama:11434/v1";
       env.SAI_PRIMARY_MODEL_KEY = "ollama";
       env.SAI_PRIMARY_MODEL = `lmstudio/${tag}`;
-      // The config defaults pin the embedding + routing tiers to specific Qwen ids
-      // this fresh Ollama won't have pulled. Disable both (RAG → keyword, fast-lane
-      // → full path) so they degrade gracefully instead of erroring; pull an
-      // embedding model (e.g. nomic-embed-text) and set SAI_EMBEDDING_MODEL to
-      // lmstudio/<tag> to turn vector RAG back on. (fallback follows primary.)
+      // This fresh Ollama has the one model, so no embedding and no routing tier:
+      // RAG → keyword, fast-lane → full path. Pull an embedding model (e.g.
+      // nomic-embed-text) and set SAI_EMBEDDING_MODEL to lmstudio/<tag> to turn
+      // vector RAG back on. (fallback follows primary.)
       env.SAI_EMBEDDING_MODEL = "";
       env.SAI_ROUTING_MODEL = "";
       ok(`Model backend: local Ollama (${tag}) — the launcher adds docker-compose.ollama.yml`);
-      warn("Embedding + routing tiers disabled for Ollama (pinned Qwen ids aren't pulled). Set SAI_EMBEDDING_MODEL / SAI_ROUTING_MODEL in .env once you pull suitable models.");
+      warn("Embedding + routing tiers are off for Ollama (it has the one model). Set SAI_EMBEDDING_MODEL / SAI_ROUTING_MODEL in .env once you pull suitable models.");
     } else {
       // Primary provider — ANY OpenAI-compatible server. host.docker.internal reaches one on
       // THIS Docker host; a remote/homelab box needs its IP; hosted aggregators use their URL.
@@ -277,17 +247,21 @@ async function main() {
         : await ask("API key  (LM Studio: any value · OpenRouter: your real sk-or-... key · Ollama: anything)", "lm-studio");
 
       // Probe the endpoint and offer the LOADED models so the user picks a real
-      // id — your Qwen3 (3.5 / 3.6) models show up here automatically. Q4 quant
-      // is recommended for a good size/VRAM balance.
+      // id. Q4 quant is recommended for a good size/VRAM balance.
       let model = NON_INTERACTIVE ? (process.env.SAI_SETUP_MODEL ?? "qwen/qwen3.6-35b-a3b") : "";
       if (!NON_INTERACTIVE) {
         info(`Checking ${url} …`);
-        const probe = await probeOpenAi(url, key);
-        if (probe.reachable && probe.models.length) {
+        const probe = await askServer(url, key);
+        if (probe.models.length) {
           ok(`Reachable — ${probe.models.length} model(s) loaded.`);
-          const idx = await choose("Which loaded model should the swarm use?", [...probe.models, "Type a different id…"], 0);
-          model = idx < probe.models.length ? probe.models[idx] : (await ask("Model id", probe.models[0])).trim();
-        } else if (probe.reachable) {
+          // The first one is what Enter takes: an embedding model answers nobody.
+          const models = [...probe.models].sort((a, b) => Number(/embed/i.test(a)) - Number(/embed/i.test(b)));
+          const idx = await choose("Which loaded model should the swarm use?", [...models, "Type a different id…"], 0);
+          model = idx < models.length ? models[idx] : (await ask("Model id", models[0])).trim();
+        } else if (probe.status === 401 || probe.status === 403) {
+          warn(`${url} refuses this API key (HTTP ${probe.status}) — correct SAI_PRIMARY_MODEL_KEY in .env before the first start, or run the setup again.`);
+          model = await ask("Model id to use", "qwen/qwen3.6-35b-a3b");
+        } else if (probe.status > 0) {
           warn("Reachable, but no model is loaded — load a Qwen3 model (3.5 or 3.6, Q4 quant) in your server.");
           model = await ask("Default model id to use once loaded", "qwen/qwen3.6-35b-a3b");
         } else {
@@ -300,11 +274,6 @@ async function main() {
       env.SAI_PRIMARY_MODEL = `lmstudio/${model}`;
       env.SAI_MODEL_BACKEND = "openai-compatible";
       ok(`Model backend: ${url} (${env.SAI_PRIMARY_MODEL})`);
-      // The embedding + routing tiers keep their config defaults (Qwen ids on this
-      // same endpoint) — correct for an LM Studio box running the Qwen stack, but
-      // a generic provider may not serve them. Leave them as-is (don't guess) and
-      // tell the operator how to override if their endpoint lacks those models.
-      info("Embedding + routing tiers use the config defaults (Qwen: text-embedding-qwen3-embedding-0.6b / qwen3.5-9b). If this endpoint doesn't serve them, set SAI_EMBEDDING_MODEL / SAI_ROUTING_MODEL in .env (empty to disable) so RAG + the fast-lane don't error.");
     }
 
     // ── 2b. identity backend (built-in accounts vs OIDC/Keycloak SSO) ─────────
@@ -335,7 +304,7 @@ async function main() {
       }
       info("Map your IdP roles to admin/operator/viewer in config auth.oidc.roleMapping — the bundled Keycloak realm pre-creates realm roles named admin/operator/viewer.");
     } else {
-      info("Identity: built-in accounts — enable multi-user auth and add users in the dashboard after first login.");
+      info("Identity: built-in accounts — the launcher signs you in as the administrator; add accounts for other people on the Users page of the dashboard.");
     }
 
     // ── 3. optional chat channel ─────────────────────────────────────────────
@@ -353,15 +322,11 @@ async function main() {
     writeEnv(env);
     ok(`Wrote ${ENV_FILE}`);
 
-    // ── 4. bootstrap starlingai.json (gateway parses JSON5) ──────────────────
-    if (existsSync(CONFIG_FILE)) {
-      info(`${PRODUCT.configFileName} already present — leaving it untouched.`);
-    } else if (existsSync(EXAMPLE_CONFIG)) {
-      copyFileSync(EXAMPLE_CONFIG, CONFIG_FILE);
-      ok(`Bootstrapped ${PRODUCT.configFileName} from the shipped example.`);
-    } else {
-      warn(PRODUCT.exampleConfigFileName + " not found — run `node scripts/config-layout.mjs build` to generate " + PRODUCT.configFileName + ".");
+    // ── 4. the configuration's model settings for this server ────────────────
+    for (const line of await writeSetupShard({ repo: REPO_ROOT, folder: CWD, env })) {
+      if (line.ok) ok(line.ok); else warn(line.warn);
     }
+    ok(`Wrote the model settings for it to ${SETUP_SHARD}`);
 
     // ── 5. dashboard login token (auto sign-in) ──────────────────────────────
     const token = mintToken(env.SAI_JWT_SECRET);

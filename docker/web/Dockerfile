@@ -1,5 +1,5 @@
-FROM node:22-alpine AS base
-RUN npm install -g pnpm@10.6.0
+FROM node:26-alpine AS base
+RUN npm install -g pnpm@12.31.0
 WORKDIR /app
 
 # Dependencies — copy manifests first for layer caching

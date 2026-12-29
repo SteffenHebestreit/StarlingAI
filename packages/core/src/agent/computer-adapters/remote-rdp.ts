@@ -29,6 +29,7 @@ import { readFile, unlink } from "node:fs/promises";
 import { Socket } from "node:net";
 import { childLogger } from "../../logger.js";
 import { computeScreenshotHash } from "../computer-vision.js";
+import { errorText } from "../infra-failure.js";
 import type { RemoteAdapterConfig } from "../../config/computer-use-schema.js";
 import type {
   ActionResult,
@@ -134,7 +135,7 @@ export class RdpComputerAdapter implements ComputerAdapter {
         await execFileAsync("which", ["xfreerdp"]);
       } catch {
         throw new Error(
-          "FreeRDP is not installed. The gateway image should include freerdp2-x11 or freerdp3-x11.\n" +
+          "FreeRDP is not installed. The gateway image should include freerdp3-x11.\n" +
           "Rebuild with: start.bat --build",
         );
       }
@@ -179,13 +180,7 @@ export class RdpComputerAdapter implements ComputerAdapter {
     log.info({ host: this.config.host, port: this.config.port, width: this.width, height: this.height }, "Starting RDP session");
 
     // Fast TCP pre-check — fail in seconds, not wait for xfreerdp's long timeout
-    await new Promise<void>((resolve, reject) => {
-      const sock = new Socket();
-      const timer = setTimeout(() => { sock.destroy(); reject(new Error(`RDP host ${this.config.host}:${this.config.port} is not reachable (TCP connect timed out after 8s)`)); }, 8_000);
-      timer.unref();
-      sock.connect(this.config.port, this.config.host, () => { clearTimeout(timer); sock.destroy(); resolve(); });
-      sock.on("error", (err) => { clearTimeout(timer); reject(new Error(`RDP host ${this.config.host}:${this.config.port} is not reachable: ${err.message}`)); });
-    });
+    await this.checkHostAnswers();
 
     // Launch xfreerdp in background
     const { spawn } = await import("node:child_process");
@@ -197,6 +192,10 @@ export class RdpComputerAdapter implements ComputerAdapter {
     });
     proc.unref();
     this.xfreerdpPid = proc.pid ?? null;
+    proc.once("exit", (code) => {
+      log.info({ sessionId: session.id, code }, "FreeRDP ended");
+      if (this.xfreerdpPid === proc.pid) this.xfreerdpPid = null;
+    });
 
     // Wait for the FreeRDP window to appear
     await this.waitForRdpWindow(20_000);
@@ -205,7 +204,7 @@ export class RdpComputerAdapter implements ComputerAdapter {
   }
 
   async captureSnapshot(): Promise<ComputerSessionSnapshot> {
-    this.assertInitialized();
+    await this.assertOpen();
 
     const screenshotPath = join(tmpdir(), `starlingai-rdp-${randomUUID()}.png`);
     try {
@@ -238,7 +237,7 @@ export class RdpComputerAdapter implements ComputerAdapter {
   }
 
   async executeAction(action: ComputerAction): Promise<ActionResult> {
-    this.assertInitialized();
+    await this.assertOpen();
     const start = Date.now();
 
     try {
@@ -383,6 +382,9 @@ export class RdpComputerAdapter implements ComputerAdapter {
     if (!this.xfreerdpPid) throw new Error("xfreerdp process not started");
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (!this.xfreerdpPid) {
+        throw new Error(`FreeRDP ended before a window appeared: ${this.config.host}:${this.config.port} answered, but refused the login or the connection`);
+      }
       try {
         // Search by PID — works regardless of FreeRDP version or window title
         const { stdout } = await execFileAsync("xdotool", ["search", "--pid", String(this.xfreerdpPid)]);
@@ -395,6 +397,29 @@ export class RdpComputerAdapter implements ComputerAdapter {
       await sleep(500);
     }
     throw new Error(`RDP window did not appear within ${timeoutMs}ms — check xfreerdp connection to ${this.config.host}:${this.config.port}`);
+  }
+
+  /** Whether something listens on the computer's RDP port. */
+  private async checkHostAnswers(): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      const sock = new Socket();
+      const timer = setTimeout(() => { sock.destroy(); reject(new Error(`RDP host ${this.config.host}:${this.config.port} is not reachable (TCP connect timed out after 8s)`)); }, 8_000);
+      timer.unref();
+      sock.connect(this.config.port, this.config.host, () => { clearTimeout(timer); sock.destroy(); resolve(); });
+      sock.on("error", (err) => { clearTimeout(timer); reject(new Error(`RDP host ${this.config.host}:${this.config.port} is not reachable: ${errorText(err)}`)); });
+    });
+  }
+
+  /** FreeRDP ends when the computer goes off, and also when somebody signs in there. It is not started
+   *  again by itself: that would throw the person out. */
+  private async assertOpen(): Promise<void> {
+    this.assertInitialized();
+    if (this.xfreerdpPid) return;
+    await this.checkHostAnswers();
+    throw new Error(
+      `The RDP session on ${this.config.host} has ended: the computer closed it, for instance because somebody signed in there. ` +
+      "Close it with computer_session_stop before starting a new one.",
+    );
   }
 
   private assertInitialized(): void {

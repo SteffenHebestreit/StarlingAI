@@ -490,7 +490,7 @@
 
               <div class="border-t border-purple-500/10 pt-3 space-y-3">
                 <div class="text-xs uppercase tracking-[0.18em] text-gray-500">Scope</div>
-                <div class="text-xs text-gray-500 -mt-1">Documents are always searchable within the conversation they were attached to. Extend retrieval to shared libraries:</div>
+                <div class="text-xs text-gray-500">Documents are always searchable within the conversation they were attached to. Extend retrieval to shared libraries:</div>
                 <div class="flex items-center justify-between gap-4">
                   <div>
                     <label for="docrag-user-docs" class="field-label field-label--switch">Include the user's personal library</label>
@@ -826,7 +826,7 @@
                         <div class="text-[11px] text-gray-500 font-mono truncate">{{ voice.voice_id }}<span v-if="voice.lang" class="ml-2 text-gray-600">{{ voice.lang }}</span></div>
                       </button>
                     </div>
-                    <div class="flex items-center gap-2 flex-shrink-0">
+                    <div class="flex items-center gap-2 shrink-0">
                       <span v-if="multimodalForm.ttsDefaultVoiceId === voice.voice_id" class="text-[10px] text-purple-400 font-medium">active</span>
                       <button
                         type="button"
@@ -893,7 +893,7 @@
                 <div class="md:col-span-2 space-y-2">
                   <label class="field-label">Default Negative Prompt <span class="text-gray-600 font-normal">applied to every generation unless overridden</span></label>
                   <textarea v-model="multimodalForm.imageGenDefaultNegativePrompt"
-                    class="input-box font-mono text-xs resize-none w-full" rows="3"
+                    class="input-box font-mono text-xs resize-none w-full mt-2" rows="3"
                     placeholder="e.g. low quality, blurry, deformed fingers, watermark" />
                   <div class="space-y-1.5">
                     <div class="text-[11px] text-gray-500">Presets — click to append terms to the field above:</div>
@@ -957,7 +957,7 @@
           <div class="text-sm text-gray-500 space-y-1">
             <p>Version: <span class="text-gray-300">{{ appVersion }}</span></p>
             <p>Security-hardened local AI assistant with multi-agent orchestration.</p>
-            <p class="text-xs mt-2">All conversations are processed locally via LM Studio. No data is sent to external services unless you explicitly use web tools.</p>
+            <p class="text-xs">All conversations are processed locally via LM Studio. No data is sent to external services unless you explicitly use web tools.</p>
           </div>
         </div>
 
@@ -1112,7 +1112,7 @@
               </div>
               <details class="mt-2">
                 <summary class="text-xs text-gray-600 cursor-pointer hover:text-purple-400 transition-colors select-none">Task prompt</summary>
-                <pre class="text-xs text-gray-500 mt-1.5 whitespace-pre-wrap break-words bg-gray-950/60 border border-purple-500/10 rounded-lg p-2.5 max-h-40 overflow-y-auto">{{ scene.task }}</pre>
+                <pre class="text-xs text-gray-500 mt-1.5 whitespace-pre-wrap wrap-break-word bg-gray-950/60 border border-purple-500/10 rounded-lg p-2.5 max-h-40 overflow-y-auto">{{ scene.task }}</pre>
               </details>
             </div>
           </div>
@@ -1153,7 +1153,7 @@
               </div>
               <details class="mt-2">
                 <summary class="text-xs text-gray-600 cursor-pointer hover:text-purple-400 transition-colors select-none">Steps & triggers</summary>
-                <pre class="text-xs text-gray-500 mt-1.5 whitespace-pre-wrap break-words bg-gray-950/60 border border-purple-500/10 rounded-lg p-2.5 max-h-56 overflow-y-auto">{{ formatJobPreview(job) }}</pre>
+                <pre class="text-xs text-gray-500 mt-1.5 whitespace-pre-wrap wrap-break-word bg-gray-950/60 border border-purple-500/10 rounded-lg p-2.5 max-h-56 overflow-y-auto">{{ formatJobPreview(job) }}</pre>
               </details>
             </div>
           </div>
@@ -1327,7 +1327,7 @@
                   </summary>
 
                   <div class="mt-3 space-y-3 pl-1">
-                    <div v-if="proposal.request" class="text-xs text-gray-400 whitespace-pre-wrap break-words">{{ proposal.request }}</div>
+                    <div v-if="proposal.request" class="text-xs text-gray-400 whitespace-pre-wrap wrap-break-word">{{ proposal.request }}</div>
 
                     <div v-if="proposal.validations?.length" class="space-y-1.5">
                       <div class="text-[11px] uppercase tracking-[0.18em] text-gray-500">Checks</div>
@@ -1626,7 +1626,7 @@
               <div v-if="agentsStore.routingError" class="text-xs text-red-400 mt-3">{{ shownError(agentsStore.routingError) }}</div>
 
               <div v-else-if="agentsStore.routingResult" class="space-y-3 mt-3">
-                <div v-if="!agentsStore.routingResult.results.length && !agentsStore.routingResult.weakCandidates.length" class="empty-state !py-4">
+                <div v-if="!agentsStore.routingResult.results.length && !agentsStore.routingResult.weakCandidates.length" class="empty-state py-4!">
                   No routing candidates found for this query.
                 </div>
 
@@ -1681,7 +1681,7 @@
                 <span class="text-xs text-gray-600">Advanced ▾</span>
               </summary>
               <div class="mt-3 space-y-3 pl-1">
-                <div class="text-xs text-gray-500 italic mb-2">{{ agent.description }}</div>
+                <div class="text-xs text-gray-500 italic">{{ agent.description }}</div>
                 <div v-if="agent.capabilities?.length || agent.tags?.length" class="space-y-2">
                   <div v-if="agent.capabilities?.length" class="routing-chip-row">
                     <span v-for="capability in agent.capabilities" :key="`${agent.name}-cap-${capability}`" class="routing-chip">{{ capability }}</span>
@@ -1828,7 +1828,7 @@
                     <span class="badge-health-bad">{{ entry.channel }}</span>
                     <span class="text-[11px] text-gray-600">{{ formatTimestamp(entry.ts) }}</span>
                   </div>
-                  <div class="text-xs text-gray-300 mt-2 break-words">{{ entry.error }}</div>
+                  <div class="text-xs text-gray-300 mt-2 wrap-break-word">{{ entry.error }}</div>
                   <div class="text-[11px] text-gray-500 mt-1">Attempts {{ entry.attempts }} · {{ entry.messagePreview || 'No preview available' }}</div>
                 </div>
               </div>
@@ -4820,6 +4820,8 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+@reference "../style.css";
+
 .settings-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

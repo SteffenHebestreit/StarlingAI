@@ -17,19 +17,27 @@ No Node, no pnpm, no config files to edit by hand — the guided setup runs insi
    - **macOS** — `start.command` (first time: right-click → *Open*)
    - **Linux** — `./start.sh`
 
-The launcher checks Docker, runs the guided wizard in a throwaway `node:22-alpine` container (generates secrets, wires your chosen model, bootstraps `starlingai.json`, mints a dashboard login token), then `docker compose up -d --build` and opens the dashboard already signed in. First run builds the images (a few minutes); later starts are fast. If you chose the local Ollama backend, the model is pulled automatically on first start.
+The launcher checks Docker, runs the guided wizard in a throwaway `node:26-alpine` container (generates secrets, asks your model server which models it has, mints a dashboard login token), builds `starlingai.json` from `config/` + `workspace/`, then `docker compose up -d --build` and opens the dashboard already signed in. First run builds the images (a few minutes); later starts are fast. If you chose the local Ollama backend, the model is pulled automatically on first start.
 
 Stop everything later with `docker compose down`.
 
-**Updating.** Get the new version (`git pull`) and run the launcher again; it rebuilds the images. It keeps the `starlingai.json` the wizard made, so a change of the shipped configuration does not reach it. One of them you should make by hand in a file made before v0.54.1: remove the MCP server `mcp.servers.filesystem`, and `mcp__filesystem__read_file` and `mcp__filesystem__list_directory` from the tools of `code_analyst`. That server is handed the whole checkout and can read `.env` and the credential store. Afterwards run `docker compose restart gateway`, as after every change you make in that file by hand: on Linux many editors put a new file in its place, and the running gateway goes on reading the old one. The MCP page must then no longer list `filesystem`. If you never changed `starlingai.json`, copy `starlingai.example.json` over it instead and run the launcher once more. Do not delete it: without it the launcher runs the whole wizard again, which replaces the model's address and key in `.env` and takes out a single sign-on set up there.
+**Models.** The shipped configuration names more than one model: for progress messages, for facts, for searching by meaning, for pictures. Setup keeps those your server has and switches the others off; what it decided stands in `workspace/agents/01-setup.local.jsonc`. Load your model with a context window of 65536 tokens if it can take that much, and never with less than 32768: the instructions and tools alone fill most of 32768, and an answer has to fit beside them. After you have changed models or their context window, delete that file and run the launcher: it asks the server again.
+
+**Settings of your own** go on the dashboard's Settings page, or into `workspace/zz-own.local.jsonc`, in the form of the files in `config/` and `workspace/` and with only what you change. It is read last, git ignores it, and the launcher builds it in on its next start. A list in it replaces the shipped list as a whole. Do not edit `starlingai.json` itself.
+
+**Updating.** Get the new version (`git pull`) and run the launcher again; it builds the configuration and the images anew. Jobs that are running at that moment go on afterwards.
+
+**Updating from v0.54.1 or older.** Up to then setup copied an example into `starlingai.json` that had fallen far behind: 30 of the 50 agents, no jobs, neither the calculator nor the PDF server. If you never changed that file, the launcher now replaces it. If you did, the launcher says so and leaves it alone: put your changes into `workspace/zz-own.local.jsonc`, delete `starlingai.json` and run the launcher once more. Until you do, look in your file for the MCP server `mcp.servers.filesystem`, and for `mcp__filesystem__read_file` and `mcp__filesystem__list_directory` in the tools of `code_analyst`, and take them out: that server is handed the whole checkout and can read `.env` and the credential store. Then run `docker compose restart gateway`; the MCP page must no longer list `filesystem`.
+
+An installation from before also stays without accounts, as it was: chats and memories written without accounts would be out of reach of the accounts. If you do not need them any more, set `{ "auth": { "enabled": true } }` in `workspace/zz-own.local.jsonc`. A new installation starts with [accounts](#accounts).
 
 If you had given `filesystem` a folder of your own on the MCP page, add it there again, however you installed StarlingAI: the page kept only what differed from the shipped server, and that server is gone.
 
-If you use a [message channel](docs/channel-setup.md): a bot no longer sends the pairing code to whoever writes to it. The code stands in the gateway's log alone, and everybody who was paired pairs once more. The email channel answered strangers, whatever its settings said, and now keeps to its `dmPolicy`. The shipped configuration sets `allowlist`, in a file made before v0.54.1 with the one address ops@example.com: enter the addresses that may write to the bot in its place, or empty that list and choose `pairing` (whoever stands in the list is let in without a code). Do it on the Settings page under Channels, or in the file if the channel was never saved on that page: what is saved there counts in place of the file. The channel also never got past the first unread mail, and answered that one again every few minutes. Now it answers every unread mail of the senders it lets in, however old: before you update, mark as read what needs no answer any more.
+If you use a [message channel](docs/channel-setup.md): a bot no longer sends the pairing code to whoever writes to it. The code stands in the gateway's log alone, and everybody who was paired pairs once more. The email channel answered strangers, whatever its settings said, and now keeps to its `dmPolicy`. The shipped configuration sets `allowlist` with nobody in it (a `starlingai.json` from v0.54.1 or older that you keep has ops@example.com there: take it out). Enter the addresses that may write to the bot, or choose `pairing` (whoever stands in the list is let in without a code). Do it on the Settings page under Channels, or in `workspace/zz-own.local.jsonc` if the channel was never saved on that page: what is saved there counts in place of the file. The channel also never got past the first unread mail, and answered that one again every few minutes. Now it answers every unread mail of the senders it lets in, however old: before you update, mark as read what needs no answer any more.
 
 ### From source (developers)
 
-To run from source with the full Node toolchain (Node 22 + pnpm):
+To run from source with the full Node toolchain (Node 26 + pnpm):
 
 ```bash
 pnpm install
@@ -37,7 +45,7 @@ pnpm sai setup        # check prerequisites, generate .env secrets (once)
 pnpm sai start        # build config, build images, start core services, print login token
 ```
 
-Keep the checkout on a local drive: from a Windows network path (`\\server\…`, `\\wsl.localhost\…`) it does not start.
+Keep the checkout on a local drive: from a Windows network path (`\\server\…`, `\\wsl.localhost\…`) it does not start. Inside WSL with Docker Desktop it has to be on a Windows drive (`/mnt/c/…`), because Docker Desktop's engine does not see the file system of WSL.
 
 `pnpm sai start` compiles `config/` + `workspace/` into the generated `starlingai.json` artifact, builds images on first run, starts the stack, waits for health, and prints a dashboard login token. Repo-local launchers are available too: use `./sai ...` in Bash/WSL, or `./sai ...` / `.\sai ...` from the repository root in Windows PowerShell.
 
@@ -115,7 +123,7 @@ Configuration lives in two zones — operator-owned `config/` and agent-tunable 
 - `config/tooling/10-platform.jsonc` — retrieval, computer-use, pentest, and MCP servers (keep only what you need).
 - `config/channels/10-channels.jsonc` and `config/integrations/` — messaging channels, sites, approval channels, and webhooks.
 
-See [config/README.md](config/README.md) and [workspace/README.md](workspace/README.md) for the full layout. `starlingai.example.json` is a reference dump of the compiled artifact, not a file to edit directly.
+See [config/README.md](config/README.md) and [workspace/README.md](workspace/README.md) for the full layout. `starlingai.json` is written by the build, so do not edit it directly.
 
 ## Credential-Safe Logins
 
@@ -159,13 +167,16 @@ You can also point at the bundled ephemeral desktop with a named VNC node:
 	"port": 5901,
 	"protocol": "vnc",
 	"credentials": "starling",
-	"label": "Ephemeral VNC desktop"
+	"label": "Sandbox desktop in a container, not the user's computer",
+	"sandbox": true
 }
 ```
 
+`sandbox` says that it is nobody's own computer. The agent then opens it only for a task that means it, and "open the calculator on my PC" is answered with what is missing instead of being done in the container.
+
 Launch that bundled desktop container with `pnpm sai start --computer-desktop`.
 
-For controlling an external host, the `computer_use_agent` connects through the `computer-remote` service to a host on its access list (`remote_vnc`, `remote_rdp`, or `remote_ssh` adapters) — add the host's URL/credentials under `computerUse.adapters` in config.
+For controlling an external host, the `computer_use_agent` connects through the `computer-remote` service to a host on its access list (`remote_vnc`, `remote_rdp`, or `remote_ssh` adapters) — add the host as a node under `computerUse.nodes`, as above. That goes for your own computer too: no host program for it is shipped, so switch on its remote desktop (or VNC or SSH) and add it as a node. What is not set up there, the agent cannot reach, and it says so.
 
 ## Scenes: Missions for the Swarm
 

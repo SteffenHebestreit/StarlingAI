@@ -115,7 +115,7 @@ describe("delegationRanAgent, for a delegation", () => {
 describe("delegationRanAgent, for a task graph", () => {
   // A task graph's result names no agent of its own, and the release read only delegate_to_agent's
   // and swarm_delegate's results: a graph that had run the agent left the turn directed to it, and
-  // the agent ran a second time (review of 6955e34, 2026-10-08).
+  // the agent ran a second time (review of d5bc749, 2026-10-08).
   it("reads the agents a node of this run named, completed or failed", () => {
     expect(delegationRanAgent("run_task_graph", taskGraphResult({ find_bug: { agentName: "code_analyst", attemptedAgents: ["code_analyst"] } }, { completed: ["find_bug"] }), "code_analyst")).toBe(true);
     // A run that failed still ran.
@@ -133,7 +133,7 @@ describe("delegationRanAgent, for a task graph", () => {
     // The turn's swarm state is seeded with the previous turn's tasks, attempts included, and a node
     // whose id repeats one of them keeps that task's attempts. Node n1 was turned away this turn
     // before any agent ran, and the swarm state still showed code_analyst's attempt from the turn
-    // before: the directive was released and code_analyst never ran (review of faeee22, 2026-10-08).
+    // before: the directive was released and code_analyst never ran (review of 0bba129, 2026-10-08).
     const result = taskGraphResult({ n1: {} }, { failed: ["n1"] }, { n1: ["code_analyst"], earlier_task: ["code_analyst"] });
     expect(delegationRanAgent("run_task_graph", result, "code_analyst")).toBe(false);
   });
@@ -151,7 +151,7 @@ describe("nestedCallRanAgent: a plan step or a fan-out slice", () => {
   // A step or a slice that names no agent is routed within the turn's grant, and when routing finds
   // no match the architect fallback, which no grant binds, answers with an ephemeral agent. The
   // release counted every nested delegation that succeeded as the named agent's, so an ephemeral
-  // agent's answer released the directive and the named agent never ran (review of 6955e34,
+  // agent's answer released the directive and the named agent never ran (review of d5bc749,
   // 2026-10-08).
   it("reads the agent the delegation's own result is from, or one it attempted", () => {
     expect(nestedCallRanAgent({ tool: "delegate_to_agent", success: true, agentName: "code_analyst", attemptedAgents: ["code_analyst"] }, "code_analyst")).toBe(true);
@@ -185,7 +185,7 @@ describe("buildDirectiveDelegationContext", () => {
     expect(documents).not.toContain("Apr;Nord;9100");
     // Kept apart from the call's own context, which is recorded with the call: the session history,
     // the audit and the transcript kept a CSV's rows long after the [DOCUMENT CONTEXT] note was
-    // pruned at the next turn (review of bf095a1, 2026-10-08).
+    // pruned at the next turn (review of 52c1b01, 2026-10-08).
     expect(context).toBeUndefined();
   });
 

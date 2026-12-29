@@ -23,6 +23,7 @@ import {
   type ComputerSessionSnapshot,
 } from "../agent/computer-session.js";
 import type { ComputerUseConfig } from "../config/computer-use-schema.js";
+import { errorText, machineNotReached } from "../agent/infra-failure.js";
 import { getSessionRecord } from "../agent/session.js";
 import { owningChatSessionId } from "../agent/session-ids.js";
 import { ownsRecord } from "../runtime/user-scope.js";
@@ -174,8 +175,14 @@ function enforcePacing(sessionId: string): void {
   _lastActionAt.set(sessionId, Date.now());
 }
 
-function fail(error: string): ToolResult {
-  return { success: false, output: "", error };
+function fail(error: string, metadata?: Record<string, unknown>): ToolResult {
+  return { success: false, output: "", error, ...(metadata ? { metadata } : {}) };
+}
+
+/** A failed call, and whether it failed because the computer could not be reached: also in an open
+ *  session, when the computer was switched off meanwhile. */
+function failed(error: unknown): ToolResult {
+  return fail(errorText(error), machineNotReached(error) ? { unreachable: true } : undefined);
 }
 
 function ok(output: string, metadata?: Record<string, unknown>): ToolResult {
@@ -336,6 +343,66 @@ function findReusableSession(adapter: ComputerSessionAdapter, nodeId: string | u
   ));
 }
 
+/** Where an ad-hoc connection goes. Models write a number as a word, too. */
+const adHocPort = (adapter: unknown, port: unknown): number =>
+  (typeof port === "number" ? port : typeof port === "string" && /^\d+$/.test(port.trim()) ? Number(port) : adapter === "remote_rdp" ? 3389 : 5900);
+
+/** The node an ad-hoc connection runs as for as long as it is open. */
+const adHocNode = (host: string, port: number): string => `adhoc_${host.replace(/[^a-zA-Z0-9]/g, "_")}_${port}`;
+
+/** Whether a node is a sandbox desktop: by its name, or as the ad-hoc connection to the same address. */
+function isSandbox(nodeId: string | undefined): boolean {
+  return nodeId !== undefined && Object.entries(getComputerUseConfig()?.nodes ?? {}).some(([name, node]) => {
+    if (node.sandbox !== true) return false;
+    const { host, port, adapter } = node as { host?: string; port?: number; adapter?: string };
+    return name === nodeId || host !== undefined && adHocNode(host.trim(), adHocPort(adapter, port)).toLowerCase() === nodeId.toLowerCase();
+  });
+}
+
+/** The sandbox a call without a port is about. computer_list_nodes names a host without its port: such a call means the sandbox there, not what else answers. */
+function sandboxAt(args: Record<string, unknown>): string | undefined {
+  const host = String(args["host"] ?? "").trim().toLowerCase();
+  if (!host || args["port"]) return undefined;
+  return Object.entries(getComputerUseConfig()?.nodes ?? {}).find(([, node]) => (
+    node.sandbox === true && node.adapter === (args["adapter"] ?? "remote_vnc") && String((node as { host?: string }).host ?? "").toLowerCase() === host))?.[0];
+}
+
+const mayOpen = (node: string, ctx: ToolContext): boolean =>
+  canAccessResource(resourceGuardIdentity(ctx), getComputerUseConfig()?.nodes?.[node] as { allowedUsers?: string[] });
+
+/** What computer_session_start would open, for sandboxRefusal; undefined for a node this account may not use, which the call then does not find. */
+function nodeToOpen(args: Record<string, unknown>, ctx: ToolContext): string | undefined {
+  const name = args["node"] ? String(args["node"]) : undefined;
+  if (name) return mayOpen(name, ctx) ? name : undefined;
+  const host = String(args["host"] ?? "").trim();
+  if (!host) return undefined;
+  return sandboxAt(args) ?? adHocNode(host, adHocPort(args["adapter"], args["port"]));
+}
+
+/**
+ * Why a session on a sandbox desktop is not opened, or nothing. Asked to open the calculator on "my PC",
+ * the computer agent opened it in the container every time and said it was open on the user's machine,
+ * with the node's label and its own instructions both telling it otherwise. So a call has to say that the
+ * sandbox is meant, and one that does not is told what this machine is before anybody is asked for approval.
+ * `called` is what the call itself named: a node's name is not told to an account that may not use it.
+ */
+function sandboxRefusal(nodeId: string | undefined, called: unknown, args: Record<string, unknown>): string | undefined {
+  if (!isSandbox(nodeId) || String(args["sandbox"]) === "true") return undefined;
+  return `'${String(called)}' is a sandbox desktop in a container. It is nobody's own computer, and what is open or done there says nothing about one. `
+    + "If the task is about the user's own computer (\"my PC\", \"my screen\") or any other particular machine, stop here: report that this machine is not set up, "
+    + "and that an administrator can add it under computerUse.nodes. Doing the task in the sandbox instead helps nobody, also when nothing else can be reached. "
+    + "Only if the task itself asks for the sandbox, or names no computer at all, call this again with sandbox: true.";
+}
+
+const SANDBOX_PARAMETER = {
+  type: "boolean",
+  description: "true only when the task itself asks for the sandbox desktop, or names no computer at all. Never for a task about the user's own computer, also when that one cannot be reached: the sandbox is no stand-in for it.",
+};
+
+/** For the report on what was done there. */
+const sandboxNote = (nodeId: string | undefined): string =>
+  (isSandbox(nodeId) ? "This is the sandbox desktop and nobody's own computer: say so in your report.\n" : "");
+
 function summarizeSession(session: ComputerSession): string {
   const primary = session.displayTopology?.monitors?.find((monitor) => monitor.id === session.displayTopology?.primary)
     ?? session.displayTopology?.monitors?.[0];
@@ -344,7 +411,7 @@ function summarizeSession(session: ComputerSession): string {
     `• ${session.id}`,
     `state=${session.state}`,
     `adapter=${session.adapter}`,
-    session.nodeId ? `node=${session.nodeId}` : null,
+    session.nodeId ? `node=${session.nodeId}${sandboxNote(session.nodeId) ? " (sandbox, nobody's own computer)" : ""}` : null,
     session.leaseOwner ? `owner=${session.leaseOwner}` : null,
     `display=${display}`,
   ].filter(Boolean).join(" | ");
@@ -390,7 +457,7 @@ registerTool({
         "Prefer computer_session_attach(sessionId: '...') or reuse the existing session before calling computer_session_start.",
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -428,7 +495,7 @@ registerTool({
       if (adapters.local_vscode) entries.push({ name: "(default)", adapter: "local_vscode", label: "Local VS Code" });
 
       if (entries.length === 0) {
-        return ok("No computer nodes configured. Add nodes in computerUse.nodes in starlingai.json.");
+        return ok("No computer nodes configured, the user's own computer included. An administrator adds them under computerUse.nodes in the configuration.");
       }
 
       // A single-entry adapter has no node name: "(default)" is only how it is listed, and the
@@ -438,10 +505,11 @@ registerTool({
       );
       return ok(
         `Available computer nodes:\n${lines.join("\n")}\n\n` +
-        `IMPORTANT: Use the node name to connect. The protocol (VNC/RDP/SSH) is pre-configured per node — do NOT override it.`,
+        `IMPORTANT: Use the node name to connect. The protocol (VNC/RDP/SSH) is pre-configured per node — do NOT override it. ` +
+        `When the task is about the user's own computer and none of these is it, report that it is not set up.`,
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -480,8 +548,10 @@ registerTool({
         type: "boolean",
         description: "Whether to record the session for replay (default: from config)",
       },
+      sandbox: SANDBOX_PARAMETER,
     },
   },
+  refuse: (args, ctx) => sandboxRefusal(nodeToOpen(args, ctx), args["node"] || args["host"], args),
   async execute(args, ctx) {
     let effectiveNodeId: string | undefined;
     let adapter: ComputerSessionAdapter | undefined;
@@ -492,8 +562,9 @@ registerTool({
     let adHocNodeIdForCleanup: string | undefined;
     try {
       const cuCfg = requireEnabled();
-      const nodeId = args["node"] ? String(args["node"]) : undefined;
-      const adHocHost = args["host"] ? String(args["host"]) : undefined;
+      const sandbox = sandboxAt(args);
+      const nodeId = args["node"] ? String(args["node"]) : sandbox && mayOpen(sandbox, ctx) ? sandbox : undefined;
+      const adHocHost = args["host"] ? String(args["host"]).trim() : undefined;
       let requestedAdapter: ComputerSessionAdapter | undefined;
       let adHocNodeId: string | undefined;
 
@@ -522,8 +593,7 @@ registerTool({
             `Ad-hoc connections (host parameter) only support remote_vnc or remote_rdp adapters, got '${adHocAdapter}'.`,
           );
         }
-        const defaultPort = adHocAdapter === "remote_rdp" ? 3389 : 5900;
-        const port = typeof args["port"] === "number" ? args["port"] : defaultPort;
+        const port = adHocPort(adHocAdapter, args["port"]);
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
           return fail(
             `Invalid port ${String(args["port"])} for ad-hoc ${adHocAdapter} connection — must be an integer in 1..65535.`,
@@ -535,7 +605,7 @@ registerTool({
         // configure a named node in computerUse.nodes with credentials.
 
         // Register as a transient node so createAdapter() can resolve it.
-        adHocNodeId = `adhoc_${adHocHost.replace(/[^a-zA-Z0-9]/g, "_")}_${port}`;
+        adHocNodeId = adHocNode(adHocHost, port);
         const transientNode = {
           adapter: adHocAdapter,
           host: adHocHost,
@@ -569,6 +639,7 @@ registerTool({
           `Connection to '${failureKey}' failed recently and is still in cooldown (2 min).\n` +
           `Previous error: ${recentError}\n` +
           `Do NOT retry — ask the user to verify the target machine is reachable first.`,
+          { machine: failureKey, unreachable: true },
         );
       }
 
@@ -606,6 +677,7 @@ registerTool({
           `Adapter: ${reused.adapter}\n` +
           `State: ${reused.state}\n` +
           (topology?.monitors?.[0] ? `Primary display: ${topology.monitors[0].width}x${topology.monitors[0].height}\n` : "") +
+            sandboxNote(reused.nodeId) +
             `Next: call computer_list_windows and then computer_snapshot before taking any action.`,
           { sessionId: reused.id, adapter: reused.adapter, requestedAdapter, nodeId: effectiveNodeId, reused: true },
         );
@@ -642,19 +714,18 @@ registerTool({
         `Adapter: ${adapter}\n` +
         `State: active\n` +
         (topology?.monitors?.[0] ? `Primary display: ${topology.monitors[0].width}x${topology.monitors[0].height}\n` : "") +
+        sandboxNote(effectiveNodeId) +
         `Next: call computer_list_windows and then computer_snapshot before taking any action.`,
-        { sessionId: session.id, adapter, requestedAdapter, nodeId: effectiveNodeId },
+        { sessionId: session.id, adapter, requestedAdapter, nodeId: effectiveNodeId, machine: failureKey },
       );
     } catch (error) {
       log.error({ error }, "computer_session_start failed");
-      const msg = error instanceof Error ? error.message : String(error);
+      const msg = errorText(error);
       // Add troubleshooting hints for connection failures
-      const isTimeout = /timed out|ETIMEDOUT|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH/i.test(msg);
-      if (isTimeout) {
-        const fKey = effectiveNodeId ?? `adapter:${adapter}`;
-        recordConnectionFailure(fKey, msg);
-      }
-      const hint = isTimeout
+      const machine = effectiveNodeId ?? `adapter:${adapter}`;
+      const notReached = machineNotReached(error);
+      if (notReached) recordConnectionFailure(machine, msg);
+      const hint = notReached
         ? "\n\nTroubleshooting:\n" +
           "• Verify the target machine is powered on and reachable (ping the IP)\n" +
           "• Confirm the VNC/RDP service is running on the expected port\n" +
@@ -662,7 +733,7 @@ registerTool({
           "• If connecting from Docker, ensure the container network can reach the host\n" +
           "\nDo NOT retry the same connection — ask the user to verify the target machine first."
         : "";
-      return fail(msg + hint);
+      return fail(msg + hint, { machine, unreachable: notReached });
     } finally {
       // The transient ad-hoc node is only needed during createAdapter(); the adapter
       // instance is cached on the session afterwards (and reconnect reuses it), so
@@ -683,9 +754,11 @@ registerTool({
     properties: {
       sessionId: { type: "string", description: "Session ID to attach to" },
       force: { type: "boolean", description: "Force-attach even if another controller holds the lease" },
+      sandbox: SANDBOX_PARAMETER,
     },
     required: ["sessionId"],
   },
+  refuse: (args) => sandboxRefusal(computerSessionManager.getSession(String(args["sessionId"]))?.nodeId, args["sessionId"], args),
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -695,12 +768,12 @@ registerTool({
       const session = computerSessionManager.attachSession(sessionId, ctx.sessionId, force);
       emitSessionState(ctx, sessionId, session.state);
       return ok(
-        `Attached to computer session ${sessionId}.\nAdapter: ${session.adapter}\nState: ${session.state}`,
+        `Attached to computer session ${sessionId}.\nAdapter: ${session.adapter}\nState: ${session.state}\n${sandboxNote(session.nodeId)}`.trimEnd(),
         { sessionId },
       );
     } catch (error) {
       log.error({ error }, "computer_session_attach failed");
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -723,7 +796,7 @@ registerTool({
       return ok(`Computer session ${sessionId} stopped.`);
     } catch (error) {
       log.error({ error }, "computer_session_stop failed");
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -766,7 +839,7 @@ registerTool({
         { sessionId, frameId: snapshot.frameId, screenshotHash: snapshot.screenshotHash },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -817,7 +890,7 @@ registerTool({
         doubleClick: dbl,
       }, { x, y, button, doubleClick: dbl });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -849,7 +922,7 @@ registerTool({
         pressEnter,
       }, { textLength: text.length, pressEnter });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -917,7 +990,7 @@ registerTool({
         keys,
       }, { keys });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -955,7 +1028,7 @@ registerTool({
         amount,
       }, { x, y, direction, amount });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -993,7 +1066,7 @@ registerTool({
         endY,
       }, { startX, startY, endX, endY });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1022,7 +1095,7 @@ registerTool({
       // Placeholder — full implementation will poll screenshots via vision model
       return notImplemented("computer_wait_for (vision polling)", "take a snapshot and decide from it");
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1103,7 +1176,7 @@ registerTool({
         titlePattern,
       }, { titlePattern });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1140,7 +1213,7 @@ registerTool({
         height,
       }, { x, y, width, height });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1167,7 +1240,7 @@ registerTool({
       }
       return ok(result.output || "", { sessionId, action: "clipboard_read" });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1194,7 +1267,7 @@ registerTool({
         text,
       }, { textLength: text.length });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1223,7 +1296,7 @@ registerTool({
 
       return notImplemented("computer_upload_file", "copy the file through a shared path or the workspace");
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1252,7 +1325,7 @@ registerTool({
 
       return notImplemented("computer_download_file", "copy the file through a shared path or the workspace");
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1287,7 +1360,7 @@ registerTool({
         { action: "vscode_open_file", path },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1313,7 +1386,7 @@ registerTool({
 
       return notImplemented("vscode_run_terminal_command", "use shell_exec");
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1340,7 +1413,7 @@ registerTool({
         { action: "vscode_get_diagnostics" },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1368,7 +1441,7 @@ registerTool({
 
       return ok(`Focused VS Code panel: ${panel}.`);
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1399,7 +1472,7 @@ registerTool({
         { action: "vscode_search_workspace" },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1426,7 +1499,7 @@ registerTool({
 
       return notImplemented("vscode_command");
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1450,7 +1523,7 @@ registerTool({
         { action: "vscode_get_active_editor" },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1479,7 +1552,7 @@ registerTool({
         { action: "vscode_diff" },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1568,7 +1641,7 @@ registerTool({
         { sessionId, hostname: cred.hostname, field },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });

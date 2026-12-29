@@ -168,6 +168,16 @@ describe("computer tools", () => {
     expect(config.adapters.remote_node?.label).toBe("Windows host");
   });
 
+  it("takes a sandbox mark on every kind of node, as a yes or no", () => {
+    const nodes = {
+      vnc: { adapter: "remote_vnc", host: "192.0.2.10", port: 5901, protocol: "vnc" }, rdp: { adapter: "remote_rdp", host: "192.0.2.11", port: 3389, protocol: "rdp" },
+      ssh: { adapter: "remote_ssh", host: "192.0.2.12" }, node: { adapter: "remote_node", baseUrl: "http://192.0.2.13:8877" },
+    };
+    const marked = (sandbox: unknown) => Object.fromEntries(Object.entries(nodes).map(([name, node]) => [name, { ...node, sandbox }]));
+    expect(Object.values(validateComputerUseConfig({ enabled: true, nodes: marked(true) }).nodes!).map((node) => node.sandbox)).toEqual([true, true, true, true]);
+    for (const name of Object.keys(nodes)) expect(() => validateComputerUseConfig({ enabled: true, nodes: { [name]: marked("often")[name] } }), name).toThrow();
+  });
+
   it("starts remote-node sessions and emits snapshots/actions", async () => {
     const seenStates: string[] = [];
     const seenActions: string[] = [];
@@ -207,6 +217,65 @@ describe("computer tools", () => {
 
     const authHeaders = fetchMock.mock.calls.map(([, init]) => (init?.headers as Record<string, string> | undefined)?.authorization).filter(Boolean);
     expect(authHeaders).toContain("Bearer secret-token");
+  });
+
+  it("says of a computer that cannot be reached that it was not reached, also while it is not tried again", async () => {
+    const ctx = { sessionId: "computer-tools-off", workspacePath: tempDir, approvalCallback: async () => true };
+    fetchMock.mockImplementation(async () => {
+      throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect timeout"), { code: "UND_ERR_CONNECT_TIMEOUT" }) });
+    });
+    const off = await executeTool("computer_session_start", { adapter: "remote_node" }, ctx);
+    expect(off).toMatchObject({ success: false, metadata: { machine: "adapter:remote_node", unreachable: true } });
+    expect(off.error).toContain("powered on");
+    const calls = fetchMock.mock.calls.length;
+
+    const again = await executeTool("computer_session_start", { adapter: "remote_node" }, ctx);
+    expect(again).toMatchObject({ success: false, metadata: { machine: "adapter:remote_node", unreachable: true } });
+    expect(again.error).toContain("still in cooldown");
+    expect(fetchMock.mock.calls).toHaveLength(calls);
+  });
+
+  it("names the computer it reached, and says so too when it is switched off in an open session", async () => {
+    const ctx = { sessionId: "computer-tools-switched-off", workspacePath: tempDir, approvalCallback: async () => true };
+    const start = await executeTool("computer_session_start", { adapter: "remote_node" }, ctx);
+    expect(start).toMatchObject({ success: true, metadata: { machine: "adapter:remote_node" } });
+    const { sessionId } = start.metadata as { sessionId: string };
+
+    fetchMock.mockImplementation(async () => {
+      throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect"), { code: "EHOSTUNREACH" }) });
+    });
+    for (const [tool, args] of [["computer_snapshot", {}], ["computer_click", { x: 0, y: 0 }]] as const) {
+      expect(await executeTool(tool, { sessionId, ...args }, ctx), tool).toMatchObject({ success: false, metadata: { unreachable: true } });
+    }
+  });
+
+  it("does not say so of an action the computer could not do", async () => {
+    const ctx = { sessionId: "computer-tools-no-window", workspacePath: tempDir, approvalCallback: async () => true };
+    const start = await executeTool("computer_session_start", { adapter: "remote_node" }, ctx);
+    for (const answer of [jsonResponse({ success: false, error: "Waiting for the window timed out", durationMs: 1 }), jsonResponse({ error: "Waiting for the window timed out" }, 500)]) {
+      fetchMock.mockImplementation(async () => answer);
+      await new Promise((resolve) => setTimeout(resolve, 510)); // The pause between two actions.
+      const click = await executeTool("computer_click", { sessionId: start.metadata?.["sessionId"], x: 0, y: 0 }, ctx);
+      expect(click.success).toBe(false);
+      expect(click.error).toContain("timed out");
+      expect(click.metadata?.["unreachable"]).toBeUndefined();
+    }
+  });
+
+  it("does not take an open session for a computer that was reached", async () => {
+    const ctx = { sessionId: "computer-tools-reused", workspacePath: tempDir, approvalCallback: async () => true };
+    await executeTool("computer_session_start", { adapter: "remote_node" }, ctx);
+    const again = await executeTool("computer_session_start", { adapter: "remote_node" }, ctx);
+    expect(again.metadata).toMatchObject({ reused: true });
+    expect(again.metadata).not.toHaveProperty("machine");
+  });
+
+  it("does not say so of a computer that answers and refuses", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ error: "unauthorized" }, 401));
+    const refused = await executeTool("computer_session_start", { adapter: "remote_node" }, { sessionId: "computer-tools-refused", workspacePath: tempDir, approvalCallback: async () => true });
+    expect(refused.success).toBe(false);
+    expect(refused.error).toContain("401");
+    expect(refused.metadata).toEqual({ machine: "adapter:remote_node", unreachable: false });
   });
 
   it("gracefully degrades window enumeration failures", async () => {
@@ -418,6 +487,73 @@ describe("computer tools", () => {
     expect(startCall).toBeTruthy();
     const startHeaders = startCall?.[1]?.headers as Record<string, string> | undefined;
     expect(startHeaders?.authorization).toBe("Bearer sidecar-token");
+  });
+
+  // Asked to open the calculator on "my PC", the agent did so in the container and called it the
+  // user's machine, with the node's label and its own instructions both saying otherwise.
+  it("opens a sandbox desktop only for a call that means it, and asks nobody before that", async () => {
+    const asked: string[] = [];
+    const ctx = { sessionId: "controller-sandbox", workspacePath: tempDir, approvalCallback: async (toolName: string) => { asked.push(toolName); return true; } };
+    (configLoader.getConfig().computerUse!.nodes as Record<string, { sandbox?: boolean }>)["desktop"]!.sandbox = true;
+
+    // The list of nodes names the host without its port, and models write a number as a word.
+    const address = { host: "192.0.2.10" };
+    for (const args of [{ node: "desktop" }, { node: "desktop", sandbox: false }, { adapter: "remote_vnc", ...address, port: 5901 }, { ...address, port: "5901" }, address]) {
+      const refused = await executeTool("computer_session_start", args, ctx);
+      expect(refused, JSON.stringify(args)).toMatchObject({ success: false, error: expect.stringContaining(`'${"node" in args ? args.node : args.host}' is a sandbox desktop in a container. It is nobody's own computer`) });
+    }
+    expect(asked).toEqual([]);
+
+    const start = await executeTool("computer_session_start", { node: "desktop", sandbox: true }, ctx);
+    expect(start.output).toContain("This is the sandbox desktop and nobody's own computer: say so in your report.");
+    expect(asked).toEqual(["computer_session_start"]);
+    const sessionId = String(start.metadata?.["sessionId"]);
+    expect((await executeTool("computer_list_sessions", {}, ctx)).output).toContain("node=desktop (sandbox, nobody's own computer)");
+
+    // The same for a session that is open there already. Models write a boolean as a word, too.
+    expect(await executeTool("computer_session_attach", { sessionId }, ctx)).toMatchObject({ success: false, error: expect.stringContaining("sandbox desktop") });
+    expect((await executeTool("computer_session_attach", { sessionId, sandbox: "true" }, ctx)).output).toContain("say so in your report");
+
+    // A real machine needs no such word, and nothing of this is said of it.
+    const real = await executeTool("computer_session_start", { node: "win-workstation" }, ctx);
+    expect(real.success).toBe(true);
+    expect(real.output).not.toContain("sandbox");
+  });
+
+  it("knows the sandbox by its address, and no other service on that host", async () => {
+    const ctx = { sessionId: "controller-address", workspacePath: tempDir, approvalCallback: async () => true };
+    const nodes = configLoader.getConfig().computerUse!.nodes as Record<string, { sandbox?: boolean; allowedUsers?: string[] }>;
+    nodes["desktop"]!.sandbox = true;
+    const other = await executeTool("computer_session_start", { adapter: "remote_rdp", host: "192.0.2.10" }, ctx);
+    expect(other.success, other.error).toBe(true);
+    expect(other.output).not.toContain("sandbox");
+
+    const start = await executeTool("computer_session_start", { adapter: "remote_vnc", host: "192.0.2.10", port: 5901, sandbox: true }, ctx);
+    expect(start.output).toContain("This is the sandbox desktop and nobody's own computer: say so in your report.");
+    expect(await executeTool("computer_session_attach", { sessionId: String(start.metadata?.["sessionId"]) }, ctx)).toMatchObject({ success: false, error: expect.stringContaining("sandbox desktop") });
+
+    // An account that may not use the node is told what it is told of any node it may not use.
+    nodes["desktop"]!.allowedUsers = ["ada"];
+    const hidden = await executeTool("computer_session_start", { node: "desktop" }, { ...ctx, userId: "ben" });
+    expect(hidden).toMatchObject({ success: false, error: expect.stringContaining("Computer node 'desktop' not found") });
+    expect(hidden.error).not.toContain("sandbox");
+  });
+
+  it("opens the sandbox itself for its host without a port, and not whatever answers at the usual one", async () => {
+    const ctx = { sessionId: "controller-host", workspacePath: tempDir, approvalCallback: async () => true };
+    const nodes = configLoader.getConfig().computerUse!.nodes as Record<string, { sandbox?: boolean; allowedUsers?: string[] }>;
+    nodes["desktop"]!.sandbox = true;
+    const beside = await executeTool("computer_session_start", { host: "192.0.2.10", port: 5999 }, ctx);
+    expect(beside.success, beside.error).toBe(true);
+    expect(beside.output).not.toContain("sandbox");
+
+    const byHost = await executeTool("computer_session_start", { host: "192.0.2.10", sandbox: true }, ctx);
+    expect(byHost.output).toContain("This is the sandbox desktop and nobody's own computer: say so in your report.");
+    expect((await executeTool("computer_list_sessions", {}, ctx)).output).toMatch(new RegExp(`${String(byHost.metadata?.["sessionId"])}[^\\n]+node=desktop `));
+
+    nodes["desktop"]!.allowedUsers = ["ada"];
+    const hidden = await executeTool("computer_session_start", { host: "192.0.2.10", sandbox: true }, { ...ctx, sessionId: "controller-ben", userId: "ben" });
+    expect(`${hidden.error}${hidden.output}`).not.toContain("desktop'");
   });
 
   it("reuses the same node session after lease handoff instead of starting another remote session", async () => {

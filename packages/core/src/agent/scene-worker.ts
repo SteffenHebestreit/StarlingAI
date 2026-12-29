@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { ApprovalCallback, SwarmState } from "../tools/registry.js";
 import type { InterventionNotice } from "./interventions.js";
@@ -18,6 +19,7 @@ import {
   noteSceneWorkerStop,
   onJobQueued,
   recoverStaleSceneJobs,
+  releaseSceneJob,
   saveWorkflowCheckpoint,
   sceneJobIdentity,
   updateJobProgress,
@@ -53,9 +55,8 @@ const LONGEST_RETRY_MS = 10_000;
  *  good, and everything else that ran in the process went down with it each time. */
 const MOST_STARTS = 3;
 /** What a start counts that a stop of the worker on purpose cut off, an update of the gateway for example. A
- *  harmless job whose run does not end in time (it is in a long tool call) outlives several of them in a row;
- *  one whose run ends in time is over, as cancelled. It is not nothing, since the job can be why a person
- *  restarts the gateway each time, and that has to end as well. */
+ *  harmless job is started again after several of them in a row. It is not nothing, since the job can be why a
+ *  person restarts the gateway each time, and that has to end as well. */
 const STOPPED_START = 0.25;
 
 interface ActiveSceneJob {
@@ -71,12 +72,17 @@ let unsubJobQueued: (() => void) | null = null;
 let pumping = false;
 /** Aborts when the worker is stopped: a write that waits for the database is then given up. */
 let workerStop = new AbortController();
-/** Whether an error that nobody caught is about to end the process. The gateway stops its worker for one in
- *  the same way as for an update (src/index.ts), but a run can have raised it. So the start counts in full, as
- *  when the process is killed: as a stop on purpose, a job that raises one each time would take nine gateways
- *  down. */
-let crashing = false;
-const noteCrash = (): void => { crashing = true; };
+/** The note of the stop in the jobs (noteSceneWorkerStop). What is written of a job after it waits for it: the
+ *  note changes how often the job counts as started. */
+let stopNoted: Promise<void> | undefined;
+/** The job whose run the code at hand belongs to. */
+const runningJob = new AsyncLocalStorage<string>();
+/** Set when an error that nobody caught is about to end the process, with the job whose run raised it, where
+ *  that can be told. The gateway stops its worker for one in the same way as for an update (src/index.ts). The
+ *  start of that job counts in full, as when the process is killed: as a stop on purpose, a job that raises one
+ *  each time would take nine gateways down. Of an error that belongs to no run any job can be the reason. */
+let crash: { jobId: string | undefined } | undefined;
+const noteCrash = (): void => { crash ??= { jobId: runningJob.getStore() }; };
 /**
  * Since when the database has answered this worker without a gap and without an error; undefined while
  * it does not. Until that is STALE_JOB_MS ago nobody's job is taken back. A worker that lives had the
@@ -110,7 +116,7 @@ export async function startSceneJobWorker(): Promise<void> {
   monitorTimer.unref();
 
   // This only listens: who handles the error, and whether it ends the process, stays as it is.
-  crashing = false;
+  crash = undefined;
   process.on("uncaughtExceptionMonitor", noteCrash);
 
   await pumpQueue();
@@ -131,17 +137,21 @@ export async function stopSceneJobWorker(): Promise<void> {
 
   // At once, not when the runs are over: the process does not wait long for one that does not stop. And only the
   // first time, when it is told to stop twice.
-  const noted = crashing || activeJobs.size === 0 || workerStop.signal.aborted ? undefined : noteSceneWorkerStop(workerId, STOPPED_START).catch((err: unknown) => {
-    log.warn({ err, workerId }, "The stop of the scene job worker could not be noted in its jobs: this start counts in full for them");
-  });
+  const anyJobCanBeWhy = crash !== undefined && crash.jobId === undefined;
+  if (!anyJobCanBeWhy && activeJobs.size > 0 && !workerStop.signal.aborted) {
+    stopNoted = noteSceneWorkerStop(workerId, STOPPED_START, crash?.jobId).catch((err: unknown) => {
+      log.warn({ err, workerId }, "The stop of the scene job worker could not be noted in its jobs: this start counts in full for them");
+    });
+  }
   workerStop.abort();
   const completions = [...activeJobs.values()].map(active => {
     if (!active.controller.signal.aborted) active.controller.abort("shutdown");
     return active.completion;
   });
-  await Promise.allSettled([noted, ...completions]);
+  await Promise.allSettled([stopNoted, ...completions]);
   activeJobs.clear();
   workerStop = new AbortController();
+  stopNoted = undefined;
 }
 
 export async function runSceneJobWorkerTick(): Promise<boolean> {
@@ -213,7 +223,7 @@ function startJob(job: ClaimedSceneJob): void {
   // async context (onJobQueued), and the pump claims the oldest job, whoever queued it: without
   // this, that context (a turn's role, its user-input channel, its turn id) reached the run of
   // whichever job was claimed. Whom a job runs as is its session's to say.
-  const completion = runWithRequestContext({}, () => processJob(job, controller))
+  const completion = runningJob.run(job.id, () => runWithRequestContext({}, () => processJob(job, controller)))
     // Nobody awaits a job either (startUnawaited), only the stop of the worker, which reads no error.
     .catch((err: unknown) => {
       log.error({ err, jobId: job.id, sceneName: job.sceneName }, "How the scene job ended is not stored, so it still counts as active. A worker takes it back after two minutes without a sign of life: it runs the job again, or ends it as cancelled if a person had asked for that");
@@ -230,7 +240,7 @@ async function monitorActiveJobs(): Promise<void> {
     // The end of a run that was stopped for another worker is not stored (processJob). When that worker has lost
     // the job as well, it is not taken back for this run: it would stand as running and never end.
     if (active.controller.signal.reason === "taken over") return;
-    const standing = await heartbeatJob(jobId, workerId);
+    const standing = await heartbeatJob(jobId, workerId, () => !stoppedWithWorker(active.controller));
     databaseAnswered();
     if (standing !== "running" && !active.controller.signal.aborted) active.controller.abort(standing);
   }));
@@ -297,7 +307,7 @@ function liveJobOwnerRole(job: ClaimedSceneJob, owner: Identity | undefined): st
 function settleScheduled(job: ClaimedSceneJob, end: JobEnd): void {
   if (!job.payload.scheduleId) return;
   const told: ScheduledRunEnd = end.kind === "completed"
-    ? { kind: "completed", response: end.output.response, blocked: end.output.blocked }
+    ? { kind: "completed", response: end.output.response, blocked: end.output.blocked, ...gaveUp(end.output) }
     : end.kind === "failed" ? { kind: "failed", error: end.error } : { kind: "cancelled" };
   void settleScheduledRun({ id: job.id, scheduleId: job.payload.scheduleId }, told);
 }
@@ -397,9 +407,11 @@ async function processJob(job: ClaimedSceneJob, controller: AbortController): Pr
     const output = job.payload.steps?.length
       ? await runWorkflowJob(job, session, controller, counters)
       : await runSingleSceneJob(job, session, controller, counters);
-    end = controller.signal.aborted && !timedOut ? { kind: "cancelled" } : { kind: "completed", output };
+    // A run that comes back with its answer when the worker is stopped has done its work.
+    end = controller.signal.aborted && !timedOut && !stoppedWithWorker(controller) ? { kind: "cancelled" } : { kind: "completed", output };
   } catch (err) {
-    if (timedOut) end = { kind: "failed", error: `Scene timed out after ${Math.round(turnTimeoutMs / 60000)} minutes` };
+    if (stoppedWithWorker(controller)) end = { kind: "released" };
+    else if (timedOut) end = { kind: "failed", error: `Scene timed out after ${Math.round(turnTimeoutMs / 60000)} minutes` };
     else if (controller.signal.aborted) end = { kind: "cancelled" };
     else end = { kind: "failed", error: errorText(err), err };
   } finally {
@@ -413,32 +425,45 @@ async function processJob(job: ClaimedSceneJob, controller: AbortController): Pr
   await flushProgressBatcher(job.id);
   // Stopped because the job is another worker's. The table is not asked again: that worker can have lost it by
   // now, and the end of a run that was stopped would cancel it for good.
-  try {
-    if (controller.signal.reason === "taken over") logTakenOver(job);
-    else await endJob(job, end);
-  } finally {
-    archiveSession(session.id);
-  }
+  let stored: JobEnd | undefined;
+  if (controller.signal.reason === "taken over") logTakenOver(job);
+  else stored = await endJob(job, end);
+  // One that goes on later keeps its session, as one whose gateway was killed does: the next run sees there what
+  // this one has already done. That is one that is back in the queue, and one whose end could not be stored
+  // (endJob throws), since it still counts as running.
+  if (stored?.kind !== "released") archiveSession(session.id);
 }
+
+/** Whether a run was told to stop because its worker is being stopped. */
+const stoppedWithWorker = (controller: AbortController): boolean => controller.signal.reason === "shutdown";
 
 /** All that is left to do for a job that is no longer this worker's: how it ends is not for this one to say. */
 function logTakenOver(job: ClaimedSceneJob): void {
-  log.warn({ jobId: job.id, sceneName: job.sceneName }, "The scene job went on without this worker, after two minutes without a sign of life from here: another worker has taken it over, or it has ended and was deleted. The run here no longer counts and is not reported. What it has done may happen a second time");
+  log.warn({ jobId: job.id, sceneName: job.sceneName }, "The scene job went on without this worker, after two minutes without a sign of life from here: another worker has taken it over, or it was cancelled in the queue. The run here no longer counts and is not reported. What it has done may happen a second time");
 }
 
 /** How a job's run ended, before it is stored. */
 type JobEnd =
   | { kind: "completed"; output: TurnOutput }
   | { kind: "failed"; error: string; err?: unknown }
-  | { kind: "cancelled" };
+  | { kind: "cancelled" }
+  /** Cut off by the stop of the worker: it goes back into the queue, for the next one. */
+  | { kind: "released" };
+
+/** Why a run gave up, when no guardrail did that. */
+function gaveUp(output: TurnOutput): { gaveUpBecause?: string } {
+  if (!output.blocked || output.blockedByGuardrail) return {};
+  return { gaveUpBecause: output.guardrailEvents.filter(({ type }) => type === "blocked").at(-1)?.details || output.response };
+}
 
 /**
  * Stores how a job ended and then, once, what follows from it: the report of its schedule and the audit
  * event (the person's notification comes with the write, agent/jobs.ts). Until it is stored the job is
  * one of the active ones, so its signs of life go on and no worker starts it again. Throws when the
- * worker is stopped before the database could be reached, or when the database takes no end at all.
+ * worker is stopped before the database could be reached, or when the database takes no end at all. Returns
+ * the end that was stored.
  */
-async function endJob(job: ClaimedSceneJob, end: JobEnd): Promise<void> {
+async function endJob(job: ClaimedSceneJob, end: JobEnd): Promise<JobEnd | undefined> {
   let stored: JobEnd | undefined;
   try {
     stored = await storeJobEnd(job, end);
@@ -454,7 +479,12 @@ async function endJob(job: ClaimedSceneJob, end: JobEnd): Promise<void> {
   }
   if (!stored) {
     logTakenOver(job);
-    return;
+    return undefined;
+  }
+  // Not over: its schedule waits for the end, and nobody has anything to do.
+  if (stored.kind === "released") {
+    log.info({ jobId: job.id, sceneName: job.sceneName }, "The scene job was stopped together with its worker and is back in the queue");
+    return stored;
   }
 
   // The schedule is told how the run itself ended, whatever the table took of it: a result that could not be
@@ -479,6 +509,7 @@ async function endJob(job: ClaimedSceneJob, end: JobEnd): Promise<void> {
       responseLength: output.response.length,
       toolCallsExecuted: output.toolCallsExecuted,
       blocked: output.blocked,
+      ...gaveUp(output),
       ...(output.performance ?? {}),
     }, {
       sessionId: job.sessionId,
@@ -497,19 +528,30 @@ async function endJob(job: ClaimedSceneJob, end: JobEnd): Promise<void> {
     });
     if (stored.err) log.error({ err: stored.err, jobId: job.id, sceneName: job.sceneName }, "Scene job failed");
   }
+  return stored;
 }
 
 /** Writes a job's end and returns the end written: a job that a person asked to cancel meanwhile ends
- *  as cancelled, also when its time ran out before its run had stopped, and one that is cancelled already
- *  stays so. Undefined when nothing was written, because the job is no longer this worker's. */
+ *  as cancelled, also when its time ran out or the worker was stopped before its run had ended, and one that is
+ *  cancelled already stays so. Undefined when nothing was written, because the job is no longer this worker's. */
 function storeJobEnd(job: ClaimedSceneJob, end: JobEnd): Promise<JobEnd | undefined> {
   return repeatWhileUnreachable(job, "How the scene job ended", workerStop.signal, async () => {
+    if (end.kind === "released") {
+      await stopNoted;
+      if (await releaseSceneJob(job.id, workerId)) return end;
+    }
     const status = (await getJob(job.id))?.status;
-    if (end.kind === "cancelled" || status === "cancelled" || status === "cancelling") {
-      return await markJobCancelled(job.id, "Scene job cancelled by operator", workerId) ? { kind: "cancelled" } : undefined;
+    // Another worker has put it back already.
+    if (end.kind === "released" && status === "queued") return end;
+    if (end.kind === "cancelled" || end.kind === "released" || status === "cancelled" || status === "cancelling") {
+      // Still running and yet not to be put back: the queue is in this process's memory, and ends with it.
+      const reason = end.kind === "released" && status === "running"
+        ? "Scene job stopped together with the gateway, which keeps no jobs without a database"
+        : "Scene job cancelled by operator";
+      return await markJobCancelled(job.id, reason, workerId) ? { kind: "cancelled" } : undefined;
     }
     const written = end.kind === "completed"
-      ? await completeJob(job.id, end.output, workerId)
+      ? await completeJob(job.id, { ...end.output, ...gaveUp(end.output) }, workerId)
       : await failJob(job.id, end.error, workerId);
     return written ? end : undefined;
   });
@@ -559,8 +601,8 @@ function errorText(err: unknown): string {
  * Runs a turn of a job. One that is stopped on the way comes back as a blocked one, though no guardrail blocked
  * it, and was taken for that: a job whose time ran out was reported as blocked by guardrails, and so was one
  * that the next worker took up, since the stopped step had been noted as done. It throws here, so that the job
- * ends as timed out or as cancelled (processJob). A turn whose answer stood by then comes back with it, and
- * that counts.
+ * ends as timed out or as cancelled, or goes back into the queue (processJob). A turn whose answer stood by then
+ * comes back with it, and that counts.
  */
 async function runJobTurn(opts: RunTurnOptions): Promise<TurnOutput> {
   const output = await runTurn(opts);
@@ -687,8 +729,11 @@ async function runWorkflowJob(
 
     outputs.push(output);
 
-    // Stopped just as the step came to its end: nothing more is noted, and no further step starts.
-    if (controller.signal.aborted) break;
+    // Stopped just as the step came to its end: no further step starts. Noted is only what counts for the worker
+    // that goes on with the job.
+    const goesOnLater = stoppedWithWorker(controller);
+    if (controller.signal.aborted && !goesOnLater) break;
+    if (goesOnLater) await stopNoted;
 
     // Checkpoint the completed step BEFORE announcing completion so a crash after this
     // point resumes PAST this step rather than re-running it (and its side effects). The
@@ -696,7 +741,7 @@ async function runWorkflowJob(
     // step's side effect and this persist re-runs that one step).
     // A database that is away for a moment holds the job here; it ended the job, with its later steps
     // never run.
-    const noted = await repeatWhileUnreachable(job, `Step ${index + 1} of the scene job`, controller.signal, () => saveWorkflowCheckpoint(job.id, outputs, workerId));
+    const noted = await repeatWhileUnreachable(job, `Step ${index + 1} of the scene job`, controller.signal, () => saveWorkflowCheckpoint(job.id, outputs, workerId, goesOnLater ? 0 : 1));
     if (!noted) {
       // The job is another worker's by now, and so are the steps that are left.
       controller.abort("taken over");
@@ -821,6 +866,7 @@ function mergeWorkflowOutputs(outputs: TurnOutput[], steps: NonNullable<ClaimedS
       totalTokens: usage.totalTokens + output.usage.totalTokens,
     }), { promptTokens: 0, completionTokens: 0, totalTokens: 0 }),
     blocked: outputs.some((output) => output.blocked),
+    ...(outputs.some((output) => output.blockedByGuardrail) ? { blockedByGuardrail: true as const } : {}),
     swarmState: outputs.at(-1)?.swarmState,
     performance: aggregatePerformance(outputs.map((output) => output.performance).filter((value): value is TurnPerformanceMetrics => Boolean(value))),
   };

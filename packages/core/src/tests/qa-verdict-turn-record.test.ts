@@ -44,6 +44,7 @@ vi.mock("../audit/logger.js", () => ({ logAudit: vi.fn() }));
 import { formatQaTurnRecord } from "../agent/qa-turn-record.js";
 import { AgentSession, resetSessionsForTests } from "../agent/session.js";
 import { runTurn } from "../agent/runtime.js";
+import { Stage } from "../agent/stage.js";
 import { persistTurnPlan } from "../agent/turn-plan.js";
 import { getConfig, resetConfigForTests } from "../config/loader.js";
 import { registerTool, unregisterTool } from "../tools/registry.js";
@@ -151,7 +152,7 @@ describe("the QA delivery verdict at runtime", () => {
     .filter((messages) => messages[0]?.content.startsWith("You are a concise QA reviewer"))
     .map((messages) => messages[1]!.content);
 
-  async function runImageTurn(opts: { artifacts: Array<Record<string, unknown>>; userWords?: string; sharedFinding?: [string, string]; earlierQuestion?: { words: string; finding: [string, string] }; answered?: string; beforeTurn?: () => void }): Promise<string[]> {
+  async function runImageTurn(opts: { artifacts: Array<Record<string, unknown>>; userWords?: string; sharedFinding?: [string, string]; earlierQuestion?: { words: string; finding: [string, string] }; answered?: string; stage?: Stage; beforeTurn?: () => void }): Promise<string[]> {
     getConfig().orchestration.qaDeliveryLoop = true;
     // The final answer, not a relayed specialist output, is what this checks.
     getConfig().orchestration.relaySingleDeliverable = false;
@@ -200,7 +201,7 @@ describe("the QA delivery verdict at runtime", () => {
       await writeSharedFact(session.id, ...opts.earlierQuestion.finding);
     }
     opts.beforeTurn?.();
-    await runTurn({ session, userMessage: opts.userWords ?? "Render a realistic beach sunset.", ...(opts.userWords ? { userWords: opts.userWords } : {}) });
+    await runTurn({ session, userMessage: opts.userWords ?? "Render a realistic beach sunset.", ...(opts.userWords ? { userWords: opts.userWords } : {}), ...(opts.stage ? { stage: opts.stage } : {}) });
     return verdictPrompts();
   }
 
@@ -236,6 +237,16 @@ describe("the QA delivery verdict at runtime", () => {
     expect(afterAnswer).toContain("[image_creator]\nDas Bild wurde mit dem Qwen-Modell generiert: generated/images/sunset_qwen.png");
     expect(afterAnswer!.indexOf(QA_SOURCE_HEADER)).toBeGreaterThan(afterAnswer!.indexOf(ANSWER.slice(0, 40)));
     expect(beforeAnswer).not.toContain(QA_SOURCE_HEADER);
+  });
+
+  it("shows the reviewer what stands on the stage beside the answer as part of it", async () => {
+    const { QA_SOURCE_HEADER } = await import("../agent/qa-source-block.js");
+    getConfig().orchestration.qaVerdictSeesSources = true;
+    const stage = new Stage();
+    stage.put({ kind: "table", title: "Bilder", columns: ["Datei"], rows: [["sunset_qwen.png"]] });
+    const [answer, source] = (await runImageTurn({ artifacts: [], stage }))[0]!.split("\nANSWER:\n")[1]!.split(QA_SOURCE_HEADER);
+    expect(answer!.indexOf("[Part of the answer, shown beside it: table \"Bilder\", 1 rows]\nDatei\nsunset_qwen.png")).toBeGreaterThan(answer!.indexOf(ANSWER.slice(0, 40)));
+    expect(source).not.toContain("Bilder");
   });
 
   it("shows the reviewer the findings the specialist shared, which the answer is written from too (session 04d6ccd2)", async () => {

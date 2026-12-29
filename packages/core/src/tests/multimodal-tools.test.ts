@@ -1120,13 +1120,13 @@ describe("multimodal and browser direct tools", () => {
       workspacePath: tempDir,
     });
 
-    expect(result.success).toBe(false);
+    expect(result).toMatchObject({ success: false, metadata: { unreachable: true } });
     expect(result.error).toMatch(/Playwright MCP server is not connected/);
   });
 
   it("returns failure when the Playwright MCP call itself reports an error", async () => {
     const callTool = vi.fn(async () => ({
-      content: [{ type: "text", text: "element not found" }],
+      content: [{ type: "text", text: "element not found: <button disabled>Not connected</button>" }],
       isError: true,
     }));
     mcpConnections.set("playwright", { client: { callTool } });
@@ -1141,6 +1141,7 @@ describe("multimodal and browser direct tools", () => {
 
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/element not found/);
+    expect(result.metadata?.["unreachable"]).toBeUndefined();
   });
 
   // Playwright MCP 1.61 renamed the element argument to `target` and requires it: a click sent

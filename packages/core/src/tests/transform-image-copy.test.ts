@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import Jimp from "jimp";
+import { Jimp, JimpMime } from "jimp";
 import { encodeImageAs } from "../multimodal/image-transform.js";
 
 describe("transform_image with no operations", () => {
@@ -29,9 +29,9 @@ describe("transform_image with no operations", () => {
     await import("../tools/multimodal.js");
     ({ getTool } = await import("../tools/registry.js"));
     // A low-contrast picture: exactly what normalize would have stretched.
-    const picture = new Jimp(64, 48, 0x6a7a6aff);
+    const picture = new Jimp({ width: 64, height: 48, color: 0x6a7a6aff });
     picture.scan(0, 0, 32, 48, (_x, _y, at) => { picture.bitmap.data[at] = 0x80; });
-    photo = await picture.getBufferAsync(Jimp.MIME_PNG);
+    photo = await picture.getBuffer(JimpMime.png);
     writeFileSync(join(tempDir, "flower.png"), photo);
   });
 
@@ -65,7 +65,7 @@ describe("transform_image with no operations", () => {
 
 describe("encodeImageAs", () => {
   it("labels bytes it keeps as the source's type, not always PNG", async () => {
-    const jpeg = await new Jimp(8, 8, 0x336699ff).getBufferAsync(Jimp.MIME_JPEG);
+    const jpeg = await new Jimp({ width: 8, height: 8, color: 0x336699ff }).getBuffer(JimpMime.jpeg);
 
     const kept = await encodeImageAs(jpeg, "", ".jpg");
 

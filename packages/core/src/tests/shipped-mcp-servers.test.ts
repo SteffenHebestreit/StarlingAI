@@ -37,7 +37,7 @@ function configFiles(dir: string): string[] {
 }
 
 function shippedServers(): ShippedServer[] {
-  return [...configFiles(join(REPO, "config")), join(REPO, "starlingai.example.json")].flatMap((file) => {
+  return configFiles(join(REPO, "config")).flatMap((file) => {
     const parsed = JSON5.parse(readFileSync(file, "utf8")) as { mcp?: { servers?: Record<string, Record<string, unknown>> } };
     return Object.entries(parsed.mcp?.servers ?? {}).map(([id, config]) => ({ at: `${relative(REPO, file).replace(/\\/g, "/")}: ${id}`, config }));
   });
@@ -57,7 +57,6 @@ describe("the MCP servers the repository ships", () => {
 
   it("are found", () => {
     expect(servers.map((server) => server.at)).toContain("config/tooling/10-platform.jsonc: playwright");
-    expect(servers.map((server) => server.at)).toContain("starlingai.example.json: playwright");
   });
 
   it("are not handed the checkout as an argument, the source of a mount or an environment value", () => {

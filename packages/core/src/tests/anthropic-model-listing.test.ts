@@ -10,7 +10,7 @@
  * auth header a credential lands on — are the SDK's behaviour, not ours, and a
  * mock would assert my belief about the SDK instead of the SDK.
  */
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -165,7 +165,26 @@ describe("fetchAnthropicModelChoices", () => {
     expect(capture.headers[0]!["authorization"]).toBeUndefined();
   });
 
-  it("sends an API key as x-api-key, with no bearer and no oauth beta", async () => {
+  it("sends an API key to Anthropic's own API as the bearer the SDK makes of it, and in no other header", async () => {
+    const sent: Headers[] = [];
+    vi.stubGlobal("fetch", async (_url: unknown, init?: RequestInit) => {
+      sent.push(new Headers(init?.headers));
+      return new Response(JSON.stringify({
+        data: [modelInfo("claude-opus-5", "Claude Opus 5", 1_000_000, 128_000)], has_more: false, first_id: null, last_id: null,
+      }), { headers: { "content-type": "application/json" } });
+    });
+    try {
+      await fetchAnthropicModelChoices({ credential: "sk-ant-api03-key" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(sent[0]!.get("authorization")).toBe("Bearer sk-ant-api03-key");
+    expect(sent[0]!.get("x-api-key")).toBeNull();
+    expect(sent[0]!.get("anthropic-beta") ?? "").not.toContain("oauth");
+  });
+
+  it("sends an API key as x-api-key to a gateway of one's own, with no bearer and no oauth beta", async () => {
     const { baseUrl, capture } = await serveModels([{
       data: [modelInfo("claude-opus-5", "Claude Opus 5", 1_000_000, 128_000)],
       has_more: false, first_id: null, last_id: null,

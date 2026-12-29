@@ -6,5 +6,11 @@ node_modules
 # buildkit cancelled the build-only pass while agent-worker and computer-remote were still loading it.
 .claude
 **/.env
+# Runtime state of local runs (sessions, the audit log, keys such as .jwt_secret): the test and build
+# stages copy packages/core whole, so a packages/core/.starlingai went into them and into the cache.
+**/.starlingai
 dist
 **/dist
+# Local config shards and files (the object store's generated key in docker/seaweedfs among them).
+**/*.local.json
+**/*.local.jsonc

@@ -155,7 +155,7 @@ export async function prepareInputGuardrails(
       severity: "warn",
     });
     guardrailEvents.push({ type: "input_blocked", details });
-    return blocked(`I can't process that message: ${details}`);
+    return { ...blocked(`I can't process that message: ${details}`), blockedByGuardrail: true };
   }
 
   if (inputCheck.detectedPatterns && inputCheck.detectedPatterns.length > 0) {
@@ -171,7 +171,7 @@ export async function prepareInputGuardrails(
       severity: "warn",
     });
     guardrailEvents.push({ type: "input_model_blocked", details });
-    return blocked(`I can't process that message: ${details}`);
+    return { ...blocked(`I can't process that message: ${details}`), blockedByGuardrail: true };
   }
 
   if (moderatedInput?.flagged) {

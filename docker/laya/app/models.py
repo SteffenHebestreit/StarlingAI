@@ -4,10 +4,9 @@ A model is named by a reference: a local directory (a fine-tuned checkpoint), or
 such as `convaiinnovations/laya@55cf4c4…#multilingual` — only that subfolder is downloaded into HF_HOME. Without a
 revision laya.load reads the repo's main branch, which is not stable: see load_reference.
 
-laya 0.3.20 moves a model to the CPU for the life of the process after any CUDA error whose message mentions "cuda"
-or "memory" (agent.py `_infer`), so a GPU sidecar can quietly become ~10x slower. After every call the device is
-compared with the one the model was loaded on; a fallback drops the model so the next call loads it on the GPU again,
-and /health reports how often that happened.
+When the GPU runs out of memory, laya answers that request on the CPU (~10x slower) and moves the model back
+(agent.py `_infer`), which can fail too. Laya counts those requests; a model that is still on the CPU after a call is
+dropped, so the next call loads it on the GPU again. /health reports how often either happened.
 """
 from __future__ import annotations
 
@@ -32,7 +31,7 @@ def parse_reference(reference: str) -> tuple[str, Optional[str], Optional[str]]:
 def load_reference(reference: str, device: Optional[str]) -> Any:
     """laya's agent for `reference`, on `device`.
 
-    laya.load (0.3.20) reads a hub repo at its main branch only, and main moves: on 2026-09-26 cklxx/laya-browser
+    laya.load reads a hub repo at its main branch unless told otherwise, and main moves: on 2026-09-26 cklxx/laya-browser
     replaced its checkpoints with v15s and removed the v14s subfolder from main (commit 7139587), so the reference
     `cklxx/laya-browser#v14s` stopped loading on the next start. A reference with a revision is fetched as that
     commit's snapshot and loaded from disk, so what a deployment serves changes only when its reference does.
@@ -97,11 +96,16 @@ class Model:
         """`fn(agent)` with the model held for this call alone: one inference at a time per model."""
         with self._lock:
             agent = self.load()
+            before = getattr(agent, "cpu_fallback_count", 0)
             result = fn(agent)
             self.calls += 1
-            if self.loaded_device == "cuda" and agent.device.type != "cuda":
-                self.cpu_fallbacks += 1
-                log.warning("%s fell back to the CPU after a CUDA error; it is reloaded on the GPU for the next call", self.name)
+            fell_back = getattr(agent, "cpu_fallback_count", 0) - before
+            stayed = self.loaded_device == "cuda" and agent.device.type != "cuda"
+            if fell_back or stayed:
+                self.cpu_fallbacks += max(fell_back, 1)
+                log.warning("%s fell back to the CPU: %s", self.name, getattr(agent, "last_fallback_reason", None) or "a CUDA error")
+            if stayed:
+                log.warning("%s is reloaded on the GPU for the next call", self.name)
                 self.agent = None
                 try:
                     import torch

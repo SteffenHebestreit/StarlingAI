@@ -5,6 +5,7 @@
  * external services.  Request bodies, headers, and query parameters
  * are fully configurable.
  */
+import { refuseMarkSentOut } from "./redaction-mark.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 // The one SSRF predicate (private by literal OR by DNS, all address families), shared with
@@ -14,9 +15,12 @@ import { connectRefusalReason, guardedDispatcher, hostIsBlocked } from "./web.js
 const log = childLogger("tool:http-request");
 const MAX_RESPONSE_BODY = 64_000; // truncate large bodies
 const MAX_REDIRECTS = 5;
+const refuseMark = refuseMarkSentOut();
 
 registerTool({
   name: "http_request",
+  // PUT and PATCH write over what is kept there. A POST may report a text with the mark in it, such as a line of a log.
+  refuse: (args, ctx) => (/^(?:put|patch)$/i.test(String(args["method"] ?? "")) ? refuseMark(args, ctx) : undefined),
   description:
     "Make an HTTP request to an external URL. Supports GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS. " +
     "Use this for REST API calls, webhook triggers, GraphQL queries, or any HTTP interaction. " +

@@ -48,6 +48,8 @@ describe("formatQaSourceBlock", () => {
       result("s", "Agents matching: mail_agent, document_intake"),
       call("p", "record_plan"),
       result("p", "Plan recorded (1 step, risk: low)."),
+      call("t", "show_on_stage"),
+      result("t", "Shown as s1: table \"Total 4.711,00 €\", 2 rows. The person sees it."),
       call("d", "delegate_to_agent"),
       result("d", delegated("mail_agent", MAIL), { agentName: "mail_agent" }),
     ]);
@@ -55,6 +57,7 @@ describe("formatQaSourceBlock", () => {
     expect(block).not.toContain("an earlier turn's finding");
     expect(block).not.toContain("Agents matching");
     expect(block).not.toContain("Plan recorded");
+    expect(block).not.toContain("4.711,00");
   });
 
   it("is empty when the turn's tools returned nothing, and when the results do not fit the budget", () => {

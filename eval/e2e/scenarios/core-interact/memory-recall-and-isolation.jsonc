@@ -6,7 +6,7 @@
 // <workspace>/users/<segment>/ (agent/session.ts:256 userWorkspaceRoot). So whichever scope the
 // assistant picks, no two eval accounts should ever share a record. The MemGraph mirror tags the
 // nodes of both scopes with their account (memory/graph-service.ts:49 graphUserTenant, :69
-// graphWorkspaceTenant; workspace nodes since 5fc9a8e), and its always-injected "Critical Memory" layer
+// graphWorkspaceTenant; workspace nodes since 1b5ad77), and its always-injected "Critical Memory" layer
 // reads the reader's own nodes and the shared root's only — the isolation scenario below is the one
 // that notices if eval's preference reaches another account through any of these.
 //
@@ -22,7 +22,7 @@
 //   tool_call_completed {tool, success}   agent/runtime.ts:4444
 //   guardrail_blocked                     agent/turn-prepare.ts:109, :125
 // HTTP: GET /api/memory/entries?scope=user|workspace&query=… -> {"scope","total","returned","records"}
-//   gateway/memory-graph-routes.ts:22 (both scopes are the caller's own store; workspace since 5fc9a8e).
+//   gateway/memory-graph-routes.ts:22 (both scopes are the caller's own store; workspace since 1b5ad77).
 [
   {
     id: "core-ix-memory-recall-new-session",

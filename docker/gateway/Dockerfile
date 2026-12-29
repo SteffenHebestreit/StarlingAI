@@ -1,6 +1,6 @@
-FROM node:22-slim AS base
+FROM node:26-slim AS base
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/* \
-    && npm install -g pnpm@10.6.0
+    && npm install -g pnpm@12.31.0
 WORKDIR /app
 
 # Dependencies — copy manifests + lockfile first for layer caching.
@@ -44,9 +44,9 @@ RUN cd /app/packages/core \
     && pnpm exec tsc -p tsconfig.build.json --pretty false
 
 # Shared runtime filesystem
-FROM node:22-slim AS runtime-base
+FROM node:26-slim AS runtime-base
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl docker.io openssh-client sshpass \
+    curl docker-cli openssh-client sshpass \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
@@ -113,7 +113,7 @@ CMD ["node", "packages/core/dist/index.js"]
 # Remote access sidecar runtime
 FROM runtime-base AS computer-remote-runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    xvfb freerdp2-x11 xdotool imagemagick \
+    xvfb freerdp3-x11 xdotool imagemagick \
         && rm -rf /var/lib/apt/lists/*
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \

@@ -228,6 +228,21 @@ describe("H1.1: swarm state seeding on retry turns", () => {
     unregisterTool("delegate_to_agent");
   }, 30_000);
 
+  // "Send it" asked again, or with a changed text, was answered with the "Sent" of the time before.
+  it("carries the tasks of a turn in which a person was asked, but none of them answers for a new one", async () => {
+    const { __swarmStateContinuity: { loadPreviousTurnSwarmTasks } } = await import("../agent/runtime.js");
+    const task = (id: string, toolNames: string[] | undefined, status = "completed") =>
+      ({ id, title: id, status, dependsOn: [], signature: `${id}::`, output: "Done.", attempts: [{ agentName: "mail_agent", status, startedAt: "2026-12-28T10:00:00.000Z", toolNames }] });
+    const after = (...tasks: Array<ReturnType<typeof task>>) =>
+      loadPreviousTurnSwarmTasks([{ role: "assistant", content: "Done.", metadata: { swarmState: { tasks: Object.fromEntries(tasks.map((one) => [one.id, one])) } } }] as never);
+    const signatures = (tasks: SwarmState["tasks"]) => Object.values(tasks).map(({ id, output, signature }) => [id, output, signature]);
+
+    expect(signatures(after(task("search", ["mail_search"]), task("read", undefined)))).toEqual([["search", "Done.", "search::"], ["read", "Done.", "read::"]]);
+    // A coordinator's task is not told apart from the send beneath it, so it is the whole turn's.
+    expect(signatures(after(task("plan", ["delegate_to_agent"]), task("send", ["mail_draft_reply", "mail_send_draft"])))).toEqual([["plan", "Done.", undefined], ["send", "Done.", undefined]]);
+    expect(signatures(after(task("plan", ["delegate_to_agent"]), task("send", ["mail_send_draft"], "failed")))).toEqual([["plan", "Done.", undefined]]);
+  });
+
   it("persists only the current turn swarm-task delta back to the UI", async () => {
     const { __swarmStateContinuity } = await import("../agent/runtime.js");
 

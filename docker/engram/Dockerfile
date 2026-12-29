@@ -2,24 +2,22 @@
 # against the embedded engramdb store, the primary model server's embeddings/LLM,
 # and the shared TEI-format reranker sidecar.
 # Mirrors the docker/fastapi-mcp-template pattern: clone a pinned ref + install.
-FROM python:3.12-slim AS base
+FROM python:3.14-slim-trixie AS base
 
 ARG ENGRAM_REPO=https://github.com/SteffenHebestreit/engram.git
 # Pinned to an immutable ref (a commit SHA, or a release tag) — NOT the moving `main` —
 # so the build is reproducible AND a bump actually re-clones (Docker caches the fetch layer,
 # so tracking `main` would silently freeze on whatever version first built). The fetch below
 # accepts a SHA, tag, or branch. To update engram: bump this to the new SHA/tag (or pass
-# --build-arg ENGRAM_REF=…). NOTE: upstream git TAGS are the version truth — the GitHub
-# Releases page and the API's own version string lag behind them.
+# --build-arg ENGRAM_REF=…).
 #
-# Pinned to the v0.9.0 release tag: adds the read-side `sources` document-level
-# scope filter on POST /search + the MCP search tool — what
-# retrieval.documentRag.serverSideScopeFilter consumes. Everything from v0.8.0 is included: app→engram
-# rename (CMD below = the upstream Dockerfile's canonical entrypoint), the v0.6.0
-# agent-memory pivot (tenant_id scope-sets, invalidation, retrieval confidence,
-# near-dup contradiction guard), the v0.7.0 restructure (explicit STORE_BACKEND
-# still wins over ENGRAM_MODE; PPR removed; HYDE default off). Rollback ref = v0.8.0.
-ARG ENGRAM_REF=v0.9.0
+# Pinned to the v0.12.0 release tag. What the gateway uses of it: the `sources` filter on
+# POST /search (retrieval.documentRag.serverSideScopeFilter), which finds everything in a small
+# scope since v0.10.0, the model endpoints that GET /health lists, and KEYWORD_LANGUAGE (v0.12.0).
+# There is no way back to v0.9.0 with the data: v0.10.0 rewrites the store's file in a format
+# that v0.9.0 cannot read. Before the first start of v0.10.0 or later on documents that matter:
+# `docker compose stop -t 120 engram`, then copy the file out of the volume engram-data.
+ARG ENGRAM_REF=v0.12.0
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

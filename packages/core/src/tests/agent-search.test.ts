@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync, appendFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +12,7 @@ import {
   searchByEmbedding,
 } from "../providers/embeddings.js";
 import { computeHybridRoutingScore, isCircuitOpen, shortenOverspecifiedRoutingQuery } from "../tools/sub-agent.js";
-import type { OutcomeEntry } from "../agent/outcomes.js";
+import { appendOutcome, type OutcomeEntry } from "../agent/outcomes.js";
 
 import { PRODUCT } from "../product/index.js";
 
@@ -1412,6 +1412,60 @@ describe("circuit breaker", () => {
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("circuit breaker: how long it stays open, and which failures open it", () => {
+  let dir: string;
+  let clock: number;
+  const run = (outcome: "success" | "failure", more: Partial<OutcomeEntry> = {}) => appendOutcome(dir, {
+    ts: new Date(clock).toISOString(), agent: "computer_use_agent", task: "open the editor", outcome, iterations: 1, totalTokens: 100, ...more,
+  });
+  const later = (minutes: number) => { clock += minutes * 60_000; vi.setSystemTime(clock); };
+  const locked = () => isCircuitOpen("computer_use_agent", dir);
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "guardedclaw-circuit-"));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    clock = Date.UTC(2026, 11, 29, 12, 0, 0);
+    vi.setSystemTime(clock);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("ends five minutes after the last failure, though nobody was sent to the agent meanwhile", () => {
+    for (let i = 0; i < 4; i += 1) { run("failure"); later(1); }
+    expect(locked()).toBe(true);
+    later(3);
+    expect(locked()).toBe(true); // 4 minutes after the last one
+    later(1);
+    expect(locked()).toBe(false);
+  });
+
+  it("opens again when the next run fails as well, and not when it succeeds", () => {
+    for (let i = 0; i < 4; i += 1) run("failure");
+    later(6);
+    run("success");
+    expect(locked()).toBe(false);
+    run("failure");
+    expect(locked()).toBe(true);
+    later(6);
+    expect(locked()).toBe(false);
+  });
+
+  it("does not open for runs whose machine could not be reached, and does for others among them", () => {
+    for (let i = 0; i < 10; i += 1) run("failure", { unreachable: true });
+    expect(locked()).toBe(false);
+    for (let i = 0; i < 3; i += 1) run("failure");
+    expect(locked()).toBe(true);
+  });
+
+  it("does not stay open for as long as the clock was set back", () => {
+    for (let i = 0; i < 4; i += 1) run("failure");
+    later(-60);
+    expect(locked()).toBe(false);
   });
 });
 

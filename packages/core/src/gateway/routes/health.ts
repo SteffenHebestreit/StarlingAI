@@ -1,6 +1,5 @@
 import type { Hono } from "hono";
 import { verifyToken, extractBearerToken } from "../auth.js";
-import { getAllSessions } from "../../agent/session.js";
 import { getEventLoopLagSnapshot } from "../../observability/event-loop-monitor.js";
 import { getLastProviderActivitySnapshot } from "../../observability/provider-activity-monitor.js";
 import { PRODUCT } from "../../product/index.js";
@@ -39,8 +38,9 @@ export function registerHealthRoutes(app: Hono): void {
       extensions: listLoadedExtensions().map((e) => ({ name: e.name, version: e.version, description: e.description })),
     })
   );
+  // It answers without a token, so it counts no sessions: how many chats are open is nobody's to read
+  // here (GET /api/status lists a caller's own).
   app.get("/readyz", async (c) => {
-    const sessions = getAllSessions().length;
     const config = getConfig();
     const mode = config.deployment.mode;
     // Do not start optional backends solely to answer local liveness. In cluster
@@ -86,7 +86,6 @@ export function registerHealthRoutes(app: Hono): void {
       : null;
     return c.json({
       status: deployment.ready ? "ready" : "not_ready",
-      sessions,
       deployment,
       ...(eventLoopLag ? { eventLoopLag } : {}),
       ...(providerActivity ? { providerActivity } : {}),

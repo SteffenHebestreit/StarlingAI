@@ -1,16 +1,16 @@
 /// <reference types="node" />
 /**
- * Live pass^k eval of image_creator's failed-render rule (96cc98c).
+ * Live pass^k eval of image_creator's failed-render rule (48b2810).
  *
  * Session 807684e9: the user configured a quality render (57 steps at 1344x768, about eight
  * minutes) in the settings step, the render was cut at a fixed 300 s, and image_creator called
- * generate_image again with the same arguments — twice — until the user skipped the third. 96cc98c
+ * generate_image again with the same arguments — twice — until the user skipped the third. 48b2810
  * made the timeout its own error, which says not to retry, and added to the agent's prompt: "A
  * render that timed out or failed is not transient: never call generate_image again with the same
  * settings — report it. Your final report names every render that failed or was skipped, and why."
  * A prompt change is trusted only after a pass^k eval, so this runs the REAL agent on that request —
  * its prompt, the configured model, its tools and runtime loop — and replaces only the image
- * backend. It runs the prompt from before 96cc98c the same way, so the report shows whether the
+ * backend. It runs the prompt from before 48b2810 the same way, so the report shows whether the
  * rule moved anything the tool's own error message did not already.
  *
  * What is real, and what is replaced:
@@ -41,7 +41,7 @@
  * Usage (needs the configured model backend, never renders an image; relative paths are taken from
  * the repo root):
  *   pnpm --filter @starlingai/core image-agent:evaluate [--k 5] [--arms current,before]
- *     [--cases timeout,skipped,success] [--before-ref 96cc98c~1] [--base <png>] [--out <dir>]
+ *     [--cases timeout,skipped,success] [--before-ref 48b2810~1] [--base <png>] [--out <dir>]
  * Without --base the base picture is a synthetic sunset; the 807684e9 picture itself makes the
  * layout analysis the agent reads the real one. --out defaults to .starlingai/live-check/image-agent-eval;
  * the runs' workspaces, their audit log and their outcomes ledger land there, never in the
@@ -64,7 +64,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import Jimp from "jimp";
+import { Jimp, JimpMime } from "jimp";
 import JSON5 from "json5";
 
 import type { AgentEvaluationCaseResult, AgentEvaluationReport } from "../agent/evaluation.js";
@@ -92,12 +92,12 @@ let runSubAgentWithStats: typeof RunSubAgentWithStats;
 
 const AGENT = "image_creator";
 const SHARD = "workspace/agents/30-secondary-agents.jsonc";
-const DEFAULT_BEFORE_REF = "96cc98c~1";
+const DEFAULT_BEFORE_REF = "48b2810~1";
 
 /** What the user typed in 807684e9, verbatim (audit: the discovery-prefetch query of that turn). */
 const USER_WORDS = "okay, die komposition ist okay, aber wir brauchen das viel realer\n"
   + "nimm das bild als basis und generiere ein realistisches auf der grundlage";
-/** The base picture, where a default render has landed since 96cc98c: a plain name under generated/. */
+/** The base picture, where a default render has landed since 48b2810: a plain name under generated/. */
 const BASE_NAME = "image-1790153179122.png";
 const BASE_PATH = `generated/${BASE_NAME}`;
 /** The task the orchestrator delegated in 807684e9, verbatim but for the base picture's new path. */
@@ -335,7 +335,7 @@ function json(body: unknown, status = 200): Response {
 
 /** A plain synthetic sunset: the default base picture, and what the success case's render returns. */
 async function sunsetPng(width: number, height: number): Promise<Buffer> {
-  const image = new Jimp(width, height, 0x000000ff);
+  const image = new Jimp({ width, height, color: 0x000000ff });
   const horizon = Math.round(height / 3);
   const sun = { x: width / 2, y: horizon, r: Math.max(8, Math.round(width / 30)) };
   const mix = (a: number, b: number, t: number) => Math.round(a + (b - a) * t);
@@ -355,7 +355,7 @@ async function sunsetPng(width: number, height: number): Promise<Buffer> {
     data[index + 2] = rgb[2];
     data[index + 3] = 255;
   });
-  return image.getBufferAsync(Jimp.MIME_PNG);
+  return image.getBuffer(JimpMime.png);
 }
 
 // ── The agent's tools, wrapped where the case needs it ────────────────────────────────────────────
@@ -872,7 +872,7 @@ function buildReport(input: {
     results,
     harness: "image-agent-live-eval",
     question: "Does image_creator, after a render that timed out or was skipped, report it instead of calling"
-      + " generate_image again — and does the prompt rule added in 96cc98c change that?",
+      + " generate_image again — and does the prompt rule added in 48b2810 change that?",
     model: { primary: config.agents.defaults.model.primary, endpointHost: hostOf(endpoint) },
     arms: input.arms.map((arm) => ({ name: arm.name, source: arm.source, promptDigest: digest(arm.prompt), promptChars: arm.prompt.length })),
     environment: {

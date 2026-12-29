@@ -74,7 +74,7 @@ Sub-tasks run **in parallel** over dependency-aware task graphs; delegation dept
    - **macOS** — `start.command` (first time: right-click → *Open*)
    - **Linux** — `./start.sh`
 
-A guided wizard runs inside Docker, asks which model backend you want (an OpenAI-compatible endpoint you run, an Anthropic key, or a local model via Ollama that it pulls for you), builds the images, starts every service, and opens the dashboard already signed in. First run takes a few minutes; later starts are fast. Stop everything with `docker compose down`.
+A guided wizard runs inside Docker, asks which model backend you want (an OpenAI-compatible endpoint you run, an Anthropic key, or a local model via Ollama that it pulls for you), builds the configuration and the images, starts every service, and opens the dashboard already signed in. First run takes a few minutes; later starts are fast. Stop everything with `docker compose down`.
 
 Then open:
 
@@ -89,7 +89,7 @@ More detail (launcher internals, `sai start` flags, optional services): **[QUICK
 <details>
 <summary><strong>From source (developers)</strong></summary>
 
-Full Node toolchain (Node 22 + pnpm):
+Full Node toolchain (Node 26 + pnpm):
 
 ```bash
 git clone https://github.com/SteffenHebestreit/StarlingAI starlingai
@@ -250,7 +250,7 @@ workspace/               # Agent-tunable — the swarm self-improves here.
 
 Within `workspace/`, only agent and scene definitions are mutable by the config-assistant; `workspace/jobs/` is operator-managed. Run `pnpm sai config build` to compile both zones into `starlingai.json` (the artifact Docker mounts). Details: [config/README.md](config/README.md) · [workspace/README.md](workspace/README.md).
 
-Model wiring is environment-driven (the setup wizard writes `.env` for you): `SAI_PRIMARY_MODEL` pins the default agent model; `SAI_PRIMARY_MODEL_URL` / `SAI_PRIMARY_MODEL_KEY` point at any OpenAI-compatible server (LM Studio, Ollama, vLLM, llama.cpp, LocalAI, OpenRouter, or a remote box) or set `ANTHROPIC_API_KEY` for Claude; `SAI_MODEL_BACKEND=ollama` (with `SAI_OLLAMA_MODEL`) enables the bundled local-model overlay. Legacy `SAI_DEFAULT_MODEL` / `SAI_LMSTUDIO_URL` / `SAI_LMSTUDIO_API_KEY` names still work as aliases.
+Model wiring is environment-driven (the setup wizard writes `.env` for you, and `workspace/agents/01-setup.local.jsonc` with what your model server has): `SAI_PRIMARY_MODEL` pins the default agent model; `SAI_PRIMARY_MODEL_URL` / `SAI_PRIMARY_MODEL_KEY` point at any OpenAI-compatible server (LM Studio, Ollama, vLLM, llama.cpp, LocalAI, OpenRouter, or a remote box) or set `ANTHROPIC_API_KEY` for Claude; `SAI_MODEL_BACKEND=ollama` (with `SAI_OLLAMA_MODEL`) enables the bundled local-model overlay. Legacy `SAI_DEFAULT_MODEL` / `SAI_LMSTUDIO_URL` / `SAI_LMSTUDIO_API_KEY` names still work as aliases.
 
 <details>
 <summary><strong>Decision-flow controls</strong> (<code>orchestration.*</code>)</summary>

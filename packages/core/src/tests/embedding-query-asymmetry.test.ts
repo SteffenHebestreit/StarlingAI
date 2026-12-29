@@ -14,7 +14,7 @@ import type { SubAgentConfig } from "../config/schema.js";
 /**
  * THE INSTRUCT PREFIX BELONGS ON PASSAGE RETRIEVAL AND NOWHERE ELSE.
  *
- * e1151d8 applied the Qwen3 instruction inside getOrComputeQueryEmbedding on the grounds that
+ * 4c5e80d applied the Qwen3 instruction inside getOrComputeQueryEmbedding on the grounds that
  * it "is the query path". It is not — the same function embeds CORPUS text at vectorUpsert and
  * in the trajectory cache — and it is also what agent routing uses.
  *

@@ -1514,6 +1514,60 @@ describe("swarm orchestration tools", () => {
     expect(String(result.error)).not.toContain(claim);
   }, 30_000);
 
+  // A recorded run: researcher, asked for an answer, called eight tools, had its four
+  // web searches refused and replied with a plan. The error told the orchestrator it "never executed
+  // any work tool" and expected write_file or edit_file; it now tells the calls the run made.
+  it("tells a run that replied with a plan after its tool calls as that, and names no file tool for an answer", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "starlingai-swarm-plan-after-calls-"));
+    tempDirs.push(tempDir);
+    const configPath = join(tempDir, "starlingai.json");
+    writeFileSync(configPath, JSON.stringify({
+      workspacePath: tempDir,
+      agents: { defaults: { model: { primary: "mock-model" } } },
+      subAgents: {
+        researcher: { description: "Research.", tools: ["web_fetch", "knowledge_search", "web_search", "write_file", "edit_file"], maxIterations: 4 },
+      },
+    }), "utf8");
+    process.env["SAI_CONFIG_PATH"] = configPath;
+    vi.resetModules();
+    const calls = ["web_fetch", "web_fetch", "web_fetch", "knowledge_search", "web_search", "web_search", "web_search", "web_search"];
+    runSubAgentWithStatsMock.mockImplementation(async (args: SubAgentRunOptions): Promise<SubAgentRunResult> => ({
+      output: "Ich werde jetzt die Quellen lesen und verwende dafür web_fetch.",
+      stats: {
+        agentName: args.agentName,
+        sessionId: `sub:${args.parentSessionId}:${args.agentName}:test`,
+        promptChars: 0,
+        userContentChars: String(args.task ?? "").length,
+        toolCount: calls.length,
+        toolNames: calls,
+        iterations: 2,
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        maxIterations: 4,
+        model: "mock",
+        capabilities: [],
+        outcome: "success",
+        terminalState: "completed",
+      },
+      toolFailures: calls.filter((name) => name === "web_search")
+        .map((tool) => ({ agent: args.agentName, tool, error: "refused: no web search in this chat" })),
+    }));
+    const [{ getTool }] = await Promise.all([
+      import("../tools/registry.js"),
+      import("../tools/sub-agent.js"),
+    ]);
+    const result = await getTool("delegate_to_agent")!.execute({ agentName: "researcher", task: "Read the pages on the claim and report them.", deliverable: "answer" }, {
+      sessionId: "plan-after-calls",
+      workspacePath: tempDir,
+      swarmState: { objective: "pages", startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), tasks: {} },
+    });
+    expect(result.success).toBe(false);
+    const error = String(result.error);
+    expect(error).toContain("returned a narrative-only result (its reply was a plan, not a result, after 8 tool calls: "
+      + "web_fetch ×3, knowledge_search, web_search ×4 (all failed))");
+    expect(error).not.toContain("never executed any work tool");
+    expect(error).not.toContain("Expected the agent to call one of");
+  }, 30_000);
+
   // ── The declared deliverable reaches every gate that reads it ─────────────────────────────
   // Each gate reads the request's declaration first and the verb table only for an undeclared
   // delegation (delegationAsksForFile). The tasks below name no table verb where a declared "file"
@@ -1590,6 +1644,51 @@ describe("swarm orchestration tools", () => {
       task: "Find citation-grade primary sources for the A2A protocol and write a summary of the official specification.",
     }, { sessionId: "reuse-declared-answer", workspacePath: workspace, swarmState: freshState("a2a") });
     expect(answered.metadata?.["reusedFromSessionMemory"]).toBe(true);
+    expect(runSubAgentWithStatsMock).toHaveBeenCalledTimes(1);
+  }, 30_000);
+
+  it("runs an agent whose task names one of its file-producing tools, whatever the delegation declared", async () => {
+    // A task graph's render node, declared an "answer", asked a writer to render the checked draft
+    // with generate_docx and was served the writer's earlier draft result instead.
+    const workspace = deliverableConfig("reuse-named-tool", {
+      researcher: {
+        description: "Research specialist.",
+        tools: ["web_search", "web_fetch", "generate_docx"],
+        capabilities: ["research", "documentation lookup"],
+        maxIterations: 4,
+      },
+    });
+    const memory = await import("../swarm/memory.js");
+    for (const sessionId of ["reuse-named-tool", "reuse-unnamed-tool"]) {
+      await memory.writeSharedFact(sessionId, "a2a_protocol_sources",
+        "A2A Protocol Primary Sources: official specification https://a2a-protocol.org/latest/specification/ and repository https://github.com/a2aproject/A2A");
+      await memory.appendPartialResult({
+        sessionId, taskId: "task_a2a_sources", agentName: "researcher",
+        content: "A2A official specification: https://a2a-protocol.org/latest/specification/ ; GitHub repository: https://github.com/a2aproject/A2A",
+        ts: new Date().toISOString(),
+      });
+    }
+    runSubAgentWithStatsMock.mockImplementation(async (args: SubAgentRunOptions): Promise<SubAgentRunResult> => ({
+      output: "Rendered the source list.", stats: statsWith(args, ["generate_docx"]),
+      artifacts: [{ outputPath: "generated/a2a-sources.docx", sourceTool: "generate_docx" }],
+    }));
+    const [{ getTool }] = await Promise.all([import("../tools/registry.js"), import("../tools/sub-agent.js")]);
+    const delegate = getTool("delegate_to_agent")!;
+    const routingQuery = "A2A protocol official specification primary sources";
+
+    const named = await delegate.execute({
+      agentName: "researcher", routingQuery, deliverable: "answer",
+      task: "Find citation-grade primary sources for the A2A protocol and render the list with generate_docx; if none hold up, report that instead.",
+    }, { sessionId: "reuse-named-tool", workspacePath: workspace, swarmState: freshState("a2a") });
+    expect(named.metadata?.["reusedFromSessionMemory"]).toBeUndefined();
+    expect(runSubAgentWithStatsMock).toHaveBeenCalledTimes(1);
+
+    // The same request without the tool's name is still served from the turn's evidence.
+    const unnamed = await delegate.execute({
+      agentName: "researcher", routingQuery, deliverable: "answer",
+      task: "Find citation-grade primary sources for the A2A protocol and summarize the official specification.",
+    }, { sessionId: "reuse-unnamed-tool", workspacePath: workspace, swarmState: freshState("a2a") });
+    expect(unnamed.metadata?.["reusedFromSessionMemory"]).toBe(true);
     expect(runSubAgentWithStatsMock).toHaveBeenCalledTimes(1);
   }, 30_000);
 
@@ -2582,7 +2681,7 @@ describe("swarm orchestration tools", () => {
       // The turn's swarm state is seeded with the previous turn's tasks, attempts included, and a
       // node whose id repeats one of them keeps that task's attempts. Node n1 was turned away this
       // turn and still showed code_analyst's attempt from the turn before, so an --agent turn read
-      // it as code_analyst having run (review of faeee22, 2026-10-08).
+      // it as code_analyst having run (review of 0bba129, 2026-10-08).
       const [{ getTool }, { delegationRanAgent }] = await Promise.all([
         import("../tools/registry.js"),
         import("../agent/directive-agent.js"),

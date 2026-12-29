@@ -324,7 +324,7 @@ async function checkPrimaryModel(): Promise<SubsystemCheck> {
 
 // ── Sandbox canary ────────────────────────────────────────────────────────────
 //
-// From July until 9f7e61f the docker-socket proxy dropped the output of every attached `docker
+// From July until aeab4a3 the docker-socket proxy dropped the output of every attached `docker
 // run`. shell_exec and run_script answered "(no output)" for every command, nothing checked the
 // sandbox (this route had no check for it, and the E2E harness assumed it up), and the coder of
 // session 3c0c5ce1 (2026-10-07) could not tell a dead channel from a silent script: it spent seven

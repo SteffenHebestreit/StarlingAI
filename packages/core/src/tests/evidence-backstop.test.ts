@@ -19,6 +19,9 @@ import {
 } from "../agent/runtime.js";
 import { writeSharedFact } from "../swarm/memory.js";
 import { looksEvidenceAnchored, sharesEvidenceVocabulary } from "../agent/evidence-anchoring.js";
+import { buildResearchGatheredFallback, formatRecoveryEvidenceForFinalUser } from "../agent/evidence-recovery.js";
+import { Stage } from "../agent/stage.js";
+import { runWithRequestContext } from "../runtime/request-context.js";
 
 /**
  * Source-sensitive evidence backstop (May 2026 regression).
@@ -31,6 +34,28 @@ import { looksEvidenceAnchored, sharesEvidenceVocabulary } from "../agent/eviden
 const CURATED = "Infineon IM73A135V01: Analog differential output MEMS mic, NOT PDM. SNR 73 dB(A), AOP 124 dB, IP57. Interface: analog (requires external ADC for ESP32-S3).";
 const PDF_JUNK = "%PDF-1.7 %ï¿½ 204 0 obj <</Linearized 1/L 155767/O 207>> endobj xref 204 39 0000000016 00000 n 0000001522 00000 n 0000001712 00000 n";
 const HTTP_JUNK = "200 OK final: https://www.infineon.com/assets/row/public/documents/24/49/infineon-im73a135-datasheet-en.pdf?fileId=8ac7 content-type: application/pdf last-modified: Tue, 14 Jan 2025 19:20:13 GMT";
+
+describe("evidence backstop — beside a stage", () => {
+  const dump = Array.from({ length: 4 }, (_, at) => `- auto_reader_web_${at}a${at}: "Finding ${at}: ${CURATED}"`).join("\n");
+  const produced = {
+    "a specialist's text": () => formatRecoveryEvidenceForFinalUser(CURATED),
+    "a source-sensitive one": () => formatRecoveryEvidenceForFinalUser(CURATED, { sourceSensitive: true }),
+    "shared findings": () => formatRecoveryEvidenceForFinalUser(dump),
+    "curated findings": () => buildResearchGatheredFallback(dump, false),
+    "curated findings for a file": () => buildResearchGatheredFallback(dump, true),
+  };
+  it.each(Object.entries(produced))("sends a sentence for %s, which a chat gets whole", (_, produce) => {
+    expect(produce()).toContain("IM73A135V01");
+    const caption = runWithRequestContext({ callSite: "main_turn", stage: new Stage(), userMessageLanguage: "English" }, produce);
+    expect(caption).toMatch(/^(The run ended before an answer was written|I couldn't finish the requested artifact)[^\n]*$/);
+    expect(caption).not.toContain("IM73A135V01");
+  });
+
+  it("says of a file that it is not there", () => {
+    const caption = runWithRequestContext({ callSite: "main_turn", stage: new Stage(), userMessageLanguage: "English" }, produced["curated findings for a file"]);
+    expect(caption).toContain("confirm and I'll have the content specialist build the file");
+  });
+});
 
 describe("evidence backstop — junk detection", () => {
   it("flags raw PDF bytes and bare HTTP-probe lines as junk", () => {

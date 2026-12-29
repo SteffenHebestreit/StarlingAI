@@ -10,6 +10,7 @@ const h = vi.hoisted(() => {
     cronJobs: new Map<string, { onTick: () => void | Promise<void>; timeZone?: string }>(),
     removed: [] as string[],
     createJobMock: vi.fn(async (_input?: Record<string, unknown>) => ({ id: "job_123" })),
+    openScheduleIds: vi.fn(async () => [] as string[]),
     nextId: () => `cron_${++n}`,
     multiUser: false,
   };
@@ -26,7 +27,7 @@ vi.mock("../runtime/scheduler.js", () => ({
 }));
 
 // Mock createJob so a fired tick records the call instead of queuing a real job.
-vi.mock("../agent/jobs.js", () => ({ createJob: h.createJobMock }));
+vi.mock("../agent/jobs.js", () => ({ createJob: h.createJobMock, openScheduleIds: h.openScheduleIds }));
 
 // Mock getConfig for the turn timeout the runner reads.
 vi.mock("../config/loader.js", () => ({ getConfig: () => ({ gateway: { turnTimeoutMs: 123456 }, auth: { enabled: h.multiUser } }) }));
@@ -85,13 +86,13 @@ describe("scheduled-task-runner", () => {
     expect(removeScheduledTask("nope")).toBe(false);
   });
 
-  it("rehydrates persisted schedules on boot (survives restart)", () => {
+  it("rehydrates persisted schedules on boot (survives restart)", async () => {
     addAndActivateScheduledTask({ id: "s1", cron: "* * * * *", label: "a", task: "t1", createdAt: "x" });
     addAndActivateScheduledTask({ id: "s2", cron: "* * * * *", label: "b", task: "t2", createdAt: "x" });
     // Simulate a restart: clear the in-memory runtime; the store file persists.
     _resetScheduledTaskRuntimeForTests();
     expect(activeScheduledTaskCount()).toBe(0);
-    rehydrateScheduledTasks();
+    await rehydrateScheduledTasks();
     expect(activeScheduledTaskCount()).toBe(2);
   });
 
@@ -140,7 +141,7 @@ describe("scheduled-task-runner", () => {
 
     // A restart: only his schedule is registered.
     _resetScheduledTaskRuntimeForTests();
-    rehydrateScheduledTasks();
+    await rehydrateScheduledTasks();
     expect(activeScheduledTaskCount()).toBe(1);
   });
 
@@ -181,6 +182,30 @@ describe("scheduled-task-runner", () => {
     vi.setSystemTime(new Date("2026-11-12T08:05:00Z"));
     await tick();
     expect(h.createJobMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not queue a run beside one that the gateway before had queued", async () => {
+    addAndActivateScheduledTask({ id: "out", cron: "0 * * * *", label: "Watch", task: "look", createdAt: "x" });
+    addAndActivateScheduledTask({ id: "over", cron: "0 * * * *", label: "Watch", task: "listen", createdAt: "x" });
+    _resetScheduledTaskRuntimeForTests();
+    h.openScheduleIds.mockResolvedValueOnce(["out"]);
+    await rehydrateScheduledTasks();
+    const tickAll = async (): Promise<unknown[]> => {
+      h.createJobMock.mockClear();
+      for (const { onTick } of h.cronJobs.values()) await onTick();
+      return h.createJobMock.mock.calls.map(([input]) => input!["scheduleId"]);
+    };
+    expect(await tickAll()).toEqual(["over"]);
+    scheduledRunSettled("out");
+    expect(await tickAll()).toEqual(["out"]);
+  });
+
+  it("runs its schedules after a restart also when the job store does not say which runs are out", async () => {
+    addAndActivateScheduledTask({ id: "s1", cron: "* * * * *", label: "Watch", task: "check", createdAt: "x" });
+    _resetScheduledTaskRuntimeForTests();
+    h.openScheduleIds.mockRejectedValueOnce(new Error("store down"));
+    await rehydrateScheduledTasks();
+    expect(activeScheduledTaskCount()).toBe(1);
   });
 
   it("a tick runs the schedule as it is stored now: removed, it runs nothing", async () => {
@@ -224,7 +249,7 @@ describe("scheduled-task-runner", () => {
       addAndActivateScheduledTask({ id: "o1", at: "2026-11-12T09:00:00.000Z", label: "Reminder", task: "remind", createdAt: "x" });
       _resetScheduledTaskRuntimeForTests();
       vi.setSystemTime(new Date("2026-11-12T11:00:00Z"));
-      rehydrateScheduledTasks();
+      await rehydrateScheduledTasks();
       await vi.advanceTimersByTimeAsync(1);
       expect(h.createJobMock).toHaveBeenCalledTimes(1);
     });
@@ -235,7 +260,7 @@ describe("scheduled-task-runner", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       expect(h.createJobMock).toHaveBeenCalledTimes(1);
       _resetScheduledTaskRuntimeForTests();
-      rehydrateScheduledTasks();
+      await rehydrateScheduledTasks();
       // Not armed at all: its run is out, or was lost with the job store.
       expect(activeScheduledTaskCount()).toBe(0);
       await vi.advanceTimersByTimeAsync(60 * 60_000);

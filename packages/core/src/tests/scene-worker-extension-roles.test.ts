@@ -123,10 +123,9 @@ function stubWorkerBoot(): void {
     ...(await importActual<Record<string, unknown>>()),
     ...Object.fromEntries(names.map((name) => [name, vi.fn(async () => {})])),
   }));
-  stub("../audit/postgres.js", ["initPostgresAudit"]);
+  stub("../audit/postgres.js", ["initPostgresAudit", "closePostgresAudit"]);
   stub("../providers/index.js", ["initProviders"]);
   stub("../mcp/registry.js", ["initMcpServers", "shutdownMcpServers"]);
-  stub("../channels/runtime.js", ["syncAllChannels", "stopManagedChannels"]);
   stub("../swarm/bus.js", ["startSwarmBus", "stopSwarmBus"]);
   stub("../swarm/bidding.js", ["startAutonomousBidding", "stopAutonomousBidding"]);
   stub("../observability/event-loop-monitor.js", ["startEventLoopMonitor", "stopEventLoopMonitor"]);
@@ -146,7 +145,6 @@ const STUBBED = [
   "../audit/postgres.js",
   "../providers/index.js",
   "../mcp/registry.js",
-  "../channels/runtime.js",
   "../swarm/bus.js",
   "../swarm/bidding.js",
   "../observability/event-loop-monitor.js",

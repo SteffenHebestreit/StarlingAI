@@ -9,6 +9,9 @@ import { createHash } from "node:crypto";
 import { registerTool, getAllTools, searchToolsByEmbedding, executeTool, toolCallIdentity, type SwarmState, type SwarmTaskAttempt, type SwarmTaskState, type ToolContext, type ToolResult } from "./registry.js";
 import { runSubAgent, runSubAgentWithStats, type SubAgentLoopEnforced, type SubAgentToolFailure, type SubAgentWardenStop } from "../agent/sub-agent.js";
 import { delegationMilestone } from "../agent/turn-progress.js";
+import { STAGE_TOOL } from "../agent/stage.js";
+import { shownForTask } from "../agent/delegation-user-words.js";
+import { currentRequestContext } from "../runtime/request-context.js";
 import { agentNameIsCoordinator } from "../agent/coordinator-agents.js";
 import { CALCULATOR_AGENT } from "../agent/calculator.js";
 import {
@@ -93,7 +96,8 @@ import {
   looksLikeOnlyFailureStubs,
   partialResultHasSubstantiveEvidence,
   classifyDelegationResult,
-  isNarrativeOnlyDeliverableFailure,
+  narrativeOnlyReason,
+  narrativeOnlyFailureText,
   formatArtifactReferencesForSharedContext,
 } from "./delegation-artifact-classification.js";
 import {
@@ -746,6 +750,12 @@ function buildCalculationSignature(request: Pick<DelegationRequest, "task" | "co
   return `${CALCULATOR_AGENT}::${hash([request.task, request.context ?? "", dependsOn, ctx.swarmState?.startedAt ?? "", known])}`;
 }
 
+/** What of the stage a task is about, for its signature; like a calculation's result, one worked out with it does not outlive its turn. */
+function shownSignature(request: Pick<DelegationRequest, "task" | "context">, ctx: ToolContext): string {
+  const { about } = shownForTask(request.task, request.context, ctx.turnUserWords);
+  return about && `::shown:${createHash("sha256").update(`${ctx.swarmState?.startedAt ?? ""}\n${about}`).digest("hex")}`;
+}
+
 function findReusableSwarmTask(ctx: ToolContext, signatures: readonly string[], requiredAgent?: string): SwarmTaskState | undefined {
   if (!ctx.swarmState) return undefined;
   const matches = Object.values(ctx.swarmState.tasks).filter((task) => task.signature !== undefined && signatures.includes(task.signature));
@@ -871,6 +881,22 @@ function shareReuseSubject(queryTokens: Set<string>, candidateText: string): boo
   return false;
 }
 
+/**
+ * Whether `task` tells the agent to call one of its own file-producing tools (ARTIFACT_PRODUCING_TOOLS)
+ * by name, as a whole identifier: "render the checked draft with generate_docx". Structural: the tool
+ * names the agent holds, no words.
+ */
+function taskNamesOwnArtifactTool(task: string, tools: readonly string[]): boolean {
+  const identifierChar = (ch: string | undefined): boolean => ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+  return tools.some((tool) => {
+    if (!ARTIFACT_PRODUCING_TOOLS.has(tool)) return false;
+    for (let at = task.indexOf(tool); at !== -1; at = task.indexOf(tool, at + 1)) {
+      if (!identifierChar(task[at - 1]) && !identifierChar(task[at + tool.length])) return true;
+    }
+    return false;
+  });
+}
+
 async function findReusableSessionEvidence(
   candidate: string,
   request: DelegationRequest,
@@ -887,6 +913,14 @@ async function findReusableSessionEvidence(
     delegationAsksForFile(request.task, request.deliverable)
     && (agentCfg?.tools ?? []).some((t) => ARTIFACT_PRODUCING_TOOLS.has(t))
   ) {
+    return null;
+  }
+  // Nor when the task names one of the agent's file-producing tools, whatever the delegation
+  // declared: what the turn gathered cannot call generate_docx. A task graph declared its render node
+  // an "answer" (it may only report that rendering is blocked), the node asked a writer to render the
+  // checked draft with generate_docx, and it was served the writer's earlier draft result in a second:
+  // the node read as completed, no file was rendered, and the step reported the render as done.
+  if (taskNamesOwnArtifactTool(request.task, agentCfg?.tools ?? [])) {
     return null;
   }
   if (!isResearchLikeDelegation(candidate, request.task, request.routingQuery, agentCfg)) {
@@ -1201,9 +1235,12 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
   // it: "add up the attached invoice" was answered with the total of the invoice before. A task that
   // names nobody has the first signature until it goes to the calculator (the attempt loop below).
   const calculationSignature = buildCalculationSignature(request, ctx);
+  // A task that names what stands on the stage goes out with its text (agent/stage.ts Stage.handOn), and
+  // that is as much a part of it as its words: "send st1" with a changed draft was answered with the
+  // "Sent" of the draft before.
   const signature = request.agentName?.trim() === CALCULATOR_AGENT
     ? calculationSignature
-    : buildTaskSignature(title, request.task, request.dependsOn ?? []);
+    : buildTaskSignature(title, request.task, request.dependsOn ?? []) + shownSignature(request, ctx);
   const skillMatchThreshold = resolveSkillMatchThreshold(request.skillMatchThreshold);
   const explicitAgentRequested = typeof request.agentName === "string" && request.agentName.trim().length > 0;
   const hasExplicitFallbacks = (request.fallbackAgents?.length ?? 0) > 0;
@@ -3095,7 +3132,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
         // orchestrator into retrying with the same wording. Replace it with a
         // structured reason that names what was missing so the orchestrator
         // can adjust its next move.
-        const narrativeOnly = isNarrativeOnlyDeliverableFailure(
+        const narrativeOnlyWhy = narrativeOnlyReason(
           classification, output, request.task, stats, agentCfg, request.deliverable,
           {
             artifacts,
@@ -3103,16 +3140,16 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
             ...(runSavedFiles.length > 0 ? { savedFiles: runSavedFiles } : {}),
           },
         );
+        const narrativeOnly = narrativeOnlyWhy !== undefined;
         if (sawOnlyBlankTab) {
           taskState.error = `Sub-agent '${candidate}' saw only an empty browser tab (about:blank): no page was open for it to read, and it cannot open one.`;
-        } else if (narrativeOnly) {
-          const expectedTools = (agentCfg?.tools ?? []).filter((name) =>
-            /^(?:write_file|edit_file|generate_|bundle_artifact|shell_exec|send_|post_|browser_)/.test(name)
-          );
-          const expectedHint = expectedTools.length > 0
-            ? ` Expected the agent to call one of: ${expectedTools.slice(0, 4).join(", ")}.`
-            : "";
-          taskState.error = `Sub-agent '${candidate}' returned a narrative-only result (started planning, never executed any work tool).${expectedHint} Restate the task as a single direct instruction naming the concrete deliverable, or pick a different specialist.`;
+        } else if (narrativeOnlyWhy) {
+          taskState.error = narrativeOnlyFailureText(candidate, narrativeOnlyWhy, {
+            ...(stats ? { stats } : {}),
+            ...(runOwnFailedToolNames ? { failedToolNames: runOwnFailedToolNames } : {}),
+            agentTools: agentCfg?.tools ?? [],
+            ...(request.deliverable ? { deliverable: request.deliverable } : {}),
+          });
         } else {
           taskState.error = output.trim().slice(0, 4000) || summarizeText(output);
         }
@@ -3792,7 +3829,7 @@ registerTool({
     // turn's is seeded with the previous turn's tasks, attempts included, and a node whose id
     // repeats one of them keeps that task's attempts even when it was turned away before any agent
     // ran. A turn directed to an agent read such a node as that agent having run (review of
-    // faeee22, 2026-10-08).
+    // 0bba129, 2026-10-08).
     const nodeRuns: Record<string, Pick<NestedToolCall, "agentName" | "attemptedAgents">> = {};
     const graphId = `graph_${Date.now()}_${Object.keys(swarmState.tasks).length}`;
     // Write ownership among the nodes running at the same time (agent/sibling-write-ownership.ts,
@@ -4824,7 +4861,9 @@ registerTool({
     }
     const topN = Math.min(20, Math.max(1, Number(args["topN"] ?? 8)));
 
-    const handlers = getAllTools();
+    // The stage's tool shows something only in a turn whose interface has a stage (agent/stage.ts).
+    const staged = currentRequestContext()?.stage !== undefined;
+    const handlers = getAllTools().filter((handler) => staged || handler.name !== STAGE_TOOL);
     if (handlers.length === 0) {
       return { success: true, output: "No tools are available in this context." };
     }

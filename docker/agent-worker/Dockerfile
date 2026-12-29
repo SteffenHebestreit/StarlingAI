@@ -1,5 +1,5 @@
-FROM node:22-alpine AS base
-RUN apk add --no-cache curl && npm install -g pnpm@10.6.0
+FROM node:26-alpine AS base
+RUN apk add --no-cache curl && npm install -g pnpm@12.31.0
 WORKDIR /app
 
 # Dependencies
@@ -21,7 +21,7 @@ COPY packages/core ./packages/core
 RUN pnpm --filter @starlingai/core build
 
 # Runtime — minimal image, no shell for security
-FROM node:22-alpine AS runtime
+FROM node:26-alpine AS runtime
 WORKDIR /app
 
 COPY --from=build /app/node_modules ./node_modules

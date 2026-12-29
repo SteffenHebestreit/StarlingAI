@@ -919,14 +919,14 @@ describe("queued work: /job, the scene and job run routes, a scheduled run", () 
 
     schedule("vic");
     // As at boot: the stored schedules are armed with nobody's work around them, and this one is due.
-    mods.scheduleRunner.rehydrateScheduledTasks();
+    await mods.scheduleRunner.rehydrateScheduledTasks();
     await runQueuedJobs();
     expectRefusedAs("viewer");
     expect(snapshot(workspace)).toEqual(before);
 
     nextRun();
     schedule("alice");
-    mods.scheduleRunner.rehydrateScheduledTasks();
+    await mods.scheduleRunner.rehydrateScheduledTasks();
     await runQueuedJobs();
     expectRan();
   }, 90_000);

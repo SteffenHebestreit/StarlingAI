@@ -35,11 +35,34 @@ describe("config loader mutable overlay", () => {
     delete process.env["SAI_ROUTING_MODEL"];
     for (const k of ["SAI_AUTH_PROVIDER", "SAI_OIDC_ISSUER", "SAI_OIDC_CLIENT_ID", "SAI_OIDC_CLIENT_SECRET", "SAI_OIDC_PUBLIC_URL", "SAI_OIDC_A2A_ENABLED"]) delete process.env[k];
     for (const k of ["SAI_STORAGE_BACKEND", "SAI_S3_ENDPOINT", "SAI_S3_BUCKET", "SAI_S3_REGION", "SAI_S3_ACCESS_KEY_ID", "SAI_S3_SECRET_ACCESS_KEY", "SAI_S3_FORCE_PATH_STYLE", "SAI_UPLOAD_SCAN", "SAI_CLAMD_HOST", "SAI_CLAMD_PORT"]) delete process.env[k];
+    for (const k of ["SAI_COMPUTER_USE_ENABLED", "SAI_COMPUTER_REMOTE_NODE_URL"]) delete process.env[k];
     vi.restoreAllMocks();
     vi.resetModules();
 
     const configLoader = await import("../config/loader.js");
     configLoader.resetConfigForTests();
+  });
+
+  it.each([
+    [undefined, undefined],
+    ["http://192.0.2.10:8877", "http://192.0.2.10:8877"],
+  ])("switches computer use on from the environment, with a remote node only where one is named (%s)", async (url, baseUrl) => {
+    const tempDir = mkdtempSync(join(tmpdir(), "guardedclaw-config-computer-"));
+    const baseConfigPath = join(tempDir, "starlingai.json");
+    writeFileSync(baseConfigPath, JSON.stringify({ gateway: { port: 8765 } }), "utf8");
+    process.env["SAI_CONFIG_PATH"] = baseConfigPath;
+    process.env["SAI_COMPUTER_USE_ENABLED"] = "true";
+    if (url) process.env["SAI_COMPUTER_REMOTE_NODE_URL"] = url;
+    vi.resetModules();
+    const configLoader = await import("../config/loader.js");
+    try {
+      const computerUse = configLoader.loadConfig().computerUse as { enabled?: boolean; adapters?: { remote_node?: { baseUrl: string } } };
+      expect(computerUse.enabled).toBe(true);
+      expect(computerUse.adapters?.remote_node?.baseUrl).toBe(baseUrl);
+      if (!url) expect(computerUse.adapters).not.toHaveProperty("remote_node");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("writes dashboard updates to the mutable overlay when configured", async () => {
@@ -707,12 +730,7 @@ describe("config loader mutable overlay", () => {
   });
 
   it("ships a pentest coordinator prompt that forbids false start claims", () => {
-    const rootConfigPath = resolve(process.cwd(), "../../starlingai.example.json");
-    const raw = JSON5.parse(readFileSync(rootConfigPath, "utf8")) as {
-      subAgents?: Record<string, { systemPrompt?: string }>;
-    };
-
-    const prompt = raw.subAgents?.["pentest_coordinator"]?.systemPrompt ?? "";
+    const prompt = loadWorkspaceSubAgents()["pentest_coordinator"]?.systemPrompt ?? "";
 
     expect(prompt).toContain("your next response MUST be a tool call, not a status update");
     expect(prompt).toContain("Never say the pentest has started");

@@ -273,14 +273,17 @@ export async function startEmailChannel(): Promise<EmailStopFn | null> {
         let unread: number[] = [];
         // A stopped channel comes only to mark the mail it was still answering.
         if (!isOver(visit)) {
-          // The library answers `false` when the server refuses the search or the connection is lost in it.
-          const found = await client.search({ seen: false }, { uid: true });
+          // The library answers `false` when the server refuses the search, and throws when no answer came or
+          // it could not be read. The visit goes on either way: the marks may still be due.
+          const found: number[] | false | Error = await client.search({ seen: false }, { uid: true })
+            .catch((err: unknown) => (err instanceof Error ? err : new Error(String(err))));
           if (Array.isArray(found)) {
-            unread = (found as number[]).filter((uid) => !inbox.taken.has(uid) && !inbox.keptOut.has(uid) && (inbox.waiting.get(uid) ?? 0) <= Date.now());
+            unread = found.filter((uid) => !inbox.taken.has(uid) && !inbox.keptOut.has(uid) && (inbox.waiting.get(uid) ?? 0) <= Date.now());
             // One that its owner has read or removed meanwhile is no problem any more.
             for (const uid of inbox.unfetched.keys()) if (!unread.includes(uid)) inbox.unfetched.delete(uid);
           } else {
-            notSearched = new Error(client.usable ? "the mail server refused the search for unread mails" : "the connection was lost in the search for unread mails");
+            notSearched = !client.usable ? new Error("the connection was lost in the search for unread mails")
+              : found || new Error("the mail server refused the search for unread mails");
           }
         }
 

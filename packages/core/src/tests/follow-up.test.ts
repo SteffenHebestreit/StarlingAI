@@ -178,6 +178,18 @@ describe("settling a scheduled run", () => {
     expect(posts[1]?.content).toContain("it returned no answer");
   });
 
+  it("says why a run gave up, and blames the guardrails only for what they blocked", async () => {
+    for (const [end, why] of [
+      [{ kind: "completed", response: "LLM error: Error: fetch failed", blocked: true, gaveUpBecause: "LLM error: Error: fetch failed" }, "LLM error: Error: fetch failed"],
+      [{ kind: "completed", response: "I can't process that message", blocked: true }, "its answer was blocked by the guardrails"],
+    ] as const) {
+      const posted: string[] = [];
+      saveScheduledTask(once());
+      await settleScheduledRun({ id: "job", scheduleId: once().id }, end, { post: async (_rec, content) => { posted.push(content); return "posted"; } });
+      expect(posted).toEqual([expect.stringContaining(`could not run: ${why}`)]);
+    }
+  });
+
   it("a cancelled run is not counted; a one-shot does not get another", async () => {
     saveScheduledTask(watch({ runs: 2 }));
     saveScheduledTask(once());

@@ -50,6 +50,7 @@ This tier model is also the hard boundary for self-improvement. The swarm may re
 | `workspace_search` | Full-text search across workspace files |
 | `memory_search` | Search the agent memory store |
 | `session_status` | Read current session metadata |
+| `show_on_stage` | Show the person a text, table, output or draft beside the answer. Offered only to the assistant of a turn whose interface has a stage (`chat.send` `stage`) |
 | `get_site_credentials` | Check whether stored site credentials exist and return non-secret login metadata |
 | `extract_file_content` | Convert a workspace file (PDF/DOCX/PPTX/XLSX/image) to Markdown via the multimodal backend |
 | `extract_notebook` | Parse a Jupyter `.ipynb` into Markdown with code, outputs, and image refs |
@@ -64,7 +65,7 @@ This tier model is also the hard boundary for self-improvement. The swarm may re
 | `metric_query` | Run read-only SQL queries against QuestDB time-series data |
 | `metric_list_tables` | List available QuestDB time-series tables |
 | `log_stream` | Tail and filter Docker Compose service logs or workspace log files |
-| `agent_store_read` | Read from per-agent durable key-value storage |
+| `agent_store_read` | Read the agent data store's 24-hour entries in `agent-kv` and `agent-artifacts`, shared by the deployment; no other namespace of the ephemeral store |
 | `research_notes_read` / `research_notes_summary` | Read accumulated research scratchpad notes |
 | `assistant_personality_view` | Read the persistent main-assistant personality profile |
 | `graph_query` | Run read-only Cypher queries against the MemGraph knowledge graph |
@@ -116,7 +117,7 @@ All writes are confined to the configured `workspacePath`. The agent cannot writ
 | `pdf_fill` | Fill form fields in an existing PDF and write the result to the workspace | None |
 | `spreadsheet_write` | Write tabular data to a spreadsheet file (xlsx, csv) in the workspace | None |
 | `metric_write` | Write rows to QuestDB time-series tables | None |
-| `agent_store_write` / `agent_store_delete` | Per-agent durable key-value store (Redis/Postgres backed) | None |
+| `agent_store_write` / `agent_store_delete` | Write or delete 24-hour entries in the agent data store's `agent-kv` and `agent-artifacts` (Redis/Postgres backed); no other namespace of the ephemeral store | None |
 | `research_note` / `research_notes_clear` | Research scratchpad note write/clear | None |
 | `share_finding` / `share_evidence` | Publish a finding or evidence record to the shared swarm fact ledger | None |
 | `record_plan` | Record the orchestrator's structured plan (objective, steps, acceptance criteria) for a complex turn | None |
@@ -229,6 +230,8 @@ The tier says that a call needs approval, not who gives it. Without an [approval
 | `ssh_download` | Download files or directories from a remote host | Per-call + audit |
 | `mcp__<server>__<tool>` (unlisted) | Any MCP tool not explicitly listed in Tier 0 | Per-call + audit |
 | `selfdev__<name>` | Self-developed dynamic tools (sandbox-loaded from `.starlingai/dynamic_tools/`) | Per-call + sandbox + audit |
+
+**Which machine an SSH tool reaches** (`ssh_exec`, `ssh_upload`, `ssh_download`, the SSH check of `service_check`): a machine configured under `computerUse.nodes` belongs to its `allowedUsers`, whatever name or spelling of its address a call uses: names are compared by the addresses they have, and a name that has none is refused while machines of other people are configured. For a configured name, ssh's own configuration counts as well. ssh is then sent to the very address that was compared, whatever the name leads to a moment later. That is one address, the first IPv4 one where there is any: a name with several is not tried on the next when that machine does not answer. A configured name that has no address at the moment cannot be compared with one: give an entry its address where its name does not always resolve. Behind one address, two entries are told apart by their port. A call that names an entry reaches it only with the host, port and login of that entry. A host is one plain name or one address in full, and `privateKeyPath` the path of a key file: a stored secret (`$NAME`, `secret:name`) is taken from the configuration alone. The approval card shows the machine, and on the first connection the fingerprint of its key: approving the call accepts that key, which is kept in `ssh_known_hosts` beside the credential store. A machine that later answers with another key is refused until an administrator removes its line there. A call that is stopped or runs out of time says that what it started may still be running.
 
 **MCP tools default rule:** any MCP tool that is not explicitly classified in Tier 0 is automatically assigned Tier 3. This means new MCP servers get privileged-but-allowed behaviour by default — they require per-call approval and generate an audit entry, but they are not blocked outright.
 

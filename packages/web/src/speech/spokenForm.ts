@@ -784,7 +784,7 @@ const UNIT_OF_TWO = new RegExp(
 const SPACED_NUMBER = /(?<![\p{L}\p{N}.,:/+]|\d\s|\p{L}-)[1-9]\d{0,2}(?:([ \u00a0\u2009\u202f'’])\d{3})(?:\1\d{3})*(?![\p{L}\p{N}]|[.:/]\d|\s\d)/gu;
 const MONEY = "[€$£]|EUR|USD|CHF|Euro|Dollar|Franken|euros?|dollars?";
 /** Whose number is read out as it is grouped, whatever it ends with. */
-const READ_OUT = /(?:nummer|nr\.|konto|code|pin|telefon|tel\.|number|account|no\.|phone|call)(?!\p{L})[^.!?]*$/iu;
+const READ_OUT = /(?:nummer|nr\.|konto|code|pin|telefon|tel\.|number|account|no\.|phone|call|dial|hotline|fax)(?!\p{L})[^.!?]*$/iu;
 /** Before a noun only money says so: "1 400 g Dose" is one can. English shows no nouns, so there any word counts as one. */
 const UNIT_AFTER = Object.fromEntries((["de", "en"] as const).map((language) => {
   const names = unitNames([...Object.keys(UNITS[language]), ...Object.values(UNITS[language]).flat()]);
@@ -943,6 +943,16 @@ function writeOutCurrency(text: string): string {
   });
 }
 
+/** "500-1000" is written like "555-0134", which is said digit by digit as the telephone number it is. So is "(212) 450-4000". */
+const ROUND_SPAN = /(?<![\p{L}\p{N}.,:/+−-])([1-9]\d\d)[-–]([1-9]\d{3})(?![\p{L}\p{N}–-]|[.,:/]\d)/gu;
+const MONEY_AFTER = new RegExp(`^\\s?(?:${MONEY})(?!\\p{L})`, "u");
+function writeOutRoundSpans(text: string): string {
+  return rewrite(text, ROUND_SPAN, ([, from, to], before, after) => {
+    const isRound = Number(from) % 50 === 0 && Number(to) % 50 === 0 && !READ_OUT.test(before) && !/[\d)]\s*$/.test(before);
+    return isRound || MONEY_AFTER.test(after) ? `${from} to ${to}` : undefined;
+  });
+}
+
 function english(text: string): string {
   const dated = joinThousands(text, "en").replace(ISO_DATE, (_match, year: string, month: string, day: string) => `${ENGLISH_MONTH_NAMES[Number(month) - 1]} ${Number(day)}, ${year}`);
   let result = writeOutUnits(writeOutCurrency(dated).replace(/(?<=[$£]\d[\d.,]*)\/(?=\p{L}{2})/gu, " per "), "en");
@@ -951,7 +961,7 @@ function english(text: string): string {
   result = rewrite(result, /(?<=\d\s?)([ap])\.\s?m\.(?!\p{L})/giu, ([, half], _before, after) => (
     `${half!.toUpperCase()}M${endsSentence(after, "en", true) ? "." : ""}`
   ));
-  return englishDigitRows(joinClauses(joinInitials(writeOutSpans(result, "en"), "en")));
+  return englishDigitRows(joinClauses(joinInitials(writeOutRoundSpans(writeOutSpans(result, "en")), "en")));
 }
 
 /**

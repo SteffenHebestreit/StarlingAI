@@ -325,6 +325,8 @@ export async function assembleTurnSystemMessages(
       : messageHasOwnLanguage(userMessage) ? "" : buildTurnReplyLanguageInstruction(userMessage);
     // On every iteration, as any of them can be the one that writes the answer the person hears.
     const spokenGuidance = spokenTurnGuidance(currentRequestContext()?.spoken);
+    // On every iteration too: it names what the turn's tools have returned by now.
+    const stageGuidance = currentRequestContext()?.stage?.guidance() ?? "";
     // Memory guidance and procedural-skill guidance are independent and each do a
     // query embedding, so run them concurrently instead of serially on time-to-first
     // -LLM-call. (formatFlowMemoryGuidance above is synchronous — it stays out of the
@@ -485,7 +487,7 @@ export async function assembleTurnSystemMessages(
     // delegated, and no plan is stored. The first call that acts ends it. It is tail text, so the
     // head does not move. A plan store that cannot be read counts as holding a plan, so the nudge is
     // not repeated over a plan it cannot see.
-    // Only the multi-domain variant is repeated, and never beside a correction (review of 0623d139).
+    // Only the multi-domain variant is repeated, and never beside a correction (review of 0e859fa7).
     // The multi-domain text is the one that sends iteration 0 to a search before record_plan. The
     // single-domain text asks for the plan before any tool, so repeating it after search_agents or
     // search_tools asked a turn that had already found its agent or tool for a plan of direct steps,
@@ -603,6 +605,7 @@ export async function assembleTurnSystemMessages(
     const buildTurnGuidance = (): LLMMessage[] => [
       ...(languageAndIdentityGuidance ? [{ role: "system" as const, content: languageAndIdentityGuidance }] : []),
       ...(spokenGuidance ? [{ role: "system" as const, content: spokenGuidance }] : []),
+      ...(stageGuidance ? [{ role: "system" as const, content: stageGuidance }] : []),
       ...(priorEvidenceFollowUpPrompt ? [{ role: "system" as const, content: priorEvidenceFollowUpPrompt }] : []),
       ...(sessionEvidenceReuseNudge ? [{ role: "system" as const, content: sessionEvidenceReuseNudge }] : []),
       ...(dynamicGuidance ? [{ role: "system" as const, content: dynamicGuidance.prompt }] : []),
@@ -662,6 +665,7 @@ export async function assembleTurnSystemMessages(
         dynamicGuidance: dynamicGuidance?.prompt.length ?? 0,
         languageIdentity: languageAndIdentityGuidance.length,
         spoken: spokenGuidance.length,
+        stage: stageGuidance.length,
         flow: flowGuidance.length,
         skill: skillGuidance.length,
         userModel: userModelGuidance.length,

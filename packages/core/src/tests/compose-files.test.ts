@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error — plain .mjs, no types
 import * as composeFilesModule from "../../../../scripts/compose-files.mjs";
 
-const { composeFileArgs, OVERRIDE_COMPOSE_FILE } = composeFilesModule as {
+const { composeFileArgs, stackNames, OVERRIDE_COMPOSE_FILE } = composeFilesModule as {
+  stackNames: (config: unknown) => Record<string, string>;
   composeFileArgs: (overlays?: string[], io?: { exists?: (path: string) => boolean }) => string[];
   OVERRIDE_COMPOSE_FILE: string;
 };
@@ -48,12 +49,30 @@ describe("composeFileArgs (scripts/compose-files.mjs)", () => {
   });
 });
 
+// `sai` made these names up from the product's slug: in a renamed fork it built every image at every start, and
+// the companion stacks were put on a network that is not there.
+describe("stackNames (scripts/compose-files.mjs)", () => {
+  it("takes the names of the images and of the gateway's network from the stack as Compose reads it", () => {
+    const services = { gateway: { image: "acme/gateway:dev" }, "agent-worker": { image: "starlingai/agent-worker:dev" }, "blender-mcp": { image: "starlingai/blender-mcp:dev" } };
+    expect(stackNames({ name: "acme", services, networks: { "starlingai-internal": { name: "acme_starlingai-internal" } } })).toEqual({
+      gatewayImage: "acme/gateway:dev", agentWorkerImage: "starlingai/agent-worker:dev", blenderMcpImage: "starlingai/blender-mcp:dev", internalNetwork: "acme_starlingai-internal",
+    });
+    const compose = read("docker-compose.yml");
+    for (const service of Object.keys(services)) expect(compose).toContain(`\n  ${service}:\n`);
+    expect(compose).toContain("\nnetworks:\n  starlingai-internal:\n");
+  });
+
+  it("leaves sai.mjs no name of its own to make up", () => {
+    expect(code(read("scripts/sai.mjs"))).not.toContain("PRODUCT.slug");
+  });
+});
+
 describe("sai.mjs: every docker compose call that names files takes them from composeFileArgs", () => {
   const sai = code(read("scripts/sai.mjs"));
 
   it("names docker-compose.yml nowhere itself, so no call can drop the override", () => {
     expect(sai).not.toMatch(/["']-f["'],\s*["']docker-compose\.yml["']/);
-    expect(sai).toMatch(/^import \{ BASE_COMPOSE_FILE, OVERRIDE_COMPOSE_FILE, composeFileArgs \} from "\.\/compose-files\.mjs";$/m);
+    expect(sai).toMatch(/^import \{ [^}]*\bcomposeFileArgs\b[^}]* \} from "\.\/compose-files\.mjs";$/m);
   });
 
   it("builds composeFiles only through composeFileArgs, in sai start and in sai stop", () => {
@@ -74,6 +93,13 @@ describe("sai.mjs: every docker compose call that names files takes them from co
     const stringCalls = [...sai.matchAll(/`docker compose ([^`]*)`|"docker compose ([^"]*)"/g)].map((match) => match[1] ?? match[2]!);
     expect(stringCalls.length).toBeGreaterThan(0);
     for (const call of stringCalls) expect(call, call).not.toMatch(/(^|\s)(-f|--file)\s/);
+  });
+
+  // The launchers did, and `pnpm sai start` left the gateway asking a model server that nobody had started.
+  it("starts the local model of the setup, and takes it down again", () => {
+    expect(sai).toMatch(/if \(process\.env\.SAI_MODEL_BACKEND === "ollama"\) \{\n\s+composeOverlays\.push\(OLLAMA_COMPOSE_FILE\);/);
+    expect(sai).toContain("const composeOverlays = [OLLAMA_COMPOSE_FILE];");
+    expect(read("docker-compose.ollama.yml")).toContain("\n  ollama:\n");
   });
 
   it("says so in its output when it loads the override", () => {

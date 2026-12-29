@@ -16,6 +16,10 @@ This directory holds the **user-managed** configuration that defines how Starlin
 
 > Infrastructure targets are the `infrastructure` **key** inside `tooling/10-platform.jsonc` — there is no `config/infrastructure/` folder.
 
+## Settings of one installation
+
+Files named `*.local.jsonc` are ignored by git and merged after the shipped file they stand beside, so a change of your own survives every update. `workspace/zz-own.local.jsonc` is read last of all and is the place for whatever you change by hand; `workspace/agents/01-setup.local.jsonc` is written by setup, with the models your server has. The build merges keys, but takes a list from the later file as a whole. Never edit `starlingai.json`: the build writes it.
+
 ## Skill Library & Tool Pipeline
 
 Two feature sections control the self-improving procedural-memory layer. Both can be edited in the dashboard under **Settings → Agents → Skill Library & Automation**, or in config:

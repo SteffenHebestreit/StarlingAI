@@ -36,7 +36,7 @@ vi.mock("../tools/registry.js", async (importOriginal) => {
 
 const { getTool } = await import("../tools/registry.js");
 const { WANTED_DIFFERENTLY_METADATA } = await import("../guardrails/spoken-approval.js");
-await import("../tools/plan-executor.js");
+const { planContinuationAfterLoopBrake, planStepsNotRunThisTurn } = await import("../tools/plan-executor.js");
 const { buildModelVisibleToolResult } = await import("../agent/tool-result-format.js");
 const { persistTurnPlan, loadTurnPlan } = await import("../agent/turn-plan.js");
 
@@ -144,8 +144,67 @@ describe("execute_plan dispatches each step to the tool that runs that kind", ()
     expect(result.output).toMatch(/YOURS TO DO[\s\S]*s1[\s\S]*make the call yourself the way they want it/);
     expect(result.output).not.toContain("FAILED");
     expect(result.metadata?.["failed"] ?? 0).toBe(0);
+    // The review of the answer is not told that it was left undone: they did not want it so.
+    expect(planStepsNotRunThisTurn((await loadTurnPlan(SESSION))!, [{ role: "user", content: "Lieber um neun." }])).toEqual([]);
     // Nor is the person told that it did not work.
     expect(told).toEqual([]);
+  });
+
+  it("hands back a step that names a tool and nothing to call it with, unless the tool needs nothing", async () => {
+    // "Put the shorter version on the stage", without the version: run like that it failed, and the
+    // answer took the mail the next step had sent for one that had not gone out.
+    await import("../tools/show-on-stage.js");
+    await import("../tools/documents.js");
+    const step = { id: "s1", description: "show the shorter version", kind: "direct" as const, tool: "show_on_stage" };
+    for (const plan of [step, { ...step, toolArgs: {} }]) {
+      calls.length = 0;
+      await persistTurnPlan(SESSION, basePlan([plan, { id: "s2", description: "send it", kind: "delegate", agent: "mail_agent" }, { id: "s3", description: "file it", kind: "delegate", agent: "mail_agent", dependsOn: ["s1"] }]));
+      const result = await run();
+      expect(calls.map((c) => c.name)).toEqual(["delegate_to_agent"]);
+      expect(result.output).toMatch(/YOURS TO DO[\s\S]*s1[\s\S]*no `toolArgs` for `show_on_stage`/);
+      expect(result.output).not.toContain("FAILED");
+      // Nobody has done it: what waits on it does not go out when a loop brake ends the turn, and the review of the answer hears of it.
+      const stored = (await loadTurnPlan(SESSION))!;
+      expect(planContinuationAfterLoopBrake(stored)).toBeNull();
+      expect(planStepsNotRunThisTurn(stored, [{ role: "user", content: "Kürzer, und schick es ab." }]).map(({ id }) => id)).toContain("s1");
+    }
+    calls.length = 0;
+    await persistTurnPlan(SESSION, basePlan([step]));
+    const kept = await getTool("execute_plan")!.execute({}, { sessionId: SESSION, workspacePath: "/w", allowedTools: ["execute_plan"] } as never);
+    expect(kept.output).toMatch(/not in this agent's allowed tool set/);
+    expect(kept.output).not.toContain("call it yourself");
+    // Nothing ran, so the last call the turn has left is still there for the step that can.
+    await persistTurnPlan(SESSION, basePlan([step, { ...step, id: "s2", toolArgs: { kind: "draft", title: "Kürzer" } }]));
+    await getTool("execute_plan")!.execute({}, { sessionId: SESSION, workspacePath: "/w", getTurnToolCallCount: (name: string) => (name === "show_on_stage" ? 5 : 0) } as never);
+    expect(calls.map((c) => c.name)).toEqual(["show_on_stage"]);
+    calls.length = 0;
+    await persistTurnPlan(SESSION, basePlan([{ ...step, tool: "list_documents" }, { ...step, id: "s2", toolArgs: { kind: "draft", title: "Kürzer" } }]));
+    await run();
+    expect(calls.map((c) => c.name)).toEqual(["list_documents", "show_on_stage"]);
+  });
+
+  it("passes on what its steps put on the stage, and no other tool's word for it", async () => {
+    // The interface draws the stage from the turn's tool messages, and a step's result is none.
+    const surface = (id: string) => ({ id, kind: "draft", title: id, text: "Hallo" });
+    respond = (name, args) => ({ success: true, output: `${name} ok`, metadata: { stageSurface: surface(String(args["title"] ?? "st9")) } });
+    await persistTurnPlan(SESSION, basePlan([
+      { id: "s1", description: "show the first", kind: "direct", tool: "show_on_stage", toolArgs: { kind: "draft", title: "st1" } },
+      { id: "s2", description: "look it up", kind: "direct", tool: "web_search", toolArgs: { query: "q" } },
+      { id: "s3", description: "show the second", kind: "direct", tool: "show_on_stage", toolArgs: { kind: "draft", title: "st2" }, dependsOn: ["s1"] },
+    ]));
+    expect((await run()).metadata?.["stageSurfaces"]).toEqual([surface("st1"), surface("st2")]);
+  });
+
+  it("has nothing asked about a draft it shows: its result is the last word before the answer, and the next step's to read", async () => {
+    const { Stage } = await import("../agent/stage.js");
+    const { runWithRequestContext } = await import("../runtime/request-context.js");
+    const stage = new Stage();
+    const asked: boolean[] = [];
+    respond = () => { asked.push(stage.unread({ kind: "draft" })); return { success: true, output: "ok" }; };
+    await persistTurnPlan(SESSION, basePlan([{ id: "s1", description: "show it", kind: "direct", tool: "show_on_stage", toolArgs: { kind: "draft", title: "Brief" } }]));
+    expect(stage.unread({ kind: "draft" })).toBe(true);
+    await runWithRequestContext({ stage, stageResults: stage.results }, run);
+    expect(asked).toEqual([false]);
   });
 
   it("refuses a plan that lists itself as one of its own steps", async () => {
@@ -779,7 +838,7 @@ describe("execute_plan dispatches each step to the tool that runs that kind", ()
   it("reports which agent each delegate step ran, from the step's own result", async () => {
     // A delegate step that names no agent is routed, and the architect fallback may answer it with
     // an ephemeral agent. The turn read a step that ran as the named agent's on an --agent turn, so
-    // that ephemeral agent's answer released the directive (review of 6955e34, 2026-10-08).
+    // that ephemeral agent's answer released the directive (review of d5bc749, 2026-10-08).
     respond = (name) => (name === "delegate_to_agent"
       ? { success: true, output: "menu", metadata: { agentName: "menu_planner", attemptedAgents: [], delegationSucceeded: true } }
       // Another tool's result is not a delegation's, whatever its metadata names.

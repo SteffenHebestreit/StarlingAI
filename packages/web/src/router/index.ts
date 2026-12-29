@@ -35,6 +35,8 @@ const router = createRouter({
     { path: "/a2a", component: () => import("@/pages/A2APeers.vue") },
     { path: "/cost", component: () => import("@/pages/Cost.vue") },
     { path: "/models", component: () => import("@/pages/Models.vue") },
+    // An interface that is no chat, for trying it out: one caption and a stage beside it (src/stage/).
+    { path: "/stage", component: () => import("@/pages/Stage.vue"), meta: { layout: "bare" } },
     { path: "/definitions", redirect: "/agents" },
     { path: "/config-assistant", redirect: "/agents" },
     // Fork-owned web extensions (src/extensions/<name>/) contribute routes

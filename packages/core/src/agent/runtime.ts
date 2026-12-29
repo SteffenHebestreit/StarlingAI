@@ -26,7 +26,7 @@ import { turnRole } from "./turn-role.js";
 import { intentShadowTurnEnded, intentShadowTurnStarted, type IntentShadowHandle } from "./intent-shadow.js";
 import { filterForcedOrchestrationTools } from "./forced-orchestration-tools.js";
 import { getToolsAsLLMDefs, executeTool, normalizeToolCall, autoApprovingCallback, type ApprovalCallback, type SwarmState, type ToolContext } from "../tools/registry.js";
-import { isToolAllowed } from "../guardrails/tool-tiers.js";
+import { isToolAllowed, requiresApproval } from "../guardrails/tool-tiers.js";
 import { loadTurnPlan, clearTurnPlanForSession, decidePlanContinuation, renderPlanContinuationDirective } from "./turn-plan.js";
 import { runQaDeliveryLoop, parseQaVerdict, resolveQaVerdictStatus, qaRequiresEvidence, buildQaImproveInstruction, buildQaVerdictInstruction, QA_VERDICT_SYSTEM_PROMPT, buildQaContestBlock, buildQaContestInstruction, parseQaContestReply, locateQaContestQuotes, QA_CONTEST_SYSTEM_PROMPT, type QaContestOutcome, type QaContestResult, type QaVerdict, type QaVerdictStatus } from "./qa-delivery-loop.js";
 import { formatQaSourceBlock, quotableQaSource } from "./qa-source-block.js";
@@ -85,7 +85,7 @@ import { CALCULATION_RETURNED_DIRECTIVE } from "./calculator.js";
 import { buildCalculationDelegation, CALCULATION_CALL_ID_PREFIX, calculationServiceConnected, CALCULATOR_AGENT, calculatorDelivered, judgeCalculatedDraft, ledgerOfTurn, resultsOfTurn, withEstimatedNote, withMissingCalculationNote, withUncalculatedNote } from "./calculation-guard.js";
 import { calculationRunner, recheckFigures, standsIn, type PlacedFigure, type RecheckOutcome } from "./calculation-recheck.js";
 import { buildDirectiveDelegationContext, delegationRanAgent, delegationRanOnlyAgent, isDelegationToAgent, nameDirectedAgentOnDelegation, nestedCallRanAgent } from "./directive-agent.js";
-import { remainingWorkflowStepAgents, renderWorkflowStepContinuationDirective, renderWorkflowStepStartDirective, WORKFLOW_STEP_DISCOVERY_TOOL_NAMES } from "./workflow-step-pipeline.js";
+import { remainingWorkflowStepAgents, renderWorkflowStepContinuationDirective, renderWorkflowStepStartDirective, workflowStepAgentsReturnedBy, WORKFLOW_STEP_DISCOVERY_TOOL_NAMES } from "./workflow-step-pipeline.js";
 import { longRunningGenerationManager } from "./long-running-generation.js";
 import { turnDocumentEvidence } from "./turn-document-evidence.js";
 import { recordUnconsumedSteering, turnSteeringManager, type SteeringMessage } from "./turn-steering.js";
@@ -175,6 +175,7 @@ export { buildModelVisibleToolResult } from "./tool-result-format.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { executionRecordLine, noExecutionCompleted, readExecutionRecord, readMaskedRuns, stripDelegatedRunRecord, unbackedFiguresMasked } from "./delegated-run-record.js";
 import { spokenTurnGuidance } from "./spoken-turn.js";
+import { auditedMetadata, besideStage, shortestAnswer, stageAnswerGuidance, STAGE_TOOL, withoutWritten } from "./stage.js";
 import { IN_REPLY_LANGUAGE, buildReplyLanguageRule, buildTurnReplyLanguageInstruction, defaultReplyLanguage, detectTurnUserLanguage, isFirstUserTurn, localizedFixedText } from "./reply-language.js";
 import { createTurnProgressReporter, followPersonWaits, modelPhraser, progressBridgeTargets, type TurnProgressFacts, type TurnProgressReporter } from "./turn-progress.js";
 import { agentNameIsCoordinator } from "./coordinator-agents.js";
@@ -260,6 +261,7 @@ import {
   buildUnobservedRunsNote,
   looksLikeUnsourcedSpecificClaims,
   prependTurnIncompleteCaveat,
+  suppliedSpecificsText,
 } from "./citation-honesty.js";
 // Semantic tier of the ungrounded-answer guard (catches prose/named-entity fabrication the
 // structural counter above is blind to). Pure builder + parser; the provider call lives inline.
@@ -446,7 +448,7 @@ const MAX_LENGTH_CONTINUATION_ATTEMPTS = 2;
  *
  * Audit log turn 2, 10 Sept, "wie wird das wetter morgen?": the forced iteration (tool_choice
  * "required", 10 orchestration tools, the orchestrator's thinking ON) reasoned for 8,000 tokens,
- * finished with reason "length" and ZERO tool calls — 150.0 s of a 208 s turn. 1f4a295 refuses
+ * finished with reason "length" and ZERO tool calls — 150.0 s of a 208 s turn. 41c8178 refuses
  * to continue such a call (forced_tool_call_burned_budget), so the burn itself is what remains.
  * The call only has to name an agent and a task. Thinking-off makes the burn rarer but does not
  * remove it: on a prompt the model wants to answer itself, 9 of 12 forced calls came with thinking
@@ -499,7 +501,6 @@ import {
   sharedFindingsByTurn,
   getSharedFactsEvidenceForFinalSynthesis,
   formatRecoveryEvidenceForFinalUser,
-  buildRecoveryEvidenceUserMessage,
   buildResearchGatheredFallback,
   formatSourceSensitiveEvidenceBackstop,
   looksLikeWeakRecoveryEvidence,
@@ -725,6 +726,15 @@ export { looksLikeDegenerateRepetition, collapseRepeatedMarkdownSections, looksL
  */
 const LOOP_BRAKE_FINISH_REASONS: readonly string[] = ["tool_streak_across_iterations", "iteration_tool_set_repeat"];
 
+/**
+ * A turn that goes on putting things on the stage, past the limit or in a way that cannot be shown. The
+ * work is done and only the answer is missing, so this is no giving up: the reasons below would send
+ * what a specialist wrote in place of it.
+ */
+const STAGE_FULL = "stage_full";
+const STAGE_FULL_INSTRUCTION =
+  "Nothing more can be put on the stage in this turn. Using ONLY the evidence already present in the conversation, write the final answer now. Do NOT invent missing information.";
+
 const EVIDENCE_BACKSTOP_GIVE_UP_REASONS = new Set([
   "synthesis_required_tool_call_rejected",
   "all_tool_calls_blocked",
@@ -781,6 +791,8 @@ function looksLikeUnderpoweredSynthesis(
   if (synthesized === null) return true;
   const trimmed = synthesized.trim();
   if (trimmed.length === 0) return true;
+  // A caption is short, also where it says what could not be found out.
+  if (besideStage()) return looksLikeGenericNoUsableReply(trimmed);
   // 300 chars is roughly two paragraphs of substantive text — anything
   // shorter for a turn that did real tool work is almost certainly an
   // apology, an empty acknowledgement, or a refusal.
@@ -809,6 +821,8 @@ export async function enforceDelegateCoverage(
   // the length of the evidence, a correct reply naming the four error codes asked for and the job's
   // three files was rewritten "for every item", and the job's whole answer shipped in its place.
   if (collectTurnArtifactAttachments(session).length > 0) return finalResponse;
+  // A caption lists nothing: the list is on the stage, or was not what the person asked for.
+  if (besideStage()) return finalResponse;
 
   // Coverage is about THIS turn's delegated evidence only — never a prior
   // turn's deliverable (which would otherwise win the richness score).
@@ -1058,8 +1072,14 @@ function planStepsFailedThisCall(metadata: Record<string, unknown>): number {
   }).length;
 }
 
+/**
+ * What the turn owes after its delegations returned. `userCues: false` reads no question to the user
+ * into a result's wording (USER_INTERACTION_CUE_RE): a workflow step's turn passes it while agents its
+ * task names are still due.
+ */
 export function classifyPostOrchestrationDisposition(
   toolResultMessages: Array<LLMMessage & { metadata?: Record<string, unknown> }>,
+  options: { userCues?: boolean } = {},
 ): PostOrchestrationDisposition {
   // D2 (run e3cf6c22): a run_task_graph with failed/blocked nodes emits "Task graph finished with
   // incomplete status" (tool-result-format.ts) — the success-only "Task graph completed" match below
@@ -1166,7 +1186,7 @@ export function classifyPostOrchestrationDisposition(
       }
     }
 
-    if (USER_INTERACTION_CUE_RE.test(text)) {
+    if (options.userCues !== false && USER_INTERACTION_CUE_RE.test(text)) {
       return "ask_user";
     }
 
@@ -1270,6 +1290,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnOutput> {
     const onApprovalPending = opts.onApprovalPending ?? currentRequestContext()?.onApprovalPending;
     const sender = opts.sender ?? currentRequestContext()?.sender;
     const userTimeZone = currentRequestContext()?.userTimeZone;
+    const stageResults = opts.stage?.results ?? currentRequestContext()?.stageResults;
     // The person's language, for fixed text only (status lines, backstop messages). Inherited by a
     // nested turn, whose "message" is a workflow step written by the swarm, not by the person.
     const userMessageLanguage = currentRequestContext()?.userMessageLanguage
@@ -1318,6 +1339,9 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnOutput> {
         ...(opts.userWords !== undefined ? { userWords: opts.userWords } : {}),
         // Nor this: nobody hears what a workflow step writes.
         ...(opts.spoken ? { spoken: opts.spoken } : {}),
+        // Nor this, though what a nested turn's tools return can be shown on it.
+        ...(opts.stage ? { stage: opts.stage } : {}),
+        ...(stageResults ? { stageResults } : {}),
         // Inherited: a turn nested in an eval turn is eval traffic too.
         ...(opts.session.channel === "eval" || currentRequestContext()?.evalTraffic ? { evalTraffic: true as const } : {}),
         // Inherited too: a specialist's or a workflow step's call that waits for an approver is
@@ -2022,7 +2046,7 @@ async function _runTurn(
   // diagnoses the E2E suite pinned to it (2026-10-07), and the agent evaluations that pin an agent
   // this way were measuring the orchestrator. Until that agent has run, the turn delegates to it.
   // Read before the fast lane, which skips such a turn: small talk directed to an agent was answered
-  // by the front desk, and the agent never ran (review of 0b5089e, 2026-10-08).
+  // by the front desk, and the agent never ran (review of 75aa697, 2026-10-08).
   const directiveAgent = opts.directiveAgent?.trim() || undefined;
   // The request in English, for every catalog search this turn makes with it
   // (agent/routing-english.ts). Asked for here, beside the front desk, so the discovery capsule
@@ -2418,6 +2442,8 @@ async function _runTurn(
   if (opts._workflowStepPipeline?.length) {
     allowedToolNames = allowedToolNames.filter((toolName) => !WORKFLOW_STEP_DISCOVERY_TOOL_NAMES.has(toolName));
   }
+  // Last, so the tools before it stay the prefix every chat shares.
+  if (opts.stage) allowedToolNames = [...allowedToolNames, STAGE_TOOL];
   const allowedToolNameSet = new Set(allowedToolNames);
   const recentWorkflowAuthoringMaintenanceContext = hasRecentWorkflowAuthoringMaintenanceContext(session.getHistory());
   const workflowCatalogSignal = detectWorkflowCatalogSignal(userMessage);
@@ -2566,6 +2592,8 @@ async function _runTurn(
   const TOOL_STREAK_THRESHOLD = 3;
   // Consecutive iterations where every tool call was blocked (per-turn limit / not-allowed).
   let _consecutiveFullyBlockedIterations = 0;
+  /** Whether nothing but showing on the stage was blocked in them. */
+  let _onlyShowsBlocked = false;
   // D16: Consecutive delegation failures — when ≥2, escalate to warden-stop synthesis.
   let _consecutiveDelegationFailures = 0;
   // Max-effort turn oversight (turn-oversight.ts): at `max` the watchdog + final-QA gate
@@ -2750,7 +2778,7 @@ async function _runTurn(
   // the directive and the orchestrator answered itself. The agent called by its own name as a tool
   // ran without counting, so the model's finished answer was then rewritten into a second
   // delegation; the synthesis-required guard rejected it, and the turn shipped a forced partial
-  // answer (review of 0b5089e/a3773aa, 2026-10-08).
+  // answer (review of 75aa697/3842498, 2026-10-08).
   let directiveAgentRan = false;
   // The agents of a workflow step's pipeline (opts._workflowStepPipeline) whose delegations returned this
   // turn, read from the results the way directiveAgentRan is. Empty, and never written, on any other turn.
@@ -3716,8 +3744,8 @@ async function _runTurn(
       if (directiveAgentPending && !timeoutSignal.aborted) {
         // A pending --agent turn's call broke off: a stall, a socket error. Its one right answer
         // was the delegation to the named agent, and the directive block below dispatches it in
-        // the call's place, as it does for a call that answered in prose (a3773aa). The call's
-        // prose is the orchestrator's own answer, which the turn does not show (6dbbe90): salvaged,
+        // the call's place, as it does for a call that answered in prose (3842498). The call's
+        // prose is the orchestrator's own answer, which the turn does not show (3ec7141): salvaged,
         // it shipped as the turn's answer and the named agent never ran (integration review,
         // 2026-10-08). Past the turn's deadline there is no time left to run the agent; the turn
         // ends below as any other cut call does, without that prose.
@@ -3929,7 +3957,7 @@ async function _runTurn(
     // and the workflow-run force after a catalog search spares the whole directed turn: the user
     // named the agent, and a catalog match or a synthesis note left by other orchestration is the
     // runtime's own guess. Turned away, it never ran at all — the workflow ran in its place, or the
-    // guard rejected it and shipped a forced partial answer (review of a3773aa, 2026-10-08).
+    // guard rejected it and shipped a forced partial answer (review of 3842498, 2026-10-08).
     const directiveDelegationRequested = directiveAgent !== undefined
       && directiveAgentPending
       && llmResponse.tool_calls.length > 0
@@ -3946,6 +3974,9 @@ async function _runTurn(
       && llmResponse.tool_calls.every((toolCall) => isDelegationToAgent(toolCall, CALCULATOR_AGENT));
     const calculatorCalled = callsOnlyCalculator && calculatorMayRun();
     const calculatorSpent = callsOnlyCalculator && !calculatorCalled && _turnDelegationCount > 0;
+    // Putting something on the stage (agent/stage.ts) is part of giving the answer and no further step:
+    // turned away, what a specialist found out could never be shown.
+    const onlyShows = opts.stage !== undefined && llmResponse.tool_calls.length > 0 && llmResponse.tool_calls.every((toolCall) => toolCall.name === STAGE_TOOL);
 
     if (llmResponse.tool_calls.length > 0 && llmResponse.content?.trim()) {
       logAudit("assistant_text_with_tool_calls_suppressed", {
@@ -4004,8 +4035,8 @@ async function _runTurn(
         iterations: iterationCount,
       }, { sessionId: session.id, severity: "warn" });
       guardrailEvents.push({ type: "synthesis_required", details: "preempt_all_capped" });
-      terminalFinishReason = "all_tool_calls_blocked";
-      terminalSynthesisInstruction =
+      terminalFinishReason = onlyShows ? STAGE_FULL : "all_tool_calls_blocked";
+      terminalSynthesisInstruction = onlyShows ? STAGE_FULL_INSTRUCTION :
         "Every tool the model attempted in this iteration has already hit its per-turn cap. Stop trying tools. Using ONLY the evidence already present in the conversation, write the best possible final answer now. Do NOT invent missing information.";
       _forcedSynthesisFired = true;
       log.warn(
@@ -4156,7 +4187,7 @@ async function _runTurn(
     // not. Exempting only the directed delegation left every other call to it: an undirected
     // delegation before the named agent ran, or a follow-up delegation after it ran, was dropped with
     // "Call run_workflow now" and, made again, rewritten into the matched workflow, so a workflow the
-    // user did not name ran before or after the agent they did (review of f607ce0, 2026-10-08).
+    // user did not name ran before or after the agent they did (review of 71d2057, 2026-10-08).
     // A scene or job step is not held to it either. Its own task names the workflow it runs, so a
     // search there finds that workflow; the check then dropped the step's delegation to the agents
     // its author named with "Call run_workflow now", and the rewrite below would have turned it into
@@ -4241,7 +4272,7 @@ async function _runTurn(
 
     // The directed delegation is not held to the catalog check either: dropped, it was followed by
     // a correction to run the matched workflow instead, beside the line that names the agent, and a
-    // model that obeyed ran the workflow before the agent (review of 6955e34, 2026-10-08).
+    // model that obeyed ran the workflow before the agent (review of d5bc749, 2026-10-08).
     if (workflowCatalogRequired && !workflowCatalogAttemptedThisTurn && llmResponse.tool_calls.length > 0 && !directiveDelegationRequested && !calculationRequested) {
       if (!workflowCatalogRetryUsed) {
         workflowCatalogRetryUsed = true;
@@ -4286,7 +4317,7 @@ async function _runTurn(
       && message.content.startsWith("[USER RESPONSE REQUIRED]"),
     );
 
-    if ((synthesisRequiredInHistory || calculatorSpent) && llmResponse.tool_calls.length > 0 && !forcedWorkflowRunThisIteration && !directiveDelegationRequested && !calculationRequested && !calculatorCalled) {
+    if ((synthesisRequiredInHistory || calculatorSpent) && llmResponse.tool_calls.length > 0 && !forcedWorkflowRunThisIteration && !directiveDelegationRequested && !calculationRequested && !calculatorCalled && !onlyShows) {
       // Fix 3: If the prior delegation was a partial/timeout whose surfaced
       // substance is below the usability floor (e.g. 900-char truncation
       // stub), the model's recovery delegation is the correct response —
@@ -4381,7 +4412,7 @@ async function _runTurn(
       }
     }
 
-    if (userResponseRequiredInHistory && llmResponse.tool_calls.length > 0 && !forcedWorkflowRunThisIteration) {
+    if (userResponseRequiredInHistory && llmResponse.tool_calls.length > 0 && !forcedWorkflowRunThisIteration && !onlyShows) {
       logAudit("guardrail_flagged", {
         type: "tool_calls_after_user_response_required",
         toolNames: llmResponse.tool_calls.map((toolCall) => toolCall.name),
@@ -4464,7 +4495,7 @@ async function _runTurn(
       // check does not ask it for a workflow on top: the agent has run by the time a tool-free
       // answer gets here (until then such an answer is replaced by the delegation itself). The
       // answer was rejected with an order to call run_workflow, and a model that obeyed ran the
-      // matched job after the agent the user had named (review of 6955e34, 2026-10-08).
+      // matched job after the agent the user had named (review of d5bc749, 2026-10-08).
       if (!releasedAfterRoutingNudge && workflowCatalogRequired && !workflowCatalogAttemptedThisTurn && directiveAgent === undefined) {
         if (!workflowCatalogRetryUsed) {
           workflowCatalogRetryUsed = true;
@@ -4692,7 +4723,7 @@ async function _runTurn(
         const ledger = ledgerOfTurn([
           { role: "user", content: userMessage },
           ...session.getHistory(),
-          ...messages.slice(1),
+          ...withoutWritten(messages.slice(1), session.getHistory()),
         ]);
         const figures = ledger.unaccounted(rawResponse);
         const connected = calculationServiceConnected();
@@ -4765,7 +4796,16 @@ async function _runTurn(
         && ungroundedDraftIsUnretrieved
         // The figures of a calculation look like a recited data sheet to a counter.
         && _turnCalculatorDelegations === 0
-        && looksLikeUnsourcedSpecificClaims(rawResponse);
+        // Specifics the user supplied in this conversation, and today's date, do not count: a note
+        // written from the user's own notes and dated today is not recited from memory (a SOAP note
+        // from "Fieber bis 38,5, RR 135/85" was rejected and drafted again: 23 s more for the same note).
+        && looksLikeUnsourcedSpecificClaims(rawResponse, suppliedSpecificsText([
+          ...session.getHistory()
+            .filter((message) => message.role === "user" && typeof message.content === "string")
+            .slice(-50)
+            .map((message) => message.content as string),
+          userMessage,
+        ]));
       let requiresUngroundedFactualResearch = structuralTierFired;
       // SEMANTIC tier (orchestration.semanticUngroundedFactualGuard, default off): the structural
       // counter is blind to prose/named-entity fabrication (a wrong operator or "how a particular real
@@ -4889,14 +4929,14 @@ async function _runTurn(
               + "Findings:\n" + recovery.evidence.slice(0, 6_000),
             );
             const candidate = synthesized ? sanitizeUserFacingAssistantResponse(synthesized, 0) : null;
-            autoResearchAnswer = candidate && candidate.trim().length >= 200
+            autoResearchAnswer = candidate && candidate.trim().length >= shortestAnswer(200)
               ? candidate
               : formatSourceSensitiveEvidenceBackstop(recovery.evidence);
             logAudit("guardrail_flagged", {
               type: "source_sensitive_auto_research_synthesized",
               evidenceItems: recovery.itemCount,
               evidenceLength: recovery.evidence.length,
-              synthesized: Boolean(candidate && candidate.trim().length >= 200),
+              synthesized: Boolean(candidate && candidate.trim().length >= shortestAnswer(200)),
             }, { sessionId: session.id, severity: "warn" });
           }
         }
@@ -5155,6 +5195,9 @@ async function _runTurn(
       _turnDelegationCount,
     );
 
+    // Beside a stage, a delegation that goes round in circles ends in the assistant's own sentence and
+    // not in the specialist's text (buildDelegationLoopResponse), at the same moment as in a chat.
+    let delegationLooped = false;
     for (const tc of llmResponse.tool_calls) {
       if (signal.aborted) break;
 
@@ -5210,7 +5253,8 @@ async function _runTurn(
         const limitMessage = `Error: Tool '${tc.name}' call limit (${perTurnToolLimit}) reached for this turn. Stop calling this tool and synthesize your findings or ask the user for the missing information directly.`;
         if (opts.onToolResult) opts.onToolResult(tc.id, tc.name, limitMessage);
 
-        if (tc.name === "delegate_to_agent") {
+        if (tc.name === "delegate_to_agent" && opts.stage) delegationLooped = true;
+        else if (tc.name === "delegate_to_agent") {
           const finalResponse = buildDelegationLoopResponse(session, _lastToolResultByName.get(tc.name) ?? "", "limit");
           persistAssistantTurnState(session, finalResponse, getTurnSwarmState());
 
@@ -5484,7 +5528,7 @@ async function _runTurn(
           tool: tc.name,
           success: true,
           outputChars: cachedToolCall.result.length,
-          metadata: cachedToolCall.metadata,
+          metadata: auditedMetadata(cachedToolCall.metadata),
           cachedResult: true,
           suspiciousReturn: false,
           intervention: null,
@@ -5583,7 +5627,7 @@ async function _runTurn(
           error: result.error,
           outputChars: result.output.length,
           durationMs: toolDurationMs,
-          metadata: result.metadata,
+          metadata: auditedMetadata(result.metadata),
           issueCode: intervention?.reasonCode,
           suspiciousReturn: result.success && Boolean(intervention),
           intervention,
@@ -5628,12 +5672,10 @@ async function _runTurn(
       if (tc.id === calculationDispatchId && result.success) {
         calculationReturned = stripDelegateRelayFrame(stripDelegatedRunRecord(result.output)) || undefined;
       }
-      if (result.success) {
-        for (const agent of workflowStepPipeline) {
-          if (delegationRanAgent(tc.name, result.metadata, agent)) workflowStepAgentsReturned.add(agent);
-        }
-        if (toolActsOutside(tc.name)) _turnActedOutside = true;
+      for (const agent of workflowStepAgentsReturnedBy(tc.name, result, workflowStepPipeline)) {
+        workflowStepAgentsReturned.add(agent);
       }
+      if (result.success && toolActsOutside(tc.name)) _turnActedOutside = true;
 
       // execute_plan delegates from INSIDE one tool call, so the loop above never sees those
       // delegations and the turn ended believing it had orchestrated nothing: the shared-facts
@@ -5749,7 +5791,8 @@ async function _runTurn(
         && (result.metadata as { reused?: unknown } | undefined)?.reused === true
       ) {
         _turnReusedDelegationCount += 1;
-        if (_turnReusedDelegationCount >= REUSED_DELEGATION_LOOP_THRESHOLD) {
+        if (_turnReusedDelegationCount >= REUSED_DELEGATION_LOOP_THRESHOLD && opts.stage) delegationLooped = true;
+        else if (_turnReusedDelegationCount >= REUSED_DELEGATION_LOOP_THRESHOLD) {
           logAudit(
             "tool_call_completed",
             {
@@ -5825,7 +5868,8 @@ async function _runTurn(
             { sessionId: session.id, severity: "warn" },
           );
 
-          if (tc.name === "delegate_to_agent") {
+          if (tc.name === "delegate_to_agent" && opts.stage) delegationLooped = true;
+          else if (tc.name === "delegate_to_agent") {
             const finalResponse = buildDelegationLoopResponse(session, result.output, "identical-output");
             persistAssistantTurnState(session, finalResponse, getTurnSwarmState());
 
@@ -5996,7 +6040,19 @@ async function _runTurn(
     // When orchestration returns grounded evidence, inject a strong nudge
     // telling the model to synthesize NOW instead of re-delegating for the same data.
     {
-      const classifiedDisposition = classifyPostOrchestrationDisposition(toolResultMessages);
+      // A step's turn with agents its task names still due is not stopped for the user by a delegated
+      // report's wording ("please confirm", "clarify", "which one"): the next agent is due all the same,
+      // and a turn that needs the user asks with ask_user. Such a report refused the model its next
+      // delegation, so the agents after it never ran. With no agent left, the cue counts as before.
+      const stepAgentsDue = (getConfig().orchestration?.planDrivenContinuation ?? false) && remainingWorkflowStepAgents({
+        pipeline: workflowStepPipeline,
+        returned: workflowStepAgentsReturned,
+        executedDelegations: _turnDelegationCount + (workflowRunCompletedThisTurn ? 1 : 0),
+        delegationCap: getConfig().orchestration?.perTurnCaps?.["delegate_to_agent"] ?? 5,
+        lastDelegationSucceeded: maskedDelegatedRuns.length === 0,
+      }).length > 0;
+      const dispositionOptions = { userCues: !stepAgentsDue };
+      const classifiedDisposition = classifyPostOrchestrationDisposition(toolResultMessages, dispositionOptions);
       // A plan step or a workflow step whose run masked figures is recorded as failed, so nothing
       // builds on it (tools/plan-executor.ts, tools/workflow-catalog.ts), and the plan reads as a
       // failure here. What the turn owes the user then is the honest account a masked
@@ -6010,6 +6066,7 @@ async function _runTurn(
         && maskedDelegatedRuns.length > 0
         && classifyPostOrchestrationDisposition(
           toolResultMessages.filter((message) => !failureIsOnlyMaskedRuns(message.metadata ?? {})),
+          dispositionOptions,
         ) !== "failure"
         ? "synthesize"
         : classifiedDisposition;
@@ -6067,7 +6124,7 @@ async function _runTurn(
             lastDelegationSucceeded,
             enabled: true,
           });
-          if (planDecision.continue && continuationPlan) {
+          if (planDecision.continue && continuationPlan && !delegationLooped) {
             logAudit("guardrail_flagged", {
               type: "plan_driven_continuation",
               done: planDecision.done,
@@ -6137,8 +6194,10 @@ async function _runTurn(
           }, { sessionId: session.id, channel: session.channel, severity: "warn" });
         }
         // Nor the calculator's table: it returns figures, and the request may be more than those (an
-        // explanation, advice, the rest of a draft it was asked to check).
+        // explanation, advice, the rest of a draft it was asked to check). Nor anything where there is a
+        // stage: what the specialist found is shown there, and the answer is a sentence beside it.
         const relayCandidate = (getConfig().orchestration?.relaySingleDeliverable ?? true) && !turnNeedsUnbuiltAppArtifact && !onlyCalculated
+          && !besideStage()
           ? extractSingleRelayableDeliverable(toolResultMessages, _turnDelegationCount)
           : null;
         // A turn the user directed to an agent (`--agent`) is not answered by another agent's
@@ -6348,6 +6407,12 @@ async function _runTurn(
       continue;
     }
 
+    if (delegationLooped) {
+      terminalFinishReason = "delegate_loop_terminated";
+      _forcedSynthesisFired = true;
+      break;
+    }
+
     // ── All-blocked iteration guard ────────────────────────────────────────
     // If every tool call in this iteration was blocked (per-turn limit, not-allowed,
     // or parse error) the model is stuck — force synthesis after N such iterations.
@@ -6357,6 +6422,7 @@ async function _runTurn(
         return !txt.startsWith("Error:") && !txt.includes("blocked by security policy") && !txt.includes("call limit");
       });
       if (executed.length === 0 && toolResultMessages.length > 0) {
+        _onlyShowsBlocked = onlyShows && (_onlyShowsBlocked || _consecutiveFullyBlockedIterations === 0);
         _consecutiveFullyBlockedIterations++;
       } else {
         _consecutiveFullyBlockedIterations = 0;
@@ -6367,6 +6433,12 @@ async function _runTurn(
           consecutiveBlockedIterations: _consecutiveFullyBlockedIterations,
           iterations: iterationCount,
         }, { sessionId: session.id, severity: "warn" });
+        if (_onlyShowsBlocked) {
+          terminalFinishReason = STAGE_FULL;
+          terminalSynthesisInstruction = STAGE_FULL_INSTRUCTION;
+          _forcedSynthesisFired = true;
+          break;
+        }
         if (workflowStepStartBackstop("all_tool_calls_blocked")) continue;
         terminalFinishReason = "all_tool_calls_blocked";
         terminalSynthesisInstruction =
@@ -6491,6 +6563,10 @@ async function _runTurn(
   // Exceeded max iterations (or iteration-level loop) — force a synthesis response from the LLM
   opts.onStatus?.({ phase: "synthesizing", message: localizedFixedText(TURN_STATUS.finalSynthesis), iteration: iterationCount });
   const terminalDelegateEvidence = findRecentDelegateEvidence(session.getHistory(), { scopeToCurrentTurn: true });
+  // "NOTHING was created or changed" is no longer known once a specialist or a workflow has run.
+  if (opts.stage && terminalFinishReason === "all_tool_calls_blocked" && (_turnDelegationCount > 0 || workflowRunCompletedThisTurn)) {
+    terminalSynthesisInstruction = limitTerminalSynthesisInstruction;
+  }
   const terminalSharedFactsEvidence = await getSharedFactsEvidenceForFinalSynthesis(session.id);
   const terminalEvidenceBackstop = chooseBetterRecoveryEvidence(
     terminalDelegateEvidence,
@@ -6502,7 +6578,7 @@ async function _runTurn(
   // it, as the reply instead (audit 2445da2e).
   const terminalEvidenceAnswers = !(terminalFinishReason === "synthesis_required_tool_call_rejected" && terminalInstructionNamesAttachedFiles)
     && shouldBypassTerminalSynthesisWithEvidence(terminalFinishReason, terminalEvidenceBackstop);
-  const bypassTerminalSynthesis = terminalEvidenceAnswers && !endedWithoutCalculation && !SYNTHESIS_FIRST_GIVE_UP_REASONS.has(terminalFinishReason);
+  const bypassTerminalSynthesis = terminalEvidenceAnswers && !endedWithoutCalculation && !besideStage() && !SYNTHESIS_FIRST_GIVE_UP_REASONS.has(terminalFinishReason);
   let synthesized = loopBrakeRerouteAnswer ?? (bypassTerminalSynthesis
     ? null
     : await forceSynthesis(
@@ -6567,9 +6643,7 @@ async function _runTurn(
   // preamble before it becomes the final answer. The same evidence is the fallback of a synthesis
   // asked first (SYNTHESIS_FIRST_GIVE_UP_REASONS) that brought no answer.
   const fallbackMsg = (terminalEvidenceAnswers && terminalEvidenceBackstop)
-    ? (looksLikeRawSharedFactsDump(terminalEvidenceBackstop.evidence)
-        ? buildRecoveryEvidenceUserMessage(terminalEvidenceBackstop.evidence)
-        : terminalEvidenceBackstop.evidence)
+    ? formatRecoveryEvidenceForFinalUser(terminalEvidenceBackstop.evidence)
     : terminalFinishReason === "max_tool_iterations" || LOOP_BRAKE_FINISH_REASONS.includes(terminalFinishReason)
       ? "I've gathered partial results but reached the tool-call limit. Please review the tool outputs above for details."
       : resolveEmptyAssistantResponseFallback("", "", session);
@@ -6656,9 +6730,8 @@ async function _runTurn(
     }, { sessionId: session.id, severity: "warn" });
   }
   const evidenceForUserDisplay = terminalEvidenceBackstop
-    && looksLikeRawSharedFactsDump(terminalEvidenceBackstop.evidence)
-    ? buildRecoveryEvidenceUserMessage(terminalEvidenceBackstop.evidence)
-    : terminalEvidenceBackstop?.evidence;
+    ? formatRecoveryEvidenceForFinalUser(terminalEvidenceBackstop.evidence)
+    : undefined;
   const finalCandidate = useEvidenceOverSynthesis && evidenceForUserDisplay
     ? evidenceForUserDisplay
     : useSuppressedTextOverSynthesis && lastSuppressedAssistantText !== null
@@ -6704,8 +6777,9 @@ async function _runTurn(
     // do NOT land in the parent's shared-facts store (audit 9b5196ad: bestAutoMatchScore 0.25
     // → ephemeral → terminalSharedFactsEvidence empty → the build gate was starved and the app
     // never got built), yet the facts ARE in the assembled answer. Build from that.
-    const buildContext = curatedForBuild
-      ?? (evidenceBackstopMsg && !looksLikeRawToolEvidenceDump(evidenceBackstopMsg) ? evidenceBackstopMsg : "");
+    // Beside a stage the answer is one sentence: there the evidence itself.
+    const assembled = besideStage() ? terminalEvidenceBackstop?.evidence : evidenceBackstopMsg;
+    const buildContext = curatedForBuild ?? (assembled && !looksLikeRawToolEvidenceDump(assembled) ? assembled : "");
     const hasResearchBackedFacts = !!curatedForBuild && (terminalSharedFactsEvidence?.itemCount ?? 0) >= 3;
     // An interactive/served APP MUST end as a real file. Build it whenever we have ANY non-dump
     // context to build from — do NOT require curated shared facts (gated by finalResponseQaGate).
@@ -6960,13 +7034,15 @@ export async function forceSynthesis(
     // The person hears how this answer opens, as they would hear the loop's own.
     const spokenGuidance = spokenTurnGuidance(currentRequestContext()?.spoken);
     const spokenLine = spokenGuidance ? ` ${spokenGuidance}` : "";
+    const stageAnswer = stageAnswerGuidance(currentRequestContext()?.stage);
+    const stageLine = stageAnswer ? ` ${stageAnswer}` : "";
     // Inject a synthesize-now user message (not stored in permanent history)
     const messages: LLMMessage[] = [
       { role: "system", content: synthSystemPrompt },
       { role: "system", content: buildTemporalContextPrompt() },
       ...(sharedFindingsPrompt ? [{ role: "system" as const, content: sharedFindingsPrompt }] : []),
       ...(options.history ?? session.getCollapsedHistory()),
-      { role: "user", content: `[SYSTEM INSTRUCTION — RESPOND NOW]: ${instruction} Before drafting, verify every assumption against the tool results and shared findings in this conversation. If a claim is not supported there, omit it or mark it unverified.${languageLine}${spokenLine}` },
+      { role: "user", content: `[SYSTEM INSTRUCTION — RESPOND NOW]: ${instruction} Before drafting, verify every assumption against the tool results and shared findings in this conversation. If a claim is not supported there, omit it or mark it unverified.${languageLine}${spokenLine}${stageLine}` },
     ];
 
     // No hard timeout on the synthesis call — the provider (LMStudio / API)
@@ -7150,10 +7226,13 @@ async function runQaDeliveryGate(
   // last verdict came from elsewhere (a probe, the tool judge), which a quote cannot answer.
   type ProseVerdictInput = { disputedEvidenceBlock: string; turnRecordBlock: string; sourceBlock: string };
   let lastProseVerdict: ProseVerdictInput | null = null;
+  // The answer as the person gets it, with what stands beside it on a stage (agent/stage.ts).
+  const asShown = (current: string): string => currentRequestContext()?.stage?.withShown(current) ?? current;
+
   const proseVerdict = async (current: string, crit: string[], input: ProseVerdictInput, contestBlock?: string): Promise<QaVerdict> => {
     const instruction = buildQaVerdictInstruction({
       criteria: crit,
-      answer: current,
+      answer: asShown(current),
       requireEvidence: effectiveRequireEvidence,
       ...input,
       ...(contestBlock ? { contestBlock } : {}),
@@ -7218,7 +7297,7 @@ async function runQaDeliveryGate(
     if (toolJudgeRefs.length > 0) {
       artifactProbeCount = toolJudgeRefs.length;
       try {
-        const verdict = await toolJudgeCheck(current, turnRecordBlock ? [...crit, turnRecordBlock.trim()] : crit, toolJudgeRefs);
+        const verdict = await toolJudgeCheck(asShown(current), turnRecordBlock ? [...crit, turnRecordBlock.trim()] : crit, toolJudgeRefs);
         artifactProbeStatus = resolveQaVerdictStatus(verdict);
         return verdict;
       } catch (err) {
@@ -7278,7 +7357,7 @@ async function runQaDeliveryGate(
         const resp = await timedQaModelCall(() => runWithCallAttribution({ callSite: "qa", agentName: "qa_contest" }, () =>
           provider.complete([
             { role: "system", content: QA_CONTEST_SYSTEM_PROMPT },
-            { role: "user", content: buildQaContestInstruction({ answer: current, flaws, sourceBlock: judged.sourceBlock }) },
+            { role: "user", content: buildQaContestInstruction({ answer: asShown(current), flaws, sourceBlock: judged.sourceBlock }) },
           ], [], abort.signal, qaVerdictCallOptions())));
         reply = resp.content ?? "";
       } finally {
@@ -7288,7 +7367,7 @@ async function runQaDeliveryGate(
       const { quotes, conceded } = parseQaContestReply(reply);
       if (quotes.length === 0) return { outcome: conceded ? "conceded" : "no_reply" };
       // Only what the reviewer could read: the answer and the source, without the source's instructions.
-      const located = locateQaContestQuotes(quotes, { answer: current, source: quotableQaSource(judged.sourceBlock) });
+      const located = locateQaContestQuotes(quotes, { answer: asShown(current), source: quotableQaSource(judged.sourceBlock) });
       if (!located) return { outcome: "unquotable" };
       if (signal.aborted) return { outcome: "no_reply" };
       const verdict = await proseVerdict(current, crit, judged, buildQaContestBlock(flaws, located));
@@ -7462,6 +7541,11 @@ async function runDeliverableConsistencyGate(
  *
  * Only `completed` and `partial` tasks are carried forward. `failed`, `running`,
  * `pending`, and `blocked` tasks are dropped so they can be re-attempted cleanly.
+ *
+ * After a turn that used a tool a person has to approve (asked for or approved beforehand: `sql_query`
+ * is one, too, and then costs a second look), the tasks are carried without their signatures, so none answers for a new one (tools/sub-agent.ts findReusableSwarmTask, which reads the
+ * start of a task alone). What was sent or declined then is no result of today's request: "send it"
+ * asked again, or with a changed text, was answered with the "Sent" of the time before.
  */
 function loadPreviousTurnSwarmTasks(history: readonly SessionHistoryMessage[]): SwarmState["tasks"] {
   for (let i = history.length - 1; i >= 0; i--) {
@@ -7478,7 +7562,10 @@ function loadPreviousTurnSwarmTasks(history: readonly SessionHistoryMessage[]): 
       }
     }
     // Only return if there is something worth carrying forward
-    if (Object.keys(carried).length > 0) return carried;
+    if (Object.keys(carried).length === 0) continue;
+    const acted = Object.values(prev.tasks).some((task) => task.attempts?.some((attempt) => attempt.toolNames?.some(requiresApproval)));
+    if (acted) for (const [id, task] of Object.entries(carried)) carried[id] = { ...task, signature: undefined };
+    return carried;
   }
   return {};
 }

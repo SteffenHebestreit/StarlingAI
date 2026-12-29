@@ -95,7 +95,7 @@ export function createCronJob(
 export function removeCronJob(id: string): boolean {
   const job = _jobs.get(id);
   if (!job) return false;
-  job.cron.stop();
+  void job.cron.stop();
   _jobs.delete(id);
   log.info({ id, label: job.label }, "cron job removed");
   return true;
@@ -109,7 +109,7 @@ export function listCronJobs(): ScheduledJob[] {
 /** Stop all cron jobs (e.g. on shutdown). */
 export function stopAllCronJobs(): void {
   for (const job of _jobs.values()) {
-    job.cron.stop();
+    void job.cron.stop();
   }
   _jobs.clear();
   log.info("all cron jobs stopped");

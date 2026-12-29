@@ -14,6 +14,9 @@ coverage/
 
 # Runtime secrets and credentials
 starlingai.json
+# The object store's generated key: the setup wizard writes it here and names the file in .env
+# (SAI_SEAWEEDFS_S3_CONFIG_FILE) for compose to bind; the tracked s3-config.json keeps the dev default.
+docker/seaweedfs/*.local.json
 config/mail/accounts.json
 # Overlay accounts the running mail-service re-reads (e.g. the e2e eval mailbox that
 # `pnpm e2e:env up` drops here) — same status as accounts.json.

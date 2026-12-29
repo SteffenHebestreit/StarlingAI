@@ -54,9 +54,14 @@ export const COMFYUI_NOT_CONFIGURED =
   + "tell them and do not try to reach it another way. A picture or video they asked for without naming ComfyUI "
   + "is made with generate_image or generate_video, and the answer does not mention ComfyUI.";
 
-function url(endpoint: ComfyUiEndpoint, path: string, query?: Record<string, string>): string {
-  const base = endpoint.baseUrl.endsWith("/") ? endpoint.baseUrl : `${endpoint.baseUrl}/`;
-  const target = new URL(path.replace(/^\//, ""), base);
+/**
+ * Where ComfyUI answers `path`: its API under /api (without the prefix the routes are deprecated since
+ * 0.50 and will be removed), the official templates, which are plain files, at /templates.
+ */
+export function comfyUiUrl(baseUrl: string, path: string, query?: Record<string, string>): string {
+  const base = new URL(baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
+  const prefixed = path.startsWith("/templates/") || base.pathname.endsWith("/api/") ? path : `/api${path}`;
+  const target = new URL(prefixed.slice(1), base);
   for (const [key, value] of Object.entries(query ?? {})) target.searchParams.set(key, value);
   return target.toString();
 }
@@ -64,7 +69,7 @@ function url(endpoint: ComfyUiEndpoint, path: string, query?: Record<string, str
 async function request(endpoint: ComfyUiEndpoint, path: string, init: RequestInit & { query?: Record<string, string> } = {}, timeoutMs = 30_000): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const target = url(endpoint, path, init.query);
+  const target = comfyUiUrl(endpoint.baseUrl, path, init.query);
   // Workflows carry prompts and images: ComfyUI gets them only where the model-endpoint policies allow it
   // (providers/endpoint-policy.ts, purpose "image"); refused, nothing is sent and the caller fails.
   assertModelEndpointAllowed({ purpose: "image", baseUrl: endpoint.baseUrl });
@@ -208,7 +213,7 @@ async function shippedTemplates(endpoint: ComfyUiEndpoint): Promise<Array<{ modu
 }
 
 async function readShippedTemplate(endpoint: ComfyUiEndpoint, module: string, name: string): Promise<unknown> {
-  return json<unknown>(await request(endpoint, `/api/workflow_templates/${encodeURIComponent(module)}/${name}.json`), `Reading template ${name} failed`);
+  return json<unknown>(await request(endpoint, `/workflow_templates/${encodeURIComponent(module)}/${name}.json`), `Reading template ${name} failed`);
 }
 
 /** Node types the editor draws but the server never runs. */

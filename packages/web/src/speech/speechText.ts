@@ -381,17 +381,50 @@ function opensLayout(line: string, next: string | undefined): boolean {
     || /^(\*\*|__)(?:(?!\1).)*[^.!?…]\1:?$/.test(line);
 }
 
+/** A check's note after an answer (core agent/citation-honesty.ts noteAfter): what it says first is a sentence in bold. */
+const CHECK_NOTE = /^⚠\uFE0F?\s*\*\*([^\n]+?[.!?])\*\*/u;
+
+/** What a note says first. A word or two in bold ("**Achtung!**", which is the assistant's own) says nothing without the sentence after it. */
+function saidOfNote(note: string): string {
+  const lead = toSpeakableText(CHECK_NOTE.exec(note)![1]!);
+  return lead.split(/\s+/).length > 2 ? lead : leadSentences(toSpeakableText(note));
+}
+
+/** An answer without the notes that end it, and those notes. */
+function withoutNotes(markdown: string): { answer: string; notes: string[] } {
+  const paragraphs = markdown.replace(/\r\n?/g, "\n").trim().split(/\n{2,}/);
+  let from = paragraphs.length;
+  while (from > 0 && CHECK_NOTE.test(paragraphs[from - 1]!.trim())) from -= 1;
+  return { answer: paragraphs.slice(0, from).join("\n\n"), notes: paragraphs.slice(from).map((note) => note.trim()) };
+}
+
 /**
  * The opening of an answer as it is read aloud: the paragraphs before its first heading, list,
  * table, code block or rule, up to a few sentences. Empty when the answer opens with one of those.
  * `rest` says that the screen shows more than is read.
+ *
+ * `notes`: for a caption (pages/Stage.vue), which is all a person sees or hears of an answer at first. What a
+ * check noted at the end of it follows, in its first sentence, unless all of it is short enough. `onlyNotes`:
+ * the answer itself opens with nothing to say. In a chat the note stands above the answer, and a warning at
+ * its end is the assistant's own.
  */
 export function spokenOpening(
   markdown: string,
-  limits: { maxChars?: number; maxSentences?: number } = {},
-): { text: string; rest: boolean } {
-  const maxChars = limits.maxChars ?? 420;
-  const maxSentences = limits.maxSentences ?? 4;
+  limits: { maxChars?: number; maxSentences?: number; notes?: boolean } = {},
+): { text: string; rest: boolean; onlyNotes?: true } {
+  const whole = openingOf(markdown, limits.maxChars ?? 420, limits.maxSentences ?? 4);
+  const { answer, notes } = limits.notes && whole.rest ? withoutNotes(markdown) : { answer: markdown, notes: [] };
+  if (notes.length === 0) return whole;
+  const said = notes.map(saidOfNote).join(" ");
+  const opening = openingOf(answer, Math.max(1, (limits.maxChars ?? 420) - said.length), Math.max(1, (limits.maxSentences ?? 4) - notes.length));
+  return {
+    text: [opening.text, said].filter(Boolean).join(" "),
+    rest: opening.rest || notes.some((note) => note.replace(CHECK_NOTE, "").trim() !== ""),
+    ...(!opening.text && answer.trim() ? { onlyNotes: true } : {}),
+  };
+}
+
+function openingOf(markdown: string, maxChars: number, maxSentences: number): { text: string; rest: boolean } {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n").map((line) => line.trim());
   const stop = lines.findIndex((line, index) => opensLayout(line, lines[index + 1]));
   const prose = stop < 0 ? lines : lines.slice(0, stop);

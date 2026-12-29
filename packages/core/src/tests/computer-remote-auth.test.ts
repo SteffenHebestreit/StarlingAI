@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { desEncryptBlock } from "../agent/computer-adapters/des.js";
 import { RemoteBridgeComputerAdapter, createRemoteBridgeTarget } from "../agent/computer-adapters/remote-bridge.js";
+import { RemoteNodeComputerAdapter } from "../agent/computer-adapters/remote-node.js";
 
 /**
  * Computer use on the bundled VNC desktop failed at three places in a row, each enough on its
  * own: the gateway sent the remote-access token as the text "$SAI_COMPUTER_REMOTE_TOKEN" (401),
- * Node 22's OpenSSL 3 refused DES for the VNC password answer, and the desktop wrote a password
+ * Node's OpenSSL 3 refused DES for the VNC password answer, and the desktop wrote a password
  * file nobody's password matched (fixed in docker/computer-desktop, checked by logging in).
  */
 describe("DES for the VNC password answer", () => {
@@ -56,4 +57,35 @@ describe("the remote-access bridge's token", () => {
     await health("plain-token");
     expect(seen).toEqual([null, "Bearer plain-token"]);
   });
+});
+
+describe("a computer that does not answer", () => {
+  const session = { id: "session-silent" } as never;
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("is named with the time limit it let pass, not as an aborted operation", async () => {
+    vi.stubGlobal("fetch", vi.fn((_url: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
+      init!.signal!.addEventListener("abort", () => reject(new DOMException("This operation was aborted", "AbortError")));
+    })));
+    const bridge = new RemoteBridgeComputerAdapter(
+      { baseUrl: "http://computer-remote:8890", timeoutMs: 20, label: "Remote access" } as never,
+      createRemoteBridgeTarget("remote_rdp", { host: "192.0.2.44", port: 3389 } as never),
+    );
+    const node = new RemoteNodeComputerAdapter({ baseUrl: "http://192.0.2.45:8877", timeoutMs: 20, label: "Lab workstation" } as never);
+    // The service says itself, and sooner, that it could not reach the computer.
+    await expect(bridge.initialize(session)).rejects.toMatchObject({ unreachable: false, message: expect.stringContaining("Remote access timed out: no answer for 192.0.2.44 within 0.02 seconds") });
+    await expect(node.initialize(session)).rejects.toMatchObject({ code: "ETIMEDOUT", message: "Lab workstation timed out: no answer within 0.02 seconds" });
+  });
+
+  it("keeps the error of a call that failed before the time limit", async () => {
+    const failure = new TypeError("fetch failed");
+    vi.stubGlobal("fetch", vi.fn(async () => { throw failure; }));
+    const node = new RemoteNodeComputerAdapter({ baseUrl: "http://192.0.2.45:8877", timeoutMs: 1000, label: "Lab workstation" } as never);
+    await expect(node.initialize(session)).rejects.toBe(failure);
+  });
+
 });

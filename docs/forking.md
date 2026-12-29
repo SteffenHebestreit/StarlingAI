@@ -651,6 +651,13 @@ connect it via configuration:
 - **MCP server**: expose tools; register under `mcp.servers` in config.
 - **A2A peer**: expose a whole agent (agent-card discovery, `tasks/send`);
   register under `a2a.peers`.
+- **The shipped Docker files** name images, networks and the project after
+  StarlingAI, and a renamed fork runs with them as they are. `sai start` reads the
+  names from Compose, so an overlay can give the images and the project others.
+  Two stacks on one computer still share the networks `starlingai-public`,
+  `starlingai-app` and `starlingai-browser`, whose names `docker-compose.yml` fixes.
+  Give the last two others in the gateway (`SAI_APP_NETWORK`) and in
+  `config/tooling/10-platform.jsonc` as well.
 - **docker-compose overlay**: add `docker-compose.<name>.yml` next to the
   base file; never edit the base compose files. `docker-compose.override.yml`
   is the one overlay `sai start`, `sai stop` and the one-click launchers load

@@ -91,6 +91,15 @@ function detectDialect(connectionString: string): "postgres" | "mysql" | null {
   return null;
 }
 
+interface SqlResult {
+  columns: string[];
+  rows: Record<string, unknown>[];
+  rowCount: number;
+  durationMs: number;
+  /** Rows that statements without a result set changed (INSERT, UPDATE, DDL …); absent where there was none. */
+  changed?: number;
+}
+
 /** Serialise result rows to a compact table string for the agent. */
 function rowsToText(
   columns: string[],
@@ -121,12 +130,14 @@ function rowsToText(
 
 // ─── PostgreSQL executor ────────────────────────────────────────────────────
 
+type ArrayResult = import("pg").QueryArrayResult;
+
 async function runPostgres(
   connectionString: string,
   sql: string,
   params: unknown[],
   maxRows: number,
-): Promise<{ columns: string[]; rows: Record<string, unknown>[]; rowCount: number; durationMs: number }> {
+): Promise<SqlResult> {
   const { default: pg } = await import("pg");
   const { Pool } = pg;
 
@@ -141,13 +152,20 @@ async function runPostgres(
 
   try {
     const t0 = Date.now();
-    const result = await pool.query({
+    const answered: ArrayResult | ArrayResult[] = await pool.query({
       text: sql,
       values: params,
       rowMode: "array",
     });
     const durationMs = Date.now() - t0;
 
+    // A text with several statements gets one result for each. Read as one it threw, and the agent was told
+    // that writes had failed which the database had carried out.
+    const results: ArrayResult[] = Array.isArray(answered) ? answered : [answered];
+    const writes = results.filter((each) => each.fields.length === 0);
+    const changed = writes.length > 0 ? { changed: writes.reduce((sum, each) => sum + (each.rowCount ?? 0), 0) } : {};
+    const result = results.filter((each) => each.fields.length > 0).at(-1);
+    if (!result) return { columns: [], rows: [], rowCount: 0, durationMs, ...changed };
     const columns: string[] = result.fields.map((f) => f.name);
     const rawRows: unknown[][] = (result.rows as unknown[][]);
     const slicedRows = rawRows.slice(0, maxRows);
@@ -157,7 +175,7 @@ async function runPostgres(
       return record;
     });
 
-    return { columns, rows, rowCount: rawRows.length, durationMs };
+    return { columns, rows, rowCount: rawRows.length, durationMs, ...changed };
   } finally {
     await pool.end();
   }
@@ -170,7 +188,7 @@ async function runMysql(
   sql: string,
   params: unknown[],
   maxRows: number,
-): Promise<{ columns: string[]; rows: Record<string, unknown>[]; rowCount: number; durationMs: number }> {
+): Promise<SqlResult> {
   const mysql2 = await import("mysql2/promise");
 
   // mysql2 only understands the mysql:// scheme — normalise mariadb:// before connecting.
@@ -188,12 +206,21 @@ async function runMysql(
     const [rawRows, rawFields] = await conn.execute(sql, params as any);
     const durationMs = Date.now() - t0;
 
-    const fieldsMeta = rawFields as Array<{ name: string }>;
-    const columns = fieldsMeta.map((f) => f.name);
-    const allRows = rawRows as Record<string, unknown>[];
+    // A statement without a result set answers with a header and no fields, and a CALL with a list: its result
+    // sets, then a header. Read as rows both threw, and the agent was told that a write had failed which the
+    // database had carried out.
+    const several = Array.isArray(rawFields) && rawFields.some((each) => each === undefined || Array.isArray(each));
+    const answers = (several ? rawRows : [rawRows]) as Array<Record<string, unknown>[] | { affectedRows: number }>;
+    const fields = (several ? rawFields : [rawFields]) as Array<Array<{ name: string }> | undefined>;
+    const headers = answers.filter((each): each is { affectedRows: number } => !Array.isArray(each));
+    const changed = headers.length > 0 ? { changed: headers.reduce((sum, each) => sum + each.affectedRows, 0) } : {};
+    const last = answers.map((each) => Array.isArray(each)).lastIndexOf(true);
+    if (last === -1) return { columns: [], rows: [], rowCount: 0, durationMs, ...changed };
+    const columns = (fields[last] ?? []).map((f) => f.name);
+    const allRows = answers[last] as Record<string, unknown>[];
     const slicedRows = allRows.slice(0, maxRows);
 
-    return { columns, rows: slicedRows, rowCount: allRows.length, durationMs };
+    return { columns, rows: slicedRows, rowCount: allRows.length, durationMs, ...changed };
   } finally {
     await conn.end();
   }
@@ -266,7 +293,7 @@ registerTool({
     log.info({ dialect, sessionId: _ctx.sessionId }, "sql_query executing");
 
     try {
-      let result: { columns: string[]; rows: Record<string, unknown>[]; rowCount: number; durationMs: number };
+      let result: SqlResult;
 
       if (dialect === "postgres") {
         result = await runPostgres(connectionString, sqlText, params, maxRows);
@@ -276,9 +303,10 @@ registerTool({
 
       const capped = result.rowCount > maxRows;
       const slicedRows = result.rows.slice(0, maxRows);
-      const tableText = rowsToText(result.columns, slicedRows, result.rowCount, capped);
-
-      let output = tableText;
+      let output = [
+        ...(result.changed === undefined ? [] : [`Statement executed; ${result.changed} row(s) changed.`]),
+        ...(result.changed === undefined || result.columns.length > 0 ? [rowsToText(result.columns, slicedRows, result.rowCount, capped)] : []),
+      ].join("\n\n");
       if (output.length > MAX_OUTPUT_CHARS) {
         output = output.slice(0, MAX_OUTPUT_CHARS) + `\n\n[Output truncated at ${MAX_OUTPUT_CHARS} chars]`;
       }
@@ -291,12 +319,17 @@ registerTool({
           columns: result.columns,
           rowCount: result.rowCount,
           rowsReturned: slicedRows.length,
+          ...(result.changed === undefined ? {} : { rowsChanged: result.changed }),
           capped,
           durationMs: result.durationMs,
         },
       };
     } catch (err) {
       log.error({ err, dialect }, "sql_query failed");
+      // The driver names an option of its own (new in mysql2 3.27); here it is a part of the connection's URL.
+      if ((err as { code?: unknown }).code === "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED") {
+        return fail(`SQL query failed: the database '${rawConnection}' wants its password over TLS, and the connection has none. An administrator adds ?ssl={"rejectUnauthorized":true} to its URL, or ?allowPublicKeyRetrieval=true where the network between is trusted.`);
+      }
       // Drivers sometimes embed the connection URL (with credentials) in error messages — strip it.
       const sanitised = String(err).replace(/(postgres(?:ql)?|mysql|mariadb):\/\/[^\s'"]+/gi, "$1://[redacted]");
       return fail(`SQL query failed: ${sanitised}`);

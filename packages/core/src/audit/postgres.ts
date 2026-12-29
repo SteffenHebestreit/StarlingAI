@@ -1,12 +1,32 @@
 import pg from "pg";
 import type { AuditEvent } from "./schema.js";
 import { childLogger } from "../logger.js";
-import { registerPostgresSink } from "./logger.js";
+import { flushAuditLog, registerPostgresSink } from "./logger.js";
 
 const log = childLogger("audit:postgres");
 const { Pool } = pg;
 
 let _pool: pg.Pool | null = null;
+
+/** How long a close waits for the pool's end once its rows are settled: a connection whose insert never ends holds it. */
+const POOL_END_GRACE_MS = 1_000;
+
+/**
+ * Closes the Postgres sink (shutdown, tests): the rows of the lines logged so far are stored first,
+ * within flushAuditLog's bound, then the pool ends. A line logged after that is in the log file alone.
+ * Never throws.
+ */
+export async function closePostgresAudit(options: { timeoutMs?: number } = {}): Promise<void> {
+  await flushAuditLog(options);
+  const pool = _pool;
+  if (!pool) return;
+  _pool = null;
+  registerPostgresSink(null);
+  const ended = pool.end().catch((err: unknown) => log.warn({ err }, "The Postgres audit pool did not end cleanly"));
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([ended, new Promise<void>((resolve) => { timer = setTimeout(resolve, POOL_END_GRACE_MS); })]);
+  clearTimeout(timer);
+}
 
 export async function initPostgresAudit(): Promise<void> {
   const url = process.env["DATABASE_URL"];

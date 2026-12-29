@@ -54,6 +54,12 @@ describe("what setup writes belongs to the owner of the folder (scripts/folder-o
     expect(handedOver(files, undefined, ".env")).toEqual({ ".env": "1000:1001", [PRODUCT.stateDirName]: "1000:1001", [state("dashboard-token.txt")]: "1000:1001" });
   });
 
+  // Written for its owner alone: left root's, whoever owns the folder can neither read nor change it.
+  it("hands over the object store's key file", () => {
+    const keyFile = join("docker", "seaweedfs", "s3-config.local.json");
+    expect(handedOver({ [keyFile]: "0:0" })).toEqual({ [keyFile]: "1000:1001" });
+  });
+
   // Setup run once more gave an .env back to root that its owner had just taken over, and one with a
   // group of its own to everybody in the folder's group.
   it("leaves alone what somebody gave to another owner, and a link, and keeps a file's group", () => {
@@ -90,13 +96,13 @@ describe("what setup writes belongs to the owner of the folder (scripts/folder-o
     );
     const handed = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as unknown);
     expect(handed).toEqual(
-      [".env", PRODUCT.configFileName, PRODUCT.stateDirName, state("dashboard-token.txt")].map((file) => [join(dir, file), 1000, 1001]),
+      [".env", join("workspace", "agents", "01-setup.local.jsonc"), PRODUCT.stateDirName, state("dashboard-token.txt")].map((file) => [join(dir, file), 1000, 1001]),
     );
   });
 
   it("is done by start.sh for the .env of an older setup, before it reads the file", () => {
     const launcher = readFileSync(join(ROOT, "start.sh"), "utf8").replace(/\r\n/g, "\n");
-    const heal = launcher.indexOf("if [ ! -r .env ]; then\n  docker run --rm -v \"$PWD:/work\" -w /work node:22-alpine node scripts/folder-owner.mjs\nfi\n");
+    const heal = launcher.indexOf("if [ ! -r .env ]; then\n  docker run --rm -v \"$PWD:/work\" -w /work node:26-alpine node scripts/folder-owner.mjs\nfi\n");
     expect(heal).toBeGreaterThan(launcher.indexOf("node scripts/setup-wizard.mjs"));
     // With a rootless engine even the container's root cannot read it: this one ended in a stack trace.
     const firstRead = launcher.indexOf("node scripts/internal-tokens.mjs");

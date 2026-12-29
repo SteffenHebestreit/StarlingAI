@@ -12,7 +12,7 @@ A pure frontend. There is no backend code in this package; the app consumes the 
 - **Pinia** for state management
 - **Vue Router** for client-side routing
 - **Vite** as the bundler and dev server
-- **Tailwind CSS** + typography plugin for styling
+- **Tailwind CSS 4** + typography plugin for styling: set up in `src/style.css` (there is no `tailwind.config.js`), shades in `src/palette.css`. It needs Chrome 111, Safari 16.4 or Firefox 128 at the least
 - **mermaid**, **marked**, **dompurify** for rendering chat artifacts (diagrams, Markdown, sanitized HTML)
 - **three.js** for the swarm visualization
 - **@vueuse/core** for composables

@@ -7,9 +7,27 @@
  * runs. start.sh has the same list. The same goes for a Windows network path, \\wsl.localhost\Ubuntu\...
  * among them, which the docker-socket-proxy takes from nobody (docker/docker-socket-proxy/bind-policy.mjs
  * isAllowedBindSource); start.ps1 says so too.
+ *
+ * Inside WSL with Docker Desktop, one folder has two names. Docker Desktop's CLI there takes the Linux path,
+ * /mnt/c/StarlingAI. The gateway asks the engine directly, and the engine does not run in that Linux: it has the
+ * drive under /run/desktop/mnt/host/c, and a folder of the Linux itself (/home/u/StarlingAI) not at all. The CLI
+ * in turn takes the engine's name for a Linux path, and mounts a new, empty folder. start.sh does the same as
+ * the functions here.
  */
 const SYSTEM_DIR = /^\/(?:etc|root|proc|sys|boot|dev)(?=\/|$)/;
 const NETWORK_PATH = /^\\\\/;
+
+/** The checkout as the engine names it (SAI_WORKSPACE_MOUNT_SOURCE). `desktopFromWsl`: Docker Desktop, inside WSL. */
+export function workspaceMountSource(folder, desktopFromWsl) {
+  const drive = desktopFromWsl ? /^\/mnt\/([a-z])\/(.+)$/.exec(folder) : null;
+  return drive ? `/run/desktop/mnt/host/${drive[1]}/${drive[2]}` : folder;
+}
+
+/** The warning for a checkout that Docker Desktop's engine cannot see, or null. */
+export function wslFolderWarning(folder, desktopFromWsl) {
+  if (!desktopFromWsl || workspaceMountSource(folder, true) !== folder) return null;
+  return `The checkout is in the file system of WSL (${folder}), and Docker Desktop's engine cannot see it there: every shell command, script, git call and served app fails. Move it to a Windows drive (/mnt/c/...), or install a Docker Engine in WSL and use that.`;
+}
 
 /** The warning for the workspace mount source `source`, or null when the gateway can run containers with it. */
 export function workspaceMountSourceWarning(source) {

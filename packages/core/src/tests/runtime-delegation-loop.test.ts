@@ -610,6 +610,50 @@ describe("runtime delegated-loop regressions", () => {
     freshRuntime.unregisterTool("delegate_to_agent");
   });
 
+  it("does not reject a note written from the user's own notes and dated today (ungroundedFactualAnswerGuard)", async () => {
+    // A SOAP note from the user's notes repeats their values ("Fieber bis 38,5" → "38,5 °C") and dates
+    // itself from the prompt's date line. Counted as unsourced specifics, it was rejected and drafted
+    // again: 23 s more for the same note. Supplied specifics no longer count.
+    const freshRuntime = await loadFreshRuntimeForToolMode("orchestration_only", {
+      orchestration: { ungroundedFactualAnswerGuard: true },
+    });
+    const now = new Date();
+    const today = `${String(now.getDate()).padStart(2, "0")}.${String(now.getMonth() + 1).padStart(2, "0")}.${now.getFullYear()}`;
+    const note = `**SOAP-Notiz — ENTWURF** · Datum: ${today}\n\n`
+      + "**S (Subjektiv)**\nHerr Mustermann, 68 J. Seit 3 Tagen Husten, Fieber bis 38,5 °C, Halsschmerzen.\n\n"
+      + "**O (Objektiv)**\nLunge frei. Rachen gerötet. RR 135/85 mmHg, SpO2 97 %.\n\n"
+      + "**A (Assessment)**\nVerdacht auf viralen Infekt der oberen Atemwege.\n\n"
+      + `**P (Plan)**\nSymptomatische Therapie. AU für 3 Tage, vom ${today} bis [zu ergänzen]. `
+      + `Wiedervorstellung bei Verschlechterung.\n\nENTWURF – ärztliche Freigabe erforderlich (Stand ${today}).`;
+    const { looksLikeUnsourcedSpecificClaims } = await import("../agent/citation-honesty.js");
+    // Date, year, "38,5 °C" and "97 %": counted without the notes.
+    expect(looksLikeUnsourcedSpecificClaims(note)).toBe(true);
+
+    let llmCallCount = 0;
+    streamMock.mockImplementation(() => {
+      llmCallCount += 1;
+      return createTextStream(note);
+    });
+    const session = new freshRuntime.AgentSession({
+      channel: "test",
+      workspacePath,
+      systemPrompt: "You are a test agent.",
+    });
+
+    const result = await freshRuntime.runTurn({
+      session,
+      userMessage: "Schreibe aus diesen Stichpunkten eine SOAP-Notiz:\n"
+        + "Hr. Mustermann, 68 J., seit 3 Tagen Husten, Fieber bis 38,5, Halsschmerzen. Lunge frei, Rachen gerötet, RR 135/85, SpO2 97 %. "
+        + "Vd. a. viralen Infekt der oberen Atemwege. Symptomatisch, Wiedervorstellung bei Verschlechterung, AU für 3 Tage.",
+    });
+
+    expect(result.guardrailEvents ?? []).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ details: "tool_free_research_answer_rejected" }),
+    ]));
+    expect(llmCallCount).toBe(1);
+    expect(result.response).toContain("38,5 °C");
+  });
+
   it("lets the orchestrator pick the specialist that holds ungrounded specifics, instead of pinning the researcher", async () => {
     // Session 56d4f3e4: "summarize the last two" (mails listed the turn before) was drafted from the
     // subject lines. The ungrounded-claim check rightly rejected it, then pinned researcher with the

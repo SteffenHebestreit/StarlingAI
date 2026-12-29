@@ -2,7 +2,7 @@
 #
 # torch comes from PyPI by default, whose Linux wheels carry CUDA and also run on the CPU. For a smaller CPU-only
 # image build with --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
-FROM python:3.12-slim-bookworm
+FROM python:3.14-slim-trixie
 
 ARG TORCH_INDEX_URL=
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -19,9 +19,9 @@ RUN useradd --create-home --uid 10001 laya && mkdir -p /models/hf && chown -R la
 WORKDIR /srv
 COPY requirements.txt .
 RUN if [ -n "$TORCH_INDEX_URL" ]; then \
-      pip install --no-cache-dir torch==2.14.0 --index-url "$TORCH_INDEX_URL"; \
+      pip install --no-cache-dir torch==2.16.0 --index-url "$TORCH_INDEX_URL"; \
     else \
-      pip install --no-cache-dir torch==2.14.0; \
+      pip install --no-cache-dir torch==2.16.0; \
     fi \
  && pip install --no-cache-dir -r requirements.txt
 

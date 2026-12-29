@@ -12,7 +12,7 @@
  * dependency-free and unit-testable; this one wires in the scheduler + job runner.
  */
 import { createCronJob, listCronJobs, removeCronJob } from "./scheduler.js";
-import { createJob } from "../agent/jobs.js";
+import { createJob, openScheduleIds } from "../agent/jobs.js";
 import { getConfig } from "../config/loader.js";
 import {
   saveScheduledTask,
@@ -219,7 +219,13 @@ export function removeScheduledTask(id: string): boolean {
 
 /** Re-register all persisted schedules on boot (so they survive a restart). A disabled one stays
  *  stored and is not registered. */
-export function rehydrateScheduledTasks(): void {
+export async function rehydrateScheduledTasks(): Promise<void> {
+  // What the process before had queued may still wait or go on: the next tick does not start another beside it.
+  try {
+    for (const id of await openScheduleIds()) _runInFlightSince.set(id, Date.now());
+  } catch (err) {
+    log.warn({ err }, "Which scheduled tasks still have a run out could not be read: one of them may get a second run beside it");
+  }
   let n = 0;
   for (const rec of listScheduledTaskRecords()) {
     try { if (register(rec)) n += 1; }

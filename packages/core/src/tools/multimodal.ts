@@ -8,6 +8,7 @@ import { hubVoiceFor, requestHubSpeech } from "../multimodal/tts-stt-gateway.js"
 import { fetchTtsVoiceCatalog } from "../multimodal/tts-voice-catalog.js";
 import { getMcpConnections, reconnectAfterFailedCall } from "../mcp/registry.js";
 import { leasePooledPlaywrightConnection } from "../mcp/browser-pool.js";
+import { mayCallAgain, mayHaveRun } from "../mcp/repeat-call.js";
 import type { McpClientConnection } from "../mcp/client.js";
 import { checkFieldValue, checkRadioClick, parseRadioChoice, RADIO_CHOICE_FUNCTION } from "./browser-form-gate.js";
 import { browserWatchdog } from "./browser-watchdog.js";
@@ -527,7 +528,7 @@ registerTool({
         type: "array",
         description:
           "Operations applied IN ORDER, so one call can crop and then sharpen. Each item is"
-          + " {op, ...}: sharpen{amount 0-3, default 1}, soften{radius 1-144, default 2},"
+          + " {op, ...}: sharpen{amount 0-3, default 1}, soften{radius 1-256, default 2},"
           + " resize{width?, height?} (omit one to keep the aspect ratio), crop{x,y,width,height},"
           + " rotate{degrees}, flip{horizontal?, vertical?}, brightness{amount -1..1},"
           + " contrast{amount -1..1}, grayscale{}, normalize{}. Empty: an exact copy under outputPath.",
@@ -1605,7 +1606,9 @@ function registerBrowserTool(input: {
         const message = error instanceof Error ? error.message : String(error);
         // A browser that stopped taking CDP connections is restarted (browser-watchdog.ts), off this call's path.
         void browserWatchdog().then((watchdog) => watchdog.noteFailure(message)).catch(() => {});
-        return fail(message);
+        // What the browser answered can quote the page, a button named "Not connected" as well.
+        const gone = !(error instanceof BrowserAnsweredError) && MCP_CONNECTION_GONE_RE.test(message);
+        return { ...fail(message), ...(gone ? { metadata: { unreachable: true } } : {}) };
       }
     },
   });
@@ -2019,10 +2022,12 @@ function adaptElementArgument(args: Record<string, unknown>, inputSchema: Record
 
 /**
  * The MCP client's errors for a connection that is gone: the transport closed under a pending
- * request, or a call made after it closed. Not a timeout: the server may still be running that
- * call, and a reconnect would run it twice.
+ * request, or a call made after it closed. Not a timeout: the server is still there.
  */
 const MCP_CONNECTION_GONE_RE = /\bNot connected\b|\bConnection closed\b/i;
+
+/** The browser's own answer that a call failed: its service is there. */
+class BrowserAnsweredError extends Error {}
 
 export async function callPlaywrightTool(toolName: string, args: Record<string, unknown>): Promise<string> {
   // With browser.isolation "per-user" the call goes to the browser context of the person the work
@@ -2054,15 +2059,17 @@ async function callPlaywrightOn(
     throw new Error("Playwright MCP server is not connected");
   }
 
+  const toolOn = (conn: McpClientConnection) => {
+    const listed = (name: string) => (conn.tools ?? []).find((tool) => tool.name === name);
+    return listed(toolName) ?? (toolName === "browser_screenshot" ? listed("browser_take_screenshot") : undefined);
+  };
   const call = (conn: McpClientConnection) => {
-    const availableTools = new Set((conn.tools ?? []).map((tool) => tool.name));
-    const resolvedToolName = toolName === "browser_screenshot" && !availableTools.has(toolName) && availableTools.has("browser_take_screenshot")
-      ? "browser_take_screenshot"
-      : toolName;
+    const tool = toolOn(conn);
+    const resolvedToolName = tool?.name ?? toolName;
     if (resolvedToolName !== toolName) {
       log.info({ requestedToolName: toolName, resolvedToolName }, "Resolved legacy Playwright tool name");
     }
-    const schema = (conn.tools ?? []).find((tool) => tool.name === resolvedToolName)?.inputSchema;
+    const schema = tool?.inputSchema;
     return conn.client.callTool({ name: resolvedToolName, arguments: adaptElementArgument(args, schema) })
       .then((result) => ({ result, resolvedToolName }));
   };
@@ -2071,13 +2078,17 @@ async function callPlaywrightOn(
   // later browser call failing with "Not connected" until the gateway restarted: in the E2E run
   // of 2026-10-22 the playwright container went away mid-run and every browser step after it
   // failed. A call that finds the connection gone reconnects the server (reconnectAfterFailedCall:
-  // mcp.autoReconnect, throttled) and is sent once more.
+  // mcp.autoReconnect, throttled) and is sent once more, unless it may have been carried out
+  // already: the browser behind the server is the same one, and a click would come twice.
   let answered: Awaited<ReturnType<typeof call>>;
   try {
     answered = await call(connection);
   } catch (err) {
     if (!MCP_CONNECTION_GONE_RE.test(err instanceof Error ? err.message : String(err))) throw err;
     const reconnected = await reconnect();
+    // Opening an address again shows the same page.
+    const again = toolName === "browser_navigate" || mayCallAgain(err, toolOn(connection));
+    if (!again) throw new Error(`${err instanceof Error ? err.message : String(err)}. ${mayHaveRun(toolName, err)}.`, { cause: err });
     if (!reconnected) throw err;
     answered = await call(reconnected);
   }
@@ -2088,7 +2099,7 @@ async function callPlaywrightOn(
     .trim() ?? "";
 
   if ((result as { isError?: boolean }).isError) {
-    throw new Error(output || `Playwright tool ${resolvedToolName} failed`);
+    throw new BrowserAnsweredError(output || `Playwright tool ${resolvedToolName} failed`);
   }
 
   return output;

@@ -5,7 +5,8 @@
  * provider activity monitor, and the runtime status dashboards unchanged.
  *
  * Auth supports both Anthropic credential modes:
- *  - API key (`sk-ant-api...`)   → `x-api-key` header (console.anthropic.com, pay-per-use)
+ *  - API key (`sk-ant-api...`)   → `Authorization: Bearer` at Anthropic's own API, `x-api-key` at any
+ *    other base URL, see credentialOptions (console.anthropic.com, pay-per-use)
  *  - OAuth token (`sk-ant-oat...`) → `Authorization: Bearer` + the
  *    `anthropic-beta: oauth-2025-04-20` header. This is the credential Claude
  *    Code mints with `claude setup-token`, billed against a Claude Pro/Max
@@ -24,7 +25,7 @@
  *    on the local/OpenAI-compatible provider (see resolveEmbeddingEndpoint).
  */
 
-import Anthropic from "@anthropic-ai/sdk";
+import Anthropic, { type ClientOptions } from "@anthropic-ai/sdk";
 import { childLogger } from "../logger.js";
 import { noRedirectFetch } from "./endpoint-policy.js";
 import type { ModelConfig } from "../config/schema.js";
@@ -160,15 +161,11 @@ export async function fetchAnthropicModelChoices(opts: {
   const oauthMode = opts.oauthMode ?? isAnthropicOAuthCredential(opts.credential);
   const client = new Anthropic({
     baseURL: opts.baseUrl || ANTHROPIC_DEFAULT_BASE_URL,
-    // Same null-slotting as the provider constructor: passing both a key and a
-    // token is rejected by the API, and an unset slot would otherwise be filled
-    // from the environment.
-    apiKey: oauthMode ? null : opts.credential,
-    authToken: oauthMode ? opts.credential : null,
+    ...credentialOptions(opts.credential, oauthMode, opts.baseUrl || ANTHROPIC_DEFAULT_BASE_URL),
     timeout: opts.timeoutMs ?? 15_000,
     maxRetries: 1,
     fetch: noRedirectFetch({ purpose: "chat", baseUrl: opts.baseUrl || ANTHROPIC_DEFAULT_BASE_URL }),
-    ...(oauthMode ? { defaultHeaders: { "anthropic-beta": OAUTH_BETA_HEADER } } : {}),
+    openTelemetry: false,
   });
 
   const choices: AnthropicModelChoice[] = [];
@@ -308,6 +305,24 @@ const CLAUDE_CODE_SYSTEM_IDENTITY = "You are Claude Code, Anthropic's official C
 /** Claude Code / `ant auth` OAuth tokens are prefixed `sk-ant-oat...`; API keys `sk-ant-api...`. */
 export function isAnthropicOAuthCredential(credential: string): boolean {
   return credential.startsWith("sk-ant-oat");
+}
+
+/**
+ * The client options that carry the credential. A client holds exactly one: the SDK looks for no other
+ * in the environment once it is given one.
+ *
+ * Anthropic's own API takes a key as `Authorization: Bearer`, which is how the SDK sends it since 1.0.
+ * A gateway at any other base URL was set up when the key came in `x-api-key`, so there it goes on
+ * coming in that header, and in that one only.
+ */
+export function credentialOptions(
+  credential: string,
+  oauthMode: boolean,
+  baseUrl: string,
+): Pick<ClientOptions, "apiKey" | "authToken" | "defaultHeaders"> {
+  if (oauthMode) return { authToken: credential, defaultHeaders: { "anthropic-beta": OAUTH_BETA_HEADER } };
+  const own = URL.canParse(baseUrl) && new URL(baseUrl).hostname === new URL(ANTHROPIC_DEFAULT_BASE_URL).hostname;
+  return { apiKey: credential, ...(own ? {} : { defaultHeaders: { "x-api-key": credential, authorization: null } }) };
 }
 
 interface AnthropicProviderOptions {
@@ -645,18 +660,15 @@ export class AnthropicProvider implements ChatProvider {
     // Per-agent, off the ModelConfig — same seam and same rationale as the OpenAI-
     // compatible provider (providers/lmstudio.ts resolveStreamTotalCapMs).
     this.maxStreamTotalMs = resolveStreamTotalCapMs(modelConfig);
-    // Pass the unused credential slot as null so the SDK does not pick up a
-    // conflicting ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN from the
-    // environment (sending both headers is rejected by the API).
     this.client = new Anthropic({
       baseURL: this.baseUrl,
-      apiKey: this.oauthMode ? null : credential,
-      authToken: this.oauthMode ? credential : null,
+      ...credentialOptions(credential, this.oauthMode, this.baseUrl),
       timeout: this.requestTimeoutMs,
       maxRetries: 0, // retries handled manually, mirroring LMStudioProvider
       // No redirect is followed: the body goes only to the judged host (providers/endpoint-policy.ts).
       fetch: noRedirectFetch({ purpose: "chat", baseUrl: this.baseUrl }),
-      ...(this.oauthMode ? { defaultHeaders: { "anthropic-beta": OAUTH_BETA_HEADER } } : {}),
+      // The gateway traces its model calls itself; the client's own tracing also sends the trace's ids out.
+      openTelemetry: false,
     });
   }
 

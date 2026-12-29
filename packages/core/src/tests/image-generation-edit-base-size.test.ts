@@ -7,7 +7,7 @@
  * now renders at the default's area in its own shape, and the base is scaled to that before it is
  * sent. A base the engines take as it is goes across untouched.
  */
-import Jimp from "jimp";
+import { Jimp, JimpMime } from "jimp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   editSizeForBase,
@@ -31,9 +31,9 @@ const EDITS: ImageGenerationBackendConfig = {
   initImageModels: ["image-quality"],
 };
 
-async function pictureBase64(width: number, height: number, mime: string = Jimp.MIME_JPEG): Promise<string> {
-  const picture = new Jimp(width, height, 0x3060c0ff);
-  return (await picture.getBufferAsync(mime)).toString("base64");
+async function pictureBase64(width: number, height: number, mime: typeof JimpMime.jpeg | typeof JimpMime.png = JimpMime.jpeg): Promise<string> {
+  const picture = new Jimp({ width, height, color: 0x3060c0ff });
+  return (await picture.getBuffer(mime)).toString("base64");
 }
 
 function stub() {
@@ -74,13 +74,27 @@ describe("the base picture an edit sends", () => {
     expect(sent[0]!["size"]).toBe("1184x896");
     const image = Buffer.from(String(sent[0]!["image"]), "base64");
     const decoded = await Jimp.read(image);
-    expect([decoded.getWidth(), decoded.getHeight()]).toEqual([1184, 896]);
-    expect(decoded.getMIME()).toBe(Jimp.MIME_PNG);
+    expect([decoded.bitmap.width, decoded.bitmap.height]).toEqual([1184, 896]);
+    expect(decoded.mime).toBe(JimpMime.png);
+  });
+
+  it("sends the photo's own colour values, and no profile that would have an engine change them", async () => {
+    const sent = stub();
+    const photo = new Jimp({ width: 2400, height: 1800, color: 0xff0000ff }).toColorSpace("display-p3");
+    const stored = [...photo.bitmap.data.subarray(0, 3)];
+
+    await requestImageGeneration(EDITS, {
+      prompt: "remove the cars", tier: "quality", initImage: (await photo.getBuffer(JimpMime.png)).toString("base64"), strength: 0.6,
+    });
+
+    const decoded = await Jimp.read(Buffer.from(String(sent[0]!["image"]), "base64"));
+    expect(decoded.iccProfile).toBeUndefined();
+    expect([...decoded.bitmap.data.subarray(0, 3)]).toEqual(stored);
   });
 
   it("sends a base the engines take exactly as it was — the control", async () => {
     const sent = stub();
-    const base = await pictureBase64(1024, 768, Jimp.MIME_PNG);
+    const base = await pictureBase64(1024, 768, JimpMime.png);
 
     await requestImageGeneration(EDITS, { prompt: "warmer light", tier: "quality", initImage: base, strength: 0.6 });
 

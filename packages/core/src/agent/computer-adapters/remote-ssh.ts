@@ -21,16 +21,18 @@
  *   └─────────────────┘                   └──────────────────┘
  */
 
-import { execFile, exec as execCb } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { childLogger } from "../../logger.js";
+import { firstKeyAccepted } from "../../tools/ssh-known-hosts.js";
 import type {
   ActionResult,
   ComputerAction,
   ComputerAdapter,
   WindowInfo,
 } from "./base.js";
+import { machineNotReached, sshNotConnected } from "../infra-failure.js";
 import type {
   ComputerSession,
   ComputerSessionSnapshot,
@@ -39,7 +41,6 @@ import type {
 
 const log = childLogger("agent:computer-adapter:ssh");
 const execFileAsync = promisify(execFile);
-const execAsync = promisify(execCb);
 
 export interface SshAdapterConfig {
   host: string;
@@ -61,6 +62,11 @@ function resolveCredentials(cred?: string): string | undefined {
     return val;
   }
   return cred.replace(/^\$\$/, "$");
+}
+
+/** One word for a POSIX shell, whatever it contains. */
+function shellQuote(text: string): string {
+  return `'${text.replace(/'/g, "'\\''")}'`;
 }
 
 export class SshComputerAdapter implements ComputerAdapter {
@@ -131,8 +137,7 @@ export class SshComputerAdapter implements ComputerAdapter {
           break;
         }
         case "clipboard_write": {
-          const safeText = action.text.replace(/'/g, "'\\''");
-          await this.exec(`echo '${safeText}' | xclip -selection clipboard 2>/dev/null || true`);
+          await this.exec(`echo ${shellQuote(action.text)} | xclip -selection clipboard 2>/dev/null || true`);
           output = `Clipboard set (${action.text.length} chars)`;
           break;
         }
@@ -147,9 +152,8 @@ export class SshComputerAdapter implements ComputerAdapter {
           break;
         }
         case "focus_window": {
-          const titleSafe = action.titlePattern.replace(/'/g, "'\\''");
           try {
-            await this.exec(`wmctrl -a '${titleSafe}' 2>/dev/null`);
+            await this.exec(`wmctrl -a ${shellQuote(action.titlePattern)} 2>/dev/null`);
             output = `Focused window matching: ${action.titlePattern}`;
           } catch {
             output = `Could not focus window — wmctrl may not be available`;
@@ -167,7 +171,7 @@ export class SshComputerAdapter implements ComputerAdapter {
         case "hotkey": {
           // Use xdotool on remote for hotkeys (requires X11)
           try {
-            await this.exec(`DISPLAY=:1 xdotool key '${action.keys}' 2>/dev/null`);
+            await this.exec(`DISPLAY=:1 xdotool key ${shellQuote(action.keys)} 2>/dev/null`);
             output = `Hotkey sent via xdotool: ${action.keys}`;
           } catch {
             output = `Hotkey '${action.keys}' — xdotool not available on remote`;
@@ -191,6 +195,7 @@ export class SshComputerAdapter implements ComputerAdapter {
 
       return { success: true, output, durationMs: Date.now() - start };
     } catch (err) {
+      if (machineNotReached(err)) throw err;
       return {
         success: false,
         error: err instanceof Error ? err.message : String(err),
@@ -244,101 +249,58 @@ export class SshComputerAdapter implements ComputerAdapter {
 
   /** Execute a command on the remote machine via SSH. */
   async exec(command: string): Promise<string> {
-    const sshArgs = this.buildSshArgs();
-    // Use -- to prevent command injection through SSH args
-    const fullCmd = this.buildAuthPrefix() + `ssh ${sshArgs.join(" ")} -- ${this.shellQuote(command)}`;
-    try {
-      const { stdout, stderr } = await execAsync(fullCmd, {
-        timeout: this.config.connectTimeoutMs ?? 30_000,
-        maxBuffer: 5 * 1024 * 1024,
-      });
-      if (stderr.trim()) {
-        log.debug({ stderr: stderr.substring(0, 200) }, "SSH stderr output");
-      }
-      return stdout;
-    } catch (err) {
-      // Scrub credential values from error messages to prevent password leaks
-      // in audit logs and agent responses.
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(this.scrubCredentials(msg));
-    }
+    // One argument: ssh joins several with spaces, and the quotes around the command were gone by then.
+    // The remote shell got `bash -c echo ok` and ran `echo`.
+    return this.run("ssh", ["-o", "ServerAliveInterval=15", "-p", String(this.config.port), this.login, `bash -c ${shellQuote(command)}`],
+      this.config.connectTimeoutMs ?? 30_000);
   }
 
   /** Upload a file to the remote machine via SCP. */
   private async scpUpload(localPath: string, remotePath?: string): Promise<string> {
     const target = remotePath ?? `/tmp/${localPath.split("/").pop() ?? "upload"}`;
-    const sshPortArgs = ["-P", String(this.config.port)];
-    const authArgs = this.config.authMethod === "key" && this.credentials
-      ? ["-i", this.credentials] : [];
-    const args = [...authArgs, ...sshPortArgs,
-      "-o", "StrictHostKeyChecking=accept-new",
-      localPath,
-      `${this.config.username}@${this.config.host}:${target}`,
-    ];
-    await execFileAsync("scp", args, { timeout: 60_000 });
+    await this.run("scp", ["-P", String(this.config.port), localPath, `${this.login}:${target}`], 60_000);
     return `Uploaded ${localPath} → ${target}`;
   }
 
   /** Download a file from the remote machine via SCP. */
   private async scpDownload(remotePath: string, localPath?: string): Promise<string> {
     const target = localPath ?? `/tmp/${remotePath.split("/").pop() ?? "download"}`;
-    const sshPortArgs = ["-P", String(this.config.port)];
-    const authArgs = this.config.authMethod === "key" && this.credentials
-      ? ["-i", this.credentials] : [];
-    const args = [...authArgs, ...sshPortArgs,
-      "-o", "StrictHostKeyChecking=accept-new",
-      `${this.config.username}@${this.config.host}:${remotePath}`,
-      target,
-    ];
-    await execFileAsync("scp", args, { timeout: 60_000 });
+    await this.run("scp", ["-P", String(this.config.port), `${this.login}:${remotePath}`, target], 60_000);
     return `Downloaded ${remotePath} → ${target}`;
   }
 
   // ── Helpers ─────────────────────────────────────────────────────────────────
 
-  private buildSshArgs(): string[] {
+  private get login(): string {
+    return `${this.config.username}@${this.config.host}`;
+  }
+
+  private async run(binary: "ssh" | "scp", rest: string[], timeoutMs: number): Promise<string> {
+    const { authMethod } = this.config;
+    const password = authMethod === "password" ? this.credentials : undefined;
     const args = [
-      "-o", "StrictHostKeyChecking=accept-new",
+      // BatchMode also keeps sshpass from answering: only where nothing is to be answered.
+      ...(password ? [] : ["-o", "BatchMode=yes"]),
+      ...firstKeyAccepted({ remember: true }),
       "-o", "ConnectTimeout=10",
-      "-o", "ServerAliveInterval=15",
-      "-o", "BatchMode=yes",
-      "-p", String(this.config.port),
+      ...(authMethod !== "password" && this.credentials ? ["-i", this.credentials] : []),
+      ...rest,
     ];
-    if (this.config.authMethod === "key" && this.credentials) {
-      args.push("-i", this.credentials);
+    // sshpass takes the password from its environment: an argument is readable by every process.
+    const [file, argv] = password ? ["sshpass", ["-e", binary, ...args]] : [binary, args];
+    try {
+      const { stdout, stderr } = await execFileAsync(file, argv, {
+        timeout: timeoutMs,
+        maxBuffer: 5 * 1024 * 1024,
+        ...(password ? { env: { ...process.env, SSHPASS: password } } : {}),
+      });
+      if (stderr.trim()) log.debug({ stderr: stderr.substring(0, 200) }, "SSH stderr output");
+      return stdout;
+    } catch (err) {
+      // What a remote command printed can carry the password: it does not reach logs or the agent.
+      const message = err instanceof Error ? err.message : String(err);
+      throw Object.assign(new Error(password ? message.replaceAll(password, "[REDACTED]") : message), { unreachable: sshNotConnected(err as { code?: unknown; stderr?: string }, binary) });
     }
-    args.push(`${this.config.username}@${this.config.host}`);
-    return args;
-  }
-
-  private buildAuthPrefix(): string {
-    if (this.config.authMethod === "password" && this.credentials) {
-      // Use sshpass for password auth
-      const safePw = this.credentials.replace(/'/g, "'\\''");
-      return `sshpass -p '${safePw}' `;
-    }
-    return "";
-  }
-
-  private shellQuote(cmd: string): string {
-    // Use bash -c with single-quoted string (escape single quotes)
-    return `bash -c '${cmd.replace(/'/g, "'\\''")}'`;
-  }
-
-  /** Strip credential values from error messages so they don't leak into logs / agent output. */
-  private scrubCredentials(message: string): string {
-    if (this.credentials) {
-      // Replace literal password value (possibly shell-escaped) with a redaction marker
-      const escaped = this.credentials.replace(/'/g, "'\\''");
-      let scrubbed = message.replaceAll(this.credentials, "[REDACTED]");
-      if (escaped !== this.credentials) {
-        scrubbed = scrubbed.replaceAll(escaped, "[REDACTED]");
-      }
-      // Also catch sshpass -p '...' pattern in case of partial matches
-      scrubbed = scrubbed.replace(/sshpass\s+-p\s+'[^']*'/g, "sshpass -p '[REDACTED]'");
-      return scrubbed;
-    }
-    return message;
   }
 
   private parseWmctrlOutput(raw: string): WindowInfo[] {

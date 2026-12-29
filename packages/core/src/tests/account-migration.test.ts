@@ -515,7 +515,7 @@ describe("identities whose storage stays in place", () => {
     const runner = await import("../runtime/scheduled-task-runner.js");
     const jobs = await import("../agent/jobs.js");
     cron.ticks.clear();
-    runner.rehydrateScheduledTasks();
+    await runner.rehydrateScheduledTasks();
     expect(cron.ticks.size).toBe(1);
     for (const tick of cron.ticks.values()) await tick();
     expect((await jobs.listJobs()).filter((job) => job.userId === "admin").map((job) => job.principal)).toEqual(["bootstrap"]);

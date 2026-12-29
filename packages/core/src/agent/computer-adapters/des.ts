@@ -1,6 +1,6 @@
 /**
  * One block of DES (FIPS 46-3), encryption only: what a VNC client needs to answer the server's
- * password challenge. Node 17+ ships OpenSSL 3, which keeps DES in its legacy provider; Node 22
+ * password challenge. Node 17+ ships OpenSSL 3, which keeps DES in its legacy provider; Node
  * in the gateway and the remote-access sidecar answered `createCipheriv("des-ecb")` with
  * "digital envelope routines::unsupported", so no VNC session with a password ever started.
  * Written out here rather than switching the legacy provider on for the whole process.

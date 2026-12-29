@@ -45,13 +45,24 @@ Scene webhooks are the main exception: `POST /api/scenes/:name/run` can authenti
 | Method | Path | Notes |
 | --- | --- | --- |
 | `GET` | `/healthz` | returns `{ "status": "ok" }` |
-| `GET` | `/readyz` | returns readiness, active-session count, deployment-mode dependencies, latest event-loop lag, and in-flight provider activity (producing / prefill / stalled); clustered modes return `503` when Redis or PostgreSQL is unavailable |
+| `GET` | `/readyz` | answers without a token: readiness, deployment-mode dependencies, latest event-loop lag, and in-flight provider activity (producing / prefill / stalled), and no number of sessions (`GET /api/status` lists the caller's); clustered modes return `503` when Redis or PostgreSQL is unavailable |
 | `GET` | `/api/status` | authenticated summary of uptime and active sessions; under multi-user auth only the sessions the caller may see (its own and unowned ones, every one for an admin), as the socket's session list |
+| `GET` | `/api/cost/summary` | authenticated token use and estimated cost of the last `?range=` days (1 to 90, default 30): the deployment's totals, by day, by agent and by model (every ephemeral agent as one `ephemeral`, since the model named it after its work, except to an admin), and `bySession`, the 25 largest sessions (a sub-agent run is listed under its own id); under multi-user auth only those the caller may open, its own and unowned ones, archived ones included, every one for an admin; with auth off every session |
 | `GET` | `/api/runtime/status` | authenticated component health snapshot |
 | `GET` | `/api/health/subsystems` | authenticated deep self-checks (embeddings, vector store, graph, telemetry, event loop, provider activity, and a sandbox canary: a `docker run` through shell_exec must hand back what it printed on stdout and on stderr, else `degraded`, never 503; a verdict serves 5 minutes, carries `checkedAt` and `ageMs` (its age on the gateway's clock), and is not re-measured while a turn is running); 503 if any subsystem is unavailable |
 | `GET` | `/api/observability/recovery-nets` | authenticated firing counts per orchestration recovery net (which autopilots actually fire) |
 
 ## REST Endpoints
+
+### Unexpected Errors
+
+An error a route did not expect (a store that is down, a file that does not parse) is answered with the route's own status, `500` or `502`, and a fixed text:
+
+```json
+{ "error": "The gateway could not complete this request. Its log says why.", "code": "internal_error" }
+```
+
+The error itself is in the gateway's log alone, with the route it ended. `/api/app/:id/*` answers a page and not a client of the API: an app that cannot be reached is `502` with the plain text `App '<id>' is not reachable.` What a route says of the request itself (a missing field, a path outside the workspace, something that is not there) keeps its own text, and so does a refusal that says what to change, such as a model endpoint a policy keeps out or a knowledge-base registry that cannot be read, with the route's status. Some routes that change something still answer the operator who called them with the error's own text.
 
 ### Avatar
 
@@ -66,7 +77,7 @@ Scene webhooks are the main exception: `POST /api/scenes/:name/run` can authenti
 | `ANY` | `/api/app/:id/*` | reverse-proxy to a running `serve_app` container (auth: `?token=` once → cookie, or `Authorization: Bearer`) |
 | `ANY` | `/api/app/:id` | redirects to `/api/app/:id/` (preserves `?token=`) |
 
-The `backend_coder` agent builds a Node/Express app under `generated/<dir>` and launches it with the `serve_app` tool, which runs it as a dedicated container (`sai-app-<id>`) on the gateway's docker network (`SAI_APP_NETWORK`, default `starlingai-public`). The gateway forwards authenticated requests to the container by name and injects a `<base href="/api/app/<id>/">` into HTML so relative asset and `/api/...` URLs resolve under the subpath. The first navigation carries `?token=<jwt>`, mirrored into a path-scoped `HttpOnly` cookie so sub-resource requests authenticate. Static sites/decks do **not** use this — they are served by `/api/workspace/preview`. `serve_app` is Tier 3 (per-call approval); apps are in-process state and do not survive a gateway restart. Env: `SAI_APP_NODE_IMAGE` (default `node:22-alpine`), `SAI_APP_PORT` (3000), `SAI_APP_HEALTH_TIMEOUT_MS` (180000), `SAI_APP_MAX` (5).
+The `backend_coder` agent builds a Node/Express app under `generated/<dir>` and launches it with the `serve_app` tool, which runs it as a dedicated container (`sai-app-<id>`) on the gateway's docker network (`SAI_APP_NETWORK`, default `starlingai-app`). The gateway forwards authenticated requests to the container by name and injects a `<base href="/api/app/<id>/">` into HTML so relative asset and `/api/...` URLs resolve under the subpath. The first navigation carries `?token=<jwt>`, mirrored into a path-scoped `HttpOnly` cookie so sub-resource requests authenticate. Static sites/decks do **not** use this — they are served by `/api/workspace/preview`. `serve_app` is Tier 3 (per-call approval); apps are in-process state and do not survive a gateway restart. Env: `SAI_APP_NODE_IMAGE` (default `node:26-alpine`), `SAI_APP_PORT` (3000), `SAI_APP_HEALTH_TIMEOUT_MS` (180000), `SAI_APP_MAX` (5).
 
 ### Sites
 
@@ -270,9 +281,11 @@ Polling `GET /api/scenes/jobs/:jobId` returns the current job record:
 
 `GET /api/scenes/jobs` returns recent jobs ordered by most recently updated first. Use `?limit=50` to cap the result set and `?status=running` to filter by a specific lifecycle state.
 
-`POST /api/scenes/jobs/:jobId/cancel` returns the updated job record. Queued jobs become `cancelled` immediately. Running jobs enter `cancelling` until the worker aborts the turn and marks the job `cancelled`.
+`POST /api/scenes/jobs/:jobId/cancel` returns the updated job record. Queued jobs become `cancelled` immediately. Running jobs enter `cancelling` until the worker aborts the turn and marks the job `cancelled`. A job that has ended stays as it is.
 
-For split deployments, run a standalone worker with `pnpm --filter @starlingai/core worker:scene` and set `SAI_DISABLE_EMBEDDED_SCENE_WORKER=1` on the gateway process.
+**When the gateway stops.** With a database (`DATABASE_URL`), a job that is running when the gateway is stopped, by an update for example, goes back to `queued` and is started again as soon as a gateway is up. A workflow goes on with the step that was cut off; steps that were done are not repeated. A single scene starts anew in the same session, where it sees what it has already done, and an action it had just begun can happen twice. After a crash, or when the database stops before the gateway, this takes about two minutes, until the job counts as abandoned. A job that takes its gateway down is given up after three starts, one that is cut off by an ordinary stop after about nine. Without a database the queue is in the gateway's memory: running and waiting jobs end with it.
+
+For split deployments, run a standalone worker with `pnpm --filter @starlingai/core worker:scene` and set `SAI_DISABLE_EMBEDDED_SCENE_WORKER=1` on the gateway process. The worker listens on no message channel; that stays with the gateway.
 
 If a scene exceeds `gateway.turnTimeoutMs`, the job fails and its scene session is archived.
 
@@ -713,7 +726,7 @@ Supported RPC methods, with the lowest role that may call each under multi-user 
 | `userInput.respond` | `{ inputId, answer }` | operator |
 | `userInput.hold` | `{ inputId }` | operator |
 | `userInput.preview` | `{ inputId, candidateId }` | operator |
-| `chat.send` | `{ sessionId, message, requestId?, enableThinking?, effort?, timeZone?, spoken?, heardReply? }` | operator |
+| `chat.send` | `{ sessionId, message, requestId?, enableThinking?, effort?, timeZone?, spoken?, heardReply?, stage? }` | operator |
 | `chat.cancel` | `{ requestId }` | operator |
 | `audit.subscribe` / `audit.unsubscribe` | none | viewer |
 | `notifications.subscribe` / `notifications.unsubscribe` | none | viewer |
@@ -741,6 +754,18 @@ A `/run` of a scene that names an `approvalChannel` sends the scene's `humanInLo
 `timeZone` is the IANA zone of the sender's clock (`Intl.DateTimeFormat().resolvedOptions().timeZone`, e.g. `Europe/Berlin`). The gateway runs in UTC and knows no other: a time of day the user names ("remind me tomorrow at nine") is taken as wall-clock time in this zone, and a repeating schedule made in the turn runs on its clock. Without it such a time is taken as UTC and the answer says so. A name the runtime does not know is ignored.
 
 `spoken: true` says that the person spoke the message and hears the opening of the answer: the assistant is then asked to open the answer with a few sentences that can be read aloud, and to put anything longer (a list, a table, sources) below an empty line. Two kinds of answer are written without knowing of it, and of `heardReply`: the front desk's quick reply to small talk (`receptionist.enabled`), and a specialist's result that is passed on unchanged. `heardReply` is what they had heard of the previous answer when they cut it off, empty when that was not a word of it; its last 240 characters are shown to the model. It counts only together with `spoken`, passes the input guardrail and is left out when that refuses it. A `/run` ignores both, as its message is the scene's text.
+
+`stage: true` says that the message comes from an interface that is no chat but has a stage: one caption, the answer, and beside it what is worth looking at. The assistant is then asked for an answer of one to three sentences and gets the tool `show_on_stage` for the rest. What it shows is in the metadata of that call, as `stageSurface`, both in `agent.tool_done` (`data.metadata`) and in the transcript (`toolCalls[].metadata`):
+
+```json
+{
+  "id": "st1", "kind": "table", "title": "Unread mail",
+  "columns": ["from", "subject"], "rows": [["Ada Example", "Invoice"]],
+  "source": { "tool": "mail_search", "agent": "mail_agent" }
+}
+```
+
+`kind` is `statement`, `table`, `output` or `draft`. A table has `columns` (empty when it has no headings) and `rows`, any other kind has `text`, and a draft may have `to` and `subject`. `source` names the tool whose result this is, unchanged; without it the assistant wrote the content itself, and an interface should show that difference. `source.written: true` says that the result is a specialist's own words (a delegation's) and no tool's figures. `cutFrom` is how many rows or characters there were when not all of them are here, `columnsCutFrom` the same for a table's columns. A surface with an `id` that was shown before takes that one's place. Everything in it is text from outside: draw it as text, never as HTML or Markdown. The answer itself may hold HTML as well, which should not be able to draw anything that looks like a part of the interface. An approval, a question's choices, a plan's steps and a computer's screen never come this way but through the events below, so an interface has to draw them from those. The page at `/stage` is an example ([architecture.md](architecture.md#the-stage-an-interface-that-is-no-chat)).
 
 `approval.respond` answers an `agent.approval_needed` event, from any page that was sent it (see [What a turn waits for](#what-a-turn-waits-for)), and returns `{ ok: true }`. When that approval is no longer open, or is not the caller's to answer, the reply is `{ ok: true, expired: true }`: the click did not count, and the page should say so. With `spoken: true`, for an answer that was said and not clicked, it is `{ ok: false, errors: [{ field: "approvalId", message: "expired" }] }` instead, and `{ ok: false, errors: [{ field: "spoken", message: "needs_click" }] }` for a yes to an approval that needs a click, which then stays open. A yes may be spoken only when the event carries `spokenApproval`, what the call would do for the page to read out: `{ kind: "once", task, at, inMinutes? }` for a single later run, `{ kind: "event", calendar, account?, title, start, end, allDay, location?, description? }` for a calendar entry that invites nobody (`calendar` is the calendar's name, `account` is there when the person has several). Which calls that are is decided in the gateway ([Tool Tiers](tool-tiers.md#which-approvals-a-spoken-yes-may-give)). A no may be spoken for every approval. `differently: true` beside `approved: false` says that a message to the turn holds what is to be different (`POST /api/sessions/:sessionId/steer`, sent before the answer): the assistant is then told to do it that way, not to leave it.
 

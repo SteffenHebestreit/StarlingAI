@@ -1,5 +1,5 @@
 // GROUP "new" — the frozen tool block on a forced turn (orchestration.stableToolBlock "freeze",
-// commit 1d3209a).
+// commit 2c63711).
 //
 // Frozen, the forced orchestration calls send the warmed full tool block instead of switching to a
 // tool subset (live probe E7: 8.3 s per switch, two switches per forced turn); the subset is enforced
@@ -25,7 +25,7 @@
   title: "On a forced, planned turn the frozen tool block refuses few calls and the turn delivers the documented fact",
   group: "new",
   tags: ["tool-block", "forced", "site", "slow"],
-  description: "Guards stableToolBlock \"freeze\" (1d3209a): on a turn the source judge forces to orchestrate, calls outside the forced subset are refused at the call site (tool_restriction_refused) instead of the tool array switching. Refusals must stay at 2 or fewer — more means the trade costs warm iterations — and the turn must still complete with the page's answer (38 minutes) from a research specialist.",
+  description: "Guards stableToolBlock \"freeze\" (2c63711): on a turn the source judge forces to orchestrate, calls outside the forced subset are refused at the call site (tool_restriction_refused) instead of the tool array switching. Refusals must stay at 2 or fewer — more means the trade costs warm iterations — and the turn must still complete with the page's answer (38 minutes) from a research specialist.",
   requires: ["model", "e2e-site"],
   identity: "eval",
   timeoutMs: 900000,

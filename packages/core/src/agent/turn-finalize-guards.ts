@@ -23,6 +23,7 @@ import { resolve as resolvePath } from "node:path";
 import { logAudit } from "../audit/logger.js";
 import { findUnfilledStubFiles, findBrokenBuiltPageFiles, type ArtifactScanScope } from "./sub-agent.js";
 import { MIN_SUBSTANTIVE_REPLY_CHARS, type CorrectiveBuildOptions } from "./turn-corrective.js";
+import { besideStage, shortestAnswer } from "./stage.js";
 import { getConfig } from "../config/loader.js";
 import { effectiveOrchestration } from "../runtime/effort-context.js";
 import { type ToolContext } from "../tools/registry.js";
@@ -32,7 +33,7 @@ import { requiresApproval } from "../guardrails/tool-tiers.js";
 import type { ChatProvider } from "../providers/lmstudio.js";
 import type { AgentSession } from "./session.js";
 import type { DeliverableIntent } from "./deliverable-intent.js";
-import { namedUnwrittenFiles, turnToolFailureLines, turnUnwrittenTargets, unwrittenFilesBanner } from "./unwritten-file-claims.js";
+import { filesSaid, namedUnwrittenFiles, turnToolFailureLines, turnUnwrittenTargets, unwrittenFilesBanner, unwrittenFilesBeside } from "./unwritten-file-claims.js";
 import type { DynamicTurnGuidance } from "./intent-classifier.js";
 import { timedPhase } from "./turn-metrics.js";
 import {
@@ -64,6 +65,7 @@ import { looksLikeRawSharedFactsDump, stripDelegateRelayFrame } from "./runtime-
 import {
   looksLikeTransparentIncompleteReport,
   looksLikeUnsourcedSpecificClaims,
+  notedBeside,
   prependUnverifiedSourceCaveat,
   prependUnverifiedQaCaveat,
   prependPlanStepsNotRunCaveat,
@@ -82,6 +84,7 @@ import {
   formatSourceSensitiveEvidenceBackstop,
   answerNeedsEvidenceAnchoringRepair,
   synthesizeSourceSensitiveEvidenceBackstop,
+  writeCaption,
   looksLikeWeakRecoveryEvidence,
   chooseBetterRecoveryEvidence,
 } from "./evidence-recovery.js";
@@ -286,6 +289,20 @@ export function answerReferencedFileExists(session: Pick<AgentSession, "getWorks
  * the person wrote in (localizedFixedText); file paths as the workspace names them.
  */
 export function repairedArtifactsNote(repaired: readonly string[], unrepaired: readonly string[]): string | null {
+  const { de, en } = repairedArtifactsSaid(repaired, unrepaired);
+  if (de.length === 0) return null;
+  return localizedFixedText({ de: `Hinweis: ${de.join(" ")}`, en: `Note: ${en.join(" ")}` });
+}
+
+/** The same beside a stage (citation-honesty.ts notedBeside): all of it is for the caption, what is still broken last. */
+export function repairedArtifactsBeside(repaired: readonly string[], unrepaired: readonly string[]): { de: string; en: string } {
+  // Together: one name for two files said that the same file is repaired and still broken.
+  const said = filesSaid([...repaired, ...unrepaired]);
+  const { de, en } = repairedArtifactsSaid(said.slice(0, repaired.length), said.slice(repaired.length));
+  return { de: `⚠️ **${de.join(" ")}**`, en: `⚠️ **${en.join(" ")}**` };
+}
+
+function repairedArtifactsSaid(repaired: readonly string[], unrepaired: readonly string[]): { de: string[]; en: string[] } {
   const de: string[] = [];
   const en: string[] = [];
   if (repaired.length > 0) {
@@ -306,8 +323,7 @@ export function repairedArtifactsNote(repaired: readonly string[], unrepaired: r
       ? `${files} is still incomplete or broken; the automatic repair did not fix it.`
       : `${files} are still incomplete or broken; the automatic repair did not fix them.`);
   }
-  if (de.length === 0) return null;
-  return localizedFixedText({ de: `Hinweis: ${de.join(" ")}`, en: `Note: ${en.join(" ")}` });
+  return { de, en };
 }
 
 /**
@@ -373,7 +389,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     && (
       looksLikeRawSharedFactsDump(finalResponse)
       || looksLikeOrchestrationOnlyEvidence(finalResponse)
-      || (ctx.forcedSynthesisFired && finalResponse.length < 600)
+      || (ctx.forcedSynthesisFired && finalResponse.length < shortestAnswer(600))
     )
   ) {
     const sharedFactsEvidence = await getSharedFactsEvidenceForFinalSynthesis(session.id, 6_000);
@@ -389,7 +405,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
         + "Recovered evidence:\n" + recoveryEvidence.evidence.slice(0, 5_000),
       );
       const candidateResponse = synthesized && sanitizeUserFacingAssistantResponse(synthesized, 0);
-      if (candidateResponse && candidateResponse.length > finalResponse.length) {
+      if (candidateResponse && (besideStage() || candidateResponse.length > finalResponse.length)) {
         finalResponse = candidateResponse;
         logAudit("guardrail_flagged", {
           type: "general_shared_facts_synthesis_backstop",
@@ -437,7 +453,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
       const finalResponseTransparent = looksLikeTransparentIncompleteReport(finalResponse);
       if (!finalResponseAnchored || !finalResponseTransparent) {
         finalResponse = await synthesizeSourceSensitiveEvidenceBackstop(session, provider, signal, recoveryEvidence.evidence)
-          ?? formatSourceSensitiveEvidenceBackstop(recoveryEvidence.evidence);
+          ?? (besideStage() && finalResponse.trim() ? finalResponse : formatSourceSensitiveEvidenceBackstop(recoveryEvidence.evidence));
         logAudit("guardrail_flagged", {
           type: "source_sensitive_failed_delegation_evidence_backstop",
           evidenceLength: recoveryEvidence.evidence.length,
@@ -453,7 +469,12 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
       // honest block — a from-memory fabrication that name-drops one while still dumping a dense
       // cluster of unsourced specifics (looksLikeUnsourcedSpecificClaims: ≥4 fact-shape tokens over
       // ≥2 categories) is exactly what must be blocked here.
-      finalResponse = [
+      finalResponse = besideStage() ? await writeCaption(session, provider, signal,
+        "The work on this request brought nothing that can be relied on. Write the final answer: say what did not work, as the results above tell it, and state none of the names, numbers or dates that were asked for.",
+        localizedFixedText({
+          de: "Dazu hat dieser Lauf nichts Belegtes ergeben. Soll ich es noch einmal versuchen?",
+          en: "This run found nothing it could back up. Shall I try again?",
+        })) : [
         "Research did not complete this run before verifiable source/tool evidence was gathered.",
         "I will not state the requested specifics — names, numbers, dates, sources, or claims — without inventing facts, so I am leaving them out.",
         "Please re-run the research, or narrow the scope, so a specialist can gather real evidence.",
@@ -928,7 +949,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
       // what the build repaired, or what it could not, as the files say once it has run.
       // Decided before the build, which then writes no confirmation: one synthesis call on the
       // slow model, whose text this path would discard.
-      const keepsAnswer = !describedInsteadOfBuilding && finalResponse.trim().length >= MIN_SUBSTANTIVE_REPLY_CHARS;
+      const keepsAnswer = !describedInsteadOfBuilding && finalResponse.trim().length >= shortestAnswer(MIN_SUBSTANTIVE_REPLY_CHARS);
       // What each file held before the build, so a repair is claimed only for a file it changed.
       const workspacePath = session.getWorkspacePath();
       const before = keepsAnswer
@@ -975,7 +996,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
             && artifactFingerprint(resolvePath(workspacePath, file)) !== before.get(file));
           const unrepaired = faultyArtifacts.filter((file) => faulty.has(file));
           const note = repairedArtifactsNote(repaired, unrepaired);
-          if (note) finalResponse = `${finalResponse.trimEnd()}\n\n${note}`;
+          if (note) finalResponse = notedBeside(finalResponse, repairedArtifactsBeside(repaired, unrepaired), userMessage) ?? `${finalResponse.trimEnd()}\n\n${note}`;
           if (repaired.length > 0) guardrailEvents.push({ type: "guardrail_flagged", details: "final_qa_corrective_build_repaired_artifact" });
           logAudit("guardrail_flagged", {
             type: "final_qa_corrective_build_repair_checked",
@@ -1122,7 +1143,10 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     && ctx.collectTurnArtifactAttachments(session).length === 0
     && claimsArtifactWrittenButUnproduced(finalResponse, artifactClaimOptions)
   ) {
-    finalResponse = "> ⚠️ **Die angeforderte Datei wurde in diesem Schritt NICHT erstellt** (der Bau wurde nicht abgeschlossen). Der folgende Inhalt ist nur ein Text-Entwurf — bestätige, dann lasse ich den Inhalts-Spezialisten die Datei jetzt bauen.\n> _The requested file was **not** created this turn (the build did not complete). The content below is a text draft only — confirm and I'll have the content specialist build the file now._\n\n"
+    finalResponse = notedBeside(finalResponse, {
+      de: "⚠️ **Die angeforderte Datei wurde NICHT erstellt.** Der Bau wurde nicht abgeschlossen. Bestätige, dann lasse ich sie jetzt bauen.",
+      en: "⚠️ **The requested file was NOT created.** The build did not complete. Confirm, and I'll have it built now.",
+    }, userMessage) ?? "> ⚠️ **Die angeforderte Datei wurde in diesem Schritt NICHT erstellt** (der Bau wurde nicht abgeschlossen). Der folgende Inhalt ist nur ein Text-Entwurf — bestätige, dann lasse ich den Inhalts-Spezialisten die Datei jetzt bauen.\n> _The requested file was **not** created this turn (the build did not complete). The content below is a text draft only — confirm and I'll have the content specialist build the file now._\n\n"
       + finalResponse;
     guardrailEvents.push({ type: "guardrail_flagged", details: "artifact_completion_claim_unbacked_bannered" });
     logAudit("guardrail_flagged", {
@@ -1136,7 +1160,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     // "saved under diagramme/abhaengigkeiten.md" after its write had failed went out unflagged.
     const unwritten = namedUnwrittenFiles(finalResponse, turnUnwrittenTargets(session.getHistory()), artifactClaimOptions.fileExists);
     if (unwritten.length > 0 && claimsArtifactWrittenButUnproduced(finalResponse, artifactClaimOptions)) {
-      finalResponse = unwrittenFilesBanner(unwritten) + finalResponse;
+      finalResponse = notedBeside(finalResponse, unwrittenFilesBeside(unwritten), userMessage) ?? unwrittenFilesBanner(unwritten) + finalResponse;
       guardrailEvents.push({ type: "guardrail_flagged", details: "unwritten_file_claimed_bannered" });
       logAudit("guardrail_flagged", {
         type: "unwritten_file_claimed_bannered",
@@ -1165,7 +1189,10 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     ctx.scorecardSignals.artifactVerificationStatus = verification.status;
   }
   if (verification.status === "fail") {
-    finalResponse += buildFailureCaveat(verification.failures);
+    finalResponse = notedBeside(finalResponse, {
+      de: `⚠️ **Die Datei hat die automatische Prüfung nicht bestanden.** ${verification.failures} Sie ist gespeichert, lässt sich aber vielleicht nicht öffnen. Auf Wunsch baue ich sie neu.`,
+      en: `⚠️ **The file did not pass the automated check.** ${verification.failures} It is saved but may not open correctly. I can rebuild it if you like.`,
+    }, userMessage) ?? finalResponse + buildFailureCaveat(verification.failures);
     guardrailEvents.push({ type: "guardrail_flagged", details: "artifact_verification_failed" });
     logAudit("guardrail_flagged", {
       type: "artifact_verification_failed",
@@ -1176,7 +1203,10 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
   } else if (verification.status === "repaired") {
     guardrailEvents.push({ type: "guardrail_flagged", details: "artifact_verification_repaired" });
   } else if (verification.status === "unverifiable" && verification.failures) {
-    finalResponse += buildUnverifiableCaveat(verification.failures);
+    finalResponse = notedBeside(finalResponse, {
+      de: `⚠️ **Die Datei ließ sich nicht prüfen.** ${verification.failures} Öffne sie bitte und sieh nach, ob sie so ist, wie du sie erwartest.`,
+      en: `⚠️ **The file could not be checked.** ${verification.failures} Please open it to confirm it is what you expect.`,
+    }, userMessage) ?? finalResponse + buildUnverifiableCaveat(verification.failures);
     guardrailEvents.push({ type: "guardrail_flagged", details: "artifact_verification_unverifiable" });
   }
 

@@ -102,7 +102,7 @@ attempt's notes in the report say what it left and why:
 - the identity logs in as its own eval account (`GET /api/auth/me`: `eval` → `eval`, `eval-viewer` →
   `eval-viewer`, `eval-peer` → `eval-peer`) — a credentials file may map it to any account;
 - no other eval account lists the same entries — a gateway older than the per-user workspace routes
-  (5fc9a8e) keeps workspace memory in one store for every account.
+  (1b5ad77) keeps workspace memory in one store for every account.
 
 `eval-viewer`'s memory and user model cannot be emptied through the API: every mutating route is
 operator-only, so its deletes are refused (`HTTP 403`, noted). Nothing new lands there: the gateway runs no

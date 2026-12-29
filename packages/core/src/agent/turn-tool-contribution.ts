@@ -225,7 +225,7 @@ export function toolCallContribution(toolName: string): ToolCallContribution {
     // the honesty chain for a source-sensitive turn (audit 1303e254). The honest signal is the
     // result-side `workflowCompleted` below.
     // A tool that REPORTS the calls it made (NESTED_CALL_REPORTERS) is not counted here as well.
-    // parallel_delegate is a counting tool AND, since 4160d3f, reports its slices — each slice was
+    // parallel_delegate is a counting tool AND, since 4e4ad7c, reports its slices — each slice was
     // then counted again when the result landed, so a three-slice fan-out read as four
     // delegations. The report is the honest count (the children that actually ran, failures
     // excluded, as for execute_plan); the call itself adds nothing.

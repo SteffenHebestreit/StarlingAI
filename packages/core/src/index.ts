@@ -9,8 +9,7 @@ import { loadConfig, watchConfig, getConfig } from "./config/loader.js";
 import { buildAgentIndex } from "./providers/embeddings.js";
 import { withPromotedAgents } from "./agent/promoted-agents.js";
 import { getEmbeddingProvider, initProviders } from "./providers/index.js";
-import { initPostgresAudit } from "./audit/postgres.js";
-import { flushAuditLog } from "./audit/logger.js";
+import { closePostgresAudit, initPostgresAudit } from "./audit/postgres.js";
 import { createGateway } from "./gateway/index.js";
 import { createToken } from "./gateway/auth.js";
 import { childLogger } from "./logger.js";
@@ -296,7 +295,7 @@ export async function main() {
   syncConfiguredJobTriggers(config.gateway.turnTimeoutMs);
   // Re-activate runtime-created standing-agent schedules persisted to disk so they
   // survive a restart (boot-only — config reload re-syncs config triggers, not these).
-  rehydrateScheduledTasks();
+  await rehydrateScheduledTasks();
 
   // Start the scene-job worker after the API is ready unless an external worker is managing the queue.
   if (embeddedSceneWorkerEnabled) {
@@ -502,7 +501,6 @@ export async function main() {
       const { disposeAllPluginWorkers } = await import("./plugin/worker-host.js");
       disposeAllPluginWorkers();
     } catch { /* best-effort */ }
-    await flushAuditLog();
     // Session-store writes are coalesced (one per 250 ms, agent/session.ts): write the last window,
     // and queue its Redis mirror, before the Redis connection closes.
     await flushSessionStore();
@@ -513,6 +511,9 @@ export async function main() {
     } catch {
       // best-effort
     }
+    // After the session store: a database that does not answer holds this for its bound, and Docker
+    // kills the process 10 s after the stop.
+    await closePostgresAudit();
     await shutdownTracing();
     process.exit(exitCode);
   };
@@ -609,9 +610,9 @@ async function runAccountMigrationMaintenanceBoot(): Promise<void> {
     await gateway.stop();
     await shutdownSceneJobStore();
     await closeGraphDb();
-    await flushAuditLog();
     await flushSessionStore();
     await closeSessionRedis();
+    await closePostgresAudit();
     process.exit(0);
   };
   process.on("SIGINT", () => void shutdown("SIGINT"));

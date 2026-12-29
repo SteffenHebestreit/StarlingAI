@@ -17,7 +17,7 @@ import type { MailAccountConfig } from "../types.js";
  * So the library is the real one here, and the server a small one on loopback that fails at one command.
  */
 
-type Failure = "hangs up" | "does it and hangs up" | "answers and hangs up" | "answers after a goodbye" | "answers unreadably" | "only says so" | `NO ${string}` | `BAD ${string}`;
+type Failure = "hangs up" | "says goodbye and nothing more" | "does it and hangs up" | "answers and hangs up" | "answers after a goodbye" | "answers unreadably" | "only says so" | `NO ${string}` | `BAD ${string}`;
 
 interface ServerOptions {
   /** The folders, each with the uids in it. */
@@ -36,11 +36,13 @@ interface ServerOptions {
   parents?: string[];
   /** Folders it takes and does not list. */
   unlisted?: string[];
+  /** The mails that are more than a number: their one part, an HTML text. */
+  html?: Record<number, string>;
 }
 
 const servers: Array<{ close: () => void }> = [];
 
-async function mailServer({ folders = { INBOX: [1, 2], Archive: [], Trash: [] }, at = {}, move = true, prefix = "", others = {}, marks, parents = [], unlisted = [] }: ServerOptions = {}) {
+async function mailServer({ folders = { INBOX: [1, 2], Archive: [], Trash: [] }, at = {}, move = true, prefix = "", others = {}, marks, parents = [], unlisted = [], html = {} }: ServerOptions = {}) {
   const commands: string[] = [];
   /** What was searched for in which folder. */
   const searches: string[] = [];
@@ -84,7 +86,16 @@ async function mailServer({ folders = { INBOX: [1, 2], Archive: [], Trash: [] },
         // As Dovecot does, which offers WITHIN: it goes back by seconds, and refuses to go back by none.
         return /(?:OLDER|YOUNGER) 0\b/.test(terms) ? "BAD Invalid search interval parameter" : [["SEARCH", ...folders[selected]!].join(" ")];
       },
-      "UID FETCH": ([uids = ""]) => uids.split(",").map(Number).filter((uid) => folders[selected]!.includes(uid)).map((uid) => `1 FETCH (UID ${uid})`),
+      "UID FETCH": ([uids = "", ...wanted]) => uids.split(",").map(Number).filter((uid) => folders[selected]!.includes(uid)).map((uid) => {
+        const text = html[uid];
+        if (text === undefined) return `1 FETCH (UID ${uid})`;
+        const address = '((NIL NIL "anna" "example.com"))';
+        const many = `(${'(NIL NIL "ben" "example.com")'.repeat(500)})`;
+        const part = /BODY\.PEEK\[1\](?:<0\.(\d+)>)?/.exec(wanted.join(" "));
+        const sent = text.slice(0, Number(part?.[1] ?? text.length));
+        return part ? `1 FETCH (UID ${uid} BODY[1]${part[1] ? "<0>" : ""} {${sent.length}}\r\n${sent})`
+          : `1 FETCH (UID ${uid} ENVELOPE (NIL "${"s".repeat(5_000)}" ${address} ${address} ${address} ${many} NIL NIL NIL "<${uid}@example.com>") BODYSTRUCTURE ("TEXT" "HTML" ("CHARSET" "utf-8") NIL NIL "8BIT" ${text.length} 1))`;
+      }),
       "UID MOVE": ([uid, target = ""]) => {
         if (!copy(Number(uid), target)) return missing;
         drop(Number(uid));
@@ -105,9 +116,9 @@ async function mailServer({ folders = { INBOX: [1, 2], Archive: [], Trash: [] },
         const args = words.map((word) => word.replace(/^"|"$/g, ""));
         const line = [name, ...args].join(" ");
         commands.push(line);
-        if (name === "LOGOUT") { socket.end(`* BYE bye\r\n${tag} OK bye\r\n`); return; }
-
         const failure = Object.entries(at).find(([start]) => line.startsWith(start))?.[1];
+        if (failure === "says goodbye and nothing more") { send("* BYE shutting down"); return; }
+        if (name === "LOGOUT") { socket.end(`* BYE bye\r\n${tag} OK bye\r\n`); return; }
         if (failure === "hangs up") { socket.resetAndDestroy(); return; }
         const answer = failure?.startsWith("NO") ? failure : failure === "only says so" ? [] : work[name]?.(args) ?? [];
         if (failure === "does it and hangs up") { socket.resetAndDestroy(); return; }
@@ -130,7 +141,7 @@ async function mailServer({ folders = { INBOX: [1, 2], Archive: [], Trash: [] },
   };
   /** The commands that change a folder. */
   const changes = (): string[] => commands.filter((line) => /^UID (?:MOVE|COPY|STORE|EXPUNGE)/.test(line));
-  return { account, folders, changes, searches, client: new MailAccountClient(account) };
+  return { account, commands, folders, changes, searches, client: new MailAccountClient(account), connections: () => [...sockets].filter((socket) => !socket.destroyed).length };
 }
 
 afterEach(() => {
@@ -149,6 +160,71 @@ describe("a search that got no answer", () => {
     const { client } = await mailServer({ at: { "UID SEARCH": failure } });
     await expect(client.searchSummaries("is:unread")).rejects.toThrow(said);
     await expect(client.search("is:unread")).rejects.toThrow(said);
+  });
+
+  it("fails too when it is the messages found that cannot be read", async () => {
+    const { client } = await mailServer({ at: { "UID FETCH": "answers unreadably" } });
+    await expect(client.searchSummaries("is:unread")).rejects.toThrow(/Failed to parse the server response/);
+  });
+});
+
+// Some servers leave the line open after their goodbye. The library waited five minutes for an answer then.
+describe("a server that says goodbye and does not hang up", () => {
+  it("keeps nobody waiting who asked it for something", async () => {
+    const { client, connections } = await mailServer({ at: { "UID SEARCH": "says goodbye and nothing more" } });
+    const began = performance.now();
+    await expect(client.searchSummaries("is:unread")).rejects.toThrow(/connection to the mail server was lost while INBOX of work was being searched/);
+    expect(performance.now() - began).toBeLessThan(6_000);
+    await vi.waitFor(() => expect(connections()).toBe(0));
+  });
+
+  it("keeps nobody waiting who has got the answer already", async () => {
+    const { client, connections } = await mailServer({ at: { LOGOUT: "says goodbye and nothing more" } });
+    const began = performance.now();
+    await expect(client.moveMessage("INBOX", 1, "Archive")).resolves.toEqual({ destination: "Archive" });
+    expect(performance.now() - began).toBeLessThan(6_000);
+    await vi.waitFor(() => expect(connections()).toBe(0));
+  });
+});
+
+describe("a server that lets nobody get on", () => {
+  it.each([["the password", { LOGIN: "NO [AUTHENTICATIONFAILED] Wrong password" }], ["the list of the folders", { LIST: "NO not now" }]] as const)("is left at once when it refuses %s", async (_what, at) => {
+    const { client, connections } = await mailServer({ at });
+    await expect(client.listMailboxes()).rejects.toThrow();
+    await vi.waitFor(() => expect(connections()).toBe(0));
+  });
+});
+
+describe("a listing", () => {
+  it("reads the beginning of a mail's text alone, however long its sender made it, its subject and the row of its recipients", async () => {
+    const html = { 1: `<p title="a">Hello <b>Ben</b></p>${"<".repeat(3_000_000)}`, 2: "<".repeat(3_000_000) };
+    const { client, commands } = await mailServer({ html });
+    const began = performance.now();
+    // By number: without a date, each counts as of the moment it was read.
+    const listing = (await client.searchSummaries("")).sort((a, b) => a.uid - b.uid);
+    // Of the second one alone, looking for the end of a tag from every "<" took minutes.
+    expect(performance.now() - began).toBeLessThan(5_000);
+    expect(listing.map((mail) => mail.textPreview.slice(0, 9))).toEqual(["Hello Ben", "<<<<<<<<<"]);
+    for (const mail of listing) {
+      expect(mail.from).toBe("anna@example.com");
+      expect(mail.to).toMatch(/^ben@example\.com, ben@.*…$/);
+      expect(mail.to.length + mail.subject.length).toBeLessThan(2_100);
+    }
+    expect(commands.filter((line) => line.includes("BODY.PEEK[1]"))).toEqual([expect.stringContaining("BODY.PEEK[1]<0.32768>")]);
+  });
+
+  it.each([
+    ["a sign for less than", "<p>5 < 6 <b>is</b> right</p>", "5 < 6 is right"],
+    ["one in an attribute", '<p title="a<b">Hello</p>', "Hello"],
+    ["a comment", "<!-- x < y > z --><!--[if mso]><p>Old</p><![endif]-->Hello", "Hello"],
+    ["a style sheet", "<html><STYLE type='text/css'><!-- p > b { color: red } --></style ><body>Hello</body></html>", "Hello"],
+    ["a script", "<script>if (a < b) { say('<p>no</p>') }</script>Hello", "Hello"],
+    ["a tag that is longer than what is read", `Hello <img src="data:image/png;base64,${"iVBO".repeat(10_000)}"> Ben`, "Hello"],
+    ["a style sheet that is longer than what is read", `Hello <style>${"p { color: red } ".repeat(3_000)}</style> Ben`, "Hello"],
+    ["an element that is only called like one", "<styled>Hello</styled> <script-x>Ben</script-x>", "Hello Ben"],
+  ])("shows of an HTML text what a reader sees: %s", async (_what, html, shown) => {
+    const { client } = await mailServer({ html: { 1: html }, folders: { INBOX: [1] } });
+    expect((await client.searchSummaries("")).map((mail) => mail.textPreview)).toEqual([shown]);
   });
 });
 
@@ -534,6 +610,42 @@ describe("the folders a search looks into", () => {
     await client.searchSummaries("in:Trash/ from:ben");
     await client.searchSummaries("from:ben OR in:trash from:anna", ["Trash"]);
     expect(searches).toEqual(["Trash: FROM ben", "Trash: FROM ben", "Bin: OR FROM ben FROM anna"]);
+  });
+});
+
+// Each mail logged in and out for itself: 20 to 40 of them took longer than the gateway waits for the answer.
+describe("a batch", () => {
+  it.each([
+    ["move", "/api/messages/move", { destinationMailbox: "Projects", createDestination: true }, "Projects"],
+    ["delete", "/api/messages/delete", {}, "Trash"],
+  ])("does a %s of many mails on one connection for each account", async (_what, path, more, destination) => {
+    const uids = Array.from({ length: 30 }, (_, i) => i + 1);
+    const { account, commands, folders, connections } = await mailServer({ folders: { INBOX: [...uids], Trash: [] } });
+    const response = await createApp({ accounts: [account], store: {} as never }).request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ items: uids.map((uid) => ({ accountId: "work", mailbox: "INBOX", uid })), ...more }),
+    });
+    expect(await response.json()).toMatchObject({ count: 30, missing: [] });
+    expect(folders[destination]).toHaveLength(30);
+    expect(commands.filter((line) => /^(?:LOGIN|AUTHENTICATE)/.test(line))).toHaveLength(1);
+    expect(commands.filter((line) => line.startsWith("SELECT"))).toHaveLength(1);
+    // It asks each time what has changed since: another connection may have moved the mail.
+    expect(commands.filter((line) => line === "NOOP").length).toBeGreaterThanOrEqual(29);
+    await vi.waitFor(() => expect(connections()).toBe(0));
+  });
+
+  it("goes on with a new connection when the server hangs up between two mails", async () => {
+    const { account, commands, folders, connections } = await mailServer({ folders: { INBOX: [1, 2, 3], Trash: [] }, at: { "UID MOVE 2 ": "answers and hangs up" } });
+    const response = await createApp({ accounts: [account], store: {} as never }).request("/api/messages/delete", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ items: [1, 2, 3].map((uid) => ({ accountId: "work", mailbox: "INBOX", uid })) }),
+    });
+    expect(await response.json()).toMatchObject({ count: 3, missing: [] });
+    expect(folders["INBOX"]).toEqual([]);
+    expect(commands.filter((line) => /^(?:LOGIN|AUTHENTICATE)/.test(line))).toHaveLength(2);
+    await vi.waitFor(() => expect(connections()).toBe(0));
   });
 });
 

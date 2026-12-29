@@ -164,9 +164,39 @@ function enqueueWrite(line: string): void {
   });
 }
 
-/** Flush any pending audit writes.  Call during graceful shutdown. */
-export function flushAuditLog(): Promise<void> {
+/** The rows handed to the Postgres sink that are neither stored nor failed yet: flushAuditLog waits for these. */
+const _sinkDeliveries = new Set<Promise<void>>();
+
+/** How long a flush waits for the rows the Postgres sink has not stored yet. */
+const AUDIT_SINK_TIMEOUT_MS = 5_000;
+
+/**
+ * Resolves once the lines logged so far are written to the log file, without waiting for the
+ * Postgres sink: for a reader of the file (an export), which a slow database must not hold up.
+ */
+export function auditLogWritten(): Promise<void> {
   return _writeChain;
+}
+
+/**
+ * Resolves once the lines logged so far are written to the log file and their rows are stored in
+ * Postgres, or their failure is logged. Call during graceful shutdown: the rows still on their way
+ * when the process exited were lost from the database, while the file had their lines. A database
+ * that does not answer holds it for `timeoutMs` at most; it then logs how many rows are missing.
+ * Never rejects.
+ */
+export async function flushAuditLog({ timeoutMs = AUDIT_SINK_TIMEOUT_MS }: { timeoutMs?: number } = {}): Promise<void> {
+  await _writeChain;
+  const rows = [..._sinkDeliveries];
+  if (rows.length === 0) return;
+  let timer: NodeJS.Timeout | undefined;
+  const bound = new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); });
+  await Promise.race([Promise.all(rows), bound]);
+  clearTimeout(timer);
+  const notStored = rows.filter((row) => _sinkDeliveries.has(row)).length;
+  if (notStored > 0) {
+    log.error({ notStored, timeoutMs }, "Postgres did not store every audit row in time; their lines are in the log file");
+  }
 }
 
 export function subscribeToAudit(fn: AuditSubscriber): () => void {
@@ -214,12 +244,19 @@ export function logAudit(
 // Postgres sink (optional — used when DB is available)
 let _pgSink: ((event: AuditEvent) => Promise<void>) | null = null;
 
-export function registerPostgresSink(fn: (event: AuditEvent) => Promise<void>): void {
+/** Hands an event to the Postgres sink and keeps the row's promise until it settles, for flushAuditLog. */
+function deliverToPostgres(event: AuditEvent): void {
+  if (!_pgSink) return;
+  const row: Promise<void> = _pgSink(event)
+    .catch(err => log.error({ err, id: event.id, type: event.type }, "Postgres audit sink failed"))
+    .then(() => { _sinkDeliveries.delete(row); });
+  _sinkDeliveries.add(row);
+}
+
+/** Every event from now on goes to `fn` as well. Registered again, it replaces the one before; null ends it. */
+export function registerPostgresSink(fn: ((event: AuditEvent) => Promise<void>) | null): void {
   _pgSink = fn;
-  // Wrap subscriber to drain to Postgres
-  subscribeToAudit(event => {
-    _pgSink!(event).catch(err => log.error({ err }, "Postgres audit sink failed"));
-  });
+  subscribeToAudit(deliverToPostgres);
 }
 
 export function resolveAuditLogPath(): string {

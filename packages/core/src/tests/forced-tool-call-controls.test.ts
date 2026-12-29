@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  *
  * Audit log turn 2, 10 Sept, "wie wird das wetter morgen?": the forced iteration (tool_choice
  * "required", 10 orchestration tools, the orchestrator's thinking ON) reasoned for 8,000 tokens,
- * finished with reason "length" and ZERO tool calls — 150.0 s of a 208 s turn. 1f4a295 stops the
+ * finished with reason "length" and ZERO tool calls — 150.0 s of a 208 s turn. 41c8178 stops the
  * runtime from CONTINUING such a call (forced-tool-call-burn.test.ts); this file covers the burn
  * itself. That burn was the DISPATCH iteration, which only has to name an agent and a task, so it
  * goes out with thinking off and a 4,000-token ceiling.

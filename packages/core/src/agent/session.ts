@@ -35,6 +35,7 @@ import {
 
 import { PRODUCT } from "../product/index.js";
 import { CALCULATION_RETURNED_MARKER } from "./calculator.js";
+import { writtenWith } from "./stage.js";
 import { midTurnUserMessages, startsTurn } from "./turn-boundary.js";
 import { attachmentEntryKey, extractArtifactsFromMetadata } from "./artifact-metadata.js";
 import { currentChatRequestId } from "../runtime/request-context.js";
@@ -467,9 +468,12 @@ export class AgentSession {
         // Build a concise text summary replacing the raw JSON block
         const summaryLines = tc.map(call => {
           let argsStr = call.function.arguments;
+          // What it wrote onto a stage stands whole beneath the call instead (agent/stage.ts).
+          const written = writtenWith(resultMetadata.get(call.id));
           try {
             const parsed = JSON.parse(argsStr) as Record<string, unknown>;
             argsStr = Object.entries(parsed)
+              .filter(([k]) => !written || (k !== "text" && k !== "rows"))
               .map(([k, v]) => `${k}: ${String(v).substring(0, 80)}`)
               .join(", ");
           } catch { /* leave raw */ }
@@ -517,7 +521,7 @@ export class AgentSession {
           const resultSnippet = result.length > snippetLimit
             ? result.substring(0, snippetLimit) + ` [snippet summarized for prior-turn history; full result preserved in the original tool call above, ${result.length} chars total]`
             : result;
-          return `[Tool: ${call.function.name}(${argsStr}) → ${resultSnippet}]`;
+          return `[Tool: ${call.function.name}(${argsStr}) → ${resultSnippet}]${written ? `\n${written}` : ""}`;
         });
 
         const summaryText = (msg.content ? msg.content + "\n" : "") + summaryLines.join("\n");
@@ -2190,7 +2194,7 @@ export function defaultSystemPrompt(): string {
     `- For those maintenance tasks, inspect local workspace definitions first and route the task to swarm_maintainer when available. Use prompt_optimizer only for narrowly prompt-only adjustments, or integration_builder for clearly integration-specific wiring.`,
     `- When swarm_maintainer exists, do NOT call search_agents or list_agents first for those requests. Delegate to swarm_maintainer directly.`,
     `- Do not answer with generic claims that you cannot modify the toolset or agent set when the requested change is achievable by editing repository files under workspace/ or other writable project paths.`,
-    `- If the user asks for their local desktop or local Windows desktop, delegate to computer_use_agent and tell it to prefer adapter 'remote_node'. Use local_vscode only when they explicitly want control inside the VS Code workbench rather than the whole desktop.`,
+    `- If the user asks for their own desktop, delegate to computer_use_agent and say that it is the user's own computer. Only a computer that is set up as a node can be reached; when theirs is not, tell them so instead of working on another one. Use local_vscode only when they explicitly want control inside the VS Code workbench rather than the whole desktop.`,
     `- If the user asks to access a specific IP or hostname, include that IP/hostname in the delegation context. The computer_use_agent will call computer_list_nodes to discover available targets and match the IP to a pre-configured node, or use an ad-hoc connection.`,
     `- For requests such as "which programs are open", "what windows are open", or "what is on my screen", delegate to computer_use_agent so it can start or reuse the computer session and use computer_list_windows or computer_snapshot.`,
     `- If the user asks to access a specific host for SSH, Docker, container, service, or log work, include that host in the delegation context but keep the task on the server CLI path rather than computer_use_agent unless the user explicitly asks for desktop/UI interaction.`,

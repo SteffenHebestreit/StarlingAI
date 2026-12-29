@@ -7,7 +7,7 @@
  * remove); the "render" is the scaled-down base with the block painted over and the engine's
  * re-drawing simulated as small noise everywhere.
  */
-import Jimp from "jimp";
+import { Jimp, JimpMime, ResizeStrategy, type JimpInstance } from "jimp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { compositeEditOntoOriginal, WHOLE_PICTURE_EDIT_SHARE } from "../multimodal/image-edit-composite.js";
 import { requestImageGeneration, type ImageGenerationBackendConfig } from "../multimodal/image-generation.js";
@@ -24,8 +24,8 @@ function texture(x: number, y: number): [number, number, number] {
   return [60 + Math.round((x / WIDTH) * 60) + fine, 120 + Math.round((y / HEIGHT) * 60) + fine, 70 + fine];
 }
 
-function photo(): Jimp {
-  const picture = new Jimp(WIDTH, HEIGHT, 0x000000ff);
+function photo(): JimpInstance {
+  const picture = new Jimp({ width: WIDTH, height: HEIGHT, color: 0x000000ff });
   picture.scan(0, 0, WIDTH, HEIGHT, (x, y, at) => {
     const inBlock = x >= BLOCK.x && x < BLOCK.x + BLOCK.w && y >= BLOCK.y && y < BLOCK.y + BLOCK.h;
     const [r, g, b] = inBlock ? [220, 30, 30] : texture(x, y);
@@ -48,14 +48,14 @@ async function renderWithoutBlock(sent: Buffer, noise = 3): Promise<Buffer> {
       picture.bitmap.data[at + channel] = Math.max(0, Math.min(255, value + jitter));
     }
   });
-  return picture.getBufferAsync(Jimp.MIME_PNG);
+  return picture.getBuffer(JimpMime.png);
 }
 
-async function scaledDown(original: Jimp, width: number, height: number): Promise<Buffer> {
-  return original.clone().resize(width, height, Jimp.RESIZE_BILINEAR).getBufferAsync(Jimp.MIME_PNG);
+async function scaledDown(original: JimpInstance, width: number, height: number): Promise<Buffer> {
+  return original.clone().resize({ w: width, h: height }).getBuffer(JimpMime.png);
 }
 
-function pixel(picture: Jimp, x: number, y: number): [number, number, number] {
+function pixel(picture: JimpInstance, x: number, y: number): [number, number, number] {
   const at = (y * picture.bitmap.width + x) * 4;
   return [picture.bitmap.data[at]!, picture.bitmap.data[at + 1]!, picture.bitmap.data[at + 2]!];
 }
@@ -63,7 +63,7 @@ function pixel(picture: Jimp, x: number, y: number): [number, number, number] {
 describe("compositeEditOntoOriginal", () => {
   it("replaces the changed region at full size and keeps every other pixel of the original", async () => {
     const original = photo();
-    const originalPng = await original.getBufferAsync(Jimp.MIME_PNG);
+    const originalPng = await original.getBuffer(JimpMime.png);
     const sent = await scaledDown(original, 1184, 888);
     const edited = await renderWithoutBlock(sent);
 
@@ -87,7 +87,7 @@ describe("compositeEditOntoOriginal", () => {
 
   it("keeps a JPEG original a JPEG", async () => {
     const original = photo();
-    const originalJpeg = await original.quality(95).getBufferAsync(Jimp.MIME_JPEG);
+    const originalJpeg = await original.getBuffer(JimpMime.jpeg, { quality: 95 });
     const sent = await scaledDown(original, 1184, 888);
 
     const outcome = await compositeEditOntoOriginal(originalJpeg, sent, await renderWithoutBlock(sent));
@@ -96,12 +96,23 @@ describe("compositeEditOntoOriginal", () => {
     expect(outcome.composite?.extension).toBe(".jpg");
   });
 
+  it("keeps the photo's colour profile, whose values it was edited in", async () => {
+    const original = photo().toColorSpace("display-p3");
+    const sent = await scaledDown(original, 1184, 888);
+
+    for (const mime of [JimpMime.jpeg, JimpMime.png] as const) {
+      const outcome = await compositeEditOntoOriginal(await original.getBuffer(mime), sent, await renderWithoutBlock(sent));
+      const result = await Jimp.read(Buffer.from(outcome.composite!.imageBase64, "base64"));
+      expect(result.colorSpace, mime).toBe("display-p3");
+    }
+  });
+
   it("does not composite a change that covers the whole picture — the render is the result", async () => {
     const original = photo();
     const sent = await scaledDown(original, 1184, 888);
     const regraded = (await Jimp.read(sent)).invert();
 
-    const outcome = await compositeEditOntoOriginal(await original.getBufferAsync(Jimp.MIME_PNG), sent, await regraded.getBufferAsync(Jimp.MIME_PNG));
+    const outcome = await compositeEditOntoOriginal(await original.getBuffer(JimpMime.png), sent, await regraded.getBuffer(JimpMime.png));
 
     expect(outcome.composite).toBeUndefined();
     expect(outcome.skipped).toBe("whole_picture");
@@ -117,7 +128,7 @@ describe("compositeEditOntoOriginal", () => {
       for (let channel = 0; channel < 3; channel += 1) redrawn.bitmap.data[at + channel] = Math.max(0, Math.min(255, redrawn.bitmap.data[at + channel]! + jitter));
     });
 
-    const outcome = await compositeEditOntoOriginal(await original.getBufferAsync(Jimp.MIME_PNG), sent, await redrawn.getBufferAsync(Jimp.MIME_PNG));
+    const outcome = await compositeEditOntoOriginal(await original.getBuffer(JimpMime.png), sent, await redrawn.getBuffer(JimpMime.png));
 
     expect(outcome).toMatchObject({ changedShare: 0, skipped: "no_change" });
   });
@@ -136,9 +147,9 @@ describe("the changed region's enlargement", () => {
   const markingUpscaler = (seen: Array<[number, number]>) => async (png: Buffer) => {
     const crop = await Jimp.read(png);
     seen.push([crop.bitmap.width, crop.bitmap.height]);
-    crop.resize(crop.bitmap.width * 4, crop.bitmap.height * 4, Jimp.RESIZE_NEAREST_NEIGHBOR);
+    crop.resize({ w: crop.bitmap.width * 4, h: crop.bitmap.height * 4, mode: ResizeStrategy.NEAREST_NEIGHBOR });
     crop.scan(0, 0, crop.bitmap.width, crop.bitmap.height, (_x, _y, at) => { crop.bitmap.data[at + 2] = 250; });
-    return crop.getBufferAsync(Jimp.MIME_PNG);
+    return crop.getBuffer(JimpMime.png);
   };
 
   it("sends the upscaler the changed region, not the picture, and lays its result in", async () => {
@@ -147,7 +158,7 @@ describe("the changed region's enlargement", () => {
     const seen: Array<[number, number]> = [];
 
     const outcome = await compositeEditOntoOriginal(
-      await original.getBufferAsync(Jimp.MIME_PNG), sent, await renderWithoutBlock(sent), { upscale: markingUpscaler(seen) },
+      await original.getBuffer(JimpMime.png), sent, await renderWithoutBlock(sent), { upscale: markingUpscaler(seen) },
     );
 
     expect(outcome.patchScaling).toBe("model");
@@ -164,10 +175,10 @@ describe("the changed region's enlargement", () => {
 
   it("interpolates when the upscaler gives nothing back, or a picture of another shape", async () => {
     const original = photo();
-    const originalPng = await original.getBufferAsync(Jimp.MIME_PNG);
+    const originalPng = await original.getBuffer(JimpMime.png);
     const sent = await scaledDown(original, 1184, 888);
     const edited = await renderWithoutBlock(sent);
-    const square = await new Jimp(800, 800, 0x0000ffff).getBufferAsync(Jimp.MIME_PNG);
+    const square = await new Jimp({ width: 800, height: 800, color: 0x0000ffff }).getBuffer(JimpMime.png);
 
     const nothing = await compositeEditOntoOriginal(originalPng, sent, edited, { upscale: async () => undefined });
     const wrongShape = await compositeEditOntoOriginal(originalPng, sent, edited, { upscale: async () => square });
@@ -189,8 +200,8 @@ describe("the changed region's enlargement", () => {
 describe("the patch's grain", () => {
   const FLAT: [number, number, number] = [110, 150, 95];
   /** A flat field, with a deterministic grain of `grain` levels (0: none), and the red block. */
-  function grainyPhoto(grain: number): Jimp {
-    const picture = new Jimp(WIDTH, HEIGHT, 0x000000ff);
+  function grainyPhoto(grain: number): JimpInstance {
+    const picture = new Jimp({ width: WIDTH, height: HEIGHT, color: 0x000000ff });
     picture.scan(0, 0, WIDTH, HEIGHT, (x, y, at) => {
       const inBlock = x >= BLOCK.x && x < BLOCK.x + BLOCK.w && y >= BLOCK.y && y < BLOCK.y + BLOCK.h;
       const hash = Math.imul(x * 374761393 + y * 668265263, 1274126177) >>> 0;
@@ -212,11 +223,11 @@ describe("the patch's grain", () => {
       if (ox < BLOCK.x - 6 || ox >= BLOCK.x + BLOCK.w + 6 || oy < BLOCK.y - 6 || oy >= BLOCK.y + BLOCK.h + 6) return;
       for (let channel = 0; channel < 3; channel += 1) picture.bitmap.data[at + channel] = FLAT[channel]!;
     });
-    return picture.getBufferAsync(Jimp.MIME_PNG);
+    return picture.getBuffer(JimpMime.png);
   }
 
   /** The median fine detail (green against its four neighbours) in a rectangle. */
-  function fineDetail(picture: Jimp, x0: number, y0: number, width: number, height: number): number {
+  function fineDetail(picture: JimpInstance, x0: number, y0: number, width: number, height: number): number {
     const values: number[] = [];
     for (let y = y0; y < y0 + height; y += 1) {
       for (let x = x0; x < x0 + width; x += 1) {
@@ -234,7 +245,7 @@ describe("the patch's grain", () => {
     const original = grainyPhoto(6);
     const sent = await scaledDown(original, 1184, 888);
 
-    const outcome = await compositeEditOntoOriginal(await original.getBufferAsync(Jimp.MIME_PNG), sent, await smoothRender(sent));
+    const outcome = await compositeEditOntoOriginal(await original.getBuffer(JimpMime.png), sent, await smoothRender(sent));
 
     const result = await Jimp.read(Buffer.from(outcome.composite!.imageBase64, "base64"));
     const photoGrain = fineDetail(original, 200, 1200, 200, 100);
@@ -248,7 +259,7 @@ describe("the patch's grain", () => {
     const original = grainyPhoto(0);
     const sent = await scaledDown(original, 1184, 888);
 
-    const outcome = await compositeEditOntoOriginal(await original.getBufferAsync(Jimp.MIME_PNG), sent, await smoothRender(sent));
+    const outcome = await compositeEditOntoOriginal(await original.getBuffer(JimpMime.png), sent, await smoothRender(sent));
 
     const result = await Jimp.read(Buffer.from(outcome.composite!.imageBase64, "base64"));
     expect(fineDetail(result, inside.x, inside.y, inside.w, inside.h)).toBe(0);
@@ -289,7 +300,7 @@ describe("an edit of a picture larger than the engines draw", () => {
 
     const result = await requestImageGeneration(CONFIG, {
       prompt: "Remove the red block. Keep everything else as it is.", tier: "quality",
-      initImage: (await original.getBufferAsync(Jimp.MIME_PNG)).toString("base64"), strength: 0.6,
+      initImage: (await original.getBuffer(JimpMime.png)).toString("base64"), strength: 0.6,
     });
 
     expect([result.width, result.height]).toEqual([WIDTH, HEIGHT]);
@@ -297,5 +308,39 @@ describe("an edit of a picture larger than the engines draw", () => {
     const picture = await Jimp.read(Buffer.from(result.imageBase64, "base64"));
     expect(pixel(picture, 100, 100)).toEqual(pixel(original, 100, 100));
     expect(pixel(picture, BLOCK.x + BLOCK.w / 2, BLOCK.y + BLOCK.h / 2)[0]).toBeLessThan(160);
+  });
+
+  it("lays the changed region back where it was cut, not beside it", async () => {
+    // Waves 24 pixels wide and high, so a patch one pixel off is 10 levels off on average.
+    const wave = (x: number, y: number) => Math.round(120 + 50 * Math.sin((x * Math.PI) / 12) * Math.cos((y * Math.PI) / 12));
+    const original = new Jimp({ width: WIDTH, height: HEIGHT, color: 0x000000ff });
+    original.scan(0, 0, WIDTH, HEIGHT, (x, y, at) => original.bitmap.data.fill(wave(x + 0.5, y + 0.5), at, at + 3));
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const fields = await imageRequestFields(init?.body);
+      const render = await Jimp.read(Buffer.from(String(fields["image"]), "base64"));
+      const [scaleX, scaleY] = [render.bitmap.width / WIDTH, render.bitmap.height / HEIGHT];
+      render.scan(Math.round(BLOCK.x * scaleX), Math.round(BLOCK.y * scaleY), Math.round(BLOCK.w * scaleX), Math.round(BLOCK.h * scaleY),
+        (_x, _y, at) => { render.bitmap.data[at + 1]! += 80; });
+      return new Response(JSON.stringify({ data: [{ b64_json: (await render.getBuffer(JimpMime.png)).toString("base64") }] }),
+        { headers: { "Content-Type": "application/json" } });
+    }));
+
+    const result = await requestImageGeneration(CONFIG, {
+      prompt: "Tint the block green.", tier: "quality", initImage: (await original.getBuffer(JimpMime.png)).toString("base64"), strength: 0.6,
+    });
+
+    const picture = await Jimp.read(Buffer.from(result.imageBase64, "base64"));
+    let off = 0;
+    let tinted = 0;
+    for (let y = BLOCK.y + 40; y < BLOCK.y + BLOCK.h - 40; y += 1) {
+      for (let x = BLOCK.x + 40; x < BLOCK.x + BLOCK.w - 40; x += 1) {
+        const [red, green] = pixel(picture, x, y);
+        off += Math.abs(red - wave(x + 0.5, y + 0.5));
+        tinted += green - red;
+      }
+    }
+    const count = (BLOCK.w - 80) * (BLOCK.h - 80);
+    expect(tinted / count, "the control: this is the patch").toBeGreaterThan(70);
+    expect(off / count).toBeLessThan(2.5);
   });
 });

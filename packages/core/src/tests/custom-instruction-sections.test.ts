@@ -9,8 +9,7 @@
  * the prompt is byte for byte what it was.
  */
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -112,14 +111,11 @@ function sections(entries: Record<string, string>): { customInstructionSections:
  * harness of config-build-output.test.ts. Its output is the file a Docker gateway reads.
  */
 function runBuild(repo: string): { status: number | null; stderr: string } {
-  mkdirSync(join(repo, "scripts"), { recursive: true });
-  for (const script of ["config-layout.mjs", "config-shards.mjs", "config-zones.mjs", "product.mjs"]) {
+  mkdirSync(join(repo, "scripts", "vendor"), { recursive: true });
+  for (const script of ["config-layout.mjs", "config-build.mjs", "config-shards.mjs", "config-zones.mjs", "product.mjs", "vendor/json5.mjs"]) {
     copyFileSync(join(REPO_ROOT, "scripts", script), join(repo, "scripts", script));
   }
   if (existsSync(join(REPO_ROOT, "product.json"))) copyFileSync(join(REPO_ROOT, "product.json"), join(repo, "product.json"));
-  const json5 = dirname(createRequire(join(REPO_ROOT, "scripts", "config-layout.mjs")).resolve("json5/package.json"));
-  mkdirSync(join(repo, "node_modules"), { recursive: true });
-  symlinkSync(json5, join(repo, "node_modules", "json5"), process.platform === "win32" ? "junction" : "dir");
   const run = spawnSync(process.execPath, [join(repo, "scripts", "config-layout.mjs"), "build"], { cwd: repo, encoding: "utf8" });
   return { status: run.status, stderr: run.stderr };
 }

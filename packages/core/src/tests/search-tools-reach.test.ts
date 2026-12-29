@@ -104,4 +104,18 @@ describe("search_tools reports each tool's reach", () => {
     const unscoped = await searchTools({});
     expect(unscoped.line).toMatch(/^- \*\*list_files\*\*: /);
   });
+
+  it("finds the stage's tool only in a turn that has a stage", async () => {
+    const found = async (staged: boolean): Promise<string> => {
+      await searchTools({});
+      await import("../tools/show-on-stage.js");
+      const [{ getTool }, { runWithRequestContext }, { Stage }] = await Promise.all([
+        import("../tools/registry.js"), import("../runtime/request-context.js"), import("../agent/stage.js"),
+      ]);
+      const search = () => getTool("search_tools")!.execute({ query: "show a table on the stage", topN: 20 }, { sessionId: "search-tools-reach", workspacePath: tempDir! });
+      return (await runWithRequestContext(staged ? { stage: new Stage() } : {}, search)).output;
+    };
+    expect(await found(true)).toContain("**show_on_stage**");
+    expect(await found(false)).not.toContain("show_on_stage");
+  });
 });

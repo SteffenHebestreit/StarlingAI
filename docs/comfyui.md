@@ -22,7 +22,7 @@ Starting it also hands the gateway its address. `SAI_COMFYUI_URL` (default `http
 
 ## The container (`docker/comfyui`)
 
-- ComfyUI is pinned to a release tag (`COMFYUI_REF`, currently `v0.48.0`) and uses PyTorch cu130.
+- ComfyUI is pinned to a release tag (`COMFYUI_REF`, currently `v0.50.0`) and uses PyTorch cu130.
 - One custom node is baked in: [workflow-to-api-converter-endpoint](https://github.com/SethRobinson/comfyui-workflow-to-api-converter-endpoint), pinned to a reviewed commit. It turns a workflow saved in the editor into the API format that `/prompt` runs. ComfyUI has no server-side converter of its own. The node is a pure data transform with no file, network or process access.
 - Our own workflows ship in `docker/comfyui/starlingai-node`, copied to `custom_nodes/starlingai`. The folder has no nodes. ComfyUI lists the files in its `example_workflows/` at `/workflow_templates`, and the editor shows them among its templates. The tools offer them as `template:<name>` next to the official ones; an official template of the same name wins. Each file says what it is in `extra.template` (title, description, category, models), and its loaders name their files in `properties.models`, which is how the catalogue tells whether it runs here.
 - ComfyUI-Manager is not installed, so nothing installs nodes or pulls code at run time.
@@ -44,7 +44,7 @@ Starting it also hands the gateway its address. `SAI_COMFYUI_URL` (default `http
 | `3d-multiview` | Pixal3D multi-view int8: front, back, left and right pictures to one model. Optional: loads only when named | ~6 GB | MIT |
 | `3d-refine` | Direct3D-V3 int8, its 512 and 1024 stages and their DINOv3 ViT-H encoder: a model and a picture of its front to finer geometry, our template `3d_refine_model_direct3d_v3`. Needs the `3d` set. Optional: loads only when named | ~4.4 GB | MIT; the encoder under the DINOv3 License |
 
-The file names match ComfyUI's official templates, so those templates run unchanged. Direct3D-V3 is the 1.0 release: the 1.1 files in the same repository need ComfyUI code that came after v0.48.0.
+The file names match ComfyUI's official templates, so those templates run unchanged. Direct3D-V3 is the 1.0 release, the one our template was tried with; the same repository also holds 1.1 files.
 
 - `COMFYUI_MODEL_SETS` picks sets by name, comma separated. Empty means every set not marked optional, `none` means nothing.
 - `COMFYUI_FETCH_MODELS=0` turns the download off.

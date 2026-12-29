@@ -58,6 +58,9 @@ export interface McpTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  /** The server says the tool only reads, or that a second call with the same arguments changes nothing
+   *  more (its readOnlyHint and idempotentHint): mcp/repeat-call.ts. */
+  repeatable?: boolean;
 }
 
 export interface McpClientConnection {
@@ -86,6 +89,7 @@ export async function connectMcpServer(
       name: t.name,
       description: t.description ?? "",
       inputSchema: (t.inputSchema ?? { type: "object", properties: {} }) as Record<string, unknown>,
+      ...(t.annotations?.readOnlyHint === true || t.annotations?.idempotentHint === true ? { repeatable: true } : {}),
     }));
   } catch (err) {
     try { await client.close(); } catch { /* transport may not be open */ }

@@ -2,20 +2,17 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import JSON5 from "json5";
+import { mergeShards, ShardSyntaxError, writeBuild } from "./config-build.mjs";
 import { PRODUCT } from "./product.mjs";
-import { NON_CONFIG_BASE_ZONES, NON_CONFIG_WORKSPACE_ZONES } from "./config-zones.mjs";
 // Shard walk, order (code point, not locale) and merge live in one place so the routing
 // taxonomy check (routing-taxonomy-check.mjs) merges exactly what this build does.
-import { collectShardPaths, deepMerge, LinkedConfigEntryError, sweepEntryKind, warnSkippedLink } from "./config-shards.mjs";
+import { LinkedConfigEntryError, sweepEntryKind, warnSkippedLink } from "./config-shards.mjs";
+import JSON5 from "./vendor/json5.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const defaultSourceFile = join(repoRoot, PRODUCT.configFileName);
 const defaultConfigDir = join(repoRoot, "config");
 const defaultWorkspaceDir = join(repoRoot, "workspace");
-const defaultTargetFile = join(repoRoot, PRODUCT.configFileName);
-// Legacy single-directory layout
-const legacySourceDir = join(repoRoot, "starling_config");
 
 // Role-based sharding for general sub-agents (separation of concerns). `build` globs every
 // shard so it is layout-agnostic; `split` uses this map to regenerate the role files. Any
@@ -127,51 +124,21 @@ if (command === "split") {
 function buildTwoZone() {
   let merged;
   try {
-    merged = mergeShards();
+    merged = mergeShards(repoRoot);
   } catch (err) {
-    if (!(err instanceof LinkedConfigEntryError)) throw err;
-    // Not built: a starlingai.json without everything behind the link is not the configuration.
+    if (!(err instanceof LinkedConfigEntryError) && !(err instanceof ShardSyntaxError)) throw err;
+    // Not built: a starlingai.json without everything in the tree is not the configuration.
     console.error(`[config-layout] ERROR: ${err.message}`);
-    console.error(`[config-layout] Not built; ${relative(repoRoot, defaultTargetFile)} is unchanged.`);
+    console.error(`[config-layout] Not built; ${PRODUCT.configFileName} is unchanged.`);
     process.exitCode = 1;
     return;
   }
-  if (merged === null) return;
-
-  mkdirSync(dirname(defaultTargetFile), { recursive: true });
-  writeFileSync(defaultTargetFile, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
-  console.log(`[config-layout] Built ${relative(repoRoot, defaultTargetFile)}`);
-}
-
-/** Every shard of the layout merged, or null where there is no layout (said, with exit code 1). */
-function mergeShards() {
-  let merged = {};
-
-  if (existsSync(defaultConfigDir) && isDir(defaultConfigDir)) {
-    // Two-zone layout
-    for (const shardPath of collectShardPaths(defaultConfigDir, { excludeZones: NON_CONFIG_BASE_ZONES })) {
-      const shardRaw = JSON5.parse(readFileSync(shardPath, "utf8"));
-      merged = deepMerge(merged, shardRaw);
-    }
-    if (existsSync(defaultWorkspaceDir) && isDir(defaultWorkspaceDir)) {
-      for (const shardPath of collectShardPaths(defaultWorkspaceDir, { excludeZones: NON_CONFIG_WORKSPACE_ZONES })) {
-        const shardRaw = JSON5.parse(readFileSync(shardPath, "utf8"));
-        merged = deepMerge(merged, shardRaw);
-      }
-    }
-  } else if (existsSync(legacySourceDir) && isDir(legacySourceDir)) {
-    // Legacy single-directory layout
-    console.warn("[config-layout] WARNING: Using legacy starling_config/ — migrate to config/ + workspace/ layout");
-    for (const shardPath of collectShardPaths(legacySourceDir, { excludeZones: [...NON_CONFIG_BASE_ZONES, ...NON_CONFIG_WORKSPACE_ZONES] })) {
-      const shardRaw = JSON5.parse(readFileSync(shardPath, "utf8"));
-      merged = deepMerge(merged, shardRaw);
-    }
-  } else {
+  if (merged === null) {
     console.error("[config-layout] No config/ directory found. Run 'config split' first or create config/ + workspace/ manually.");
     process.exitCode = 1;
-    return null;
+    return;
   }
-  return merged;
+  writeBuild(repoRoot, merged);
 }
 
 // ---------------------------------------------------------------------------

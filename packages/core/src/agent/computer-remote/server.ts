@@ -2,11 +2,14 @@ import { createServer, type Server } from "node:http";
 import { Buffer } from "node:buffer";
 import { Hono } from "hono";
 import { childLogger } from "../../logger.js";
+import { isForbiddenMethod, refuseConnectRequest, refuseForbiddenMethod } from "../../gateway/request-method.js";
+import { refuseRequestTarget, routableRequestUrl } from "../../gateway/request-target.js";
 import { RdpComputerAdapter } from "../computer-adapters/remote-rdp.js";
 import { SshComputerAdapter } from "../computer-adapters/remote-ssh.js";
 import { VncComputerAdapter } from "../computer-adapters/remote-vnc.js";
 import type { ComputerAdapter } from "../computer-adapters/base.js";
 import type { ComputerSession, ComputerSessionAdapter, DisplayTopology } from "../computer-session.js";
+import { errorText, machineNotReached } from "../infra-failure.js";
 import type { RemoteAdapterConfig, SshAdapterConfig } from "../../config/computer-use-schema.js";
 import type {
   ComputerRemoteActionRequest,
@@ -23,6 +26,9 @@ import type {
 } from "./protocol.js";
 
 const log = childLogger("computer-remote");
+
+/** The methods the sidecar serves, as the Allow field of a 405: its routes are GET and POST, and Hono answers HEAD with every GET route. */
+const SERVED_METHODS = "GET, HEAD, POST";
 
 interface RemoteComputerServerOptions {
   host: string;
@@ -79,9 +85,9 @@ export function createRemoteComputerServer(options: RemoteComputerServerOptions)
   const sessions = new Map<string, RemoteComputerSessionState>();
 
   app.onError((error, c) => {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorText(error);
     log.error({ error: message, path: c.req.path, method: c.req.method }, "Remote access request failed");
-    return c.json({ error: message }, 500);
+    return c.json({ error: message, unreachable: machineNotReached(error) }, 500);
   });
 
   async function stopSession(sessionId: string): Promise<void> {
@@ -192,20 +198,57 @@ export function createRemoteComputerServer(options: RemoteComputerServerOptions)
     const { action } = await c.req.json<ComputerRemoteActionRequest>();
     const result = await session.adapter.executeAction(action);
     session.updatedAt = Date.now();
-    return c.json(result as ComputerRemoteActionResponse, result.success ? 200 : 400);
+    if (result.success) return c.json(result as ComputerRemoteActionResponse);
+    // The computer took the action and could not do it.
+    return c.json({ ...result, unreachable: false } as ComputerRemoteActionResponse, 400);
   });
 
   return {
     async start() {
       if (server) return;
       server = createServer((req, res) => {
-        const requestUrl = new URL(req.url ?? "/", `http://${options.host}:${options.port}`);
-        const honoReq = new Request(requestUrl, {
-          method: req.method,
-          headers: req.headers as HeadersInit,
-          body: req.method === "GET" || req.method === "HEAD" ? undefined : req,
-          duplex: "half",
-        } as RequestInit & { duplex: "half" });
+        // Whatever throws in this listener is an uncaught exception, which ends the process: it has
+        // no handler for one (computer-remote-main.ts), and every remote session ends with it.
+
+        // ── A target read differently than it was sent ───────────────────────────
+        // Read as the gateway reads it, and checked first, as the gateway checks it
+        // (gateway/request-target.ts): one the URL parser cannot read (//x:99999/), one with a user
+        // name or password, from which new Request() below builds nothing, one that is no http or
+        // https URL, and one whose path the URL parser rewrites (a dot segment, a backslash) get the
+        // gateway's plain 400. Read against a fixed base, not the listen address: `http://:::8890`
+        // is no URL. The gateway's client sends every path in canonical form
+        // (agent/computer-adapters/remote-bridge.ts).
+        const requestUrl = routableRequestUrl(req.url);
+        if (!requestUrl) {
+          refuseRequestTarget(req, res);
+          return;
+        }
+
+        // ── A method no Request can carry ──────────────────────────────────────
+        // The Fetch standard forbids TRACE and TRACK, and new Request() below throws on them. Refused
+        // next, as the gateway refuses them, with the methods the sidecar serves. CONNECT goes to the
+        // "connect" listener below instead (gateway/request-method.ts).
+        if (isForbiddenMethod(req.method)) {
+          refuseForbiddenMethod(req, res, SERVED_METHODS);
+          return;
+        }
+
+        let honoReq: Request;
+        try {
+          honoReq = new Request(requestUrl, {
+            method: req.method,
+            headers: req.headers as HeadersInit,
+            body: req.method === "GET" || req.method === "HEAD" ? undefined : req,
+            duplex: "half",
+          } as RequestInit & { duplex: "half" });
+        } catch (error) {
+          // Nothing the checks above let through is known to make it throw; thrown here, it would end
+          // the process.
+          log.error({ error, method: req.method }, "Remote access request could not be read");
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "Internal server error" }));
+          return;
+        }
 
         void Promise.resolve(app.fetch(honoReq)).then(async (response) => {
           const responseHeaders: Record<string, string> = {};
@@ -221,6 +264,12 @@ export function createRemoteComputerServer(options: RemoteComputerServerOptions)
           res.end(JSON.stringify({ error: error instanceof Error ? error.message : "Internal server error" }));
         });
       });
+
+      // ── CONNECT ────────────────────────────────────────────────────────────────
+      // Node hands a CONNECT request to this event, never to the listener above, and without a
+      // listener dropped the connection unanswered. The sidecar is no proxy: a 405 status line, and
+      // the socket ends (gateway/request-method.ts).
+      server.on("connect", (_req, socket) => refuseConnectRequest(socket, SERVED_METHODS));
 
       await new Promise<void>((resolve, reject) => {
         server!.once("error", reject);

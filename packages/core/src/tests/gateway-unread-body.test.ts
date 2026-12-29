@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { PRODUCT } from "../product/index.js";
-import { discardUnreadBody } from "../gateway/unread-body.js";
+import { discardUnreadBody, dropRequestBody, type UnreadBodyLimits } from "../gateway/unread-body.js";
 
 /**
  * An early reply to a request whose body was not read must not strand the keep-alive connection.
@@ -318,5 +318,70 @@ describe("discardUnreadBody", () => {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe("dropRequestBody", () => {
+  /**
+   * Serves one request on loopback, hands it to dropRequestBody with `limits`, and resolves with
+   * every call of its `settled`, up to 300 ms after the first. `send` writes the request on a raw
+   * socket and may go on using it.
+   */
+  async function settledCalls(limits: UnreadBodyLimits, send: (client: ReturnType<typeof connect>) => void): Promise<boolean[]> {
+    const calls: boolean[] = [];
+    let firstCall!: () => void;
+    const called = new Promise<void>((resolve) => { firstCall = resolve; });
+    const server = createServer((req, res) => {
+      dropRequestBody(req, limits, (cut) => {
+        calls.push(cut);
+        firstCall();
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const client = connect({ host: "127.0.0.1", port });
+    client.on("error", () => { /* the server closing the socket is fine here */ });
+    try {
+      send(client);
+      await Promise.race([
+        called,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("settled was not called")), 5_000)),
+      ]);
+      // A second call would come with the events that follow the first.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return calls;
+    } finally {
+      client.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  const post = (contentLength: number) => `POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${contentLength}\r\n\r\n`;
+  const roomy: UnreadBodyLimits = { maxBytes: 64 * 1024 * 1024, timeoutMs: 10_000 };
+
+  it("says once that the body was not cut short when it ends", async () => {
+    expect(await settledCalls(roomy, (client) => client.write(post(3) + "abc"))).toEqual([false]);
+  });
+
+  it("says once that the body was cut short when more than the byte limit came", async () => {
+    const limits = { maxBytes: 64 * 1024, timeoutMs: 10_000 };
+    expect(await settledCalls(limits, (client) => client.write(post(1024 * 1024) + "a".repeat(1024 * 1024)))).toEqual([true]);
+  });
+
+  it("says once that the body was cut short when its end did not come in time", async () => {
+    const limits = { maxBytes: 64 * 1024 * 1024, timeoutMs: 100 };
+    expect(await settledCalls(limits, (client) => client.write(post(1024 * 1024) + "a".repeat(1024)))).toEqual([true]);
+  });
+
+  it("says once that the body was not cut short when the client goes away before its end", async () => {
+    // The refusal of a TRACE ends its response on this call: it has to come for a request that is
+    // gone too, and before the time limit.
+    const calls = await settledCalls(roomy, (client) => {
+      client.write(post(1024 * 1024) + "a".repeat(1024));
+      setTimeout(() => client.destroy(), 100);
+    });
+    expect(calls).toEqual([false]);
   });
 });

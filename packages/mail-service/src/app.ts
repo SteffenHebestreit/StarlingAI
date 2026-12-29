@@ -384,16 +384,18 @@ export function createApp(opts: { accounts: MailAccountConfig[]; store: DraftSto
     const batch = new Batch("moved", body.items, opts.accounts, mailCaller((name) => c.req.header(name)));
     for (const { account, items } of batch.accounts) {
       const client = new MailAccountClient(account);
-      // The folder made or found is the one the messages go to, also where others bear its name.
-      const destination = !body.createDestination ? body.destinationMailbox
-        : (await client.createMailbox(body.destinationMailbox).catch((err: unknown) => {
-          const failure = `Creating the mailbox ${body.destinationMailbox} in the account ${account.id} failed: ${reason(err)}`;
-          return batch.stop(0)(new Error(failure, { cause: err }));
-        })).path;
-      for (const item of items) {
-        const moved = await client.moveMessage(item.mailbox, item.uid, destination).catch(batch.stop());
-        batch.note(item, moved && { destinationMailbox: moved.destination });
-      }
+      await client.onOneConnection(async () => {
+        // The folder made or found is the one the messages go to, also where others bear its name.
+        const destination = !body.createDestination ? body.destinationMailbox
+          : (await client.createMailbox(body.destinationMailbox).catch((err: unknown) => {
+            const failure = `Creating the mailbox ${body.destinationMailbox} in the account ${account.id} failed: ${reason(err)}`;
+            return batch.stop(0)(new Error(failure, { cause: err }));
+          })).path;
+        for (const item of items) {
+          const moved = await client.moveMessage(item.mailbox, item.uid, destination).catch(batch.stop());
+          batch.note(item, moved && { destinationMailbox: moved.destination });
+        }
+      });
     }
     return c.json({ ok: true, destinationMailbox: body.destinationMailbox, ...batch.answer() });
   });
@@ -403,10 +405,12 @@ export function createApp(opts: { accounts: MailAccountConfig[]; store: DraftSto
     const batch = new Batch("deleted", body.items, opts.accounts, mailCaller((name) => c.req.header(name)));
     for (const { account, items } of batch.accounts) {
       const client = new MailAccountClient(account);
-      for (const item of items) {
-        const deleted = await client.deleteMessage(item.mailbox, item.uid, body.permanent).catch(batch.stop());
-        batch.note(item, deleted && { movedToTrash: deleted.movedToTrash, destinationMailbox: deleted.destination ?? null });
-      }
+      await client.onOneConnection(async () => {
+        for (const item of items) {
+          const deleted = await client.deleteMessage(item.mailbox, item.uid, body.permanent).catch(batch.stop());
+          batch.note(item, deleted && { movedToTrash: deleted.movedToTrash, destinationMailbox: deleted.destination ?? null });
+        }
+      });
     }
     return c.json({ ok: true, permanent: body.permanent, ...batch.answer() });
   });

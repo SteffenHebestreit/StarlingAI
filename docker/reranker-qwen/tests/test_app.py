@@ -38,6 +38,8 @@ class Models:
         self.fail = None
         self.score = 1.5
         self.vector = [0.1, 0.2]
+        self.dtypes = []
+        self.gpu = False
 
     def build(self, kind):
         with self.lock:
@@ -62,6 +64,7 @@ def models(monkeypatch):
 
     class CrossEncoder:
         def __init__(self, name, **kwargs):
+            models.dtypes.append(kwargs["model_kwargs"]["dtype"])
             models.build("CrossEncoder")
 
         def predict(self, pairs):
@@ -69,14 +72,15 @@ def models(monkeypatch):
 
     class SentenceTransformer:
         def __init__(self, name, **kwargs):
+            models.dtypes.append(kwargs["model_kwargs"]["dtype"])
             models.build("SentenceTransformer")
 
         def encode(self, texts, **kwargs):
             return [list(models.vector) for _ in texts]
 
     torch = types.ModuleType("torch")
-    torch.float16 = "float16"
-    torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    torch.float16, torch.float32 = "float16", "float32"
+    torch.cuda = types.SimpleNamespace(is_available=lambda: models.gpu)
     sentence_transformers = types.ModuleType("sentence_transformers")
     sentence_transformers.CrossEncoder = CrossEncoder
     sentence_transformers.SentenceTransformer = SentenceTransformer
@@ -368,3 +372,13 @@ def test_a_declined_request_says_nothing_about_the_remotes_health(models, load_a
     remote.status = 400
     assert client.post("/rerank", json={"query": "q", "texts": ["relevant"]}).status_code == 400
     assert client.get("/health").status_code == 200
+
+
+@pytest.mark.parametrize("gpu, fp16, dtype", [(True, True, "float16"), (True, False, "float32"), (False, True, "float32")])
+def test_both_models_are_told_their_number_format(load_app, models, monkeypatch, gpu, fp16, dtype):
+    """Left open, transformers 5 loads the checkpoint's bfloat16, which rounds the scores and is slow on a CPU."""
+    models.gpu = gpu
+    monkeypatch.setenv("USE_FP16", str(fp16).lower())
+    app = load_app(EMBEDDER)
+    app.model(), app.embed_model()
+    assert models.dtypes == [dtype, dtype]

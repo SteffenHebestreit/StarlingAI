@@ -11,25 +11,19 @@
  * Operations are applied in the order given, so a single call can crop then sharpen without
  * writing an intermediate file or paying twice.
  */
-import Jimp from "jimp";
+import { Jimp, JimpMime, type JimpInstance } from "jimp";
 import { decodesWithinDeclaredSize, readImageHeaderSize } from "./image-generation.js";
 
 /**
- * The most pixels a transform decodes, produces or works in — the last meaning the buffers Jimp
- * fills on the way to a result, which can be far larger than the result (rotate's canvas, the rows
- * resize widens). About where Jimp's own JPEG decoder stops (jpeg-js's 512 MB of working memory:
- * measured, a 6000x4000 JPEG decodes in 1 s and a 7000x5000 one is refused). A PNG has no such
- * stop: 40 MP is 160 MB once decoded, and each operation copies it.
+ * The most pixels a transform decodes, produces or works in — the last meaning the rows a resize
+ * widens on the way to its result, which can be far more than the result. Every operation runs on
+ * the gateway's one thread: 40 MP is 160 MB once decoded, each operation copies it, and measured, a
+ * soften of that size takes 5 s and a turn that ends there 4 s.
  */
 export const MAX_TRANSFORM_PIXELS = 40_000_000;
 
-/**
- * The widest soften Jimp computes correctly. Its blur sums each channel over a (2r+1)² box and
- * scales the sum with a 32-bit multiply, which overflows from radius 145 on: measured, radius 145
- * turns a white picture black and radius 300 leaves every pixel fully transparent — while the
- * tool reported the soften as applied. Every radius up to this one keeps the scaled sums within 32 bits.
- */
-const MAX_SOFTEN_RADIUS = 144;
+/** The widest soften Jimp has: it takes a wider one for this, so what is reported stops here too. */
+const MAX_SOFTEN_RADIUS = 256;
 
 export type ImageTransformOp =
   | { op: "sharpen"; amount?: number }
@@ -68,34 +62,29 @@ function sharpenKernel(amount: number | undefined): number[][] {
 }
 
 /**
- * The side of the square Jimp turns a picture on for any angle but a right one — its own
- * arithmetic (the turned bounding box plus a border pixel, rounded up to even), then as wide as
- * the longest side before or after. It fills that canvas, turns it into a second buffer the same
- * size, and only then crops to the result.
+ * The size a picture has once turned by any angle but a right one: the box around it. A pixel more
+ * a side than Jimp may make, which picks each side odd or even as the picture's is.
  */
-function rotationCanvasSide(width: number, height: number, degrees: number): number {
+function turnedSize(width: number, height: number, degrees: number): { width: number; height: number } {
   const radians = ((degrees % 360) * Math.PI) / 180;
   const cos = Math.abs(Math.cos(radians));
   const sin = Math.abs(Math.sin(radians));
-  const even = (side: number) => side + (side % 2);
-  const turnedWidth = even(Math.ceil(width * cos + height * sin) + 1);
-  const turnedHeight = even(Math.ceil(width * sin + height * cos) + 1);
-  return Math.max(turnedWidth, turnedHeight, width, height);
+  return { width: Math.ceil(width * cos + height * sin) + 1, height: Math.ceil(width * sin + height * cos) + 1 };
 }
 
 /**
  * The longest side this picture could be resized to — one side given, so resize keeps the aspect
  * ratio exactly as computed here — and still turn by `degrees` within the bound. A refusal that
- * names it gives the caller a way forward instead of a dead end: a 24 MP photo straightened by 5°
- * is refused, and resized a little first it goes through. Bisected, since the canvas only grows
+ * names it gives the caller a way forward instead of a dead end: a 24 MP photo turned by 45° is
+ * refused, and resized a little first it goes through. Bisected, since the box around it only grows
  * with the picture.
  */
 function longestSideThatTurns(width: number, height: number, degrees: number): number {
   const long = Math.max(width, height);
   const turns = (side: number): boolean => {
     const scale = side / long;
-    const canvas = rotationCanvasSide(Math.round(width * scale) || 1, Math.round(height * scale) || 1, degrees);
-    return canvas * canvas <= MAX_TRANSFORM_PIXELS;
+    const turned = turnedSize(Math.round(width * scale) || 1, Math.round(height * scale) || 1, degrees);
+    return turned.width * turned.height <= MAX_TRANSFORM_PIXELS;
   };
   let fits = 1;
   let tooLong = long;
@@ -137,9 +126,24 @@ function sharpenAmount(amount: number | undefined): number {
   return Math.max(0, Math.min(3, finiteNumber("sharpen needs its amount", amount ?? 1)));
 }
 
-/** The amount brightness or contrast really uses, within Jimp's -1 to 1, for the same reason. */
+/** The amount brightness or contrast really uses, within -1 to 1, for the same reason. */
 function unitAmount(operation: { op: "brightness" | "contrast"; amount: number }): number {
   return Math.max(-1, Math.min(1, finiteNumber(`${operation.op} needs its amount`, operation.amount)));
+}
+
+/**
+ * Brightness from -1 (black) through 0 (as it was) to 1 (white). Jimp's own multiplies every channel
+ * by a factor, so it never lifts a black pixel and clips a bright one: an amount of 0.3 is the step
+ * from each value toward white, and -0.3 the same step toward black.
+ */
+function brighten(image: JimpInstance, amount: number): void {
+  const { data } = image.bitmap;
+  for (let index = 0; index < data.length; index += 4) {
+    for (let channel = index; channel < index + 3; channel += 1) {
+      const value = data[channel]!;
+      data[channel] = amount < 0 ? value * (1 + amount) : value + (255 - value) * amount;
+    }
+  }
 }
 
 /**
@@ -170,8 +174,8 @@ export async function transformImage(
     throw new Error("No operations given. transform_image needs at least one, e.g. {op:'sharpen'}.");
   }
 
-  // Judged from the header before anything decodes it: Jimp allocates whatever a picture declares,
-  // synchronously, and a small crafted file declares gigabytes — or a size its decoder does not
+  // Judged from the header before anything decodes it: Jimp allocates up to 100 MP on a picture's
+  // word, synchronously, and a small crafted file declares that — or a size its decoder does not
   // keep to (see readImageHeaderSize and decodesWithinDeclaredSize).
   const declared = readImageHeaderSize(input);
   if (!declared || !decodesWithinDeclaredSize(input)) {
@@ -193,7 +197,7 @@ export async function transformImage(
   for (const operation of operations) {
     switch (operation.op) {
       case "sharpen":
-        image.convolute(sharpenKernel(operation.amount));
+        image.convolution(sharpenKernel(operation.amount));
         break;
       case "soften":
         image.blur(softenRadius(operation.radius));
@@ -202,9 +206,8 @@ export async function transformImage(
         if (operation.width == null && operation.height == null) {
           throw new Error("resize needs a width, a height, or both.");
         }
-        // A side given must be a size. Jimp reads -1 as the side that keeps the aspect ratio, so
-        // {width: -1, height: 8000} passed a bound that multiplied the -1 in and made 10667x8000,
-        // 85 MP. Omitting the side asks for that, and leaves nothing for a bound to misread.
+        // A side given must be a size: Jimp makes a picture one pixel wide out of a width of 0, and
+        // answers a negative one with its own validation report. Omitting a side keeps the ratio.
         for (const [name, side] of [["width", operation.width], ["height", operation.height]] as const) {
           if (side !== undefined && side !== null && !(typeof side === "number" && Number.isFinite(side) && side > 0)) {
             throw new Error(`${needsANumber(`resize needs its ${name}`, side, "a finite number above 0")} Omit a side to keep the aspect ratio.`);
@@ -234,8 +237,7 @@ export async function transformImage(
             + ` resize{width: ${newWidth}, height: ${newHeight}} (one call can do both, in that order).`,
           );
         }
-        // One side omitted keeps the aspect ratio rather than guessing a square.
-        image.resize(operation.width ?? Jimp.AUTO, operation.height ?? Jimp.AUTO);
+        image.resize({ w: newWidth, h: newHeight });
         break;
       }
       case "crop": {
@@ -248,26 +250,23 @@ export async function transformImage(
             `crop ${width}x${height} at (${x},${y}) does not fit inside ${image.bitmap.width}x${image.bitmap.height}.`,
           );
         }
-        image.crop(x, y, width, height);
+        image.crop({ x, y, w: width, h: height });
         break;
       }
       case "rotate": {
-        // The same bound again, on the canvas Jimp allocates rather than on what comes out: only
-        // resize was bounded, while a 40 MP picture turned 45° needs about 85 MP. The result alone
-        // would not do either — a 20000x1000 panorama turned 1° comes out at 27 MP but is turned
-        // on a 20016x20016 canvas, 400 MP twice over. A right angle only swaps the sides.
-        // An angle that is not a finite number would make that canvas NaN, which no bound refuses,
-        // and Jimp then fails with a message about a buffer size — so it is refused by name here.
+        // The same bound again, on what comes out: a 40 MP picture turned 45° ends at about 80 MP. A
+        // right angle only swaps the sides. An angle that is not a finite number would make that
+        // size NaN, which no bound refuses, so it is refused by name here.
         if (!Number.isFinite(operation.degrees)) {
           throw new Error(needsANumber("rotate needs its degrees", operation.degrees));
         }
         if (operation.degrees % 90 !== 0) {
-          const side = rotationCanvasSide(image.bitmap.width, image.bitmap.height, operation.degrees);
-          if (side * side > MAX_TRANSFORM_PIXELS) {
+          const turned = turnedSize(image.bitmap.width, image.bitmap.height, operation.degrees);
+          if (turned.width * turned.height > MAX_TRANSFORM_PIXELS) {
             const longest = longestSideThatTurns(image.bitmap.width, image.bitmap.height, operation.degrees);
             throw new Error(
-              `rotate(${operation.degrees}°) turns this ${image.bitmap.width}x${image.bitmap.height} picture on a`
-              + ` ${side}x${side} canvas, larger than the ${MAX_TRANSFORM_PIXELS / 1_000_000} MP transform_image works within.`
+              `rotate(${operation.degrees}°) makes this ${image.bitmap.width}x${image.bitmap.height} picture`
+              + ` ${turned.width}x${turned.height}, larger than the ${MAX_TRANSFORM_PIXELS / 1_000_000} MP transform_image works within.`
               + ` Resize its longer side to ${longest} or less first (one call can do both, in that order).`,
             );
           }
@@ -276,10 +275,10 @@ export async function transformImage(
         break;
       }
       case "flip":
-        image.flip(operation.horizontal === true, operation.vertical === true);
+        image.flip({ horizontal: operation.horizontal === true, vertical: operation.vertical === true });
         break;
       case "brightness":
-        image.brightness(unitAmount(operation));
+        brighten(image, unitAmount(operation));
         break;
       case "contrast":
         image.contrast(unitAmount(operation));
@@ -298,7 +297,7 @@ export async function transformImage(
     applied.push(describe(operation, image.bitmap));
   }
 
-  const bytes = Buffer.from(await image.getBufferAsync(Jimp.MIME_PNG));
+  const bytes = await image.getBuffer(JimpMime.png);
   return { bytes, before, after: { width: image.bitmap.width, height: image.bitmap.height }, applied };
 }
 
@@ -325,11 +324,11 @@ export interface EncodedImage {
   correctedFrom?: string;
 }
 
-const ENCODABLE: Record<string, string> = {
-  ".png": Jimp.MIME_PNG,
-  ".jpg": Jimp.MIME_JPEG,
-  ".jpeg": Jimp.MIME_JPEG,
-  ".bmp": Jimp.MIME_BMP,
+const ENCODABLE: Record<string, typeof JimpMime.png | typeof JimpMime.jpeg | typeof JimpMime.bmp> = {
+  ".png": JimpMime.png,
+  ".jpg": JimpMime.jpeg,
+  ".jpeg": JimpMime.jpeg,
+  ".bmp": JimpMime.bmp,
 };
 
 export async function encodeImageAs(
@@ -340,7 +339,7 @@ export async function encodeImageAs(
   const wanted = requestedExtension.toLowerCase();
   // The bytes stay as they came, so the type is the source's: a full-size edit of a JPEG photo is
   // a JPEG (image-edit-composite.ts), and labelling it PNG put the wrong type on its data URL.
-  const sourceMime = ENCODABLE[sourceExtension.toLowerCase()] ?? Jimp.MIME_PNG;
+  const sourceMime = ENCODABLE[sourceExtension.toLowerCase()] ?? JimpMime.png;
   if (!wanted || wanted === sourceExtension) {
     return { bytes: pngBytes, extension: sourceExtension, mimeType: sourceMime };
   }
@@ -354,5 +353,5 @@ export async function encodeImageAs(
   }
 
   const image = await Jimp.read(pngBytes);
-  return { bytes: Buffer.from(await image.getBufferAsync(mime)), extension: wanted, mimeType: mime };
+  return { bytes: await image.getBuffer(mime), extension: wanted, mimeType: mime };
 }
