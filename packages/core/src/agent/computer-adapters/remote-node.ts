@@ -97,9 +97,13 @@ export class RemoteNodeComputerAdapter implements ComputerAdapter {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
         const detail = typeof payload?.error === "string" ? payload.error : response.statusText;
-        throw new Error(`Remote node request failed (${response.status}): ${detail}`);
+        throw Object.assign(new Error(`Remote node request failed (${response.status}): ${detail}`), { unreachable: false });
       }
       return payload as T;
+    } catch (error) {
+      // "This operation was aborted" says neither who did not answer nor that it was the time limit.
+      if (!controller.signal.aborted) throw error;
+      throw Object.assign(new Error(`${this.config.label} timed out: no answer within ${this.timeoutMs / 1000} seconds`), { code: "ETIMEDOUT" });
     } finally {
       clearTimeout(timeout);
     }

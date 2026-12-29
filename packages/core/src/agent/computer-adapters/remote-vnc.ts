@@ -34,12 +34,18 @@ import type {
   DisplayTopology,
 } from "../computer-session.js";
 import { computeScreenshotHash } from "../computer-vision.js";
+import { machineNotReached } from "../infra-failure.js";
 import { VncClient, resolveKeysym } from "./vnc-protocol.js";
 import { randomUUID } from "node:crypto";
 
 const log = childLogger("agent:computer-adapter:vnc");
 
 import { POST_ACTION_SETTLE_MS } from "./constants.js";
+
+/** One attempt to connect, and all of them together: the remote access service has 20 s for a call, and
+ *  what went wrong with the connection is to be said within that. */
+const CONNECT_TIMEOUT_MS = 8_000;
+const CONNECT_BUDGET_MS = 18_000;
 
 /** Time between pointer-down and pointer-up for a click (ms). */
 const CLICK_HOLD_MS = 50;
@@ -80,9 +86,9 @@ export class VncComputerAdapter implements ComputerAdapter {
 
   async initialize(session: ComputerSession): Promise<void> {
     this.session = session;
-    // Initial connection: fail fast (1 retry only, shorter timeout).
-    // Full reconnectAttempts/reconnectDelayMs are reserved for mid-session reconnects.
-    await this.connectWithRetry(1, 5_000, 8_000);
+    // Initial connection: fail fast (1 retry only).
+    // reconnectAttempts/reconnectDelayMs are for mid-session reconnects.
+    await this.connectWithRetry(1, 5_000);
     log.info({
       sessionId: session.id,
       host: this.config.host,
@@ -97,7 +103,12 @@ export class VncComputerAdapter implements ComputerAdapter {
     this.assertInitialized();
     await this.ensureConnected();
 
-    const screenshot = await this.client.captureScreenshot();
+    const screenshot = await this.client.captureScreenshot().catch(async (error: unknown) => {
+      if (this.client.isConnected || machineNotReached(error)) throw error;
+      // The computer closed the connection: connecting again says whether it is still there.
+      await this.ensureConnected();
+      return this.client.captureScreenshot();
+    });
     const hash = computeScreenshotHash(Buffer.from(screenshot.dataUrl.split(",")[1]!, "base64"));
 
     return {
@@ -359,7 +370,6 @@ export class VncComputerAdapter implements ComputerAdapter {
   private async connectWithRetry(
     maxRetries?: number,
     baseDelay?: number,
-    timeoutMs?: number,
   ): Promise<void> {
     function resolveCredentials(cred?: string): string | undefined {
       if (!cred) return undefined;
@@ -374,7 +384,7 @@ export class VncComputerAdapter implements ComputerAdapter {
 
     const retries = maxRetries ?? this.reconnectAttempts;
     const delay = baseDelay ?? this.reconnectDelayMs;
-    const connTimeout = timeoutMs ?? 15_000;
+    const deadline = Date.now() + CONNECT_BUDGET_MS;
     let lastError: Error | null = null;
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
@@ -382,13 +392,14 @@ export class VncComputerAdapter implements ComputerAdapter {
           host: this.config.host,
           port: this.config.port,
           password: resolveCredentials(this.config.credentials),
-          connectTimeoutMs: connTimeout,
+          connectTimeoutMs: CONNECT_TIMEOUT_MS,
         });
         return;
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
+        const backoff = delay * Math.pow(2, attempt);
+        if (Date.now() + backoff + CONNECT_TIMEOUT_MS > deadline) break;
         if (attempt < retries) {
-          const backoff = delay * Math.pow(2, attempt);
           log.warn({ attempt: attempt + 1, delay: backoff, error: lastError.message }, "VNC connection failed, retrying");
           await sleep(backoff);
         }

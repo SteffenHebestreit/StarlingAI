@@ -9,6 +9,7 @@ import { SshComputerAdapter } from "../computer-adapters/remote-ssh.js";
 import { VncComputerAdapter } from "../computer-adapters/remote-vnc.js";
 import type { ComputerAdapter } from "../computer-adapters/base.js";
 import type { ComputerSession, ComputerSessionAdapter, DisplayTopology } from "../computer-session.js";
+import { errorText, machineNotReached } from "../infra-failure.js";
 import type { RemoteAdapterConfig, SshAdapterConfig } from "../../config/computer-use-schema.js";
 import type {
   ComputerRemoteActionRequest,
@@ -84,9 +85,9 @@ export function createRemoteComputerServer(options: RemoteComputerServerOptions)
   const sessions = new Map<string, RemoteComputerSessionState>();
 
   app.onError((error, c) => {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorText(error);
     log.error({ error: message, path: c.req.path, method: c.req.method }, "Remote access request failed");
-    return c.json({ error: message }, 500);
+    return c.json({ error: message, unreachable: machineNotReached(error) }, 500);
   });
 
   async function stopSession(sessionId: string): Promise<void> {
@@ -197,7 +198,9 @@ export function createRemoteComputerServer(options: RemoteComputerServerOptions)
     const { action } = await c.req.json<ComputerRemoteActionRequest>();
     const result = await session.adapter.executeAction(action);
     session.updatedAt = Date.now();
-    return c.json(result as ComputerRemoteActionResponse, result.success ? 200 : 400);
+    if (result.success) return c.json(result as ComputerRemoteActionResponse);
+    // The computer took the action and could not do it.
+    return c.json({ ...result, unreachable: false } as ComputerRemoteActionResponse, 400);
   });
 
   return {

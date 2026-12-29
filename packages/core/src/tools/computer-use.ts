@@ -23,6 +23,7 @@ import {
   type ComputerSessionSnapshot,
 } from "../agent/computer-session.js";
 import type { ComputerUseConfig } from "../config/computer-use-schema.js";
+import { errorText, machineNotReached } from "../agent/infra-failure.js";
 import { getSessionRecord } from "../agent/session.js";
 import { owningChatSessionId } from "../agent/session-ids.js";
 import { ownsRecord } from "../runtime/user-scope.js";
@@ -174,8 +175,14 @@ function enforcePacing(sessionId: string): void {
   _lastActionAt.set(sessionId, Date.now());
 }
 
-function fail(error: string): ToolResult {
-  return { success: false, output: "", error };
+function fail(error: string, metadata?: Record<string, unknown>): ToolResult {
+  return { success: false, output: "", error, ...(metadata ? { metadata } : {}) };
+}
+
+/** A failed call, and whether it failed because the computer could not be reached: also in an open
+ *  session, when the computer was switched off meanwhile. */
+function failed(error: unknown): ToolResult {
+  return fail(errorText(error), machineNotReached(error) ? { unreachable: true } : undefined);
 }
 
 function ok(output: string, metadata?: Record<string, unknown>): ToolResult {
@@ -450,7 +457,7 @@ registerTool({
         "Prefer computer_session_attach(sessionId: '...') or reuse the existing session before calling computer_session_start.",
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -502,7 +509,7 @@ registerTool({
         `When the task is about the user's own computer and none of these is it, report that it is not set up.`,
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -632,6 +639,7 @@ registerTool({
           `Connection to '${failureKey}' failed recently and is still in cooldown (2 min).\n` +
           `Previous error: ${recentError}\n` +
           `Do NOT retry — ask the user to verify the target machine is reachable first.`,
+          { machine: failureKey, unreachable: true },
         );
       }
 
@@ -708,18 +716,16 @@ registerTool({
         (topology?.monitors?.[0] ? `Primary display: ${topology.monitors[0].width}x${topology.monitors[0].height}\n` : "") +
         sandboxNote(effectiveNodeId) +
         `Next: call computer_list_windows and then computer_snapshot before taking any action.`,
-        { sessionId: session.id, adapter, requestedAdapter, nodeId: effectiveNodeId },
+        { sessionId: session.id, adapter, requestedAdapter, nodeId: effectiveNodeId, machine: failureKey },
       );
     } catch (error) {
       log.error({ error }, "computer_session_start failed");
-      const msg = error instanceof Error ? error.message : String(error);
+      const msg = errorText(error);
       // Add troubleshooting hints for connection failures
-      const isTimeout = /timed out|ETIMEDOUT|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH/i.test(msg);
-      if (isTimeout) {
-        const fKey = effectiveNodeId ?? `adapter:${adapter}`;
-        recordConnectionFailure(fKey, msg);
-      }
-      const hint = isTimeout
+      const machine = effectiveNodeId ?? `adapter:${adapter}`;
+      const notReached = machineNotReached(error);
+      if (notReached) recordConnectionFailure(machine, msg);
+      const hint = notReached
         ? "\n\nTroubleshooting:\n" +
           "• Verify the target machine is powered on and reachable (ping the IP)\n" +
           "• Confirm the VNC/RDP service is running on the expected port\n" +
@@ -727,7 +733,7 @@ registerTool({
           "• If connecting from Docker, ensure the container network can reach the host\n" +
           "\nDo NOT retry the same connection — ask the user to verify the target machine first."
         : "";
-      return fail(msg + hint);
+      return fail(msg + hint, { machine, unreachable: notReached });
     } finally {
       // The transient ad-hoc node is only needed during createAdapter(); the adapter
       // instance is cached on the session afterwards (and reconnect reuses it), so
@@ -767,7 +773,7 @@ registerTool({
       );
     } catch (error) {
       log.error({ error }, "computer_session_attach failed");
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -790,7 +796,7 @@ registerTool({
       return ok(`Computer session ${sessionId} stopped.`);
     } catch (error) {
       log.error({ error }, "computer_session_stop failed");
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -833,7 +839,7 @@ registerTool({
         { sessionId, frameId: snapshot.frameId, screenshotHash: snapshot.screenshotHash },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -884,7 +890,7 @@ registerTool({
         doubleClick: dbl,
       }, { x, y, button, doubleClick: dbl });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -916,7 +922,7 @@ registerTool({
         pressEnter,
       }, { textLength: text.length, pressEnter });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -984,7 +990,7 @@ registerTool({
         keys,
       }, { keys });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1022,7 +1028,7 @@ registerTool({
         amount,
       }, { x, y, direction, amount });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1060,7 +1066,7 @@ registerTool({
         endY,
       }, { startX, startY, endX, endY });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1089,7 +1095,7 @@ registerTool({
       // Placeholder — full implementation will poll screenshots via vision model
       return notImplemented("computer_wait_for (vision polling)", "take a snapshot and decide from it");
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1170,7 +1176,7 @@ registerTool({
         titlePattern,
       }, { titlePattern });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1207,7 +1213,7 @@ registerTool({
         height,
       }, { x, y, width, height });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1234,7 +1240,7 @@ registerTool({
       }
       return ok(result.output || "", { sessionId, action: "clipboard_read" });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1261,7 +1267,7 @@ registerTool({
         text,
       }, { textLength: text.length });
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1290,7 +1296,7 @@ registerTool({
 
       return notImplemented("computer_upload_file", "copy the file through a shared path or the workspace");
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1319,7 +1325,7 @@ registerTool({
 
       return notImplemented("computer_download_file", "copy the file through a shared path or the workspace");
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1354,7 +1360,7 @@ registerTool({
         { action: "vscode_open_file", path },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1380,7 +1386,7 @@ registerTool({
 
       return notImplemented("vscode_run_terminal_command", "use shell_exec");
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1407,7 +1413,7 @@ registerTool({
         { action: "vscode_get_diagnostics" },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1435,7 +1441,7 @@ registerTool({
 
       return ok(`Focused VS Code panel: ${panel}.`);
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1466,7 +1472,7 @@ registerTool({
         { action: "vscode_search_workspace" },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1493,7 +1499,7 @@ registerTool({
 
       return notImplemented("vscode_command");
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1517,7 +1523,7 @@ registerTool({
         { action: "vscode_get_active_editor" },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1546,7 +1552,7 @@ registerTool({
         { action: "vscode_diff" },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });
@@ -1635,7 +1641,7 @@ registerTool({
         { sessionId, hostname: cred.hostname, field },
       );
     } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+      return failed(error);
     }
   },
 });

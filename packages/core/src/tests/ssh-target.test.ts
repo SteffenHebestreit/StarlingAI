@@ -407,6 +407,18 @@ describe("the computer session's SSH adapter", () => {
     expect(connection!.args.join(" ")).not.toContain(PASSWORD);
   });
 
+  it("says that the machine was not reached, and not of a command that failed there", async () => {
+    const ran = async (code: number, stderr: string) => {
+      answer = (run) => (run.args.includes("-V") ? {} : { stderr, fails: { code, message: `Command failed: ssh\n${stderr}` } });
+      const machine = await adapter();
+      Object.assign(machine, { session: { id: "s" } });
+      return machine.executeAction({ type: "type", text: "git pull" });
+    };
+    await expect(ran(255, "ssh: connect to host lab.example port 22: No route to host")).rejects.toMatchObject({ unreachable: true });
+    // The command itself used ssh, to a machine it could not reach from there.
+    expect(await ran(128, "ssh: connect to host git.example port 22: Connection timed out")).toMatchObject({ success: false, error: expect.stringContaining("git.example") });
+  });
+
   it("keeps the first key of a machine the operator configured", async () => {
     await (await adapter()).exec("uptime");
     expect(connections()[0]!.args).toContain("StrictHostKeyChecking=accept-new");

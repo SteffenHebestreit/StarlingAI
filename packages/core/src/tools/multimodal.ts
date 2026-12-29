@@ -1606,7 +1606,9 @@ function registerBrowserTool(input: {
         const message = error instanceof Error ? error.message : String(error);
         // A browser that stopped taking CDP connections is restarted (browser-watchdog.ts), off this call's path.
         void browserWatchdog().then((watchdog) => watchdog.noteFailure(message)).catch(() => {});
-        return fail(message);
+        // What the browser answered can quote the page, a button named "Not connected" as well.
+        const gone = !(error instanceof BrowserAnsweredError) && MCP_CONNECTION_GONE_RE.test(message);
+        return { ...fail(message), ...(gone ? { metadata: { unreachable: true } } : {}) };
       }
     },
   });
@@ -2024,6 +2026,9 @@ function adaptElementArgument(args: Record<string, unknown>, inputSchema: Record
  */
 const MCP_CONNECTION_GONE_RE = /\bNot connected\b|\bConnection closed\b/i;
 
+/** The browser's own answer that a call failed: its service is there. */
+class BrowserAnsweredError extends Error {}
+
 export async function callPlaywrightTool(toolName: string, args: Record<string, unknown>): Promise<string> {
   // With browser.isolation "per-user" the call goes to the browser context of the person the work
   // is for, looked up now from the request context it runs in (mcp/browser-pool.ts); shared mode,
@@ -2094,7 +2099,7 @@ async function callPlaywrightOn(
     .trim() ?? "";
 
   if ((result as { isError?: boolean }).isError) {
-    throw new Error(output || `Playwright tool ${resolvedToolName} failed`);
+    throw new BrowserAnsweredError(output || `Playwright tool ${resolvedToolName} failed`);
   }
 
   return output;

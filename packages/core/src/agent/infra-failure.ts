@@ -39,6 +39,42 @@ export function extractInfraFailureSignature(text: string | undefined | null): s
   return m[2] ? `${m[1]} ${m[2]}` : m[1];
 }
 
+/** ssh's own words for a connection it could not make. They stand before the reason, which is the
+ *  system's text for it. */
+const SSH_NOT_CONNECTED_RE = /\bssh: (?:connect to host|could not resolve hostname) |^Connection timed out during banner exchange/im;
+
+/** Whether ssh, or the ssh that scp runs, could not connect. 255 is ssh's own exit code: a command that
+ *  ran on the machine and called ssh itself there ends with another one. */
+export function sshNotConnected({ code, stderr }: { code?: unknown; stderr?: string }, binary: "ssh" | "scp"): boolean {
+  return (code === 255 || binary === "scp") && SSH_NOT_CONNECTED_RE.test(stderr ?? "");
+}
+
+const NOT_REACHED_RE = new RegExp(
+  "\\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|EHOSTDOWN|ENETUNREACH|ENETDOWN|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT"
+  + "|timed out|is not reachable)\\b",
+  "i",
+);
+
+/**
+ * Whether a call to a computer never got an answer from it: it is switched off, its name is not known,
+ * or nothing listens. Whoever knows says so in the error's `unreachable` (ssh by its exit code, the
+ * remote access service for the computers it connects to, whatever answered over HTTP); without that it
+ * is read off the error of the connection. `fetch` only says "fetch failed" and keeps the code in the cause.
+ */
+export function machineNotReached(err: unknown): boolean {
+  const { unreachable, code, message, cause } = (err ?? {}) as { unreachable?: unknown; code?: unknown; message?: unknown; cause?: unknown };
+  if (typeof unreachable === "boolean") return unreachable;
+  return [code, (cause as { code?: unknown } | undefined)?.code, message].some((each) => typeof each === "string" && NOT_REACHED_RE.test(each));
+}
+
+/** What an error says. The one for a name with several addresses has no text of its own, only one for
+ *  each address that was tried. */
+export function errorText(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const tried = error instanceof AggregateError ? error.errors.map(errorText).join("; ") : "";
+  return error.message || tried || String((error as { code?: unknown }).code ?? error.name);
+}
+
 /**
  * The live-state tool family a tool belongs to, or null for tools already covered
  * by the idempotent dedup cache. Matches isLiveStateTool's prefixes.

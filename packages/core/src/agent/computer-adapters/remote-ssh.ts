@@ -32,6 +32,7 @@ import type {
   ComputerAdapter,
   WindowInfo,
 } from "./base.js";
+import { machineNotReached, sshNotConnected } from "../infra-failure.js";
 import type {
   ComputerSession,
   ComputerSessionSnapshot,
@@ -194,6 +195,7 @@ export class SshComputerAdapter implements ComputerAdapter {
 
       return { success: true, output, durationMs: Date.now() - start };
     } catch (err) {
+      if (machineNotReached(err)) throw err;
       return {
         success: false,
         error: err instanceof Error ? err.message : String(err),
@@ -297,7 +299,7 @@ export class SshComputerAdapter implements ComputerAdapter {
     } catch (err) {
       // What a remote command printed can carry the password: it does not reach logs or the agent.
       const message = err instanceof Error ? err.message : String(err);
-      throw new Error(password ? message.replaceAll(password, "[REDACTED]") : message);
+      throw Object.assign(new Error(password ? message.replaceAll(password, "[REDACTED]") : message), { unreachable: sshNotConnected(err as { code?: unknown; stderr?: string }, binary) });
     }
   }
 

@@ -237,8 +237,10 @@ class StreamReader {
   private waitReject: ((err: Error) => void) | null = null;
   private waitBytes = 0;
   private error: Error | null = null;
+  private silence: NodeJS.Timeout | undefined;
 
-  constructor(private readonly socket: Socket) {
+  /** `silent`: the connection ends with this error when nothing comes for `silenceLimitMs` while a read is waiting. */
+  constructor(private readonly socket: Socket, private readonly silenceLimitMs: number, private readonly silent: Error) {
     socket.on("data", (chunk: Buffer) => this.onData(chunk));
     socket.on("error", (err) => { this.error = err; this.reject(err); });
     socket.on("close", () => { this.reject(new Error("VNC socket closed")); });
@@ -247,6 +249,15 @@ class StreamReader {
   private onData(chunk: Buffer): void {
     this.buffer = Buffer.concat([this.buffer, chunk]);
     this.tryFlush();
+    this.watchSilence();
+  }
+
+  /** Starts anew with every piece that comes: a large picture over a slow line is no silence. */
+  private watchSilence(): void {
+    clearTimeout(this.silence);
+    if (!this.waitResolve) return;
+    this.silence = setTimeout(() => this.socket.destroy(this.silent), this.silenceLimitMs);
+    this.silence.unref();
   }
 
   private tryFlush(): void {
@@ -275,6 +286,7 @@ class StreamReader {
     this.waitResolve = null;
     this.waitReject = null;
     this.waitBytes = 0;
+    this.watchSilence();
     if (reject) reject(err);
   }
 
@@ -292,6 +304,7 @@ class StreamReader {
       this.waitBytes = n;
       // Check again in case data arrived between the check above and now
       this.tryFlush();
+      this.watchSilence();
     });
   }
 
@@ -308,7 +321,12 @@ export interface VncConnectionOptions {
   port: number;
   password?: string;
   connectTimeoutMs?: number;
+  silenceLimitMs?: number;
 }
+
+/** How long the server may say nothing while an answer of it is awaited. A computer that lost its power
+ *  closes no connection. Less than the remote access service has for a call (20 s). */
+const SILENCE_LIMIT_MS = 15_000;
 
 export class VncClient extends EventEmitter {
   private socket: Socket | null = null;
@@ -343,7 +361,11 @@ export class VncClient extends EventEmitter {
       sock.on("error", (err) => { clearTimeout(timer); reject(err); });
     });
 
-    this.reader = new StreamReader(this.socket);
+    const socket = this.socket;
+    const silent = new Error(`VNC connection to ${opts.host}:${opts.port} timed out: it stopped answering`);
+    this.reader = new StreamReader(socket, opts.silenceLimitMs ?? SILENCE_LIMIT_MS, silent);
+    // The adapter connects again before the next call once this is false. An error is reported before the close.
+    for (const over of ["end", "error", "close"]) socket.on(over, () => { if (this.socket === socket) this.connected = false; });
 
     // ── RFB Version Handshake ──
     const serverVersion = (await this.reader.read(12)).toString("ascii");

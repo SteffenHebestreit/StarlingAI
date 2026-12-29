@@ -219,6 +219,65 @@ describe("computer tools", () => {
     expect(authHeaders).toContain("Bearer secret-token");
   });
 
+  it("says of a computer that cannot be reached that it was not reached, also while it is not tried again", async () => {
+    const ctx = { sessionId: "computer-tools-off", workspacePath: tempDir, approvalCallback: async () => true };
+    fetchMock.mockImplementation(async () => {
+      throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect timeout"), { code: "UND_ERR_CONNECT_TIMEOUT" }) });
+    });
+    const off = await executeTool("computer_session_start", { adapter: "remote_node" }, ctx);
+    expect(off).toMatchObject({ success: false, metadata: { machine: "adapter:remote_node", unreachable: true } });
+    expect(off.error).toContain("powered on");
+    const calls = fetchMock.mock.calls.length;
+
+    const again = await executeTool("computer_session_start", { adapter: "remote_node" }, ctx);
+    expect(again).toMatchObject({ success: false, metadata: { machine: "adapter:remote_node", unreachable: true } });
+    expect(again.error).toContain("still in cooldown");
+    expect(fetchMock.mock.calls).toHaveLength(calls);
+  });
+
+  it("names the computer it reached, and says so too when it is switched off in an open session", async () => {
+    const ctx = { sessionId: "computer-tools-switched-off", workspacePath: tempDir, approvalCallback: async () => true };
+    const start = await executeTool("computer_session_start", { adapter: "remote_node" }, ctx);
+    expect(start).toMatchObject({ success: true, metadata: { machine: "adapter:remote_node" } });
+    const { sessionId } = start.metadata as { sessionId: string };
+
+    fetchMock.mockImplementation(async () => {
+      throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect"), { code: "EHOSTUNREACH" }) });
+    });
+    for (const [tool, args] of [["computer_snapshot", {}], ["computer_click", { x: 0, y: 0 }]] as const) {
+      expect(await executeTool(tool, { sessionId, ...args }, ctx), tool).toMatchObject({ success: false, metadata: { unreachable: true } });
+    }
+  });
+
+  it("does not say so of an action the computer could not do", async () => {
+    const ctx = { sessionId: "computer-tools-no-window", workspacePath: tempDir, approvalCallback: async () => true };
+    const start = await executeTool("computer_session_start", { adapter: "remote_node" }, ctx);
+    for (const answer of [jsonResponse({ success: false, error: "Waiting for the window timed out", durationMs: 1 }), jsonResponse({ error: "Waiting for the window timed out" }, 500)]) {
+      fetchMock.mockImplementation(async () => answer);
+      await new Promise((resolve) => setTimeout(resolve, 510)); // The pause between two actions.
+      const click = await executeTool("computer_click", { sessionId: start.metadata?.["sessionId"], x: 0, y: 0 }, ctx);
+      expect(click.success).toBe(false);
+      expect(click.error).toContain("timed out");
+      expect(click.metadata?.["unreachable"]).toBeUndefined();
+    }
+  });
+
+  it("does not take an open session for a computer that was reached", async () => {
+    const ctx = { sessionId: "computer-tools-reused", workspacePath: tempDir, approvalCallback: async () => true };
+    await executeTool("computer_session_start", { adapter: "remote_node" }, ctx);
+    const again = await executeTool("computer_session_start", { adapter: "remote_node" }, ctx);
+    expect(again.metadata).toMatchObject({ reused: true });
+    expect(again.metadata).not.toHaveProperty("machine");
+  });
+
+  it("does not say so of a computer that answers and refuses", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ error: "unauthorized" }, 401));
+    const refused = await executeTool("computer_session_start", { adapter: "remote_node" }, { sessionId: "computer-tools-refused", workspacePath: tempDir, approvalCallback: async () => true });
+    expect(refused.success).toBe(false);
+    expect(refused.error).toContain("401");
+    expect(refused.metadata).toEqual({ machine: "adapter:remote_node", unreachable: false });
+  });
+
   it("gracefully degrades window enumeration failures", async () => {
     fetchMock.mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;

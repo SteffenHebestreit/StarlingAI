@@ -46,6 +46,10 @@ export interface OutcomeEntry {
    * config) from it hung runtime-superseded-turn.test.ts, which imports both at once.
    */
   account?: string;
+  /** The run did not succeed, and the machine or service it was sent to could not be reached: a
+   *  computer that is switched off, a browser service that is down. It says nothing about the agent
+   *  (readJudgedOutcomes). */
+  unreachable?: true;
 }
 
 /** The ledger in the root's state directory, which for an account's root is kept outside that root
@@ -134,6 +138,17 @@ export function readRecentOutcomes(workspacePath: string, limit = 40): OutcomeEn
   return limit >= entries.length ? entries.slice() : entries.slice(-limit);
 }
 
+/**
+ * The outcomes an agent is judged by: whether it is offered, how it is ranked, what the orchestrator
+ * is told about it. Without the runs that could not reach their machine (OutcomeEntry.unreachable).
+ * Counted like any failure, three requests for a computer that was switched off took
+ * computer_use_agent out of every search, and the next ones went to a browser agent and to a
+ * developer of tools (measured 2026-12-28).
+ */
+export function readJudgedOutcomes(workspacePath: string, limit: number): OutcomeEntry[] {
+  return readRecentOutcomes(workspacePath, limit).filter((entry) => entry.unreachable !== true);
+}
+
 export interface AgentCostProfile {
   /** Number of outcome log entries used for this profile. */
   runs: number;
@@ -176,7 +191,7 @@ const PROMPT_OUTCOME_LOOKBACK_MS = 6 * 60 * 60 * 1_000;
 const PROMPT_MIN_ADVERSE_OUTCOMES = 2;
 
 export function computeAgentCostProfile(agentName: string, workspacePath: string): AgentCostProfile | null {
-  const outcomes = readRecentOutcomes(workspacePath, 50);
+  const outcomes = readJudgedOutcomes(workspacePath, 50);
   const relevant = outcomes.filter(o => o.agent === agentName);
   if (relevant.length < MIN_PROFILE_RUNS) return null;
   const successes = relevant.filter(o => o.outcome === "success").length;
@@ -241,7 +256,7 @@ export function computeAdaptiveSubAgentTimeoutMs(
  */
 export function formatOutcomesForPrompt(workspacePath: string): string {
   const cutoffMs = Date.now() - PROMPT_OUTCOME_LOOKBACK_MS;
-  const outcomes = readRecentOutcomes(workspacePath, 30).filter((entry) => {
+  const outcomes = readJudgedOutcomes(workspacePath, 30).filter((entry) => {
     const tsMs = Date.parse(entry.ts);
     return Number.isFinite(tsMs) && tsMs >= cutoffMs;
   });
@@ -350,7 +365,7 @@ export function computeOutcomeRoutingMultiplier(
   queryKeywords: string[],
   workspacePath: string,
 ): number {
-  const outcomes = readRecentOutcomes(workspacePath, 200);
+  const outcomes = readJudgedOutcomes(workspacePath, 200);
   const similar = outcomes.filter(o => {
     if (o.agent !== agentName) return false;
     const kws = o.taskKeywords ?? extractTaskKeywords(o.task);

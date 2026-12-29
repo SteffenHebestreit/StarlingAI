@@ -5049,6 +5049,12 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // infra failures block the family for the rest of the run. See agent/infra-failure.ts.
     const infraFailureStreaks = new Map<string, InfraFailureStreak>();
     const infraBlockedFamilies = new Map<string, string>();
+    // The machines a tool could not reach (`unreachable` in its result's metadata: a computer that is
+    // switched off), each until a call gets through to it, whatever becomes of that call. By the name
+    // the tool gives (`machine`), or else by the tool's own. A run that ends with one left, or with a
+    // family whose service is down, did not fail by itself (recordOutcome), also when it went on to
+    // another machine: what it was sent to do could not be done.
+    const unreached = new Set<string>();
     let requiredResearchFallbackRoute: SubAgentRequiredResearchFallbackRoute | null = null;
     // THE WIRE TOOL LIST IS PART OF THE CACHE KEY, so it is never shrunk mid-run.
     //
@@ -5103,6 +5109,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           taskKeywords,
           sharedFindingsCount: shareFindinCallCount,
           ...(runAccount ? { account: runAccount } : {}),
+          ...(fields.outcome !== "success" && (unreached.size > 0 || infraFailureStreaks.size > 0) ? { unreachable: true as const } : {}),
         });
       }
       // ADR-003 ack boundary: the run's outcome is durably recorded here. A
@@ -8890,6 +8897,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             { sessionId: subSessionId, severity: "warn" },
           );
         }
+
+        const machine = String(result.metadata?.["machine"] ?? tc.name);
+        if (result.metadata?.["unreachable"] === true) unreached.add(machine);
+        else if (result.success || result.metadata?.["unreachable"] === false) unreached.delete(machine);
 
         // Backend-unreachable streak accounting for live-state families. A success
         // clears the family's streak; a same-signature infra failure increments it,

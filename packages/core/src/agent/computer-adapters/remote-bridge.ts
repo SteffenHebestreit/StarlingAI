@@ -124,9 +124,18 @@ export class RemoteBridgeComputerAdapter implements ComputerAdapter {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
         const detail = typeof payload?.error === "string" ? payload.error : response.statusText;
-        throw new Error(`Remote access service request failed (${response.status}): ${detail}`);
+        // The service knows whether it reached the computer (computer-remote/server.ts).
+        throw Object.assign(new Error(`Remote access service request failed (${response.status}): ${detail}`), { unreachable: payload?.unreachable });
       }
       return payload as T;
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      // Not "This operation was aborted". A computer that cannot be reached is reported by the service
+      // before this limit (CONNECT_BUDGET_MS in remote-vnc.ts), so here it was reached and is still busy.
+      throw Object.assign(
+        new Error(`${this.service.label} timed out: no answer for ${this.target.config.host} within ${this.timeoutMs / 1000} seconds. What was started there may still be running.`),
+        { unreachable: false },
+      );
     } finally {
       clearTimeout(timeout);
     }

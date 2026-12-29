@@ -412,6 +412,26 @@ describe("infrastructure tools", () => {
     expect(args).toContain("deploy@vm.internal");
   });
 
+  it("says of a machine ssh could not connect to that it was not reached, and not of a command that failed there", async () => {
+    const [{ getTool }, ] = await Promise.all([
+      import("./registry.js"),
+      import("./ssh.js"),
+    ]);
+    const call = async (code: number, stderr: string) => {
+      execFileMock.mockImplementation((_file, _args, _options, callback) => {
+        callback(Object.assign(new Error("Command failed"), { code, stdout: "", stderr }));
+      });
+      return getTool("ssh_exec")!.execute({ host: "192.0.2.44", username: "deploy", command: "uptime" }, { sessionId: "session-ssh-off", workspacePath: "/workspace" });
+    };
+
+    expect(await call(255, "ssh: connect to host 192.0.2.44 port 22: No route to host\r\n")).toMatchObject({ success: false, metadata: { machine: "192.0.2.44", unreachable: true } });
+    const reached = { success: false, metadata: { machine: "192.0.2.44", unreachable: false } };
+    expect(await call(28, "curl: (28) Connection timed out after 5000 milliseconds")).toMatchObject(reached);
+    expect(await call(255, "deploy@192.0.2.44: Permission denied (publickey).")).toMatchObject(reached);
+    // The command itself used ssh, to a machine it could not reach from there.
+    expect(await call(128, "ssh: connect to host git.example port 22: Connection timed out\nfatal: Could not read from remote repository.")).toMatchObject(reached);
+  });
+
   it("resolves configured password-backed SSH nodes via sshpass", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "starlingai-ssh-node-"));
     const configPath = join(tempDir, "starlingai.json");

@@ -68,7 +68,7 @@ Every public schema field, where it is declared, and how many production files r
 | `blendMode` | packages/core/src/config/schemas/retrieval.ts:40 | 4 |
 | `blockOn` | packages/core/src/config/schema.ts:1515 | 1 |
 | `botToken` | packages/core/src/config/schemas/channels.ts:10 | 11 |
-| `browser` | packages/core/src/config/schemas/decisions.ts:104 | 161 |
+| `browser` | packages/core/src/config/schemas/decisions.ts:104 | 162 |
 | `bucket` | packages/core/src/config/schema.ts:668 | 35 |
 | `budget` | packages/core/src/config/schema.ts:2029 | 114 |
 | `budgets` | packages/core/src/config/schema.ts:729 | 16 |
@@ -95,7 +95,7 @@ Every public schema field, where it is declared, and how many production files r
 | `clientId` | packages/core/src/config/schema.ts:594 | 6 |
 | `clientSecret` | packages/core/src/config/schema.ts:596 | 7 |
 | `cloudFallback` | packages/core/src/config/schema.ts:137 | 7 |
-| `command` | packages/core/src/config/schema.ts:910 | 87 |
+| `command` | packages/core/src/config/schema.ts:910 | 88 |
 | `completes` | packages/core/src/config/schema.ts:1131 | 13 |
 | `completionPer1m` | packages/core/src/config/schema.ts:721 | 1 |
 | `composer` | packages/core/src/config/schema.ts:1760 | 24 |
@@ -203,7 +203,7 @@ Every public schema field, where it is declared, and how many production files r
 | `exposeScenes` | packages/core/src/config/schema.ts:991 | 1 |
 | `exposeTools` | packages/core/src/config/schema.ts:987 | 1 |
 | `expression` | packages/core/src/config/schema.ts:1642 | 25 |
-| `extends` | packages/core/src/config/schemas/models.ts:87 | 130 |
+| `extends` | packages/core/src/config/schemas/models.ts:87 | 131 |
 | `extensions` | packages/core/src/config/schema.ts:2423 | 53 |
 | `failedResearchHonestyBackstop` | packages/core/src/config/schemas/orchestration.ts:154 | 1 |
 | `fallback` | packages/core/src/config/schema.ts:136 | 129 |
@@ -230,7 +230,7 @@ Every public schema field, where it is declared, and how many production files r
 | `historyLimit` | packages/core/src/config/schemas/channels.ts:22 | 5 |
 | `holdoutRate` | packages/core/src/config/schema.ts:1864 | 2 |
 | `honestSynthesisOnPartialEvidence` | packages/core/src/config/schemas/orchestration.ts:660 | 1 |
-| `host` | packages/core/src/config/schema.ts:476 | 166 |
+| `host` | packages/core/src/config/schema.ts:476 | 167 |
 | `http` | packages/core/src/config/schema.ts:995 | 91 |
 | `humanInLoopSteps` | packages/core/src/config/schema.ts:1585 | 24 |
 | `id` | packages/core/src/config/schema.ts:548 | 429 |
@@ -509,7 +509,7 @@ Every public schema field, where it is declared, and how many production files r
 | `signalCliPath` | packages/core/src/config/schemas/channels.ts:73 | 4 |
 | `signingSecret` | packages/core/src/config/schemas/channels.ts:35 | 6 |
 | `silenceTimeoutMs` | packages/core/src/config/schemas/multimodal.ts:280 | 3 |
-| `silent` | packages/core/src/config/schema.ts:1661 | 57 |
+| `silent` | packages/core/src/config/schema.ts:1661 | 58 |
 | `sizes` | packages/core/src/config/schemas/multimodal.ts:331 | 21 |
 | `skillMatchThreshold` | packages/core/src/config/schema.ts:450 | 2 |
 | `sleepTimeConsolidation` | packages/core/src/config/schema.ts:1914 | 2 |

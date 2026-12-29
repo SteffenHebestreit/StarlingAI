@@ -23,6 +23,7 @@ import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { sshNotConnected } from "../agent/infra-failure.js";
 import { getConfig } from "../config/loader.js";
 import type { ComputerUseConfig } from "../config/computer-use-schema.js";
 import { canAccessResource } from "../guardrails/resource-access.js";
@@ -297,6 +298,7 @@ export async function runOnMachine(
     binary === "ssh" ? "-p" : "-P", String(target.port),
     ...rest,
   ];
+  const machine = knownHostName(target.host, target.port);
   // sshpass takes the password from its environment: an argument is readable by every process.
   const [file, argv] = target.password ? ["sshpass", ["-e", binary, ...command]] : [binary, command];
 
@@ -307,21 +309,22 @@ export async function runOnMachine(
       ...(options.signal ? { signal: options.signal } : {}),
       ...(target.password ? { env: { ...process.env, SSHPASS: target.password } } : {}),
     });
-    return { success: true, output: `${stdout}\n${stderr}`.trim() || (options.done ?? ""), ...(options.metadata ? { metadata: options.metadata } : {}) };
+    return { success: true, output: `${stdout}\n${stderr}`.trim() || (options.done ?? ""), metadata: { ...options.metadata, machine } };
   } catch (err) {
-    return failedOnMachine(err as ExecError, target, file, options);
+    return failedOnMachine(err as ExecError, target, binary, file, options);
   }
 }
 
 type ExecError = Error & { code?: string | number; killed?: boolean; signal?: string; stdout?: string; stderr?: string };
 
-function failedOnMachine(error: ExecError, target: SshTarget, file: string, options: { signal?: AbortSignal; timeoutMs: number }): ToolResult {
+function failedOnMachine(error: ExecError, target: SshTarget, binary: "ssh" | "scp", file: string, options: { signal?: AbortSignal; timeoutMs: number }): ToolResult {
   const { host } = target;
+  const machine = knownHostName(host, target.port);
   log.error({ host, code: error.code, signal: error.signal, stderr: error.stderr?.slice(0, 500) }, "SSH call failed");
   const output = `${error.stdout ?? ""}\n${error.stderr ?? ""}`.trim() || error.message;
   // Without ssh's own words: they name the command that forgets the known key.
   const refusedKey = refusedHostKey(error.stderr ?? "", host);
-  if (refusedKey) return { success: false, output: "", error: refusedKey };
+  if (refusedKey) return { success: false, output: "", error: refusedKey, metadata: { machine, unreachable: false } };
   // Ending ssh here does not end what it started there.
   const cutOff = options.signal?.aborted ? "Stopped"
     : error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "More output than can be taken in"
@@ -335,7 +338,14 @@ function failedOnMachine(error: ExecError, target: SshTarget, file: string, opti
       dispatchUncertain: true,
     };
   }
-  if (typeof error.code === "number") return { success: false, output, error: `${file} ended with exit code ${error.code}. Check output for details.` };
+  if (typeof error.code === "number") {
+    return {
+      success: false,
+      output,
+      error: `${file} ended with exit code ${error.code}. Check output for details.`,
+      metadata: { machine, unreachable: sshNotConnected(error, binary) },
+    };
+  }
   return { success: false, output, error: formatCliExecutionError(error as { code?: string }, file) };
 }
 
