@@ -321,18 +321,25 @@ export const useComputerStore = defineStore("computer", () => {
   // When a session is being observed, poll for a fresh screenshot every second
   // so the panel updates even when no agent turn is actively running.
   let livePreviewTimer: ReturnType<typeof setInterval> | null = null;
+  // One at a time: a slow machine would otherwise get the next request before it has answered the last.
+  let previewAsked = false;
 
   function startLivePreview() {
     if (livePreviewTimer) return;
     livePreviewTimer = setInterval(() => {
       const csId = observedSessionId.value;
-      if (!csId || !gateway.connected) return;
+      if (!csId || !gateway.connected || previewAsked) return;
       const session = sessions.value.find((s) => s.id === csId);
       if (!session || session.state !== "active" || !canObserveComputerSession(session)) return;
       // Skip poll if a fresh screenshot arrived in the last 600ms (agent is pushing them already)
       const cached = screenshotsBySession.value[csId];
       if (cached && Date.now() - cached.timestamp < 600) return;
-      gateway.rpc("computer.request_screenshot", { computerSessionId: csId }).catch(() => {/* non-fatal */});
+      previewAsked = true;
+      gateway.rpc("computer.request_screenshot", { computerSessionId: csId })
+        // It has ended, and nobody told this page.
+        .then((answer) => (answer as { ok?: boolean } | undefined)?.ok === false ? fetchSessions() : undefined)
+        .catch(() => {/* non-fatal */})
+        .finally(() => { previewAsked = false; });
     }, LIVE_PREVIEW_INTERVAL_MS);
   }
 

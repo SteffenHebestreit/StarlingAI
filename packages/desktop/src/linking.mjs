@@ -3,6 +3,8 @@
 import { addressesOf, isOpenOnTheNetwork } from "./address.mjs";
 
 const ANSWER_MS = 10_000;
+/** What a request can carry in a header. */
+const AS_A_HEADER = /^[\x21-\x7e]{1,500}$/;
 
 /**
  * @typedef {{ ok: true } | { ok: false, error: string }} Outcome
@@ -18,14 +20,16 @@ export class Linking {
    * @param {ReturnType<typeof import("./texts.mjs").textsIn>} parts.say
    * @param {"windows" | "linux" | "mac"} parts.platform
    * @param {() => boolean} parts.linked with a key the gateway takes
+   * @param {() => void} parts.disconnect ends the connection and everything that runs for it
    */
-  constructor({ settings, request, confirm, say, platform, linked }) {
+  constructor({ settings, request, confirm, say, platform, linked, disconnect }) {
     this.settings = settings;
     this.request = request;
     this.confirm = confirm;
     this.say = say;
     this.platform = platform;
     this.linked = linked;
+    this.disconnect = disconnect;
   }
 
   /** Look for the gateway at what was typed, and remember it. @param {unknown} typed @returns {Promise<Outcome>} */
@@ -37,11 +41,15 @@ export class Linking {
     for (const address of addresses) {
       try {
         const gateway = await this.#gatewayAt(address);
+        // Whoever sits in between can answer an unencrypted request with an address of their own.
+        if (new URL(gateway).hostname !== new URL(address).hostname && !(await this.confirm({ message: this.say("otherHostQuestion"), detail: this.say("otherHostDetail", { typed: new URL(address).host, gateway }), yes: this.say("addressYes"), about: "settings" }))) {
+          return this.#no("cancelled");
+        }
         if (isOpenOnTheNetwork(gateway) && !(await this.confirm({ message: this.say("openNetworkQuestion"), detail: `${gateway}\n\n${this.say("openNetwork")}`, yes: this.say("openNetworkYes"), about: "settings" }))) {
           return this.#no("cancelled");
         }
         // Another gateway knows neither this computer nor its key.
-        this.settings.update({ gateway, computer: undefined, key: undefined });
+        this.settings.update({ gateway, computer: undefined, key: undefined, product: undefined });
         return { ok: true };
       } catch (error) {
         detail ||= reasonOf(error);
@@ -76,7 +84,12 @@ export class Linking {
         body: JSON.stringify({ code: given, name, platform: this.platform }),
       });
       const body = /** @type {any} */ (await response.json().catch(() => undefined));
-      if (response.ok && typeof body?.id === "string" && typeof body?.key === "string") {
+      if (response.ok && typeof body?.id === "string" && typeof body?.key === "string" && AS_A_HEADER.test(body.key)) {
+        if (this.settings.values.gateway !== gateway) {
+          // The person has chosen another one meanwhile.
+          void this.#removeAt(gateway, body.key);
+          return this.#no("cancelled");
+        }
         this.settings.link({ gateway, id: body.id, name: typeof body.name === "string" ? body.name : name, key: body.key });
         return { ok: true };
       }
@@ -88,12 +101,28 @@ export class Linking {
     }
   }
 
+  /** Remember what this StarlingAI calls itself (guard.mjs knows its pages in a browser by that). */
+  async learnName() {
+    const { gateway, product } = this.settings.values;
+    if (!gateway) return;
+    /** @type {any} */
+    const body = await this.request(`${gateway}/api/product`, { redirect: "error", signal: AbortSignal.timeout(ANSWER_MS) }).then((response) => response.json()).catch(() => undefined);
+    const name = typeof body?.name === "string" ? body.name.trim().slice(0, 100) : "";
+    if (name && name !== product && this.settings.values.gateway === gateway) this.settings.update({ product: name });
+  }
+
   /** This computer forgets its key in any case. @returns {Promise<boolean>} whether the gateway knows it */
   async unlink() {
+    // First of all: until the gateway has answered, it could still ask for something.
+    this.disconnect();
     const { gateway } = this.settings.values;
     const key = this.settings.key();
     this.settings.unlink();
-    if (!gateway || !key) return false;
+    return gateway !== undefined && key !== undefined && this.#removeAt(gateway, key);
+  }
+
+  /** @param {string} gateway @param {string} key @returns {Promise<boolean>} whether it no longer knows this computer */
+  async #removeAt(gateway, key) {
     try {
       const response = await this.request(`${gateway}/api/computers/self`, { method: "DELETE", headers: { Authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(ANSWER_MS) });
       // 401: it was removed there before.

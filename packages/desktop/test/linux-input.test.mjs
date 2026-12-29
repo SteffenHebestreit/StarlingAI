@@ -18,7 +18,7 @@ function desktop({ root = {}, windows = {}, menus = {}, under = "" } = {}) {
     if (args[0] === "getmouselocation") return `X=5\nY=5\nSCREEN=0\nWINDOW=${under || 543}\n`;
     if (program === "xprop" && args[0] === "-root") return args.slice(1).map((name) => (properties[name] ? `${name}${properties[name]}` : `${name}:  no such atom on any window.`)).join("\n");
     const window = /** @type {Record<string, { is?: Record<string, string>, at?: number[], map?: string, override?: boolean }>} */ ({ ...windows, ...menus })[args[1]];
-    if (!window && program !== "xdotool") throw new Error("BadWindow");
+    if (!window && program !== "xdotool") throw Object.assign(new Error("BadWindow"), { code: 1 });
     if (program === "xprop") return args.slice(2).map((name) => (window.is?.[name] ? `${name}${window.is[name]}` : `${name}:  not found.`)).join("\n");
     if (program === "xwininfo") {
       const [x, y, width, height] = window.at ?? [0, 0, 100, 100];
@@ -89,9 +89,47 @@ describe("mouse and keyboard on X11", () => {
     assert.deepEqual(ran, [["xdotool", "mousedown", "1"], ["xdotool", "mouseup", "1"]]);
   });
 
+  it("let go of the keys a person held for the stop key, once what was being typed is through", async () => {
+    /** @type {string[]} */ const ran = [];
+    /** @type {() => void} */ let through = () => {};
+    const input = new LinuxInput({ env: {}, run: async (_program, args) => {
+      ran.push(args[0]);
+      if (args[0] === "type") await new Promise((resolve) => { through = () => resolve(undefined); });
+      return "";
+    } });
+    const typing = input.type("abc");
+    const released = input.release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(ran, ["type"]);
+    through();
+    await Promise.all([typing, released]);
+    await input.release();
+    assert.deepEqual(ran, ["type", "keyup"]);
+  });
+
   it("say what is missing", async () => {
     assert.match(String(await new LinuxInput({ env: { XDG_SESSION_TYPE: "wayland" } }).unavailable()), /Wayland/);
     const missing = new LinuxInput({ env: {}, run: async () => { throw Object.assign(new Error("spawn xdotool"), { code: "ENOENT" }); } });
     assert.match(String(await missing.unavailable()), /apt install xdotool/);
+    /** @param {string} lacking @param {string} [locked] */
+    const system = (lacking, locked = "LockedHint=no") => new LinuxInput({ env: {}, run: async (program) => {
+      if (program === lacking) throw Object.assign(new Error(`spawn ${program}`), { code: "ENOENT" });
+      return program === "loginctl" ? `${locked}\n` : "";
+    } });
+    for (const program of ["xdotool", "xprop", "xwininfo"]) assert.match(String(await system(program).unavailable()), /xwininfo/, program);
+    assert.equal(await system("").unavailable(), undefined);
+    assert.equal(await system("loginctl").unavailable(), undefined);
+    assert.match(String(await system("", "LockedHint=yes").unavailable()), /locked/);
+  });
+
+  it("do not take a window they could not look at for one that is not there", async () => {
+    for (const code of ["ENOENT", null, 1]) {
+      const input = new LinuxInput({ env: {}, run: async (program, args) => {
+        if (program === "xwininfo") throw Object.assign(new Error("no answer"), { code });
+        return args[0] === "-root" ? "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x2" : "WINDOW=2\n";
+      } });
+      await assert.rejects(input.windowAt({ x: 1, y: 1 }), /no answer/);
+      await assert.rejects(input.activeWindow(), /no answer/);
+    }
   });
 });

@@ -17,6 +17,8 @@ function world() {
     /** @type {string | undefined} */ noScreen: undefined,
     /** @type {string | undefined} */ noInput: undefined,
     /** @type {(text: string) => void} */ onType: () => {},
+    onWheel: () => {},
+    /** Between two steps of one action, by their names: room, picture, ready, look, up. @type {(when: string) => void} */ between: () => {},
     /** @type {(request: any) => Promise<any>} */ run: async () => ({ exitCode: 0, stdout: "42", stderr: "", truncated: false, timedOut: false }),
   };
   const values = { abilities: { screen: true, input: true, commands: true }, stopped: false };
@@ -28,19 +30,19 @@ function world() {
     screen: {
       unavailable: async () => at.noScreen,
       size: () => ({ width: 960, height: 540 }),
-      capture: async (area) => { did.push(area ? `capture ${area.x},${area.y} ${area.width}x${area.height}` : "capture"); return { dataUrl: "data:image/png;base64,cG5n", png: PNG, width: area?.width ?? 960, height: area?.height ?? 540 }; },
+      capture: async (area) => { at.between("picture"); did.push(area ? `capture ${area.x},${area.y} ${area.width}x${area.height}` : "capture"); return { dataUrl: "data:image/png;base64,cG5n", png: PNG, width: area?.width ?? 960, height: area?.height ?? 540 }; },
       toDesktop: (x, y) => ({ x: 1000 + x * 2, y: y * 2 }),
       toPicture: (area) => (area.x >= 1000 ? { x: (area.x - 1000) / 2, y: area.y / 2, width: area.width / 2, height: area.height / 2 } : undefined),
     },
     input: {
-      unavailable: async () => at.noInput,
-      windowAt: async () => at.pointer,
-      activeWindow: async () => at.keyboard,
-      windows: async () => at.windows,
+      unavailable: async () => { at.between("ready"); return at.noInput; },
+      windowAt: async () => { at.between("look"); return at.pointer; },
+      activeWindow: async () => { at.between("look"); return at.keyboard; },
+      windows: async () => { at.between("look"); return at.windows; },
       focus: async (id) => void did.push(`focus ${id}`),
       move: async ({ x, y }) => void did.push(`move ${x},${y}`),
-      button: async (button, down) => void did.push(`${button} ${down ? "down" : "up"}`),
-      wheel: async (axis, steps) => void did.push(`wheel ${axis} ${steps}`),
+      button: async (button, down) => { did.push(`${button} ${down ? "down" : "up"}`); if (!down) at.between("up"); },
+      wheel: async (axis, steps) => { did.push(`wheel ${axis} ${steps}`); at.onWheel(); },
       type: async (text) => { did.push(`type ${text}`); at.onType(text); },
       keys: async (keys) => void did.push(`keys ${keys.join("+")}`),
       release: async () => void did.push("release"),
@@ -49,6 +51,7 @@ function world() {
     runCommand: (request) => at.run(request),
     log: { add: (what, detail) => log.push([what, detail]) },
     own: () => ({ ownPids: new Set([77]), ownTitles: ["StarlingAI"] }),
+    makeRoom: async () => at.between("room"),
   });
   const never = new AbortController().signal;
   const ask = (/** @type {string} */ method, /** @type {any} */ params = {}, signal = never) => /** @type {Promise<any>} */ (computer.handle(method, { sessionId: "s", ...params }, signal));
@@ -102,9 +105,94 @@ describe("the switches of the person at this computer", () => {
     w.computer.abilitiesChanged();
     assert.equal(w.computer.activity.onScreen, false);
   });
+
+  it("mouse and keyboard turned off stop what they are doing, and the screen stays", async () => {
+    await w.ask("session.start");
+    w.at.onType = () => { w.values.abilities.input = false; w.computer.abilitiesChanged(); };
+    await assert.rejects(w.act({ type: "type", text: "x".repeat(100) }), /Stopped/);
+    assert.equal(w.did.filter((each) => each.startsWith("type")).length, 1);
+    assert.ok(w.did.includes("release"));
+    assert.equal(w.computer.activity.onScreen, true);
+  });
+});
+
+it("another display ends what was begun on the one before", async () => {
+  await w.ask("session.start");
+  w.at.onType = () => w.computer.displayChanged();
+  await assert.rejects(w.act({ type: "type", text: "x".repeat(100) }), /Stopped/);
+  assert.equal(w.computer.activity.onScreen, false);
+  await assert.rejects(w.act({ type: "click", x: 1, y: 1 }), /session has ended/);
+});
+
+it("the last session that ends lets go of what is held", async () => {
+  await w.ask("session.start");
+  await w.ask("session.start", { sessionId: "second" });
+  await w.ask("session.stop");
+  assert.deepEqual(w.did, []);
+  await w.ask("session.stop", { sessionId: "second" });
+  assert.deepEqual(w.did, ["release"]);
 });
 
 describe("stop at this computer", () => {
+  it("comes before the next press, however far an action was", async () => {
+    const actions = [
+      { type: "click", x: 1, y: 1 }, { type: "drag", startX: 1, startY: 1, endX: 5, endY: 5 }, { type: "scroll", x: 1, y: 1, direction: "down" },
+      { type: "type", text: "x" }, { type: "hotkey", keys: "enter" }, { type: "focus_window", titlePattern: "Notes" }, { type: "clipboard_write", text: "x" },
+    ];
+    for (const action of actions) {
+      for (const moment of ["room", "ready", "look"]) {
+        if (action.type === "clipboard_write" && moment === "look") continue;
+        w = world();
+        await w.ask("session.start");
+        w.at.between = (when) => { if (when === moment) w.computer.stop(); };
+        await assert.rejects(w.act(action), /Stopped/, `${action.type}, ${moment}`);
+        assert.deepEqual(w.did.filter((each) => !/^(move|release)/.test(each)), [], `${action.type}, ${moment}`);
+      }
+    }
+  });
+
+  it("holds back a picture that was being taken, and what waited for its turn does not begin", async () => {
+    await w.ask("session.start");
+    w.at.between = (when) => { if (when === "picture") w.computer.stop(); };
+    await assert.rejects(w.ask("computer.snapshot"), /Stopped/);
+    w = world();
+    await w.ask("session.start");
+    /** @type {string[]} */ const moments = [];
+    w.at.between = (when) => void moments.push(when);
+    await assert.rejects(w.ask("computer.snapshot", {}, AbortSignal.abort()), /Stopped/);
+    assert.deepEqual(moments, [], "nor does the app's window step aside for it");
+  });
+
+  it("comes into a long scroll", async () => {
+    await w.ask("session.start");
+    await w.act({ type: "scroll", x: 1, y: 1, direction: "down", amount: 12 });
+    assert.deepEqual(w.did.filter((each) => each.startsWith("wheel")), ["wheel vertical -5", "wheel vertical -5", "wheel vertical -2"]);
+    w.did.length = 0;
+    w.at.onWheel = () => w.computer.stop();
+    await assert.rejects(w.act({ type: "scroll", x: 1, y: 1, direction: "up", amount: 12 }), /Stopped/);
+    assert.deepEqual(w.did.filter((each) => each.startsWith("wheel")), ["wheel vertical 5"]);
+  });
+
+  it("is told with its time: the gateway may hear of it when it is over", () => {
+    const before = Date.now();
+    w.computer.stop();
+    w.computer.allow();
+    assert.ok(Number(/** @type {any} */ (w.values).stoppedAt) >= before);
+  });
+
+  it("comes between the two clicks of a double click, and between a text and its enter", async () => {
+    await w.ask("session.start");
+    w.at.between = (when) => { if (when === "up") w.computer.stop(); };
+    await assert.rejects(w.act({ type: "click", x: 1, y: 1, doubleClick: true }), /Stopped/);
+    assert.deepEqual(w.did.filter((each) => each.startsWith("left")), ["left down", "left up"]);
+    assert.deepEqual(w.log.at(-1), ["click", "left 1,1"], "the one that was done is in the log");
+    w = world();
+    await w.ask("session.start");
+    w.at.onType = () => w.computer.stop();
+    await assert.rejects(w.act({ type: "type", text: "send it", pressEnter: true }), /Stopped/);
+    assert.equal(w.did.some((each) => each.startsWith("keys")), false);
+  });
+
   it("ends everything at once and lets nothing begin before the person allows it again", async () => {
     await w.ask("session.start");
     w.at.run = ({ signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("Stopped."))));
@@ -154,17 +242,32 @@ describe("mouse and keyboard", () => {
     assert.equal(w.did.some((each) => /type|keys/.test(each)), false);
   });
 
+  it("press no key when it is not known which window gets it", async () => {
+    w.at.keyboard = undefined;
+    assert.match((await w.act({ type: "type", text: "x" })).error, /No window has the keyboard/);
+    assert.match((await w.act({ type: "hotkey", keys: "enter" })).error, /No window has the keyboard/);
+    assert.deepEqual(w.did, []);
+  });
+
+  it("press no enter in another window than the one that was typed into", async () => {
+    w.at.onType = () => { w.at.keyboard = { ...w.at.keyboard, id: "2", title: "Login" }; };
+    assert.match((await w.act({ type: "type", text: "short", pressEnter: true })).error, /Another window/);
+    assert.equal(w.did.some((each) => each.startsWith("keys")), false);
+  });
+
   it("stop typing when another window takes the keyboard", async () => {
     w.at.onType = () => { w.at.keyboard = { ...w.at.keyboard, id: "2", title: "Login" }; };
     const result = await w.act({ type: "type", text: "a".repeat(100), pressEnter: true });
-    assert.match(result.error, /after 40 of 100 characters/);
-    assert.deepEqual(w.did.filter((each) => /type|keys/.test(each)), [`type ${"a".repeat(40)}`]);
+    assert.match(result.error, /after 20 of 100 characters/);
+    assert.deepEqual(w.did.filter((each) => /type|keys/.test(each)), [`type ${"a".repeat(20)}`]);
+    assert.deepEqual(w.log.at(-1), ["typed", "20 / 100"], "what was done until then is in the log");
   });
 
   it("type a text as it is, whole characters at a time, and press enter when asked", async () => {
-    const text = `${"ä".repeat(39)}😀\r\nend`;
-    assert.equal((await w.act({ type: "type", text, pressEnter: true })).output, "Typed 44 characters and pressed enter.");
-    assert.deepEqual(w.did.filter((each) => /type|keys/.test(each)), [`type ${"ä".repeat(39)}😀`, "type \nend", "keys enter"]);
+    const text = `${"ä".repeat(19)}😀\r\nend`;
+    assert.equal((await w.act({ type: "type", text, pressEnter: true })).output, "Typed 24 characters and pressed enter.");
+    assert.deepEqual(w.did.filter((each) => /type|keys/.test(each)), [`type ${"ä".repeat(19)}😀`, "type \nend", "keys enter"]);
+    assert.deepEqual(w.log.at(-1), ["typed", "24 + enter"]);
     // What was typed is not in the log here: it can be a password.
     assert.equal(JSON.stringify(w.log).includes("end\""), false);
   });
@@ -192,7 +295,16 @@ describe("mouse and keyboard", () => {
     await w.act({ type: "focus_window", titlePattern: "inbox \\d+$" });
     await w.act({ type: "focus_window", titlePattern: "soffice" });
     assert.deepEqual(w.did.filter((each) => each.startsWith("focus")), ["focus 2", "focus 3", "focus 2"]);
-    for (const none of ["StarlingAI", "([", " "]) assert.equal((await w.act({ type: "focus_window", titlePattern: none })).success, false, none);
+    // The words of an expression count, and it is never run as one.
+    w.did.length = 0;
+    for (const pattern of ["report.*FINAL", "calculator|^mail", "\\bInbox\\b"]) await w.act({ type: "focus_window", titlePattern: pattern });
+    assert.deepEqual(w.did.filter((each) => each.startsWith("focus")), ["focus 2", "focus 3", "focus 3"]);
+    w.at.windows[2].title = `Mail ${"a long title ".repeat(5)}`;
+    const began = Date.now();
+    assert.equal((await w.act({ type: "focus_window", titlePattern: "^([\\w \\-]+)+%$" })).success, false);
+    assert.ok(Date.now() - began < 1_000);
+    w.at.windows[2].title = "Mail - Inbox 12";
+    for (const none of ["StarlingAI", "([", " ", "calculator|browser"]) assert.equal((await w.act({ type: "focus_window", titlePattern: none })).success, false, none);
 
     const { windows } = await w.ask("computer.windows");
     assert.deepEqual(windows.map((/** @type {any} */ each) => [each.title, each.bounds]), [

@@ -80,7 +80,8 @@ describe("linking", () => {
       if (!answer) throw new TypeError("fetch failed", { cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }) });
       return answer();
     });
-    const it = new Linking({ settings, request, platform: "linux", say: textsIn("en"), linked: () => linked, confirm: async (question) => { questions.push(question); return yes; } });
+    const disconnect = () => void asked.push({ url: "disconnected", init: {} });
+    const it = new Linking({ settings, request, platform: "linux", say: textsIn("en"), linked: () => linked, disconnect, confirm: async (question) => { questions.push(question); return yes; } });
     return { it, settings, asked, questions };
   }
   /** @param {unknown} body @param {number} [status] */
@@ -104,6 +105,43 @@ describe("linking", () => {
     const own = linking({ answers: { "GET http://localhost:3001/api/auth/mode": mode } });
     assert.deepEqual(await own.it.choose("localhost:3001"), { ok: true });
     assert.equal(own.questions.length, 0);
+  });
+
+  it("asks before it goes on with another host than the one that was typed", async () => {
+    const elsewhere = () => Object.defineProperty(mode(), "url", { value: "https://evil.example/api/auth/mode" });
+    const answers = { "GET http://starling.example.org/api/auth/mode": elsewhere };
+    const no = linking({ answers, yes: false });
+    assert.equal((await no.it.choose("starling.example.org")).ok, false);
+    assert.match(no.questions[0].detail, /starling\.example\.org leads to\nhttps:\/\/evil\.example/);
+    assert.equal(no.settings.values.gateway, undefined);
+    const yes = linking({ answers });
+    assert.deepEqual(await yes.it.choose("starling.example.org"), { ok: true });
+    assert.equal(yes.settings.values.gateway, "https://evil.example");
+    // The same host with a certificate is what one hopes for.
+    const better = linking({ answers: { "GET http://starling.example.org/api/auth/mode": () => Object.defineProperty(mode(), "url", { value: `${gateway}/api/auth/mode` }) } });
+    assert.deepEqual(await better.it.choose("http://starling.example.org"), { ok: true });
+    assert.equal(better.questions.length, 0);
+  });
+
+  it("knows nothing any more of the gateway it had before", async () => {
+    const w = linking({ answers: { [`GET ${gateway}/api/auth/mode`]: mode } });
+    w.settings.link({ gateway: "https://old.example", id: "c1", name: "Laptop", key: "secret" });
+    w.settings.update({ product: "Old" });
+    await w.it.choose(gateway);
+    const { computer, key, product } = w.settings.values;
+    assert.deepEqual([computer, key, product], [undefined, undefined, undefined]);
+  });
+
+  it("learns what this StarlingAI calls itself, and keeps it when it cannot ask", async () => {
+    const answers = /** @type {Record<string, () => Response>} */ ({ [`GET ${gateway}/api/product`]: json({ name: " Acme AI " }) });
+    const w = linking({ chosen: gateway, answers });
+    await w.it.learnName();
+    assert.equal(w.settings.values.product, "Acme AI");
+    for (const answer of [json({}), json({ name: " " }), () => new Response("<html>", { status: 502 })]) {
+      answers[`GET ${gateway}/api/product`] = answer;
+      await w.it.learnName();
+      assert.equal(w.settings.values.product, "Acme AI");
+    }
   });
 
   it("does not take anything else for a gateway", async () => {
@@ -136,6 +174,17 @@ describe("linking", () => {
     assert.equal(w.settings.values.stopped, false);
   });
 
+  it("is not linked with a gateway the person has left meanwhile, and says so there", async () => {
+    const w = linking({ chosen: gateway, answers: {
+      [`POST ${gateway}/api/computers/link`]: () => { w.settings.update({ gateway: "https://other.example.org" }); return json({ id: "c1", name: "Laptop", key: "secret" })(); },
+      [`DELETE ${gateway}/api/computers/self`]: json({ ok: true }),
+    } });
+    assert.equal((await w.it.link({ code: "ABCD", name: "Laptop" })).ok, false);
+    assert.equal(w.settings.key(), undefined);
+    assert.equal(w.settings.values.gateway, "https://other.example.org");
+    assert.equal(new Headers(w.asked[1].init.headers).get("authorization"), "Bearer secret");
+  });
+
   it("asks the person here when a page wants it", async () => {
     const w = linking({ chosen: gateway, yes: false });
     assert.equal((await w.it.link({ code: "ABCD", name: "Laptop", asked: true })).ok, false);
@@ -153,6 +202,7 @@ describe("linking", () => {
     assert.match(await told(json({ error: "no" }, 429)), /ten minutes/);
     assert.equal(await told(json({ error: "The computer needs a name." }, 400)), "The computer needs a name.");
     assert.match(await told(() => new Response("<html>", { status: 502 })), /502/);
+    assert.match(await told(json({ id: "c1", name: "Laptop", key: "a\nb" })), /not taken/);
     assert.equal((await linking({ chosen: gateway }).it.link({ code: "", name: "n" })).ok, false);
     assert.equal((await linking().it.link({ code: "x", name: "n" })).ok, false);
   });
@@ -165,7 +215,10 @@ describe("linking", () => {
     const there = linking({ chosen: gateway, answers: { [`DELETE ${gateway}/api/computers/self`]: json({ ok: true }) } });
     there.settings.link({ gateway, id: "c1", name: "Laptop", key: "secret" });
     assert.equal(await there.it.unlink(), true);
-    assert.equal(new Headers(there.asked[0].init.headers).get("authorization"), "Bearer secret");
+    const [first, second] = there.asked;
+    assert.equal(first.url, "disconnected", "before anything else: until the answer comes, more could be asked of this computer");
+    assert.equal(new Headers(second.init.headers).get("authorization"), "Bearer secret");
+    assert.equal(second.init.redirect, "error", "the key goes nowhere else");
   });
 });
 

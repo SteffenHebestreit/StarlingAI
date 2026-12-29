@@ -1,12 +1,14 @@
 // @ts-check
 /**
  * What was done on this computer, in a file here: whoever sits at it can read it without asking the
- * gateway. Typed text and output are left out, they can hold a password; a command is in it as it ran.
+ * gateway. Typed text and output are left out, they can hold a password; a command is in it as it ran, the
+ * beginning of a very long one.
  */
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 
 const MAX_BYTES = 2 * 1024 * 1024;
+const MAX_DETAIL = 4_000;
 
 /** @typedef {{ at: string, what: string, detail?: string }} Entry */
 
@@ -18,7 +20,8 @@ export class ActivityLog {
 
   /** @param {string} what @param {string} [detail] */
   add(what, detail) {
-    const entry = { at: new Date().toISOString(), what, ...(detail ? { detail: detail.slice(0, 4_000) } : {}) };
+    const shown = detail && detail.length > MAX_DETAIL ? `${detail.slice(0, MAX_DETAIL)} [… ${detail.length - MAX_DETAIL} more characters]` : detail;
+    const entry = { at: new Date().toISOString(), what, ...(shown ? { detail: shown } : {}) };
     try {
       mkdirSync(dirname(this.file), { recursive: true });
       try {

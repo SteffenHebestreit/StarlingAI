@@ -1,6 +1,7 @@
 // @ts-check
 /** The one display the assistant sees, as pictures, and the way from a picture's pixels to the desktop's. */
 import { desktopCapturer, screen } from "electron";
+import { onWayland } from "./wayland.mjs";
 
 /** @typedef {import("./computer.mjs").Area} Area @typedef {import("./computer.mjs").Screen} Screen */
 
@@ -14,6 +15,15 @@ export class DisplayScreen {
     this.chosen = chosen;
   }
 
+  /** Why the assistant sees nothing here, by the name of the text that says it to the person. */
+  reason() {
+    if (onWayland()) return "noWayland";
+    const chosen = this.chosen();
+    // Never another one instead: the person chose it so that the others stay theirs.
+    return chosen === undefined || screen.getAllDisplays().some(({ id }) => id === chosen) ? undefined : "displayMissing";
+  }
+
+  /** The display it is about, or the main one while that is not there. */
   display() {
     return screen.getAllDisplays().find((display) => display.id === this.chosen()) ?? screen.getPrimaryDisplay();
   }
@@ -32,10 +42,17 @@ export class DisplayScreen {
   }
 
   async unavailable() {
-    if (process.platform === "linux" && process.env["XDG_SESSION_TYPE"] === "wayland") {
-      return "This desktop runs on Wayland, whose screen the app cannot show yet. Commands work (computer_run_command); for the screen the person signs in to an X11 session (\"Xorg\" on the sign-in screen) where the system has one.";
+    switch (this.reason()) {
+      case "noWayland": return "This desktop runs on Wayland, whose screen the app cannot show yet. Commands work (computer_run_command); for the screen the person signs in to an X11 session (\"Xorg\" on the sign-in screen) where the system has one.";
+      case "displayMissing": return "The display the person chose for you is not connected. Only they can choose another one, in the app on that computer.";
+      default: return undefined;
     }
-    return undefined;
+  }
+
+  /** Changes with everything the coordinates of a picture depend on. */
+  get where() {
+    const { id, bounds, scaleFactor } = this.display();
+    return JSON.stringify([this.reason(), id, bounds, scaleFactor]);
   }
 
   /** @param {Area} [area] a part of the picture, answered in the display's full sharpness */
@@ -44,7 +61,10 @@ export class DisplayScreen {
     const shown = this.size();
     const place = this.#place();
     const sources = await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: area ? { width: place.width, height: place.height } : shown });
-    const source = sources.find(({ display_id }) => display_id === String(display.id)) ?? (sources.length === 1 ? sources[0] : undefined);
+    // Not every system says which display a source is. With one of each there is no doubt.
+    const displays = screen.getAllDisplays();
+    const only = sources.length === 1 && displays.length === 1 && displays[0].id === display.id ? sources[0] : undefined;
+    const source = sources.find(({ display_id }) => display_id === String(display.id)) ?? only;
     if (!source || source.thumbnail.isEmpty()) throw new Error("The system gave no picture of the screen.");
     let image = source.thumbnail;
     const got = image.getSize();

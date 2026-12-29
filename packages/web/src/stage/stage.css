@@ -1,18 +1,20 @@
-/* The page at /stage. A look of its own, under the st- prefix: a bare page follows none of the dashboard's themes. */
-.st-page {
+/* The pages at /stage and /companion. A look of their own, under the st- prefix: a bare page follows none of the dashboard's themes. */
+.st-page, .cp-page {
   --st-strong: #ffffff; --st-text: #eaf1fa; --st-dim: #9aa9bf; --st-line: #1b2c47; --st-edge: #334869; --st-card: #0b172a;
   /* The wing of a Morpho butterfly: a blue that shimmers from deep to bright, on nearly black. */
   --st-accent: #3aa9ff; --st-link: #7cc8ff; --st-tint: #3aa9ff1f; --st-ring: #3aa9ff47; --st-shimmer: linear-gradient(120deg, #0552bd, #0077d9);
   --st-ask: #f5a623; --st-good: #54c996; --st-bad: #fb716f;
   --st-mono: var(--font-mono, ui-monospace, monospace);
+  color: var(--st-text); font: 400 0.95rem/1.5 var(--font-body, system-ui, sans-serif);
+}
+.st-page {
   position: fixed; inset: 0; display: grid; overflow: hidden;
   grid-template: 3rem minmax(0, 1fr) auto / minmax(18rem, 32vw) minmax(0, 1fr);
-  color: var(--st-text); font: 400 0.95rem/1.5 var(--font-body, system-ui, sans-serif);
   background: radial-gradient(56rem 44rem at 20% 60%, #0d2c59 0, #07152b 55%, #050c19 100%);
 }
-.st-page button { font: inherit; }
+.st-page button, .cp-page button { font: inherit; }
 .st-page ::-webkit-scrollbar-corner { background: transparent; }
-.st-page :focus-visible { outline: 2px solid var(--st-accent); outline-offset: 2px; }
+.st-page :focus-visible, .cp-page :focus-visible { outline: 2px solid var(--st-accent); outline-offset: 2px; }
 .st-label { margin: 0; color: var(--st-dim); font: 500 0.69rem/1.5 var(--st-mono); letter-spacing: 0.12em; text-transform: uppercase; }
 
 .st-bar { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0 1.4rem; color: var(--st-dim); font-size: 0.82rem; }

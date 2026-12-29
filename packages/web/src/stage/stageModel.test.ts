@@ -52,10 +52,10 @@ describe("the conversation on the stage", () => {
   it("makes room for something new, and keeps the rest when one of it is only changed", () => {
     const first = [asks("Mails und Pakete?"), message("assistant", "Hier.", { toolCalls: shows(table("st1"), table("st2")) })];
     const changed = [...first, asks("Sortiert?"), message("assistant", "Sortiert.", { toolCalls: shows(table("st1", "Sortiert")) })];
-    expect(stageScene(changed).standing).toEqual(["st1", "st2"]);
+    expect(stageScene(changed)).toMatchObject({ standing: ["st1", "st2"], fresh: ["st1"] });
     expect(stageScene(changed).shown.map(({ id, title }) => [id, title])).toEqual([["st2", "st2"], ["st1", "Sortiert"]]);
     const talk = [...changed, asks("Danke"), message("assistant", "Gern.")];
-    expect(stageScene(talk)).toMatchObject({ caption: "Gern.", standing: ["st1", "st2"] });
+    expect(stageScene(talk)).toMatchObject({ caption: "Gern.", standing: ["st1", "st2"], fresh: [] });
     const next = [...talk, asks("Wetter?"), message("assistant", "Sonnig.", { toolCalls: shows(table("st3"), table("st4")) })];
     expect(stageScene(next).standing).toEqual(["st3", "st4"]);
     expect(stageScene(next).shown).toHaveLength(4);

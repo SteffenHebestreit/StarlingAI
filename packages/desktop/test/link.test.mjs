@@ -1,7 +1,7 @@
 // @ts-check
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { WebSocketServer } from "ws";
 import { Link } from "../src/link.mjs";
 
@@ -24,11 +24,12 @@ describe("the connection to the gateway", () => {
   /** @type {Link} */ let link;
   /** @type {string[]} */ let states;
   /** @type {(method: string, params: any, signal: AbortSignal) => Promise<unknown>} */ let handle;
+  /** @type {number[]} */ let waits;
   let lost = 0;
   let stopped = false;
 
   beforeEach(async () => {
-    connections = []; heard = []; keys = []; states = []; refuseWith = undefined; lost = 0; stopped = false;
+    connections = []; heard = []; keys = []; states = []; waits = []; refuseWith = undefined; lost = 0; stopped = false;
     handle = async (method, params) => ({ method, params });
     sockets = new WebSocketServer({ noServer: true });
     http = createServer();
@@ -43,7 +44,7 @@ describe("the connection to the gateway", () => {
     await new Promise((resolve) => http.listen(0, "127.0.0.1", () => resolve(undefined)));
     const { port } = /** @type {import("node:net").AddressInfo} */ (http.address());
     link = new Link({
-      address: `http://127.0.0.1:${port}`, key: "the-key", wait: () => 30,
+      address: `http://127.0.0.1:${port}`, key: "the-key", wait: (attempt) => { waits.push(attempt); return 30; },
       introduce: () => ({ appVersion: "1.0.0", abilities: { screen: true, input: false, commands: false }, stopped }),
       handle: (method, params, signal) => handle(method, params, signal),
     });
@@ -52,6 +53,7 @@ describe("the connection to the gateway", () => {
   });
 
   afterEach(() => {
+    mock.timers.reset();
     link.stop();
     for (const ws of connections) ws.terminate();
     http.close();
@@ -86,6 +88,9 @@ describe("the connection to the gateway", () => {
     connections[0].send(Buffer.from([1, 2, 3]));
     say({ type: "request", method: "computer.windows" });
     say({ type: "something" });
+    // What String() cannot make a text of.
+    say({ type: "request", id: { toString: 1, valueOf: 1 }, method: "x" });
+    say({ type: "cancel", id: [] });
     say({ type: "request", id: "1", method: "x" });
     assert.equal((await answer()).id, "1");
     assert.equal(heard.length, 2);
@@ -141,6 +146,53 @@ describe("the connection to the gateway", () => {
       assert.equal(connections.length, before + 1, state);
       link.state = "off";
     }
+  });
+
+  it("does nothing any more that is asked on a connection it has given up", async () => {
+    await online();
+    /** @type {string[]} */ const did = [];
+    handle = async (method) => void did.push(method);
+    link.stop();
+    // The gateway has not heard of it yet.
+    say({ type: "request", id: "1", method: "command.run" });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.deepEqual(did, []);
+  });
+
+  it("does not come right back when a copy of it took its place", async () => {
+    await online();
+    connections[0].close(4409);
+    await until(() => connections.length === 2, "the second connection");
+    assert.deepEqual(waits, [5]);
+  });
+
+  it("gives up a connection that has gone silent", async () => {
+    await online();
+    mock.timers.enable({ apis: ["setTimeout"] });
+    connections[0].ping();
+    for (let n = 0; n < 200; n += 1) await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(64_000);
+    assert.equal(link.state, "online");
+    mock.timers.tick(2_000);
+    mock.timers.reset();
+    // Its next attempt waits on a clock that was only for this test.
+    await until(() => lost === 1, "the end");
+  });
+
+  it("takes a key that no request can carry for one that is not known", () => {
+    const broken = new Link({ address: link.address, key: "a\nb", introduce: link.introduce, handle: async () => undefined });
+    broken.start();
+    assert.equal(broken.state, "unlinked");
+  });
+
+  it("connects anew after the computer slept, whatever the old connection seems to be", async () => {
+    await online();
+    link.retryNow();
+    await until(() => connections.length === 2 && link.state === "online", "the second connection");
+    assert.equal(lost, 1);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(connections.length, 2, "and only once");
+    assert.deepEqual(waits, []);
   });
 
   it("is off after stop, also while it waits or connects", async () => {

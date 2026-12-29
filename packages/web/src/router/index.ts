@@ -38,6 +38,8 @@ const router = createRouter({
     { path: "/models", component: () => import("@/pages/Models.vue") },
     // An interface that is no chat, for trying it out: one caption and a stage beside it (src/stage/).
     { path: "/stage", component: () => import("@/pages/Stage.vue"), meta: { layout: "bare" } },
+    // The same conversation as a figure that stands freely on the desktop, in the desktop app (src/companion/).
+    { path: "/companion", component: () => import("@/pages/Companion.vue"), meta: { layout: "bare" } },
     { path: "/definitions", redirect: "/agents" },
     { path: "/config-assistant", redirect: "/agents" },
     // Fork-owned web extensions (src/extensions/<name>/) contribute routes

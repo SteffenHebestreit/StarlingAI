@@ -56,6 +56,8 @@ export interface StageScene {
   shown: ShownSurface[];
   /** The ids of those on the stage. */
   standing: string[];
+  /** Those among them that the last turn showed or changed. */
+  fresh: string[];
   /** What the assistant said last; empty while a turn has said nothing yet. */
   caption: string;
   /** The answer holds more than the caption, and nothing on the stage says it. */
@@ -157,7 +159,7 @@ export function stageScene(messages: readonly StageMessage[], live = ""): StageS
     show({ id: `answer:${message.id}`, kind: "answer", title: headline(asked), text: said }, message.timestamp);
     more = false;
   }
-  return { shown: [...shown.values()], standing, caption, more, asked };
+  return { shown: [...shown.values()], standing, fresh: [...ofTurn], caption, more, asked };
 }
 
 /** What stands large, what beside it, and what is only in the strip below. */

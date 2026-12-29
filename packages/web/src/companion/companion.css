@@ -1,0 +1,47 @@
+/* The page at /companion: single items on the person's desktop, in the look of the stage (stage/stage.css). */
+html.cp-clear, html.cp-clear body, html.cp-clear .app-shell { background: transparent !important; }
+html.cp-clear body::before, html.cp-clear body::after { display: none; }
+
+.cp-page { position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 0.6rem; padding: 12px; overflow: hidden; font-size: 0.9rem; user-select: none; }
+.cp-items { display: flex; flex: 0 1 auto; flex-direction: column; gap: 0.6rem; min-height: 0; margin: -12px; padding: 12px; overflow: hidden auto; scrollbar-width: none; }
+.cp-items > * { position: relative; flex: none; }
+.cp-items .st-card { padding: 0.75rem 0.85rem 0.85rem; box-shadow: 0 4px 10px #0007; }
+.cp-items .st-card__head { margin: 0 -0.85rem; padding: 0 0.85rem 0.65rem; }
+.cp-items .st-card__body { max-height: 15rem; user-select: text; }
+.cp-items .st-ask__args { max-height: 9rem; user-select: text; }
+.cp-items .st-card--main.st-card--statement .st-text { font-size: 0.95rem; }
+.cp-items .st-notice { box-shadow: 0 4px 10px #0007; }
+.cp-items .st-notice p { user-select: text; }
+.cp-bubble { padding: 0.7rem 0.95rem; border: 1px solid var(--st-ring); border-radius: 0.95rem; background: var(--st-card); color: var(--st-strong); font-size: 1rem; line-height: 1.45; box-shadow: 0 4px 10px #0007; animation: cp-come 0.2s ease-out; }
+.cp-page--right .cp-bubble { border-bottom-right-radius: 0.25rem; }
+.cp-page--left .cp-bubble { border-bottom-left-radius: 0.25rem; }
+.cp-bubble p { margin: 0; max-height: 12rem; overflow-y: auto; overflow-wrap: anywhere; user-select: text; }
+.cp-bubble--status p { color: var(--st-dim); }
+.cp-more { align-self: flex-start; padding: 0.2rem 0.75rem; border-radius: 99px; background: var(--st-card); }
+
+.cp-foot { position: relative; flex: none; height: 13rem; }
+.cp-figure { position: absolute; bottom: 0; width: 13rem; height: 13rem; padding: 0; border: 0; background: none; cursor: grab; touch-action: none; animation: cp-come 0.25s ease-out; }
+.cp-figure:active { cursor: grabbing; }
+.cp-page--right .cp-figure { right: 0; }
+.cp-page--left .cp-figure { left: 0; }
+.cp-tools { position: absolute; bottom: 3.6rem; display: flex; flex-direction: column; gap: 0.4rem; align-items: flex-end; }
+.cp-page--right .cp-tools { right: 12.6rem; }
+.cp-page--left .cp-tools { left: 12.6rem; align-items: flex-start; }
+.cp-tool { display: grid; place-items: center; width: 2.1rem; height: 2.1rem; border: 1px solid var(--st-edge); border-radius: 50%; background: var(--st-card); color: var(--st-link); cursor: pointer; }
+.cp-tool:hover { border-color: var(--st-accent); }
+.cp-tool svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+/* People have to be told that this is an AI (docs/avatar.md): it stands there whenever she does. */
+.cp-label { position: absolute; bottom: 0.4rem; padding: 0.15rem 0.65rem; border-radius: 99px; background: var(--st-card); color: #b6c4d8; font-size: 0.72rem; font-weight: 600; pointer-events: none; }
+.cp-page--right .cp-label { right: 6.5rem; transform: translateX(50%); }
+.cp-page--left .cp-label { left: 6.5rem; transform: translateX(-50%); }
+.cp-foot--open .cp-label { bottom: 3.6rem; right: auto; left: 0; transform: none; }
+.cp-page--left .cp-foot--open .cp-label { right: 0; left: auto; }
+.cp-composer { position: absolute; right: 0; bottom: 0; left: 0; display: flex; gap: 0.45rem; padding: 0.4rem; border: 1px solid var(--st-edge); border-radius: 1rem; background: var(--st-card); box-shadow: 0 4px 10px #0007; }
+.cp-composer .st-field { padding: 0.45rem 0.7rem; user-select: text; }
+.cp-composer .st-button { padding: 0.4rem 0.75rem; }
+.cp-note { margin: 0; padding: 0.35rem 0.8rem; border-radius: 0.7rem; background: var(--st-card); color: #ffc25f; font-size: 0.8rem; }
+
+/* Only fading: what moves would be cut off by the window, which follows the cards a moment later. */
+.cp-page .st-card { animation-name: cp-come; }
+@keyframes cp-come { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .cp-page .st-card, .cp-bubble, .cp-figure { animation: none; } }

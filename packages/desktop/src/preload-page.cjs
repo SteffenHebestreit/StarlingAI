@@ -7,6 +7,25 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 const gateway = process.argv.find((argument) => argument.startsWith("--gateway="))?.slice("--gateway=".length);
 
+/** @param {string} action @param {unknown} [value] */
+const tell = (action, value) => { void ipcRenderer.invoke("companion", action, value); };
+const companion = {
+  /** @param {boolean} here */
+  show: (here) => tell("show", here),
+  /** @param {unknown} areas */
+  shape: (areas) => tell("shape", areas),
+  /** @param {number} x @param {number} y */
+  moveBy: (x, y) => tell("moveBy", { x, y }),
+  moved: () => tell("moved"),
+  /** @param {unknown} where */
+  open: (where) => tell("open", where),
+  /** @param {unknown} state */
+  tell: (state) => tell("tell", state),
+  idle: () => ipcRenderer.invoke("companion", "idle"),
+  /** @param {(event: unknown) => void} listener */
+  onEvent: (listener) => { ipcRenderer.on("companion", (_event, what) => listener(what)); },
+};
+
 if (gateway && location.origin === gateway) {
   contextBridge.exposeInMainWorld("starlingDesktop", {
     computer: () => ipcRenderer.invoke("page", "computer"),
@@ -14,5 +33,6 @@ if (gateway && location.origin === gateway) {
     link: (code) => ipcRenderer.invoke("page", "link", code),
     openSettings: () => { void ipcRenderer.invoke("page", "openSettings"); },
     needsYou: () => { void ipcRenderer.invoke("page", "needsYou"); },
+    ...(process.argv.includes("--companion") ? { companion } : {}),
   });
 }

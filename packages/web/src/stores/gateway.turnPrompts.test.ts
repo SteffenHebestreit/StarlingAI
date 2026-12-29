@@ -509,6 +509,7 @@ describe("an approval that is somebody else's to give", () => {
     waiting = [approval("a1", { askedOf: "mira" })];
     const { gateway, asks, notices } = await openPage();
     expect(gateway.pendingApproval).toMatchObject({ approvalId: "a1", askedOf: "mira" });
+    expect(gateway.waitsForMe).toEqual([]);
     await gateway.switchSession(OTHER_CHAT);
     await asks(approval("a2", { askedOf: "mira" }));
     expect(notices()).toEqual([]);
@@ -1209,5 +1210,19 @@ describe("the turn that asks", () => {
     await event(approval("x1", { requestId: "turn-of-another-tab", sessionId: undefined }));
     await event(approval("a1", { requestId, sessionId: undefined }));
     expect(gateway.pendingApprovals.map((open) => open.approvalId)).toEqual(["a1"]);
+  });
+});
+
+describe("what waits for the person at this page", () => {
+  it("is every kind of question of the chat on screen, and not what another person decides", async () => {
+    const { gateway, asks, ends } = await openPage();
+    await asks(approval("a1"));
+    await asks(question("q1"));
+    await asks(settings("s1"));
+    await asks(elsewhere("e1"));
+    await asks(approval("a2", { sessionId: OTHER_CHAT }));
+    expect(gateway.waitsForMe).toEqual(["a1", "q1", "s1"]);
+    await ends("a1");
+    expect(gateway.waitsForMe).toEqual(["q1", "s1"]);
   });
 });

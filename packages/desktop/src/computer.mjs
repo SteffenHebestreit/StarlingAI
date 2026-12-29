@@ -13,7 +13,9 @@ import { parseKeys } from "./keys.mjs";
 /** How long a window takes to show what a click did. */
 const SETTLE_MS = 500;
 /** Typed in pieces of this length: in between, the window that has the keyboard is looked at again. */
-const TYPED_AT_ONCE = 40;
+const TYPED_AT_ONCE = 20;
+/** Steps of the wheel, likewise. */
+const SCROLLED_AT_ONCE = 5;
 const MAX_TEXT = 20_000;
 const MAX_COMMANDS_AT_ONCE = 3;
 const MAX_COMMAND_MS = 15 * 60_000;
@@ -50,6 +52,11 @@ const MAX_COMMAND_MS = 15 * 60_000;
  * @typedef {{ add: (what: string, detail?: string) => void }} Log
  */
 
+/** @param {AbortSignal} signal */
+function unlessStopped(signal) {
+  if (signal.aborted) throw new Error("Stopped.");
+}
+
 /** @param {number} ms @param {AbortSignal} [signal] */
 const pause = (ms, signal) => new Promise((resolve) => {
   const timer = setTimeout(done, ms);
@@ -59,6 +66,16 @@ const pause = (ms, signal) => new Promise((resolve) => {
     resolve(undefined);
   }
   signal?.addEventListener("abort", done, { once: true });
+});
+
+/**
+ * Whether a title has the words of a pattern, for one that is written as an expression ("report.*final", "mail|inbox").
+ * It is never run as one: a few characters can keep an expression busy for hours, and the stop key with it.
+ * @param {string} pattern @param {string} title both in small letters
+ */
+const hasTheWordsOf = (pattern, title) => pattern.replace(/\\[a-z]/g, " ").split("|").some((either) => {
+  const words = either.match(/[\p{L}\p{N}]+/gu) ?? [];
+  return words.length > 0 && words.every((word) => title.includes(word));
 });
 
 /** Emits `activity` when something begins or ends here, and `changed` when stop or allow was pressed. */
@@ -123,7 +140,7 @@ export class Computer extends EventEmitter {
   /** The person here ends everything, and nothing begins again before allow(). */
   stop() {
     this.log.add("stopped");
-    this.settings.update({ stopped: true });
+    this.settings.update({ stopped: true, stoppedAt: Date.now() });
     this.endAll();
     this.emit("changed");
   }
@@ -206,10 +223,10 @@ export class Computer extends EventEmitter {
     const run = this.#turn.then(async () => {
       if (!this.#sessions.has(String(params["sessionId"]))) throw new Error("This session has ended on the computer. Start a new one.");
       const both = AbortSignal.any([signal, this.#screenWork.signal]);
-      both.throwIfAborted();
+      unlessStopped(both);
       await this.makeRoom();
       const result = await work(both);
-      if (both.aborted) throw new Error("Stopped.");
+      unlessStopped(both);
       return result;
     });
     this.#turn = run.catch(() => undefined);
@@ -240,12 +257,12 @@ export class Computer extends EventEmitter {
       const output = await this.#perform(action, signal);
       if (action["type"] === "clipboard_read") return { success: true, output, durationMs: Date.now() - began };
       await pause(this.settleMs, signal);
-      if (signal.aborted) throw new Error("Stopped.");
+      unlessStopped(signal);
       const area = action["type"] === "capture_region" ? { x: Number(action["x"]), y: Number(action["y"]), width: Number(action["width"]), height: Number(action["height"]) } : undefined;
       const picture = await this.screen.capture(area);
       return { success: true, output, durationMs: Date.now() - began, screenshotDataUrl: picture.dataUrl, screenshotWidth: picture.width, screenshotHeight: picture.height };
     } catch (error) {
-      if (signal.aborted) throw new Error("Stopped.");
+      unlessStopped(signal);
       return { success: false, error: error instanceof Error ? error.message : String(error), durationMs: Date.now() - began };
     }
   }
@@ -261,20 +278,25 @@ export class Computer extends EventEmitter {
       case "click": {
         const button = action["button"] === "right" || action["button"] === "middle" ? action["button"] : "left";
         const point = this.#pointOf(action["x"], action["y"]);
-        await this.#pointAt(point, button !== "left");
-        for (let n = 0; n < (action["doubleClick"] ? 2 : 1); n += 1) {
-          await this.input.button(button, true);
-          await this.input.button(button, false);
+        await this.#pointAt(point, button !== "left", signal);
+        let clicks = 0;
+        try {
+          for (; clicks < (action["doubleClick"] ? 2 : 1); clicks += 1) {
+            unlessStopped(signal);
+            await this.input.button(button, true);
+            await this.input.button(button, false);
+          }
+        } finally {
+          if (clicks > 0) this.log.add("click", `${button}${clicks > 1 ? ", double" : ""} ${Math.round(Number(action["x"]))},${Math.round(Number(action["y"]))}`);
         }
-        this.log.add("click", `${button}${action["doubleClick"] ? ", double" : ""} ${Math.round(Number(action["x"]))},${Math.round(Number(action["y"]))}`);
         return `Clicked (${button}${action["doubleClick"] ? ", double" : ""}).`;
       }
       case "drag": {
         const from = this.#pointOf(action["startX"], action["startY"]);
         const to = this.#pointOf(action["endX"], action["endY"]);
         // Where it lands matters as much as where it begins.
-        await this.#pointAt(to, true);
-        await this.#pointAt(from, false);
+        await this.#pointAt(to, true, signal);
+        await this.#pointAt(from, false, signal);
         await this.input.button("left", true);
         try {
           const steps = 12;
@@ -291,24 +313,29 @@ export class Computer extends EventEmitter {
       case "scroll": {
         const direction = String(action["direction"]);
         const steps = Math.min(30, Math.max(1, Math.round(Number(action["amount"] ?? 3)) || 3));
-        await this.#pointAt(this.#pointOf(action["x"], action["y"]), false);
-        await this.input.wheel(direction === "left" || direction === "right" ? "horizontal" : "vertical", direction === "up" || direction === "right" ? steps : -steps);
+        await this.#pointAt(this.#pointOf(action["x"], action["y"]), false, signal);
+        for (let left = steps; left > 0; left -= SCROLLED_AT_ONCE) {
+          unlessStopped(signal);
+          const now = Math.min(left, SCROLLED_AT_ONCE);
+          await this.input.wheel(direction === "left" || direction === "right" ? "horizontal" : "vertical", direction === "up" || direction === "right" ? now : -now);
+        }
         this.log.add("scroll", direction);
         return `Scrolled ${direction}.`;
       }
       case "type": return this.#type(String(action["text"] ?? ""), action["pressEnter"] === true, signal);
       case "hotkey": {
         const keys = parseKeys(action["keys"]);
-        this.#allowed(await this.input.activeWindow(), { keyboard: true });
+        this.#allowed(await this.input.activeWindow(), { keyboard: true }, signal);
         await this.input.keys(keys);
         this.log.add("keys", keys.join("+"));
         return `Pressed ${keys.join("+")}.`;
       }
-      case "focus_window": return this.#focus(String(action["titlePattern"] ?? ""));
+      case "focus_window": return this.#focus(String(action["titlePattern"] ?? ""), signal);
       case "clipboard_read":
         this.log.add("clipboard-read");
         return (await this.clipboard.readText()).slice(0, 100_000);
       case "clipboard_write":
+        unlessStopped(signal);
         await this.clipboard.writeText(String(action["text"] ?? ""));
         this.log.add("clipboard-written");
         return "Written to the clipboard.";
@@ -324,17 +351,22 @@ export class Computer extends EventEmitter {
     return this.screen.toDesktop(px, py);
   }
 
-  /** @param {Window | undefined} target @param {{ keyboard: boolean, pastes?: boolean }} how */
-  #allowed(target, how) {
+  /** The last thing before anything is pressed: is that window the assistant's to operate, and has nobody
+   *  said stop while it was looked at?
+   *  @param {Window | undefined} target @param {{ keyboard: boolean, pastes?: boolean }} how @param {AbortSignal} signal */
+  #allowed(target, how, signal) {
+    if (!target && how.keyboard) throw new Error("No window has the keyboard. Bring one to the front with computer_focus_window, or click into it.");
     const reason = refusal(target, { ...this.own(), ...how });
     if (reason) throw new Error(reason);
+    unlessStopped(signal);
   }
 
   /** The pointer goes there, then the window it is over is looked at: nothing has been pressed yet.
-   *  @param {Point} point @param {boolean} pastes */
-  async #pointAt(point, pastes) {
+   *  @param {Point} point @param {boolean} pastes @param {AbortSignal} signal */
+  async #pointAt(point, pastes, signal) {
+    unlessStopped(signal);
     await this.input.move(point);
-    this.#allowed(await this.input.windowAt(point), { keyboard: false, pastes });
+    this.#allowed(await this.input.windowAt(point), { keyboard: false, pastes }, signal);
   }
 
   /** @param {string} text @param {boolean} pressEnter @param {AbortSignal} signal */
@@ -346,41 +378,39 @@ export class Computer extends EventEmitter {
     const characters = [...text.replace(/\r\n?/g, "\n")];
     const look = async () => {
       const now = await this.input.activeWindow();
-      this.#allowed(now, { keyboard: true });
+      this.#allowed(now, { keyboard: true }, signal);
       if (now?.id !== first?.id) throw new Error(`Another window took the keyboard after ${typed} of ${characters.length} characters; the rest was not typed. Look at the screen first.`);
     };
-    for (; typed < characters.length; typed += TYPED_AT_ONCE) {
-      if (signal.aborted) throw new Error("Stopped.");
-      await look();
-      await this.input.type(characters.slice(typed, typed + TYPED_AT_ONCE).join(""));
+    let entered = false;
+    try {
+      while (typed < characters.length) {
+        await look();
+        const piece = characters.slice(typed, typed + TYPED_AT_ONCE);
+        await this.input.type(piece.join(""));
+        typed += piece.length;
+      }
+      if (pressEnter) {
+        await look();
+        await this.input.keys(["enter"]);
+        entered = true;
+      }
+    } finally {
+      // Also what was typed before something ended it.
+      if (typed > 0 || entered) this.log.add("typed", `${typed}${typed < characters.length ? ` / ${characters.length}` : ""}${entered ? " + enter" : ""}`);
     }
-    typed = characters.length;
-    if (pressEnter) {
-      await look();
-      await this.input.keys(["enter"]);
-    }
-    this.log.add("typed", `${characters.length}${pressEnter ? " + enter" : ""}`);
     return `Typed ${characters.length} characters${pressEnter ? " and pressed enter" : ""}.`;
   }
 
-  /** @param {string} pattern */
-  async #focus(pattern) {
+  /** @param {string} pattern @param {AbortSignal} signal */
+  async #focus(pattern, signal) {
     if (!pattern.trim()) throw new Error("Name the window by a part of its title.");
     const { ownPids } = this.own();
     const windows = (await this.input.windows()).filter((window) => window.title && !ownPids.has(window.pid));
     const wanted = pattern.toLowerCase();
-    /** @type {(window: Window) => boolean} */
-    let matches = (window) => window.title.toLowerCase().includes(wanted) || window.process.toLowerCase() === wanted;
-    if (!windows.some(matches) && pattern.length <= 200) {
-      try {
-        const expression = new RegExp(pattern, "i");
-        matches = (window) => expression.test(window.title);
-      } catch {
-        // No expression: it was a plain title that no window has.
-      }
-    }
-    const window = windows.find(matches);
+    const window = windows.find(({ title, process }) => title.toLowerCase().includes(wanted) || process.toLowerCase() === wanted)
+      ?? windows.find(({ title }) => hasTheWordsOf(wanted, title.toLowerCase()));
     if (!window) throw new Error(`No open window has "${pattern}" in its title.`);
+    unlessStopped(signal);
     await this.input.focus(window.id);
     this.log.add("window", window.title);
     return `Brought "${window.title}" to the front.`;

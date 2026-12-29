@@ -14,6 +14,14 @@ export function originOf(url) {
   }
 }
 
+/** An address of the gateway's own pages; its stage for anything else. @param {string} gateway @param {{ session?: string, path?: string }} [where] */
+export function pageOf(gateway, { session, path } = {}) {
+  const stage = new URL("/stage", gateway);
+  if (session) stage.searchParams.set("session", session);
+  const wanted = path && URL.canParse(path, gateway) ? new URL(path, gateway) : stage;
+  return (wanted.origin === stage.origin ? wanted : stage).href;
+}
+
 /** What the system may be asked to open: no file, no program, no other app's own scheme. @param {string} url */
 export const opensOutside = (url) => originOf(url) !== undefined || /^mailto:/i.test(url);
 
@@ -54,11 +62,12 @@ export function opening(url, gateway) {
  * @param {string | undefined} asked.origin
  * @param {string | undefined} asked.gateway
  * @param {readonly string[]} [asked.media] "audio", "video", "unknown"
+ * @param {boolean} [asked.figureTells] the figure on the desktop tells what is new
  */
-export function permitted({ permission, origin, gateway, media = [] }) {
+export function permitted({ permission, origin, gateway, media = [], figureTells = false }) {
   if (gateway === undefined || originOf(origin) !== gateway) return false;
   if (permission === "media") return media.length > 0 && media.every((kind) => kind === "audio");
-  return PERMITTED.has(permission);
+  return PERMITTED.has(permission) && !(permission === "notifications" && figureTells);
 }
 
 const PERMITTED = new Set(["notifications", "clipboard-sanitized-write", "fullscreen", "speaker-selection", "screen-wake-lock"]);

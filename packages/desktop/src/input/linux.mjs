@@ -38,6 +38,7 @@ const text = (value) => (value ?? "").replace(/^"|"$/g, "").replace(/\\(["\\])/g
 /** @implements {Input} */
 export class LinuxInput {
   /** @type {Set<string>} */ #held = new Set();
+  /** @type {Promise<unknown> | undefined} The last keys since release(). */ #pressing;
 
   /** @param {{ run?: typeof run, env?: NodeJS.ProcessEnv }} [options] */
   constructor({ run: runProgram = run, env = process.env } = {}) {
@@ -52,12 +53,15 @@ export class LinuxInput {
     try {
       await this.run("xdotool", ["getmouselocation"]);
       await this.run("xprop", ["-root", "_NET_ACTIVE_WINDOW"]);
-      return undefined;
+      await this.run("xwininfo", ["-root"]);
     } catch (error) {
       return /** @type {{ code?: unknown }} */ (error).code === "ENOENT"
-        ? "Mouse and keyboard need the programs xdotool and xprop on that computer: sudo apt install xdotool x11-utils. The person there has to install them."
+        ? "Mouse and keyboard need the programs xdotool, xprop and xwininfo on that computer (on Ubuntu: sudo apt install xdotool x11-utils). The person there has to install them."
         : `Mouse and keyboard cannot be used on that computer: ${error instanceof Error ? error.message : String(error)}`;
     }
+    // The desktop's own lock screen is in no list of windows. Not every system says whether it is there.
+    const session = await this.run("loginctl", ["show-session", this.env["XDG_SESSION_ID"] || "auto", "-p", "LockedHint"]).catch(() => "");
+    return session.includes("LockedHint=yes") ? "The computer is locked. Tell the person; do not try again by yourself." : undefined;
   }
 
   /** @param {string} id @param {{ active?: string, desktop?: number }} now @returns {Promise<Window & { unmanaged: boolean } | undefined>} */
@@ -81,8 +85,11 @@ export class LinuxInput {
         focused: active !== undefined && Number(active) === Number(id),
         unmanaged: place.get("Override Redirect State") === "yes",
       };
-    } catch {
-      return undefined; // closed meanwhile
+    } catch (error) {
+      // The window was closed meanwhile. A program that is missing or hangs, or a display that takes no more of
+      // them, is something else: the window below would be taken for the one that is on top.
+      if (/Bad(Window|Drawable)|No such window/i.test(String(/** @type {Error} */ (error).message))) return undefined;
+      throw error;
     }
   }
 
@@ -143,26 +150,38 @@ export class LinuxInput {
     await this.run("xdotool", ["click", "--repeat", String(Math.abs(steps)), "--delay", "30", button]);
   }
 
+  /** @param {string[]} args @param {string} [stdin] */
+  async #press(args, stdin) {
+    const done = this.run("xdotool", args, stdin);
+    this.#pressing = done.catch(() => undefined);
+    await done;
+  }
+
   /** @param {string} typed */
   async type(typed) {
     for (const part of typed.split(/([\n\t])/)) {
       // As characters, programs do not take these two for the keys.
-      if (part === "\n" || part === "\t") await this.run("xdotool", ["key", "--clearmodifiers", part === "\n" ? "Return" : "Tab"]);
+      if (part === "\n" || part === "\t") await this.#press(["key", "--clearmodifiers", part === "\n" ? "Return" : "Tab"]);
       // By its input, not as an argument: whoever lists the processes would read it there.
-      else if (part) await this.run("xdotool", ["type", "--clearmodifiers", "--delay", "12", "--file", "-"], part);
+      else if (part) await this.#press(["type", "--clearmodifiers", "--delay", "12", "--file", "-"], part);
     }
   }
 
   /** @param {string[]} keys */
   async keys(keys) {
-    await this.run("xdotool", ["key", "--clearmodifiers", keys.map(xKey).join("+")]);
+    await this.#press(["key", "--clearmodifiers", keys.map(xKey).join("+")]);
   }
 
   async release() {
-    if (this.#held.size === 0) return;
     const held = [...this.#held];
     this.#held.clear();
     for (const button of held) await this.run("xdotool", ["mouseup", BUTTONS[/** @type {keyof typeof BUTTONS} */ (button)]]);
+    if (!this.#pressing) return;
+    // Not ended half-way: a letter would stay down and repeat itself without end. At its own end xdotool presses
+    // what the person held when it began, the stop key's Ctrl and Shift, and they may have let go of it since.
+    await this.#pressing;
+    this.#pressing = undefined;
+    await this.run("xdotool", ["keyup", "ctrl", "shift", "alt", "super"]);
   }
 
   close() {

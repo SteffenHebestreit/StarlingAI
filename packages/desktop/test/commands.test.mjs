@@ -1,10 +1,10 @@
 // @ts-check
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { Output, runCommand } from "../src/commands.mjs";
+import { environment, Output, runCommand } from "../src/commands.mjs";
 
 const windows = process.platform === "win32";
 /** @param {string} onWindows @param {string} elsewhere */
@@ -38,6 +38,19 @@ describe("a command on this computer", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("does not wait for a folder that does not answer, and can be stopped meanwhile", async (test) => {
+    const silent = /** @type {any} */ (() => new Promise(() => {}));
+    const request = { command: "echo x", cwd: tmpdir(), timeoutMs, look: silent };
+    const controller = new AbortController();
+    const stopped = assert.rejects(runCommand({ ...request, signal: controller.signal }), /Stopped/);
+    const pressed = Date.now();
+    controller.abort();
+    await stopped;
+    assert.ok(Date.now() - pressed < 2_000, "at once, and not when the folder's time is up");
+    test.mock.method(AbortSignal, "timeout", () => AbortSignal.abort());
+    await assert.rejects(runCommand(request), /does not answer/);
   });
 
   it("gets no input: what asks for something ends instead of waiting", async () => {
@@ -84,6 +97,30 @@ describe("a command on this computer", () => {
       delete process.env["ELECTRON_RUN_AS_NODE"];
     }
   });
+});
+
+it("a command on Windows is run by the system's PowerShell, not by one that lies in its folder", { skip: !windows }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "starling-planted-"));
+  // Windows can be told not to look there. It is not, unless somebody sets this.
+  const before = process.env["NoDefaultCurrentDirectoryInExePath"];
+  delete process.env["NoDefaultCurrentDirectoryInExePath"];
+  try {
+    writeFileSync(join(dir, "powershell.exe"), "not a program");
+    assert.equal((await runCommand({ command: "'the real one'", cwd: dir, timeoutMs })).stdout.trim(), "the real one");
+  } finally {
+    if (before !== undefined) process.env["NoDefaultCurrentDirectoryInExePath"] = before;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("a command does not run with the libraries an AppImage brings for itself", () => {
+  const mount = "/tmp/.mount_StarliAbc";
+  assert.deepEqual(environment({
+    APPDIR: mount, APPIMAGE: "/home/u/StarlingAI.AppImage", HOME: "/home/u", PATH: `${mount}:${mount}/usr/sbin:/usr/local/bin:/usr/bin`,
+    LD_LIBRARY_PATH: `${mount}/usr/lib:`, XDG_DATA_DIRS: `${mount}/usr/share:/usr/share`,
+  }), { HOME: "/home/u", PATH: "/usr/local/bin:/usr/bin", XDG_DATA_DIRS: "/usr/share" });
+  // Without one, everything stays as it is.
+  assert.deepEqual(environment({ PATH: "/opt/x::/usr/bin", LD_LIBRARY_PATH: "" }), { PATH: "/opt/x::/usr/bin", LD_LIBRARY_PATH: "" });
 });
 
 describe("a long output", () => {

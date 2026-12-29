@@ -39,7 +39,7 @@
             <label class="field"><span class="label" data-text="addressLabel"></span>
               <input type="text" id="typed" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="https://starling.example.org" /></label>
             <p class="error" id="choose-error" role="alert" hidden></p>
-            <div class="line"><button type="submit" class="first" data-text="addressYes"></button><button type="button" id="keep" data-text="linkNo" hidden></button></div>
+            <div class="line"><button type="submit" class="first" data-text="addressYes"></button><button type="button" id="keep" data-text="cancel" hidden></button></div>
           </form>
         </div>
         <div class="body" id="open-network" hidden><p class="warn" data-text="openNetwork"></p></div>
@@ -77,16 +77,31 @@
           <label class="switch"><span class="grow"><strong data-text="ability_commands"></strong><span class="quiet" data-text="ability_commandsHint"></span></span><input type="checkbox" id="commands" /></label>
           <p class="error" id="problem" hidden></p>
           <div class="body" id="displays" hidden><label class="field"><span class="label" data-text="displayLabel"></span><select id="display"></select></label></div>
-          <p class="quiet"><kbd data-text="stopKey"></kbd> <span data-text="stopKeyHint"></span></p>
+          <p class="quiet" id="stop-key"><kbd data-text="stopKey"></kbd> <span data-text="stopKeyHint"></span></p>
+          <p class="quiet" id="no-stop-key" data-text="stopKeyTaken" hidden></p>
         </div>
       </section>
 
       <section id="general" class="card" hidden>
-        <label class="switch">
-          <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v8M7 6.5a7.5 7.5 0 1 0 10 0" /></svg></span>
-          <span class="grow"><strong data-text="autostart"></strong><span class="quiet" data-text="autostartHint"></span></span>
-          <input type="checkbox" id="autostart" />
-        </label>
+        <div class="rows">
+          <label class="switch">
+            <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="4" /><path d="M4.5 20c.8-4 3.7-6 7.5-6s6.7 2 7.5 6" /></svg></span>
+            <span class="grow"><strong data-text="companion"></strong><span class="quiet" data-text="companionHint"></span></span>
+            <input type="checkbox" id="companion" />
+          </label>
+          <p class="quiet" id="no-companion" data-text="companionImpossible" hidden></p>
+          <p class="quiet" id="call-key"><kbd data-text="callKey"></kbd> <span data-text="callKeyHint"></span></p>
+          <label class="switch" id="quiet-row">
+            <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 7 7 0 0 0 20 14.5z" /></svg></span>
+            <span class="grow"><strong data-text="quiet"></strong><span class="quiet" data-text="quietHint"></span></span>
+            <input type="checkbox" id="quiet" />
+          </label>
+          <label class="switch" id="autostart-row">
+            <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v8M7 6.5a7.5 7.5 0 1 0 10 0" /></svg></span>
+            <span class="grow"><strong data-text="autostart"></strong><span class="quiet" data-text="autostartHint"></span></span>
+            <input type="checkbox" id="autostart" />
+          </label>
+        </div>
       </section>
 
       <section id="log" class="card" hidden>

@@ -1,0 +1,24 @@
+// @ts-check
+/**
+ * Wayland, the usual desktop of Ubuntu: no program sees the screen, operates another one, takes a key for
+ * itself, or says where its own window stands. The figure on the desktop needs the last; it can have it as a
+ * program for X11, which such a desktop runs as well. The browser part reads that before any code of the app
+ * runs, so the app starts once more with it.
+ */
+
+/** @typedef {{ platform?: string, env?: NodeJS.ProcessEnv }} Where */
+
+/** @param {Where} [where] */
+export const onWayland = ({ platform = process.platform, env = process.env } = {}) => platform === "linux" && env["XDG_SESSION_TYPE"] === "wayland";
+
+const PLATFORM = "--ozone-platform=";
+export const X11_ARGUMENT = `${PLATFORM}x11`;
+
+/**
+ * @param {readonly string[]} given what the app was started with: asked for the switch itself, the browser part names what it chose
+ * @param {Where} [where] @returns {"possible" | "startAgain" | "impossible"}
+ */
+export function figureHere(given, { platform = process.platform, env = process.env } = {}) {
+  if (!onWayland({ platform, env }) || given.includes(X11_ARGUMENT)) return "possible";
+  return env["DISPLAY"] && !given.some((argument) => argument.startsWith(PLATFORM)) ? "startAgain" : "impossible";
+}

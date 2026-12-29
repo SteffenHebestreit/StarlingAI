@@ -6,7 +6,7 @@
         <p v-if="surface.title" class="st-label">{{ stageText.kind(language, surface.kind) }}</p>
         <h2 class="st-card__title">{{ title }}</h2>
       </div>
-      <button v-if="side" type="button" class="st-link" :aria-label="`${stageText.kind(language, surface.kind)}: ${title}`" @click="emit('open')">⤢</button>
+      <button v-if="side || canOpen" type="button" class="st-link" :aria-label="`${stageText.kind(language, surface.kind)}: ${title}`" @click="emit('open')">⤢</button>
     </header>
 
     <!-- Text from outside, drawn as text: a mustache escapes it, and nothing here reads Markdown or HTML. -->
@@ -59,6 +59,8 @@ const props = defineProps<{
   surface: StageSurface;
   language: TurnLanguage;
   side?: boolean;
+  /** There is a larger place for it, also where it is no small one beside another. */
+  canOpen?: boolean;
   /** It stands on the stage now. An earlier one can be read, but its buttons would speak of something long past. */
   live?: boolean;
   /** A turn runs: a draft is not sent into it. */

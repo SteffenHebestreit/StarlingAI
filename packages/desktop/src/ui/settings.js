@@ -55,11 +55,20 @@ function show(state) {
   field("input").disabled = !state.abilities.screen;
   field("commands").checked = state.abilities.commands;
   say("problem", state.problem);
+  el("stop-key").hidden = !state.stopKey;
+  el("no-stop-key").hidden = state.stopKey;
 
   el("displays").hidden = state.displays.length < 2;
   field("display").replaceChildren(...state.displays.map(({ id, label }) => new Option(label, String(id), false, id === state.display)));
 
-  el("general").hidden = state.autostart === undefined || !state.linked;
+  el("general").hidden = choosing;
+  field("companion").checked = state.companion;
+  field("companion").disabled = !state.companionPossible;
+  el("no-companion").hidden = state.companionPossible;
+  el("call-key").hidden = !state.callKey;
+  el("quiet-row").hidden = !state.companion;
+  field("quiet").checked = state.quiet;
+  el("autostart-row").hidden = state.autostart === undefined;
   field("autostart").checked = state.autostart === true;
 
   el("log").hidden = !state.linked && state.log.length === 0;
@@ -135,6 +144,6 @@ for (const ability of ["screen", "input", "commands"]) {
   field(ability).addEventListener("change", () => own.do("ability", { ability, on: field(ability).checked }));
 }
 field("display").addEventListener("change", () => own.do("display", Number(field("display").value)));
-field("autostart").addEventListener("change", () => own.do("autostart", field("autostart").checked));
+for (const each of ["companion", "quiet", "autostart"]) field(each).addEventListener("change", () => own.do(each, field(each).checked));
 
 own.onState(show);

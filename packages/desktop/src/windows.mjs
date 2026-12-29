@@ -1,11 +1,11 @@
 // @ts-check
 /** The app's windows: the gateway's pages, the app's own settings, and the bar while something is done here. */
-import { BrowserWindow, clipboard, Menu, screen, session, shell } from "electron";
+import { BrowserWindow, clipboard, dialog, Menu, screen, session, shell } from "electron";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { navigation, opening, originOf, permitted } from "./navigation.mjs";
+import { navigation, opening, originOf, pageOf, permitted } from "./navigation.mjs";
 
-/** @typedef {ReturnType<typeof import("./texts.mjs").textsIn>} Say */
+/** @typedef {ReturnType<typeof import("./texts.mjs").textsIn>} Say @typedef {import("./companion.mjs").Face} Face */
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** The stage's ground, and the bar's: no flash of white before the page is there. */
@@ -13,28 +13,39 @@ const GROUND = "#050c19";
 const ICON = join(here, "ui", "icon.png");
 /** The gateway is looked for again this often while it cannot be reached. */
 const RETRY_MS = 4_000;
+/** An address that does not answer: the window is there after this long all the same. */
+const SHOWN_AFTER_MS = 1_000;
 /** The bar stays this long after the last thing that was done, instead of flickering between two of them. */
 const BAR_STAYS_MS = 2_000;
 const BAR = { width: 700, height: 44 };
 
 const ISOLATED = /** @type {const} */ ({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false });
 
-/** @param {Electron.Session} gatewaySession @param {() => string | undefined} gateway */
-export function guardSession(gatewaySession, gateway) {
+/** A window a page opens is an ordinary one, whatever the page asks for: not one without a frame that lies on top
+ *  of the app's own questions, or fills the screen. */
+const ORDINARY = /** @type {const} */ ({
+  frame: true, transparent: false, opacity: 1, titleBarStyle: "default", titleBarOverlay: false, alwaysOnTop: false, kiosk: false, fullscreen: false, simpleFullscreen: false,
+  type: undefined, focusable: true, closable: true, minimizable: true, movable: true, resizable: true, skipTaskbar: false, modal: false, show: true,
+});
+
+/** @param {Electron.Session} gatewaySession @param {() => string | undefined} gateway @param {() => boolean} figureTells news come with the figure, and not as the system's notices as well */
+export function guardSession(gatewaySession, gateway, figureTells) {
   gatewaySession.setPermissionRequestHandler((contents, permission, answer, details) => {
     const media = "mediaTypes" in details ? details.mediaTypes : undefined;
-    answer(permitted({ permission, origin: details.requestingUrl || contents.getURL(), gateway: gateway(), media }));
+    answer(permitted({ permission, origin: details.requestingUrl || contents.getURL(), gateway: gateway(), media, figureTells: figureTells() }));
   });
   gatewaySession.setPermissionCheckHandler((_contents, permission, origin, details) =>
-    permitted({ permission, origin, gateway: gateway(), media: details.mediaType ? [details.mediaType] : [] }));
+    permitted({ permission, origin, gateway: gateway(), media: details.mediaType ? [details.mediaType] : [], figureTells: figureTells() }));
 }
 
 /**
  * The rules of navigation.mjs for a window, and for every window it opens.
  * @param {Electron.WebContents} contents
- * @param {{ gateway: () => string | undefined, signsIn: boolean, say: Say }} about
+ * @param {{ gateway: () => string | undefined, signsIn: boolean, say: Say, mayOpen: () => boolean, opened: (window: BrowserWindow) => void }} about
+ *   mayOpen: whether it may open a window now. opened: told of each.
  */
-function guardPage(contents, { gateway, signsIn, say }) {
+function guardPage(contents, about) {
+  const { gateway, signsIn, say, mayOpen, opened } = about;
   /** @param {Electron.Event<{ url: string }>} event @param {boolean} redirect */
   const step = (event, redirect) => {
     const where = navigation({ from: contents.getURL(), to: event.url, gateway: gateway(), redirect, signsIn });
@@ -47,11 +58,20 @@ function guardPage(contents, { gateway, signsIn, say }) {
   contents.setWindowOpenHandler(({ url }) => {
     const where = opening(url, gateway());
     if (where === "browser") void shell.openExternal(url);
-    return where === "window"
-      ? { action: "allow", overrideBrowserWindowOptions: { icon: ICON, autoHideMenuBar: true, webPreferences: { ...ISOLATED } } }
+    return where === "window" && mayOpen()
+      ? { action: "allow", overrideBrowserWindowOptions: { ...ORDINARY, icon: ICON, autoHideMenuBar: true, webPreferences: { ...ISOLATED } } }
       : { action: "deny" };
   });
-  contents.on("did-create-window", (window) => guardPage(window.webContents, { gateway, signsIn: false, say }));
+  contents.on("did-create-window", (window) => {
+    opened(window);
+    guardPage(window.webContents, { ...about, signsIn: false });
+  });
+  // A page with something that is not saved. Without an answer here, Electron would simply not leave it.
+  contents.on("will-prevent-unload", (event) => {
+    const window = BrowserWindow.fromWebContents(contents);
+    const question = { type: /** @type {const} */ ("question"), message: say("leaveQuestion"), detail: say("leaveDetail"), buttons: [say("leaveYes"), say("cancel")], defaultId: 1, cancelId: 1, noLink: true, title: "StarlingAI" };
+    if ((window ? dialog.showMessageBoxSync(window, question) : dialog.showMessageBoxSync(question)) === 0) event.preventDefault();
+  });
   contents.on("context-menu", (_event, { isEditable, selectionText, linkURL, editFlags }) => {
     /** @type {Electron.MenuItemConstructorOptions[]} */
     const items = [
@@ -74,6 +94,8 @@ function guardOwnPage(contents) {
 export class MainWindow {
   /** @type {BrowserWindow | null} */ #window = null;
   /** @type {NodeJS.Timeout | undefined} */ #retry;
+  /** The windows its pages opened. @type {Set<BrowserWindow>} */ #opened = new Set();
+  #undisturbed = false;
 
   /**
    * @param {object} parts
@@ -82,7 +104,7 @@ export class MainWindow {
    * @param {Say} parts.say
    * @param {() => string | undefined} parts.gateway
    * @param {() => void} parts.onClosed
-   * @param {(title: string) => void} parts.onTitle the title of a page of the gateway
+   * @param {() => void} parts.onFocus it came to the front, or is there no longer
    */
   constructor(parts) {
     this.parts = parts;
@@ -90,6 +112,10 @@ export class MainWindow {
 
   isOpen() {
     return this.#window !== null;
+  }
+
+  inFront() {
+    return this.#window?.isFocused() === true;
   }
 
   /** @param {Electron.WebContents} contents */
@@ -101,14 +127,30 @@ export class MainWindow {
     return this.#window;
   }
 
-  /** @param {{ reload?: boolean }} [how] reload: the address has changed */
-  open({ reload = false } = {}) {
+  /**
+   * A question of the app's own over this window: until it is answered, no window of a page's lies over it.
+   * @template T @param {() => Promise<T>} question @returns {Promise<T>}
+   */
+  async undisturbed(question) {
+    const away = [...this.#opened].filter((window) => window.isVisible());
+    this.#undisturbed = true;
+    for (const window of away) window.hide();
+    try {
+      return await question();
+    } finally {
+      this.#undisturbed = false;
+      for (const window of away) if (!window.isDestroyed()) window.showInactive();
+    }
+  }
+
+  /** @param {{ reload?: boolean, at?: { session?: string, path?: string } }} [how] reload: the address has changed. at: what is to be seen */
+  open({ reload = false, at } = {}) {
     if (this.#window && !reload) {
       if (this.#window.isMinimized()) this.#window.restore();
       this.#window.show();
       this.#window.focus();
       // Stranded on a page of somebody else's, a sign-in that leads nowhere for example.
-      if (originOf(this.#window.webContents.getURL()) !== this.parts.gateway() && !this.#retry) this.#load(this.#window);
+      if ((at?.session || at?.path || originOf(this.#window.webContents.getURL()) !== this.parts.gateway()) && !this.#retry) this.#load(this.#window, at);
       return;
     }
     const old = this.#window;
@@ -121,18 +163,30 @@ export class MainWindow {
     });
     this.#window = window;
     const { webContents: contents } = window;
-    guardPage(contents, { gateway: this.parts.gateway, signsIn: true, say: this.parts.say });
-    window.once("ready-to-show", () => window.show());
+    guardPage(contents, {
+      gateway: this.parts.gateway, signsIn: true, say: this.parts.say, mayOpen: () => !this.#undisturbed,
+      opened: (each) => {
+        this.#opened.add(each);
+        each.once("closed", () => this.#opened.delete(each));
+      },
+    });
+    let shown = false;
+    const show = () => {
+      if (!shown && !window.isDestroyed()) window.show();
+      shown = true;
+    };
+    window.once("ready-to-show", show);
+    setTimeout(show, SHOWN_AFTER_MS);
     window.on("closed", () => {
       if (this.#window !== window) return;
       clearTimeout(this.#retry);
       this.#window = null;
       this.parts.onClosed();
     });
+    for (const change of /** @type {const} */ (["focus", "blur", "hide", "minimize"])) window.on(/** @type {"focus"} */ (change), this.parts.onFocus);
     window.on("page-title-updated", (event, title) => {
       event.preventDefault();
       const origin = originOf(contents.getURL());
-      if (origin === this.parts.gateway()) this.parts.onTitle(title);
       // There is no address bar: whose page it is stands in the title.
       window.setTitle(origin && origin !== this.parts.gateway() ? `${new URL(origin).host} – ${title}` : title);
     });
@@ -141,11 +195,15 @@ export class MainWindow {
       if (!isMainFrame || code === -3 || originOf(url) === undefined) return;
       this.#away(window, url, description);
     });
-    this.#load(window);
+    // The page of a proxy in front of a gateway that is not there.
+    contents.on("did-navigate", (_event, url, status) => {
+      if (status >= 500 && originOf(url) === this.parts.gateway()) this.#away(window, url, `HTTP ${status}`);
+    });
+    this.#load(window, at);
   }
 
-  /** @param {BrowserWindow} window @param {string} [url] */
-  #load(window, url = `${this.parts.gateway()}/stage`) {
+  /** @param {BrowserWindow} window @param {{ session?: string, path?: string }} [at] @param {string} [url] */
+  #load(window, at, url = pageOf(this.parts.gateway() ?? "", at)) {
     clearTimeout(this.#retry);
     this.#retry = undefined;
     // What went wrong is told by did-fail-load.
@@ -158,9 +216,9 @@ export class MainWindow {
     const address = gateway() ?? "";
     window.loadFile(join(here, "ui", "away.html"), { hash: new URLSearchParams({ language, title: say("awayTitle"), address, detail: say("awayDetail", { detail }) }).toString() }).catch(() => undefined);
     const look = async () => {
-      const back = await session.fromPartition(partition).fetch(address, { method: "HEAD", signal: AbortSignal.timeout(RETRY_MS) }).then(() => true, () => false);
+      const back = await session.fromPartition(partition).fetch(address, { method: "HEAD", signal: AbortSignal.timeout(RETRY_MS) }).then(({ status }) => status < 500, () => false);
       if (window.isDestroyed() || this.#window !== window) return;
-      if (back) this.#load(window, originOf(url) === address ? url : undefined);
+      if (back) this.#load(window, undefined, originOf(url) === address ? url : undefined);
       else this.#retry = setTimeout(look, RETRY_MS);
     };
     clearTimeout(this.#retry);
@@ -183,6 +241,121 @@ export class MainWindow {
         window.once("focus", () => window.flashFrame(false));
       },
     };
+  }
+}
+
+/** What did not load, or ended, is tried again after this long; a gateway from before there was such a page is asked less often. */
+const COMPANION_RETRY_MS = 10_000;
+const COMPANION_OLD_RETRY_MS = 300_000;
+const COMPANION_PATH = "/companion";
+
+/** The window the figure on the desktop is drawn in: no frame, no ground, no place in the taskbar. @implements {Face} */
+export class CompanionWindow {
+  /** @type {BrowserWindow | null} */ #window = null;
+  /** @type {NodeJS.Timeout | undefined} */ #retry;
+
+  /**
+   * @param {object} parts
+   * @param {string} parts.partition
+   * @param {Say} parts.say
+   * @param {() => string | undefined} parts.gateway
+   * @param {(how: { away: boolean }) => void} parts.onGone its page is loaded anew, or did not come
+   * @param {() => void} parts.onClose the person closes it, with Alt+F4
+   */
+  constructor(parts) {
+    this.parts = parts;
+  }
+
+  /** @param {Electron.WebContents} contents */
+  shows(contents) {
+    return this.#window?.webContents === contents;
+  }
+
+  open() {
+    this.close();
+    const { gateway, partition, say, onGone, onClose } = this.parts;
+    const window = new BrowserWindow({
+      show: false, frame: false, transparent: true, hasShadow: false, roundedCorners: false, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
+      // On Linux only this type keeps it out of the list of windows.
+      type: "toolbar", skipTaskbar: true, alwaysOnTop: true, title: "StarlingAI", icon: ICON,
+      webPreferences: {
+        ...ISOLATED, partition, preload: join(here, "preload-page.cjs"), additionalArguments: [`--gateway=${gateway()}`, "--companion"],
+        // It hears of news while nobody sees it, and speaks when it was called by voice.
+        backgroundThrottling: false, autoplayPolicy: "no-user-gesture-required",
+      },
+    });
+    this.#window = window;
+    window.setVisibleOnAllWorkspaces(true);
+    const { webContents: contents } = window;
+    guardPage(contents, { gateway, signsIn: false, say, mayOpen: () => false, opened: () => undefined });
+    const load = () => {
+      clearTimeout(this.#retry);
+      if (this.#window === window) window.loadURL(new URL(COMPANION_PATH, gateway()).href).catch(() => undefined);
+    };
+    const again = (afterMs = COMPANION_RETRY_MS) => {
+      if (this.#window !== window) return;
+      onGone({ away: true });
+      clearTimeout(this.#retry);
+      this.#retry = setTimeout(load, afterMs);
+    };
+    // A page that is loaded has to say again who is signed in and what there is.
+    contents.on("did-start-navigation", ({ isMainFrame, isSameDocument, url }) => {
+      if (isMainFrame && !isSameDocument && this.#window === window && originOf(url)) onGone({ away: false });
+    });
+    contents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => { if (isMainFrame && code !== -3) again(); });
+    contents.on("did-navigate", (_event, _url, status) => { if (status >= 500) again(); });
+    // An older gateway shows its chat instead: not in a window nobody sees.
+    contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+      if (!isMainFrame || originOf(url) === undefined || new URL(url).pathname === COMPANION_PATH) return;
+      window.loadURL("about:blank").catch(() => undefined);
+      again(COMPANION_OLD_RETRY_MS);
+    });
+    contents.on("render-process-gone", () => again());
+    window.on("close", (event) => {
+      if (this.#window !== window) return;
+      event.preventDefault();
+      onClose();
+    });
+    load();
+  }
+
+  close() {
+    clearTimeout(this.#retry);
+    const window = this.#window;
+    this.#window = null;
+    window?.destroy();
+  }
+
+  /** @param {{ active: boolean }} how */
+  show({ active }) {
+    if (active) {
+      this.#window?.show();
+      this.#window?.focus();
+    } else this.#window?.showInactive();
+    this.#window?.moveTop();
+  }
+
+  hide() {
+    this.#window?.hide();
+  }
+
+  /** @param {Electron.Rectangle[]} areas */
+  shape(areas) {
+    this.#window?.setShape(areas);
+  }
+
+  /** @param {Electron.Rectangle} bounds */
+  place(bounds) {
+    this.#window?.setBounds(bounds);
+  }
+
+  zoom() {
+    return this.#window?.webContents.getZoomFactor() ?? 1;
+  }
+
+  /** @param {import("./companion.mjs").CompanionEvent} event */
+  tell(event) {
+    this.#window?.webContents.send("companion", event);
   }
 }
 

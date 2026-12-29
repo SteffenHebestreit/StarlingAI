@@ -2,6 +2,7 @@
 /** Mouse, keyboard and windows on Windows, through a helper that stays open (helpers/input-windows.ps1). */
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { POWERSHELL } from "../commands.mjs";
 import { windowsKey } from "../keys.mjs";
 
 /** @typedef {import("../computer.mjs").Input} Input @typedef {import("../computer.mjs").Window} Window */
@@ -28,16 +29,22 @@ export function readWindow(line) {
   };
 }
 
+/** @param {string} script */
+const startHelper = (script) => spawn(POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], { windowsHide: true });
+
 /** @implements {Input} */
 export class WindowsInput {
   /** @type {import("node:child_process").ChildProcessWithoutNullStreams | null} */ #helper = null;
   /** @type {Promise<void> | null} */ #ready = null;
   /** @type {Map<string, { resolve: (answer: string) => void, reject: (error: Error) => void, timer: NodeJS.Timeout }>} */ #waiting = new Map();
   #count = 0;
+  /** How often everything was let go. */
+  #released = 0;
 
-  /** @param {string} script the helper's file */
-  constructor(script) {
+  /** @param {string} script the helper's file @param {(script: string) => import("node:child_process").ChildProcessWithoutNullStreams} [start] */
+  constructor(script, start = startHelper) {
     this.script = script;
+    this.start = start;
   }
 
   async unavailable() {
@@ -51,7 +58,7 @@ export class WindowsInput {
   }
 
   #start() {
-    const helper = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", this.script], { windowsHide: true });
+    const helper = this.start(this.script);
     this.#helper = helper;
     let complaint = "";
     helper.stderr.on("data", (chunk) => { complaint = `${complaint}${String(chunk)}`.slice(0, 600); });
@@ -150,14 +157,20 @@ export class WindowsInput {
   /** @param {string[]} keys */
   async keys(keys) {
     const codes = keys.map(windowsKey);
+    const released = this.#released;
     try {
-      for (const code of codes) await this.#ask("key", code, "down");
+      for (const code of codes) {
+        // Without the ones before it, which were let go, it would be another key.
+        if (this.#released !== released) break;
+        await this.#ask("key", code, "down");
+      }
     } finally {
       for (const code of codes.toReversed()) await this.#ask("key", code, "up");
     }
   }
 
   async release() {
+    this.#released += 1;
     if (this.#helper) await this.#ask("release");
   }
 

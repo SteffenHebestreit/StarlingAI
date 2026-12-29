@@ -3,7 +3,7 @@
  * What the app remembers, in one file of its data folder. Only the person at this computer changes it:
  * nothing the gateway sends reaches this file, except the name and key it gives at linking.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 /**
@@ -15,7 +15,12 @@ import { dirname } from "node:path";
  * @property {Abilities} abilities
  * @property {number} [displayId] the display the assistant sees; missing is the main one
  * @property {boolean} stopped stop was pressed, and nobody has allowed the assistant again
+ * @property {number} [stoppedAt] when it was pressed last: the gateway may hear of it only after it is over
  * @property {boolean} [toldOfTray] the person was told that the app goes on without a window
+ * @property {boolean} [companion] the figure on the desktop; missing is on
+ * @property {boolean} [quiet] it comes only when it is called
+ * @property {{ x: number, y: number }} [figure] where the person put it
+ * @property {string} [product] what this StarlingAI calls itself: it stands in the title of its pages
  *
  * @typedef {object} Sealer the system's key store (Electron's safeStorage)
  * @property {() => boolean} isEncryptionAvailable
@@ -27,11 +32,37 @@ import { dirname } from "node:path";
  *  @type {Readonly<Abilities>} */
 export const FIRST_ABILITIES = Object.freeze({ screen: true, input: true, commands: false });
 
+/** A virus scanner or a backup may hold the file for a moment. */
+const READ_AGAIN_MS = 100;
+const READ_TRIES = 20;
+const SAVE_AGAIN_MS = 3_000;
+
+/** @param {string} file @returns {string | undefined} undefined when there is none yet */
+function contentOf(file) {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return readFileSync(file, "utf8");
+    } catch (error) {
+      if (/** @type {{ code?: unknown }} */ (error).code === "ENOENT") return undefined;
+      if (tries === READ_TRIES) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, READ_AGAIN_MS);
+    }
+  }
+}
+
 export class Settings {
+  /** @type {NodeJS.Timeout | undefined} */ #again;
+  /** Whether the file has what counts. */
+  saved = true;
+  /** Called when that changes. */
+  onSaved = () => {};
+
   /** @param {string} file @param {Sealer} sealer */
   constructor(file, sealer) {
     this.file = file;
     this.sealer = sealer;
+    /** An empty file, there while the other one is behind: it may still allow what was switched off since. */
+    this.behind = `${file}.behind`;
     /** @type {Values} */
     this.values = this.#read();
   }
@@ -39,11 +70,18 @@ export class Settings {
   #read() {
     /** @type {Partial<Values>} */
     let stored = {};
+    const content = contentOf(this.file);
     try {
-      stored = JSON.parse(readFileSync(this.file, "utf8")) ?? {};
+      stored = JSON.parse(content ?? "{}") ?? {};
     } catch {
-      // The first start, or a file nobody can read: nothing is linked, nothing is allowed by it.
+      // Nothing is linked, nothing is allowed by it. It is kept beside the new one, for a person to look at.
+      try {
+        renameSync(this.file, `${this.file}.unreadable`);
+      } catch {
+        // Then the next one takes its place.
+      }
     }
+    if (existsSync(this.behind)) return { ...stored, abilities: { screen: false, input: false, commands: false }, stopped: true };
     const { abilities } = stored;
     return {
       ...stored,
@@ -58,10 +96,33 @@ export class Settings {
   /** @param {Partial<Values>} change */
   update(change) {
     this.values = { ...this.values, ...change };
-    mkdirSync(dirname(this.file), { recursive: true });
-    const next = `${this.file}.tmp`;
-    writeFileSync(next, `${JSON.stringify(this.values, null, 2)}\n`, { mode: 0o600 });
-    renameSync(next, this.file);
+    this.save();
+  }
+
+  /** A full disk, or a scanner that holds the file, must not keep the stop key or a switch from working: what
+   *  counts is in `values`, and the file follows as soon as it can. */
+  save() {
+    clearTimeout(this.#again);
+    const { saved } = this;
+    try {
+      mkdirSync(dirname(this.file), { recursive: true });
+      const next = `${this.file}.tmp`;
+      writeFileSync(next, `${JSON.stringify(this.values, null, 2)}\n`, { mode: 0o600 });
+      renameSync(next, this.file);
+      rmSync(this.behind, { force: true });
+      this.saved = true;
+    } catch (error) {
+      console.error("The settings could not be saved, trying again:", error);
+      this.saved = false;
+      try {
+        writeFileSync(this.behind, "");
+      } catch {
+        // Then only the person can know: main.mjs tells them.
+      }
+      this.#again = setTimeout(() => this.save(), SAVE_AGAIN_MS);
+      this.#again.unref();
+    }
+    if (this.saved !== saved) this.onSaved();
   }
 
   /** @param {{ gateway: string, id: string, name: string, key: string }} link */

@@ -43,7 +43,7 @@ export function parseKeys(written) {
   const parts = text.toLowerCase().replace(/(^|\+)\s*\+$/, "$1plus").split("+").map((part) => part.trim()).filter(Boolean);
   const keys = parts.map((part) => {
     const name = OTHER_NAMES[part] ?? part;
-    if (name in NAMED || /^f([1-9]|1\d|2[0-4])$/.test(name) || /^[a-z0-9]$/.test(name)) return name;
+    if (Object.hasOwn(NAMED, name) || /^f([1-9]|1\d|2[0-4])$/.test(name) || /^[a-z0-9]$/.test(name)) return name;
     throw new Error(`Unknown key "${part}" in "${text}". Use names like ctrl, alt, shift, win, enter, tab, escape, delete, f5, or a letter or digit.`);
   });
   if (keys.length === 0) throw new Error("No key was named.");

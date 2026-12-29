@@ -83,8 +83,9 @@
         </li>
         <li>
           Enter a code there:
-          <div v-if="code" class="computers-code" role="status">
-            <strong class="computers-code__value">{{ code.code }}</strong>
+          <div v-if="code" class="computers-code">
+            <!-- The time beside it changes every second: read out, it would never end. -->
+            <strong class="computers-code__value" role="status">{{ code.code }}</strong>
             <span class="computers-card__hint">works once, for another {{ remaining }}</span>
             <button type="button" class="btn-ghost px-3 py-1.5 rounded-lg text-sm" @click="copyCode">Copy</button>
           </div>
@@ -199,6 +200,7 @@ async function linkThisComputer(): Promise<void> {
   if (!bridge) return;
   linking.value = true;
   linkError.value = null;
+  code.value = null; // the new one takes its place
   try {
     const outcome = await bridge.link((await getCode()).code);
     if (!outcome.ok) linkError.value = outcome.error ?? "The app did not link this computer.";

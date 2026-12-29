@@ -1057,7 +1057,7 @@ watch(() => gateway.connected, (now) => {
 
 // In the desktop app the window steps aside while the assistant works on this computer's screen: it
 // comes back for what only the person can answer, on whichever page it is.
-watch(() => gateway.pendingApproval?.approvalId ?? gateway.pendingInputRequest?.inputId, (waiting) => {
+watch(() => gateway.waitsForMe.join(), (waiting) => {
   if (waiting) desktopBridge()?.needsYou();
 });
 

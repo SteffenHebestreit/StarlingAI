@@ -18,6 +18,8 @@ const REPLACED = 4409;
 const SILENCE_MS = 65_000;
 const HANDSHAKE_MS = 15_000;
 const LONGEST_WAIT_MS = 30_000;
+/** So long the gateway has to say goodbye, too. */
+const CLOSE_MS = 2_000;
 /** What the gateway sends is short: a click, a text, a command. */
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 
@@ -41,7 +43,7 @@ export class Link extends EventEmitter {
    * @param {object} options
    * @param {string} options.address the gateway's origin
    * @param {string} options.key
-   * @param {() => { appVersion: string, abilities: import("./settings.mjs").Abilities, stopped: boolean }} options.introduce
+   * @param {() => { appVersion: string, abilities: import("./settings.mjs").Abilities, stopped: boolean, stoppedAt?: number }} options.introduce
    * @param {Handler} options.handle
    * @param {string[]} [options.ca] certificates to trust, the system's own among them
    * @param {(attempt: number) => number} [options.wait] how long before the next attempt
@@ -67,14 +69,20 @@ export class Link extends EventEmitter {
     clearTimeout(this.#retry);
     const socket = this.#socket;
     this.#ended(socket);
-    socket?.close(1000);
+    if (socket) {
+      socket.close(1000);
+      setTimeout(() => socket.terminate(), CLOSE_MS).unref();
+    }
     this.#become("off");
   }
 
-  /** Try now instead of waiting: the computer woke up, or a person asked for it. */
+  /** Connect now: the computer woke up. What was open when it went to sleep is often dead, and nothing here says so. */
   retryNow() {
-    if (this.state !== "waiting") return;
+    if (this.state !== "waiting" && this.state !== "online") return;
     clearTimeout(this.#retry);
+    const socket = this.#socket;
+    this.#ended(socket);
+    socket?.terminate();
     this.#connect();
   }
 
@@ -89,12 +97,20 @@ export class Link extends EventEmitter {
 
   #connect() {
     this.#become("connecting");
-    const socket = new WebSocket(`${this.address.replace(/^http/, "ws")}/ws/computer`, {
-      headers: { Authorization: `Bearer ${this.key}` },
-      handshakeTimeout: HANDSHAKE_MS,
-      maxPayload: MAX_MESSAGE_BYTES,
-      ...(this.ca ? { ca: this.ca } : {}),
-    });
+    /** @type {WebSocket} */
+    let socket;
+    try {
+      socket = new WebSocket(`${this.address.replace(/^http/, "ws")}/ws/computer`, {
+        headers: { Authorization: `Bearer ${this.key}` },
+        handshakeTimeout: HANDSHAKE_MS,
+        maxPayload: MAX_MESSAGE_BYTES,
+        ...(this.ca ? { ca: this.ca } : {}),
+      });
+    } catch {
+      // A key that no request can carry opens nothing.
+      this.#become("unlinked");
+      return;
+    }
     this.#socket = socket;
     /** @type {LinkState | undefined} */
     let final;
@@ -110,8 +126,10 @@ export class Link extends EventEmitter {
       this.sayHello();
       this.#become("online");
     });
-    socket.on("ping", () => this.#heard(socket));
+    socket.on("ping", () => { if (this.#socket === socket) this.#heard(socket); });
     socket.on("message", (data, isBinary) => {
+      // Given up here, it still delivers until the gateway has closed it as well: nothing of that is done.
+      if (this.#socket !== socket) return;
       this.#heard(socket);
       if (!isBinary) this.#receive(socket, String(data));
     });
@@ -157,7 +175,8 @@ export class Link extends EventEmitter {
     } catch {
       return;
     }
-    const id = String(message.id ?? "");
+    const { id } = message;
+    if (typeof id !== "string") return;
     if (message.type === "cancel") {
       this.#running.get(id)?.abort();
       return;

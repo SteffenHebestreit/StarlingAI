@@ -1,9 +1,10 @@
 // @ts-check
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { addressesOf, isOpenOnTheNetwork } from "../src/address.mjs";
 import { refusal } from "../src/guard.mjs";
 import { parseKeys, windowsKey, xKey } from "../src/keys.mjs";
@@ -22,8 +23,8 @@ describe("the gateway's address", () => {
   });
 
   it("is open to others on the way when it is http and not this computer", () => {
-    for (const open of ["http://192.0.2.10:3001", "http://starling.example.org", "http://127.example.org"]) assert.equal(isOpenOnTheNetwork(open), true, open);
-    for (const closed of ["https://192.0.2.10", "http://localhost:3001", "http://127.0.0.1:3001", "http://[::1]:3001"]) assert.equal(isOpenOnTheNetwork(closed), false, closed);
+    for (const open of ["http://192.0.2.10:3001", "http://starling.example.org", "http://127.example.org", "http://notlocalhost"]) assert.equal(isOpenOnTheNetwork(open), true, open);
+    for (const closed of ["https://192.0.2.10", "http://localhost:3001", "http://127.0.0.1:3001", "http://[::1]:3001", "http://starling.localhost"]) assert.equal(isOpenOnTheNetwork(closed), false, closed);
   });
 });
 
@@ -35,7 +36,7 @@ describe("keys", () => {
     assert.deepEqual(parseKeys("ctrl++"), ["ctrl", "plus"]);
     assert.deepEqual(parseKeys("+"), ["plus"]);
     assert.deepEqual(parseKeys("F12"), ["f12"]);
-    for (const wrong of ["", "ctrl+hyper", "f25", "ctrl+ab", "a+b+c+d+e+f"]) assert.throws(() => parseKeys(wrong), Error, wrong);
+    for (const wrong of ["", "ctrl+hyper", "constructor", "ctrl+toString", "f25", "ctrl+ab", "a+b+c+d+e+f"]) assert.throws(() => parseKeys(wrong), Error, wrong);
   });
 
   it("have a code on each system", () => {
@@ -122,10 +123,78 @@ describe("what the app remembers", () => {
     assert.equal(new Settings(file, sealer()).values.gateway, "https://example.org");
   });
 
+  it("goes on with what was changed while the file cannot be written, and writes it later", () => {
+    const file = join(dir, "settings.json");
+    const settings = new Settings(file, sealer());
+    mock.timers.enable({ apis: ["setTimeout"] });
+    mock.method(console, "error", () => undefined);
+    try {
+      mkdirSync(`${file}.tmp`);
+      settings.update({ stopped: true });
+      assert.equal(settings.values.stopped, true);
+      assert.equal(existsSync(file), false);
+      rmdirSync(`${file}.tmp`);
+      mock.timers.tick(3_000);
+      assert.equal(JSON.parse(readFileSync(file, "utf8")).stopped, true);
+    } finally {
+      mock.timers.reset();
+      mock.restoreAll();
+    }
+    assert.equal(new Settings(file, sealer()).values.stopped, true);
+  });
+
+  it("starts with everything off when what was switched off last could not be saved, and says that it could not", () => {
+    const file = join(dir, "settings.json");
+    const settings = new Settings(file, sealer());
+    settings.link({ gateway: "https://example.org", id: "pc-1", name: "Laptop", key: "k" });
+    settings.update({ abilities: { screen: true, input: true, commands: true } });
+    /** @type {boolean[]} */ const told = [];
+    settings.onSaved = () => told.push(settings.saved);
+    mock.method(console, "error", () => undefined);
+    mkdirSync(`${file}.tmp`);
+    settings.update({ stopped: true });
+    settings.update({ stopped: true });
+    assert.deepEqual(told, [false]);
+    const next = new Settings(file, sealer());
+    assert.equal(next.values.stopped, true);
+    assert.deepEqual(next.values.abilities, { screen: false, input: false, commands: false });
+    assert.equal(next.key(), "k");
+    rmdirSync(`${file}.tmp`);
+    settings.update({ stopped: false });
+    mock.restoreAll();
+    assert.deepEqual(told, [false, true]);
+    assert.equal(new Settings(file, sealer()).values.abilities.commands, true);
+  });
+
+  it("keeps a file it cannot make sense of beside the new one", () => {
+    const file = join(dir, "settings.json");
+    writeFileSync(file, "{ cut off");
+    new Settings(file, sealer()).update({ stopped: true });
+    assert.equal(readFileSync(`${file}.unreadable`, "utf8"), "{ cut off");
+  });
+
+  it("does not take a file it cannot read for a first start, and waits for one that is held for a moment", () => {
+    const file = join(dir, "settings.json");
+    mkdirSync(file);
+    assert.throws(() => new Settings(file, sealer()), /EISDIR|EPERM|EACCES/);
+    const script = `setTimeout(() => { fs.rmdirSync(process.argv[1]); fs.writeFileSync(process.argv[1], '{"stopped":true}'); }, 300)`;
+    spawn(process.execPath, ["-e", script, file], { stdio: "ignore" });
+    assert.equal(new Settings(file, sealer()).values.stopped, true);
+  });
+
   it("works without a key store", () => {
     const file = join(dir, "settings.json");
     new Settings(file, sealer(false)).link({ gateway: "https://example.org", id: "pc-1", name: "Laptop", key: "k" });
     assert.equal(new Settings(file, sealer(false)).key(), "k");
+  });
+
+  it("says in the log when a command was too long for it", () => {
+    const log = new ActivityLog(join(dir, "long.jsonl"));
+    log.add("command", "x".repeat(4_010));
+    log.add("command", "x".repeat(4_000));
+    const [whole, cut] = log.last(2).map(({ detail }) => detail ?? "");
+    assert.equal(whole, "x".repeat(4_000));
+    assert.equal(cut, `${"x".repeat(4_000)} [… 10 more characters]`);
   });
 
   it("logs newest first, over the change to a new file, and never fails", () => {
@@ -133,6 +202,7 @@ describe("what the app remembers", () => {
     const log = new ActivityLog(file);
     writeFileSync(file, `${JSON.stringify({ at: "x", what: "old" })}\n${" ".repeat(2 * 1024 * 1024)}\n`);
     log.add("command", "df -h");
+    assert.ok(existsSync(`${file}.1`), "the full file is put aside");
     log.add("click");
     assert.deepEqual(log.last(10).map((entry) => entry.what), ["click", "command", "old"]);
     assert.equal(log.last(2)[1].detail, "df -h");

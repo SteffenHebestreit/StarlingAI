@@ -790,7 +790,9 @@ export const useGatewayStore = defineStore("gateway", () => {
   // turn and the approvals of the old one on screen, and what was typed under them went into the other
   // chat. In the tab's own entry "" is a page that shows no chat, which is not the same as no entry.
   const lastSessionId = useStorage<string | null>("gc_current_session_id", null, undefined, { listenToStorageChanges: false });
-  const tabSessionId = useStorage<string>("gc_tab_session_id", lastSessionId.value ?? "", tabStorage(), { listenToStorageChanges: false });
+  // The figure on the desktop begins with none: it is there all day, and would follow what another window does.
+  const beginsWith = (typeof window === "undefined" || window.location?.pathname !== "/companion") && lastSessionId.value;
+  const tabSessionId = useStorage<string>("gc_tab_session_id", beginsWith || "", tabStorage(), { listenToStorageChanges: false });
   const currentSessionId = computed<string | null>({
     get: () => tabSessionId.value || null,
     set: (sessionId) => {
@@ -1029,6 +1031,9 @@ export const useGatewayStore = defineStore("gateway", () => {
   /** The page with a stage is on screen (pages/Stage.vue sets it): what is sent asks for an answer made for one. */
   const stageOnScreen = ref(false);
   const pendingApprovals = computed(() => promptsHere.value.filter((prompt) => prompt.kind === "approval"));
+  /** What waits in this chat for the person at this page, by its id: not what is asked of somebody else, for whom
+   *  an admin may answer. */
+  const waitsForMe = computed(() => promptsHere.value.filter((prompt) => prompt.kind !== "approver" && prompt.askedOf === undefined).map(promptId));
   // The oldest first. The newest took the place of one that was still open, under the person's cursor.
   const pendingApproval = computed(() => pendingApprovals.value[0] ?? null);
   /** The agent's questions that wait for an answer, in any chat. */
@@ -3816,6 +3821,12 @@ export const useGatewayStore = defineStore("gateway", () => {
     return sid;
   }
 
+  /** The page shows no chat from now on. Nothing ends: a turn goes on, and the next page still begins with this chat. */
+  function leaveSession(): void {
+    tabSessionId.value = "";
+    resetLocalSessionState();
+  }
+
   async function loadScenes(): Promise<void> {
     try {
       scenes.value = (await rpc("scenes.list")) as SceneInfo[];
@@ -5038,6 +5049,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     pendingApproval,
     awaitedApprover,
     pendingApprovals,
+    waitsForMe,
     approvalAnswer,
     pendingInputRequest,
     openQuestions,
@@ -5056,6 +5068,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     getSessionTranscript,
     loadSession,
     switchSession,
+    leaveSession,
     updateSessionSettings,
     loadOlderCurrentSessionTranscript,
     createSession,

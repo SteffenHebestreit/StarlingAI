@@ -2,7 +2,7 @@
 
 The StarlingAI app for Windows and Ubuntu does two things:
 
-- It shows [the stage](architecture.md) in a window of its own: the assistant's figure or orb, and beside it what is worth looking at.
+- It brings the assistant to your desktop: no window, but its figure or orb, which comes when you call it or when there is something new, with single cards beside it. For more room it has [the stage](architecture.md) in a window.
 - It links the computer it runs on with your StarlingAI. Your assistant can then see its screen, use mouse and keyboard, and run commands on it, also when you talk to it from somewhere else, in a browser for example.
 
 The computer needs neither a gateway of its own nor an open port, nor remote desktop. The app opens the connection to your StarlingAI and keeps it open.
@@ -30,6 +30,28 @@ sudo apt install ./StarlingAI-<version>-amd64.deb
 
 It brings along what the app needs for mouse, keyboard and windows (`xdotool`, `x11-utils`), and the permission that Ubuntu 24.04 wants for the browser's sandbox. The AppImage brings neither.
 
+## Day to day: the figure on the desktop
+
+Once you have signed in, close the window. The app stays as an icon next to the clock, and the figure comes by itself when there is something:
+
+- **News**, such as a finished job or a question from another conversation. It does not take the keyboard from you. After a while it goes again; if you were away from the computer, it waits until you are back.
+- **An answer** you asked it for, also when you have sent it away meanwhile. A table, a draft, an approval or a question comes as a card of its own.
+
+Everything beside the figure and its cards stays visible, and a click there goes to the program behind.
+
+You call it with **Ctrl+Shift+F11**, with a click on the icon next to the clock, or by starting the app once more. Then you type, or talk to it if your StarlingAI has a speech service. Esc or the cross sends it away. You can drag the figure to where it is not in the way, on another display as well; it stays there. The arrows open the conversation in the window, where tables and long answers have more room.
+
+After half an hour without a word, the next call begins a new conversation.
+
+In the app's settings you can
+
+- switch on **Do not disturb**: then it comes only when you call it, and a dot on the icon says that there is something new,
+- switch the figure off. Then the app consists of the window, and news come as notifications of the system.
+
+While the assistant looks at the screen the figure stands on, or uses it, the figure is gone from there. It comes back with a question or when the work is done.
+
+**On Wayland**, the usual desktop of Ubuntu, a program may not say where its window stands. With the figure on, the app therefore runs as a program for X11, which such a desktop runs as well. On a display with a scale such as 125 % it can look a little blurred; without the figure it does not. No program may take a key for itself there either: call it with the icon next to the clock, or start the app once more.
+
 ## Link a computer
 
 1. Start the app and enter the address you open StarlingAI with in the browser, such as `https://starling.example.org` or `192.168.1.20:3001`. `localhost` works only on the machine StarlingAI runs on.
@@ -40,7 +62,7 @@ Or with a code: open **Computers** in any browser, get a code there and enter it
 
 From then on the computer is on the page **Computers**. Ask for something on it by its name: "Open the calculator on the laptop."
 
-A linked computer is yours alone. No other account's assistant sees or uses it, an administrator's included.
+A linked computer is yours alone. No other account's assistant sees or uses it, an administrator's included, and an administrator who writes in one of your chats does not reach it either.
 
 ### An address without encryption
 
@@ -58,11 +80,19 @@ You decide that in the app's settings, on the computer itself. StarlingAI cannot
 
 You are asked in the chat as well:
 
-- **Screen, mouse and keyboard**: once, before it connects. That holds until it is done, or for 15 minutes without anything happening.
-- **Reading the clipboard**: each time.
-- **A command**: each time, and you see the whole command. Nothing answers this in your place, no job and no schedule either.
+- **Screen, mouse and keyboard**: once, before it connects. That holds until it is done, for 30 minutes at the latest (`computerUse.sessionTimeoutMs`). After 15 minutes without a click or a key, or when somebody else writes into the running chat, it asks before every further click.
+- **The clipboard, and typing a stored password**: each time.
+- **A command**: each time, and you see the whole command.
 
-While it works, a bar at the top of the screen says so. **Ctrl+Shift+F12** or the bar's button stops everything at once, a running command as well. After that the assistant does nothing there until you allow it again, in the settings or with the icon next to the clock. The settings also show what was done last, and the log file holds the rest.
+Only your own answer counts, on the card in the chat you wrote in. No job, no schedule, no approval channel and no administrator gives it in your place.
+
+What the assistant sees goes to the model you have set up for pictures, and the last picture is shown to you in the dashboard. Nobody else gets to see it, and no recording is made of it, also where computer sessions are recorded otherwise.
+
+While it works, a bar at the top of the screen says so. **Ctrl+Shift+F12** or the bar's button stops everything at once, a running command as well. Where another program holds that key, and on Wayland, use the button or the icon next to the clock; the bar says which it is. On Wayland other windows can cover the bar. After that the assistant does nothing there until you allow it again, in the settings or with the icon next to the clock. The settings also show what was done last, and the log file holds the rest.
+
+Stopping ends a command and whatever it is waiting for. What a command has left running after its own end goes on: a program it opened, something started in the background with `&` or `Start-Process`, a service.
+
+If the app cannot save its settings, a full disk for example, it says so, and at its next start everything is switched off until you switch it on again.
 
 ### What it stays away from
 
@@ -74,6 +104,8 @@ Whatever you approved, the app does not click or type in
 
 and it does not type into terminals: commands go the way on which you see them first.
 
+On Ubuntu the desktop draws its own password questions itself, not as windows, so the app does not recognise them.
+
 This keeps the assistant on that way. It is not a wall. Somebody who may use mouse and keyboard can start programs by other means, and the app knows a password field on a web page no better than any other field. Allow a computer only what you would let a colleague do while you watch, and remember that what stands on the screen can hold instructions that are not yours.
 
 ### Updates and other things that need administrator rights
@@ -84,7 +116,7 @@ A command runs with your rights, and there is no place to type a password. `sudo
 
 - **Wayland.** On Ubuntu the app sees and operates only an X11 session. Choose "Ubuntu on Xorg" on the sign-in screen, where the system still has it. Commands work on Wayland too.
 - **A locked screen**, and the sign-in screen: there is nobody signed in to work for.
-- **More than one display at a time.** Choose in the settings which one the assistant sees.
+- **More than one display at a time.** Choose in the settings which one the assistant sees. When that one is not connected, it sees none.
 - **macOS.** There is no installer for it.
 - **Updates of the app.** It does not update itself. When it is too old for your StarlingAI, it says so.
 
@@ -94,6 +126,6 @@ A command runs with your rights, and there is no place to type a password. `sudo
 
 ## For developers
 
-The app is `packages/desktop`: Electron, plain JavaScript with types in comments, a workspace and lockfile of its own, so that Electron stays out of the images. `pnpm test` and `pnpm run check` test it. The rules on both sides are in [security.md](security.md) under "Linked computers", the messages in `packages/core/src/agent/linked-computers/protocol.ts`.
+The app is `packages/desktop`: Electron, plain JavaScript with types in comments, a workspace and lockfile of its own, so that Electron stays out of the images. The figure on the desktop is the gateway's page `/companion` ([architecture.md](architecture.md#the-stage-an-interface-that-is-no-chat)); a gateway without that page has the window only. `pnpm test` and `pnpm run check` test it. The rules on both sides are in [security.md](security.md) under "Linked computers", the messages in `packages/core/src/agent/linked-computers/protocol.ts`.
 
 The first start asks for an address; `SAI_DESKTOP_DATA` names another folder for the app's data, for trying things out beside an installed one.

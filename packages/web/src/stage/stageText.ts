@@ -72,6 +72,12 @@ export const stageText = {
   })[status],
   screen: (l: TurnLanguage) => pick(l, "Screen", "Bildschirm"),
   screenWaiting: (l: TurnLanguage) => pick(l, "Waiting for the first picture…", "Wartet auf das erste Bild …"),
+  // ── The figure on the desktop (pages/Companion.vue) ──
+  call: (l: TurnLanguage) => pick(l, "AI assistant: write or speak", "KI-Assistenz: schreiben oder sprechen"),
+  onStage: (l: TurnLanguage) => pick(l, "Open in the window", "Im Fenster öffnen"),
+  putAway: (l: TurnLanguage) => pick(l, "Put away", "Wegschicken"),
+  listening: (l: TurnLanguage) => pick(l, "I am listening.", "Ich höre."),
+  moreNews: (l: TurnLanguage, count: number) => pick(l, `${count} more`, `${count} weitere`),
   halt: (l: TurnLanguage) => pick(l, "Halt", "Anhalten"),
   haltFailed: (l: TurnLanguage, why: string) => pick(l, `Could not halt it — ${why}`, `Anhalten hat nicht geklappt — ${why}`),
 };

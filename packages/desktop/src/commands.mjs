@@ -4,9 +4,9 @@
  * terminal and no input, so whatever would ask for a password fails instead of waiting for one.
  */
 import { spawn } from "node:child_process";
-import { statSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, win32 } from "node:path";
 
 /** Of a longer output this much of its beginning and of its end is kept, for each of the two streams. */
 export const KEPT_BYTES = 50_000;
@@ -60,10 +60,24 @@ export class Output {
   }
 }
 
+/** Lists of folders an AppImage puts its own in front of: commands would run with this app's libraries. */
+const FOLDERS = new Set(["PATH", "LD_LIBRARY_PATH", "XDG_DATA_DIRS", "GSETTINGS_SCHEMA_DIR"]);
+
 /** What Electron sets for itself, or a developer for it, is not the command's business. @param {NodeJS.ProcessEnv} env */
-function environment(env) {
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !/^(ELECTRON_|NODE_OPTIONS$|CHROME_DESKTOP$|APPIMAGE$|APPDIR$|ARGV0$)/i.test(name)));
+export function environment(env) {
+  const mount = env["APPDIR"];
+  return Object.fromEntries(Object.entries(env).flatMap(([name, value]) => {
+    if (/^(ELECTRON_|NODE_OPTIONS$|CHROME_DESKTOP$|APPIMAGE$|APPDIR$|ARGV0$)/i.test(name)) return [];
+    if (!mount || !value || !FOLDERS.has(name)) return [[name, value]];
+    const others = value.split(":").filter((folder) => folder && folder !== mount && !folder.startsWith(`${mount}/`));
+    return others.length > 0 ? [[name, others.join(":")]] : [];
+  }));
 }
+
+/** By its full path: for a bare name, Windows looks into the folder a command runs in before its own.
+ *  @param {string} path in System32 */
+const windowsProgram = (path) => win32.join(process.env["SystemRoot"] || "C:\\Windows", "System32", path);
+export const POWERSHELL = windowsProgram("WindowsPowerShell\\v1.0\\powershell.exe");
 
 /** @param {string} command @param {NodeJS.Platform} platform @returns {[string, string[]]} */
 export function shellFor(command, platform) {
@@ -75,14 +89,14 @@ export function shellFor(command, platform) {
     command,
     "if ($?) { exit 0 } elseif ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 }",
   ].join("\n");
-  return ["powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]];
+  return [POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]];
 }
 
 /** The command and everything it has started. @param {import("node:child_process").ChildProcess} child @param {NodeJS.Platform} platform */
 function killTree(child, platform) {
   if (child.pid === undefined) return;
   if (platform === "win32") {
-    spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => child.kill());
+    spawn(windowsProgram("taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => child.kill());
     return;
   }
   try {
@@ -92,22 +106,36 @@ function killTree(child, platform) {
   }
 }
 
-/** @param {unknown} asked @returns {string} */
-function folderOf(asked) {
+/** So long a folder has to answer. */
+const FOLDER_MS = 10_000;
+
+/**
+ * One on a server that is away keeps the system waiting for minutes: it is waited for here, where the stop
+ * key goes on working, and not by the system's call.
+ * @param {unknown} asked @param {AbortSignal} given up @param {typeof stat} look @returns {Promise<string>}
+ */
+async function folderOf(asked, given, look) {
   const folder = typeof asked === "string" && asked.trim() ? asked.trim() : homedir();
   const path = folder === "~" ? homedir() : /^~[\\/]/.test(folder) ? join(homedir(), folder.slice(2)) : folder;
   if (!isAbsolute(path)) throw new Error(`The working directory has to be a full path: ${folder}`);
-  if (!statSync(path, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`There is no folder ${path} on this computer.`);
+  const there = await new Promise((resolve) => {
+    const late = AbortSignal.any([given, AbortSignal.timeout(FOLDER_MS)]);
+    late.addEventListener("abort", () => resolve(undefined), { once: true });
+    if (late.aborted) resolve(undefined);
+    look(path).then((found) => resolve(found.isDirectory()), () => resolve(false));
+  });
+  if (given.aborted) throw new Error("Stopped before it began.");
+  if (there === undefined) throw new Error(`The folder ${path} does not answer. It may be on a computer that is off.`);
+  if (!there) throw new Error(`There is no folder ${path} on this computer.`);
   return path;
 }
 
 /**
- * @param {{ command: string, cwd?: unknown, timeoutMs: number, signal?: AbortSignal, platform?: NodeJS.Platform }} request
+ * @param {{ command: string, cwd?: unknown, timeoutMs: number, signal?: AbortSignal, platform?: NodeJS.Platform, look?: typeof stat }} request
  * @returns {Promise<CommandResult>}
  */
-export async function runCommand({ command, cwd, timeoutMs, signal, platform = process.platform }) {
-  const folder = folderOf(cwd);
-  if (signal?.aborted) throw new Error("Stopped before it began.");
+export async function runCommand({ command, cwd, timeoutMs, signal, platform = process.platform, look = stat }) {
+  const folder = await folderOf(cwd, signal ?? new AbortController().signal, look);
   const [program, args] = shellFor(command, platform);
   const stdout = new Output();
   const stderr = new Output();
