@@ -33,6 +33,7 @@ describe("names in words", () => {
     expect(toolLabel("web_search", "de")).toBe("Websuche");
     expect(toolLabel("web_search", "en")).toBe("Web search");
     expect(toolLabel("playwright__browser_click", "de")).toBe("Im Browser klicken");
+    expect(toolLabel("computer_run_command", "de")).toBe("Befehl auf dem Rechner ausführen");
   });
 
   it("turns an unknown tool or a specialist into words rather than a function name", () => {

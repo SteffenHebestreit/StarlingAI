@@ -1957,6 +1957,12 @@ const TOOL_TIER_MAP: Readonly<Record<string, ToolTierDef>> = Object.freeze({
     requiresPerCallApproval: true,
     requiresSandbox: false,
   },
+  computer_run_command: {
+    tier: ToolTier.THREE_PRIVILEGED,
+    description: "Run a command on a computer linked with the desktop app, as the person signed in there",
+    requiresPerCallApproval: true,
+    requiresSandbox: false,
+  },
   computer_upload_file: {
     tier: ToolTier.TWO_EXECUTE,
     description: "Transfer a file to a remote computer session",

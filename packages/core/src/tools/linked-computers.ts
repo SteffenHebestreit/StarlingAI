@@ -1,0 +1,214 @@
+/**
+ * The computers a person linked with the StarlingAI desktop app, as the computer tools
+ * (tools/computer-use.ts) see them, and the tool that runs a command on one.
+ *
+ * Only the person whose computer it is has an agent use it, and a person answers on the screen before
+ * anything starts there, under --auto too (`personDecides`). Their yes to a session covers the mouse
+ * and the keyboard in it (ComputerSession.controlApprovedUntil); a command is asked about every time.
+ * What the app itself does not allow (a switch that is off, a terminal it does not type into) it
+ * refuses on the computer, whatever the gateway says.
+ */
+import { getConfig } from "../config/loader.js";
+import { logAudit } from "../audit/logger.js";
+import { linkedComputerIdOf } from "../agent/computer-adapters/linked-computer.js";
+import { errorText } from "../agent/infra-failure.js";
+import { linkedComputerHub } from "../agent/linked-computers/hub.js";
+import { getLinkedComputer, linkedComputersOf, ownsComputer, type LinkedComputer } from "../agent/linked-computers/store.js";
+import type { CommandResult } from "../agent/linked-computers/protocol.js";
+import { refuseMarkSentOut } from "./redaction-mark.js";
+import { registerTool, resourceGuardIdentity, type ToolContext, type ToolResult } from "./registry.js";
+
+/** How a person gets their own computer on the list. In every text that says a computer is not set up. */
+export const HOW_TO_LINK =
+  "the user can link it themselves: install the StarlingAI desktop app on that computer and enter the code from the page 'Computers' (/computers) of this web interface. No gateway is needed there. "
+  + "An administrator can also add a machine under computerUse.nodes";
+
+const PLATFORM_NAMES = { windows: "Windows", linux: "Linux", mac: "macOS" } as const;
+
+function configuredNames(): Set<string> {
+  const nodes = (getConfig() as { computerUse?: { nodes?: Record<string, unknown> } }).computerUse?.nodes ?? {};
+  return new Set(Object.keys(nodes).map((name) => name.toLowerCase()));
+}
+
+/** What a tool call names it by. A configured machine of the same name keeps the name: a sandbox called
+ *  'desktop' must not be mistaken for somebody's own computer, nor the other way round. */
+export function listedName(computer: Pick<LinkedComputer, "name">): string {
+  return configuredNames().has(computer.name.toLowerCase()) ? `${computer.name} (linked)` : computer.name;
+}
+
+export function linkedComputersFor(ctx: ToolContext): LinkedComputer[] {
+  return linkedComputersOf(resourceGuardIdentity(ctx));
+}
+
+/** The caller's computer a call names. One of somebody else is as unknown as one that does not exist. */
+export function linkedComputerNamed(name: unknown, ctx: ToolContext): LinkedComputer | undefined {
+  const wanted = String(name ?? "").trim().toLowerCase();
+  if (!wanted) return undefined;
+  return linkedComputersFor(ctx).find((computer) => listedName(computer).toLowerCase() === wanted || computer.id === wanted);
+}
+
+/** Whether the session runs on a linked computer that is not the caller's. */
+export function isForeignComputer(nodeId: string | undefined, ctx: ToolContext): boolean {
+  const id = linkedComputerIdOf(nodeId);
+  if (!id) return false;
+  const computer = getLinkedComputer(id);
+  return !computer || !ownsComputer(resourceGuardIdentity(ctx), computer);
+}
+
+/** A session's machine as it is written in a tool's answer. */
+export function nodeName(nodeId: string | undefined): string | undefined {
+  const id = linkedComputerIdOf(nodeId);
+  if (!id) return nodeId;
+  const computer = getLinkedComputer(id);
+  return computer ? listedName(computer) : "a computer that is no longer linked";
+}
+
+/** Why nothing can be done on it now, or nothing. */
+function notNow(computer: LinkedComputer): string | undefined {
+  const { online, stopped } = linkedComputerHub.status(computer.id);
+  if (!online) return "not connected now: it is off or asleep, has no network, or the StarlingAI app on it is closed";
+  if (stopped) return "stopped by the person at the computer. Only they can allow it again, in the StarlingAI app there";
+  return undefined;
+}
+
+/** The line of a linked computer in computer_list_nodes. */
+export function describeLinkedComputer(computer: LinkedComputer): string {
+  const name = listedName(computer);
+  const line = `• ${name}: the user's own computer, linked with the StarlingAI app (${PLATFORM_NAMES[computer.platform] ?? computer.platform})`;
+  const why = notNow(computer);
+  if (why) return `${line}\n  → ${why}`;
+  const { abilities } = linkedComputerHub.status(computer.id);
+  return [
+    line,
+    abilities?.screen
+      ? `  → See${abilities.input ? " and operate" : ""} its screen: computer_session_start(node: '${name}')${abilities.input ? "" : ". Mouse and keyboard are switched off in the app there"}`
+      : "  → Its screen is switched off in the app there",
+    abilities?.commands
+      ? `  → Run a command on it: computer_run_command(computer: '${name}', command: '...'). Prefer this to clicking whenever a command answers the question or does the job`
+      : "  → Commands are switched off in the app there",
+  ].join("\n");
+}
+
+/** Why a session on it cannot start, said before a person is asked to approve it. */
+export function refuseLinkedSession(computer: LinkedComputer): string | undefined {
+  const why = notNow(computer);
+  if (why) return `'${listedName(computer)}' is ${why}. Report that; no other machine is a replacement for it.`;
+  if (!linkedComputerHub.status(computer.id).abilities?.screen) {
+    return `The screen of '${listedName(computer)}' is switched off in the StarlingAI app there. Only the person at the computer can switch it on.`;
+  }
+  return undefined;
+}
+
+/** For the answer of a session that was opened. */
+export function linkedSessionNote(computer: LinkedComputer): string {
+  return linkedComputerHub.status(computer.id).abilities?.input
+    ? "This is the user's own computer. They approved mouse and keyboard for this session, so do only what the task asks for.\n"
+    : "This is the user's own computer. Mouse and keyboard are switched off in the app there: you can look, not operate it.\n";
+}
+
+/** What a person approving a session is told beside its name. */
+export function linkedSessionApproval(computer: LinkedComputer): Record<string, unknown> {
+  const input = linkedComputerHub.status(computer.id).abilities?.input === true;
+  return {
+    node: listedName(computer),
+    allows: input
+      ? "See the screen and use mouse and keyboard until the session ends, without asking for each step"
+      : "See the screen until the session ends",
+  };
+}
+
+// ── computer_run_command ──────────────────────────────────────────────────────
+
+const DEFAULT_COMMAND_SECONDS = 60;
+const MAX_COMMAND_SECONDS = 900;
+
+const commandSeconds = (value: unknown): number => {
+  const seconds = Number(value ?? DEFAULT_COMMAND_SECONDS);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(Math.ceil(seconds), MAX_COMMAND_SECONDS) : DEFAULT_COMMAND_SECONDS;
+};
+
+const refuseMark = refuseMarkSentOut();
+
+function refuseCommand(args: Record<string, unknown>, ctx: ToolContext): string | undefined {
+  const computer = linkedComputerNamed(args["computer"], ctx);
+  if (!computer) {
+    const known = linkedComputersFor(ctx).map((each) => `'${listedName(each)}'`);
+    return `There is no linked computer '${String(args["computer"] ?? "")}'. ${known.length > 0 ? `Linked: ${known.join(", ")}.` : `None is linked; ${HOW_TO_LINK}.`}`;
+  }
+  if (!String(args["command"] ?? "").trim()) return "command cannot be empty.";
+  const why = notNow(computer);
+  if (why) return `'${listedName(computer)}' is ${why}. Report that; no other machine is a replacement for it.`;
+  if (!linkedComputerHub.status(computer.id).abilities?.commands) {
+    return `Commands are switched off in the StarlingAI app on '${listedName(computer)}'. Only the person at the computer can switch them on, in the app there.`;
+  }
+  return undefined;
+}
+
+function commandAnswer(result: CommandResult, name: string, seconds: number): ToolResult {
+  const output = [
+    result.stdout?.trimEnd(),
+    result.stderr?.trim() ? `[stderr]\n${result.stderr.trimEnd()}` : "",
+    result.truncated ? "[The output was longer. Its beginning and end are shown.]" : "",
+  ].filter(Boolean).join("\n");
+  const metadata = { machine: name, unreachable: false, ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}) };
+  if (result.timedOut) {
+    return { success: false, output, error: `The command had not ended after ${seconds} seconds and was stopped on '${name}'.`, metadata };
+  }
+  if (result.exitCode !== 0) return { success: false, output, error: `The command ended with exit code ${result.exitCode ?? "unknown"} on '${name}'.${output ? `\n${output}` : ""}`, metadata };
+  return { success: true, output: output || `Done on '${name}' (no output).`, metadata };
+}
+
+registerTool({
+  name: "computer_run_command",
+  description:
+    "Run a command on a computer the user linked with the StarlingAI desktop app, as the person signed in there, without administrator rights. "
+    + "PowerShell on Windows, bash on Linux. The user approves every call and sees the exact command. "
+    + "Names of the linked computers come from computer_list_nodes. Not for this gateway's own container (shell_exec) and not for a server reached over SSH (ssh_exec).",
+  embeddingDescription:
+    "Run a command on the user's own PC or laptop: check disk space, running programs, installed versions, files and folders, open a program or a file, on Windows with PowerShell or on Linux with bash.",
+  parameters: {
+    type: "object",
+    properties: {
+      computer: { type: "string", description: "Name of the linked computer, from computer_list_nodes." },
+      command: { type: "string", description: "The command: PowerShell on Windows, bash on Linux. It gets no input, so it must not ask for any." },
+      workingDirectory: { type: "string", description: "Folder on that computer to run it in. Default: the home folder of the person signed in there." },
+      timeoutSeconds: { type: "number", description: `Stop the command after this many seconds. Default ${DEFAULT_COMMAND_SECONDS}, at most ${MAX_COMMAND_SECONDS}.` },
+    },
+    required: ["computer", "command"],
+  },
+  refuse: async (args, ctx) => await refuseMark(args, ctx) ?? refuseCommand(args, ctx),
+  personDecides: () => true,
+  approvalView: async (args, ctx) => {
+    const computer = linkedComputerNamed(args["computer"], ctx);
+    return computer ? { computer: listedName(computer), runsWith: computer.platform === "windows" ? "PowerShell" : "bash" } : undefined;
+  },
+  async execute(args, ctx) {
+    const refusal = refuseCommand(args, ctx); // the app may have been closed while the person decided
+    const computer = linkedComputerNamed(args["computer"], ctx);
+    if (refusal || !computer) return { success: false, output: "", error: refusal ?? "The computer is no longer linked." };
+    const name = listedName(computer);
+    const command = String(args["command"]);
+    const cwd = String(args["workingDirectory"] ?? "").trim();
+    const seconds = commandSeconds(args["timeoutSeconds"]);
+    logAudit("computer_action", { computerId: computer.id, action: "run_command", command: command.slice(0, 2_000), ...(cwd ? { cwd } : {}) }, { sessionId: ctx.sessionId });
+    try {
+      const result = await linkedComputerHub.request(
+        computer.id,
+        "command.run",
+        { command, ...(cwd ? { cwd } : {}), timeoutMs: seconds * 1000 },
+        // The app keeps the time and answers when it is up; this is for an app that does not.
+        { timeoutMs: (seconds + 15) * 1000, ...(ctx.signal ? { signal: ctx.signal } : {}) },
+      );
+      return commandAnswer(result, name, seconds);
+    } catch (error) {
+      const unreachable = (error as { unreachable?: boolean }).unreachable === true;
+      return {
+        success: false,
+        output: "",
+        error: errorText(error),
+        metadata: { machine: name, unreachable },
+        ...(unreachable ? { dispatchUncertain: true } : {}),
+      };
+    }
+  },
+});

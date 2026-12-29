@@ -12,6 +12,7 @@ import { VncComputerAdapter } from "./remote-vnc.js";
 import { RdpComputerAdapter } from "./remote-rdp.js";
 import { SshComputerAdapter } from "./remote-ssh.js";
 import { RemoteBridgeComputerAdapter, createRemoteBridgeTarget } from "./remote-bridge.js";
+import { LinkedComputerAdapter, linkedComputerIdOf } from "./linked-computer.js";
 
 const log = childLogger("agent:computer-adapter-runtime");
 const activeAdapters = new Map<ComputerSessionId, ComputerAdapter>();
@@ -49,6 +50,9 @@ function buildSnapshotFromDataUrl(sessionId: string, dataUrl: string, width?: nu
 }
 
 function createAdapter(session: ComputerSession): ComputerAdapter {
+  const linkedComputer = linkedComputerIdOf(session.nodeId);
+  if (linkedComputer) return new LinkedComputerAdapter(linkedComputer);
+
   const config = getComputerUseConfig();
 
   // ── Named node resolution ─────────────────────────────────────────────────

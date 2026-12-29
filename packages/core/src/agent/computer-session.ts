@@ -24,6 +24,7 @@ export type ComputerSessionId = string;
 export type ComputerSessionAdapter =
   | "local_vscode"
   | "remote_node"
+  | "linked_computer"
   | "local_desktop"
   | "remote_ssh"
   | "remote_rdp"
@@ -66,7 +67,8 @@ export interface ComputerSessionSnapshot {
 export interface ComputerSession {
   id: ComputerSessionId;
   adapter: ComputerSessionAdapter;
-  /** Named node from computerUse.nodes (undefined = legacy adapter-level config). */
+  /** Named node from computerUse.nodes, or `linked:<id>` for a computer linked with the desktop app
+   *  (computer-adapters/linked-computer.ts). Undefined = legacy adapter-level config. */
   nodeId?: string;
   state: ComputerSessionState;
   leaseOwner: string;
@@ -84,7 +86,16 @@ export interface ComputerSession {
   revokedLeaseOwner?: string;
   /** Rolling auto-approve window: timestamp when lease auto-approve expires. */
   leaseAutoApproveUntil?: number;
+  /**
+   * Until when the person's yes to this session covers operating the computer in it: mouse, keyboard
+   * and scrolling are then not asked about one by one. Only a computer linked with the desktop app has
+   * it, only after a person said yes to the session itself, and it moves on with every step taken.
+   */
+  controlApprovedUntil?: number;
 }
+
+/** How long a yes to a session holds with nothing done in it. */
+export const CONTROL_APPROVAL_IDLE_MS = 15 * 60_000;
 
 /**
  * Who stopped a session or answered its handoff, as the gateway resolved them: the caller of the
@@ -209,6 +220,7 @@ class ComputerSessionManager extends EventEmitter {
     session.leaseOwner = newOwner;
     session.updatedAt = Date.now();
     session.leaseAutoApproveUntil = undefined; // revoke on takeover
+    session.controlApprovedUntil = undefined;
 
     logAudit("computer_session_attach", {
       sessionId,
@@ -229,12 +241,19 @@ class ComputerSessionManager extends EventEmitter {
    * starts with `sub:<parentSessionId>` also matched every chat whose id begins with it, so a run of
    * chat `a` took the session of chat `ab`'s computer agent, of another account, when it ended. The
    * lease decides who sees a session's frames in the dashboard.
+   *
+   * A session on a linked computer ends instead. The person's yes was for that run and goes with it, so
+   * the next one asks again anyway, and until then nothing keeps looking at their own computer.
    */
   returnSubRunLeases(parentSessionId: string): Array<{ sessionId: ComputerSessionId; from: string }> {
     const moved: Array<{ sessionId: ComputerSessionId; from: string }> = [];
     for (const session of this.listActiveSessions()) {
       const from = session.leaseOwner;
       if (!from || parentSessionOf(from) !== parentSessionId) continue;
+      if (session.adapter === "linked_computer") {
+        this.stopSession(session.id, "run_ended");
+        continue;
+      }
       this.attachSession(session.id, parentSessionId, true);
       moved.push({ sessionId: session.id, from });
     }
@@ -246,6 +265,7 @@ class ComputerSessionManager extends EventEmitter {
     const session = this._requireSession(sessionId);
     session.leaseOwner = "";
     session.leaseAutoApproveUntil = undefined;
+    session.controlApprovedUntil = undefined;
     session.updatedAt = Date.now();
   }
 
@@ -261,6 +281,7 @@ class ComputerSessionManager extends EventEmitter {
     // Mark as stopped immediately (adapter cleanup is the caller's responsibility)
     session.state = "stopped";
     session.leaseAutoApproveUntil = undefined;
+    session.controlApprovedUntil = undefined;
 
     logAudit("computer_session_stop", { sessionId, reason });
     this.emit("session:state_changed", sessionId, prev, "stopped");
@@ -292,6 +313,7 @@ class ComputerSessionManager extends EventEmitter {
     if (session.leaseOwner) session.revokedLeaseOwner = session.leaseOwner;
     session.leaseOwner = "";
     session.leaseAutoApproveUntil = undefined;
+    session.controlApprovedUntil = undefined;
     session.updatedAt = Date.now();
 
     logAudit("computer_session_emergency_stop", {
@@ -356,7 +378,22 @@ class ComputerSessionManager extends EventEmitter {
     const session = this._get(sessionId);
     if (session) {
       session.leaseAutoApproveUntil = undefined;
+      session.controlApprovedUntil = undefined;
     }
+  }
+
+  /** A person said yes to the session: the run that holds it may operate the computer. */
+  approveControl(sessionId: ComputerSessionId): void {
+    const session = this._get(sessionId);
+    if (session?.state === "active") session.controlApprovedUntil = Date.now() + CONTROL_APPROVAL_IDLE_MS;
+  }
+
+  /** Whether that yes covers another step of `leaseOwner`, which then keeps it alive. */
+  controlIsApproved(sessionId: ComputerSessionId, leaseOwner: string): boolean {
+    const session = this._get(sessionId);
+    if (!session?.controlApprovedUntil || session.leaseOwner !== leaseOwner || Date.now() >= session.controlApprovedUntil) return false;
+    session.controlApprovedUntil = Date.now() + CONTROL_APPROVAL_IDLE_MS;
+    return true;
   }
 
   /** Check if tool is auto-approved within lease window. */

@@ -152,6 +152,9 @@ export type CoreAuditEventType =
   | "computer_session_stop"
   | "computer_session_emergency_stop"
   | "computer_heartbeat_lost"
+  | "computer_linked"
+  | "computer_unlinked"
+  | "computer_stopped_locally"
   // Browser session — noVNC live preview + human handoff
   | "browser_session_register"
   | "browser_watchdog_recovery"

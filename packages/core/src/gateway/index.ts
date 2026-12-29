@@ -18,6 +18,8 @@ import { registerDocumentRoutes } from "./document-routes.js";
 import { registerKnowledgeBaseRoutes } from "./knowledge-base-routes.js";
 import { registerMemoryGraphRoutes } from "./memory-graph-routes.js";
 import { registerScheduleRoutes } from "./schedule-routes.js";
+import { linkedComputerHub } from "../agent/linked-computers/hub.js";
+import { acceptLinkedComputer, linkedComputerOfUpgrade, MAX_APP_MESSAGE_BYTES, registerLinkedComputerRoutes } from "./linked-computer-routes.js";
 import { registerSessionDashboardRoutes } from "./session-dashboard-routes.js";
 import { registerMissionRoutes } from "./mission-routes.js";
 import { registerLongRunningRoutes } from "./long-running-routes.js";
@@ -2959,6 +2961,7 @@ export function createGateway() {
 
   // ── Scheduled tasks (follow-ups, watches) — ./schedule-routes.ts ──
   registerScheduleRoutes(app);
+  registerLinkedComputerRoutes(app);
 
   app.get("/api/triggers/cron", async (c) => {
     const token = extractBearerToken(c.req.header("Authorization"));
@@ -4485,10 +4488,10 @@ export function createGateway() {
   // ends (gateway/request-method.ts).
   httpServer.on("connect", (_req, socket) => refuseConnectRequest(socket));
 
-  // Two WebSocket surfaces share the one HTTP server: the RPC channel at /ws and
-  // the noVNC proxy at /ws/browser-vnc/:id. Both use `noServer` and a single
+  // Three WebSocket surfaces share the one HTTP server: the RPC channel at /ws, the noVNC proxy at
+  // /ws/browser-vnc/:id and the linked computers at /ws/computer. All use `noServer` and a single
   // upgrade dispatcher below — a `server`-bound WSS with a fixed `path` would
-  // `abortHandshake` (destroy the socket) on any non-matching path, so the two
+  // `abortHandshake` (destroy the socket) on any non-matching path, so the
   // surfaces can't each bind the same server with different paths.
   const wss = new WebSocketServer({ noServer: true });
   const vncWss = new WebSocketServer({
@@ -4498,6 +4501,8 @@ export function createGateway() {
     handleProtocols: (protocols: Set<string>) =>
       (protocols.has("binary") ? "binary" : (protocols.values().next().value ?? false)),
   });
+
+  const computerWss = new WebSocketServer({ noServer: true, maxPayload: MAX_APP_MESSAGE_BYTES });
 
   wss.on("connection", async (ws, req) => {
     const ip = req.socket.remoteAddress ?? "unknown";
@@ -4716,6 +4721,27 @@ export function createGateway() {
       return;
     }
 
+    // The app on a linked computer, with its own key. A session token opens nothing here, and the key
+    // nothing else (gateway/linked-computer-routes.ts).
+    if (pathname === "/ws/computer") {
+      let computer: ReturnType<typeof linkedComputerOfUpgrade>;
+      try {
+        computer = linkedComputerOfUpgrade(req);
+      } catch {
+        // The list cannot be read (logged there). Not a 401: the app would take itself for removed.
+        socket.write("HTTP/1.1 503 Service Unavailable\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      if (!computer) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      handOver(computerWss, (ws) => acceptLinkedComputer(computer, ws));
+      return;
+    }
+
     socket.destroy();
   });
 
@@ -4767,9 +4793,14 @@ export function createGateway() {
         for (const client of vncWss.clients) {
           client.terminate();
         }
+        linkedComputerHub.shutdown();
+        for (const client of computerWss.clients) {
+          client.terminate();
+        }
 
         wss.close();
         vncWss.close();
+        computerWss.close();
         httpServer.close(() => resolve());
         httpServer.closeAllConnections?.();
       });

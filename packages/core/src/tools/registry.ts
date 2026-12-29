@@ -53,6 +53,17 @@ export interface ToolHandler {
    */
   approvalView?: (args: Record<string, unknown>, context: ToolContext) => Promise<Record<string, unknown> | undefined>;
   /**
+   * This call is answered by a person, on the screen, under --auto too: like a step a scene names in
+   * humanInLoopSteps. For what reaches somebody's own computer (tools/computer-use.ts).
+   */
+  personDecides?: (args: Record<string, unknown>, context: ToolContext) => boolean;
+  /**
+   * A person has already said yes to what this call is a part of, so the tool's tier does not ask once
+   * more: a click in a session on a linked computer they allowed. What a scene or an effect contract asks
+   * for is still asked.
+   */
+  approvedAlready?: (args: Record<string, unknown>, context: ToolContext) => boolean;
+  /**
    * What this call would do, when a spoken yes may approve it; undefined for a call that is approved on
    * the screen. Asked only for the tools guardrails/spoken-approval.ts names.
    */
@@ -1343,8 +1354,8 @@ export async function executeTool(
     }
   }
 
-  const sceneRequiresApproval = context.humanInLoopSteps?.includes(name) ?? false;
-  const tierRequiresApproval = callAsksForApproval(def, args) || sceneRequiresApproval;
+  const sceneRequiresApproval = (context.humanInLoopSteps?.includes(name) ?? false) || (handler.personDecides?.(args, context) ?? false);
+  const tierRequiresApproval = (callAsksForApproval(def, args) && !(handler.approvedAlready?.(args, context) ?? false)) || sceneRequiresApproval;
   if (effectDemandsApproval && effectContractsMode === "shadow" && !tierRequiresApproval) {
     const wouldBlockTarget = safeEffectTarget(handler.effect!, args);
     logAudit("effect_approval_would_block", {

@@ -3,6 +3,7 @@ import {
   acceptPhrasing,
   agentLabel,
   createTurnProgressReporter,
+  toolAction,
   delegationMilestone,
   fixedProgressText,
   followPersonWaits,
@@ -368,6 +369,13 @@ describe("milestones", () => {
  * and the answer (two minutes in the lab). After a quiet minute the turn says who is working and
  * what they just did; after the first few, each waits twice as long as the one before.
  */
+describe("what a tool on the person's computer is called", () => {
+  it("a command is one, everything else is work on the computer", () => {
+    expect([toolAction("computer_run_command", "English"), toolAction("computer_run_command", "German")]).toEqual(["running commands", "führt Befehle aus"]);
+    expect([toolAction("computer_click", "English"), toolAction("computer_click", "German")]).toEqual(["working on the computer", "arbeitet am Rechner"]);
+  });
+});
+
 describe("still on it", () => {
   let delivered: Array<{ kind: string; text: string }>;
   const deliver = (message: { kind: TurnProgressKind; text: string }) => {

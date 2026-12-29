@@ -1,0 +1,270 @@
+/**
+ * The open connections of the linked computers: what the gateway asks one, and what it answers.
+ *
+ * The app on the computer opens the connection (gateway/linked-computer-routes.ts) and keeps it. A
+ * computer has one at a time, a new one replaces the one before: after its network failed, the app is
+ * back long before the gateway would have noticed that the old connection is dead.
+ *
+ * Whether a request reached the computer decides what is told about it, so every failure says so
+ * (`unreachable`, agent/infra-failure.ts): the computer is off, or it answered and said no.
+ */
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { childLogger } from "../../logger.js";
+import { getLinkedComputer, markComputerSeen } from "./store.js";
+import {
+  LINK_PROTOCOL_VERSION,
+  type AppHello,
+  type AppMessage,
+  type AppMethod,
+  type AppRequests,
+  type AppResponse,
+  type ComputerAbilities,
+  type GatewayMessage,
+} from "./protocol.js";
+
+const log = childLogger("agent:linked-computer-hub");
+
+/** The part of a WebSocket the hub uses. */
+export interface AppSocket {
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  terminate(): void;
+  ping(): void;
+  on(event: "message", listener: (data: unknown, isBinary: boolean) => void): unknown;
+  on(event: "close" | "pong", listener: () => void): unknown;
+  on(event: "error", listener: (err: Error) => void): unknown;
+}
+
+/** Close codes the app acts on: it does not come back by itself after these. */
+export const CLOSE_UNLINKED = 4401;
+export const CLOSE_UPDATE_APP = 4426;
+/** Another connection of the same computer took over. */
+export const CLOSE_REPLACED = 4409;
+
+const HELLO_TIMEOUT_MS = 10_000;
+const PING_INTERVAL_MS = 20_000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
+
+interface Pending {
+  method: AppMethod;
+  resolve: (result: unknown) => void;
+  reject: (error: Error) => void;
+}
+
+interface Connection {
+  id: string;
+  computerId: string;
+  socket: AppSocket;
+  hello: AppHello | null;
+  alive: boolean;
+  pending: Map<string, Pending>;
+  timers: Array<ReturnType<typeof setTimeout>>;
+}
+
+export interface LinkedComputerStatus {
+  online: boolean;
+  abilities?: ComputerAbilities;
+  stopped?: boolean;
+  appVersion?: string;
+}
+
+const reached = (message: string): Error => Object.assign(new Error(message), { unreachable: false });
+const notReached = (message: string): Error => Object.assign(new Error(message), { unreachable: true });
+
+function parseHello(message: AppHello): AppHello {
+  const abilities = (message.abilities ?? {}) as Partial<ComputerAbilities>;
+  return {
+    type: "hello",
+    protocol: Number(message.protocol),
+    appVersion: String(message.appVersion ?? "").slice(0, 40),
+    // Only a plain true switches something on.
+    abilities: { screen: abilities.screen === true, input: abilities.input === true, commands: abilities.commands === true },
+    stopped: message.stopped === true,
+  };
+}
+
+/** `stopped` when the person at the computer pressed Stop, `offline` when its connection ended; both with the computer's id. */
+class LinkedComputerHub extends EventEmitter {
+  private readonly _connections = new Map<string, Connection>();
+
+  /** Take over a connection whose key was checked: it is this computer's until it closes. */
+  accept(computerId: string, socket: AppSocket): void {
+    const connection: Connection = { id: randomUUID(), computerId, socket, hello: null, alive: true, pending: new Map(), timers: [] };
+    const helloTimer = setTimeout(() => {
+      if (!connection.hello) socket.close(CLOSE_UPDATE_APP, "The app did not introduce itself");
+    }, HELLO_TIMEOUT_MS);
+    const pingTimer = setInterval(() => {
+      if (!connection.alive) {
+        socket.terminate();
+        return;
+      }
+      connection.alive = false;
+      socket.ping();
+    }, PING_INTERVAL_MS);
+    helloTimer.unref();
+    pingTimer.unref();
+    connection.timers.push(helloTimer, pingTimer);
+
+    socket.on("pong", () => { connection.alive = true; });
+    socket.on("message", (data, isBinary) => {
+      connection.alive = true;
+      if (!isBinary) this._receive(connection, String(data));
+    });
+    socket.on("error", (err) => log.debug({ err, computerId }, "Linked computer connection error"));
+    socket.on("close", () => this._closed(connection));
+  }
+
+  status(computerId: string): LinkedComputerStatus {
+    const hello = this._connections.get(computerId)?.hello;
+    return hello
+      ? { online: true, abilities: { ...hello.abilities }, stopped: hello.stopped, appVersion: hello.appVersion }
+      : { online: false };
+  }
+
+  /** Which connection the computer has now: what the app remembered on an earlier one, it has ended. */
+  connectionId(computerId: string): string | undefined {
+    return this._connections.get(computerId)?.id;
+  }
+
+  /**
+   * Ask the computer. Rejects when it is not connected, does not answer in time, or says no; a
+   * request that was given up is ended there too, so a command does not run on for nobody.
+   */
+  request<M extends AppMethod>(
+    computerId: string,
+    method: M,
+    params: AppRequests[M]["params"],
+    options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  ): Promise<AppRequests[M]["result"]> {
+    const name = getLinkedComputer(computerId)?.name ?? "The computer";
+    const connection = this._connections.get(computerId);
+    if (!connection) {
+      return Promise.reject(notReached(
+        `'${name}' is not connected: it is off or asleep, has no network, or the StarlingAI app on it is closed. Nothing was done there.`,
+      ));
+    }
+    const { signal, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS } = options;
+    if (signal?.aborted) return Promise.reject(reached("The run was stopped. Nothing was done on the computer."));
+
+    const id = randomUUID();
+    return new Promise((resolve, reject) => {
+      const settle = (): void => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        connection.pending.delete(id);
+      };
+      const giveUp = (error: Error): void => {
+        if (!connection.pending.has(id)) return;
+        settle();
+        this._send(connection, { type: "cancel", id });
+        reject(error);
+      };
+      const onAbort = (): void => giveUp(reached(`Stopped, on '${name}' too.`));
+      const timer = setTimeout(() => giveUp(notReached(
+        `'${name}' did not answer within ${Math.round(timeoutMs / 1000)} seconds. Whether the step was carried out there is not known.`,
+      )), timeoutMs);
+      timer.unref();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      connection.pending.set(id, {
+        method,
+        resolve: (result) => { settle(); resolve(result as AppRequests[M]["result"]); },
+        reject: (error) => { settle(); reject(error); },
+      });
+      this._send(connection, { type: "request", id, method, params });
+    });
+  }
+
+  /** End the computer's connection because it is no longer linked. */
+  unlink(computerId: string): void {
+    this._connections.get(computerId)?.socket.close(CLOSE_UNLINKED, "This computer is no longer linked");
+  }
+
+  /** The gateway shuts down: the apps come back when it is up again. */
+  shutdown(): void {
+    for (const connection of [...this._connections.values()]) connection.socket.close(1012, "The gateway restarts");
+  }
+
+  private _send(connection: Connection, message: GatewayMessage): void {
+    try {
+      connection.socket.send(JSON.stringify(message));
+    } catch (err) {
+      log.debug({ err, computerId: connection.computerId }, "Could not send to a linked computer");
+    }
+  }
+
+  private _receive(connection: Connection, raw: string): void {
+    let message: AppMessage;
+    try {
+      message = JSON.parse(raw) as AppMessage;
+    } catch {
+      return;
+    }
+    if (message?.type === "hello") this._hello(connection, parseHello(message));
+    else if (!connection.hello || this._connections.get(connection.computerId) !== connection) return;
+    else if (message?.type === "response") this._answer(connection, message);
+    else if (message?.type === "stopped") {
+      connection.hello.stopped = true;
+      this.emit("stopped", connection.computerId);
+    }
+  }
+
+  private _hello(connection: Connection, hello: AppHello): void {
+    if (hello.protocol !== LINK_PROTOCOL_VERSION) {
+      connection.socket.close(CLOSE_UPDATE_APP, "The app and the gateway do not speak the same version");
+      return;
+    }
+    const first = connection.hello === null;
+    connection.hello = hello;
+    if (!first) return;
+    const before = this._connections.get(connection.computerId);
+    this._connections.set(connection.computerId, connection);
+    if (before) {
+      this._failPending(before);
+      before.socket.close(CLOSE_REPLACED, "Connected again");
+    }
+    try {
+      markComputerSeen(connection.computerId);
+    } catch (err) {
+      log.warn({ err }, "Could not note when a linked computer was last connected");
+    }
+    log.info({ computerId: connection.computerId, appVersion: hello.appVersion }, "Linked computer connected");
+    this.emit("online", connection.computerId);
+  }
+
+  private _answer(connection: Connection, message: AppResponse): void {
+    const pending = connection.pending.get(String(message.id));
+    if (!pending) return; // given up meanwhile
+    if (message.ok === true) pending.resolve(message.result ?? {});
+    else pending.reject(reached(String(message.error || "The app on the computer refused the step.").slice(0, 2_000)));
+  }
+
+  private _failPending(connection: Connection): void {
+    const name = getLinkedComputer(connection.computerId)?.name ?? "the computer";
+    for (const pending of [...connection.pending.values()]) {
+      pending.reject(notReached(`The connection to '${name}' ended. Whether the last step was carried out there is not known.`));
+    }
+  }
+
+  private _closed(connection: Connection): void {
+    for (const timer of connection.timers) clearTimeout(timer);
+    this._failPending(connection);
+    if (this._connections.get(connection.computerId) !== connection) return;
+    this._connections.delete(connection.computerId);
+    try {
+      markComputerSeen(connection.computerId);
+    } catch (err) {
+      log.warn({ err }, "Could not note when a linked computer was last connected");
+    }
+    log.info({ computerId: connection.computerId }, "Linked computer disconnected");
+    this.emit("offline", connection.computerId);
+  }
+
+  resetForTests(): void {
+    for (const connection of [...this._connections.values()]) connection.socket.close();
+    this._connections.clear();
+    this.removeAllListeners();
+  }
+}
+
+export const linkedComputerHub = new LinkedComputerHub();

@@ -197,7 +197,7 @@ All writes are confined to the configured `workspacePath`. The agent cannot writ
 | `site_fill_credentials` | Securely fill stored credentials into browser login fields | Per-call | No |
 | `computer_type_credential` | Securely type stored credentials into a desktop login form | Per-call | No |
 | `browser_click` / `browser_type` / `browser_select_option` | Mutating browser interactions in the shared session | Per-call | No |
-| `computer_*` (mouse / keyboard / file transfer) | Remote desktop interactions via the computer-use agent | Per-call | No |
+| `computer_*` (mouse / keyboard / file transfer) | Remote desktop interactions via the computer-use agent | Per-call; on a computer linked with the desktop app once per session | No |
 
 Internal orchestration tools stay inside the guarded runtime, so they do not need per-call approval even though they are execution-tier. Tools that execute commands, mutate git state, or reach outside the workspace remain approval-gated.
 
@@ -226,6 +226,7 @@ The tier says that a call needs approval, not who gives it. Without an [approval
 | `ansible_task` | Run a single Ansible ad-hoc task against remote inventory | Per-call + audit |
 | `service_check` | Check remote infrastructure readiness from the host | Per-call + audit |
 | `ssh_exec` | Run a remote SSH command on a target host, optionally via a configured `remote_ssh` `nodeName` | Per-call + audit |
+| `computer_run_command` | Run a command on a computer linked with the desktop app, as the person signed in there | Per-call, always by the person + audit |
 | `ssh_upload` | Upload files or directories to a remote host | Per-call + audit |
 | `ssh_download` | Download files or directories from a remote host | Per-call + audit |
 | `mcp__<server>__<tool>` (unlisted) | Any MCP tool not explicitly listed in Tier 0 | Per-call + audit |

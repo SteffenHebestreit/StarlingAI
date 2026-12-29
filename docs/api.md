@@ -392,6 +392,17 @@ The audit-only Markdown export is the lighter-weight companion. It keeps the ses
 | `GET` | `/api/browser-sessions/:id` | one run; `404` when not accessible |
 | `POST` | `/api/browser-sessions/:id/resolve-assist` | "I solved it, continue" for a run waiting on a person; operator rank (`403` for a viewer), `404` when not accessible |
 
+The computers linked with the desktop app (see [security.md](security.md), "Linked computers"):
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET` | `/api/computers` | `{ computers, enabled }`: the caller's, an admin's list with everybody's (`mine`, `owner`). Each with `online`, the app's switches (`abilities`), `stopped` and `inUse` |
+| `POST` | `/api/computers/codes` | `{ code, expiresAt }`; `403` for a viewer, `409` when computer use is off or the caller has 20 computers |
+| `POST` | `/api/computers/link` | the app's: `{ code, name, platform }` (`windows`, `linux` or `mac`) for `{ id, name, key }`. No token: the code is the permission. `404` for a wrong code, `429` after too many |
+| `DELETE` | `/api/computers/:id` | removes one; `404` when it is not the caller's (an admin may remove any) |
+| `DELETE` | `/api/computers/self` | the app's, with the computer's key as the bearer token |
+| `GET` | `/ws/computer` | the app's connection, the key in the `Authorization` header. `401` for a wrong key, `503` while the list cannot be read. Messages: `packages/core/src/agent/linked-computers/protocol.ts` |
+
 Under multi-user auth a computer-use session belongs to the chat whose run holds its lease (`leaseOwner`, often a `sub:` run of that chat), and a browser run to the chat that delegated it (`parentSessionId`). The owner of that chat sees the session whole and drives it (a heartbeat, a fresh frame), and so does an admin, by the rule of `/api/sessions/:sessionId`; driving it also takes operator rank, as every call that changes something does, so a viewer only watches its own. An emergency stop revokes the lease and keeps the last frame, so a stopped session stays with the chat that held it (`revokedLeaseOwner`). A session no run holds (detached) and a browser run with no parent are an admin's alone. A session the caller may not use answers `404` as a missing one does.
 
 The computer-session listings show the caller's own sessions whole. An operator also sees everyone else's, as `{ id, adapter, nodeId?, state, createdAt, emergencyStopAt?, restricted: true }`: enough to stop a runaway session, without its last frame (`lastSnapshot`: screenshot, accessibility text, active window) or lease owner. A viewer sees only its own. The browser-session listings show only the runs the caller may use.

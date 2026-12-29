@@ -316,6 +316,7 @@ Privileged operations; admin approval plus audit entry.
 | --- | --- | --- | --- |
 | `ansible_playbook` | per-call | — | Run an Ansible playbook for infrastructure automation |
 | `ansible_task` | per-call | — | Run a single Ansible ad-hoc task against a remote inventory |
+| `computer_run_command` | per-call | — | Run a command on a computer linked with the desktop app, as the person signed in there |
 | `cron_create` | per-call | — | Create scheduled cron task |
 | `cron_remove` | per-call | — | Stop and remove a cron job |
 | `git_clone` | per-call | required | Clone a remote repository (HTTPS only, network access required) |

@@ -28,6 +28,20 @@ import { getSessionRecord } from "../agent/session.js";
 import { owningChatSessionId } from "../agent/session-ids.js";
 import { ownsRecord } from "../runtime/user-scope.js";
 import { analyzeScreenshot } from "../agent/computer-vision.js";
+import { linkedComputerIdOf, linkedNodeId } from "../agent/computer-adapters/linked-computer.js";
+import { getLinkedComputer } from "../agent/linked-computers/store.js";
+import {
+  describeLinkedComputer,
+  HOW_TO_LINK,
+  isForeignComputer,
+  linkedComputerNamed,
+  linkedComputersFor,
+  linkedSessionApproval,
+  linkedSessionNote,
+  listedName,
+  nodeName,
+  refuseLinkedSession,
+} from "./linked-computers.js";
 import {
   captureComputerSessionSnapshot,
   executeComputerSessionAction,
@@ -36,7 +50,7 @@ import {
 } from "../agent/computer-adapters/runtime.js";
 
 const log = childLogger("tool:computer-use");
-const IMPLEMENTED_ADAPTERS = new Set<ComputerSessionAdapter>(["local_vscode", "remote_node", "local_desktop", "remote_vnc", "remote_rdp", "remote_ssh"]);
+const IMPLEMENTED_ADAPTERS = new Set<ComputerSessionAdapter>(["local_vscode", "remote_node", "local_desktop", "remote_vnc", "remote_rdp", "remote_ssh", "linked_computer"]);
 
 /** Tracking for action pacing — sessionId → last action timestamp. */
 const _lastActionAt = new Map<string, number>();
@@ -149,7 +163,7 @@ function requireActiveSession(sessionId?: string, leaseOwner?: string): { sessio
     } else if (session.state !== "active") {
       throw new Error(`Computer session '${sessionId}' is not active (state: ${session.state})`);
     }
-    if (leaseOwner && session.leaseOwner && session.leaseOwner !== leaseOwner) {
+    if (leaseOwner && (session.leaseOwner || linkedComputerIdOf(session.nodeId)) && session.leaseOwner !== leaseOwner) {
       throw new Error(`Computer session '${sessionId}' is leased to '${session.leaseOwner}'. Attach the session before acting on it.`);
     }
     return { sessionId };
@@ -163,6 +177,27 @@ function requireActiveSession(sessionId?: string, leaseOwner?: string): { sessio
   if (active.length === 0) throw new Error("No active computer session. Start one with computer_session_start first.");
   return { sessionId: active[0]!.id };
 }
+
+/** The session on a linked computer that a call acts in, as requireActiveSession finds it. */
+function linkedSessionOf(args: Record<string, unknown>, ctx: ToolContext): ComputerSession | undefined {
+  const named = args["sessionId"] ? String(args["sessionId"]) : undefined;
+  const session = named
+    ? computerSessionManager.getSession(named)
+    : computerSessionManager.listActiveSessions().find((each) => each.leaseOwner === ctx.sessionId && each.state !== "initializing");
+  return linkedComputerIdOf(session?.nodeId) ? session : undefined;
+}
+
+/** Mouse and keyboard on a linked computer: covered by the person's yes to the session (approvedAlready).
+ *  Without one, or when it ran out, a person answers for the step itself, under --auto too. */
+const linkedInputIsApproved = (args: Record<string, unknown>, ctx: ToolContext): boolean => {
+  const session = linkedSessionOf(args, ctx);
+  return session !== undefined && computerSessionManager.controlIsApproved(session.id, ctx.sessionId);
+};
+const linkedInputNeedsPerson = (args: Record<string, unknown>, ctx: ToolContext): boolean =>
+  linkedSessionOf(args, ctx) !== undefined && !linkedInputIsApproved(args, ctx);
+
+/** The clipboard and stored passwords of a linked computer are asked about every time. */
+const onLinkedComputer = (args: Record<string, unknown>, ctx: ToolContext): boolean => linkedSessionOf(args, ctx) !== undefined;
 
 function enforcePacing(sessionId: string): void {
   const cuCfg = getComputerUseConfig();
@@ -370,6 +405,15 @@ function sandboxAt(args: Record<string, unknown>): string | undefined {
 const mayOpen = (node: string, ctx: ToolContext): boolean =>
   canAccessResource(resourceGuardIdentity(ctx), getComputerUseConfig()?.nodes?.[node] as { allowedUsers?: string[] });
 
+/** What is said to a call for a machine that is not there, or nothing. One the caller may not use is as
+ *  unknown as one that does not exist, so that it is not given away. */
+function unknownNode(name: string, ctx: ToolContext): string | undefined {
+  const nodes = getComputerUseConfig()?.nodes ?? {};
+  if (nodes[name] && mayOpen(name, ctx)) return undefined;
+  const available = [...linkedComputersFor(ctx).map(listedName), ...Object.keys(nodes).filter((each) => mayOpen(each, ctx))];
+  return `Computer node '${name}' not found. ${available.length > 0 ? `Available nodes: ${available.join(", ")}` : `No computer is set up; ${HOW_TO_LINK}.`}`;
+}
+
 /** What computer_session_start would open, for sandboxRefusal; undefined for a node this account may not use, which the call then does not find. */
 function nodeToOpen(args: Record<string, unknown>, ctx: ToolContext): string | undefined {
   const name = args["node"] ? String(args["node"]) : undefined;
@@ -389,8 +433,8 @@ function nodeToOpen(args: Record<string, unknown>, ctx: ToolContext): string | u
 function sandboxRefusal(nodeId: string | undefined, called: unknown, args: Record<string, unknown>): string | undefined {
   if (!isSandbox(nodeId) || String(args["sandbox"]) === "true") return undefined;
   return `'${String(called)}' is a sandbox desktop in a container. It is nobody's own computer, and what is open or done there says nothing about one. `
-    + "If the task is about the user's own computer (\"my PC\", \"my screen\") or any other particular machine, stop here: report that this machine is not set up, "
-    + "and that an administrator can add it under computerUse.nodes. Doing the task in the sandbox instead helps nobody, also when nothing else can be reached. "
+    + `If the task is about the user's own computer ("my PC", "my screen") or any other particular machine, stop here: report that this machine is not set up; ${HOW_TO_LINK}. `
+    + "Doing the task in the sandbox instead helps nobody, also when nothing else can be reached. "
     + "Only if the task itself asks for the sandbox, or names no computer at all, call this again with sandbox: true.";
 }
 
@@ -411,7 +455,7 @@ function summarizeSession(session: ComputerSession): string {
     `• ${session.id}`,
     `state=${session.state}`,
     `adapter=${session.adapter}`,
-    session.nodeId ? `node=${session.nodeId}${sandboxNote(session.nodeId) ? " (sandbox, nobody's own computer)" : ""}` : null,
+    session.nodeId ? `node=${nodeName(session.nodeId)}${sandboxNote(session.nodeId) ? " (sandbox, nobody's own computer)" : ""}` : null,
     session.leaseOwner ? `owner=${session.leaseOwner}` : null,
     `display=${display}`,
   ].filter(Boolean).join(" | ");
@@ -428,7 +472,7 @@ registerTool({
   async execute(_args, ctx) {
     try {
       requireEnabled();
-      const sessions = computerSessionManager.listActiveSessions();
+      const sessions = computerSessionManager.listActiveSessions().filter((session) => !isForeignComputer(session.nodeId, ctx));
       if (sessions.length === 0) {
         return ok("No active computer sessions. Start one with computer_session_start after checking available nodes.");
       }
@@ -465,8 +509,8 @@ registerTool({
 registerTool({
   name: "computer_list_nodes",
   description:
-    "List all configured computer nodes that can be connected to. " +
-    "Returns named nodes from computerUse.nodes and any single-entry adapters. " +
+    "List the computers that can be used: the ones the user linked with the StarlingAI desktop app (their own PC or laptop, online or not, and what is allowed there), " +
+    "named nodes from computerUse.nodes and any single-entry adapters. " +
     "Use the node name in computer_session_start to connect to a specific machine.",
   parameters: { type: "object", properties: {} },
   async execute(_args, ctx) {
@@ -494,8 +538,9 @@ registerTool({
       if (adapters.remote_ssh && canAccessResource(user, adapters.remote_ssh as { allowedUsers?: string[] })) entries.push({ name: "(default)", adapter: "remote_ssh", label: "Default SSH", host: adapters.remote_ssh.host });
       if (adapters.local_vscode) entries.push({ name: "(default)", adapter: "local_vscode", label: "Local VS Code" });
 
-      if (entries.length === 0) {
-        return ok("No computer nodes configured, the user's own computer included. An administrator adds them under computerUse.nodes in the configuration.");
+      const linked = linkedComputersFor(ctx).map(describeLinkedComputer);
+      if (entries.length === 0 && linked.length === 0) {
+        return ok(`No computer is set up, the user's own computer included; ${HOW_TO_LINK}.`);
       }
 
       // A single-entry adapter has no node name: "(default)" is only how it is listed, and the
@@ -504,9 +549,9 @@ registerTool({
         `• ${e.name} — protocol: ${e.adapter}${e.host ? `, host: ${e.host}` : ""}${e.label && e.label !== e.name ? ` [${e.label}]` : ""}\n  → Connect with: computer_session_start(${e.name === "(default)" ? `adapter: '${e.adapter}'` : `node: '${e.name}'`})`,
       );
       return ok(
-        `Available computer nodes:\n${lines.join("\n")}\n\n` +
+        `Available computer nodes:\n${[...linked, ...lines].join("\n")}\n\n` +
         `IMPORTANT: Use the node name to connect. The protocol (VNC/RDP/SSH) is pre-configured per node — do NOT override it. ` +
-        `When the task is about the user's own computer and none of these is it, report that it is not set up.`,
+        `When the task is about the user's own computer and none of these is it, report that it is not set up; ${HOW_TO_LINK}.`,
       );
     } catch (error) {
       return failed(error);
@@ -529,7 +574,7 @@ registerTool({
     properties: {
       node: {
         type: "string",
-        description: "Name of a configured computer node from computerUse.nodes (e.g. 'desktop', 'win-workstation'). Use computer_list_nodes to see available nodes.",
+        description: "Name of a computer the user linked, or of a configured node from computerUse.nodes (e.g. 'desktop', 'win-workstation'). Use computer_list_nodes to see them.",
       },
       adapter: {
         type: "string",
@@ -551,7 +596,17 @@ registerTool({
       sandbox: SANDBOX_PARAMETER,
     },
   },
-  refuse: (args, ctx) => sandboxRefusal(nodeToOpen(args, ctx), args["node"] || args["host"], args),
+  refuse: (args, ctx) => {
+    const linked = linkedComputerNamed(args["node"], ctx);
+    if (linked) return refuseLinkedSession(linked);
+    return (args["node"] ? unknownNode(String(args["node"]), ctx) : undefined)
+      ?? sandboxRefusal(nodeToOpen(args, ctx), args["node"] || args["host"], args);
+  },
+  personDecides: (args, ctx) => linkedComputerNamed(args["node"], ctx) !== undefined,
+  approvalView: async (args, ctx) => {
+    const linked = linkedComputerNamed(args["node"], ctx);
+    return linked ? linkedSessionApproval(linked) : undefined;
+  },
   async execute(args, ctx) {
     let effectiveNodeId: string | undefined;
     let adapter: ComputerSessionAdapter | undefined;
@@ -562,26 +617,23 @@ registerTool({
     let adHocNodeIdForCleanup: string | undefined;
     try {
       const cuCfg = requireEnabled();
+      const linked = linkedComputerNamed(args["node"], ctx);
       const sandbox = sandboxAt(args);
       const nodeId = args["node"] ? String(args["node"]) : sandbox && mayOpen(sandbox, ctx) ? sandbox : undefined;
       const adHocHost = args["host"] ? String(args["host"]).trim() : undefined;
       let requestedAdapter: ComputerSessionAdapter | undefined;
       let adHocNodeId: string | undefined;
 
-      if (nodeId) {
+      if (linked) {
+        // The person said yes to this call: personDecides lets no other way lead here.
+        const refusal = refuseLinkedSession(linked);
+        if (refusal) return fail(refusal, { machine: listedName(linked), unreachable: true }); // or not allowed there: not the agent's failure either
+        adapter = "linked_computer";
+      } else if (nodeId) {
         // ── Named node resolution ─────────────────────────────────────────
-        const node = cuCfg.nodes?.[nodeId];
-        if (!node || !canAccessResource(resourceGuardIdentity(ctx), node as { allowedUsers?: string[] })) {
-          // Treat a restricted node like an unknown one — do not leak existence.
-          const available = Object.keys(cuCfg.nodes ?? {}).filter((n) => canAccessResource(resourceGuardIdentity(ctx), cuCfg.nodes?.[n] as { allowedUsers?: string[] }));
-          throw new Error(
-            `Computer node '${nodeId}' not found. ` +
-            (available.length > 0
-              ? `Available nodes: ${available.join(", ")}`
-              : "No nodes configured — add them in computerUse.nodes."),
-          );
-        }
-        adapter = (node as Record<string, unknown>).adapter as ComputerSessionAdapter;
+        const unknown = unknownNode(nodeId, ctx);
+        if (unknown) throw new Error(unknown);
+        adapter = cuCfg.nodes[nodeId]!.adapter as ComputerSessionAdapter;
         requireImplementedAdapter(adapter);
       } else if (adHocHost) {
         // ── Ad-hoc connection: host/port/credentials provided directly ────
@@ -629,7 +681,7 @@ registerTool({
         adapter = resolveSessionStartAdapter(requestedAdapter, cuCfg);
       }
 
-      effectiveNodeId = nodeId ?? adHocNodeId;
+      effectiveNodeId = linked ? linkedNodeId(linked.id) : nodeId ?? adHocNodeId;
 
       // ── Check recent-failure cache to avoid 95s waits on repeated retries ──
       const failureKey = effectiveNodeId ?? `adapter:${adapter}`;
@@ -656,7 +708,7 @@ registerTool({
         if (!sameOwner) {
           if (!canAutoAttach) {
             return fail(
-              `A computer session for '${effectiveNodeId ?? adapter}' is already open.\n` +
+              `A computer session for '${nodeName(effectiveNodeId) ?? adapter}' is already open.\n` +
               `Session ID: ${existing.id}\n` +
               `Current owner: ${existingOwner || "unowned"}\n` +
               "Reuse that session with computer_session_attach instead of starting another one.",
@@ -668,16 +720,18 @@ registerTool({
         if (existing.state === "paused") computerSessionManager.resumeSession(existing.id);
         const reused = computerSessionManager.getSession(existing.id)!;
         computerSessionManager.refreshLeaseAutoApprove(reused.id);
+        if (linked) computerSessionManager.approveControl(reused.id);
         emitSessionState(ctx, reused.id, reused.state);
         const topology = reused.displayTopology;
         return ok(
           `Computer session already active (reused existing session).\n` +
           `Session ID: ${reused.id}\n` +
-          (reused.nodeId ? `Node: ${reused.nodeId}\n` : "") +
+          (reused.nodeId ? `Node: ${nodeName(reused.nodeId)}\n` : "") +
           `Adapter: ${reused.adapter}\n` +
           `State: ${reused.state}\n` +
           (topology?.monitors?.[0] ? `Primary display: ${topology.monitors[0].width}x${topology.monitors[0].height}\n` : "") +
             sandboxNote(reused.nodeId) +
+            (linked ? linkedSessionNote(linked) : "") +
             `Next: call computer_list_windows and then computer_snapshot before taking any action.`,
           { sessionId: reused.id, adapter: reused.adapter, requestedAdapter, nodeId: effectiveNodeId, reused: true },
         );
@@ -700,6 +754,7 @@ registerTool({
 
       // Grant lease auto-approve for this session
       computerSessionManager.refreshLeaseAutoApprove(session.id);
+      if (linked) computerSessionManager.approveControl(session.id);
       emitSessionState(ctx, session.id, "active");
 
       logAudit("computer_action", { sessionId: session.id, action: "session_start", adapter, nodeId: effectiveNodeId });
@@ -709,21 +764,25 @@ registerTool({
       return ok(
         `Computer session started.\n` +
         `Session ID: ${session.id}\n` +
-        (effectiveNodeId ? `Node: ${effectiveNodeId}\n` : "") +
+        (effectiveNodeId ? `Node: ${nodeName(effectiveNodeId)}\n` : "") +
         (requestedAdapter && requestedAdapter !== adapter ? `Requested adapter: ${requestedAdapter}\n` : "") +
         `Adapter: ${adapter}\n` +
         `State: active\n` +
         (topology?.monitors?.[0] ? `Primary display: ${topology.monitors[0].width}x${topology.monitors[0].height}\n` : "") +
         sandboxNote(effectiveNodeId) +
+        (linked ? linkedSessionNote(linked) : "") +
         `Next: call computer_list_windows and then computer_snapshot before taking any action.`,
-        { sessionId: session.id, adapter, requestedAdapter, nodeId: effectiveNodeId, machine: failureKey },
+        { sessionId: session.id, adapter, requestedAdapter, nodeId: effectiveNodeId, machine: linked ? listedName(linked) : failureKey },
       );
     } catch (error) {
       log.error({ error }, "computer_session_start failed");
       const msg = errorText(error);
       // Add troubleshooting hints for connection failures
-      const machine = effectiveNodeId ?? `adapter:${adapter}`;
+      const machine = nodeName(effectiveNodeId) ?? `adapter:${adapter}`;
       const notReached = machineNotReached(error);
+      // A linked computer: its error says already why, there is no address to check, and the gateway knows
+      // at once when it is back, so nothing is remembered against the next try.
+      if (linkedComputerIdOf(effectiveNodeId)) return fail(msg, { machine, unreachable: notReached });
       if (notReached) recordConnectionFailure(machine, msg);
       const hint = notReached
         ? "\n\nTroubleshooting:\n" +
@@ -758,7 +817,16 @@ registerTool({
     },
     required: ["sessionId"],
   },
-  refuse: (args) => sandboxRefusal(computerSessionManager.getSession(String(args["sessionId"]))?.nodeId, args["sessionId"], args),
+  refuse: (args, ctx) => {
+    const nodeId = computerSessionManager.getSession(String(args["sessionId"]))?.nodeId;
+    if (isForeignComputer(nodeId, ctx)) return `Computer session '${String(args["sessionId"])}' not found`;
+    return sandboxRefusal(nodeId, args["sessionId"], args);
+  },
+  personDecides: onLinkedComputer,
+  approvalView: async (args, ctx) => {
+    const linked = getLinkedComputer(linkedComputerIdOf(linkedSessionOf(args, ctx)?.nodeId) ?? "");
+    return linked ? linkedSessionApproval(linked) : undefined;
+  },
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -766,6 +834,7 @@ registerTool({
       const force = args["force"] === true;
 
       const session = computerSessionManager.attachSession(sessionId, ctx.sessionId, force);
+      if (linkedComputerIdOf(session.nodeId)) computerSessionManager.approveControl(sessionId);
       emitSessionState(ctx, sessionId, session.state);
       return ok(
         `Attached to computer session ${sessionId}.\nAdapter: ${session.adapter}\nState: ${session.state}\n${sandboxNote(session.nodeId)}`.trimEnd(),
@@ -858,6 +927,8 @@ registerTool({
     },
     required: ["x", "y"],
   },
+  personDecides: linkedInputNeedsPerson,
+  approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -907,6 +978,8 @@ registerTool({
     },
     required: ["text"],
   },
+  personDecides: linkedInputNeedsPerson,
+  approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -938,6 +1011,8 @@ registerTool({
     },
     required: ["keys"],
   },
+  personDecides: linkedInputNeedsPerson,
+  approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -1009,6 +1084,8 @@ registerTool({
     },
     required: ["x", "y", "direction"],
   },
+  personDecides: linkedInputNeedsPerson,
+  approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -1047,6 +1124,8 @@ registerTool({
     },
     required: ["startX", "startY", "endX", "endY"],
   },
+  personDecides: linkedInputNeedsPerson,
+  approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -1164,6 +1243,8 @@ registerTool({
     },
     required: ["titlePattern"],
   },
+  personDecides: linkedInputNeedsPerson,
+  approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -1227,6 +1308,7 @@ registerTool({
       sessionId: { type: "string", description: "Session ID (default: first active)" },
     },
   },
+  personDecides: onLinkedComputer,
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -1256,6 +1338,7 @@ registerTool({
     },
     required: ["text"],
   },
+  personDecides: onLinkedComputer,
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -1284,6 +1367,7 @@ registerTool({
     },
     required: ["localPath"],
   },
+  personDecides: onLinkedComputer,
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -1313,6 +1397,7 @@ registerTool({
     },
     required: ["remotePath"],
   },
+  personDecides: onLinkedComputer,
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -1591,6 +1676,7 @@ registerTool({
     },
     required: ["hostname", "field"],
   },
+  personDecides: onLinkedComputer,
   async execute(args, ctx) {
     try {
       requireEnabled();
