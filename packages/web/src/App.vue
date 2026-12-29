@@ -799,6 +799,7 @@ const allNavEntries: NavEntry[] = [
     label: "Manage",
     operatorOnly: true,
     items: [
+      { to: "/computers", label: "Computers", hint: "Your PCs, through the desktop app", operatorOnly: true },
       { to: "/agents", label: "Agent tuning", hint: "Models & routing" },
       { to: "/models", label: "Models", hint: "Profiles, server facts & probe", operatorOnly: true },
       { to: "/plugins", label: "Plugins", hint: "Third-party tools", operatorOnly: true },

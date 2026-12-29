@@ -33,6 +33,7 @@ const router = createRouter({
     { path: "/plugins", component: () => import("@/pages/Plugins.vue") },
     { path: "/mcp", component: () => import("@/pages/McpServers.vue") },
     { path: "/a2a", component: () => import("@/pages/A2APeers.vue") },
+    { path: "/computers", component: () => import("@/pages/Computers.vue") },
     { path: "/cost", component: () => import("@/pages/Cost.vue") },
     { path: "/models", component: () => import("@/pages/Models.vue") },
     // An interface that is no chat, for trying it out: one caption and a stage beside it (src/stage/).

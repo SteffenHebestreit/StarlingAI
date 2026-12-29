@@ -467,7 +467,7 @@
             <code class="approval-banner__tool">{{ gateway.pendingApproval.toolName }}</code>
             {{ chatText.approvalWithArguments(uiLanguage) }}
           </p>
-          <pre class="approval-banner__args">{{ JSON.stringify(gateway.pendingApproval.args, null, 2) }}</pre>
+          <pre class="approval-banner__args">{{ JSON.stringify(shownArgs(gateway.pendingApproval.args, uiLanguage), null, 2) }}</pre>
           <p v-if="voiceConversationMode" class="approval-banner__copy">
             {{ approvalBySpeech ? chatText.approvalBySpeech(uiLanguage) : chatText.approvalNeedsClick(uiLanguage) }}
           </p>
@@ -1450,6 +1450,7 @@ import MessageBubble from "@/components/MessageBubble.vue";
 import StepDetailPanel from "@/components/StepDetailPanel.vue";
 import OrbActivity from "@/components/OrbActivity.vue";
 import OrbNode from "@/components/OrbNode.vue";
+import { shownArgs } from "@/composables/approvalArgs";
 import { activityRing, freeHalfWidth, liveActivity } from "@/composables/orbActivity";
 import {
   controlLayout, optionLabelLines, optionStations, optionsFit, optionsFloor, starterLayout, stationBox, stepLabelFloor,

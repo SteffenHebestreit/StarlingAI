@@ -26,6 +26,7 @@
  * name and arguments. No surface of the assistant's gets this look, nor these buttons.
  */
 import { computed } from "vue";
+import { shownArgs } from "@/composables/approvalArgs";
 import { chatText } from "@/composables/chatText";
 import { toolLabel, type TurnLanguage } from "@/composables/turnText";
 import type { PendingApproval } from "@/composables/turnPrompts";
@@ -41,6 +42,6 @@ const props = defineProps<{
   language: TurnLanguage;
 }>();
 const emit = defineEmits<{ answer: [approved: boolean] }>();
-const args = computed(() => Object.entries(props.approval.args).map(([name, value]) =>
+const args = computed(() => Object.entries(shownArgs(props.approval.args, props.language)).map(([name, value]) =>
   [name, typeof value === "string" ? value : JSON.stringify(value, null, 2)] as const));
 </script>

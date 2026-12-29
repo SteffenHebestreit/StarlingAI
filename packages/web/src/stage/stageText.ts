@@ -18,6 +18,7 @@ export const stageText = {
   notConnected: (l: TurnLanguage) => pick(l, "not connected", "nicht verbunden"),
   signIn: (l: TurnLanguage) => pick(l, "Sign in on the dashboard first, then come back here.", "Melde dich zuerst im Dashboard an und komm dann hierher zurück."),
   toDashboard: (l: TurnLanguage) => pick(l, "To the dashboard", "Zum Dashboard"),
+  computers: (l: TurnLanguage) => pick(l, "Computers", "Rechner"),
   toChat: (l: TurnLanguage) => pick(l, "As a chat", "Als Chat"),
   greeting: (l: TurnLanguage) => pick(l, "What can I do for you?", "Was kann ich für dich tun?"),
   empty: (l: TurnLanguage) => pick(l, "What is worth looking at appears here.", "Hier erscheint, was sich anzuschauen lohnt."),

@@ -11,6 +11,7 @@
           <button type="button" class="st-link" :disabled="gateway.isLoading" @click="startAnew">{{ stageText.newConversation(lang) }}</button>
           <button type="button" class="st-link" :aria-expanded="transcriptOpen" @click="transcriptOpen = !transcriptOpen">{{ stageText.transcript(lang) }}</button>
         </template>
+        <RouterLink v-if="!needsSignIn && !auth.isViewer" to="/computers" class="st-link">{{ stageText.computers(lang) }}</RouterLink>
         <RouterLink to="/" class="st-link">{{ stageText.toChat(lang) }}</RouterLink>
         <button v-if="gateway.isLoading" type="button" class="st-button st-button--stop" :disabled="stopping" @click="stop">
           {{ stopping ? chatText.stopping(lang) : chatText.stop(lang) }}
@@ -193,12 +194,14 @@ import StageNotices from "@/stage/StageNotices.vue";
 import { stageText } from "@/stage/stageText";
 import SurfaceCard from "@/stage/SurfaceCard.vue";
 import WorkBoard from "@/stage/WorkBoard.vue";
+import { useAuthStore } from "@/stores/auth";
 import { useComputerStore } from "@/stores/computer";
 import { useGatewayStore } from "@/stores/gateway";
 import { useMultimodalStore } from "@/stores/multimodal";
 import "@/stage/stage.css";
 
 const gateway = useGatewayStore();
+const auth = useAuthStore();
 const computer = useComputerStore();
 const multimodal = useMultimodalStore();
 const lang = browserLanguage();
