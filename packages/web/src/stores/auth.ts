@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
-import { forgetKeptNews } from "@/companion/keptNews";
+import { computed, ref, watch } from "vue";
+import { forgetKeptNews, holderOf } from "@/companion/keptNews";
 import { gatewayRestBaseUrl, useGatewayStore } from "@/stores/gateway";
 import { useNotificationStore } from "@/stores/notifications";
 
@@ -58,6 +58,16 @@ export const useAuthStore = defineStore("auth", () => {
       refreshing.value = false;
     }
   }
+
+  // Whoever signs in next, here or in another tab, does not get what was told to the one before; somebody whose sign-in
+  // had only run out finds it as it was.
+  let holder = holderOf(gateway.token);
+  watch(() => gateway.token, (token) => {
+    if (!token) return;
+    const next = holderOf(token);
+    if (next !== holder) useNotificationStore().clear();
+    holder = next;
+  });
 
   function signOut(): void {
     gateway.disconnect();

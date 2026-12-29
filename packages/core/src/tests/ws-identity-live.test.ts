@@ -258,6 +258,22 @@ describe("a dashboard socket checks its caller before every message", () => {
     expect(watcher.ws.closed?.code).toBe(4401);
     watcher.conn.close();
   });
+
+  it("sends a notice only to an account that is still there, and closes the socket of one that is not", async () => {
+    configure({ enabled: true, users: [root.record, alice.record] });
+    const { publishNotification } = await import("../runtime/notifications.js");
+    const listening = await openSocket("alice", alice.claims);
+    expect((await listening.call("notifications.subscribe")).ok).toBe(true);
+    const told = () => listening.sent.filter((message) => message["type"] === "notification.event").length;
+    const own = { title: "Job completed", message: "m", owner: { userId: "alice", account: alice.id } };
+    publishNotification(own);
+    expect(told()).toBe(1);
+
+    withoutUser("alice");
+    publishNotification(own);
+    expect(told()).toBe(1);
+    expect(listening.ws.closed?.code).toBe(4401);
+  });
 });
 
 describe("routes that take their token from a query string or a cookie", () => {

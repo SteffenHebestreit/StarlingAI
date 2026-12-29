@@ -34,14 +34,16 @@ It brings along what the app needs for mouse, keyboard and windows (`xdotool`, `
 
 Once you have signed in, close the window. The app stays as an icon next to the clock, and the figure comes by itself when there is something:
 
-- **News**, such as a finished job or a question from another conversation. It does not take the keyboard from you. After a while it goes again; if you were away from the computer, it waits until you are back.
+- **News**, such as a finished job or a question from another conversation. It does not take the keyboard from you. After a while it goes again; if you were away from the computer, or had locked it, it waits until you are back. While you have the app's window before you, the window tells the news, and the figure brings only what you do not notice there.
 - **An answer** you asked it for, also when you have sent it away meanwhile. A table, a draft, an approval or a question comes as a card of its own.
 
-Everything beside the figure and its cards stays visible, and a click there goes to the program behind. What you have not seen yet is counted on the icon next to the clock. News are kept when the app or the computer starts anew.
+Everything beside the figure and its cards stays visible, and a click there goes to the program behind. What you have not seen yet is counted on the icon next to the clock. It is kept when the app or the computer starts anew.
 
 You call it with **Ctrl+Shift+F11**, with a click on the icon next to the clock, or by starting the app once more. Then you type, or talk to it if your StarlingAI has a speech service. Esc or the cross sends it away. You can drag the figure to where it is not in the way, on another display as well; it stays there. The arrows open the conversation in the window, where tables and long answers have more room.
 
-It listens and speaks only while you see it. Sending it away ends a talk and closes the microphone.
+It answers in the way you asked: silently when you typed, aloud when you spoke. The stage in the window does the same.
+
+It listens and speaks only while you see it, or while it has made room for the assistant's work on the screen: then the bar at the top says that the microphone is on. A talk ends, and the microphone closes, when you send the figure away or say nothing for 40 seconds; while you wait for an answer, after three minutes.
 
 After half an hour in which you neither wrote anything nor had the conversation before you, the next call begins a new one.
 

@@ -119,7 +119,7 @@ function invent() {
 }
 
 /** `before` is what the store holds when the page opens. */
-function setup(before: { messages?: Message[]; isLoading?: boolean } = {}, page: { notes?: boolean; heard?: Ref<boolean> } = {}) {
+function setup(before: { messages?: Message[]; isLoading?: boolean } = {}, page: { notes?: boolean; heard?: Ref<boolean>; noSwitch?: boolean } = {}) {
   const { gateway, calls } = invent();
   Object.assign(gateway, before);
   world.gateway = gateway;
@@ -191,7 +191,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function talking(page: { notes?: boolean; heard?: Ref<boolean> } = {}) {
+async function talking(page: { notes?: boolean; heard?: Ref<boolean>; noSwitch?: boolean } = {}) {
   const t = setup({}, page);
   await t.voice.toggleConversation();
   await t.pass();
@@ -1463,6 +1463,21 @@ it("records nothing after all when the page is left while the browser asks for t
   expect(t.voice.recording.value).toBe("idle");
 });
 
+it("has the voice ready from the moment replies are read aloud, and no longer than that", async () => {
+  const t = setup();
+  let warmed = 0;
+  t.gateway.warmSpeech = async () => { warmed += 1; return 0; };
+  t.voice.speakEnabled.value = false;
+  await t.pass(30 * 60_000);
+  expect(warmed).toBe(0);
+  t.voice.toggleSpeak(); await t.pass();
+  expect(warmed).toBeGreaterThan(0);
+  t.voice.toggleSpeak(); await t.pass();
+  const before = warmed;
+  await t.pass(30 * 60_000);
+  expect(warmed).toBe(before);
+});
+
 describe("a page that can be out of sight", () => {
   const LINE = "Ich vergleiche jetzt die drei Zelte.";
   const progress = async (t: World, ms = 30_000) => { t.gateway.liveProgress = { text: LINE, kind: "step" }; await t.pass(ms); };
@@ -1513,6 +1528,7 @@ describe("a page that can be out of sight", () => {
     await t.pass();
     world.heard.length = 0; world.tones.length = 0;
     await t.answer(PROSE);
+    await t.pass(2_500);
     heard.value = true;
     await t.pass(5_000);
     expect([world.heard, world.tones]).toEqual([[], []]);
@@ -1524,6 +1540,60 @@ describe("a page that can be out of sight", () => {
     allow();
     await begun;
     expect([world.mic!.closed, t.voice.conversation.value]).toEqual([true, false]);
+  });
+
+  it("reads the answer it comes back with, unless the page is left, or goes on with something else, before that", async () => {
+    const answered = async (meanwhile: (t: World) => void = () => {}) => {
+      const heard = ref(true);
+      const t = await talking({ heard });
+      await t.say("Wie wird das Wetter?");
+      heard.value = false;
+      await t.pass();
+      world.heard.length = 0;
+      await t.answer(PROSE);
+      await t.pass(500);
+      meanwhile(t);
+      heard.value = true;
+      await t.pass(5_000);
+      return world.heard.join(" ");
+    };
+    expect(await answered()).toBe(PROSE);
+    expect(await answered(() => { world.leave(); })).toBe("");
+    expect(await answered((t) => { t.gateway.currentSessionId = "s-2"; })).toBe("");
+    expect(await answered((t) => { t.voice.speakEnabled.value = false; })).toBe("");
+  });
+
+  it("without a switch for it answers in the way it was asked, and leaves the switch of the chat as it is", async () => {
+    const t = await talking({ noSwitch: true });
+    const type = async (words: string) => {
+      world.heard.length = 0; world.tones.length = 0;
+      t.gateway.messages.push({ id: `u-${words}`, role: "user", content: words }, { id: "streaming", role: "assistant", content: "", steps: [] });
+      t.gateway.isLoading = true;
+      await t.pass();
+    };
+    await type("Wie wird das Wetter?");
+    await t.answer(PROSE); await t.pass(1_000);
+    expect(world.heard.join(" "), "typed in the middle of a talk").toBe(PROSE);
+    world.heard.length = 0;
+    await t.say("Und am Abend?"); await t.voice.toggleConversation(); await t.pass();
+    expect([t.voice.conversation.value, t.voice.busy.value, t.voice.speakEnabled.value]).toEqual([false, true, false]);
+    await t.answer("Am Abend regnet es."); await t.pass(1_000);
+    expect(world.heard.at(-1), "spoken, the talk is over since").toBe("Am Abend regnet es.");
+    let arrives!: () => void;
+    t.deliverAfter(new Promise((resolve) => { arrives = resolve; }));
+    await t.voice.toggleConversation(); await t.pass();
+    await t.say("Und nachts?"); await t.voice.toggleConversation(); arrives(); await t.pass();
+    expect([t.voice.conversation.value, t.gateway.isLoading]).toEqual([false, true]);
+    await t.answer("Nachts friert es."); await t.pass(1_000);
+    expect(world.heard.at(-1), "over before the message had arrived").toBe("Nachts friert es.");
+    // On in the chat, long ago.
+    t.voice.speakEnabled.value = true;
+    await type("Und übermorgen?");
+    expect(t.voice.busy.value).toBe(false);
+    await progress(t);
+    await t.answer("Übermorgen schneit es."); await t.pass(5_000);
+    expect([world.heard, world.tones]).toEqual([[], []]);
+    world.leave();
   });
 
   it("sent away, it says not a word more about how far the turn is, but still asks and answers", async () => {

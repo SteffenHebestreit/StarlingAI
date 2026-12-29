@@ -1768,13 +1768,29 @@ export const useGatewayStore = defineStore("gateway", () => {
 
   async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers ?? {});
-    if (token.value) headers.set("Authorization", `Bearer ${token.value}`);
+    const signedInWith = token.value;
+    if (signedInWith) headers.set("Authorization", `Bearer ${signedInWith}`);
     const response = await fetch(`${restBaseUrl()}${path}`, {
       ...init,
       headers,
     });
+    if (response.status === 401 && signedInWith) void checkSignIn(signedInWith);
     if (!response.ok) throw await GatewayHttpError.fromResponse(response);
     return response;
+  }
+
+  /**
+   * A request was refused. A wrong password is refused with a 401 as well, so whether it is the sign-in that is over
+   * is asked for itself. The socket stays open then: it was let in while the sign-in was good, and hears of nothing.
+   */
+  async function checkSignIn(signedInWith: string): Promise<void> {
+    const answer = await fetch(`${restBaseUrl()}/api/auth/me`, { headers: { Authorization: `Bearer ${signedInWith}` } }).catch(() => undefined);
+    if (answer?.status !== 401 || token.value !== signedInWith) return;
+    // A turn that runs is picked up again with the next sign-in.
+    beginPendingTurnRecovery();
+    disconnect();
+    authFailed.value = true;
+    token.value = "";
   }
 
   function normalizeSwarmState(raw: unknown): SwarmState | null {

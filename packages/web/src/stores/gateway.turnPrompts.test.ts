@@ -804,6 +804,27 @@ describe("a connection that goes while something waits", () => {
     expect(messages).toEqual([expect.objectContaining({ sessionId: CHAT, message: "Mach weiter." })]);
   });
 
+  it.each([5_000, 5 * 60_000])("goes because the sign-in has run out: the turn is followed to its end once they have signed in again, %d ms later", async (later) => {
+    const { gateway, failures } = await ownTurn();
+    const refuse = (status: number) => { vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status, headers: { "content-type": "application/json" } }))); };
+    refuse(401);
+    await gateway.authorizedFetch("/api/multimodal/stt", { method: "POST" }).catch(() => undefined);
+    await settle();
+    expect([gateway.token, gateway.authFailed, gateway.connected, gateway.isLoading]).toEqual(["", true, false, true]);
+    await vi.advanceTimersByTimeAsync(later);
+    expect(sockets).toHaveLength(1);
+    refuse(200);
+    running = null;
+    tellsOfTurn = true;
+    done = [{ id: "a-1", role: "assistant", content: "Die Einladung ist raus.", timestamp: new Date(0).toISOString() }];
+    gateway.token = "signed-in-anew";
+    gateway.connect();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await settle();
+    expect([gateway.isLoading, gateway.messages.at(-1)?.content]).toEqual([false, "Die Einladung ist raus."]);
+    expect(failures()).toEqual([expect.stringContaining("Reconnecting")]);
+  });
+
   /** The person's own turn, when the connection has just come back over such a line. */
   async function backOverSlowLine(seconds: number) {
     const opened = await ownTurn();

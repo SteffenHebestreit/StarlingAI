@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { navigation, opening, originOf, pageOf, permitted } from "./navigation.mjs";
 import { overlap } from "./place.mjs";
+import { Undisturbed } from "./undisturbed.mjs";
 
 /** @typedef {ReturnType<typeof import("./texts.mjs").textsIn>} Say @typedef {import("./companion.mjs").Face} Face */
 
@@ -19,6 +20,8 @@ const SHOWN_AFTER_MS = 1_000;
 /** The bar stays this long after the last thing that was done, instead of flickering between two of them. */
 const BAR_STAYS_MS = 2_000;
 const BAR = { width: 700, height: 44 };
+/** With the microphone's sign in it. */
+const BAR_LISTENS = { width: 830, height: 44 };
 
 const ISOLATED = /** @type {const} */ ({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false });
 
@@ -49,11 +52,11 @@ export function guardSession(gatewaySession, { gateway, figureTells, inSight }) 
 /**
  * The rules of navigation.mjs for a window, and for every window it opens.
  * @param {Electron.WebContents} contents
- * @param {{ gateway: () => string | undefined, signsIn: boolean, say: Say, mayOpen: () => boolean, opened: (window: BrowserWindow) => void }} about
- *   mayOpen: whether it may open a window now. opened: told of each.
+ * @param {{ gateway: () => string | undefined, signsIn: boolean, say: Say, mayOpen: () => boolean, opened: (window: BrowserWindow) => void, mayLeave: (window: BrowserWindow | null) => boolean }} about
+ *   mayOpen: whether it may open a window now. opened: told of each. mayLeave: whether a page goes that has something unsaved.
  */
 function guardPage(contents, about) {
-  const { gateway, signsIn, say, mayOpen, opened } = about;
+  const { gateway, signsIn, say, mayOpen, opened, mayLeave } = about;
   /** @param {Electron.Event<{ url: string }>} event @param {boolean} redirect */
   const step = (event, redirect) => {
     const where = navigation({ from: contents.getURL(), to: event.url, gateway: gateway(), redirect, signsIn });
@@ -74,11 +77,9 @@ function guardPage(contents, about) {
     opened(window);
     guardPage(window.webContents, { ...about, signsIn: false });
   });
-  // A page with something that is not saved. Without an answer here, Electron would simply not leave it.
+  // Without an answer here, Electron would simply not leave the page.
   contents.on("will-prevent-unload", (event) => {
-    const window = BrowserWindow.fromWebContents(contents);
-    const question = { type: /** @type {const} */ ("question"), message: say("leaveQuestion"), detail: say("leaveDetail"), buttons: [say("leaveYes"), say("cancel")], defaultId: 1, cancelId: 1, noLink: true, title: "StarlingAI" };
-    if ((window ? dialog.showMessageBoxSync(window, question) : dialog.showMessageBoxSync(question)) === 0) event.preventDefault();
+    if (mayLeave(BrowserWindow.fromWebContents(contents))) event.preventDefault();
   });
   contents.on("context-menu", (_event, { isEditable, selectionText, linkURL, editFlags }) => {
     /** @type {Electron.MenuItemConstructorOptions[]} */
@@ -103,7 +104,7 @@ export class MainWindow {
   /** @type {BrowserWindow | null} */ #window = null;
   /** @type {NodeJS.Timeout | undefined} */ #retry;
   /** The windows its pages opened. @type {Set<BrowserWindow>} */ #opened = new Set();
-  #undisturbed = false;
+  #questions = new Undisturbed({ windows: () => this.#opened, onAsking: () => this.parts.onAsking() });
 
   /**
    * @param {object} parts
@@ -138,24 +139,30 @@ export class MainWindow {
 
   /** The app asks something of its own at the moment. */
   get asks() {
-    return this.#undisturbed;
+    return this.#questions.asks;
   }
 
-  /**
-   * A question of the app's own over this window: until it is answered, nothing of a page's lies over it.
-   * @template T @param {() => Promise<T>} question @returns {Promise<T>}
-   */
+  /** A question of the app's own, with nothing of a page's over it. @template T @param {() => Promise<T>} question @returns {Promise<T>} */
   async undisturbed(question) {
-    const away = [...this.#opened].filter((window) => window.isVisible());
-    this.#undisturbed = true;
-    for (const window of away) window.hide();
-    this.parts.onAsking();
+    const answered = this.#questions.begin();
     try {
       return await question();
     } finally {
-      this.#undisturbed = false;
-      for (const window of away) if (!window.isDestroyed()) window.showInactive();
-      this.parts.onAsking();
+      answered();
+    }
+  }
+
+  /** A page of this window, or one it opened, is to go, and something on it is not saved. @param {BrowserWindow | null} window */
+  #mayLeave(window) {
+    const { say } = this.parts;
+    const question = { type: /** @type {const} */ ("question"), message: say("leaveQuestion"), detail: say("leaveDetail"), buttons: [say("leaveYes"), say("cancel")], defaultId: 1, cancelId: 1, noLink: true, title: "StarlingAI" };
+    // The answer is needed at once, and until it is there nothing else is done in the app: room is made before.
+    const answered = this.#questions.begin(window);
+    try {
+      // With a window nobody sees, the question would not be seen either.
+      return (window?.isVisible() ? dialog.showMessageBoxSync(window, question) : dialog.showMessageBoxSync(question)) === 0;
+    } finally {
+      answered();
     }
   }
 
@@ -180,7 +187,7 @@ export class MainWindow {
     this.#window = window;
     const { webContents: contents } = window;
     guardPage(contents, {
-      gateway: this.parts.gateway, signsIn: true, say: this.parts.say, mayOpen: () => !this.#undisturbed,
+      gateway: this.parts.gateway, signsIn: true, say: this.parts.say, mayOpen: () => !this.asks, mayLeave: (each) => this.#mayLeave(each),
       opened: (each) => {
         this.#opened.add(each);
         each.once("closed", () => this.#opened.delete(each));
@@ -304,7 +311,8 @@ export class CompanionWindow {
     this.#window = window;
     window.setVisibleOnAllWorkspaces(true);
     const { webContents: contents } = window;
-    guardPage(contents, { gateway, signsIn: false, say, mayOpen: () => false, opened: () => undefined });
+    // Nobody would know what they are asked: there is nothing to be saved on it.
+    guardPage(contents, { gateway, signsIn: false, say, mayOpen: () => false, opened: () => undefined, mayLeave: () => true });
     const load = () => {
       clearTimeout(this.#retry);
       if (this.#window === window) window.loadURL(new URL(COMPANION_PATH, gateway()).href).catch(() => undefined);
@@ -315,12 +323,12 @@ export class CompanionWindow {
       clearTimeout(this.#retry);
       this.#retry = setTimeout(load, afterMs);
     };
-    // A page that is loaded has to say again who is signed in and what there is.
-    contents.on("did-start-navigation", ({ isMainFrame, isSameDocument, url }) => {
-      if (isMainFrame && !isSameDocument && this.#window === window && originOf(url)) onGone({ away: false });
-    });
     contents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => { if (isMainFrame && code !== -3) again(); });
-    contents.on("did-navigate", (_event, _url, status) => { if (status >= 500) again(); });
+    contents.on("did-navigate", (_event, url, status) => {
+      if (status >= 500) again();
+      // The new page has to say who is signed in and what there is. Only now the one before it says nothing any more.
+      else if (this.#window === window && originOf(url)) onGone({ away: false });
+    });
     // An older gateway shows its chat instead: not in a window nobody sees.
     contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
       if (!isMainFrame || originOf(url) === undefined || new URL(url).pathname === COMPANION_PATH) return;
@@ -458,7 +466,8 @@ export class Bar {
     const window = this.#window ??= this.#create();
     window.webContents.send("state", state);
     const { x, y, width } = this.display().workArea;
-    window.setBounds({ x: Math.round(x + (width - BAR.width) / 2), y: y + 8, ...BAR });
+    const size = state.listens ? BAR_LISTENS : BAR;
+    window.setBounds({ x: Math.round(x + (width - size.width) / 2), y: y + 8, ...size });
     if (!window.isVisible()) window.showInactive();
     window.moveTop();
   }

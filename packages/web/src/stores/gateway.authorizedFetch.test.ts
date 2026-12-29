@@ -62,6 +62,56 @@ describe("gateway.authorizedFetch", () => {
     expect(gateway.restBaseUrl()).toBe("https://gw.example:8443");
   });
 
+  describe("that is refused", () => {
+    /** `whose`: what the gateway says to the question whose sign-in this is. */
+    async function refused(whose: () => Response) {
+      const gateway = useGatewayStore();
+      Object.assign(gateway, { token: "t0k", wsUrl: "wss://gw.example/ws", connected: true });
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, init });
+        return url.endsWith("/api/auth/me") ? whose() : json(401, { error: "Unauthorized" });
+      }));
+      const error = await gateway.authorizedFetch("/api/multimodal/stt", { method: "POST" }).then(() => null, (err: unknown) => err);
+      expect(error, "whoever asked still hears of it").toMatchObject({ status: 401, message: "Unauthorized" });
+      for (let step = 0; step < 20; step += 1) await Promise.resolve();
+      return { signedIn: gateway.token, connected: gateway.connected, signInAgain: gateway.authFailed };
+    }
+
+    it("with a sign-in that is over, ends the connection as well, which was let in while it was good", async () => {
+      expect(await refused(() => json(401, { error: "Unauthorized" }))).toEqual({ signedIn: "", connected: false, signInAgain: true });
+      expect(calls.map(({ url }) => url)).toEqual(["https://gw.example/api/multimodal/stt", "https://gw.example/api/auth/me"]);
+      expect(new Headers(calls[1]?.init?.headers).get("Authorization")).toBe("Bearer t0k");
+    });
+
+    it("for a reason of its own, a wrong password for example, or while the gateway cannot say, changes nothing", async () => {
+      const asBefore = { signedIn: "t0k", connected: true, signInAgain: false };
+      expect(await refused(() => json(200, { username: "mira", role: "operator" }))).toEqual(asBefore);
+      expect(await refused(() => json(503, {}))).toEqual(asBefore);
+      expect(await refused(() => { throw new TypeError("fetch failed"); })).toEqual(asBefore);
+    });
+
+    it("asks nothing where nobody has signed in, or when it is refused for something else", async () => {
+      const gateway = useGatewayStore();
+      Object.assign(gateway, { token: "", wsUrl: "wss://gw.example/ws", connected: true });
+      next = () => json(401, { error: "Unauthorized" });
+      await gateway.authorizedFetch("/api/anything").catch(() => undefined);
+      gateway.token = "t0k";
+      for (const answer of [() => json(403, {}), () => text(404, "Not Found"), () => json(500, {}), () => json(200, {})]) {
+        next = answer;
+        await gateway.authorizedFetch("/api/anything").catch(() => undefined);
+      }
+      expect(calls.map(({ url }) => url)).toEqual(Array(5).fill("https://gw.example/api/anything"));
+      expect([gateway.connected, gateway.authFailed]).toEqual([true, false]);
+    });
+
+    it("does not end the sign-in that has taken the place of its own meanwhile", async () => {
+      expect(await refused(() => {
+        useGatewayStore().token = "signed-in-anew";
+        return json(401, {});
+      })).toEqual({ signedIn: "signed-in-anew", connected: true, signInAgain: false });
+    });
+  });
+
   it("asks for speech that can be played while it is made, and gives a whole clip where only that comes", async () => {
     const gateway = useGatewayStore();
     const abort = new AbortController();

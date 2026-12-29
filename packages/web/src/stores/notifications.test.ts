@@ -1,8 +1,31 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { useNotificationStore } from "./notifications";
 
 beforeEach(() => setActivePinia(createPinia()));
+
+describe("the system's own notices", () => {
+  const shown: string[] = [];
+  const allow = (permission: NotificationPermission): void => {
+    const Notice = class { static readonly permission = permission; onclick = null; constructor(title: string) { shown.push(title); } close() {} };
+    vi.stubGlobal("Notification", Notice);
+    vi.stubGlobal("window", { Notification: Notice, focus() {} });
+  };
+  beforeEach(() => { shown.length = 0; vi.stubGlobal("document", { visibilityState: "hidden" }); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("come as the browser allows them at that moment, not as it did when the page was loaded", () => {
+    allow("denied");
+    const store = useNotificationStore();
+    store.pushServerNotification({ title: "eins", message: "fertig" });
+    allow("granted");
+    store.pushServerNotification({ title: "zwei", message: "fertig" });
+    allow("denied");
+    store.pushServerNotification({ title: "drei", message: "fertig" });
+    expect([shown, store.permission]).toEqual([["zwei"], "denied"]);
+    store.clear();
+  });
+});
 
 describe("notification actions", () => {
   it("keeps a toast's own button with it", () => {

@@ -104,6 +104,8 @@ const MAX_SUMMARIES = 16;
 const QUESTION = "question";
 /** The lines that tell what became of something the person said. */
 const OF_THEIR_WORDS: ReadonlySet<PhraseKind> = new Set(["understood", "approved", "refused", "onScreen", "notTaken"]);
+/** The figure on the desktop comes with the answer, and is in sight a moment after that. */
+const COMES_MS = 2_000;
 /** As many of the microphone's levels in a row as start an utterance over the voice (vad.ts startMs, some 43 ms each). */
 const ECHO_LEVELS = 3;
 
@@ -119,6 +121,8 @@ export interface UseVoiceOptions {
   notes?: boolean;
   /** Whether the person has the page before them. The figure on the desktop may be hidden: it says nothing then, and its microphone is closed. */
   heard?: Readonly<Ref<boolean>>;
+  /** The page has no switch for reading aloud: it answers in the way it was asked, typed or spoken. */
+  noSwitch?: boolean;
 }
 
 function errorText(error: unknown): string {
@@ -133,6 +137,9 @@ export function useVoice(options: UseVoiceOptions) {
   const speechUpdates = useStorage<SpeechUpdates>("sai_speech_updates", "voice");
   const sttLanguage = useStorage<SttLanguage>("sai_stt_language", "auto");
   const conversation = ref(false);
+  /** What was asked last was spoken. */
+  const spokenTo = ref(false);
+  const readsAloud = computed(() => conversation.value || (options.noSwitch ? spokenTo.value : speakEnabled.value));
   const phase = ref<VoicePhase>("off");
   const activity = shallowRef<SpeechActivity | null>(null);
   const preparingReply = ref(false);
@@ -144,7 +151,7 @@ export function useVoice(options: UseVoiceOptions) {
   const answerDue = ref(false);
   /** Somebody speaks, or will as soon as the running turn has ended: a reload would cut that off. */
   const busy = computed(() => conversation.value || recording.value !== "idle" || activity.value !== null || preparingReply.value
-    || (speakEnabled.value && answerDue.value));
+    || (readsAloud.value && answerDue.value));
 
   const phrases = new PhraseBook();
   const player = new SpeechPlayer({
@@ -207,7 +214,7 @@ export function useVoice(options: UseVoiceOptions) {
   let spokenMessage: SpokenMessage | null = null;
 
   const heard = () => options.heard?.value ?? true;
-  const audible = () => heard() && (speakEnabled.value || conversation.value);
+  const audible = () => heard() && readsAloud.value;
 
   function tone(kind: Earcon): void {
     if (audible() && speechUpdates.value !== "off") playEarcon(kind);
@@ -604,11 +611,25 @@ export function useVoice(options: UseVoiceOptions) {
   function onTurnStart(): void {
     turn = turnRecord(spokenMessage);
     answerDue.value = true;
+    if (!spokenMessage && !conversation.value) spokenTo.value = false;
     spokenMessage = null;
     // A new request: whatever was still being said belongs to the last one.
     stopSpeaking();
     tone("start");
     followTurn();
+  }
+
+  /** Waits a moment for the page to come into sight. */
+  function comesIntoSight(): Promise<void> {
+    return new Promise((resolve) => {
+      const done = (): void => {
+        window.clearTimeout(timer);
+        stop();
+        resolve();
+      };
+      const timer = window.setTimeout(done, COMES_MS);
+      const stop = watch(heard, done);
+    });
   }
 
   async function onTurnEnd(): Promise<void> {
@@ -617,7 +638,7 @@ export function useVoice(options: UseVoiceOptions) {
     turn = null;
     player.stop("progress");
     player.stop("ack");
-    if (!ended || ended.sessionId !== gateway.currentSessionId || !audible()) return;
+    if (!ended || ended.sessionId !== gateway.currentSessionId || !readsAloud.value) return;
     const answeredAt = Date.now();
     const result = () => turnOutcome(gateway.messages, ended.previousAssistantId);
     // The person is speaking: the answer waits, and what they say decides whether they still want it.
@@ -625,6 +646,7 @@ export function useVoice(options: UseVoiceOptions) {
     dropReply();
     const abort = new AbortController();
     replyAbort = abort;
+    if (!heard()) await comesIntoSight();
     if (!await floorIsFree(abort, () => result().kind === "answer")) return;
     if (turn || ended.sessionId !== gateway.currentSessionId || !audible()) return;
     const outcome = result();
@@ -884,7 +906,8 @@ export function useVoice(options: UseVoiceOptions) {
       return;
     }
     conversation.value = true;
-    speakEnabled.value = true;
+    spokenTo.value = true;
+    if (!options.noSwitch) speakEnabled.value = true;
     readAgainIfUnheard();
     followTurn();
     screen.keep();
@@ -953,7 +976,7 @@ export function useVoice(options: UseVoiceOptions) {
     }
   }
 
-  watch([speakEnabled, conversation, heard, options.ttsAvailable], () => {
+  watch([readsAloud, heard, options.ttsAvailable], () => {
     const on = audible() && options.ttsAvailable.value;
     if (on && warmTimer === null) {
       void warm();

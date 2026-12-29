@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import { nextTick } from "vue";
 import { useAuthStore } from "./auth";
 import { useGatewayStore } from "./gateway";
 import { useNotificationStore } from "./notifications";
@@ -19,4 +20,21 @@ it("signing out leaves nothing of theirs in the corner for whoever signs in next
   expect(notifications.items).toEqual([]);
   expect(forgotten).toContain("sai_companion");
   expect(useGatewayStore().token).toBe("");
+});
+
+it("what stands in the corner goes when somebody else signs in, and stays for somebody whose sign-in had only run out", async () => {
+  const signIn = async (sub: string, turn = 1) => { gateway.token = sub && `head.${btoa(JSON.stringify({ sub, iat: turn }))}.signature`; await nextTick(); };
+  const gateway = useGatewayStore();
+  const notifications = useNotificationStore();
+  await signIn("mira");
+  useAuthStore();
+  notifications.pushServerNotification({ title: "Job failed", message: "Der Wochenbericht ist nicht fertig geworden.", sticky: true });
+  await signIn("mira", 2); await signIn(""); await signIn("mira", 3);
+  expect(notifications.items).toHaveLength(1);
+  await signIn(""); await signIn("jonas");
+  expect(notifications.items).toEqual([]);
+  // Switched from one to the other, without a sign-out between.
+  notifications.pushServerNotification({ title: "Job failed", message: "Die Liste fehlt.", sticky: true });
+  await signIn("mira");
+  expect(notifications.items).toEqual([]);
 });

@@ -79,6 +79,8 @@ export const useNotificationStore = defineStore("notifications", () => {
   }
 
   function notifyBrowser(item: BrowserNotificationItem): void {
+    // It can change while the page is open: the desktop app gives it when its figure is switched off.
+    syncPermission();
     if (!supported.value || permission.value !== "granted") return;
     if (typeof document !== "undefined" && document.visibilityState === "visible") return;
 

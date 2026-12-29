@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ballOutline, isHere, isOver, outlineOf, placeOutline, readingMs, timeGoesBy, toRead, within } from "./companionModel";
+import { ballOutline, isHere, outlineOf, placeOutline, readingMs, timeGoesBy, toRead, within } from "./companionModel";
 
 describe("the figure on the desktop is there", () => {
   const none = new Set<string>();
@@ -25,28 +25,45 @@ describe("the figure on the desktop is there", () => {
 });
 
 describe("what is to be read", () => {
-  /** What becomes of it, a second at a time: before somebody (+), nobody (-), who knows (?), or not on show ( ). */
+  /** What becomes of it, a second at a time: somebody uses the computer (+), or nothing is touched (.), it is locked (L), nobody can say (?), or it is not on show ( ). */
   const after = (seconds: string, takes = 10_000) => {
     const item = toRead(takes);
-    for (const second of seconds) timeGoesBy(item, 1_000, { onShow: second !== " ", there: second === "?" ? undefined : second === "+" });
-    return { seen: item.seen, over: isOver(item) };
+    let unused = 0;
+    for (const second of seconds) {
+      unused = second === "+" ? 0 : unused + 1_000;
+      timeGoesBy(item, 1_000, { onShow: second !== " ", unused: second === "?" ? undefined : second === "L" ? Infinity : unused });
+    }
+    return { seen: item.seen, over: item.over };
   };
 
   it("is seen after half its time before somebody, and goes after all of it", () => {
     expect(after("++++")).toEqual({ seen: false, over: false });
     expect(after("+++++")).toEqual({ seen: true, over: false });
-    expect(after("+++++ - ?-")).toEqual({ seen: true, over: true });
+    expect(after("+++++ L ?.")).toEqual({ seen: true, over: true });
+  });
+
+  it("is not seen by somebody who left as it came, or a little before", () => {
+    for (const left of ["", "+", "++++"]) expect(after(left + ".".repeat(300)), left).toEqual({ seen: false, over: false });
+    expect(after("L".repeat(300))).toEqual({ seen: false, over: false });
+  });
+
+  it("is seen by somebody who only reads, as soon as they touch something, and leaves them a moment then", () => {
+    expect(after("+" + ".".repeat(12))).toEqual({ seen: false, over: false });
+    expect(after("+" + ".".repeat(12) + "+")).toEqual({ seen: true, over: false });
+    expect(after("+" + ".".repeat(12) + "+....")).toEqual({ seen: true, over: false });
+    expect(after("+" + ".".repeat(12) + "+.....")).toEqual({ seen: true, over: true });
+    // Away for longer than that, they had not been reading.
+    expect(after("+" + ".".repeat(40) + "++++")).toEqual({ seen: false, over: false });
   });
 
   it("waits for somebody, and begins anew when it was cut short", () => {
-    expect(after("-".repeat(60))).toEqual({ seen: false, over: false });
-    expect(after("++++ ++++-++++")).toEqual({ seen: false, over: false });
+    expect(after("++++ ++++L++++")).toEqual({ seen: false, over: false });
     expect(after("????????? ?????????")).toEqual({ seen: false, over: false });
   });
 
   it("goes after its time before nobody knows whom, and is not seen by that", () => {
     expect(after("?".repeat(10))).toEqual({ seen: false, over: true });
-    expect(after("?".repeat(10) + "  --")).toEqual({ seen: false, over: true });
+    expect(after("?".repeat(10) + "  LL")).toEqual({ seen: false, over: true });
     // On show once more, before somebody this time.
     expect(after("?".repeat(10) + " ++++")).toEqual({ seen: false, over: true });
     expect(after("?".repeat(10) + " +++++")).toEqual({ seen: true, over: true });

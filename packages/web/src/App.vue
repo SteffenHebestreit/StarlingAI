@@ -400,7 +400,7 @@
               </div>
               <button
                 class="rounded-full border border-white/10 px-2 py-0.5 text-[11px] text-gray-400 transition hover:border-white/20 hover:text-gray-200"
-                @click="notifications.dismiss(item.id)"
+                @click="takeDown(item)"
               >
                 Dismiss
               </button>
@@ -522,6 +522,7 @@ import { extensionNavEntries, extensionShellComponents } from "@/extensions/regi
 import ExtensionShellHost from "@/extensions/ExtensionShellHost";
 import { useModelPresetStore } from "@/stores/modelPreset";
 import { useNotificationStore, type BrowserNotificationItem, type NotificationLevel } from "@/stores/notifications";
+import { onDashboard, useToldHere } from "@/companion/told";
 import LoginModal from "@/components/LoginModal.vue";
 import { readSsoReturn } from "@/composables/ssoReturn";
 import { loginModalState } from "@/composables/loginModal";
@@ -981,9 +982,11 @@ function notificationDotClass(level: NotificationLevel): string {
   }
 }
 
+const { takeDown } = useToldHere(() => onDashboard(notifications.items, gateway, bareLayout.value));
+
 /** A toast's own button: the toast goes, and its action runs. */
 function runNotificationAction(item: BrowserNotificationItem): void {
-  notifications.dismiss(item.id);
+  takeDown(item);
   item.action?.run();
 }
 
@@ -993,7 +996,7 @@ async function openConversation(item: BrowserNotificationItem): Promise<void> {
   if (!sessionId) return;
   // Not one that took its place meanwhile.
   const dismiss = (): void => {
-    if (notifications.items.find(({ id }) => id === item.id) === item) notifications.dismiss(item.id);
+    if (notifications.items.find(({ id }) => id === item.id) === item) takeDown(item);
   };
   try {
     if (gateway.currentSessionId !== sessionId) await gateway.switchSession(sessionId);

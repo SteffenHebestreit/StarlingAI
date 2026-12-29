@@ -25,9 +25,9 @@ export interface CompanionBridge {
   moved(): void;
   /** The window with the whole stage, on this conversation, or with another page of the dashboard. */
   open(where: { session?: string; path?: string }): void;
-  /** What the icon next to the clock says. */
-  tell(state: { signedIn: boolean; unread: number }): void;
-  /** Seconds since somebody last used this computer; null where the desktop does not tell. */
+  /** What the icon next to the clock says; and whether it listens, which the bar says while the figure has made room. */
+  tell(state: { signedIn: boolean; unread: number; listens: boolean }): void;
+  /** Seconds since somebody last used this computer: Infinity while it is locked, null where the desktop does not tell. */
   idle(): Promise<number | null>;
   /** What the app tells: somebody called, by hand or by the wake word; they sent it away; which edge of the screen is near;
    *  what the person sees of it. */
@@ -53,5 +53,5 @@ export interface DesktopBridge {
 }
 
 export function desktopBridge(): DesktopBridge | undefined {
-  return (window as unknown as { starlingDesktop?: DesktopBridge }).starlingDesktop;
+  return (globalThis as unknown as { starlingDesktop?: DesktopBridge }).starlingDesktop;
 }

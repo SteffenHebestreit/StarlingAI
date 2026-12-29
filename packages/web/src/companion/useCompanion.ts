@@ -3,7 +3,7 @@
  * and the conversation that is held with it. The app says what the person sees of it (desktop/bridge.ts).
  *
  * What it has to tell, news or the answer to what was asked here, waits until somebody has had the time to
- * read it, and is counted next to the clock till then.
+ * read it, and is counted next to the clock till then. The app's window tells the same news (told.ts).
  */
 import { computed, nextTick, ref, shallowReactive, watch } from "vue";
 import { appUpdatePending, applyAppUpdate, holdAppUpdate } from "../composables/appUpdate";
@@ -13,25 +13,35 @@ import { stageText } from "../stage/stageText";
 import { useStage } from "../stage/useStage";
 import { useNotificationStore, type BrowserNotificationItem } from "../stores/notifications";
 import {
-  CALL_WAITS_MS, CALLED_MS, CONVERSATION_MS, ELSEWHERE_MS, isHere, isOver, LATELY_MS, NEWS_MS, NOBODY_THERE_S, readingMs, SHOWN_NEWS, timeGoesBy, toRead,
+  CALL_WAITS_MS, CALLED_MS, CONVERSATION_MS, ELSEWHERE_MS, isHere, LATELY_MS, NEWS_MS, readingMs, SHOWN_NEWS, timeGoesBy, toRead, WINDOW_TELLS_MS,
   type Reason, type ToRead,
 } from "./companionModel";
-import { accountOf, keepNews, keptNews } from "./keptNews";
+import { accountOf, ANSWER, holderOf, keepNews, keptNews } from "./keptNews";
+import { joinTold, matterOf, PROMPT, questionsOf } from "./told";
 
 const KEPT_NEWS = 20;
-/** A talk that nobody goes on with ends: the microphone is not left open. */
+/** As many as the window can have told before this page hears of them. */
+const KEPT_TOLD = 200;
+/** A talk nobody goes on with ends, whatever else the figure is there for: the microphone is not left open. */
 const TALK_MS = 40_000;
+/** They wait for what they have asked for. */
+const TALK_WAITS_MS = 180_000;
+/** Somebody speaks, or is spoken to. */
+const IN_WORDS: ReadonlySet<string> = new Set(["hearing", "transcribing", "speaking"]);
 const TYPED_MS = 120_000;
 /** The store gives up a connection after some attempts, until somebody looks at the page. Nobody looks at a figure that does not come. */
 const RETRY_MS = 30_000;
-/** What the store calls the notice of a card (stores/gateway.ts promptNotice). */
-const PROMPT = "prompt:";
 /** What somebody does with it: sent away, it is over, and nothing to be remembered. */
 const THEIR_DOING: ReadonlySet<string> = new Set(["talk", "typed", "called", "over"]);
 
 export interface News extends BrowserNotificationItem, ToRead { from: number }
 const newsKey = ({ id, createdAt }: Pick<BrowserNotificationItem, "id" | "createdAt">): string => `news:${id}:${createdAt}`;
-const noAnswer = () => ({ key: "", ...toRead(0), seen: true });
+interface Answer extends ToRead {
+  key: string;
+  /** What is kept of it, in case this page is gone before somebody comes. */
+  notice?: BrowserNotificationItem;
+}
+const noAnswer = (): Answer => ({ key: "", ...toRead(0), seen: true, over: true });
 const later = (one: string | undefined, other: string): string => (one && Date.parse(one) >= Date.parse(other) ? one : other);
 
 export function useCompanion({ bridge, focusField, startOver = () => window.location.reload() }: {
@@ -45,7 +55,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   /** They know that it is there: only then does it speak and listen. */
   const inSight = computed(() => sight.value === "shown" || sight.value === "aside");
   const stage = useStage({ beginAtOnce: false, heard: inSight, onSend: () => { begunHere.value = true; saidAt.value = Date.now(); noteSeen(); } });
-  const { gateway, voice, lang, now, needsSignIn, scene, caption, imageSettings, draft, startAnew, talking, phase, activity, canTalk } = stage;
+  const { gateway, voice, lang, now, needsSignIn, scene, caption, imageSettings, draft, startAnew, talking, phase, activity, canTalk, lookForSpeech } = stage;
 
   // ── Coming and going ────────────────────────────────────────────────────────
   /** A turn runs that was asked for here. One that another page began in this conversation is that page's to tell. */
@@ -53,7 +63,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   const turns = ref(0);
   /** Until its answer is here, too: a turn often ends together with the last thing it was there for. */
   const running = ref(false);
-  const answer = ref<ToRead & { key: string }>(noAnswer());
+  const answer = ref<Answer>(noAnswer());
   /** When somebody last had the conversation before them. */
   const readAt = ref(0);
   const news = ref<News[]>([]);
@@ -61,6 +71,8 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   const composing = ref(!bridge);
   /** What they called it for is still to be done: the app has yet to show it, or the gateway to answer. */
   const calledFor = ref<{ by: "hand" | "word"; at: number }>();
+  /** Called by voice, it could not listen. */
+  const deaf = ref(false);
   const touchedAt = ref(0);
   const saidAt = ref(0);
   const typedAt = ref(0);
@@ -70,19 +82,28 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   /** When each question was first seen here. */
   const askedAt = shallowReactive(new Map<string, number>());
 
-  const waiting = computed(() => [...gateway.waitsForMe, ...gateway.sessionUserInputs.map(({ inputId }) => inputId)]);
+  const waiting = computed(() => questionsOf(gateway));
   watch(waiting, (ids) => {
     for (const id of askedAt.keys()) if (!ids.includes(id)) askedAt.delete(id);
     for (const id of ids) if (!askedAt.has(id)) askedAt.set(id, Date.now());
   }, { immediate: true });
 
+  /** What somebody has had before them in the app's window, and when. */
+  const toldThere = shallowReactive(new Map<string, number>());
+  /** The window has some time for what it tells as well. Noticed there by then, it is its matter; the rest comes with the figure, beside it. */
+  const inWindow = (matter: string | undefined, from: number): boolean => matter !== undefined && (toldThere.get(matter) ?? now.value) < from + WINDOW_TELLS_MS;
+  const talkEnds = computed(() => talkedAt.value + (phase.value === "thinking" ? TALK_WAITS_MS : TALK_MS));
+
   const reasons = computed<Reason[]>(() => [
-    ...waiting.value.map((id) => ({ key: `waits:${id}`, ...(begunHere.value ? {} : { from: (askedAt.get(id) ?? now.value) + ELSEWHERE_MS, inWindow: true }) })),
-    ...news.value.filter((item) => !isOver(item)).map((item) => ({ key: newsKey(item), from: item.from, inWindow: true })),
+    ...waiting.value.map((id) => {
+      const from = (askedAt.get(id) ?? now.value) + ELSEWHERE_MS;
+      return { key: `waits:${id}`, ...(begunHere.value ? {} : { from, inWindow: inWindow(PROMPT + id, from) }) };
+    }),
+    ...news.value.filter(({ over }) => !over).map((item) => ({ key: newsKey(item), from: item.from, inWindow: item.shown === 0 && inWindow(matterOf(item), item.from) })),
     ...(running.value && begunHere.value ? [{ key: `turn:${turns.value}` }] : []),
-    ...(isOver(answer.value) ? [] : [{ key: answer.value.key }]),
+    ...(answer.value.over ? [] : [{ key: answer.value.key }]),
     ...(activity.value && begunHere.value ? [{ key: `voice:${turns.value}` }] : []),
-    ...(talking.value ? [{ key: "talk", until: talkedAt.value + TALK_MS }] : []),
+    ...(talking.value ? [{ key: "talk", until: talkEnds.value }] : []),
     { key: "typed", until: draft.value.trim() ? typedAt.value + TYPED_MS : 0 },
     { key: "called", until: touchedAt.value + CALLED_MS },
     ...(over.value ? [{ key: "over" }] : []),
@@ -90,8 +111,6 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   const here = computed(() => !bridge || isHere(reasons.value, putAway, now.value));
   const besideWindow = computed(() => isHere(reasons.value.filter(({ inWindow }) => !inWindow), putAway, now.value));
   const shown = computed(() => sight.value === "shown");
-  /** News are told by the app's window as well, when that is what they have before them. */
-  const newsTold = computed(() => shown.value || sight.value === "window");
 
   /** They use it. */
   function touch(): void {
@@ -100,7 +119,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     noteSeen();
   }
   function putAwayNow(): void {
-    if (shown.value) noteSeen();
+    noteSeen();
     for (const { key } of reasons.value) if (!THEIR_DOING.has(key)) putAway.add(key);
     // Nor does it come back to say how far the turn is.
     putAway.add(`voice:${turns.value}`);
@@ -108,7 +127,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     [touchedAt.value, typedAt.value, talkedAt.value, over.value, calledFor.value] = [0, 0, 0, false, undefined];
   }
   watch(draft, () => { typedAt.value = Date.now(); });
-  watch([phase, activity, () => gateway.isLoading], () => { talkedAt.value = Date.now(); });
+  watch([talking, phase, activity, () => gateway.isLoading], () => { talkedAt.value = Date.now(); });
   watch(() => gateway.isLoading, (loading) => {
     running.value = loading;
     if (loading) {
@@ -117,8 +136,15 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
       return;
     }
     if (!begunHere.value) return;
+    const { caption: said } = scene.value;
     const beside = surfaces.value.reduce((sum, { text, rows }) => sum + (text?.length ?? (rows?.length ?? 0) * 30), 0);
-    answer.value = { key: `answer:${turns.value}`, ...toRead(readingMs(scene.value.caption.length + beside)), seen: !scene.value.caption && surfaces.value.length === 0 };
+    const { currentSessionId: sessionId } = gateway;
+    answer.value = {
+      key: `answer:${turns.value}`, ...toRead(readingMs(said.length + beside)), seen: !said && surfaces.value.length === 0,
+      ...(sessionId ? { notice: {
+        id: ANSWER + sessionId, title: stageText.answerCame(lang), message: said || stageText.somethingToSee(lang), level: "info", createdAt: new Date().toISOString(), source: "local", sessionId, targetPath: "/",
+      } } : {}),
+    };
     // Back with it, it may stay for as long as it reads it out.
     putAway.delete(`voice:${turns.value}`);
   });
@@ -132,6 +158,8 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     touchedAt.value = Date.now();
     composing.value = true;
     calledFor.value = { by, at: Date.now() };
+    deaf.value = false;
+    lookForSpeech();
     if (gateway.token && !gateway.connected && !gateway.connecting && !gateway.accessDenied) gateway.connect();
   }
   watch([calledFor, shown, inSight, () => gateway.connected, canTalk, now], async () => {
@@ -144,6 +172,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
       focusField();
     } else if (called?.by === "word" && Date.now() - called.at > CALL_WAITS_MS) {
       calledFor.value = undefined;
+      deaf.value = !canTalk.value;
     } else if (called?.by === "word" && inSight.value && gateway.connected && canTalk.value) {
       calledFor.value = undefined;
       if (!talking.value) await voice.toggleConversation();
@@ -170,7 +199,8 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     if (inTalk.value && (scene.value.asked || scene.value.caption)) return caption.value;
     if (composing.value && !gateway.connected) return gateway.connecting ? stageText.comesOnline(lang) : stageText.offline(lang);
     if (talking.value) return stageText.listening(lang);
-    return composing.value ? stageText.greeting(lang) : "";
+    if (!composing.value) return "";
+    return deaf.value && !canTalk.value ? stageText.cannotListen(lang) : stageText.greeting(lang);
   });
 
   async function changeDraft(surface: StageSurface): Promise<void> {
@@ -207,9 +237,8 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   ]);
 
   // ── Whose it is ─────────────────────────────────────────────────────────────
-  const holderOf = (token: string): string => accountOf(token) ?? token;
   /** Whose news and conversation are on this page. */
-  let holder = gateway.token && holderOf(gateway.token);
+  let holder = holderOf(gateway.token);
   /** Somebody else has signed in, and the page begins anew for them. */
   const another = ref(false);
   /** The gateway's time up to which every notice has arrived here. */
@@ -219,7 +248,10 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     if (!account) return;
     const kept = keptNews(account);
     since.value = kept.since;
-    for (const notice of [...kept.news].reverse()) notifications.pushServerNotification(notice);
+    for (const notice of [...kept.news].reverse()) {
+      if (notice.id?.startsWith(ANSWER)) notifications.pushLocalNotification(notice);
+      else notifications.pushServerNotification(notice);
+    }
   }
   recall();
   if (bridge) gateway.catchUpOnNotices({ since: () => since.value, until: (time) => { since.value = later(since.value, time); } });
@@ -245,29 +277,47 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
 
   // ── News ────────────────────────────────────────────────────────────────────
   /** Those on show: the newest that have not had their time yet, then the others. */
-  const newsShown = computed(() => [...news.value].sort((one, other) => Number(isOver(one)) - Number(isOver(other))).slice(0, SHOWN_NEWS));
+  const newsShown = computed(() => [...news.value].sort((one, other) => Number(one.over) - Number(other.over)).slice(0, SHOWN_NEWS));
   const unseen = computed(() => news.value.filter(({ seen }) => !seen));
   const onCard = computed(() => waiting.value.map((id) => PROMPT + id));
+  const isQuestion = ({ id }: BrowserNotificationItem): boolean => id.startsWith(PROMPT);
   let known = new Set<string>();
   // The store takes a notice down after some seconds, seen or not. Here it waits for somebody to be there.
   watch(() => notifications.items, (items) => {
     for (const { source, createdAt } of items) if (source === "server") since.value = later(since.value, createdAt);
     const told = items.filter(({ id }) => !onCard.value.includes(id));
-    const come = told.filter((item) => !known.has(newsKey(item))).map((item): News => (
-      { ...item, ...toRead(NEWS_MS), from: Date.now() + (item.id.startsWith(PROMPT) ? ELSEWHERE_MS : 0) }));
+    const come = told.filter((item) => !known.has(newsKey(item)) && (isQuestion(item) || !toldThere.has(matterOf(item) ?? ""))).map((item): News => (
+      { ...item, ...toRead(NEWS_MS), from: Date.now() + (isQuestion(item) ? ELSEWHERE_MS : 0) }));
     known = new Set(told.map(newsKey));
     // A question is over when its notice is. The same matter told anew takes the place of what was said before.
-    const kept = news.value.filter(({ id }) => !come.some((item) => item.id === id) && (!id.startsWith(PROMPT) || told.some((item) => item.id === id)));
+    const kept = news.value.filter((item) => !come.some(({ id }) => item.id === id) && (!isQuestion(item) || told.some(({ id }) => item.id === id)));
     if (come.length > 0 || kept.length !== news.value.length) news.value = [...come, ...kept].slice(0, KEPT_NEWS);
   }, { immediate: true });
-  watch([unseen, since], () => {
+  const keptAnswer = computed(() => (answer.value.seen || !answer.value.notice ? [] : [answer.value.notice]));
+  watch([unseen, since, keptAnswer], () => {
     const account = bridge && accountOf(gateway.token);
-    if (account) keepNews(account, { since: since.value, news: unseen.value });
+    // Somebody else may have signed in: these are not theirs.
+    if (account && account === holder) keepNews(account, { since: since.value, news: [...keptAnswer.value, ...unseen.value] });
   });
 
-  function drop(item: BrowserNotificationItem): void {
+  function remove(item: BrowserNotificationItem): void {
     news.value = news.value.filter(({ id }) => id !== item.id);
     notifications.dismiss(item.id);
+  }
+  const tellWindow = bridge && joinTold(({ matter, done }) => {
+    toldThere.set(matter, Date.now());
+    if (toldThere.size > KEPT_TOLD) toldThere.delete(toldThere.keys().next().value!);
+    const item = news.value.find((one) => matterOf(one) === matter);
+    if (!item || (isQuestion(item) && !done)) return;
+    // What stands here by now stays for its time: they may be reading it.
+    if (item.shown > 0 && !done) item.seen = true;
+    else remove(item);
+  });
+  /** Somebody has dealt with it here, and need not once more in the window. */
+  function drop(item: BrowserNotificationItem): void {
+    remove(item);
+    const matter = matterOf(item);
+    if (matter) tellWindow?.({ matter, done: true });
   }
   /** Read, and done with: the click on it is no wish to talk. */
   function dismiss(item: BrowserNotificationItem): void {
@@ -297,16 +347,17 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   // ── Read or not ─────────────────────────────────────────────────────────────
   /** They deal with it: what is on show is seen, and stays for as long as it takes to read. */
   function noteSeen(): void {
+    if (!shown.value) return;
     if (!answer.value.seen) readAt.value = Date.now();
-    for (const item of [...newsShown.value, answer.value]) if (!item.seen) Object.assign(item, { seen: true, shown: 0 });
+    for (const item of [...newsShown.value, answer.value]) if (!item.seen) Object.assign(item, { seen: true, shown: 0, over: false });
   }
-  /** Whether somebody is before the screen; undefined when nobody can tell. */
-  async function somebodyThere(): Promise<boolean | undefined> {
+  /** So long nobody has used this computer; undefined when nobody can tell. */
+  async function unusedFor(): Promise<number | undefined> {
     const lately = (at: number): boolean => Date.now() - at < LATELY_MS;
-    if (!bridge || (talking.value && lately(saidAt.value))) return true;
+    if (!bridge || (talking.value && lately(saidAt.value))) return 0;
     const idle = await bridge.idle().catch(() => null);
-    if (idle === null) return lately(Math.max(touchedAt.value, saidAt.value)) || undefined;
-    return idle <= NOBODY_THERE_S;
+    if (idle === null) return lately(Math.max(touchedAt.value, saidAt.value)) ? 0 : undefined;
+    return idle * 1_000;
   }
   let before = Date.now();
   let triedAt = before;
@@ -320,22 +371,23 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
       triedAt = time;
       gateway.connect();
     }
+    if (activity.value || IN_WORDS.has(phase.value)) talkedAt.value = time;
+    else if (talking.value && time >= talkEnds.value) voice.hush();
     if (looking) return;
-    const onShow = new Set<ToRead>([...(newsTold.value ? newsShown.value : []), ...(shown.value && inTalk.value ? [answer.value] : [])]);
-    const open = [...news.value, answer.value].filter((item) => !item.seen || !isOver(item));
+    const onShow = new Set<ToRead>(shown.value ? [...newsShown.value, ...(inTalk.value ? [answer.value] : [])] : []);
+    const open = [...news.value, answer.value].filter((item) => !item.seen || !item.over);
     looking = true;
-    const there = open.some((item) => onShow.has(item)) && await somebodyThere();
+    const unused = open.some((item) => onShow.has(item)) ? await unusedFor() : undefined;
     looking = false;
-    for (const item of open) timeGoesBy(item, ms, { onShow: onShow.has(item), there });
+    for (const item of open) timeGoesBy(item, ms, { onShow: onShow.has(item), unused });
     if (onShow.has(answer.value)) readAt.value = time;
     // Those that are read make room for the next.
-    if (news.value.length > SHOWN_NEWS && news.value.some((item) => item.seen && isOver(item))) news.value = news.value.filter((item) => !item.seen || !isOver(item));
+    if (news.value.length > SHOWN_NEWS && news.value.some(({ seen, over }) => seen && over)) news.value = news.value.filter(({ seen, over }) => !seen || !over);
   });
 
-  const unread = computed(() => (newsTold.value ? 0 : unseen.value.length + waiting.value.length) + (shown.value || answer.value.seen ? 0 : 1));
-  watch(() => ({ signedIn: !needsSignIn.value && !another.value, unread: unread.value }), (state, last) => {
-    if (state.signedIn !== last?.signedIn || state.unread !== last.unread) bridge?.tell(state);
-  }, { immediate: true });
+  // While the window is in front, it has its time to tell them.
+  const unread = computed(() => (shown.value || sight.value === "window" ? 0 : unseen.value.length + waiting.value.length) + (shown.value || answer.value.seen ? 0 : 1));
+  watch([() => !needsSignIn.value && !another.value, unread, talking], ([signedIn, count, listens]) => bridge?.tell({ signedIn, unread: count, listens }), { immediate: true });
 
   watch([here, besideWindow], ([there, own], [wasThere]) => {
     bridge?.show(there, own);

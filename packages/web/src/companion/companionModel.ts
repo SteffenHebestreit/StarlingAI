@@ -13,7 +13,7 @@ export interface Reason {
   from?: number;
   /** Until this time; without one, for as long as the reason is given. */
   until?: number;
-  /** The app's window tells it as well: for this alone it does not come beside that. */
+  /** The app's window tells it: for this alone it does not come beside that. */
   inWindow?: boolean;
 }
 
@@ -30,23 +30,28 @@ export interface ToRead {
   /** Of that, so long before somebody. */
   looked: number;
   seen: boolean;
+  /** It has had its time. Where nobody can tell whether it was seen, it goes then all the same, and is counted on. */
+  over: boolean;
 }
-export const toRead = (takes: number): ToRead => ({ takes, shown: 0, looked: 0, seen: false });
+export const toRead = (takes: number): ToRead => ({ takes, shown: 0, looked: 0, seen: false, over: false });
 
-/** It has had its time. What nobody is known to have seen goes then too, and is counted on. */
-export const isOver = ({ takes, shown }: Pick<ToRead, "takes" | "shown">): boolean => shown >= takes;
-
-/** `ms` go by. `there`: whether somebody is before the screen; undefined where the desktop does not tell. */
-export function timeGoesBy(item: ToRead, ms: number, { onShow, there }: { onShow: boolean; there: boolean | undefined }): void {
-  if (!item.seen && (!onShow || there === false)) {
+/** `ms` go by. `unused`: so long nobody has used the computer; undefined where the desktop does not tell. */
+export function timeGoesBy(item: ToRead, ms: number, { onShow, unused }: { onShow: boolean; unused: number | undefined }): void {
+  if (!item.seen && (!onShow || (unused ?? 0) > NOBODY_THERE_MS)) {
     // Before nobody, or cut short: its time begins anew.
-    if (!isOver(item)) item.shown = 0;
+    item.shown = 0;
     item.looked = 0;
     return;
   }
   item.shown += ms;
-  if (there) item.looked += ms;
-  if (item.looked >= item.takes / 2) item.seen = true;
+  if (!item.seen && unused !== undefined) {
+    item.looked += ms;
+    // Up to when they last touched something they were there. Who has just left has not seen what came then.
+    item.seen = item.looked - unused >= item.takes / 2;
+    // The hand may be on its way to it.
+    if (item.seen) item.shown = Math.min(item.shown, item.takes - STAYS_MS);
+  }
+  if (item.shown >= item.takes && (item.seen || unused === undefined)) item.over = true;
 }
 
 /** It stays this long after the person called it or touched it last. */
@@ -57,8 +62,12 @@ export const NEWS_MS = 25_000;
 export const SHOWN_NEWS = 3;
 /** A question of a conversation that is held elsewhere, in a browser for example: whoever sits before it answers it there. */
 export const ELSEWHERE_MS = 15_000;
-/** So long without a key or the mouse, nobody has seen what came. */
-export const NOBODY_THERE_S = 30;
+/** So long the app's window, in front, has to tell it. What nobody has noticed there comes with the figure after all. */
+export const WINDOW_TELLS_MS = 15_000;
+/** So long without a key or the mouse, nobody is there. */
+export const NOBODY_THERE_MS = 30_000;
+/** What is known to be seen stays for this long at least. */
+const STAYS_MS = 5_000;
 /** Who did something here so lately is there, also where the desktop does not tell, or when they only spoke. */
 export const LATELY_MS = 60_000;
 /** Called by the wake word, it listens as soon as it can. Later than this, an open microphone would come as a surprise. */

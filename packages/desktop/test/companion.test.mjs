@@ -9,7 +9,8 @@ import { Companion } from "../src/companion.mjs";
 import { pageOf, permitted } from "../src/navigation.mjs";
 import { figureIn, middleOf, overlap, standAt } from "../src/place.mjs";
 import { SignInNotice } from "../src/signin.mjs";
-import { figureHere, onWayland } from "../src/wayland.mjs";
+import { Undisturbed } from "../src/undisturbed.mjs";
+import { figureHere, onWayland, unusedFor } from "../src/wayland.mjs";
 
 /** @typedef {import("../src/companion.mjs").CompanionEvent} CompanionEvent @typedef {import("../src/computer.mjs").Area} Area */
 
@@ -74,6 +75,7 @@ function companion({ kept, zoom = 1, readyMs = 20, signedIn = true } = {}) {
   if (signedIn) {
     it.forPage.tell({ signedIn: true, unread: 0 });
     calls.length = 0;
+    told.length = 0;
   }
   return { it, calls, told, about, seen, sights };
 }
@@ -123,7 +125,7 @@ describe("the figure on the desktop", () => {
     assert.equal(await it.call("hand"), false, "no page within the time");
     it.forPage.tell({ signedIn: false, unread: 0 });
     assert.equal(await it.call("hand"), false);
-    assert.deepEqual(told, []);
+    assert.ok(!told.some(({ type }) => type === "called"));
     it.gone({ away: false });
     const called = it.call("hand");
     // Loaded once more meanwhile, it is still waited for.
@@ -152,7 +154,6 @@ describe("the figure on the desktop", () => {
     for (const what of /** @type {const} */ (["quiet", "inFront"])) {
       const { it, about, seen, sights } = companion();
       about[what] = true;
-      it.forPage.tell({ signedIn: true, unread: 2 });
       it.forPage.show({ here: true });
       assert.deepEqual(seen(), []);
       // The window shows the same news. What was held back, nobody has seen.
@@ -240,9 +241,10 @@ describe("the figure on the desktop", () => {
   it("goes when nobody is signed in any more", () => {
     const { it, seen, calls } = companion();
     it.forPage.show({ here: true });
-    calls.length = 0;
+    seen();
     it.forPage.tell({ signedIn: false, unread: 0 });
-    assert.deepEqual(calls.splice(0).filter((call) => typeof call === "string"), ["hide", "state"]);
+    assert.ok(calls.includes("state"));
+    assert.deepEqual(seen(), ["hide"]);
     assert.equal(it.signedIn, false);
     it.forPage.tell({ signedIn: true, unread: 0 });
     assert.deepEqual(seen(), ["show"]);
@@ -294,6 +296,29 @@ describe("the figure on the desktop", () => {
     assert.equal(it.inSight, true, "the bar tells of the work: who talks with it goes on");
     it.forPage.show({ here: false });
     assert.equal(it.inSight, false);
+  });
+
+  it("says that it listens where nobody sees it: while it has made room, and as soon as it does", async () => {
+    const { it, calls } = companion();
+    const changed = () => calls.splice(0).includes("state");
+    it.forPage.show({ here: true });
+    it.forPage.tell({ signedIn: true, unread: 0, listens: true });
+    assert.equal(it.listensUnseen, false, "one sees it");
+    changed();
+    const room = it.makeRoom();
+    assert.deepEqual([it.listensUnseen, changed()], [true, true]);
+    await room;
+    for (const listens of [false, "yes", undefined]) {
+      it.forPage.tell({ signedIn: true, unread: 0, listens });
+      assert.deepEqual([it.listensUnseen, changed()], [false, true]);
+    }
+    it.forPage.tell({ signedIn: true, unread: 0, listens: true });
+    assert.equal(it.listensUnseen, true);
+    changed();
+    it.needed();
+    assert.deepEqual([it.listensUnseen, changed()], [false, true]);
+    it.update();
+    assert.equal(changed(), false, "nothing is new");
   });
 
   it("is gone from the picture before the work goes on", async () => {
@@ -386,6 +411,10 @@ describe("the figure on the desktop", () => {
     assert.deepEqual(seen(), [], "not before it is known who is signed in");
     it.forPage.tell({ signedIn: true, unread: 0 });
     assert.deepEqual(sights(), ["shown", "hidden", "shown"]);
+    // Loaded anew while it is there, a page knows nothing of that.
+    it.forPage.tell({ signedIn: true, unread: 0 });
+    it.forPage.show({ here: true });
+    assert.deepEqual(sights(), ["shown", "hidden", "shown", "shown"]);
     await it.call("hand");
     it.gone({ away: false });
     seen();
@@ -393,6 +422,49 @@ describe("the figure on the desktop", () => {
     it.forPage.tell({ signedIn: true, unread: 0 });
     it.forPage.show({ here: true });
     assert.deepEqual(seen(), [], "the call is over with the page it was for");
+  });
+});
+
+describe("a question of the app's own", () => {
+  /** @param {{ visible?: boolean }} [how] */
+  function opened({ visible = true } = {}) {
+    const window = {
+      visible, gone: false, active: 0,
+      isVisible: () => window.visible, isDestroyed: () => window.gone, hide: () => { window.visible = false; },
+      showInactive: () => { assert.ok(!window.gone); window.visible = true; window.active += 1; },
+    };
+    return window;
+  }
+
+  it("has nothing of a page over it until it is answered, except the window it is about", () => {
+    const [over, about, minimised] = [opened(), opened(), opened({ visible: false })];
+    const asked = /** @type {boolean[][]} */ ([]);
+    const questions = new Undisturbed({ windows: () => [over, about, minimised], onAsking: () => asked.push([questions.asks, over.visible]) });
+    assert.equal(questions.asks, false);
+    const answered = questions.begin(about);
+    assert.deepEqual([over.visible, about.visible], [false, true]);
+    answered();
+    assert.deepEqual([over.visible, about.visible, minimised.visible, minimised.active, questions.asks], [true, true, false, 0, false]);
+    assert.deepEqual(asked, [[true, false], [false, true]], "the figure is told before and after");
+  });
+
+  it("stays alone while another one comes and goes", () => {
+    const [one, two] = [opened(), opened()];
+    const questions = new Undisturbed({ windows: () => [one, two], onAsking: () => undefined });
+    const first = questions.begin();
+    const second = questions.begin();
+    second();
+    assert.deepEqual([questions.asks, one.visible, two.visible], [true, false, false]);
+    // Its page has closed it meanwhile.
+    two.gone = true;
+    first();
+    assert.deepEqual([questions.asks, one.visible, two.visible], [false, true, false]);
+    questions.begin()();
+    assert.equal(one.active, 2);
+    // Put away by the person since: it was not hidden for a question.
+    one.visible = false;
+    questions.begin()();
+    assert.equal(one.visible, false);
   });
 });
 
@@ -457,6 +529,16 @@ describe("what the figure needs of the desktop", () => {
     assert.equal(figureHere([], { platform: "linux", env: { XDG_SESSION_TYPE: "x11", DISPLAY: ":0" } }), "possible");
     assert.equal(figureHere([], { platform: "win32", env: {} }), "possible");
     assert.deepEqual([onWayland(wayland), onWayland({ ...wayland, platform: "win32" })], [true, false]);
+  });
+
+  it("somebody is there while they use the computer, and nobody behind a lock screen or where it cannot be told", () => {
+    let locked = false;
+    const monitor = { getSystemIdleTime: () => 7, getSystemIdleState: () => (locked ? /** @type {const} */ ("locked") : "active") };
+    const windows = { platform: "win32", env: {} };
+    assert.equal(unusedFor(monitor, windows), 7);
+    locked = true;
+    assert.equal(unusedFor(monitor, windows), Infinity);
+    assert.equal(unusedFor(monitor, { platform: "linux", env: { XDG_SESSION_TYPE: "wayland" } }), null);
   });
 
   it("the window it opens shows the gateway's own pages only", () => {

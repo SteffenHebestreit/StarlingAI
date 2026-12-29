@@ -1,10 +1,13 @@
 /**
  * What the figure on the desktop keeps over a reload, a restart of the computer and the end of a sign-in: the notices
- * nobody has seen, and up to when it knows of the others. The gateway tells the rest from there (`notifications.subscribe`).
+ * and the answer nobody has seen, and up to when it knows of the other notices. The gateway tells the rest from there
+ * (`notifications.subscribe`).
  */
 import type { BrowserNotificationItem, NotificationInput } from "../stores/notifications";
 
 const KEY = "sai_companion";
+/** An answer nobody has seen is a notice of its conversation once the page it stood on is gone. */
+export const ANSWER = "answer:";
 
 export interface KeptNews {
   /** The time of the gateway up to which every notice has arrived here. */
@@ -22,6 +25,9 @@ export function accountOf(token: string): string | undefined {
   }
 }
 
+/** The one person behind it, or the key itself, which names nobody. */
+export const holderOf = (token: string): string => accountOf(token) ?? token;
+
 /** What was kept for this account; nothing of anybody else's. */
 export function keptNews(account: string): KeptNews {
   try {
@@ -33,7 +39,7 @@ export function keptNews(account: string): KeptNews {
 
 export function keepNews(account: string, { since, news }: { since: string | undefined; news: readonly BrowserNotificationItem[] }): void {
   // Of the page's own ones, a button leads to something that is gone with the page.
-  const kept = news.filter(({ source }) => source === "server").map(({ id, title, message, level, createdAt, category, sessionId, jobId, targetPath, sticky }) => (
+  const kept = news.filter(({ id, source }) => source === "server" || id.startsWith(ANSWER)).map(({ id, title, message, level, createdAt, category, sessionId, jobId, targetPath, sticky }) => (
     { id, title, message, level, createdAt, category, sessionId, jobId, targetPath, sticky }));
   try { localStorage.setItem(KEY, JSON.stringify({ of: account, since, news: kept })); } catch { /* kept for as long as the page is open, then */ }
 }

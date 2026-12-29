@@ -22,6 +22,9 @@ import { useComputerStore } from "@/stores/computer";
 import { useGatewayStore } from "@/stores/gateway";
 import { useMultimodalStore } from "@/stores/multimodal";
 
+/** The speech service can come up after the gateway, or go and come back: it is looked for again this often while it is not there. */
+const SPEECH_AGAIN_MS = 60_000;
+
 export interface StageOptions {
   /** Called with each message on its way out. */
   onSend?: () => void;
@@ -53,6 +56,13 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
     if (beginAtOnce && !gateway.currentSessionId && gateway.mayCall("session.create")) await gateway.createSession().catch(() => undefined);
     await multimodal.fetch();
   }, { immediate: true });
+  let lookedAt = Date.now();
+  function lookForSpeech(): void {
+    lookedAt = Date.now();
+    const { status } = multimodal;
+    if (gateway.connected && (!status || [status.stt, status.tts].some(({ ok, disabled }) => !ok && !disabled))) void multimodal.fetch();
+  }
+  watch(now, (time) => { if (time - lookedAt >= SPEECH_AGAIN_MS) lookForSpeech(); });
 
   const live = computed(() => gateway.messages.find(({ id }) => id === STREAMING_ID));
   const scene = computed(() => stageScene(gateway.messages, sanitizeAssistantMessageContent(gateway.streamingText, live.value?.toolCalls)));
@@ -172,7 +182,7 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
 
   // ── The voice ───────────────────────────────────────────────────────────────
   const ttsAvailable = computed(() => Boolean(multimodal.status?.tts.ok));
-  const voice = useVoice({ ttsAvailable, recordSilenceMs: ref(4_000), appendToComposer: addToDraft, submit: send, notes: true, ...(heard ? { heard } : {}) });
+  const voice = useVoice({ ttsAvailable, recordSilenceMs: ref(4_000), appendToComposer: addToDraft, submit: send, notes: true, noSwitch: true, ...(heard ? { heard } : {}) });
   const { conversation: talking, phase, activity, notice: voiceNotice, approvalBySpeech } = voice;
   const canTalk = computed(() => Boolean(multimodal.status?.stt.ok)
     && typeof navigator.mediaDevices?.getUserMedia === "function"
@@ -194,6 +204,6 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
     gateway, voice, lang, now, needsSignIn, scene, caption, said, unread, work, screenId,
     waitsForPerson, left, approvalReady, approve, questionReady, answerText, answerQuestion, imageSettings,
     draft, note, send, submit, sendDraft, stopping, stop, startAnew,
-    talking, phase, activity, canTalk, voiceNotice, approvalBySpeech, voiceLabel, figure,
+    talking, phase, activity, canTalk, lookForSpeech, voiceNotice, approvalBySpeech, voiceLabel, figure,
   };
 }

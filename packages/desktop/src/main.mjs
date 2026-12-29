@@ -29,7 +29,7 @@ import { DisplayScreen } from "./screen.mjs";
 import { Settings } from "./settings.mjs";
 import { SignInNotice } from "./signin.mjs";
 import { ALL_TEXTS, languageOf, textsIn } from "./texts.mjs";
-import { figureHere, onWayland, X11_ARGUMENT } from "./wayland.mjs";
+import { figureHere, onWayland, unusedFor, X11_ARGUMENT } from "./wayland.mjs";
 import { Bar, CompanionWindow, guardSession, MainWindow, SettingsWindow } from "./windows.mjs";
 
 /**
@@ -197,6 +197,7 @@ function start({ settings, log, treatedAsSecure }) {
     openWindow: (at) => mainWindow.open({ at }),
     onState: () => {
       signInNotice.update(companion.signedIn);
+      tellBar();
       refresh();
     },
   });
@@ -238,23 +239,29 @@ function start({ settings, log, treatedAsSecure }) {
     makeRoom: async () => { await Promise.all([companion.makeRoom(), aside.makeRoom()]); },
     own: () => ({ ownPids: new Set([process.pid, ...app.getAppMetrics().map(({ pid }) => pid)]), ownTitles: ["StarlingAI", settings.values.product ?? ""] }),
   });
-  computer.on("activity", () => {
+  /** What is done here just now; nothing, after a stop. */
+  const doneHere = () => {
     const { onScreen, commands } = computer.activity;
-    if (!onScreen) {
+    return settings.values.stopped || (!onScreen && commands.length === 0) ? undefined : { command: commands.at(-1)?.split("\n")[0] };
+  };
+  function tellBar() {
+    const done = doneHere();
+    if (!done) return;
+    bar.show({
+      language, what: done.command === undefined ? say("barScreen") : `${say("barCommand")}: ${done.command}`,
+      listens: companion.listensUnseen ? say("barListens") : "",
+      stop: stopKey ? say("barStopKey") : say("barStop"),
+    });
+  }
+  computer.on("activity", () => {
+    if (!computer.activity.onScreen) {
       aside.done();
       companion.done();
     }
-    const { stopped } = settings.values;
-    if (stopped || (!onScreen && commands.length === 0)) {
-      bar.hide(() => globalShortcut.unregister(STOP_KEY), { now: stopped });
-    } else {
+    if (doneHere()) {
       stopKey = mayHaveKeys && (globalShortcut.isRegistered(STOP_KEY) || globalShortcut.register(STOP_KEY, stopAll));
-      const command = commands.at(-1)?.split("\n")[0];
-      bar.show({
-        language, what: command === undefined ? say("barScreen") : `${say("barCommand")}: ${command}`,
-        stop: stopKey ? say("barStopKey") : say("barStop"),
-      });
-    }
+      tellBar();
+    } else bar.hide(() => globalShortcut.unregister(STOP_KEY), { now: settings.values.stopped });
     refresh();
   });
   computer.on("changed", () => {
@@ -346,8 +353,7 @@ function start({ settings, log, treatedAsSecure }) {
   });
   ipcMain.handle("companion", (event, action, value) => {
     if (!ofGateway(event) || !companionWindow.shows(event.sender)) throw new Error("Not for this page.");
-    // Through X11, a Wayland desktop counts only what is typed into programs of the old kind: nobody can say, then.
-    if (action === "idle") return onWayland() ? null : powerMonitor.getSystemIdleTime();
+    if (action === "idle") return unusedFor(powerMonitor);
     if (!Object.hasOwn(companion.forPage, action)) throw new Error("Not for this page.");
     return companion.forPage[action](value);
   });

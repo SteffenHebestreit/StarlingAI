@@ -504,7 +504,15 @@ describe("the wiring", () => {
     const app = source("../App.vue");
     expect(app).toMatch(/v-if="item\.action"[\s\S]{0,300}@click="runNotificationAction\(item\)"[\s\S]{0,80}\{\{ item\.action\.label \}\}/);
     const handler = app.slice(app.indexOf("function runNotificationAction("));
-    expect(handler.slice(0, handler.indexOf("\n}"))).toMatch(/notifications\.dismiss\(item\.id\);\s*item\.action\?\.run\(\);/);
+    expect(handler.slice(0, handler.indexOf("\n}"))).toMatch(/takeDown\(item\);\s*item\.action\?\.run\(\);/);
+  });
+
+  it("App.vue tells the figure on the desktop what they have had before them on the dashboard, and what they take down there", () => {
+    const app = source("../App.vue");
+    expect(app).toMatch(/const \{ takeDown \} = useToldHere\(\(\) => onDashboard\(notifications\.items, gateway, bareLayout\.value\)\);/);
+    expect(app).toMatch(/@click="takeDown\(item\)"/);
+    // By the hand of the person no other way: the figure would come with it again.
+    expect(app).not.toMatch(/notifications\.dismiss\(/);
   });
 
   it("App.vue leaves a notice up until its chat was opened, and takes down no other one in its place", () => {
@@ -512,8 +520,8 @@ describe("the wiring", () => {
     const app = source("../App.vue");
     const opening = app.slice(app.indexOf("async function openConversation("));
     const code = opening.slice(0, opening.indexOf("\n}"));
-    expect(code.match(/notifications\.dismiss/g)).toHaveLength(1);
-    expect(code).toMatch(/if \(notifications\.items\.find\(\(\{ id \}\) => id === item\.id\) === item\) notifications\.dismiss\(item\.id\);/);
+    expect(code.match(/takeDown/g)).toHaveLength(1);
+    expect(code).toMatch(/if \(notifications\.items\.find\(\(\{ id \}\) => id === item\.id\) === item\) takeDown\(item\);/);
     expect(code).toMatch(/const failure = await router\.push\(\{ path: "\/" \}\);\s*(?:\/\/[^\n]*\s*)?if \(!isNavigationFailure\(failure, NavigationFailureType\.aborted\)\) dismiss\(\);/);
     expect(code).toMatch(/\} catch \{\s*dismiss\(\);/);
   });

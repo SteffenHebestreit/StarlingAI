@@ -41,7 +41,7 @@ export class Companion {
   #visible = false;
   /** What the page was told last. @type {Sight} */ #told = "hidden";
   /** Shown before this, it gets the keyboard. */ #keyboardUntil = 0;
-  /** @type {{ signedIn: boolean, unread: number } | undefined} undefined before the page is there */ #state;
+  /** @type {{ signedIn: boolean, unread: number, listens: boolean } | undefined} undefined before the page is there */ #state;
   /** The gateway has no such page, or does not answer. */ #away = false;
   /** @type {Set<() => void>} */ #waiting = new Set();
   /** @type {import("./place.mjs").Side} */ #side = "right";
@@ -59,7 +59,7 @@ export class Companion {
    * @param {() => boolean} parts.quiet the person does not want to be disturbed
    * @param {() => boolean} parts.windowInFront they have the app's window before them, which tells the same
    * @param {(where: Where) => void} parts.openWindow
-   * @param {() => void} parts.onState
+   * @param {() => void} parts.onState what one can ask it here is something else now
    * @param {number} [parts.readyMs] @param {number} [parts.goneMs]
    */
   constructor({ face, areaAt, inTheWay, covers, kept, keep, quiet, windowInFront, openWindow, onState, readyMs = READY_MS, goneMs = GONE_MS }) {
@@ -90,6 +90,11 @@ export class Companion {
   /** The person sees that it is there, or the bar that says what it works on: only then may its page listen. */
   get inSight() {
     return this.#told === "shown" || this.#told === "aside";
+  }
+
+  /** The talk with it goes on while it has made room: the bar says so. */
+  get listensUnseen() {
+    return this.#told === "aside" && this.#state?.listens === true;
   }
 
   /** Bring it here. @param {"hand" | "word"} by @returns {Promise<boolean>} false: it cannot come. Nobody is signed in, its page is not there, or its place is taken */
@@ -140,8 +145,8 @@ export class Companion {
     this.update();
   }
 
-  /** Something it depends on has changed. */
-  update() {
+  /** Something it depends on has changed. @param {{ tellAnyway?: boolean }} [how] tellAnyway: the page may not know yet what it is told here */
+  update({ tellAnyway = false } = {}) {
     if (this.#wanted && !this.#visible) this.#stand(this.kept());
     const sight = this.#sight();
     const visible = sight === "shown";
@@ -150,8 +155,10 @@ export class Companion {
     if (!visible && this.#visible) this.face.hide();
     if (visible) this.#keyboardUntil = 0;
     this.#visible = visible;
-    if (sight !== this.#told) this.face.tell({ type: "sight", sight });
+    const before = this.#told;
     this.#told = sight;
+    if (tellAnyway || sight !== before) this.face.tell({ type: "sight", sight });
+    if (sight !== before) this.onState();
   }
 
   /** @returns {Sight} */
@@ -234,10 +241,11 @@ export class Companion {
     open: ({ session, path } = {}) => this.openWindow({
       ...(typeof session === "string" ? { session } : {}), ...(typeof path === "string" ? { path } : {}),
     }),
-    tell: ({ signedIn, unread } = {}) => {
-      this.#state = { signedIn: signedIn === true, unread: Number.isSafeInteger(unread) && unread > 0 ? unread : 0 };
+    tell: ({ signedIn, unread, listens } = {}) => {
+      this.#state = { signedIn: signedIn === true, unread: Number.isSafeInteger(unread) && unread > 0 ? unread : 0, listens: listens === true };
       for (const done of [...this.#waiting]) done();
-      this.update();
+      // With this a page begins: what the one before it was told, it does not know.
+      this.update({ tellAnyway: true });
       this.onState();
     },
   };

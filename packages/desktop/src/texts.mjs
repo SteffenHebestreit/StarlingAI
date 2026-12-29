@@ -28,6 +28,7 @@ const TEXTS = {
     // The bar while something is done here.
     barScreen: "The AI assistant is working on this screen",
     barCommand: "The AI assistant is running a command",
+    barListens: "Microphone on",
     barStop: "Stop",
     barStopKey: "Stop (Ctrl+Shift+F12)",
     stoppedShort: "Stopped",
@@ -154,6 +155,7 @@ const TEXTS = {
     settingsTitle: "StarlingAI – dieser Rechner",
     barScreen: "Die KI-Assistenz arbeitet an diesem Bildschirm",
     barCommand: "Die KI-Assistenz führt einen Befehl aus",
+    barListens: "Mikrofon an",
     barStop: "Anhalten",
     barStopKey: "Anhalten (Strg+Umschalt+F12)",
     stoppedShort: "Angehalten",
