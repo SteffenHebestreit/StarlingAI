@@ -1,0 +1,116 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'" />
+    <title>StarlingAI</title>
+    <link rel="stylesheet" href="own.css" />
+  </head>
+  <body>
+    <main hidden>
+      <header class="top">
+        <img src="logo.svg" alt="" />
+        <div class="grow">
+          <p class="label" data-text="thisComputer"></p>
+          <h1 id="who"></h1>
+        </div>
+        <p id="state" class="pill" role="status"></p>
+      </header>
+      <p id="trouble" class="notice" role="status" hidden></p>
+      <section id="stopped" class="notice" hidden>
+        <p class="grow" data-text="stopped"></p>
+        <button type="button" class="first" id="allow" data-text="allowAgain"></button>
+      </section>
+
+      <section id="address" class="card">
+        <div class="head">
+          <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c3 3 3.6 6 3.6 9S15 18 12 21c-3-3-3.6-6-3.6-9S9 6 12 3z" /></svg></span>
+          <div class="grow">
+            <h2 data-text="addressTitle"></h2>
+            <p class="address" id="gateway"></p>
+          </div>
+          <span class="line" id="chosen" hidden>
+            <button type="button" id="change" data-text="addressChange"></button>
+            <button type="button" class="first" id="open" data-text="openShort"></button>
+          </span>
+        </div>
+        <div class="body" id="choosing">
+          <form id="choose">
+            <label class="field"><span class="label" data-text="addressLabel"></span>
+              <input type="text" id="typed" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="https://starling.example.org" /></label>
+            <p class="error" id="choose-error" role="alert" hidden></p>
+            <div class="line"><button type="submit" class="first" data-text="addressYes"></button><button type="button" id="keep" data-text="linkNo" hidden></button></div>
+          </form>
+        </div>
+        <div class="body" id="open-network" hidden><p class="warn" data-text="openNetwork"></p></div>
+      </section>
+
+      <section id="linking" class="card" hidden>
+        <div class="head">
+          <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7L11.8 7.2M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5" /></svg></span>
+          <div class="grow">
+            <h2 data-text="linkTitle"></h2>
+            <p class="quiet" data-text="linkHint"></p>
+          </div>
+        </div>
+        <div class="body">
+          <form id="link">
+            <label class="field"><span class="label" data-text="codeLabel"></span><input type="text" id="code" autocomplete="off" spellcheck="false" maxlength="40" /></label>
+            <label class="field"><span class="label" data-text="nameLabel"></span><input type="text" id="name" autocomplete="off" maxlength="60" /></label>
+            <p class="error" id="link-error" role="alert" hidden></p>
+            <div class="line"><button type="submit" class="first" data-text="linkYes"></button></div>
+          </form>
+        </div>
+      </section>
+
+      <section id="allowed" class="card" hidden>
+        <div class="head">
+          <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7.5 2.8v5.4c0 4.6-3.1 8-7.5 9.8-4.4-1.8-7.5-5.2-7.5-9.8V5.8z" /><path d="M8.8 12l2.3 2.3 4.2-4.4" /></svg></span>
+          <div class="grow">
+            <h2 data-text="allowedTitle"></h2>
+            <p class="quiet" data-text="allowedHint"></p>
+          </div>
+        </div>
+        <div class="rows">
+          <label class="switch"><span class="grow"><strong data-text="ability_screen"></strong><span class="quiet" data-text="ability_screenHint"></span></span><input type="checkbox" id="screen" /></label>
+          <label class="switch"><span class="grow"><strong data-text="ability_input"></strong><span class="quiet" data-text="ability_inputHint"></span></span><input type="checkbox" id="input" /></label>
+          <label class="switch"><span class="grow"><strong data-text="ability_commands"></strong><span class="quiet" data-text="ability_commandsHint"></span></span><input type="checkbox" id="commands" /></label>
+          <p class="error" id="problem" hidden></p>
+          <div class="body" id="displays" hidden><label class="field"><span class="label" data-text="displayLabel"></span><select id="display"></select></label></div>
+          <p class="quiet"><kbd data-text="stopKey"></kbd> <span data-text="stopKeyHint"></span></p>
+        </div>
+      </section>
+
+      <section id="general" class="card" hidden>
+        <label class="switch">
+          <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v8M7 6.5a7.5 7.5 0 1 0 10 0" /></svg></span>
+          <span class="grow"><strong data-text="autostart"></strong><span class="quiet" data-text="autostartHint"></span></span>
+          <input type="checkbox" id="autostart" />
+        </label>
+      </section>
+
+      <section id="log" class="card" hidden>
+        <div class="head">
+          <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></svg></span>
+          <h2 class="grow" data-text="logTitle"></h2>
+          <button type="button" id="show-log" data-text="logShow"></button>
+        </div>
+        <div class="body">
+          <p class="quiet" id="log-empty" data-text="logEmpty"></p>
+          <ol id="entries"></ol>
+        </div>
+      </section>
+
+      <section id="removal" class="card" hidden>
+        <div class="head">
+          <span class="tile tile--bad"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 11v6M14 11v6M9 7V4.5h6V7M6.5 7l.8 12.5h9.4L17.5 7" /></svg></span>
+          <p class="grow quiet" data-text="unlinkHint"></p>
+          <button type="button" class="bad" id="unlink" data-text="unlink"></button>
+        </div>
+      </section>
+      <p class="quiet" id="notice" role="status" hidden></p>
+      <p class="label" id="version"></p>
+    </main>
+    <script src="settings.js"></script>
+  </body>
+</html>

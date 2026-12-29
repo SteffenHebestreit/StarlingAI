@@ -103,6 +103,15 @@ jobs:
       - name: Test (non-core packages)
         run: pnpm -r --filter '!@starlingai/core' test
 
+      # The desktop app has a workspace and a lockfile of its own. Its tests need no window, and no
+      # Electron: --ignore-scripts leaves the download out.
+      - name: Desktop app
+        working-directory: packages/desktop
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm run check
+          pnpm test
+
       # Coverage ratchet for core: runs the full core suite with v8 coverage and
       # fails if any metric drops below the floors in packages/core/vitest.config.ts.
       # Uses --filter so vitest runs from packages/core (correct config + path

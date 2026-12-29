@@ -536,6 +536,7 @@ import CommandPalette from "@/components/CommandPalette.vue";
 import { isPaletteShortcut, type PaletteCommand } from "@/composables/commandPalette";
 import { holdAppUpdate } from "@/composables/appUpdate";
 import { routeIsBare } from "@/layout/routeLayout";
+import { desktopBridge } from "@/desktop/bridge";
 
 const gateway = useGatewayStore();
 holdAppUpdate(() => gateway.reloadCosts);
@@ -1052,6 +1053,12 @@ watch(() => gateway.connected, (now) => {
     void modelPreset.fetch();
     void modelPreset.fetchOAuthStatus();
   }
+});
+
+// In the desktop app the window steps aside while the assistant works on this computer's screen: it
+// comes back for what only the person can answer, on whichever page it is.
+watch(() => gateway.pendingApproval?.approvalId ?? gateway.pendingInputRequest?.inputId, (waiting) => {
+  if (waiting) desktopBridge()?.needsYou();
 });
 
 // A turn can switch the model too ("schalte auf Claude um"): the switch above then shows it.

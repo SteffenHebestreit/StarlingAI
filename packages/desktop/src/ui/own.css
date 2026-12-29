@@ -1,0 +1,117 @@
+/* The app's own pages: settings, the bar, and the page while the gateway cannot be reached. */
+@font-face { font-family: Inter; font-weight: 400; src: url("../../node_modules/@fontsource/inter/files/inter-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: Inter; font-weight: 600; src: url("../../node_modules/@fontsource/inter/files/inter-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 500; src: url("../../node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-500-normal.woff2") format("woff2"); }
+
+/* Its blue is the wing of a Morpho butterfly: it shimmers from deep to bright, on nearly black. */
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#f6f8fb, #050c19);
+  --card: light-dark(#ffffff, #0b172a);
+  --edge: light-dark(#dfe6ef, #1b2c47);
+  --inner: light-dark(#edf1f7, #1b2c47b3);
+  --field-edge: light-dark(#c5cfdc, #334869);
+  --shadow: light-dark(#0e1a2b0f, #7cc8ff12);
+  --strong: light-dark(#050c19, #ffffff);
+  --text: light-dark(#14233a, #eaf1fa);
+  --quiet: light-dark(#4a5a70, #9aa9bf);
+  --label: light-dark(#5f6f86, #9aa9bf);
+  --off: light-dark(#93a1b5, #4a5d7c);
+  --blue: light-dark(#0a55a8, #7cc8ff);
+  --blue-tint: light-dark(#eaf5ff, #3aa9ff1f);
+  --blue-ring: light-dark(#0a6cd62e, #3aa9ff47);
+  --shimmer: linear-gradient(120deg, #0552bd, #0077d9);
+  --shimmer-bright: linear-gradient(120deg, #0a6cd6, #0077d9);
+  --on: light-dark(#0a6cd6, #1689f5);
+  --focus: light-dark(#0a6cd6, #3aa9ff);
+  --good: light-dark(#1e6d4d, #54c996);
+  --good-tint: light-dark(#eefcf4, #54c9961a);
+  --good-ring: light-dark(#24886029, #54c99638);
+  --bad: light-dark(#b22124, #fb716f);
+  --bad-tint: light-dark(#fff2f2, #fb716f1a);
+  --bad-ring: light-dark(#d2272b29, #fb716f38);
+  --warn: light-dark(#a8471b, #fd9054);
+  --mono: "JetBrains Mono", ui-monospace, Consolas, "Ubuntu Mono", monospace;
+  font: 14px/1.5 Inter, system-ui, "Segoe UI", Ubuntu, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--text); }
+[hidden] { display: none !important; }
+main { max-width: 660px; margin: 0 auto; padding: 24px 20px; display: grid; gap: 14px; }
+h1 { margin: 0; color: var(--strong); font-size: 19px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+h2 { margin: 0; color: var(--strong); font-size: 15.5px; font-weight: 600; line-height: 1.35; }
+strong { color: var(--strong); font-weight: 600; }
+p { margin: 0; }
+.quiet { color: var(--quiet); font-size: 13px; }
+.label { color: var(--label); font: 500 11px/1.4 var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+.grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+.top { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 4px; }
+.top img { width: 44px; height: 44px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--edge); border-radius: 99px; background: var(--card); color: var(--quiet); font-size: 12px; font-weight: 600; }
+.pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.pill--good { border-color: var(--good-ring); background: var(--good-tint); color: var(--good); }
+.pill--bad { border-color: var(--bad-ring); background: var(--bad-tint); color: var(--bad); }
+
+.notice { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 12px 16px; border: 1px solid var(--bad-ring); border-radius: 12px; background: var(--bad-tint); }
+.card { border: 1px solid var(--edge); border-radius: 12px; background: var(--card); box-shadow: 0 1px 3px var(--shadow); }
+.head { display: flex; align-items: center; gap: 12px; padding: 14px 16px; }
+.head + .body, .head + .rows { border-top: 1px solid var(--inner); }
+.body, .body form { display: grid; gap: 14px; }
+.body { padding: 16px; }
+.tile { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--blue-ring); border-radius: 9px; background: var(--blue-tint); color: var(--blue); flex: none; align-self: flex-start; }
+.tile--bad { border-color: var(--bad-ring); background: var(--bad-tint); color: var(--bad); }
+.tile svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+label.field { display: grid; gap: 6px; }
+input[type="text"], select { width: 100%; min-height: 42px; padding: 9px 12px; border: 1px solid var(--field-edge); border-radius: 10px; background: var(--card); color: inherit; font: inherit; }
+input[type="text"]::placeholder { color: var(--label); }
+input[type="text"]:focus-visible, select:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
+button { min-height: 38px; padding: 7px 14px; border: 1px solid var(--field-edge); border-radius: 10px; background: var(--card); color: var(--strong); font: inherit; font-weight: 600; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--focus); }
+button.first { border-color: transparent; background: var(--shimmer) border-box; color: #ffffff; }
+button.first:hover:not(:disabled) { border-color: transparent; background: var(--shimmer-bright) border-box; }
+button.bad { color: var(--bad); }
+button.bad:hover:not(:disabled) { border-color: var(--bad); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+label.switch { display: flex; align-items: center; gap: 16px; padding: 13px 16px; cursor: pointer; }
+.rows > * + * { border-top: 1px solid var(--inner); }
+.rows > p { padding: 12px 16px; }
+.switch .quiet { display: block; }
+.switch input { appearance: none; position: relative; width: 40px; height: 24px; margin: 0; border: 1px solid transparent; border-radius: 99px; background: var(--off); cursor: inherit; flex: none; transition: background .15s; }
+.switch input::before { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #ffffff; transition: translate .15s; }
+.switch input:checked { background: var(--on); }
+.switch input:checked::before { translate: 16px; }
+.switch:has(input:disabled) { opacity: .5; cursor: default; }
+@media (forced-colors: active) {
+  .switch input { border-color: ButtonText; }
+  .switch input::before { background: ButtonText; }
+  .switch input:checked { background: Highlight; forced-color-adjust: none; }
+}
+
+.error { color: var(--bad); }
+.warn { color: var(--warn); font-size: 13px; }
+kbd { padding: 1px 6px; border: 1px solid var(--edge); border-radius: 5px; background: var(--ground); font: 500 12px/1.5 var(--mono); white-space: nowrap; }
+.address { color: var(--strong); font: 500 13px/1.5 var(--mono); }
+ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 280px; overflow: auto; }
+ol li { display: grid; grid-template-columns: 116px 1fr; gap: 12px; font-size: 13px; }
+ol time { color: var(--label); font: 500 11.5px/1.7 var(--mono); }
+ol code { color: var(--quiet); font: 500 12px/1.5 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+/* A command stands there as it is, "--" and "&&" in single characters. */
+kbd, .address, ol code { font-variant-ligatures: none; }
+#version { text-align: center; }
+
+/* The same in light and dark: it lies over whatever is on the screen. */
+body.bar { color-scheme: dark; height: 100vh; display: flex; align-items: center; gap: 12px; padding: 0 6px 0 16px; overflow: hidden; border: 1px solid #1689f5; background: #050c19; color: #ffffff; font-weight: 600; user-select: none; }
+body.bar .dot { width: 10px; height: 10px; border-radius: 50%; background: #e4574c; flex: none; animation: pulse 1.6s ease-in-out infinite; }
+body.bar p { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.bar button { min-height: 32px; padding: 4px 12px; border-color: #c64238; border-radius: 8px; background: #c64238; color: #ffffff; white-space: nowrap; }
+body.bar button:hover { border-color: #ffffff; }
+@keyframes pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { body.bar .dot, .switch input, .switch input::before { animation: none; transition: none; } }
+
+body.away { min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 12px; text-align: center; padding: 24px; }
+body.away img { width: 72px; height: 72px; margin-bottom: 8px; }

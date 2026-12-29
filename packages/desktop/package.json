@@ -1,0 +1,32 @@
+{
+  "name": "@starlingai/desktop",
+  "productName": "StarlingAI",
+  "version": "0.54.2",
+  "private": true,
+  "description": "StarlingAI on the desktop: the assistant's stage in a window, and this computer linked with a gateway.",
+  "license": "SEE LICENSE IN LICENSE.txt",
+  "homepage": "https://github.com/SteffenHebestreit/StarlingAI",
+  "desktopName": "starlingai-desktop.desktop",
+  "type": "module",
+  "packageManager": "pnpm@12.31.0",
+  "main": "src/main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/*.test.mjs\"",
+    "check": "tsc --noEmit -p .",
+    "dist:win": "electron-builder --win --publish never",
+    "dist:linux": "electron-builder --linux --publish never"
+  },
+  "dependencies": {
+    "@fontsource/inter": "6.0.1",
+    "@fontsource/jetbrains-mono": "6.0.1",
+    "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/ws": "8.18.2",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "typescript": "6.0.3"
+  }
+}

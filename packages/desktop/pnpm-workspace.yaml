@@ -1,0 +1,17 @@
+# A workspace of its own: Electron and the installer tools stay out of the lockfile the gateway and its
+# images are built from.
+packages:
+  - "."
+
+# electron-builder packs what lies in node_modules; links into a store do not end up in the installer.
+nodeLinker: hoisted
+
+# Squirrel's installer tool, which electron-builder brings along and this app does not use.
+allowBuilds:
+  electron-winstaller: false
+
+# The installer tools' own dependencies, past their open advisories. None of them is in the app.
+overrides:
+  tar: ^8.0.2
+  minimatch@10: ^11.0.8
+  semver@7: ^7.8.6

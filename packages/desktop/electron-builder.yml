@@ -1,0 +1,59 @@
+# The installers (see docs/desktop-app.md). Not signed: Windows says so when it is started for the first time.
+appId: starlingai.desktop
+productName: StarlingAI
+directories:
+  buildResources: build
+  output: dist
+files:
+  - src/**
+  - package.json
+  # Of the typefaces only what ui/own.css names.
+  - "!node_modules/@fontsource/*/*.css"
+  - "!node_modules/@fontsource/*/{scss,files}/**"
+  - node_modules/@fontsource/inter/files/inter-latin-{400,600}-normal.woff2
+  - node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-500-normal.woff2
+extraResources:
+  - from: ../../LICENSE
+    to: LICENSE.txt
+electronLanguages: [de, en-US, en-GB]
+# The program is this app and nothing else: no Node to run scripts with, no debugger to attach at the start.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableCookieEncryption: true
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
+win:
+  target:
+    - target: nsis
+      arch: x64
+  icon: build/icon.ico
+  # Windows PowerShell reads it as a file; inside the archive it would be none.
+  extraResources:
+    - from: helpers
+      to: helpers
+nsis:
+  # For the person who installs it, without administrator rights.
+  oneClick: true
+  perMachine: false
+  artifactName: StarlingAI-Setup-${version}.${ext}
+linux:
+  target:
+    - target: deb
+      arch: x64
+    - target: AppImage
+      arch: x64
+  icon: build/icons
+  category: Utility
+  executableName: starlingai-desktop
+  synopsis: The StarlingAI assistant on the desktop
+  maintainer: StarlingAI
+  vendor: StarlingAI
+  artifactName: StarlingAI-${version}-${arch}.${ext}
+  # The window belongs to the entry in the menu (desktopName in package.json).
+  syncDesktopName: true
+deb:
+  packageName: starlingai-desktop
+  # xdotool and x11-utils: mouse, keyboard and windows.
+  depends: [libgtk-3-0, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0, libuuid1, libsecret-1-0, libasound2, xdotool, x11-utils]

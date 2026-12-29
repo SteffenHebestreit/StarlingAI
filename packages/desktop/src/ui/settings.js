@@ -1,0 +1,140 @@
+// @ts-check
+/** The settings window: shows the state it is given, and sends back what is pressed. */
+
+/** @typedef {import("../main.mjs").State} State */
+/** @typedef {{ do: (action: string, value?: unknown) => Promise<any>, onState: (show: (state: State) => void) => void }} Own */
+const own = /** @type {{ starlingOwn: Own }} */ (/** @type {unknown} */ (window)).starlingOwn;
+
+/** @template {HTMLElement} [T=HTMLElement] @param {string} id @returns {T} */
+const el = (id) => /** @type {T} */ (document.getElementById(id));
+/** @param {string} id */
+const field = (id) => /** @type {HTMLInputElement} */ (el(id));
+
+/** @type {State | undefined} */
+let shown;
+let changingAddress = false;
+
+/** @param {string} id @param {string | undefined} text */
+function say(id, text) {
+  el(id).textContent = text ?? "";
+  el(id).hidden = !text;
+}
+
+/** @param {State} state */
+function show(state) {
+  const first = !shown;
+  shown = state;
+  const { texts } = state;
+  document.documentElement.lang = state.language;
+  document.title = texts.settingsTitle;
+  for (const each of document.querySelectorAll("[data-text]")) each.textContent = texts[/** @type {keyof typeof texts} */ (each.getAttribute("data-text"))];
+  if (first) field("name").value = state.name;
+
+  const connected = state.link === "online" && !state.stopped;
+  // What the person has to do something about is a sentence, and has a place of its own.
+  const trouble = ["unlinked", "outdated", "keyLost"].includes(state.link);
+  el("who").textContent = state.name;
+  el("state").textContent = state.stopped ? texts.stoppedShort : trouble ? texts.state_off : texts[`state_${state.link}`];
+  el("state").className = `pill ${connected ? "pill--good" : trouble || state.stopped ? "pill--bad" : ""}`;
+  say("trouble", trouble ? texts[`state_${state.link}`] : undefined);
+  if (state.stopped && el("stopped").hidden) scrollTo(0, 0);
+  el("stopped").hidden = !state.stopped;
+
+  const choosing = !state.gateway || (changingAddress && !state.linked);
+  el("choosing").hidden = !choosing;
+  el("chosen").hidden = choosing;
+  el("keep").hidden = !state.gateway;
+  say("gateway", choosing ? undefined : state.gateway);
+  el("change").hidden = state.linked;
+  el("open-network").hidden = choosing || !state.openNetwork;
+
+  el("linking").hidden = choosing || state.linked;
+  for (const id of ["allowed", "removal"]) el(id).hidden = !state.linked;
+  field("screen").checked = state.abilities.screen;
+  field("input").checked = state.abilities.input && state.abilities.screen;
+  field("input").disabled = !state.abilities.screen;
+  field("commands").checked = state.abilities.commands;
+  say("problem", state.problem);
+
+  el("displays").hidden = state.displays.length < 2;
+  field("display").replaceChildren(...state.displays.map(({ id, label }) => new Option(label, String(id), false, id === state.display)));
+
+  el("general").hidden = state.autostart === undefined || !state.linked;
+  field("autostart").checked = state.autostart === true;
+
+  el("log").hidden = !state.linked && state.log.length === 0;
+  el("log-empty").hidden = state.log.length > 0;
+  el("entries").replaceChildren(...state.log.map(({ at, what, detail }) => {
+    const item = document.createElement("li");
+    const time = document.createElement("time");
+    time.dateTime = at;
+    time.textContent = new Date(at).toLocaleString(state.language, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const text = document.createElement("div");
+    text.append(/** @type {Record<string, string>} */ (texts)[`log_${what}`] ?? what);
+    if (detail) {
+      const more = document.createElement("code");
+      more.textContent = detail;
+      text.append(" ", more);
+    }
+    item.append(time, text);
+    return item;
+  }));
+  el("version").textContent = `StarlingAI ${state.version}`;
+  /** @type {HTMLElement} */ (document.querySelector("main")).hidden = false;
+  if (first && !state.gateway) field("typed").focus();
+}
+
+/** @param {string} form @param {() => Promise<{ ok: boolean, error?: string }>} work */
+function onSubmit(form, work) {
+  el(form).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = /** @type {HTMLButtonElement} */ (el(form).querySelector("button[type=submit]"));
+    if (button.disabled) return;
+    button.disabled = true;
+    say(`${form}-error`, undefined);
+    say("notice", undefined);
+    try {
+      const outcome = await work();
+      say(`${form}-error`, outcome.ok ? undefined : outcome.error);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+onSubmit("choose", async () => {
+  const outcome = await own.do("choose", field("typed").value);
+  if (outcome.ok) changingAddress = false;
+  return outcome;
+});
+onSubmit("link", async () => {
+  const outcome = await own.do("link", { code: field("code").value, name: field("name").value });
+  if (outcome.ok) field("code").value = "";
+  return outcome;
+});
+
+el("change").addEventListener("click", () => {
+  changingAddress = true;
+  field("typed").value = shown?.gateway ?? "";
+  if (shown) show(shown);
+  field("typed").focus();
+});
+el("keep").addEventListener("click", () => {
+  changingAddress = false;
+  say("choose-error", undefined);
+  if (shown) show(shown);
+});
+for (const [id, action] of /** @type {const} */ ([["allow", "allow"], ["open", "open"], ["show-log", "showLog"]])) {
+  el(id).addEventListener("click", () => own.do(action));
+}
+el("unlink").addEventListener("click", async () => {
+  const outcome = await own.do("unlink");
+  if (outcome.done) say("notice", outcome.told ? undefined : shown?.texts.unlinkedOnlyHere);
+});
+for (const ability of ["screen", "input", "commands"]) {
+  field(ability).addEventListener("change", () => own.do("ability", { ability, on: field(ability).checked }));
+}
+field("display").addEventListener("change", () => own.do("display", Number(field("display").value)));
+field("autostart").addEventListener("change", () => own.do("autostart", field("autostart").checked));
+
+own.onState(show);

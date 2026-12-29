@@ -139,7 +139,7 @@ const linkError = ref<string | null>(null);
 const code = ref<{ code: string; expiresAt: string; known: Set<string> } | null>(null);
 
 const address = window.location.origin;
-const addressIsLocal = /^(localhost|127\.|\[::1\])/.test(window.location.hostname);
+const addressIsLocal = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(window.location.hostname);
 const remaining = computed(() => formatCountdown(code.value ? Date.parse(code.value.expiresAt) - now.value : 0));
 
 async function api<T>(method: string, path: string): Promise<T> {

@@ -1,5 +1,7 @@
 packages:
   - "packages/*"
+  # A workspace of its own (packages/desktop/pnpm-workspace.yaml): no image and no server needs Electron.
+  - "!packages/desktop"
 
 allowBuilds:
   esbuild: false

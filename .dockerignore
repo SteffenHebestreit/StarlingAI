@@ -11,6 +11,8 @@ node_modules
 **/.starlingai
 dist
 **/dist
+# The desktop app is built on its own, for the computer it runs on. No image has it.
+packages/desktop
 # Local config shards and files (the object store's generated key in docker/seaweedfs among them).
 **/*.local.json
 **/*.local.jsonc

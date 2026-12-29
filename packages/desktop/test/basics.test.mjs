@@ -1,0 +1,141 @@
+// @ts-check
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { addressesOf, isOpenOnTheNetwork } from "../src/address.mjs";
+import { refusal } from "../src/guard.mjs";
+import { parseKeys, windowsKey, xKey } from "../src/keys.mjs";
+import { ActivityLog } from "../src/log.mjs";
+import { Settings } from "../src/settings.mjs";
+
+describe("the gateway's address", () => {
+  it("is taken as people write it: with or without a scheme, or a link to any page", () => {
+    assert.deepEqual(addressesOf(" starling.example.org "), ["https://starling.example.org", "http://starling.example.org"]);
+    assert.deepEqual(addressesOf("192.0.2.10:3001"), ["https://192.0.2.10:3001", "http://192.0.2.10:3001"]);
+    assert.deepEqual(addressesOf("http://192.0.2.10:3001/stage?x=1"), ["http://192.0.2.10:3001"]);
+    assert.deepEqual(addressesOf("HTTPS://Example.org/"), ["https://example.org"]);
+    for (const wrong of ["", "  ", "two words", "file:///etc/passwd", "javascript:alert(1)//", "http://", "https://user:pass@example.org", undefined]) {
+      assert.deepEqual(addressesOf(wrong), [], String(wrong));
+    }
+  });
+
+  it("is open to others on the way when it is http and not this computer", () => {
+    for (const open of ["http://192.0.2.10:3001", "http://starling.example.org", "http://127.example.org"]) assert.equal(isOpenOnTheNetwork(open), true, open);
+    for (const closed of ["https://192.0.2.10", "http://localhost:3001", "http://127.0.0.1:3001", "http://[::1]:3001"]) assert.equal(isOpenOnTheNetwork(closed), false, closed);
+  });
+});
+
+describe("keys", () => {
+  it("are read as a model writes them, modifiers first", () => {
+    assert.deepEqual(parseKeys("s+ctrl"), ["ctrl", "s"]);
+    assert.deepEqual(parseKeys("Strg + Umschalt + Esc"), ["ctrl", "shift", "escape"]);
+    assert.deepEqual(parseKeys('["win","r"]'), ["super", "r"]);
+    assert.deepEqual(parseKeys("ctrl++"), ["ctrl", "plus"]);
+    assert.deepEqual(parseKeys("+"), ["plus"]);
+    assert.deepEqual(parseKeys("F12"), ["f12"]);
+    for (const wrong of ["", "ctrl+hyper", "f25", "ctrl+ab", "a+b+c+d+e+f"]) assert.throws(() => parseKeys(wrong), Error, wrong);
+  });
+
+  it("have a code on each system", () => {
+    assert.deepEqual(["ctrl", "a", "7", "f1", "f12", "super", "pagedown"].map(windowsKey), [0x11, 0x41, 0x37, 0x70, 0x7b, 0x5b, 0x22]);
+    assert.deepEqual(["ctrl", "a", "f12", "enter", "pageup"].map(xKey), ["ctrl", "a", "F12", "Return", "Prior"]);
+  });
+});
+
+describe("the windows that are left alone", () => {
+  /** @param {Partial<import("../src/guard.mjs").Target>} over */
+  const target = (over) => ({ pid: 10, process: "notepad.exe", title: "Notes", className: "Notepad", ...over });
+  const own = { ownPids: new Set([77]), ownTitles: ["StarlingAI", ""] };
+  /** @param {Partial<import("../src/guard.mjs").Target>} over @param {{ keyboard?: boolean, pastes?: boolean }} [how] */
+  const refused = (over, { keyboard = false, pastes = false } = {}) => refusal(target(over), { ...own, keyboard, pastes });
+
+  it("an ordinary window is not one of them", () => {
+    assert.equal(refused({}), undefined);
+    assert.equal(refused({}, { keyboard: true, pastes: true }), undefined);
+    assert.equal(refusal(undefined, { ...own, keyboard: true }), undefined);
+    // The name alone makes no window StarlingAI's: an editor with the project open is an editor.
+    assert.equal(refused({ process: "Code", title: "StarlingAI - Visual Studio Code" }, { keyboard: true }), undefined);
+    assert.equal(refused({ process: "chrome", title: "Weather" }), undefined);
+  });
+
+  it("StarlingAI's own are, in the app and in a browser", () => {
+    assert.match(String(refused({ pid: 77 })), /StarlingAI app itself/);
+    assert.match(String(refused({ process: "chrome.exe", title: "starlingai - Google Chrome" })), /approves/);
+    assert.match(String(refused({ process: "", className: "Navigator, firefox", title: "StarlingAI — Mozilla Firefox" })), /approves/);
+  });
+
+  it("those that ask for a password are, and those with administrator rights", () => {
+    assert.match(String(refused({ process: "CredentialUIBroker" })), /password/);
+    assert.match(String(refused({ process: "/usr/libexec/polkit-gnome-authentication-agent-1" })), /password/);
+    assert.match(String(refused({ elevated: true })), /administrator/);
+  });
+
+  it("nothing is typed or pasted into a terminal, whichever it is; looking and scrolling is fine", () => {
+    for (const terminal of [
+      { process: "WindowsTerminal.exe" }, { process: "cmd", className: "ConsoleWindowClass" }, { process: "something", className: "ConsoleWindowClass" },
+      { process: "gnome-terminal-server" }, { process: "python3", className: "xterm, XTerm" }, { process: "explorer", className: "#32770", title: "Ausführen" },
+    ]) {
+      assert.match(String(refused(terminal, { keyboard: true })), /computer_run_command/, terminal.process);
+      assert.match(String(refused(terminal, { pastes: true })), /computer_run_command/, terminal.process);
+      assert.equal(refused(terminal), undefined, terminal.process);
+    }
+    // The file manager is the same program as the dialog that starts one.
+    assert.equal(refused({ process: "explorer", className: "CabinetWClass" }, { keyboard: true }), undefined);
+  });
+});
+
+describe("what the app remembers", () => {
+  let dir = "";
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "starling-desktop-")); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const sealer = (works = true) => ({
+    isEncryptionAvailable: () => works,
+    encryptString: (/** @type {string} */ text) => Buffer.from([...text].reverse().join("")),
+    decryptString: (/** @type {Buffer} */ sealed) => [...String(sealed)].reverse().join(""),
+  });
+
+  it("starts with commands off, and with nothing on that is not plainly on in the file", () => {
+    const file = join(dir, "settings.json");
+    assert.deepEqual(new Settings(file, sealer()).values, { abilities: { screen: true, input: true, commands: false }, stopped: false });
+    writeFileSync(file, JSON.stringify({ abilities: { screen: "yes", input: 1, commands: "true" } }));
+    assert.deepEqual(new Settings(file, sealer()).values.abilities, { screen: false, input: false, commands: false });
+    writeFileSync(file, "{ cut off");
+    assert.deepEqual(new Settings(file, sealer()).values.abilities, { screen: true, input: true, commands: false });
+  });
+
+  it("keeps the key sealed where the system can, and stays stopped over a restart", () => {
+    const file = join(dir, "sub", "settings.json");
+    const settings = new Settings(file, sealer());
+    settings.link({ gateway: "https://example.org", id: "pc-1", name: "Laptop", key: "sai-pc.pc-1.secret" });
+    settings.update({ stopped: true });
+    assert.equal(readFileSync(file, "utf8").includes("sai-pc.pc-1.secret"), false);
+    const again = new Settings(file, sealer());
+    assert.equal(again.key(), "sai-pc.pc-1.secret");
+    assert.equal(again.values.stopped, true);
+    // Copied to another account or machine: the system there does not open it.
+    const foreign = new Settings(file, { ...sealer(), decryptString: () => { throw new Error("no"); } });
+    assert.equal(foreign.key(), undefined);
+    again.unlink();
+    assert.equal(new Settings(file, sealer()).key(), undefined);
+    assert.equal(new Settings(file, sealer()).values.gateway, "https://example.org");
+  });
+
+  it("works without a key store", () => {
+    const file = join(dir, "settings.json");
+    new Settings(file, sealer(false)).link({ gateway: "https://example.org", id: "pc-1", name: "Laptop", key: "k" });
+    assert.equal(new Settings(file, sealer(false)).key(), "k");
+  });
+
+  it("logs newest first, over the change to a new file, and never fails", () => {
+    const file = join(dir, "log.jsonl");
+    const log = new ActivityLog(file);
+    writeFileSync(file, `${JSON.stringify({ at: "x", what: "old" })}\n${" ".repeat(2 * 1024 * 1024)}\n`);
+    log.add("command", "df -h");
+    log.add("click");
+    assert.deepEqual(log.last(10).map((entry) => entry.what), ["click", "command", "old"]);
+    assert.equal(log.last(2)[1].detail, "df -h");
+    assert.deepEqual(new ActivityLog(join(dir, "none.jsonl")).last(5), []);
+  });
+});

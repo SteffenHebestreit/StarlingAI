@@ -1,0 +1,415 @@
+// @ts-check
+/**
+ * What the gateway may have done on this computer. Every request is checked here, against switches only
+ * the person at this computer sets: whoever got hold of the gateway gets no further than these.
+ *
+ * What it answers when it says no is read by the assistant, so it is in English and says what to do instead.
+ */
+import { createHash, randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { refusal } from "./guard.mjs";
+import { parseKeys } from "./keys.mjs";
+
+/** How long a window takes to show what a click did. */
+const SETTLE_MS = 500;
+/** Typed in pieces of this length: in between, the window that has the keyboard is looked at again. */
+const TYPED_AT_ONCE = 40;
+const MAX_TEXT = 20_000;
+const MAX_COMMANDS_AT_ONCE = 3;
+const MAX_COMMAND_MS = 15 * 60_000;
+
+/**
+ * @typedef {{ x: number, y: number }} Point on the desktop, in the system's own pixels
+ * @typedef {{ dataUrl: string, png: Buffer, width: number, height: number }} Picture
+ * @typedef {{ x: number, y: number, width: number, height: number }} Area
+ *
+ * @typedef {object} Screen
+ * @property {() => Promise<string | undefined>} unavailable why the screen cannot be shown here
+ * @property {() => { width: number, height: number }} size of the picture that is shown
+ * @property {(area?: Area) => Promise<Picture>} capture
+ * @property {(x: number, y: number) => Point} toDesktop from the picture's pixels
+ * @property {(area: Area) => Area | undefined} toPicture undefined for what lies on another display
+ *
+ * @typedef {import("./guard.mjs").Target & { id: string, bounds: Area, focused: boolean, away?: boolean }} Window away: minimised, or on another virtual desktop
+ *
+ * @typedef {object} Input
+ * @property {() => Promise<string | undefined>} unavailable why mouse and keyboard cannot be used here now
+ * @property {(point: Point) => Promise<Window | undefined>} windowAt asked when the pointer is there
+ * @property {() => Promise<Window | undefined>} activeWindow
+ * @property {() => Promise<Window[]>} windows
+ * @property {(id: string) => Promise<void>} focus
+ * @property {(point: Point) => Promise<void>} move
+ * @property {(button: "left" | "right" | "middle", down: boolean) => Promise<void>} button
+ * @property {(axis: "vertical" | "horizontal", steps: number) => Promise<void>} wheel positive is up, or right
+ * @property {(text: string) => Promise<void>} type
+ * @property {(keys: string[]) => Promise<void>} keys
+ * @property {() => Promise<void>} release every key and button this app holds down
+ *
+ * @typedef {{ readText: () => string | Promise<string>, writeText: (text: string) => void | Promise<void> }} Clipboard
+ * @typedef {(request: { command: string, cwd?: unknown, timeoutMs: number, signal?: AbortSignal }) => Promise<import("./commands.mjs").CommandResult>} RunCommand
+ * @typedef {{ add: (what: string, detail?: string) => void }} Log
+ */
+
+/** @param {number} ms @param {AbortSignal} [signal] */
+const pause = (ms, signal) => new Promise((resolve) => {
+  const timer = setTimeout(done, ms);
+  function done() {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", done);
+    resolve(undefined);
+  }
+  signal?.addEventListener("abort", done, { once: true });
+});
+
+/** Emits `activity` when something begins or ends here, and `changed` when stop or allow was pressed. */
+export class Computer extends EventEmitter {
+  /** @type {Set<string>} */ #sessions = new Set();
+  /** @type {Map<AbortController, string>} */ #commands = new Map();
+  /** Ends what is being done on the screen. */
+  #screenWork = new AbortController();
+  /** @type {Promise<unknown>} One thing at a time happens on the screen. */
+  #turn = Promise.resolve();
+
+  /**
+   * @param {object} parts
+   * @param {import("./settings.mjs").Settings} parts.settings
+   * @param {Screen} parts.screen
+   * @param {Input} parts.input
+   * @param {Clipboard} parts.clipboard
+   * @param {RunCommand} parts.runCommand
+   * @param {Log} parts.log
+   * @param {() => { ownPids: ReadonlySet<number>, ownTitles: readonly string[] }} parts.own this app's own windows
+   * @param {() => Promise<void>} [parts.makeRoom] called before every look at the screen: this app's window steps aside
+   * @param {number} [parts.settleMs]
+   */
+  constructor({ settings, screen, input, clipboard, runCommand, log, own, makeRoom = async () => undefined, settleMs = SETTLE_MS }) {
+    super();
+    this.settings = settings;
+    this.screen = screen;
+    this.input = input;
+    this.clipboard = clipboard;
+    this.runCommand = runCommand;
+    this.log = log;
+    this.own = own;
+    this.makeRoom = makeRoom;
+    this.settleMs = settleMs;
+  }
+
+  /** What is going on here now, for the bar on the screen. */
+  get activity() {
+    return { onScreen: this.#sessions.size > 0, commands: [...this.#commands.values()] };
+  }
+
+  /**
+   * One request of the gateway.
+   * @param {string} method @param {Record<string, unknown>} params @param {AbortSignal} signal
+   * @returns {Promise<unknown>}
+   */
+  async handle(method, params, signal) {
+    if (this.settings.values.stopped && method !== "session.stop") {
+      throw new Error("The person at this computer pressed stop. Nothing is done here until they allow the assistant again in the app. Tell them so.");
+    }
+    switch (method) {
+      case "session.start": return this.#startSession(String(params["sessionId"]));
+      case "session.stop": return this.#endSession(String(params["sessionId"]));
+      case "computer.snapshot": return this.#onScreen(params, signal, async () => this.#snapshot(await this.screen.capture()));
+      case "computer.windows": return this.#onScreen(params, signal, async () => ({ windows: await this.#windows() }));
+      case "computer.action": return this.#onScreen(params, signal, (both) => this.#act(/** @type {any} */ (params["action"] ?? {}), both));
+      case "command.run": return this.#command(params, signal);
+      default: throw new Error(`This version of the app does not know "${method}". It has to be updated on that computer.`);
+    }
+  }
+
+  /** The person here ends everything, and nothing begins again before allow(). */
+  stop() {
+    this.log.add("stopped");
+    this.settings.update({ stopped: true });
+    this.endAll();
+    this.emit("changed");
+  }
+
+  allow() {
+    this.log.add("allowed");
+    this.settings.update({ stopped: false });
+    this.emit("changed");
+  }
+
+  /** What is allowed here has changed: what no longer is ends now. */
+  abilitiesChanged() {
+    const { abilities } = this.settings.values;
+    if (!abilities.screen) this.#endScreen();
+    else if (!abilities.input) this.#interruptScreen();
+    if (!abilities.commands) for (const controller of this.#commands.keys()) controller.abort();
+    this.emit("activity");
+  }
+
+  /** Everything the gateway began here ends: stop was pressed, or the connection is gone. */
+  endAll() {
+    this.#endScreen();
+    for (const controller of this.#commands.keys()) controller.abort();
+    this.emit("activity");
+  }
+
+  /** Another display is shown now: coordinates of the pictures so far mean nothing there. */
+  displayChanged() {
+    this.#endScreen();
+    this.emit("activity");
+  }
+
+  /** Resolves when no command runs any more, at the latest after `ms`. @param {number} ms */
+  async idle(ms) {
+    const until = Date.now() + ms;
+    while (this.#commands.size > 0 && Date.now() < until) await pause(50);
+  }
+
+  #endScreen() {
+    this.#sessions.clear();
+    this.#interruptScreen();
+  }
+
+  #interruptScreen() {
+    this.#screenWork.abort();
+    this.#screenWork = new AbortController();
+    this.input.release().catch(() => { /* there is nothing to hold down any more */ });
+  }
+
+  // ── The screen ─────────────────────────────────────────────────────────────
+
+  /** @param {string} sessionId */
+  async #startSession(sessionId) {
+    if (!this.settings.values.abilities.screen) throw new Error("The screen is switched off in the app on this computer. Only the person there can switch it on.");
+    const reason = await this.screen.unavailable();
+    if (reason) throw new Error(reason);
+    this.#sessions.add(sessionId);
+    this.log.add("screen-started");
+    this.emit("activity");
+    const { width, height } = this.screen.size();
+    return { topology: { monitors: [{ id: 0, x: 0, y: 0, width, height, dpiScale: 1 }], primary: 0 } };
+  }
+
+  /** @param {string} sessionId */
+  #endSession(sessionId) {
+    if (this.#sessions.delete(sessionId)) {
+      this.log.add("screen-ended");
+      if (this.#sessions.size === 0) this.#interruptScreen();
+      this.emit("activity");
+    }
+    return {};
+  }
+
+  /**
+   * @template T
+   * @param {Record<string, unknown>} params @param {AbortSignal} signal @param {(signal: AbortSignal) => Promise<T>} work
+   * @returns {Promise<T>}
+   */
+  #onScreen(params, signal, work) {
+    const run = this.#turn.then(async () => {
+      if (!this.#sessions.has(String(params["sessionId"]))) throw new Error("This session has ended on the computer. Start a new one.");
+      const both = AbortSignal.any([signal, this.#screenWork.signal]);
+      both.throwIfAborted();
+      await this.makeRoom();
+      const result = await work(both);
+      if (both.aborted) throw new Error("Stopped.");
+      return result;
+    });
+    this.#turn = run.catch(() => undefined);
+    return run;
+  }
+
+  /** @param {Picture} picture */
+  #snapshot({ dataUrl, png, width, height }) {
+    return { dataUrl, width, height, timestamp: Date.now(), frameId: randomUUID(), screenshotHash: createHash("sha256").update(png).digest("hex").slice(0, 16) };
+  }
+
+  async #windows() {
+    const { ownPids } = this.own();
+    const windows = (await this.input.windows()).filter((window) => window.title && !ownPids.has(window.pid));
+    return windows.map((window) => {
+      const bounds = window.away ? undefined : this.screen.toPicture(window.bounds);
+      return {
+        title: bounds ? window.title : `${window.title} (${window.away ? "minimized: focus it to see it" : "on a display that is not shown"})`,
+        processName: window.process, bounds: bounds ?? { x: 0, y: 0, width: 0, height: 0 }, isFocused: window.focused,
+      };
+    });
+  }
+
+  /** @param {Record<string, any>} action @param {AbortSignal} signal */
+  async #act(action, signal) {
+    const began = Date.now();
+    try {
+      const output = await this.#perform(action, signal);
+      if (action["type"] === "clipboard_read") return { success: true, output, durationMs: Date.now() - began };
+      await pause(this.settleMs, signal);
+      if (signal.aborted) throw new Error("Stopped.");
+      const area = action["type"] === "capture_region" ? { x: Number(action["x"]), y: Number(action["y"]), width: Number(action["width"]), height: Number(action["height"]) } : undefined;
+      const picture = await this.screen.capture(area);
+      return { success: true, output, durationMs: Date.now() - began, screenshotDataUrl: picture.dataUrl, screenshotWidth: picture.width, screenshotHeight: picture.height };
+    } catch (error) {
+      if (signal.aborted) throw new Error("Stopped.");
+      return { success: false, error: error instanceof Error ? error.message : String(error), durationMs: Date.now() - began };
+    }
+  }
+
+  /** @param {Record<string, any>} action @param {AbortSignal} signal @returns {Promise<string>} what was done, in words */
+  async #perform(action, signal) {
+    if (action["type"] === "capture_region") return "Captured the region.";
+    if (!this.settings.values.abilities.input) throw new Error("Mouse and keyboard are switched off in the app on this computer: you can look, not operate it. Only the person there can switch them on.");
+    const reason = await this.input.unavailable();
+    if (reason) throw new Error(reason);
+
+    switch (action["type"]) {
+      case "click": {
+        const button = action["button"] === "right" || action["button"] === "middle" ? action["button"] : "left";
+        const point = this.#pointOf(action["x"], action["y"]);
+        await this.#pointAt(point, button !== "left");
+        for (let n = 0; n < (action["doubleClick"] ? 2 : 1); n += 1) {
+          await this.input.button(button, true);
+          await this.input.button(button, false);
+        }
+        this.log.add("click", `${button}${action["doubleClick"] ? ", double" : ""} ${Math.round(Number(action["x"]))},${Math.round(Number(action["y"]))}`);
+        return `Clicked (${button}${action["doubleClick"] ? ", double" : ""}).`;
+      }
+      case "drag": {
+        const from = this.#pointOf(action["startX"], action["startY"]);
+        const to = this.#pointOf(action["endX"], action["endY"]);
+        // Where it lands matters as much as where it begins.
+        await this.#pointAt(to, true);
+        await this.#pointAt(from, false);
+        await this.input.button("left", true);
+        try {
+          const steps = 12;
+          for (let n = 1; n <= steps && !signal.aborted; n += 1) {
+            await this.input.move({ x: Math.round(from.x + ((to.x - from.x) * n) / steps), y: Math.round(from.y + ((to.y - from.y) * n) / steps) });
+            await pause(15, signal);
+          }
+        } finally {
+          await this.input.button("left", false);
+        }
+        this.log.add("drag");
+        return "Dragged.";
+      }
+      case "scroll": {
+        const direction = String(action["direction"]);
+        const steps = Math.min(30, Math.max(1, Math.round(Number(action["amount"] ?? 3)) || 3));
+        await this.#pointAt(this.#pointOf(action["x"], action["y"]), false);
+        await this.input.wheel(direction === "left" || direction === "right" ? "horizontal" : "vertical", direction === "up" || direction === "right" ? steps : -steps);
+        this.log.add("scroll", direction);
+        return `Scrolled ${direction}.`;
+      }
+      case "type": return this.#type(String(action["text"] ?? ""), action["pressEnter"] === true, signal);
+      case "hotkey": {
+        const keys = parseKeys(action["keys"]);
+        this.#allowed(await this.input.activeWindow(), { keyboard: true });
+        await this.input.keys(keys);
+        this.log.add("keys", keys.join("+"));
+        return `Pressed ${keys.join("+")}.`;
+      }
+      case "focus_window": return this.#focus(String(action["titlePattern"] ?? ""));
+      case "clipboard_read":
+        this.log.add("clipboard-read");
+        return (await this.clipboard.readText()).slice(0, 100_000);
+      case "clipboard_write":
+        await this.clipboard.writeText(String(action["text"] ?? ""));
+        this.log.add("clipboard-written");
+        return "Written to the clipboard.";
+      default: throw new Error(`This version of the app cannot do "${String(action["type"])}".`);
+    }
+  }
+
+  /** @param {unknown} x @param {unknown} y */
+  #pointOf(x, y) {
+    const { width, height } = this.screen.size();
+    const [px, py] = [Number(x), Number(y)];
+    if (!(px >= 0 && py >= 0 && px < width && py < height)) throw new Error(`The point ${String(x)},${String(y)} lies outside of the picture, which is ${width}x${height}.`);
+    return this.screen.toDesktop(px, py);
+  }
+
+  /** @param {Window | undefined} target @param {{ keyboard: boolean, pastes?: boolean }} how */
+  #allowed(target, how) {
+    const reason = refusal(target, { ...this.own(), ...how });
+    if (reason) throw new Error(reason);
+  }
+
+  /** The pointer goes there, then the window it is over is looked at: nothing has been pressed yet.
+   *  @param {Point} point @param {boolean} pastes */
+  async #pointAt(point, pastes) {
+    await this.input.move(point);
+    this.#allowed(await this.input.windowAt(point), { keyboard: false, pastes });
+  }
+
+  /** @param {string} text @param {boolean} pressEnter @param {AbortSignal} signal */
+  async #type(text, pressEnter, signal) {
+    if (text.length > MAX_TEXT) throw new Error(`The text is too long to type (${text.length} characters, at most ${MAX_TEXT}).`);
+    const first = await this.input.activeWindow();
+    let typed = 0;
+    // By characters, not by halves of one: an emoji is two units of a string.
+    const characters = [...text.replace(/\r\n?/g, "\n")];
+    const look = async () => {
+      const now = await this.input.activeWindow();
+      this.#allowed(now, { keyboard: true });
+      if (now?.id !== first?.id) throw new Error(`Another window took the keyboard after ${typed} of ${characters.length} characters; the rest was not typed. Look at the screen first.`);
+    };
+    for (; typed < characters.length; typed += TYPED_AT_ONCE) {
+      if (signal.aborted) throw new Error("Stopped.");
+      await look();
+      await this.input.type(characters.slice(typed, typed + TYPED_AT_ONCE).join(""));
+    }
+    typed = characters.length;
+    if (pressEnter) {
+      await look();
+      await this.input.keys(["enter"]);
+    }
+    this.log.add("typed", `${characters.length}${pressEnter ? " + enter" : ""}`);
+    return `Typed ${characters.length} characters${pressEnter ? " and pressed enter" : ""}.`;
+  }
+
+  /** @param {string} pattern */
+  async #focus(pattern) {
+    if (!pattern.trim()) throw new Error("Name the window by a part of its title.");
+    const { ownPids } = this.own();
+    const windows = (await this.input.windows()).filter((window) => window.title && !ownPids.has(window.pid));
+    const wanted = pattern.toLowerCase();
+    /** @type {(window: Window) => boolean} */
+    let matches = (window) => window.title.toLowerCase().includes(wanted) || window.process.toLowerCase() === wanted;
+    if (!windows.some(matches) && pattern.length <= 200) {
+      try {
+        const expression = new RegExp(pattern, "i");
+        matches = (window) => expression.test(window.title);
+      } catch {
+        // No expression: it was a plain title that no window has.
+      }
+    }
+    const window = windows.find(matches);
+    if (!window) throw new Error(`No open window has "${pattern}" in its title.`);
+    await this.input.focus(window.id);
+    this.log.add("window", window.title);
+    return `Brought "${window.title}" to the front.`;
+  }
+
+  // ── Commands ───────────────────────────────────────────────────────────────
+
+  /** @param {Record<string, unknown>} params @param {AbortSignal} signal */
+  async #command(params, signal) {
+    if (!this.settings.values.abilities.commands) throw new Error("Commands are switched off in the app on this computer. Only the person there can switch them on.");
+    const command = String(params["command"] ?? "").trim();
+    if (!command) throw new Error("There is no command.");
+    if (this.#commands.size >= MAX_COMMANDS_AT_ONCE) throw new Error("Other commands are still running on this computer. Wait for them first.");
+    const asked = Number(params["timeoutMs"]);
+    const timeoutMs = Math.min(MAX_COMMAND_MS, asked > 0 ? asked : 60_000);
+    const controller = new AbortController();
+    this.#commands.set(controller, command);
+    this.log.add("command", command);
+    this.emit("activity");
+    try {
+      const result = await this.runCommand({ command, cwd: params["cwd"], timeoutMs, signal: AbortSignal.any([signal, controller.signal]) });
+      this.log.add("command-ended", result.timedOut ? "timeout" : `exit ${result.exitCode ?? "?"}`);
+      return result;
+    } catch (error) {
+      this.log.add("command-ended", error instanceof Error ? error.message : String(error));
+      throw error;
+    } finally {
+      this.#commands.delete(controller);
+      this.emit("activity");
+    }
+  }
+}

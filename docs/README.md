@@ -35,6 +35,7 @@ Derived from code at build time — **do not edit by hand.** Regenerate with `pn
 | Doc | What it covers |
 |-----|----------------|
 | [channel-setup.md](channel-setup.md) | Step-by-step channel configuration |
+| [desktop-app.md](desktop-app.md) | The app for Windows and Ubuntu: get it, link a computer, what the assistant may do there |
 | [forking.md](forking.md) | Forking / self-hosting the project |
 | [avatar.md](avatar.md) | An avatar in place of the orb, for an interface of your own |
 | [fork-boilerplate-plan.md](fork-boilerplate-plan.md) | Boilerplate plan for a downstream fork |
