@@ -1,7 +1,8 @@
 <template>
   <section class="st-card st-screen" :class="side ? 'st-card--side' : 'st-card--main'" :aria-label="stageText.screen(language)">
     <header class="st-card__head">
-      <h2 class="st-card__title">{{ stageText.screen(language) }}<small v-if="picture?.activeWindow?.title"> · {{ picture.activeWindow.title }}</small></h2>
+      <StageTile name="screen" />
+      <h2 class="st-card__title st-card__name">{{ stageText.screen(language) }}<small v-if="picture?.activeWindow?.title"> · {{ picture.activeWindow.title }}</small></h2>
       <button type="button" class="st-button st-button--stop" :disabled="halting" @click="halt">{{ stageText.halt(language) }}</button>
     </header>
     <div class="st-card__body st-screen__view">
@@ -18,6 +19,7 @@ import { computed, ref } from "vue";
 import { useComputerStore } from "@/stores/computer";
 import type { TurnLanguage } from "@/composables/turnText";
 import { stageText } from "./stageText";
+import StageTile from "./StageTile.vue";
 
 const props = defineProps<{ sessionId: string; language: TurnLanguage; side?: boolean }>();
 const computer = useComputerStore();

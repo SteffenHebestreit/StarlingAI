@@ -1,10 +1,13 @@
 <template>
   <section class="st-card st-ask" role="alertdialog" aria-live="assertive" :aria-label="chatText.question(language)">
     <header class="st-card__head">
-      <span class="st-ask__label">{{ chatText.question(language) }}</span>
+      <StageTile name="question" />
+      <div class="st-card__name">
+        <p class="st-label">{{ chatText.question(language) }}</p>
+        <h2 class="st-card__title">{{ question.question }}</h2>
+      </div>
       <span v-if="left" class="st-note">{{ left }}</span>
     </header>
-    <h2 class="st-card__title">{{ question.question }}</h2>
     <p v-if="question.askedOf !== undefined" class="st-note">{{ chatText.askedOf(language, question.askedOf) }}</p>
     <div v-if="question.choices?.length" class="st-choices">
       <button v-for="choice in question.choices" :key="choice" type="button" class="st-choice" :disabled="!ready" @click="emit('answer', choice)">{{ choice }}</button>
@@ -22,6 +25,7 @@
 import { chatText } from "@/composables/chatText";
 import type { TurnLanguage } from "@/composables/turnText";
 import type { PendingInputRequest } from "@/composables/turnPrompts";
+import StageTile from "./StageTile.vue";
 
 defineProps<{ question: PendingInputRequest; ready: boolean; left: string; language: TurnLanguage }>();
 const emit = defineEmits<{ answer: [answer: string] }>();

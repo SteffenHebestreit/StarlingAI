@@ -1,7 +1,11 @@
 <template>
   <section class="st-card" :class="[`st-card--${surface.kind}`, side ? 'st-card--side' : 'st-card--main']" :aria-label="title">
     <header class="st-card__head">
-      <h2 class="st-card__title">{{ title }}</h2>
+      <StageTile :name="surface.kind" />
+      <div class="st-card__name">
+        <p v-if="surface.title" class="st-label">{{ stageText.kind(language, surface.kind) }}</p>
+        <h2 class="st-card__title">{{ title }}</h2>
+      </div>
       <button v-if="side" type="button" class="st-link" :aria-label="`${stageText.kind(language, surface.kind)}: ${title}`" @click="emit('open')">⤢</button>
     </header>
 
@@ -49,6 +53,7 @@ import type { TurnLanguage } from "@/composables/turnText";
 import { answerHtml } from "./answerMarkup";
 import { figureColumns, type StageSurface } from "./stageModel";
 import { stageText } from "./stageText";
+import StageTile from "./StageTile.vue";
 
 const props = defineProps<{
   surface: StageSurface;

@@ -1,8 +1,7 @@
 <template>
   <div class="st-page">
     <header class="st-bar">
-      <span class="st-bar__state">
-        <span class="st-dot" :class="{ 'st-dot--on': gateway.connected }" />
+      <span class="st-bar__state" :class="{ 'st-bar__state--on': gateway.connected }">
         {{ gateway.connected ? stageText.connected(lang) : gateway.connecting || gateway.reconnecting ? stageText.connecting(lang) : stageText.notConnected(lang) }}
         <template v-if="voiceLabel"> · {{ voiceLabel }}</template>
       </span>
@@ -135,7 +134,7 @@
 
     <aside v-if="transcriptOpen" class="st-transcript" role="dialog" :aria-label="stageText.transcript(lang)">
       <header class="st-card__head">
-        <h2 class="st-card__title">{{ stageText.transcript(lang) }}</h2>
+        <h2 class="st-card__title st-card__name">{{ stageText.transcript(lang) }}</h2>
         <button type="button" class="st-button" @click="transcriptOpen = false">{{ stageText.close(lang) }}</button>
       </header>
       <ol>

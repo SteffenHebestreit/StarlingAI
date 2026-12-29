@@ -1,12 +1,15 @@
 <template>
   <section class="st-card st-ask st-ask--approval" role="alertdialog" aria-live="assertive" :aria-label="chatText.approvalRequired(language)">
     <header class="st-card__head">
-      <span class="st-ask__label">
-        {{ chatText.approvalRequired(language) }}<template v-if="waiting > 1"> · {{ chatText.approvalsWaiting(language, waiting) }}</template>
-      </span>
+      <StageTile name="approval" />
+      <div class="st-card__name">
+        <p class="st-label">
+          {{ chatText.approvalRequired(language) }}<template v-if="waiting > 1"> · {{ chatText.approvalsWaiting(language, waiting) }}</template>
+        </p>
+        <h2 class="st-card__title">{{ toolLabel(approval.toolName, language) }}</h2>
+      </div>
       <span v-if="left" class="st-note">{{ left }}</span>
     </header>
-    <h2 class="st-card__title">{{ toolLabel(approval.toolName, language) }}</h2>
     <p v-if="approval.askedOf !== undefined" class="st-note">{{ chatText.askedOf(language, approval.askedOf) }}</p>
     <p v-if="approval.reason">{{ approval.reason }}</p>
     <dl class="st-ask__args">
@@ -30,6 +33,7 @@ import { shownArgs } from "@/composables/approvalArgs";
 import { chatText } from "@/composables/chatText";
 import { toolLabel, type TurnLanguage } from "@/composables/turnText";
 import type { PendingApproval } from "@/composables/turnPrompts";
+import StageTile from "./StageTile.vue";
 
 const props = defineProps<{
   approval: PendingApproval;
