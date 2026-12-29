@@ -37,16 +37,20 @@ Once you have signed in, close the window. The app stays as an icon next to the 
 - **News**, such as a finished job or a question from another conversation. It does not take the keyboard from you. After a while it goes again; if you were away from the computer, it waits until you are back.
 - **An answer** you asked it for, also when you have sent it away meanwhile. A table, a draft, an approval or a question comes as a card of its own.
 
-Everything beside the figure and its cards stays visible, and a click there goes to the program behind.
+Everything beside the figure and its cards stays visible, and a click there goes to the program behind. What you have not seen yet is counted on the icon next to the clock. News are kept when the app or the computer starts anew.
 
 You call it with **Ctrl+Shift+F11**, with a click on the icon next to the clock, or by starting the app once more. Then you type, or talk to it if your StarlingAI has a speech service. Esc or the cross sends it away. You can drag the figure to where it is not in the way, on another display as well; it stays there. The arrows open the conversation in the window, where tables and long answers have more room.
 
-After half an hour without a word, the next call begins a new conversation.
+It listens and speaks only while you see it. Sending it away ends a talk and closes the microphone.
+
+After half an hour in which you neither wrote anything nor had the conversation before you, the next call begins a new one.
+
+A sign-in lasts for a day. When it has ended, nothing new reaches the figure, and it does not come. The app tells you so once, and the icon next to the clock leads you to the sign-in.
 
 In the app's settings you can
 
-- switch on **Do not disturb**: then it comes only when you call it, and a dot on the icon says that there is something new,
-- switch the figure off. Then the app consists of the window, and news come as notifications of the system.
+- switch on **Do not disturb**: then it comes only when you call it, and a dot on the icon says that there is something new, or an answer you asked for,
+- switch the figure off. Then the app consists of the window, and news come as notifications of the system for as long as the window is open.
 
 While the assistant looks at the screen the figure stands on, or uses it, the figure is gone from there. It comes back with a question or when the work is done.
 

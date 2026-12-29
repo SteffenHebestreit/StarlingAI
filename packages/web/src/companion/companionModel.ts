@@ -13,21 +13,57 @@ export interface Reason {
   from?: number;
   /** Until this time; without one, for as long as the reason is given. */
   until?: number;
+  /** The app's window tells it as well: for this alone it does not come beside that. */
+  inWindow?: boolean;
 }
 
 /** Whether it is there: for a reason that counts now and was not put away. */
 export const isHere = (reasons: readonly Reason[], putAway: ReadonlySet<string>, now: number): boolean =>
   reasons.some(({ key, from = -Infinity, until = Infinity }) => !putAway.has(key) && from <= now && now < until);
 
+/** News, or an answer: it is told until somebody has had the time to read it. */
+export interface ToRead {
+  /** So long that takes. */
+  takes: number;
+  /** So long it was on show at a stretch, before somebody or before nobody knows whom. */
+  shown: number;
+  /** Of that, so long before somebody. */
+  looked: number;
+  seen: boolean;
+}
+export const toRead = (takes: number): ToRead => ({ takes, shown: 0, looked: 0, seen: false });
+
+/** It has had its time. What nobody is known to have seen goes then too, and is counted on. */
+export const isOver = ({ takes, shown }: Pick<ToRead, "takes" | "shown">): boolean => shown >= takes;
+
+/** `ms` go by. `there`: whether somebody is before the screen; undefined where the desktop does not tell. */
+export function timeGoesBy(item: ToRead, ms: number, { onShow, there }: { onShow: boolean; there: boolean | undefined }): void {
+  if (!item.seen && (!onShow || there === false)) {
+    // Before nobody, or cut short: its time begins anew.
+    if (!isOver(item)) item.shown = 0;
+    item.looked = 0;
+    return;
+  }
+  item.shown += ms;
+  if (there) item.looked += ms;
+  if (item.looked >= item.takes / 2) item.seen = true;
+}
+
 /** It stays this long after the person called it or touched it last. */
 export const CALLED_MS = 45_000;
 /** News, once somebody is there to see it. */
 export const NEWS_MS = 25_000;
+/** More are not read at a glance: the next come when these have had their time. */
+export const SHOWN_NEWS = 3;
 /** A question of a conversation that is held elsewhere, in a browser for example: whoever sits before it answers it there. */
 export const ELSEWHERE_MS = 15_000;
 /** So long without a key or the mouse, nobody has seen what came. */
 export const NOBODY_THERE_S = 30;
-/** After this long without a word a new conversation begins. */
+/** Who did something here so lately is there, also where the desktop does not tell, or when they only spoke. */
+export const LATELY_MS = 60_000;
+/** Called by the wake word, it listens as soon as it can. Later than this, an open microphone would come as a surprise. */
+export const CALL_WAITS_MS = 10_000;
+/** After this long without a word, or a look at it, a new conversation begins. */
 export const CONVERSATION_MS = 30 * 60_000;
 
 const LEAST_READING_MS = 12_000;

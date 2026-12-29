@@ -141,13 +141,16 @@ describe("who receives a notification over the socket", () => {
     configure(authEnabled);
     const [{ RpcConnection }, auth] = await Promise.all([import("../gateway/rpc.js"), import("../gateway/auth.js")]);
     const received = {} as Record<Who, string[]>;
+    const answers = {} as Record<Who, { at?: string }>;
+    const calls = {} as Record<Who, (method: string, params?: object) => Promise<void>>;
     for (const who of Object.keys(ROSTER) as Who[]) {
       received[who] = [];
       const ws = {
         readyState: 1,
         send(raw: string) {
-          const frame = JSON.parse(raw) as { type: string; data?: { title?: string } };
+          const frame = JSON.parse(raw) as { type: string; data?: { title?: string }; payload?: { at?: string } };
           if (frame.type === "notification.event") received[who].push(String(frame.data?.title));
+          if (frame.type === "rpc.response") answers[who] = frame.payload ?? {};
         },
       };
       let conn: InstanceType<typeof RpcConnection>;
@@ -158,13 +161,31 @@ describe("who receives a notification over the socket", () => {
       } else {
         conn = new RpcConnection(ws as never, who, ROSTER[who]);
       }
-      await conn.handleMessage(JSON.stringify({ id: "sub", method: "notifications.subscribe", params: {} }));
+      calls[who] = (method, params = {}) => conn.handleMessage(JSON.stringify({ id: "sub", method, params }));
+      await calls[who]("notifications.subscribe");
     }
-    return received;
+    return { received, answers, calls };
   }
 
+  it("tells who was away what has come meanwhile, and of that only what is theirs", async () => {
+    const { received, answers, calls } = await sockets(true);
+    const { publishNotification } = await import("../runtime/notifications.js");
+    const [since, before] = [answers.alice.at!, answers.vera.at!];
+    expect(Math.abs(Date.now() - Date.parse(since))).toBeLessThan(60_000);
+    const after = (ms: number) => new Date(Date.parse(since) + ms).toISOString();
+    for (const who of ["alice", "vera", "carol"] as const) await calls[who]("notifications.unsubscribe");
+    publishNotification({ title: "Follow-up: x", message: "m", owner: ALICE, createdAt: after(1_000) });
+    publishNotification({ title: "Job failed", message: "webhook_scene failed.", createdAt: after(2_000) });
+    expect(received.alice).toEqual([]);
+
+    await calls.alice("notifications.subscribe", { since });
+    await calls.vera("notifications.subscribe", { since: before });
+    await calls.carol("notifications.subscribe", { since: 5 });
+    expect(received).toEqual({ alice: ["Follow-up: x", "Job failed"], bob: ["Job failed"], vera: [], carol: [] });
+  });
+
   it("under multi-user auth, sends an account's job notification to that account alone", async () => {
-    const received = await sockets(true);
+    const { received } = await sockets(true);
     const jobs = await import("../agent/jobs.js");
     const job = await jobs.createJob({ sceneName: "lab_import", task: "t", turnTimeoutMs: 30_000, ...ALICE });
     await jobs.failJob(job.id, "the lab server answered 503 for patient 4711");
@@ -176,7 +197,7 @@ describe("who receives a notification over the socket", () => {
   });
 
   it("under multi-user auth, sends a notification with no owner to operators and above, not to a viewer", async () => {
-    const received = await sockets(true);
+    const { received } = await sockets(true);
     const { publishNotification } = await import("../runtime/notifications.js");
     publishNotification({ title: "Job failed", message: "webhook_scene failed. boom", level: "error", jobId: "job-1", sessionId: "s-1" });
 
@@ -187,7 +208,7 @@ describe("who receives a notification over the socket", () => {
   });
 
   it("with auth off, sends every notification to every socket, as before", async () => {
-    const received = await sockets(false);
+    const { received } = await sockets(false);
     const { publishNotification } = await import("../runtime/notifications.js");
     publishNotification({ title: "Job failed", message: "webhook_scene failed. boom", level: "error" });
     publishNotification({ title: "Follow-up: x", message: "m", owner: ALICE });

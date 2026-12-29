@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ballOutline, isHere, outlineOf, placeOutline, readingMs, within } from "./companionModel";
+import { ballOutline, isHere, isOver, outlineOf, placeOutline, readingMs, timeGoesBy, toRead, within } from "./companionModel";
 
 describe("the figure on the desktop is there", () => {
   const none = new Set<string>();
@@ -21,6 +21,36 @@ describe("the figure on the desktop is there", () => {
     expect(readingMs(0)).toBe(12_000);
     expect(readingMs(600)).toBe(51_000);
     expect(readingMs(100_000)).toBe(120_000);
+  });
+});
+
+describe("what is to be read", () => {
+  /** What becomes of it, a second at a time: before somebody (+), nobody (-), who knows (?), or not on show ( ). */
+  const after = (seconds: string, takes = 10_000) => {
+    const item = toRead(takes);
+    for (const second of seconds) timeGoesBy(item, 1_000, { onShow: second !== " ", there: second === "?" ? undefined : second === "+" });
+    return { seen: item.seen, over: isOver(item) };
+  };
+
+  it("is seen after half its time before somebody, and goes after all of it", () => {
+    expect(after("++++")).toEqual({ seen: false, over: false });
+    expect(after("+++++")).toEqual({ seen: true, over: false });
+    expect(after("+++++ - ?-")).toEqual({ seen: true, over: true });
+  });
+
+  it("waits for somebody, and begins anew when it was cut short", () => {
+    expect(after("-".repeat(60))).toEqual({ seen: false, over: false });
+    expect(after("++++ ++++-++++")).toEqual({ seen: false, over: false });
+    expect(after("????????? ?????????")).toEqual({ seen: false, over: false });
+  });
+
+  it("goes after its time before nobody knows whom, and is not seen by that", () => {
+    expect(after("?".repeat(10))).toEqual({ seen: false, over: true });
+    expect(after("?".repeat(10) + "  --")).toEqual({ seen: false, over: true });
+    // On show once more, before somebody this time.
+    expect(after("?".repeat(10) + " ++++")).toEqual({ seen: false, over: true });
+    expect(after("?".repeat(10) + " +++++")).toEqual({ seen: true, over: true });
+    expect(after("++++??++")).toEqual({ seen: true, over: false });
   });
 });
 

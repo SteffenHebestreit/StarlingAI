@@ -63,10 +63,11 @@ export function opening(url, gateway) {
  * @param {string | undefined} asked.gateway
  * @param {readonly string[]} [asked.media] "audio", "video", "unknown"
  * @param {boolean} [asked.figureTells] the figure on the desktop tells what is new
+ * @param {boolean} [asked.inSight] false: it is the figure's page, and nobody sees the figure
  */
-export function permitted({ permission, origin, gateway, media = [], figureTells = false }) {
+export function permitted({ permission, origin, gateway, media = [], figureTells = false, inSight = true }) {
   if (gateway === undefined || originOf(origin) !== gateway) return false;
-  if (permission === "media") return media.length > 0 && media.every((kind) => kind === "audio");
+  if (permission === "media") return inSight && media.length > 0 && media.every((kind) => kind === "audio");
   return PERMITTED.has(permission) && !(permission === "notifications" && figureTells);
 }
 

@@ -2,8 +2,8 @@
   <div ref="root" class="cp-page" :class="`cp-page--${side}`" @pointerenter="over = true" @pointerleave="over = false" @pointerdown="touch" @keydown="touch" @keydown.esc="putAwayNow">
     <template v-if="here">
       <div class="cp-items">
-        <p v-if="news.length > SHOWN_NEWS" class="st-note cp-more" data-solid>{{ stageText.moreNews(lang, news.length - SHOWN_NEWS) }}</p>
-        <section v-for="item in news.slice(0, SHOWN_NEWS)" :key="item.id" class="st-notice" :class="`st-notice--${item.level}`" role="status" data-solid>
+        <button v-if="news.length > newsShown.length" type="button" class="st-link cp-more" data-solid @click="nextNews">{{ stageText.moreNews(lang, news.length - newsShown.length) }}</button>
+        <section v-for="item in newsShown" :key="item.id" class="st-notice" :class="`st-notice--${item.level}`" role="status" data-solid>
           <strong>{{ item.title }}</strong>
           <p>{{ item.message }}</p>
           <div class="st-card__actions">
@@ -76,16 +76,16 @@
         >
           <AvatarCanvas :ai-state="figure" label="" @shown="figureShown"><OrbCanvas :ai-state="figure" /></AvatarCanvas>
         </button>
-        <span class="cp-label" data-solid>{{ stageText.figure(lang) }}<template v-if="voiceLabel"> · {{ voiceLabel }}</template></span>
+        <span class="cp-label" data-solid>{{ stageText.figure(lang) }}<template v-if="offline || voiceLabel"> · {{ offline || voiceLabel }}</template></span>
         <div v-if="composing || over" class="cp-tools">
           <button v-for="{ name, label, path, run: act } in tools" :key="name" type="button" class="cp-tool" :aria-label="label" :title="label" data-solid @click="act">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="path" /></svg>
           </button>
         </div>
         <form v-if="composing" class="cp-composer" data-solid @submit.prevent="submit">
-          <input ref="field" v-model="draft" type="text" class="st-field" :placeholder="stageText.placeholder(lang, canTalk)" :aria-label="stageText.placeholder(lang, canTalk)" :disabled="!gateway.connected" />
+          <input ref="field" v-model="draft" type="text" class="st-field" :placeholder="offline || stageText.placeholder(lang, canTalk)" :aria-label="stageText.placeholder(lang, canTalk)" :disabled="!gateway.connected" />
           <button v-if="gateway.isLoading && !draft.trim()" type="button" class="st-button st-button--stop" :disabled="stopping" @click="stop">{{ chatText.stop(lang) }}</button>
-          <button v-else-if="canTalk && !draft.trim()" type="button" class="st-button" :aria-pressed="talking" @click="voice.toggleConversation()">{{ talking ? stageText.endTalk(lang) : stageText.talk(lang) }}</button>
+          <button v-else-if="canTalk && !draft.trim()" type="button" class="st-button" :aria-pressed="talking" :disabled="!gateway.connected && !talking" @click="voice.toggleConversation()">{{ talking ? stageText.endTalk(lang) : stageText.talk(lang) }}</button>
           <button v-else type="submit" class="st-button st-button--main" :disabled="!gateway.connected || !draft.trim()">{{ chatText.send(lang) }}</button>
         </form>
       </div>
@@ -118,16 +118,14 @@ import { gatewayRestBaseUrl } from "@/stores/gateway";
 import "@/stage/stage.css";
 import "@/companion/companion.css";
 
-/** More are not read at a glance. */
-const SHOWN_NEWS = 3;
-
 /** Nothing in a browser, where the page is good for trying it out only: the figure is always there then. */
 const bridge = desktopBridge()?.companion;
 const field = ref<HTMLInputElement | null>(null);
 const {
   gateway, voice, lang, scene, unread, left, approvalReady, approve, questionReady, answerText, answerQuestion, draft, note, sendDraft, stopping, stop,
   talking, canTalk, voiceNotice, approvalBySpeech, voiceLabel, figure,
-  here, over, side, news, composing, inTalk, surfaces, words, finalWords, tools, touch, putAwayNow, call, submit, changeDraft, openWindow, dismiss, run, open,
+  here, over, side, news, newsShown, composing, inTalk, surfaces, words, finalWords, offline, tools,
+  touch, putAwayNow, call, submit, changeDraft, openWindow, dismiss, nextNews, run, open,
 } = useCompanion({ bridge, focusField: () => field.value?.focus() });
 
 // ── The figure ──────────────────────────────────────────────────────────────
@@ -161,7 +159,7 @@ function letGo(): void {
 }
 function clicked(): void {
   // The end of a drag is a click as well.
-  if (!dragged) void call("hand");
+  if (!dragged) call("hand");
   dragged = false;
 }
 

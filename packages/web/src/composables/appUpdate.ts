@@ -10,6 +10,11 @@
  * on an unattended screen with nobody there to answer it.
  *
  * So the page decides (appUpdateStep):
+ *  - something on the page would be lost or cut off (holdAppUpdate: a turn that runs, a message half
+ *    typed, a spoken conversation): no reload, not even in a tab nobody looks at, where the work goes
+ *    on, nor with a page change, nor where nobody has touched the page, for one can also speak to it —
+ *    and no notice, which only invites to one: a notice already up is taken down. Decided again once
+ *    that is over, but a notice the person has put away stays away;
  *  - nobody has used the page since it loaded (no pointer, touch or key press yet — a tab that
  *    opened from a stale cache, a display nobody has touched): reload now, there is nothing to lose;
  *  - a route whose meta says `layout: "bare"` (a kiosk or check-in screen, a page in front of
@@ -17,10 +22,6 @@
  *    picks the moment itself: it can watch `appUpdatePending` and call `applyAppUpdate()` at an
  *    idle point (its start screen, between visitors); failing that, the new build loads with the
  *    next page change;
- *  - something on the page would be lost or cut off (holdAppUpdate: a turn that runs, a message half
- *    typed, a spoken conversation): no reload, not even in a tab nobody looks at, where the work goes
- *    on, nor with a page change — and no notice, which only invites to one: a notice already up is
- *    taken down. Decided again once that is over, but a notice the person has put away stays away;
  *  - a tab in the background: reload now, nobody is looking — also when a tab whose update is
  *    still waiting goes to the background later. Not while text somebody typed stands in a field of
  *    it, in a dialog half filled in, say: the notice then waits for them to come back;
@@ -55,8 +56,9 @@ export interface AppUpdatePage {
 
 /** What to do with a new build that has taken the page over (see the module comment). */
 export function appUpdateStep(page: AppUpdatePage): AppUpdateStep {
+  if (page.held) return "defer";
   if (!page.used) return "reload";
-  if (page.held || page.meta?.layout === "bare") return "defer";
+  if (page.meta?.layout === "bare") return "defer";
   return page.hidden && !page.typed ? "reload" : "notify";
 }
 

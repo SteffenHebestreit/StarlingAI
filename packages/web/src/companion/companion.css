@@ -17,7 +17,7 @@ html.cp-clear body::before, html.cp-clear body::after { display: none; }
 .cp-page--left .cp-bubble { border-bottom-left-radius: 0.25rem; }
 .cp-bubble p { margin: 0; max-height: 12rem; overflow-y: auto; overflow-wrap: anywhere; user-select: text; }
 .cp-bubble--status p { color: var(--st-dim); }
-.cp-more { align-self: flex-start; padding: 0.2rem 0.75rem; border-radius: 99px; background: var(--st-card); }
+.cp-more { align-self: flex-start; padding: 0.2rem 0.75rem; border-radius: 99px; background: var(--st-card); font-size: 0.8rem; }
 
 .cp-foot { position: relative; flex: none; height: 13rem; }
 .cp-figure { position: absolute; bottom: 0; width: 13rem; height: 13rem; padding: 0; border: 0; background: none; cursor: grab; touch-action: none; animation: cp-come 0.25s ease-out; }

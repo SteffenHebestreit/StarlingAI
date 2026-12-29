@@ -11,14 +11,14 @@ Every public schema field, where it is declared, and how many production files r
 | `a2a` | packages/core/src/config/schema.ts:609 | 23 |
 | `accessKeyId` | packages/core/src/config/schema.ts:669 | 2 |
 | `accessToken` | packages/core/src/config/schemas/channels.ts:51 | 10 |
-| `account` | packages/core/src/config/schemas/channels.ts:71 | 204 |
+| `account` | packages/core/src/config/schemas/channels.ts:71 | 206 |
 | `acquireTimeoutMs` | packages/core/src/config/schema.ts:2072 | 1 |
 | `action` | packages/core/src/config/schema.ts:1802 | 120 |
 | `activeModelPreset` | packages/core/src/config/schema.ts:2105 | 3 |
 | `adaptive` | packages/core/src/config/schemas/decisions.ts:76 | 15 |
 | `addHosts` | packages/core/src/config/schema.ts:925 | 2 |
 | `admin` | packages/core/src/config/schema.ts:579 | 85 |
-| `after` | packages/core/src/config/schema.ts:1805 | 421 |
+| `after` | packages/core/src/config/schema.ts:1805 | 422 |
 | `agents` | packages/core/src/config/schema.ts:1793 | 229 |
 | `alertmanager` | packages/core/src/config/schema.ts:1393 | 2 |
 | `all` | packages/core/src/config/schema.ts:1564 | 433 |
@@ -118,7 +118,7 @@ Every public schema field, where it is declared, and how many production files r
 | `coordinatorToolCaps` | packages/core/src/config/schemas/orchestration.ts:996 | 4 |
 | `corsAllowedOrigins` | packages/core/src/config/schema.ts:492 | 2 |
 | `cpus` | packages/core/src/config/schema.ts:1055 | 11 |
-| `createdAt` | packages/core/src/config/schema.ts:543 | 65 |
+| `createdAt` | packages/core/src/config/schema.ts:543 | 66 |
 | `credential` | packages/core/src/config/schema.ts:901 | 91 |
 | `crossAgentArtifactReuse` | packages/core/src/config/schemas/orchestration.ts:535 | 2 |
 | `currency` | packages/core/src/config/schema.ts:727 | 15 |
@@ -233,7 +233,7 @@ Every public schema field, where it is declared, and how many production files r
 | `host` | packages/core/src/config/schema.ts:476 | 167 |
 | `http` | packages/core/src/config/schema.ts:995 | 92 |
 | `humanInLoopSteps` | packages/core/src/config/schema.ts:1585 | 24 |
-| `id` | packages/core/src/config/schema.ts:548 | 442 |
+| `id` | packages/core/src/config/schema.ts:548 | 443 |
 | `idleMinutes` | packages/core/src/config/schemas/browser.ts:28 | 1 |
 | `ignoreCase` | packages/core/src/config/schema.ts:1659 | 2 |
 | `image` | packages/core/src/config/schema.ts:919 | 139 |
@@ -331,7 +331,7 @@ Every public schema field, where it is declared, and how many production files r
 | `mcpServer` | packages/core/src/config/schemas/multimodal.ts:19 | 3 |
 | `mechanism` | packages/core/src/config/schemas/models.ts:37 | 21 |
 | `memoryMb` | packages/core/src/config/schema.ts:1054 | 5 |
-| `message` | packages/core/src/config/schema.ts:1813 | 467 |
+| `message` | packages/core/src/config/schema.ts:1813 | 468 |
 | `messages` | packages/core/src/config/schemas/models.ts:98 | 142 |
 | `method` | packages/core/src/config/schema.ts:1281 | 122 |
 | `midTurnSteering` | packages/core/src/config/schemas/orchestration.ts:956 | 4 |
@@ -568,7 +568,7 @@ Every public schema field, where it is declared, and how many production files r
 | `timeoutMs` | packages/core/src/config/schema.ts:92 | 132 |
 | `timeZone` | packages/core/src/config/schema.ts:1647 | 19 |
 | `toggleKey` | packages/core/src/config/schemas/models.ts:39 | 3 |
-| `token` | packages/core/src/config/schema.ts:1404 | 228 |
+| `token` | packages/core/src/config/schema.ts:1404 | 229 |
 | `tokenId` | packages/core/src/config/schema.ts:1303 | 1 |
 | `tokenSecret` | packages/core/src/config/schema.ts:1304 | 1 |
 | `toolCallPrefill` | packages/core/src/config/schema.ts:284 | 7 |
@@ -591,7 +591,7 @@ Every public schema field, where it is declared, and how many production files r
 | `trustModelRouting` | packages/core/src/config/schema.ts:445 | 2 |
 | `trustProxyHeader` | packages/core/src/config/schema.ts:651 | 1 |
 | `turnTimeoutMs` | packages/core/src/config/schema.ts:486 | 23 |
-| `type` | packages/core/src/config/schema.ts:1216 | 713 |
+| `type` | packages/core/src/config/schema.ts:1216 | 714 |
 | `unbackedActionClaims` | packages/core/src/config/schemas/orchestration.ts:1010 | 1 |
 | `ungroundedFactualAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:166 | 2 |
 | `untrustedContentFrame` | packages/core/src/config/schema.ts:1505 | 1 |

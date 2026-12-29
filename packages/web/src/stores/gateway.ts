@@ -1080,6 +1080,7 @@ export const useGatewayStore = defineStore("gateway", () => {
   let lastEnableThinking: boolean | undefined;
   let heldSendTimer: ReturnType<typeof setTimeout> | null = null;
   const notificationsSubscribed = ref(false);
+  let noticesKnown: { since(): string | undefined; until(time: string): void } | null = null;
 
   let ws: WebSocket | null = null;
   const pendingRpcs = new Map<string, PendingRpc>();
@@ -3232,7 +3233,8 @@ export const useGatewayStore = defineStore("gateway", () => {
     const normalizedWsUrl = normalizeGatewayWsUrl(wsUrl.value);
     wsUrl.value = normalizedWsUrl;
     const url = new URL(normalizedWsUrl);
-    url.searchParams.set("token", token.value);
+    const signedInWith = token.value;
+    url.searchParams.set("token", signedInWith);
     const socket = new WebSocket(url);
     ws = socket;
     connectTimeoutTimer = setTimeout(() => {
@@ -3269,6 +3271,11 @@ export const useGatewayStore = defineStore("gateway", () => {
         if (outcome === "access-denied") {
           // The sign-in itself is valid: keep the token, so the account's other pages still work.
           accessDenied.value = true;
+          return;
+        }
+        // It was opened with a sign-in that is over. Somebody has signed in anew since, in another window: theirs is still good.
+        if (token.value && token.value !== signedInWith) {
+          connect();
           return;
         }
         authFailed.value = true;
@@ -3310,11 +3317,21 @@ export const useGatewayStore = defineStore("gateway", () => {
   async function ensureNotificationSubscription(): Promise<void> {
     if (!connected.value || notificationsSubscribed.value) return;
     try {
-      await rpc("notifications.subscribe");
+      const since = noticesKnown?.since();
+      const answer = await rpc("notifications.subscribe", since ? { since } : undefined) as { at?: unknown } | null;
       notificationsSubscribed.value = true;
+      if (typeof answer?.at === "string") noticesKnown?.until(answer.at);
     } catch {
       notificationsSubscribed.value = false;
     }
+  }
+
+  /**
+   * This page is to miss no notice: with each connection it is told what came since the time it names, and
+   * `until` when it knows them all then. The others show what comes while they are open.
+   */
+  function catchUpOnNotices(known: NonNullable<typeof noticesKnown>): void {
+    noticesKnown = known;
   }
 
   function disconnect() {
@@ -5063,6 +5080,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     configuringUserInputId,
     connect,
     disconnect,
+    catchUpOnNotices,
     rpc,
     refreshSessions,
     getSessionTranscript,

@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
+import { forgetKeptNews } from "@/companion/keptNews";
 import { gatewayRestBaseUrl, useGatewayStore } from "@/stores/gateway";
 import { useNotificationStore } from "@/stores/notifications";
 
@@ -64,6 +65,7 @@ export const useAuthStore = defineStore("auth", () => {
     currentUser.value = null;
     // What stands in the corner was for them, a message of theirs that did not go out included.
     useNotificationStore().clear();
+    forgetKeptNews();
     try { localStorage.removeItem("gc_token"); } catch { /* non-fatal */ }
   }
 

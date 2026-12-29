@@ -77,7 +77,9 @@ export const stageText = {
   onStage: (l: TurnLanguage) => pick(l, "Open in the window", "Im Fenster öffnen"),
   putAway: (l: TurnLanguage) => pick(l, "Put away", "Wegschicken"),
   listening: (l: TurnLanguage) => pick(l, "I am listening.", "Ich höre."),
-  moreNews: (l: TurnLanguage, count: number) => pick(l, `${count} more`, `${count} weitere`),
+  moreNews: (l: TurnLanguage, count: number) => pick(l, `Show ${count} more`, `${count} weitere zeigen`),
+  comesOnline: (l: TurnLanguage) => pick(l, "One moment, I am connecting…", "Einen Moment, ich verbinde mich …"),
+  offline: (l: TurnLanguage) => pick(l, "I cannot reach the server at the moment. I keep trying.", "Ich erreiche den Server gerade nicht. Ich versuche es weiter."),
   halt: (l: TurnLanguage) => pick(l, "Halt", "Anhalten"),
   haltFailed: (l: TurnLanguage, why: string) => pick(l, `Could not halt it — ${why}`, `Anhalten hat nicht geklappt — ${why}`),
 };

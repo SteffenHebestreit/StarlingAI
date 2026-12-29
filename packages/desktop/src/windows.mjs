@@ -4,6 +4,7 @@ import { BrowserWindow, clipboard, dialog, Menu, screen, session, shell } from "
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { navigation, opening, originOf, pageOf, permitted } from "./navigation.mjs";
+import { overlap } from "./place.mjs";
 
 /** @typedef {ReturnType<typeof import("./texts.mjs").textsIn>} Say @typedef {import("./companion.mjs").Face} Face */
 
@@ -28,14 +29,21 @@ const ORDINARY = /** @type {const} */ ({
   type: undefined, focusable: true, closable: true, minimizable: true, movable: true, resizable: true, skipTaskbar: false, modal: false, show: true,
 });
 
-/** @param {Electron.Session} gatewaySession @param {() => string | undefined} gateway @param {() => boolean} figureTells news come with the figure, and not as the system's notices as well */
-export function guardSession(gatewaySession, gateway, figureTells) {
+/**
+ * @param {Electron.Session} gatewaySession
+ * @param {object} about
+ * @param {() => string | undefined} about.gateway
+ * @param {() => boolean} about.figureTells news come with the figure, and not as the system's notices as well
+ * @param {(contents: Electron.WebContents) => boolean} about.inSight false for the figure's page while nobody sees the figure
+ */
+export function guardSession(gatewaySession, { gateway, figureTells, inSight }) {
   gatewaySession.setPermissionRequestHandler((contents, permission, answer, details) => {
     const media = "mediaTypes" in details ? details.mediaTypes : undefined;
-    answer(permitted({ permission, origin: details.requestingUrl || contents.getURL(), gateway: gateway(), media, figureTells: figureTells() }));
+    answer(permitted({ permission, origin: details.requestingUrl || contents.getURL(), gateway: gateway(), media, figureTells: figureTells(), inSight: inSight(contents) }));
   });
-  gatewaySession.setPermissionCheckHandler((_contents, permission, origin, details) =>
-    permitted({ permission, origin, gateway: gateway(), media: details.mediaType ? [details.mediaType] : [], figureTells: figureTells() }));
+  // Without contents it is a frame of somebody else's, or nothing that listens.
+  gatewaySession.setPermissionCheckHandler((contents, permission, origin, details) =>
+    permitted({ permission, origin, gateway: gateway(), media: details.mediaType ? [details.mediaType] : [], figureTells: figureTells(), inSight: contents !== null && inSight(contents) }));
 }
 
 /**
@@ -105,6 +113,7 @@ export class MainWindow {
    * @param {() => string | undefined} parts.gateway
    * @param {() => void} parts.onClosed
    * @param {() => void} parts.onFocus it came to the front, or is there no longer
+   * @param {() => void} parts.onAsking a question of the app's own begins, or is over
    */
   constructor(parts) {
     this.parts = parts;
@@ -127,19 +136,26 @@ export class MainWindow {
     return this.#window;
   }
 
+  /** The app asks something of its own at the moment. */
+  get asks() {
+    return this.#undisturbed;
+  }
+
   /**
-   * A question of the app's own over this window: until it is answered, no window of a page's lies over it.
+   * A question of the app's own over this window: until it is answered, nothing of a page's lies over it.
    * @template T @param {() => Promise<T>} question @returns {Promise<T>}
    */
   async undisturbed(question) {
     const away = [...this.#opened].filter((window) => window.isVisible());
     this.#undisturbed = true;
     for (const window of away) window.hide();
+    this.parts.onAsking();
     try {
       return await question();
     } finally {
       this.#undisturbed = false;
       for (const window of away) if (!window.isDestroyed()) window.showInactive();
+      this.parts.onAsking();
     }
   }
 
@@ -260,6 +276,7 @@ export class CompanionWindow {
    * @param {Say} parts.say
    * @param {() => string | undefined} parts.gateway
    * @param {(how: { away: boolean }) => void} parts.onGone its page is loaded anew, or did not come
+   * @param {() => void} parts.onTouched the person clicks or types in it
    * @param {() => void} parts.onClose the person closes it, with Alt+F4
    */
   constructor(parts) {
@@ -273,7 +290,7 @@ export class CompanionWindow {
 
   open() {
     this.close();
-    const { gateway, partition, say, onGone, onClose } = this.parts;
+    const { gateway, partition, say, onGone, onTouched, onClose } = this.parts;
     const window = new BrowserWindow({
       show: false, frame: false, transparent: true, hasShadow: false, roundedCorners: false, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
       // On Linux only this type keeps it out of the list of windows.
@@ -311,6 +328,8 @@ export class CompanionWindow {
       again(COMPANION_OLD_RETRY_MS);
     });
     contents.on("render-process-gone", () => again());
+    // Seen here, not told by the page: it could say so without anybody.
+    contents.on("input-event", (_event, { type }) => { if (type === "mouseDown" || type === "rawKeyDown") onTouched(); });
     window.on("close", (event) => {
       if (this.#window !== window) return;
       event.preventDefault();
@@ -362,7 +381,7 @@ export class CompanionWindow {
 export class SettingsWindow {
   /** @type {BrowserWindow | null} */ #window = null;
 
-  /** @param {{ title: string, onClosed: () => void }} parts */
+  /** @param {{ title: string, onClosed: () => void, onPlace: () => void }} parts onPlace: it is somewhere else now, or there or gone */
   constructor(parts) {
     this.parts = parts;
   }
@@ -380,6 +399,11 @@ export class SettingsWindow {
     return this.#window;
   }
 
+  /** What stands at this place would lie over it. @param {Electron.Rectangle} bounds */
+  isUnder(bounds) {
+    return this.#window !== null && this.#window.isVisible() && !this.#window.isMinimized() && overlap(this.#window.getBounds(), bounds);
+  }
+
   /** @param {{ inactive?: boolean }} [how] */
   open({ inactive = false } = {}) {
     if (this.#window) {
@@ -395,8 +419,10 @@ export class SettingsWindow {
     this.#window = window;
     guardOwnPage(window.webContents);
     window.once("ready-to-show", () => (inactive ? window.showInactive() : window.show()));
+    for (const change of /** @type {const} */ (["show", "hide", "minimize", "restore", "move", "resize"])) window.on(/** @type {"show"} */ (change), this.parts.onPlace);
     window.on("closed", () => {
       this.#window = null;
+      this.parts.onPlace();
       this.parts.onClosed();
     });
     window.loadFile(join(here, "ui", "settings.html")).catch((error) => console.error(error));

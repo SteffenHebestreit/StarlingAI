@@ -4,7 +4,7 @@
  * chat's. The page at /stage lays it out over a window (pages/Stage.vue), the one at /companion as single
  * items on the person's desktop (pages/Companion.vue).
  */
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch, type Ref } from "vue";
 import { sanitizeAssistantMessageContent } from "@/composables/assistantContent";
 import { useAnswerDraft, useCardAnswer } from "@/composables/cardAnswer";
 import { browserLanguage, chatText } from "@/composables/chatText";
@@ -29,9 +29,11 @@ export interface StageOptions {
   beginAtOnce?: boolean;
   /** The conversation to go on with, instead of the one this page had. */
   goOnWith?: string;
+  /** Whether the person has the page before them, where it can be hidden (speech/useVoice.ts). */
+  heard?: Readonly<Ref<boolean>>;
 }
 
-export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith }: StageOptions = {}) {
+export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, heard }: StageOptions = {}) {
   const gateway = useGatewayStore();
   const computer = useComputerStore();
   const multimodal = useMultimodalStore();
@@ -170,7 +172,7 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith }: St
 
   // ── The voice ───────────────────────────────────────────────────────────────
   const ttsAvailable = computed(() => Boolean(multimodal.status?.tts.ok));
-  const voice = useVoice({ ttsAvailable, recordSilenceMs: ref(4_000), appendToComposer: addToDraft, submit: send, notes: true });
+  const voice = useVoice({ ttsAvailable, recordSilenceMs: ref(4_000), appendToComposer: addToDraft, submit: send, notes: true, ...(heard ? { heard } : {}) });
   const { conversation: talking, phase, activity, notice: voiceNotice, approvalBySpeech } = voice;
   const canTalk = computed(() => Boolean(multimodal.status?.stt.ok)
     && typeof navigator.mediaDevices?.getUserMedia === "function"

@@ -14,8 +14,9 @@ export interface ThisComputer {
 
 /** For the page at /companion, which draws the figure on the desktop: its window is as large as a tall card, without a frame or a ground. */
 export interface CompanionBridge {
-  /** Whether it is there now. Hidden, the page goes on: it hears of news, and comes back for them. */
-  show(here: boolean): void;
+  /** Whether it is there now. Hidden, the page goes on: it hears of news, and comes back for them. `own`: something of it is
+   *  told nowhere else, an answer to what was asked here for example; without it, the app's window in front is enough. */
+  show(here: boolean, own: boolean): void;
   /** What the window consists of. Beside these areas there is no window: one sees and clicks what lies behind it. */
   shape(areas: ReadonlyArray<{ x: number; y: number; width: number; height: number }>): void;
   /** The person drags the figure. */
@@ -26,17 +27,20 @@ export interface CompanionBridge {
   open(where: { session?: string; path?: string }): void;
   /** What the icon next to the clock says. */
   tell(state: { signedIn: boolean; unread: number }): void;
-  /** Seconds since somebody last used this computer. */
-  idle(): Promise<number>;
+  /** Seconds since somebody last used this computer; null where the desktop does not tell. */
+  idle(): Promise<number | null>;
   /** What the app tells: somebody called, by hand or by the wake word; they sent it away; which edge of the screen is near;
-   *  whether it can be seen now, for the person may not want to be disturbed, or the assistant works on the screen. */
+   *  what the person sees of it. */
   onEvent(listener: (event: CompanionEvent) => void): void;
 }
+/** What the person sees. shown: the figure. window: the app's window instead, which tells the same news. aside: a bar only, while
+ *  the assistant works on the screen. hidden: nothing, for they do not want to be disturbed, or something of the app's is in its place. */
+export type Sight = "shown" | "window" | "aside" | "hidden";
 export type CompanionEvent =
   | { type: "called"; by: "hand" | "word" }
   | { type: "leave" }
   | { type: "side"; side: "left" | "right" }
-  | { type: "visible"; visible: boolean };
+  | { type: "sight"; sight: Sight };
 
 export interface DesktopBridge {
   computer(): Promise<ThisComputer>;

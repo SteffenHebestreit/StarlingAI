@@ -1800,6 +1800,8 @@ export class RpcConnection implements AccountConnection {
 
       case "notifications.subscribe": {
         this.notificationsUnsubscribe?.();
+        const since = params["since"];
+        const at = new Date().toISOString();
         this.notificationsUnsubscribe = subscribeToNotifications((notification) => {
           if (!this.pushAllowed()) return;
           // A notification with an owner (a scheduled follow-up's result, an account's job) is that
@@ -1810,8 +1812,9 @@ export class RpcConnection implements AccountConnection {
             role: this.connRole,
           });
           if (wire) this.sendEvent({ type: "notification.event", data: wire });
-        });
-        return { subscribed: true };
+        }, typeof since === "string" ? { since } : {});
+        // Named as `since` with its next connection, the caller misses nothing in between.
+        return { subscribed: true, at };
       }
 
       case "notifications.unsubscribe":

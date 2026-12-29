@@ -7,7 +7,8 @@ import vm from "node:vm";
 import { withDot } from "../src/badge.mjs";
 import { Companion } from "../src/companion.mjs";
 import { pageOf, permitted } from "../src/navigation.mjs";
-import { figureIn, middleOf, standAt } from "../src/place.mjs";
+import { figureIn, middleOf, overlap, standAt } from "../src/place.mjs";
+import { SignInNotice } from "../src/signin.mjs";
 import { figureHere, onWayland } from "../src/wayland.mjs";
 
 /** @typedef {import("../src/companion.mjs").CompanionEvent} CompanionEvent @typedef {import("../src/computer.mjs").Area} Area */
@@ -53,100 +54,114 @@ describe("where the figure stands", () => {
   });
 });
 
-/** @param {{ kept?: { x: number, y: number }, zoom?: number, readyMs?: number }} [how] */
-function companion({ kept, zoom = 1, readyMs = 20 } = {}) {
+/** @param {{ kept?: { x: number, y: number }, zoom?: number, readyMs?: number, signedIn?: boolean }} [how] signedIn: false leaves its page away */
+function companion({ kept, zoom = 1, readyMs = 20, signedIn = true } = {}) {
   const calls = /** @type {any[]} */ ([]);
   const told = /** @type {CompanionEvent[]} */ ([]);
-  const about = { quiet: false, inFront: false, inTheWay: true, area: screen, keptAt: kept };
+  const about = { quiet: false, inFront: false, inTheWay: true, covers: (/** @type {Area} */ _bounds) => false, area: screen, keptAt: kept };
   const it = new Companion({
     face: {
       show: ({ active }) => calls.push(active ? "show active" : "show"), hide: () => calls.push("hide"),
       shape: (areas) => calls.push({ shape: areas }), place: (bounds) => calls.push({ place: bounds }), zoom: () => zoom, tell: (event) => told.push(event),
     },
     areaAt: (near) => { calls.push({ near }); return about.area; },
-    inTheWay: () => about.inTheWay, kept: () => about.keptAt, keep: (place) => { about.keptAt = place; },
+    inTheWay: () => about.inTheWay, covers: (bounds) => about.covers(bounds), kept: () => about.keptAt, keep: (place) => { about.keptAt = place; },
     quiet: () => about.quiet, windowInFront: () => about.inFront, openWindow: (where) => calls.push({ open: where }), onState: () => calls.push("state"), readyMs, goneMs: 0,
   });
   /** What was done, without what only leads there. */
   const seen = () => calls.splice(0).filter((call) => typeof call === "string" && call !== "state");
-  const visible = () => told.filter(({ type }) => type === "visible").map((event) => /** @type {{ visible: boolean }} */ (event).visible);
-  return { it, calls, told, about, seen, visible };
+  const sights = () => told.flatMap((event) => (event.type === "sight" ? [event.sight] : []));
+  if (signedIn) {
+    it.forPage.tell({ signedIn: true, unread: 0 });
+    calls.length = 0;
+  }
+  return { it, calls, told, about, seen, sights };
 }
 
 describe("the figure on the desktop", () => {
   it("comes with news without taking the keyboard, and goes when its page says so", () => {
-    const { it, calls, told, seen, visible } = companion();
-    it.forPage.show(true);
+    const { it, calls, told, seen, sights } = companion();
+    it.forPage.show({ here: true });
     assert.deepEqual(calls.find((call) => call.place), { place: { x: 1496, y: 240, width: 424, height: 800 } });
     assert.ok(calls.findIndex((call) => call.place) < calls.indexOf("show"), "it is in its place before it is seen");
     assert.deepEqual(told[0], { type: "side", side: "right" });
     assert.ok(!calls.some((call) => call.shape), "no shape before the page has named one: an empty one is the whole window");
     assert.deepEqual(seen(), ["show"]);
-    it.forPage.show(true);
+    it.forPage.show({ here: true });
     it.update();
     assert.deepEqual(seen(), []);
-    it.forPage.show(false);
+    it.forPage.show({ here: false });
     assert.deepEqual(seen(), ["hide"]);
-    assert.deepEqual(visible(), [true, false]);
-    it.forPage.show("true");
+    assert.deepEqual(sights(), ["shown", "hidden"]);
+    it.forPage.show({ here: "true" });
+    it.forPage.show();
     assert.deepEqual(seen(), [], "only a plain true");
   });
 
   it("comes when it is called, with the keyboard only by hand", async () => {
-    const { it, told, seen } = companion();
-    it.forPage.tell({ signedIn: true, unread: 0 });
-    assert.equal(await it.call("hand"), true);
-    assert.deepEqual(told, [{ type: "called", by: "hand" }]);
-    it.forPage.show(true);
+    const { it, calls, told, seen } = companion({ readyMs: 60_000 });
+    assert.equal(await it.call("hand"), true, "at once, when its page is there");
+    assert.deepEqual(told, [{ type: "side", side: "right" }, { type: "called", by: "hand" }]);
+    it.forPage.show({ here: true });
     assert.deepEqual(seen(), ["show active"]);
-    // Called once more while it is there: it gets the keyboard back.
+    it.update();
+    assert.deepEqual(seen(), [], "it takes the keyboard once");
+    // Called once more while it is there: it gets the keyboard back, and stays where it is.
+    calls.length = 0;
     await it.call("hand");
-    assert.deepEqual(seen(), ["show active"]);
-    it.forPage.show(false);
+    assert.deepEqual(calls.splice(0), ["show active"]);
+    it.leave();
+    assert.deepEqual(told.at(-1), { type: "leave" });
+    it.forPage.show({ here: false });
     await it.call("word");
-    it.forPage.show(true);
+    it.forPage.show({ here: true });
     assert.deepEqual(seen(), ["hide", "show"]);
   });
 
   it("is not there to be called before somebody is signed in, or while the gateway does not answer", async () => {
-    const { it, told } = companion({ readyMs: 30 });
+    const { it, told } = companion({ readyMs: 30, signedIn: false });
     assert.equal(await it.call("hand"), false, "no page within the time");
     it.forPage.tell({ signedIn: false, unread: 0 });
     assert.equal(await it.call("hand"), false);
     assert.deepEqual(told, []);
     it.gone({ away: false });
     const called = it.call("hand");
+    // Loaded once more meanwhile, it is still waited for.
+    it.gone({ away: false });
+    await Promise.resolve();
     it.forPage.tell({ signedIn: true, unread: 0 });
     assert.equal(await called, true, "the page came in time");
   });
 
   it("says at once that it cannot come when its page is known to be away", async () => {
-    const { it, calls } = companion({ readyMs: 60_000 });
+    const { it, calls } = companion({ readyMs: 60_000, signedIn: false });
     const called = it.call("hand");
     it.gone({ away: true });
     assert.equal(await called, false);
     assert.equal(await it.call("hand"), false);
     assert.deepEqual(calls.splice(0), ["state"]);
+    assert.equal(it.signedIn, undefined);
     it.gone({ away: false });
     const again = it.call("hand");
     it.forPage.tell({ signedIn: true, unread: 0 });
     assert.equal(await again, true, "and comes at once when the page is there");
-    assert.deepEqual(calls, ["state", "state"]);
+    assert.deepEqual(calls.filter((call) => call === "state"), ["state", "state"]);
   });
 
   it("does not come by itself when the person wants no disturbance, or has the window before them", async () => {
     for (const what of /** @type {const} */ (["quiet", "inFront"])) {
-      const { it, about, seen, visible } = companion();
+      const { it, about, seen, sights } = companion();
       about[what] = true;
       it.forPage.tell({ signedIn: true, unread: 2 });
-      it.forPage.show(true);
+      it.forPage.show({ here: true });
       assert.deepEqual(seen(), []);
       // The window shows the same news. What was held back, nobody has seen.
-      assert.deepEqual(visible(), what === "inFront" ? [true] : [], what);
+      assert.deepEqual(sights(), what === "inFront" ? ["window"] : [], what);
+      assert.equal(it.inSight, false);
       await it.call("hand");
       assert.deepEqual(seen(), ["show active"], "called, it comes all the same");
-      it.forPage.show(false);
-      it.forPage.show(true);
+      it.forPage.show({ here: false });
+      it.forPage.show({ here: true });
       assert.deepEqual(seen(), ["hide"], "the call is over");
       about[what] = false;
       it.update();
@@ -154,9 +169,113 @@ describe("the figure on the desktop", () => {
     }
   });
 
+  it("answers what it was asked beside the window as well, which does not tell that", () => {
+    const { it, about, seen, sights } = companion();
+    about.inFront = true;
+    it.forPage.show({ here: true, own: true });
+    assert.deepEqual(seen(), ["show"]);
+    it.forPage.show({ here: true, own: false });
+    assert.deepEqual(seen(), ["hide"]);
+    assert.deepEqual(sights(), ["shown", "window"]);
+    about.quiet = true;
+    it.update();
+    assert.equal(sights().at(-1), "window", "which tells them that all the same");
+    it.forPage.show({ here: true, own: true });
+    assert.deepEqual([seen(), sights().at(-1)], [[], "hidden"], "but not to somebody who is not to be disturbed");
+  });
+
+  it("stays with the person who uses it, as if they had called it, and only while it is there", () => {
+    const { it, about, seen } = companion();
+    it.touched();
+    it.forPage.show({ here: true });
+    about.quiet = true;
+    it.update();
+    assert.deepEqual(seen(), ["show", "hide"], "what was clicked before does not count");
+    about.quiet = false;
+    it.update();
+    it.touched();
+    about.quiet = true;
+    about.inFront = true;
+    it.update();
+    assert.deepEqual(seen(), ["show"]);
+    it.forPage.show({ here: false });
+    it.forPage.show({ here: true });
+    assert.deepEqual(seen(), ["hide"], "that is over with it");
+  });
+
+  it("never lies over a question or a switch of the app's own, whoever wants it there", async () => {
+    const { it, about, seen, sights, calls } = companion();
+    const settings = { x: 1300, y: 200, width: 680, height: 780 };
+    it.forPage.show({ here: true });
+    about.covers = (bounds) => overlap(settings, bounds);
+    it.update();
+    assert.deepEqual([seen(), sights()], [["show", "hide"], ["shown", "hidden"]]);
+    it.needed();
+    it.touched();
+    assert.equal(await it.call("hand"), false, "the window comes instead");
+    assert.deepEqual(seen(), []);
+    // It is moved away: the figure is back.
+    settings.x = 200;
+    it.update();
+    assert.deepEqual(seen(), ["show"]);
+    calls.length = 0;
+    // Dragged towards it, by the hand or by its page, it stops before it.
+    it.forPage.moveBy({ x: -700, y: 0 });
+    assert.deepEqual(calls, []);
+    it.forPage.moveBy({ x: -500, y: 0 });
+    assert.deepEqual(calls, [{ place: { x: 996, y: 240, width: 424, height: 800 } }]);
+    // Let go left of the middle, its cards open to the other side, over the settings: then it is gone.
+    settings.x = 3000;
+    it.forPage.moveBy({ x: -356, y: 0 });
+    settings.x = 1100;
+    it.update();
+    assert.deepEqual(seen(), []);
+    it.forPage.moved();
+    assert.deepEqual(seen(), ["hide"]);
+    about.covers = () => false;
+    it.standAgain();
+    assert.deepEqual(seen(), ["show"]);
+  });
+
+  it("goes when nobody is signed in any more", () => {
+    const { it, seen, calls } = companion();
+    it.forPage.show({ here: true });
+    calls.length = 0;
+    it.forPage.tell({ signedIn: false, unread: 0 });
+    assert.deepEqual(calls.splice(0).filter((call) => typeof call === "string"), ["hide", "state"]);
+    assert.equal(it.signedIn, false);
+    it.forPage.tell({ signedIn: true, unread: 0 });
+    assert.deepEqual(seen(), ["show"]);
+  });
+
+  it("gets the keyboard only right after the call", async () => {
+    const { it, seen, about } = companion();
+    // The assistant works on the screen: the figure cannot come at once.
+    it.forPage.show({ here: true });
+    await it.makeRoom();
+    await it.call("hand");
+    seen();
+    const { now } = performance;
+    performance.now = () => now.call(performance) + 6_000;
+    try {
+      it.done();
+    } finally {
+      performance.now = now;
+    }
+    assert.deepEqual(seen(), ["show"], "by then the person types somewhere else");
+    // Nothing came of the call: what comes next, comes by itself.
+    it.forPage.show({ here: false });
+    about.quiet = true;
+    await it.call("hand");
+    it.forPage.show({ here: false });
+    about.quiet = false;
+    it.forPage.show({ here: true });
+    assert.deepEqual(seen(), ["hide", "show"]);
+  });
+
   it("is not in the pictures of the screen, comes back for a question, and when the work is done", async () => {
-    const { it, about, seen, visible } = companion();
-    it.forPage.show(true);
+    const { it, about, seen, sights } = companion();
+    it.forPage.show({ here: true });
     await it.makeRoom();
     await it.makeRoom();
     assert.deepEqual(seen(), ["show", "hide"]);
@@ -166,16 +285,21 @@ describe("the figure on the desktop", () => {
     assert.deepEqual(seen(), ["hide"]);
     it.done();
     assert.deepEqual(seen(), ["show"]);
-    assert.deepEqual(visible(), [true, false, true, false, true]);
+    assert.deepEqual(sights(), ["shown", "aside", "shown", "aside", "shown"]);
     about.inTheWay = false;
     await it.makeRoom();
     assert.deepEqual(seen(), [], "on another display it is in nobody's way");
+    about.inTheWay = true;
+    it.update();
+    assert.equal(it.inSight, true, "the bar tells of the work: who talks with it goes on");
+    it.forPage.show({ here: false });
+    assert.equal(it.inSight, false);
   });
 
   it("is gone from the picture before the work goes on", async () => {
     const { it } = companion();
     it.goneMs = 60;
-    it.forPage.show(true);
+    it.forPage.show({ here: true });
     const began = performance.now();
     await it.makeRoom();
     assert.ok(performance.now() - began >= 50);
@@ -194,13 +318,13 @@ describe("the figure on the desktop", () => {
     it.forPage.shape(Array.from({ length: 2_000 }, () => ({ x: 0, y: 0, width: 1, height: 1 })));
     assert.equal(shapes()[0].length, 400);
     // On a display with other pixels it has to be given again.
-    it.forPage.show(true);
+    it.forPage.show({ here: true });
     assert.equal(shapes().length, 1);
   });
 
   it("moves with the hand that drags it, and stays where it is let go", () => {
     const { it, calls, told, about } = companion();
-    it.forPage.show(true);
+    it.forPage.show({ here: true });
     calls.length = 0;
     for (let step = 0; step < 100; step += 1) it.forPage.moveBy({ x: -14.4, y: 1 });
     it.forPage.moveBy({ x: "1", y: 0 });
@@ -214,23 +338,23 @@ describe("the figure on the desktop", () => {
     assert.deepEqual(about.keptAt, { x: 300, y: 1028 });
     assert.deepEqual(calls.find((call) => call.near), { near: { x: 404, y: 1024 } });
     assert.deepEqual(told.at(-1), { type: "side", side: "left" });
-    it.forPage.show(false);
+    it.forPage.show({ here: false });
     calls.length = 0;
-    it.forPage.show(true);
+    it.forPage.show({ here: true });
     assert.deepEqual(calls.find((call) => call.place).place, { x: 288, y: 240, width: 424, height: 800 });
   });
 
   it("goes when it is let go on the display the assistant works on, and looks for its place when the displays change", async () => {
     const { it, calls, about, seen } = companion();
     about.inTheWay = false;
-    it.forPage.show(true);
+    it.forPage.show({ here: true });
     await it.makeRoom();
     seen();
     about.inTheWay = true;
     it.forPage.moved();
     assert.deepEqual(seen(), ["hide"]);
     it.standAgain();
-    assert.equal(calls.length, 0, "not while nobody sees it");
+    assert.deepEqual(seen(), [], "not while the assistant works there");
     it.done();
     calls.splice(0);
     about.area = { x: 0, y: 0, width: 1280, height: 680 };
@@ -254,19 +378,72 @@ describe("the figure on the desktop", () => {
   });
 
   it("is gone with its page, which is told again when it is back", async () => {
-    const { it, about, seen, visible } = companion();
-    it.forPage.show(true);
+    const { it, about, seen, sights } = companion();
+    it.forPage.show({ here: true });
     it.gone({ away: true });
     assert.deepEqual(seen(), ["show", "hide"]);
-    it.forPage.show(true);
-    assert.deepEqual(visible(), [true, false, true]);
+    it.forPage.show({ here: true });
+    assert.deepEqual(seen(), [], "not before it is known who is signed in");
     it.forPage.tell({ signedIn: true, unread: 0 });
+    assert.deepEqual(sights(), ["shown", "hidden", "shown"]);
     await it.call("hand");
     it.gone({ away: false });
     seen();
     about.quiet = true;
-    it.forPage.show(true);
+    it.forPage.tell({ signedIn: true, unread: 0 });
+    it.forPage.show({ here: true });
     assert.deepEqual(seen(), [], "the call is over with the page it was for");
+  });
+});
+
+describe("a sign-in that has ended", () => {
+  /** @param {{ notNow?: () => boolean }} [how] */
+  const invent = ({ notNow = () => false } = {}) => {
+    const it = { told: 0, notice: new SignInNotice({ tell: () => { it.told += 1; }, notNow, afterMs: 15 }) };
+    return it;
+  };
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 40));
+
+  it("is told once, and again only after somebody was signed in", async () => {
+    const it = invent();
+    it.notice.update(undefined);
+    await wait();
+    assert.equal(it.told, 0, "nobody knows yet");
+    it.notice.update(false);
+    it.notice.update(false);
+    assert.equal(it.told, 0, "not in the same moment: the page may just be signing in");
+    await wait();
+    assert.equal(it.told, 1);
+    it.notice.update(undefined);
+    it.notice.update(false);
+    await wait();
+    assert.equal(it.told, 1, "a page that is loaded anew says it once more");
+    it.notice.update(true);
+    it.notice.update(false);
+    await wait();
+    assert.equal(it.told, 2);
+  });
+
+  it("is not told to somebody who signs in just now, or has the window before them", async () => {
+    let before = true;
+    const it = invent({ notNow: () => before });
+    it.notice.update(false);
+    await wait();
+    assert.equal(it.told, 0);
+    before = false;
+    it.notice.update(false);
+    it.notice.update(true);
+    await wait();
+    assert.equal(it.told, 0);
+    it.notice.update(false);
+    before = true;
+    it.notice.update(false);
+    await wait();
+    assert.equal(it.told, 0);
+    before = false;
+    it.notice.update(false);
+    await wait();
+    assert.equal(it.told, 1);
   });
 });
 
@@ -295,6 +472,20 @@ describe("what the figure needs of the desktop", () => {
     assert.equal(permitted(asked), true);
     assert.equal(permitted({ ...asked, figureTells: true }), false);
     assert.equal(permitted({ ...asked, permission: "fullscreen", figureTells: true }), true);
+  });
+
+  it("its page listens only while somebody sees it", () => {
+    const asked = { permission: "media", origin: "https://starling.example.org", gateway: "https://starling.example.org", media: ["audio"] };
+    assert.equal(permitted({ ...asked, inSight: true }), true);
+    assert.equal(permitted({ ...asked, inSight: false }), false);
+    assert.equal(permitted({ ...asked, permission: "fullscreen", inSight: false }), true);
+  });
+
+  it("two places overlap only where they have something in common", () => {
+    const one = { x: 0, y: 0, width: 10, height: 10 };
+    for (const [x, y, common] of /** @type {const} */ ([[9, 9, true], [10, 0, false], [0, 10, false], [-10, 0, false], [0, -10, false], [0, -9, true], [2, 2, true]])) {
+      assert.equal(overlap(one, { x, y, width: 10, height: 10 }), common, `${x}/${y}`);
+    }
   });
 
   it("marks the icon next to the clock with a dot, and leaves the rest of it", () => {
@@ -335,7 +526,7 @@ describe("what a page gets of the app", () => {
   it("passes on what the page says and what the app tells", async () => {
     const { given, sent, listeners } = load({ more: ["--companion"] });
     const { companion: figure } = given["starlingDesktop"];
-    figure.show(true);
+    figure.show(true, false);
     figure.shape([1]);
     figure.moveBy(3, 4);
     figure.moved();
@@ -344,7 +535,7 @@ describe("what a page gets of the app", () => {
     assert.equal(await figure.idle(), 7);
     assert.equal(
       JSON.stringify(sent),
-      JSON.stringify([["companion", "show", true], ["companion", "shape", [1]], ["companion", "moveBy", { x: 3, y: 4 }], ["companion", "moved", undefined], ["companion", "open", { path: "/jobs" }], ["companion", "tell", { unread: 1 }], ["companion", "idle"]]),
+      JSON.stringify([["companion", "show", { here: true, own: false }], ["companion", "shape", [1]], ["companion", "moveBy", { x: 3, y: 4 }], ["companion", "moved", undefined], ["companion", "open", { path: "/jobs" }], ["companion", "tell", { unread: 1 }], ["companion", "idle"]]),
     );
     const heard = /** @type {unknown[]} */ ([]);
     figure.onEvent((/** @type {unknown} */ event) => heard.push(event));

@@ -31,6 +31,9 @@ export function standAt(area, figure, zoom = 1) {
   return { bounds: { x: clamp(side === "left" ? x - edge : x + size + edge - width, area.x, right - width), y: foot - height, width, height }, side };
 }
 
+/** @param {Area} one @param {Area} other */
+export const overlap = (one, other) => one.x < other.x + other.width && other.x < one.x + one.width && one.y < other.y + other.height && other.y < one.y + one.height;
+
 /** The middle of the figure: the display it stands on is the one that has this. @param {Point} figure @param {number} [zoom] @returns {Point} */
 export const middleOf = ({ x, y }, zoom = 1) => ({ x: Math.round(x + (FIGURE * zoom) / 2), y: Math.round(y - (FIGURE * zoom) / 2) });
 

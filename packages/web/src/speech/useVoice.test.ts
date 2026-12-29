@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { nextTick, reactive, ref, watch } from "vue";
+import { nextTick, reactive, ref, watch, type Ref } from "vue";
 import type { SpeechTiming } from "./speechPlayer";
 import type { SpokenApproval } from "./approvalQuestion";
 import type { ConversationPhase, Interjection as Kind } from "./voiceConversation";
@@ -119,7 +119,7 @@ function invent() {
 }
 
 /** `before` is what the store holds when the page opens. */
-function setup(before: { messages?: Message[]; isLoading?: boolean } = {}, page: { notes?: boolean } = {}) {
+function setup(before: { messages?: Message[]; isLoading?: boolean } = {}, page: { notes?: boolean; heard?: Ref<boolean> } = {}) {
   const { gateway, calls } = invent();
   Object.assign(gateway, before);
   world.gateway = gateway;
@@ -191,7 +191,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function talking(page: { notes?: boolean } = {}) {
+async function talking(page: { notes?: boolean; heard?: Ref<boolean> } = {}) {
   const t = setup({}, page);
   await t.voice.toggleConversation();
   await t.pass();
@@ -1461,6 +1461,98 @@ it("records nothing after all when the page is left while the browser asks for t
   allow();
   expect(await outcome).toEqual({ kind: "empty" });
   expect(t.voice.recording.value).toBe("idle");
+});
+
+describe("a page that can be out of sight", () => {
+  const LINE = "Ich vergleiche jetzt die drei Zelte.";
+  const progress = async (t: World, ms = 30_000) => { t.gateway.liveProgress = { text: LINE, kind: "step" }; await t.pass(ms); };
+
+  it("closes its microphone then and says nothing, and tells of the turn again once it is back", async () => {
+    const heard = ref(true);
+    const t = await talking({ heard });
+    await t.say("Such mir ein Zelt");
+    world.holding.add(LINE);
+    await progress(t, 1_000);
+    expect(world.clip?.text).toBe(LINE);
+    heard.value = false;
+    await t.pass();
+    expect([world.clip, world.mic!.closed, t.voice.conversation.value, t.phase()]).toEqual([null, true, false, "off"]);
+    world.heard.length = 0; world.tones.length = 0; world.mic = null; world.holding.clear();
+    await progress(t);
+    await t.voice.toggleConversation();
+    await t.pass();
+    expect([world.heard, world.tones, world.mic, t.voice.conversation.value]).toEqual([[], [], null, false]);
+    heard.value = true;
+    await t.pass();
+    await progress(t);
+    expect(world.heard).toContain(LINE);
+  });
+
+  it("tells of a turn that began meanwhile from when it is there, and reads its answer", async () => {
+    const heard = ref(false);
+    const t = await talking({ heard });
+    expect(t.voice.conversation.value).toBe(false);
+    t.voice.toggleSpeak();
+    t.gateway.messages.push({ id: "u-1", role: "user", content: "Such mir ein Zelt" }, { id: "streaming", role: "assistant", content: "", steps: [] });
+    t.gateway.isLoading = true;
+    await progress(t);
+    expect(world.heard).toEqual([]);
+    heard.value = true;
+    await t.pass(60_000);
+    expect(world.heard).toEqual([expect.stringMatching(/arbeite|dran|dabei/)]);
+    await t.answer(PROSE);
+    await t.pass(5_000);
+    expect(world.heard.join(" ")).toContain("Morgen bleibt es trocken.");
+  });
+
+  it("reads no answer aloud that came meanwhile, and closes a microphone the browser was still asking for", async () => {
+    const heard = ref(true);
+    const t = await talking({ heard });
+    await t.say("Wie wird das Wetter?");
+    heard.value = false;
+    await t.pass();
+    world.heard.length = 0; world.tones.length = 0;
+    await t.answer(PROSE);
+    heard.value = true;
+    await t.pass(5_000);
+    expect([world.heard, world.tones]).toEqual([[], []]);
+    let allow!: () => void;
+    world.permission = new Promise<void>((resolve) => { allow = resolve; });
+    const begun = t.voice.toggleConversation();
+    heard.value = false;
+    await t.pass();
+    allow();
+    await begun;
+    expect([world.mic!.closed, t.voice.conversation.value]).toEqual([true, false]);
+  });
+
+  it("sent away, it says not a word more about how far the turn is, but still asks and answers", async () => {
+    const t = await talking();
+    await t.say("Such mir ein Zelt");
+    t.voice.quietTurn();
+    world.heard.length = 0;
+    await progress(t);
+    expect(world.heard).toEqual([]);
+    t.gateway.pendingInputRequest = { inputId: "q1", question: "Für wie viele Personen?" };
+    await t.pass(2_000);
+    expect(world.heard).toEqual(["Für wie viele Personen?"]);
+  });
+
+  it("falls silent on request, in a talk or without one", async () => {
+    const t = await talking();
+    await t.say("Wie wird das Wetter?");
+    world.holding.add("Morgen bleibt es trocken.");
+    await t.answer(PROSE);
+    t.voice.hush();
+    await t.pass();
+    expect([world.clip, world.mic!.closed, t.voice.conversation.value, t.voice.speakEnabled.value]).toEqual([null, true, false, true]);
+    void t.voice.replay();
+    await t.pass();
+    expect(world.clip?.text).toBe("Morgen bleibt es trocken.");
+    t.voice.hush();
+    await t.pass();
+    expect(world.clip).toBeNull();
+  });
 });
 
 it("ends with a word on the screen when the microphone is taken away", async () => {

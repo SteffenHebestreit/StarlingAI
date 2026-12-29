@@ -35,13 +35,19 @@ const browser = vi.hoisted(() => {
 let chats: Array<{ id: string; archivedAt?: string; resumable?: boolean }> = [];
 type Sent = { id: string; method: string; params?: Record<string, unknown> };
 let sent: Sent[] = [];
+/** The sign-in each connection was opened with. */
+let signIns: Array<string | null> = [];
+let connection: Socket;
 class Socket {
   static readonly OPEN = 1;
   static readonly CONNECTING = 0;
   readyState = Socket.OPEN;
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
-  constructor() {
+  onclose: ((event: { code: number }) => void) | null = null;
+  constructor(url: URL) {
+    signIns.push(url.searchParams.get("token"));
+    connection = this;
     queueMicrotask(() => {
       this.onopen?.();
       this.onmessage?.({ data: JSON.stringify({ type: "hello-ok", data: { sessions: chats } }) });
@@ -50,6 +56,9 @@ class Socket {
   send(raw: string): void {
     const frame = JSON.parse(raw) as Sent;
     sent.push(frame);
+    if (frame.method === "notifications.subscribe") {
+      queueMicrotask(() => { this.onmessage?.({ data: JSON.stringify({ type: "rpc.response", id: frame.id, ok: true, payload: { subscribed: true, at: "2026-01-01T08:00:00Z" } }) }); });
+    }
     if (frame.method !== "session.get") return;
     const session = chats.find(({ id }) => id === frame.params?.["sessionId"]);
     const payload = { session, transcript: [{ id: "ask", role: "user", content: "Wann ist die Probe?", timestamp: "2026-01-01T00:00:00Z" }], totalMessages: 1, activeTurn: false };
@@ -141,6 +150,34 @@ it("keeps one that is put away while it is on screen", async () => {
   await vi.waitFor(() => expect(gateway.connected).toBe(true));
   expect(gateway.currentSessionId).toBe("chat-x");
   expect(gateway.messages).toHaveLength(1);
+  gateway.disconnect();
+});
+
+it("goes on with the newer sign-in of another tab when its own has run out, and is signed out only without one", async () => {
+  const gateway = await reloadedAt([]);
+  signIns = [];
+  browser.fromOtherTab("gc_token", "signed-in-anew");
+  await nextTick();
+  connection.onclose!({ code: 4401 });
+  await vi.waitFor(() => expect(gateway.connected).toBe(true));
+  expect([signIns, gateway.token, gateway.authFailed]).toEqual([["signed-in-anew"], "signed-in-anew", false]);
+  connection.onclose!({ code: 4401 });
+  await nextTick();
+  expect([signIns.length, gateway.token, gateway.authFailed, gateway.connected]).toEqual([1, "", true, false]);
+});
+
+it("asks for the notices it has missed on a page that is to miss none, and on the others for the coming ones only", async () => {
+  const asked = () => sent.filter(({ method }) => method === "notifications.subscribe").map(({ params }) => params);
+  const gateway = await reloadedAt([]);
+  expect(asked()).toEqual([undefined]);
+  let since: string | undefined;
+  gateway.catchUpOnNotices({ since: () => since, until: (time) => { since = time; } });
+  gateway.disconnect();
+  gateway.connect();
+  await vi.waitFor(() => expect(since).toBe("2026-01-01T08:00:00Z"));
+  gateway.disconnect();
+  gateway.connect();
+  await vi.waitFor(() => expect(asked()).toEqual([undefined, undefined, { since: "2026-01-01T08:00:00Z" }]));
   gateway.disconnect();
 });
 

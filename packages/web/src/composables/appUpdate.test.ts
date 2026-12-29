@@ -57,8 +57,11 @@ describe("appUpdateStep", () => {
   it("reloads while nobody has used the page, bare or not: there is nothing to lose", () => {
     expect(appUpdateStep({ used: false, hidden: false, meta: { layout: "bare" } })).toBe("reload");
     expect(appUpdateStep({ used: false, hidden: false, meta: {} })).toBe("reload");
-    // A turn it found running goes on without it, and is picked up again.
-    expect(appUpdateStep({ used: false, held: true, hidden: false, meta: {} })).toBe("reload");
+  });
+
+  it("waits all the same while something would be lost: one can speak to a page without touching it", () => {
+    expect(appUpdateStep({ used: false, held: true, hidden: false, meta: {} })).toBe("defer");
+    expect(appUpdateStep({ used: false, held: true, hidden: true, meta: { layout: "bare" } })).toBe("defer");
   });
 });
 

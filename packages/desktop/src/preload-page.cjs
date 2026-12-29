@@ -10,8 +10,8 @@ const gateway = process.argv.find((argument) => argument.startsWith("--gateway="
 /** @param {string} action @param {unknown} [value] */
 const tell = (action, value) => { void ipcRenderer.invoke("companion", action, value); };
 const companion = {
-  /** @param {boolean} here */
-  show: (here) => tell("show", here),
+  /** @param {boolean} here @param {boolean} own */
+  show: (here, own) => tell("show", { here, own }),
   /** @param {unknown} areas */
   shape: (areas) => tell("shape", areas),
   /** @param {number} x @param {number} y */

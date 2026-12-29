@@ -27,6 +27,7 @@ import { ActivityLog } from "./log.mjs";
 import { originOf } from "./navigation.mjs";
 import { DisplayScreen } from "./screen.mjs";
 import { Settings } from "./settings.mjs";
+import { SignInNotice } from "./signin.mjs";
 import { ALL_TEXTS, languageOf, textsIn } from "./texts.mjs";
 import { figureHere, onWayland, X11_ARGUMENT } from "./wayland.mjs";
 import { Bar, CompanionWindow, guardSession, MainWindow, SettingsWindow } from "./windows.mjs";
@@ -147,12 +148,20 @@ function start({ settings, log, treatedAsSecure }) {
   const gatewaySession = session.fromPartition(PARTITION);
   const figure = figureHere(process.argv);
   const companionOn = () => settings.values.companion !== false && figure === "possible";
-  guardSession(gatewaySession, () => settings.values.gateway, companionOn);
+  guardSession(gatewaySession, {
+    gateway: () => settings.values.gateway,
+    figureTells: () => companionOn() && companion.signedIn === true,
+    inSight: (contents) => !companionWindow.shows(contents) || companion.inSight,
+  });
 
   const mainWindow = new MainWindow({
     partition: PARTITION, language, say,
     gateway: () => settings.values.gateway,
-    onFocus: () => companion.update(),
+    onFocus: () => {
+      companion.update();
+      signInNotice.update(companion.signedIn);
+    },
+    onAsking: () => companion.update(),
     // Closed is closed: neither the link to the gateway nor the figure needs this window.
     onClosed: () => {
       if (quitting) return;
@@ -165,23 +174,39 @@ function start({ settings, log, treatedAsSecure }) {
       }
     },
   });
-  const settingsWindow = new SettingsWindow({ title: say("settingsTitle"), onClosed: () => { if (!quitting && !mainWindow.isOpen() && !goesOn()) app.quit(); } });
+  const settingsWindow = new SettingsWindow({
+    title: say("settingsTitle"),
+    onClosed: () => { if (!quitting && !mainWindow.isOpen() && !goesOn()) app.quit(); },
+    onPlace: () => companion.update(),
+  });
   const bar = new Bar({ display: () => display.display() });
   const aside = new Aside(() => mainWindow.asideOn(display.display().id));
 
   const companionWindow = new CompanionWindow({
     partition: PARTITION, say, gateway: () => settings.values.gateway,
-    onGone: (how) => companion.gone(how), onClose: () => companion.leave(),
+    onGone: (how) => companion.gone(how), onTouched: () => companion.touched(), onClose: () => companion.leave(),
   });
   const companion = new Companion({
     face: companionWindow,
     areaAt: (near) => (near ? screen.getDisplayNearestPoint(near) : screen.getPrimaryDisplay()).workArea,
     inTheWay: (bounds) => screen.getDisplayMatching(bounds).id === display.display().id,
+    covers: (bounds) => mainWindow.asks || settingsWindow.isUnder(bounds),
     kept: () => settings.values.figure, keep: (place) => settings.update({ figure: place }),
     quiet: () => settings.values.quiet === true,
     windowInFront: () => mainWindow.inFront(),
     openWindow: (at) => mainWindow.open({ at }),
-    onState: () => refresh(),
+    onState: () => {
+      signInNotice.update(companion.signedIn);
+      refresh();
+    },
+  });
+  const signInNotice = new SignInNotice({
+    notNow: () => mainWindow.inFront() || settings.values.quiet === true,
+    tell: () => {
+      const notice = new Notification({ title: "StarlingAI", body: say("signedOut") });
+      notice.on("click", openMain);
+      notice.show();
+    },
   });
 
   /** Without a window the app has something to do all the same. */
@@ -321,8 +346,8 @@ function start({ settings, log, treatedAsSecure }) {
   });
   ipcMain.handle("companion", (event, action, value) => {
     if (!ofGateway(event) || !companionWindow.shows(event.sender)) throw new Error("Not for this page.");
-    // Through X11, a Wayland desktop counts only what is typed into programs of the old kind.
-    if (action === "idle") return onWayland() ? 0 : powerMonitor.getSystemIdleTime();
+    // Through X11, a Wayland desktop counts only what is typed into programs of the old kind: nobody can say, then.
+    if (action === "idle") return onWayland() ? null : powerMonitor.getSystemIdleTime();
     if (!Object.hasOwn(companion.forPage, action)) throw new Error("Not for this page.");
     return companion.forPage[action](value);
   });
@@ -423,12 +448,13 @@ function start({ settings, log, treatedAsSecure }) {
   }
   const tray = new Tray(icon);
   tray.on("click", comeHere);
-  let shownUnread = -1;
+  let shownNews = "";
 
   /** @param {unknown} on */
   function setQuiet(on) {
     settings.update({ quiet: on === true });
     companion.update();
+    signInNotice.update(companion.signedIn);
     refresh();
   }
 
@@ -447,13 +473,16 @@ function start({ settings, log, treatedAsSecure }) {
     const { stopped } = settings.values;
     const linked = isLinked();
     const { unread } = companion;
-    if (unread !== shownUnread) {
-      shownUnread = unread;
-      tray.setImage(unread > 0 ? iconWithNews : icon);
-      tray.setToolTip(unread > 0 ? say("news", { count: String(unread) }) : "StarlingAI");
-    }
     const figureOn = companionOn() && settings.values.gateway !== undefined;
+    const signedOut = figureOn && companion.signedIn === false;
+    const news = signedOut ? say("signedOutShort") : unread > 0 ? say("news", { count: String(unread) }) : "StarlingAI";
+    if (news !== shownNews) {
+      shownNews = news;
+      tray.setImage(signedOut || unread > 0 ? iconWithNews : icon);
+      tray.setToolTip(news);
+    }
     tray.setContextMenu(Menu.buildFromTemplate([
+      ...(signedOut ? [{ label: say("signIn"), click: openMain }, { type: /** @type {const} */ ("separator") }] : []),
       ...(figureOn ? [{ label: `${say("call")}${callKey ? ` (${say("callKey")})` : ""}`, click: () => { void comeHere(); } }] : []),
       { label: say("open"), click: openMain },
       ...(figureOn ? [{ label: say("quiet"), type: /** @type {const} */ ("checkbox"), checked: settings.values.quiet === true, click: () => setQuiet(settings.values.quiet !== true) }] : []),

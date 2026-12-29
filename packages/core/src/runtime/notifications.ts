@@ -90,20 +90,24 @@ export function publishNotification(input: PublishNotificationInput): RuntimeNot
   return notification;
 }
 
+/**
+ * Hands every notification from now on to `fn`, and before them some of those still known here, oldest first: the
+ * latest `replayLatest`, or the ones published after `since` (what a subscriber has missed while it was away).
+ */
 export function subscribeToNotifications(
   fn: NotificationSubscriber,
-  opts: { replayLatest?: number } = {},
+  opts: { replayLatest?: number; since?: string } = {},
 ): () => void {
   subscribers.add(fn);
 
   const replayLatest = Math.max(0, Math.min(MAX_RECENT_NOTIFICATIONS, Math.trunc(opts.replayLatest ?? 0)));
-  if (replayLatest > 0) {
-    for (const notification of recentNotifications.slice(0, replayLatest).reverse()) {
-      try {
-        fn(notification);
-      } catch (err) {
-        log.warn({ err, notificationId: notification.id }, "Notification replay subscriber failed");
-      }
+  const since = Date.parse(opts.since ?? "");
+  const missed = recentNotifications.filter(({ createdAt }, index) => index < replayLatest || Date.parse(createdAt) > since);
+  for (const notification of missed.reverse()) {
+    try {
+      fn(notification);
+    } catch (err) {
+      log.warn({ err, notificationId: notification.id }, "Notification replay subscriber failed");
     }
   }
 

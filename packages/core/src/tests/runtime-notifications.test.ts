@@ -42,6 +42,22 @@ describe("runtime notifications", () => {
     expect(listRecentNotifications(1)[0]?.id).toBe(notification.id);
   });
 
+  it("hands over first what a subscriber has missed, oldest first, when it says since when", () => {
+    const at = (minute: number) => `2026-01-01T08:0${minute}:00.000Z`;
+    for (const minute of [1, 2, 3]) publishNotification({ title: `n${minute}`, message: "m", createdAt: at(minute) });
+    const missed = (opts?: { since?: string; replayLatest?: number }) => {
+      const titles: string[] = [];
+      subscribeToNotifications(({ title }) => { titles.push(title); }, opts)();
+      return titles;
+    };
+    expect(missed()).toEqual([]);
+    expect(missed({ since: at(1) })).toEqual(["n2", "n3"]);
+    expect(missed({ since: at(3) })).toEqual([]);
+    expect(missed({ since: "yesterday" })).toEqual([]);
+    expect(missed({ replayLatest: 1 })).toEqual(["n3"]);
+    expect(missed({ replayLatest: 1, since: at(1) })).toEqual(["n2", "n3"]);
+  });
+
   it("emits a success notification when a job completes", async () => {
     const received: RuntimeNotification[] = [];
     const unsubscribe = subscribeToNotifications((notification) => {

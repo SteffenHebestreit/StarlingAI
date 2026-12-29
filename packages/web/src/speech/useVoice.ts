@@ -117,6 +117,8 @@ export interface UseVoiceOptions {
   recordSilenceMs: Ref<number>;
   /** The page shows an answer as a caption (the stage): what a check noted at its end is said, as it is shown. */
   notes?: boolean;
+  /** Whether the person has the page before them. The figure on the desktop may be hidden: it says nothing then, and its microphone is closed. */
+  heard?: Readonly<Ref<boolean>>;
 }
 
 function errorText(error: unknown): string {
@@ -204,7 +206,8 @@ export function useVoice(options: UseVoiceOptions) {
   /** The newest transcript on its way into a message: into the composer, or sent by the conversation. */
   let spokenMessage: SpokenMessage | null = null;
 
-  const audible = () => speakEnabled.value || conversation.value;
+  const heard = () => options.heard?.value ?? true;
+  const audible = () => heard() && (speakEnabled.value || conversation.value);
 
   function tone(kind: Earcon): void {
     if (audible() && speechUpdates.value !== "off") playEarcon(kind);
@@ -760,6 +763,11 @@ export function useVoice(options: UseVoiceOptions) {
   // What becomes of what the person says is decided in voiceConversation.ts; here it is joined to
   // the microphone, the voice and the turn.
 
+  /** Not a word more about how far the running turn is: its questions and its answer only. */
+  function quietTurn(): void {
+    if (turn) turn.quiet = true;
+  }
+
   /** The question the running turn waits on. What only the page can answer is never taken from speech. */
   function openQuestion(): OpenQuestion | null {
     if (gateway.pendingApproval) {
@@ -842,7 +850,7 @@ export function useVoice(options: UseVoiceOptions) {
     },
     askAgain: (questionId) => { if (asked?.id === questionId) readAgain(); },
     stopTurn: () => gateway.cancelTurn(),
-    quietTurn: () => { if (turn) turn.quiet = true; },
+    quietTurn,
     signal: (kind, detail) => {
       if (kind === "heard") {
         tone("heard");
@@ -867,6 +875,7 @@ export function useVoice(options: UseVoiceOptions) {
   const screen = new ScreenAwake();
 
   async function startConversation(): Promise<void> {
+    if (!heard()) return;
     unlockAudio();
     try {
       if (!await talk.start()) return;
@@ -898,11 +907,22 @@ export function useVoice(options: UseVoiceOptions) {
     notice.value = chatText.micLost(browserLanguage());
   }
 
+  /** Says nothing more and stops listening, also when the browser is still asking for the microphone. */
+  function hush(): void {
+    if (conversation.value || talk.active) stopConversation();
+    else stopSpeaking();
+  }
+
   async function toggleConversation(): Promise<void> {
     // Pressed again while the browser still asks for the microphone, it is called off.
     if (conversation.value || talk.active) stopConversation();
     else await startConversation();
   }
+
+  watch(heard, (now) => {
+    if (now) followTurn();
+    else hush();
+  });
 
   watch(
     [() => gateway.isLoading, activity, preparingReply, () => gateway.pendingApproval, () => gateway.pendingInputRequest, () => gateway.sessionUserInputs[0]],
@@ -933,7 +953,7 @@ export function useVoice(options: UseVoiceOptions) {
     }
   }
 
-  watch([speakEnabled, conversation, options.ttsAvailable], () => {
+  watch([speakEnabled, conversation, heard, options.ttsAvailable], () => {
     const on = audible() && options.ttsAvailable.value;
     if (on && warmTimer === null) {
       void warm();
@@ -1006,6 +1026,8 @@ export function useVoice(options: UseVoiceOptions) {
     readFullReply,
     replay,
     stopSpeaking,
+    hush,
+    quietTurn,
     dismissReply,
   };
 }
