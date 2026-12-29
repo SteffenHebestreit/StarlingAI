@@ -22,6 +22,16 @@ it("signing out leaves nothing of theirs in the corner for whoever signs in next
   expect(useGatewayStore().token).toBe("");
 });
 
+it("whoever signs in first finds what the page itself had to say", async () => {
+  const gateway = useGatewayStore();
+  gateway.token = "";
+  useAuthStore();
+  useNotificationStore().pushLocalNotification({ title: "New version available", message: "Reload to use it.", sticky: true });
+  gateway.token = "t0k";
+  await nextTick();
+  expect(useNotificationStore().items).toHaveLength(1);
+});
+
 it("what stands in the corner goes when somebody else signs in, and stays for somebody whose sign-in had only run out", async () => {
   const signIn = async (sub: string, turn = 1) => { gateway.token = sub && `head.${btoa(JSON.stringify({ sub, iat: turn }))}.signature`; await nextTick(); };
   const gateway = useGatewayStore();

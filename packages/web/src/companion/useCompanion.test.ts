@@ -446,9 +446,9 @@ describe("called", () => {
     await w.call("word"); await w.ask(); w.stage.phase.value = "thinking"; w.app.leftAt = Date.now();
     await w.pass(170_000);
     expect(w.stage.talking.value, "they wait for what they have asked for").toBe(true);
-    await w.reply("Drei Rechnungen sind offen."); w.stage.phase.value = "listening"; await settle(); w.stage.activity.value = "speaking"; await w.pass(60_000);
+    await w.reply("Drei Rechnungen sind offen."); w.stage.phase.value = "speaking"; await w.pass(60_000);
     expect(w.stage.talking.value, "it still reads that out").toBe(true);
-    w.stage.activity.value = null; await w.pass(38_000);
+    w.stage.phase.value = "listening"; await w.pass(38_000);
     expect(w.stage.talking.value).toBe(true);
     await w.pass(3_000);
     expect([w.it.here.value, w.stage.talking.value]).toEqual([true, false]);
@@ -461,8 +461,19 @@ describe("called", () => {
       expect([w.it.here.value, w.stage.talking.value]).toEqual([true, false]);
     }
     w.it.over.value = false; w.gateway.waitsForMe = []; await settle();
-    await w.call("word"); await w.ask(); w.stage.phase.value = "thinking"; await w.pass(185_000);
+    // What it says of its work meanwhile is no word of theirs.
+    await w.call("word"); await w.ask(); w.stage.phase.value = "thinking";
+    for (let line = 0; line < 5; line += 1) { await w.pass(27_000); w.stage.activity.value = "line"; await w.pass(3_000); w.stage.activity.value = null; }
+    await w.pass(27_000);
+    expect(w.stage.talking.value).toBe(true);
+    w.stage.activity.value = "line"; await w.pass(4_000);
     expect([w.it.here.value, w.stage.talking.value]).toEqual([true, false]);
+    // A question comes up after so long: they have as long for it as for anything else.
+    w.stage.activity.value = null; w.stage.phase.value = "off"; await w.call("word"); w.stage.phase.value = "thinking"; await w.pass(100_000);
+    w.stage.phase.value = "listening"; await w.pass(38_000);
+    expect(w.stage.talking.value).toBe(true);
+    await w.pass(3_000);
+    expect(w.stage.talking.value).toBe(false);
   });
 
   it("by voice where it cannot listen, it says so, and asks for the speech service with every call", async () => {
@@ -528,6 +539,20 @@ describe("called", () => {
     expect(world.heard.value).toBe(true);
     w.app.called = false; await w.app.update({ quiet: true });
     expect(world.heard.value).toBe(false);
+  });
+
+  it("by hand while it has made room, it takes nothing for read that comes out with it long after", async () => {
+    await w.call(); await w.ask(); await w.app.update({ works: true }); await w.call();
+    expect(w.app.sight).toBe("aside");
+    await w.pass(60_000); w.app.idleS = Infinity; await w.pass(180_000);
+    await w.ofTheGateway("Bericht"); await w.app.update({ works: false }); await w.pass(120_000);
+    expect([w.app.sight, w.it.news.value.map(({ seen }) => seen)]).toEqual(["shown", [false]]);
+    w.gateway.isLoading = false; await settle();
+    // Soon after, it is what they have called it for.
+    w.app.idleS = 0; await w.pass(NEWS_MS + 1_000); w.app.idleS = null;
+    await w.app.update({ works: true }); await w.ofTheGateway("Zweiter"); await w.call(); await w.pass(CALL_WAITS_MS - 2_000);
+    await w.app.update({ works: false });
+    expect(w.it.news.value.map(({ seen }) => seen)).toEqual([true]);
   });
 
   it("by a word nobody said, it takes nothing for read", async () => {
@@ -639,12 +664,17 @@ describe("news", () => {
     expect(w.app.sight).toBe("window");
     await w.app.toldInWindow("prompt:a1"); await w.pass(60_000);
     expect([w.app.sight, w.unread()]).toEqual(["window", 0]);
+    // It stands on another of its pages now.
+    await w.app.toldInWindow("prompt:a1"); await w.pass(60_000);
+    expect(w.app.sight).toBe("window");
     await w.app.update({ window: false });
     expect(w.app.sight).toBe("shown");
     // One nobody saw there, and one of another conversation.
     w.gateway.waitsForMe = []; await w.app.update({ window: true });
     w.gateway.waitsForMe = ["a2"]; await w.pass(ELSEWHERE_MS + WINDOW_TELLS_MS + 1_000);
     expect(w.app.sight).toBe("shown");
+    await w.app.toldInWindow("prompt:a2"); await w.pass(5_000);
+    expect(w.app.sight, "come out with it, the figure does not go because somebody sees it there as well").toBe("shown");
     w.gateway.waitsForMe = []; await settle();
     await w.news("prompt:a3", { sticky: true }); await w.app.toldInWindow("prompt:a3"); await w.pass(60_000);
     expect([w.app.sight, w.ids(w.it.news.value)]).toEqual(["window", ["prompt:a3"]]);
@@ -664,6 +694,20 @@ describe("news", () => {
     expect(w.it.news.value.map(({ seen }) => seen)).toEqual([false]);
     w.app.idleS = 0; await w.pass(NEWS_MS + 1_000);
     expect([w.it.here.value, w.unread()]).toEqual([false, 0]);
+    // Typed, and gone at once: that they wrote just now says nothing of what comes after.
+    await w.call(); await w.ask(); w.app.leftAt = Date.now(); await w.pass(2_000); await w.reply("Drei Rechnungen sind offen."); await w.pass(5 * 60_000);
+    await w.app.update({ called: false, quiet: true });
+    expect(w.unread()).toBe(1);
+    w.app.leftAt = undefined; await w.app.update({ quiet: false }); await w.pass(60_000);
+    expect(w.unread()).toBe(0);
+    // However lately they have spoken with it: who does that needs no key, but sees nothing on a locked screen.
+    w.app.idleS = 600; await w.call("word"); await w.ask(); await w.pass(5_000);
+    await w.ofTheGateway("Zweiter"); await w.pass(NEWS_MS - 2_000);
+    expect(w.it.news.value.map(({ seen }) => seen)).toEqual([true]);
+    await w.ask(); w.stage.phase.value = "thinking"; await w.pass(5_000); w.app.idleS = Infinity;
+    await w.ofTheGateway("Dritter"); await w.reply("Drei Rechnungen sind offen."); await w.pass(120_000);
+    expect(w.it.news.value.filter(({ seen }) => !seen).map(({ id }) => id)).toEqual(["Dritter"]);
+    expect(JSON.parse(stored.get("sai_companion")!).news.map(({ id }: { id: string }) => id)).toEqual(["answer:s1", "Dritter"]);
   });
 
   it("that came while it had made room are not read by speaking to it", async () => {
@@ -834,6 +878,38 @@ describe("over a reload and a lost connection", () => {
     expect(w.it.news.value).toEqual([]);
   });
 
+  it("called while the conversation still goes on, shows that answer itself, and not beside it once more", async () => {
+    await w.call(); await w.ask("s1"); w.it.putAwayNow(); await settle(); await w.app.update({ quiet: true }); await w.reply("Drei Rechnungen sind offen.");
+    /** The page as it is after a reload, back in its conversation, whose last word is so old. */
+    const loadedAnew = async (ago: number) => {
+      load(); await w.app.update({ quiet: true });
+      w.gateway.currentSessionId = "s1"; w.gateway.messages = [{ timestamp: new Date(Date.now() - ago) }]; w.stage.scene.value = { ...w.stage.scene.value, caption: "Drei Rechnungen sind offen.", asked: "?" }; await settle();
+      expect([w.ids(w.it.news.value), w.unread()]).toEqual([["answer:s1"], 1]);
+    };
+    await loadedAnew(5 * 60_000);
+    w.app.idleS = 600; await w.app.update({ asks: true }); await w.call();
+    // Not before their eyes yet: it is counted, and kept.
+    expect([w.app.sight, w.it.news.value, w.unread()]).toEqual(["hidden", [], 1]);
+    await loadedAnew(5 * 60_000);
+    await w.call();
+    expect([w.app.sight, w.it.news.value, w.it.words.value, w.unread()]).toEqual(["shown", [], "Drei Rechnungen sind offen.", 0]);
+    load();
+    expect(w.it.news.value, "they have it before them").toEqual([]);
+  });
+
+  it("called in one conversation, leaves the answer of another one a notice", async () => {
+    await w.app.update({ quiet: true }); await w.news("answer:s1"); await w.news("answer:s2");
+    w.gateway.currentSessionId = "s1"; w.gateway.messages = [{ timestamp: new Date() }]; await settle(); await w.call();
+    expect(w.ids(w.it.news.value)).toEqual(["answer:s2"]);
+  });
+
+  it("called for something new, keeps the old answer as a notice", async () => {
+    await w.call(); await w.ask("s1"); w.it.putAwayNow(); await settle(); await w.app.update({ quiet: true }); await w.reply("Drei Rechnungen sind offen.");
+    load(); w.gateway.currentSessionId = "s1"; w.gateway.messages = [{ timestamp: new Date(Date.now() - 2 * CONVERSATION_MS) }]; await settle();
+    await w.call();
+    expect([w.gateway.currentSessionId, w.ids(w.it.newsShown.value)]).toEqual([null, ["answer:s1"]]);
+  });
+
   it("tells the gateway up to when it knows them all", async () => {
     expect(w.known().since()).toBeUndefined();
     w.known().until("2027-01-15T08:00:00.000Z");
@@ -869,16 +945,16 @@ describe("signing in and out, which is done in the window", () => {
     expect(w.app.told.at(-1)).toEqual({ signedIn: true, unread: 0, listens: false });
   });
 
-  it("lets go of the connection with the sign-in, and goes on when the same person is back", async () => {
+  it("goes on when the same person is back", async () => {
     await w.call(); await w.turn("Ja."); await w.news("Bericht"); w.calls.length = 0;
-    w.gateway.token = ""; await settle();
-    expect([w.calls, w.app.told.at(-1)!.signedIn]).toEqual([["disconnect"], false]);
+    w.gateway.token = ""; w.gateway.connected = false; await settle();
+    expect([w.calls, w.app.told.at(-1)!.signedIn]).toEqual([[], false]);
     w.gateway.token = signIn("mira", 2); await settle();
-    expect([w.calls, w.app.told.at(-1)!.signedIn]).toEqual([["disconnect", "connect"], true]);
+    expect([w.calls, w.app.told.at(-1)!.signedIn]).toEqual([["connect"], true]);
     expect([w.gateway.currentSessionId, w.ids(w.it.news.value)]).toEqual(["s1", ["Bericht"]]);
     // A newer sign-in of theirs while the connection stands.
     w.gateway.connected = true; w.gateway.token = signIn("mira", 3); await settle();
-    expect(w.calls).toEqual(["disconnect", "connect"]);
+    expect(w.calls).toEqual(["connect"]);
   });
 
   it("begins anew for somebody else, who sees nothing of what was there", async () => {

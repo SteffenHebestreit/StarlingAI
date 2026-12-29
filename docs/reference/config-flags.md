@@ -21,7 +21,7 @@ Every public schema field, where it is declared, and how many production files r
 | `after` | packages/core/src/config/schema.ts:1805 | 423 |
 | `agents` | packages/core/src/config/schema.ts:1793 | 229 |
 | `alertmanager` | packages/core/src/config/schema.ts:1393 | 2 |
-| `all` | packages/core/src/config/schema.ts:1564 | 434 |
+| `all` | packages/core/src/config/schema.ts:1564 | 435 |
 | `allowedAgents` | packages/core/src/config/schema.ts:1584 | 32 |
 | `allowedPrivateHosts` | packages/core/src/config/schema.ts:1527 | 5 |
 | `allowedUserIds` | packages/core/src/config/schemas/channels.ts:11 | 6 |

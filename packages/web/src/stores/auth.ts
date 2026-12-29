@@ -65,7 +65,8 @@ export const useAuthStore = defineStore("auth", () => {
   watch(() => gateway.token, (token) => {
     if (!token) return;
     const next = holderOf(token);
-    if (next !== holder) useNotificationStore().clear();
+    // Before the first of them, what stands there is the page's own: that there is a new version, for example.
+    if (holder && next !== holder) useNotificationStore().clear();
     holder = next;
   });
 

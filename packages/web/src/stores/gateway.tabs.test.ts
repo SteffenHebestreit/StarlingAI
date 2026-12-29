@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
-import { createPinia, setActivePinia } from "pinia";
+import { createPinia, disposePinia, setActivePinia, type Pinia } from "pinia";
+import { loginModalState } from "@/composables/loginModal";
 
 /** Two tabs of one browser share what is stored in it: the sign-in, but not which chat is on screen. */
 const browser = vi.hoisted(() => {
@@ -66,12 +67,17 @@ class Socket {
   }
   close(): void {}
 }
-afterEach(() => { vi.unstubAllGlobals(); });
+/** Those that are open: each of them hears of what another writes. */
+const pages: Pinia[] = [];
+const close = (): void => { for (const page of pages.splice(0)) disposePinia(page); };
+afterEach(() => { close(); vi.unstubAllGlobals(); });
 
 const { useGatewayStore } = await import("./gateway");
 /** The store as a page that just loaded has it. */
 function loaded() {
-  setActivePinia(createPinia());
+  const page = createPinia();
+  pages.push(page);
+  setActivePinia(page);
   return useGatewayStore();
 }
 
@@ -107,6 +113,7 @@ async function reloadedAt(now: typeof chats) {
   const thisTab = browser.tab();
   loaded().currentSessionId = "chat-x";
   await nextTick();
+  close();
   browser.tab(thisTab);
   chats = now;
   sent = [];
@@ -164,6 +171,54 @@ it("goes on with the newer sign-in of another tab when its own has run out, and 
   connection.onclose!({ code: 4401 });
   await nextTick();
   expect([signIns.length, gateway.token, gateway.authFailed, gateway.connected]).toEqual([1, "", true, false]);
+});
+
+it("ends its connection when another tab takes the sign-in away, and goes on with the next one from there", async () => {
+  const gateway = await reloadedAt([{ id: "chat-x" }]);
+  const { authFailed, accessDenied } = gateway;
+  const signInShows = () => loginModalState({ requested: false, authFailed, accessDenied, connected: gateway.connected, connecting: gateway.connecting, reconnecting: gateway.reconnecting }).visible;
+  expect(signInShows()).toBe(false);
+  void gateway.sendMessage("Und wo?").catch(() => undefined);
+  await vi.waitFor(() => expect(sent.some(({ method }) => method === "chat.send")).toBe(true));
+  signIns = [];
+  // It has run out, and the other one was the first to be refused.
+  browser.fromOtherTab("gc_token", "");
+  await nextTick();
+  expect([gateway.connected, signInShows()]).toEqual([false, true]);
+  // What it was at is not given up, and nothing is tried without a sign-in.
+  expect([gateway.isLoading, gateway.messages.some(({ content }) => content.includes("recovering the active turn"))]).toEqual([true, true]);
+  expect(signIns).toEqual([]);
+  browser.fromOtherTab("gc_token", "signed-in-there");
+  await vi.waitFor(() => expect(gateway.connected).toBe(true));
+  expect([signIns, signInShows()]).toEqual([["signed-in-there"], false]);
+  // A newer one in place of it changes nothing for a connection that is open.
+  browser.fromOtherTab("gc_token", "and-anew");
+  await nextTick();
+  expect([signIns.length, gateway.connected]).toEqual([1, true]);
+  // Nor does it connect a page that somebody has disconnected.
+  gateway.disconnect();
+  browser.fromOtherTab("gc_token", "and-once-more");
+  await nextTick();
+  expect([signIns.length, gateway.connecting]).toEqual([1, false]);
+  gateway.connect();
+  await vi.waitFor(() => expect(gateway.connected).toBe(true));
+  // Between two attempts there is no connection to end, but a next attempt.
+  connection.onclose!({ code: 1006 });
+  expect(gateway.reconnecting).toBe(true);
+  browser.fromOtherTab("gc_token", "");
+  await nextTick();
+  expect([gateway.reconnecting, signInShows()]).toEqual([false, true]);
+  gateway.disconnect();
+});
+
+it("signed out right here, it does not speak of a connection that was lost", async () => {
+  const gateway = await reloadedAt([{ id: "chat-x" }]);
+  void gateway.sendMessage("Und wo?").catch(() => undefined);
+  await vi.waitFor(() => expect(sent.some(({ method }) => method === "chat.send")).toBe(true));
+  gateway.disconnect();
+  gateway.token = "";
+  await nextTick();
+  expect(gateway.messages.map(({ content }) => content)).not.toContainEqual(expect.stringContaining("Connection lost"));
 });
 
 it("asks for the notices it has missed on a page that is to miss none, and on the others for the coming ones only", async () => {

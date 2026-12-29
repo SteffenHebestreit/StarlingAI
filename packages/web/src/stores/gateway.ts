@@ -3316,6 +3316,21 @@ export const useGatewayStore = defineStore("gateway", () => {
     };
   }
 
+  // One sign-in serves every page of this browser. When another page takes it away, because it has run out or somebody
+  // signed out there, the connection of this one ends as well: it would look alive while each of its requests is refused.
+  // With the next sign-in, wherever that happens, it goes on.
+  let signInGone = false;
+  watch(token, (signedIn) => {
+    const wasGone = signInGone;
+    signInGone = !signedIn;
+    if (signedIn) {
+      if (wasGone) connect();
+    } else if (connected.value || connecting.value || reconnecting.value) {
+      beginPendingTurnRecovery();
+      disconnect();
+    }
+  });
+
   /** A socket that closed, or never opened in time: settle the connection state, keep the turn, retry. */
   function handleConnectionLost(reason: string): void {
     connected.value = false;

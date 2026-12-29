@@ -88,7 +88,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     for (const id of ids) if (!askedAt.has(id)) askedAt.set(id, Date.now());
   }, { immediate: true });
 
-  /** What somebody has had before them in the app's window, and when. */
+  /** What somebody has had before them in the app's window, and when they first did. */
   const toldThere = shallowReactive(new Map<string, number>());
   /** The window has some time for what it tells as well. Noticed there by then, it is its matter; the rest comes with the figure, beside it. */
   const inWindow = (matter: string | undefined, from: number): boolean => matter !== undefined && (toldThere.get(matter) ?? now.value) < from + WINDOW_TELLS_MS;
@@ -127,7 +127,8 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     [touchedAt.value, typedAt.value, talkedAt.value, over.value, calledFor.value] = [0, 0, 0, false, undefined];
   }
   watch(draft, () => { typedAt.value = Date.now(); });
-  watch([talking, phase, activity, () => gateway.isLoading], () => { talkedAt.value = Date.now(); });
+  // What it says of its work meanwhile asks for no answer, and is no phase of the talk: it does not keep the microphone open.
+  watch([talking, phase], () => { talkedAt.value = Date.now(); });
   watch(() => gateway.isLoading, (loading) => {
     running.value = loading;
     if (loading) {
@@ -155,6 +156,12 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   function call(by: "hand" | "word"): void {
     putAway.clear();
     if (!goesOn.value && gateway.currentSessionId) gateway.leaveSession();
+    // Since a reload the last answer is only a notice. The conversation goes on here, and shows it itself.
+    const kept = news.value.find(({ id }) => id === ANSWER + gateway.currentSessionId);
+    if (kept) {
+      remove(kept);
+      answer.value = { key: newsKey(kept), ...toRead(NEWS_MS), notice: kept };
+    }
     touchedAt.value = Date.now();
     composing.value = true;
     calledFor.value = { by, at: Date.now() };
@@ -165,7 +172,8 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   watch([calledFor, shown, inSight, () => gateway.connected, canTalk, now], async () => {
     const called = calledFor.value;
     if (called?.by === "hand" && shown.value) {
-      noteSeen();
+      // It may have been covered since, and the person gone.
+      if (Date.now() - called.at <= CALL_WAITS_MS) noteSeen();
       if (!gateway.connected) return;
       calledFor.value = undefined;
       await nextTick();
@@ -255,12 +263,9 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   }
   recall();
   if (bridge) gateway.catchUpOnNotices({ since: () => since.value, until: (time) => { since.value = later(since.value, time); } });
-  // One signs in and out in the app's window, which shares its storage with this page.
+  // One signs in and out in the app's window, which shares its storage with this page. Signed out, the store lets go of the connection.
   watch(() => gateway.token, (token) => {
-    if (!token) {
-      gateway.disconnect();
-      return;
-    }
+    if (!token) return;
     if (holder && holder !== holderOf(token)) {
       another.value = true;
       gateway.disconnect();
@@ -305,7 +310,8 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     notifications.dismiss(item.id);
   }
   const tellWindow = bridge && joinTold(({ matter, done }) => {
-    toldThere.set(matter, Date.now());
+    // Told again when it stands on another of its pages: what was noticed in time stays noticed in time.
+    if (!toldThere.has(matter)) toldThere.set(matter, Date.now());
     if (toldThere.size > KEPT_TOLD) toldThere.delete(toldThere.keys().next().value!);
     const item = news.value.find((one) => matterOf(one) === matter);
     if (!item || (isQuestion(item) && !done)) return;
@@ -354,10 +360,11 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   /** So long nobody has used this computer; undefined when nobody can tell. */
   async function unusedFor(): Promise<number | undefined> {
     const lately = (at: number): boolean => Date.now() - at < LATELY_MS;
-    if (!bridge || (talking.value && lately(saidAt.value))) return 0;
+    if (!bridge) return 0;
     const idle = await bridge.idle().catch(() => null);
     if (idle === null) return lately(Math.max(touchedAt.value, saidAt.value)) ? 0 : undefined;
-    return idle * 1_000;
+    // Who talks with it needs no key for that. On a locked screen they see nothing of it all the same.
+    return talking.value && lately(saidAt.value) && idle !== Infinity ? 0 : idle * 1_000;
   }
   let before = Date.now();
   let triedAt = before;
@@ -371,7 +378,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
       triedAt = time;
       gateway.connect();
     }
-    if (activity.value || IN_WORDS.has(phase.value)) talkedAt.value = time;
+    if (IN_WORDS.has(phase.value)) talkedAt.value = time;
     else if (talking.value && time >= talkEnds.value) voice.hush();
     if (looking) return;
     const onShow = new Set<ToRead>(shown.value ? [...newsShown.value, ...(inTalk.value ? [answer.value] : [])] : []);
