@@ -9,13 +9,17 @@ export type Answer = Record<string, unknown> | { error: string } | "silence";
 
 export class TestApp extends EventEmitter implements AppSocket {
   readonly asked: Array<{ method: AppMethod; params: Record<string, unknown> }> = [];
+  /** The ids of what was asked, for an answer given later. */
+  readonly ids: string[] = [];
   readonly cancelled: string[] = [];
   closedWith: number | undefined;
+  /** Bytes that have come in from it. */
+  received = 0;
   answers: Partial<Record<AppMethod, (params: Record<string, unknown>) => Answer>> = {};
 
   constructor(computerId: string, abilities: Partial<ComputerAbilities> = {}, hello: Record<string, unknown> = {}) {
     super();
-    linkedComputerHub.accept(computerId, this);
+    linkedComputerHub.accept(computerId, this, () => this.received);
     this.say({ type: "hello", protocol: 1, appVersion: "1.2.3", abilities: { screen: true, input: true, commands: true, ...abilities }, stopped: false, ...hello });
   }
 
@@ -31,6 +35,7 @@ export class TestApp extends EventEmitter implements AppSocket {
     }
     const params = message.params as Record<string, unknown>;
     this.asked.push({ method: message.method, params });
+    this.ids.push(message.id);
     const answer = this.answers[message.method]?.(params) ?? usual(message.method);
     if (answer === "silence") return;
     queueMicrotask(() => this.say("error" in answer

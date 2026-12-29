@@ -2,7 +2,9 @@ import { getConfig } from "../config/loader.js";
 import { getAllSessions, getSessionRecord, type AgentSession } from "../agent/session.js";
 import { owningChatSessionId } from "../agent/session-ids.js";
 import type { AuditEvent } from "../audit/schema.js";
+import { linkedComputerIdOf } from "../agent/computer-adapters/linked-computer.js";
 import type { ComputerSession } from "../agent/computer-session.js";
+import { getLinkedComputer, ownsComputer } from "../agent/linked-computers/store.js";
 import type { BrowserSession } from "../agent/browser-session.js";
 import type { Identity } from "../runtime/accounts.js";
 import { ownsRecord, recordHasOwner } from "../runtime/user-scope.js";
@@ -115,12 +117,20 @@ export function callerHasRank(caller: AuthenticatedUser | null, role: string): b
  * Every authenticated socket and token could list every session with its last frame and the text
  * of its windows, push itself a fresh frame of any of them, and revive a paused one: one account
  * read another's desktop (found in a role audit, 2026-11).
+ *
+ * A session on a computer linked with the desktop app shows somebody's own screen. It is that person's
+ * alone, an admin included.
  */
 export function callerMayUseComputerSession(
   caller: AuthenticatedUser | null,
-  session: Pick<ComputerSession, "leaseOwner" | "revokedLeaseOwner">,
+  session: Pick<ComputerSession, "leaseOwner" | "revokedLeaseOwner" | "nodeId">,
 ): boolean {
   if (getConfig().auth?.enabled !== true) return true;
+  const linkedId = linkedComputerIdOf(session.nodeId);
+  if (linkedId) {
+    const computer = getLinkedComputer(linkedId);
+    if (!computer || !ownsComputer(callerIdentity(caller), computer)) return false;
+  }
   const holder = session.leaseOwner || session.revokedLeaseOwner;
   if (!holder) return userHasRole(caller, "admin");
   return callerMayUseSession(caller, owningChatSessionId(holder));
@@ -136,7 +146,7 @@ export function callerMayUseComputerSession(
  */
 export function callerMayStopComputerSession(
   caller: AuthenticatedUser | null,
-  session: Pick<ComputerSession, "leaseOwner" | "revokedLeaseOwner"> | undefined,
+  session: Pick<ComputerSession, "leaseOwner" | "revokedLeaseOwner" | "nodeId"> | undefined,
 ): boolean {
   if (callerHasRank(caller, "operator")) return true;
   return session !== undefined && callerMayUseComputerSession(caller, session);
@@ -170,16 +180,18 @@ function restrictedComputerSessionView(session: ComputerSession): RestrictedComp
 /**
  * A listing of computer sessions as the caller may see it: the sessions it may use in full; the
  * others, to an operator (who may stop them), as RestrictedComputerSessionView (no snapshot, no
- * lease owner); to anyone else, not at all.
+ * lease owner); to anyone else, not at all. That somebody's agent works on their own computer
+ * is told to an admin only.
  */
 export function computerSessionsVisibleTo(
   caller: AuthenticatedUser | null,
   sessions: readonly ComputerSession[],
 ): Array<ComputerSession | RestrictedComputerSessionView> {
   const seesOthers = callerHasRank(caller, "operator");
+  const isAdmin = callerHasRank(caller, "admin");
   return sessions.flatMap((session): Array<ComputerSession | RestrictedComputerSessionView> => {
     if (callerMayUseComputerSession(caller, session)) return [session];
-    return seesOthers ? [restrictedComputerSessionView(session)] : [];
+    return (linkedComputerIdOf(session.nodeId) ? isAdmin : seesOthers) ? [restrictedComputerSessionView(session)] : [];
   });
 }
 

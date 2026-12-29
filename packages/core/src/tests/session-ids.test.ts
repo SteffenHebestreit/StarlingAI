@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { agentRunsOf, parentSessionOf, rootSessionOf } from "../agent/session-ids.js";
+import { agentRunsOf, nextRunStamp, parentSessionOf, rootSessionOf } from "../agent/session-ids.js";
 
 /**
  * Nested run ids resolve to the session they belong to (2026-10-07). An ephemeral agent's name
@@ -20,6 +20,13 @@ describe("session id resolution", () => {
     expect(rootSessionOf("chat-1")).toBe("chat-1");
     // Root ids may carry colons of their own.
     expect(rootSessionOf("sub:job:digest:7f3a:ephemeral:writer:333")).toBe("job:digest:7f3a");
+  });
+
+  it("gives no two runs one stamp, however fast they start", () => {
+    const from = Date.now();
+    const stamps = Array.from({ length: 1_000 }, nextRunStamp);
+    expect(new Set(stamps).size).toBe(1_000);
+    expect(stamps[0]).toBeGreaterThanOrEqual(from);
   });
 
   it("crosses workflow hops only when asked to", () => {

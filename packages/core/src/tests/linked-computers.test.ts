@@ -30,6 +30,7 @@ import {
   MAX_COMPUTERS_PER_OWNER,
   MAX_WRONG_CODES,
   redeemLinkCode,
+  removeLinkedComputer,
 } from "../agent/linked-computers/store.js";
 import { endAccountBindings } from "../gateway/account-connections.js";
 import { registerLinkedComputerRoutes } from "../gateway/linked-computer-routes.js";
@@ -232,7 +233,7 @@ describe("the connection", () => {
     expect(new TestApp(id, {}, { protocol: 2 }).closedWith).toBe(4426);
     const mute = new TestApp(id, {}, { type: "nothing" });
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(mute.closedWith).toBe(4426);
+    expect(mute.closedWith, "not one of the codes after which the app stays away").toBe(4408);
 
     const answering = new TestApp(id);
     answering.on("ping", () => answering.emit("pong"));
@@ -253,6 +254,61 @@ describe("the connection", () => {
     expect(computerSessionManager.getSession(here.id)?.state).toBe("stopped");
     expect(computerSessionManager.getSession(there.id)?.state).toBe("initializing");
     expect(linkedComputerHub.status(id).stopped).toBe(true);
+  });
+
+  it("learns of a Stop that was pressed while the app was offline, and tells it once", () => {
+    const { id } = link();
+    const app1 = new TestApp(id);
+    const told: string[] = [];
+    const listen = (computerId: string) => told.push(computerId);
+    linkedComputerHub.on("stopped", listen);
+    const session = computerSessionManager.startSession("linked_computer", "chat-a", { nodeId: linkedNodeId(id) });
+    app1.close(1006);
+    const app2 = new TestApp(id, {}, { stopped: true });
+    expect(computerSessionManager.getSession(session.id)?.state).toBe("stopped");
+    app2.say({ type: "stopped" });
+    const hello = (stopped: boolean) => app2.say({ type: "hello", protocol: 1, appVersion: "1.2.3", abilities: { screen: true, input: true, commands: true }, stopped });
+    hello(true);
+    app2.close(1006);
+    new TestApp(id, {}, { stopped: true });
+    expect(told).toEqual([id]);
+    const app3 = new TestApp(id);
+    app3.say({ type: "stopped" });
+    expect(told).toEqual([id, id]);
+    linkedComputerHub.off("stopped", listen);
+  });
+
+  it("learns of a Stop that was pressed and taken back again while the app was offline", () => {
+    const { id } = link();
+    const app1 = new TestApp(id, {}, { stoppedAt: 1_000 }); // an old one, before anything was open
+    const session = computerSessionManager.startSession("linked_computer", "chat-a", { nodeId: linkedNodeId(id) });
+    app1.close(1006);
+    const app2 = new TestApp(id, {}, { stoppedAt: 1_000 });
+    expect(computerSessionManager.getSession(session.id)?.state).toBe("initializing");
+    app2.close(1006);
+    new TestApp(id, {}, { stoppedAt: 2_000 });
+    expect(computerSessionManager.getSession(session.id)?.state).toBe("stopped");
+  });
+
+  it("does not take a computer for gone whose picture is still arriving", () => {
+    vi.useFakeTimers();
+    const app1 = new TestApp(link().id);
+    for (let n = 0; n < 5; n += 1) {
+      app1.received += 1_000;
+      vi.advanceTimersByTime(20_000);
+    }
+    expect(app1.closedWith).toBeUndefined();
+    vi.advanceTimersByTime(40_000);
+    expect(app1.closedWith).toBe(1006);
+  });
+
+  it("takes no computer that was removed between its key and its first word", () => {
+    const { id } = link();
+    const app1 = new TestApp(id, {}, { type: "nothing" });
+    removeLinkedComputer(id);
+    app1.say({ type: "hello", protocol: 1, appVersion: "1.2.3", abilities: {}, stopped: false });
+    expect(app1.closedWith).toBe(4401);
+    expect(linkedComputerHub.status(id).online).toBe(false);
   });
 });
 

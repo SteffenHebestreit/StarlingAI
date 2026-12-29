@@ -2,8 +2,8 @@
  * The computers a person linked with the StarlingAI desktop app, as the computer tools
  * (tools/computer-use.ts) see them, and the tool that runs a command on one.
  *
- * Only the person whose computer it is has an agent use it, and a person answers on the screen before
- * anything starts there, under --auto too (`personDecides`). Their yes to a session covers the mouse
+ * Only the person whose computer it is has an agent use it, in a chat of their own, and they answer on
+ * the screen before anything starts there, under --auto too (`personDecides`). Their yes to a session covers the mouse
  * and the keyboard in it (ComputerSession.controlApprovedUntil); a command is asked about every time.
  * What the app itself does not allow (a switch that is off, a terminal it does not type into) it
  * refuses on the computer, whatever the gateway says.
@@ -11,10 +11,12 @@
 import { getConfig } from "../config/loader.js";
 import { logAudit } from "../audit/logger.js";
 import { linkedComputerIdOf } from "../agent/computer-adapters/linked-computer.js";
+import type { ComputerSession } from "../agent/computer-session.js";
 import { errorText } from "../agent/infra-failure.js";
 import { linkedComputerHub } from "../agent/linked-computers/hub.js";
-import { getLinkedComputer, linkedComputersOf, ownsComputer, type LinkedComputer } from "../agent/linked-computers/store.js";
+import { getLinkedComputer, listLinkedComputers, ownsComputer, type LinkedComputer } from "../agent/linked-computers/store.js";
 import type { CommandResult } from "../agent/linked-computers/protocol.js";
+import { currentRequestContext } from "../runtime/request-context.js";
 import { refuseMarkSentOut } from "./redaction-mark.js";
 import { registerTool, resourceGuardIdentity, type ToolContext, type ToolResult } from "./registry.js";
 
@@ -36,8 +38,15 @@ export function listedName(computer: Pick<LinkedComputer, "name">): string {
   return configuredNames().has(computer.name.toLowerCase()) ? `${computer.name} (linked)` : computer.name;
 }
 
+/** Whether it is the computer of the account the call acts as, and of the person who sent the message: an
+ *  admin who drives somebody's chat has the agent do what that account may, but not at their own desk. */
+function mayUse(computer: LinkedComputer, ctx: ToolContext): boolean {
+  const sender = currentRequestContext()?.sender?.();
+  return ownsComputer(resourceGuardIdentity(ctx), computer) && (!sender || ownsComputer(sender.identity, computer));
+}
+
 export function linkedComputersFor(ctx: ToolContext): LinkedComputer[] {
-  return linkedComputersOf(resourceGuardIdentity(ctx));
+  return listLinkedComputers().filter((computer) => mayUse(computer, ctx));
 }
 
 /** The caller's computer a call names. One of somebody else is as unknown as one that does not exist. */
@@ -52,7 +61,7 @@ export function isForeignComputer(nodeId: string | undefined, ctx: ToolContext):
   const id = linkedComputerIdOf(nodeId);
   if (!id) return false;
   const computer = getLinkedComputer(id);
-  return !computer || !ownsComputer(resourceGuardIdentity(ctx), computer);
+  return !computer || !mayUse(computer, ctx);
 }
 
 /** A session's machine as it is written in a tool's answer. */
@@ -99,19 +108,23 @@ export function refuseLinkedSession(computer: LinkedComputer): string | undefine
   return undefined;
 }
 
+/** Whether mouse and keyboard are switched on in the app there now. */
+export const allowsInput = (computer: Pick<LinkedComputer, "id">): boolean => linkedComputerHub.status(computer.id).abilities?.input === true;
+
 /** For the answer of a session that was opened. */
-export function linkedSessionNote(computer: LinkedComputer): string {
-  return linkedComputerHub.status(computer.id).abilities?.input
-    ? "This is the user's own computer. They approved mouse and keyboard for this session, so do only what the task asks for.\n"
-    : "This is the user's own computer. Mouse and keyboard are switched off in the app there: you can look, not operate it.\n";
+export function linkedSessionNote(computer: LinkedComputer, session: Pick<ComputerSession, "controlApprovedUntil">): string {
+  const own = "This is the user's own computer. ";
+  if (session.controlApprovedUntil) return `${own}They approved mouse and keyboard for this session, so do only what the task asks for.\n`;
+  return allowsInput(computer)
+    ? `${own}They approved that you see its screen. They are asked about each click and each key.\n`
+    : `${own}Mouse and keyboard are switched off in the app there: you can look, not operate it.\n`;
 }
 
 /** What a person approving a session is told beside its name. */
 export function linkedSessionApproval(computer: LinkedComputer): Record<string, unknown> {
-  const input = linkedComputerHub.status(computer.id).abilities?.input === true;
   return {
     node: listedName(computer),
-    allows: input
+    allows: allowsInput(computer)
       ? "See the screen and use mouse and keyboard until the session ends, without asking for each step"
       : "See the screen until the session ends",
   };

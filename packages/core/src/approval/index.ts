@@ -12,6 +12,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { getConfig } from "../config/loader.js";
+import { onlySenderApproves } from "./routed.js";
 import { ApprovalWithdrawn, cancelPendingApproval, createPendingApproval } from "./store.js";
 import { durableApprovalsEnabled, lookupApprovalDecision } from "./durable-store.js";
 import { sendSlackApproval } from "./channels/slack.js";
@@ -157,6 +158,7 @@ export function sceneChannelApprovalCallback(scene: SceneApprovalRoute, opts: {
   const channel = scene.approvalChannel;
   if (!channel || !scene.humanInLoopSteps?.length) return undefined;
   return async (toolName, args, request) => {
+    if (request?.creditsSender) throw onlySenderApproves(toolName);
     // The run that asks, which can be stopped alone, and the turn or the job it belongs to.
     const stopped = AbortSignal.any([request?.signal, opts.signal].filter((signal) => signal !== undefined));
     const approved = await requestApprovalViaChannel(
@@ -172,7 +174,7 @@ export function sceneChannelApprovalCallback(scene: SceneApprovalRoute, opts: {
  * (`fallback`): the chat's `/run`, and run_workflow from a turn or a sub-agent. A call the scene
  * names in humanInLoopSteps goes to the scene's approvalChannel, as on a REST, webhook or job run
  * of the scene, and not to whoever started the run; `onChannelRequest` hears of it. Every other
- * call goes to `fallback`. With no scene, or one that declares no channel or no step, this is
+ * call goes to `fallback`, and so does a step only the person who sent the message may approve. With no scene, or one that declares no channel or no step, this is
  * `fallback` itself. No durable-decision key: such a run does not resume after a restart.
  */
 export function routeSceneStepsToChannel(
@@ -183,7 +185,7 @@ export function routeSceneStepsToChannel(
   const viaChannel = scene ? sceneChannelApprovalCallback(scene, { signal: opts.signal }) : undefined;
   if (!scene || !viaChannel) return fallback;
   return async (toolName, args, request) => {
-    if (!scene.humanInLoopSteps?.includes(toolName)) return fallback(toolName, args, request);
+    if (!scene.humanInLoopSteps?.includes(toolName) || request?.creditsSender) return fallback(toolName, args, request);
     opts.onChannelRequest?.(scene.approvalChannel!, toolName);
     return viaChannel(toolName, args, request);
   };

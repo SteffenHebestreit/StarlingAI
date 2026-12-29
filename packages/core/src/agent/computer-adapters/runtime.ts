@@ -178,6 +178,11 @@ export async function initializeComputerSessionAdapter(session: ComputerSession)
   const adapter = createAdapter(session);
   await adapter.initialize(session);
   activeAdapters.set(session.id, adapter);
+  // Stopped while the machine was being reached: nobody would close what has just been opened there.
+  if (session.state === "stopped") {
+    await cleanupAdapter(session.id);
+    throw new Error("The session was stopped while it was being opened.");
+  }
   startAutoHeartbeat(session.id);
 
   if (session.recordingEnabled) {
@@ -185,6 +190,13 @@ export async function initializeComputerSessionAdapter(session: ComputerSession)
   }
 
   return adapter.getDisplayTopology();
+}
+
+/** Open a session again on its machine, which may have forgotten it. */
+export async function restartComputerSessionAdapter(session: ComputerSession): Promise<void> {
+  const adapter = getComputerAdapter(session.id);
+  await adapter.initialize(session);
+  session.displayTopology = await adapter.getDisplayTopology();
 }
 
 export async function captureComputerSessionSnapshot(sessionId: ComputerSessionId): Promise<ComputerSessionSnapshot> {

@@ -22,6 +22,7 @@
  * its answer and its end. That it waits is told here, to the same pages as of the others.
  */
 import { randomUUID } from "node:crypto";
+import { endControlUnlessOwn } from "../agent/linked-computers/control.js";
 import { ANY_CHAT, callerMayAnswer, userInputBroker, type UserInputCaller } from "../agent/user-input-broker.js";
 import type { UserInputNeededEvent } from "../agent/user-input.js";
 import type { ApprovalPendingEvent, ApprovalPendingOutcome } from "../approval/routed.js";
@@ -360,6 +361,7 @@ class TurnPrompts {
   respondAnswer(inputId: string, text: string, by: PromptResponder): "taken" | "expired" {
     const prompt = this.openFor(inputId, by);
     if (prompt?.kind !== "question") return "expired";
+    endControlUnlessOwn(by.caller.identity, prompt.turn.sessionId);
     prompt.answer(text, by);
     return "taken";
   }

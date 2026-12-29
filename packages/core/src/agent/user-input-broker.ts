@@ -25,6 +25,7 @@ import { checkInput } from "../guardrails/input.js";
 import { currentRequestContext } from "../runtime/request-context.js";
 import { ownsRecord, recordHasOwner } from "../runtime/user-scope.js";
 import type { Identity } from "../runtime/accounts.js";
+import { endControlUnlessOwn } from "./linked-computers/control.js";
 import { longRunningGenerationManager } from "./long-running-generation.js";
 import { getSessionRecord } from "./session.js";
 import {
@@ -425,6 +426,7 @@ class UserInputBroker {
     if (this.pending.get(inputId) !== entry) return { ok: false, errors: EXPIRED };
     const waitedMs = Date.now() - entry.createdAt;
     const rootSessionId = entry.event.sessionId;
+    endControlUnlessOwn(caller.identity, rootSessionId);
     const summary = typeof verdict.summary === "string" && verdict.summary.trim()
       ? verdict.summary.trim().slice(0, MAX_SUMMARY_CHARS)
       : undefined;

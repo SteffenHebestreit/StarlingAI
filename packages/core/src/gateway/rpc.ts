@@ -53,6 +53,7 @@ import { computerSessionManager } from "../agent/computer-session.js";
 import { notificationForCaller, subscribeToNotifications } from "../runtime/notifications.js";
 import { requesterApprovalCallback } from "../approval/routed.js";
 import { validTimeZone } from "../runtime/user-time.js";
+import { linkedComputerIdOf } from "../agent/computer-adapters/linked-computer.js";
 import { captureComputerSessionSnapshot } from "../agent/computer-adapters/runtime.js";
 import { resolveSessionWorkspaceOverride } from "./session-workspace.js";
 import type { ApprovalRequest } from "../tools/registry.js";
@@ -394,6 +395,8 @@ export class RpcConnection implements AccountConnection {
   private activeSessionId: string | null = null;
   private auditUnsubscribe: (() => void) | null = null;
   private notificationsUnsubscribe: (() => void) | null = null;
+  /** The last picture this page got of a session on a linked computer, by the session. */
+  private readonly shownFrames = new Map<string, string>();
   private abortControllers = new Map<string, AbortController>();
   /** Authenticated user for this connection (JWT subject), set at WS connect.
    *  Sessions are attributed to this so document-RAG user scope + per-user RBAC
@@ -1854,10 +1857,16 @@ export class RpcConnection implements AccountConnection {
         const csId = String(params["computerSessionId"] ?? "");
         const session = computerSessionManager.getSession(csId);
         if (!session || session.state !== "active" || !callerMayUseComputerSession(this.routeCaller(), session)) {
+          this.shownFrames.delete(csId);
           return { ok: false, error: `No active session: ${csId}` };
         }
+        // A page left open must not go on taking pictures of somebody's own computer: it gets the ones the
+        // agent took, each of them once.
+        const linked = linkedComputerIdOf(session.nodeId) !== undefined;
+        if (linked && (!session.lastSnapshot || this.shownFrames.get(csId) === session.lastSnapshot.frameId)) return { ok: true };
         try {
-          const snapshot = await captureComputerSessionSnapshot(csId);
+          const snapshot = linked ? session.lastSnapshot! : await captureComputerSessionSnapshot(csId);
+          if (linked) this.shownFrames.set(csId, snapshot.frameId);
           // The lease can change hands while the frame is taken: send it only if it is still ours.
           const still = computerSessionManager.getSession(csId);
           if (!still || !callerMayUseComputerSession(this.routeCaller(), still)) return { ok: false, error: `No active session: ${csId}` };

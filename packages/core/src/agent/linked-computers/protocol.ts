@@ -31,6 +31,8 @@ export interface AppHello {
   abilities: ComputerAbilities;
   /** Stopped at the computer: the app refuses everything until the person there allows it again. */
   stopped: boolean;
+  /** When Stop was last pressed there, by the computer's clock: it can be over again before the gateway hears of it. */
+  stoppedAt?: number;
 }
 
 /** The person at the computer pressed Stop. */

@@ -33,7 +33,7 @@ import { isDeclinedByUser } from "./user-input.js";
 import { getConfig } from "../config/loader.js";
 import { turnSteeringManager } from "./turn-steering.js";
 import { CALLER_NOTE_PREFIX, abandonPausedFanOuts, type CallerNotes } from "./steering-checkpoint.js";
-import { rootSessionOf } from "./session-ids.js";
+import { nextRunStamp, rootSessionOf } from "./session-ids.js";
 import { STEERING_PREFIX } from "./turn-boundary.js";
 import { failedWriteTarget } from "./unwritten-file-claims.js";
 import { createConcurrencyGate } from "../runtime/concurrency-gate.js";
@@ -3450,7 +3450,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       );
     }
   }
-  const subSessionId = `sub:${opts.parentSessionId}:${opts.agentName}:${Date.now()}`;
+  const subSessionId = `sub:${opts.parentSessionId}:${opts.agentName}:${nextRunStamp()}`;
   // The run's context was established by runSubAgentWithStats (which cannot know this id
   // yet — it embeds a timestamp minted here). Attach it now so every model call this run
   // makes stamps its provider row with THIS sub-session rather than the parent turn's.
@@ -10430,9 +10430,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // Transfer any computer sessions the sub-agent created back to the parent
     // so the orchestrator can reuse them if it falls back to direct tool calls.
     try {
-      for (const { sessionId, from } of computerSessionManager.returnSubRunLeases(opts.parentSessionId)) {
+      for (const sessionId of computerSessionManager.returnSubRunLeases(subSessionId, opts.parentSessionId)) {
         log.info(
-          { sessionId, from, to: opts.parentSessionId },
+          { sessionId, from: subSessionId, to: opts.parentSessionId },
           "Transferred computer session lease from sub-agent back to parent",
         );
       }

@@ -13,11 +13,16 @@ vi.mock("../agent/computer-vision.js", async (importOriginal) => ({
   analyzeScreenshot: async () => ({ description: "An editor with an empty page." }),
 }));
 
-import { resetComputerAdapterRuntimeForTests } from "../agent/computer-adapters/runtime.js";
+import { initializeComputerSessionAdapter, resetComputerAdapterRuntimeForTests } from "../agent/computer-adapters/runtime.js";
+import { VncComputerAdapter } from "../agent/computer-adapters/remote-vnc.js";
 import { computerSessionManager, CONTROL_APPROVAL_IDLE_MS } from "../agent/computer-session.js";
 import { linkedComputerHub } from "../agent/linked-computers/hub.js";
 import { _setLinkedComputersPathForTests, issueLinkCode, listLinkedComputers, redeemLinkCode } from "../agent/linked-computers/store.js";
 import type { Identity } from "../runtime/accounts.js";
+import { userInputBroker } from "../agent/user-input-broker.js";
+import { routeSceneStepsToChannel, sceneChannelApprovalCallback } from "../approval/index.js";
+import { turnPrompts, type PromptResponder } from "../gateway/turn-prompts.js";
+import { runWithRequestContext } from "../runtime/request-context.js";
 import { autoApprovingCallback, executeTool, type ApprovalCallback, type ToolContext, type ToolResult } from "../tools/registry.js";
 import "../tools/computer-use.js";
 import { TestApp } from "./support/linked-app.js";
@@ -27,12 +32,14 @@ const ALICE = { userId: "alice", account: "alice-0123456789abcdef" };
 const BOB = { userId: "bob", account: "bob-0123456789abcdef" };
 let multiUser = true;
 let nodes: Record<string, unknown> = {};
+let recordsByDefault = false;
 let dir = "";
 /** What the person was asked, and what they answer. */
 let cards: Array<{ tool: string; args: Record<string, unknown> }> = [];
 let answer = true;
 
-const person: ApprovalCallback = async (tool, args) => { cards.push({ tool, args }); return answer; };
+/** Their own card in the chat: the only one whose yes is credited to them (gateway/turn-prompts.ts). */
+const person: ApprovalCallback = async (tool, args, request) => { cards.push({ tool, args }); request?.creditsSender?.("operator"); return answer; };
 const asked = () => cards.map((card) => card.tool);
 
 function chat(identity: Identity, sessionId: string, approvalCallback: ApprovalCallback = person): ToolContext {
@@ -56,6 +63,7 @@ const click = async (ctx: ToolContext, sessionId: string): Promise<ToolResult> =
 beforeEach(() => {
   multiUser = true;
   nodes = {};
+  recordsByDefault = false;
   cards = [];
   answer = true;
   dir = mkdtempSync(join(tmpdir(), "linked-computer-tools-"));
@@ -63,7 +71,7 @@ beforeEach(() => {
     ...baseConfig,
     workspacePath: dir,
     auth: { ...baseConfig.auth, enabled: multiUser },
-    computerUse: { enabled: true, adapters: {}, nodes, actionPacingMs: 0, maxConcurrentSessions: 5, sessionTimeoutMs: 1_800_000, heartbeatTimeoutMs: 45_000, recordingEnabled: false },
+    computerUse: { enabled: true, adapters: {}, nodes, actionPacingMs: 0, maxConcurrentSessions: 5, sessionTimeoutMs: 1_800_000, heartbeatTimeoutMs: 45_000, recordingEnabled: recordsByDefault },
   }) as unknown as ReturnType<typeof configLoader.getConfig>);
   _setLinkedComputersPathForTests(join(dir, "linked-computers.json"));
 });
@@ -108,6 +116,200 @@ describe("a session on a linked computer", () => {
     await executeTool("computer_clipboard_write", { sessionId, text: "x" }, ctx);
     await executeTool("computer_type_credential", { sessionId, hostname: "example.com", field: "password" }, ctx);
     expect(asked().slice(1)).toEqual(["computer_clipboard_read", "computer_clipboard_write", "computer_type_credential"]);
+    // On which computer, which the arguments do not say.
+    expect(cards.map(({ args }) => args["computer"] ?? args["node"])).toEqual(Array(4).fill("Office PC"));
+  });
+
+  it("is approved by the person on their own card, and by nobody else's yes", async () => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    const yes: ApprovalCallback = async () => true;
+    const scene = { name: "night", approvalChannel: "ops", humanInLoopSteps: ["computer_session_start", "computer_run_command"] };
+    const onlyTheirs = expect.stringMatching(/requires human approval by the person who asked/);
+    for (const other of [yes, autoApprovingCallback(yes), sceneChannelApprovalCallback(scene)!, routeSceneStepsToChannel(scene, yes)]) {
+      const ctx = chat(ALICE, "chat-a", other);
+      expect((await open(ctx)).result).toMatchObject({ success: false, error: onlyTheirs });
+      expect(await executeTool("computer_run_command", { computer: "Office PC", command: "dir" }, ctx)).toMatchObject({ success: false, error: onlyTheirs });
+    }
+    expect(app.asked).toEqual([]);
+    // A step of a scene with a channel of its own is asked of them all the same.
+    expect((await open(chat(ALICE, "chat-a", routeSceneStepsToChannel(scene, person)))).result.success).toBe(true);
+    expect(asked()).toEqual(["computer_session_start"]);
+  });
+
+  it("is not an admin's who writes in the person's chat", async () => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    const ctx = chat(ALICE, "chat-a");
+    const from = <T>(identity: Identity, call: () => Promise<T>) => runWithRequestContext({ sender: () => ({ identity, role: "admin" }) }, call);
+    const { sessionId } = await from(ALICE, () => open(ctx));
+    expect(app.methods()).toEqual(["session.start"]);
+    cards = [];
+    await from(BOB, async () => {
+      expect((await executeTool("computer_list_nodes", {}, ctx)).output).not.toContain("Office PC");
+      expect((await open(ctx)).result.error).toMatch(/not found/);
+      expect((await executeTool("computer_run_command", { computer: "Office PC", command: "dir" }, ctx)).error).toMatch(/no linked computer/);
+      // Nor in the session that is open there.
+      for (const [tool, args] of [["computer_snapshot", {}], ["computer_list_windows", {}], ["computer_click", { x: 1, y: 1 }]] as const) {
+        for (const named of [{ sessionId }, {}]) expect((await executeTool(tool, { ...args, ...named }, ctx)).success, tool).toBe(false);
+      }
+    });
+    expect(cards).toEqual([]);
+    expect(app.methods()).toEqual(["session.start"]);
+    expect((await from(ALICE, () => click(ctx, sessionId))).success).toBe(true);
+  });
+
+  it("is opened again in the app when it is reused: another display was chosen there, and it forgot it", async () => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    const ctx = chat(ALICE, "chat-a");
+    const { sessionId } = await open(ctx);
+    app.answers["session.start"] = () => ({ topology: { monitors: [{ id: 0, x: 0, y: 0, width: 1_280, height: 720, dpiScale: 1 }], primary: 0 } });
+    const again = await open(ctx);
+    expect(again.sessionId).toBe(sessionId);
+    expect(again.result.output).toContain("Primary display: 1280x720");
+    expect(app.methods()).toEqual(["session.start", "session.start"]);
+
+    app.answers["session.start"] = () => ({ error: "The computer is locked." });
+    expect((await open(ctx)).result).toMatchObject({ success: false, error: "The computer is locked." });
+    delete app.answers["session.start"];
+    const fresh = await open(ctx);
+    expect(fresh.result.success).toBe(true);
+    expect(fresh.sessionId).not.toBe(sessionId);
+  });
+
+  it("stays stopped when Stop came while it was being opened, and is closed there", async () => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    app.answers["session.start"] = () => {
+      for (const session of computerSessionManager.listActiveSessions()) computerSessionManager.emergencyStop(session.id);
+      return { topology: { monitors: [], primary: 0 } };
+    };
+    expect((await open(chat(ALICE, "chat-a"))).result).toMatchObject({ success: false, error: expect.stringMatching(/stopped while/) });
+    expect(computerSessionManager.listActiveSessions()).toEqual([]);
+    expect(app.methods()).toEqual(["session.start", "session.stop"]);
+    // Nor does anything else bring a session back that has ended.
+    const ended = computerSessionManager.startSession("remote_vnc", "chat-a");
+    computerSessionManager.stopSession(ended.id);
+    expect(() => computerSessionManager.activateSession(ended.id)).toThrow(/was stopped/);
+  });
+
+  it.each(["opened", "reused", "attached"])("covers mouse and keyboard only when the person was told so: %s", async (way) => {
+    const id = link(ALICE, "Office PC");
+    const app = new TestApp(id, { input: false });
+    const ctx = chat(ALICE, "chat-a");
+    const { sessionId } = await open(ctx);
+    if (way === "reused") await open(ctx);
+    if (way === "attached") await executeTool("computer_session_attach", { sessionId }, ctx);
+    expect(cards.map(({ args }) => args["allows"])).toEqual(Array(way === "opened" ? 1 : 2).fill("See the screen until the session ends"));
+    cards = [];
+    app.say({ type: "hello", protocol: 1, appVersion: "1.2.3", abilities: { screen: true, input: true, commands: true }, stopped: false });
+    await click(ctx, sessionId);
+    expect(cards).toEqual([{ tool: "computer_click", args: { computer: "Office PC", x: 10, y: 10, sessionId } }]);
+  });
+
+  it("covers what the card said, not what was switched on while it was open", async () => {
+    const app = new TestApp(link(ALICE, "Office PC"), { input: false });
+    const switchedOnMeanwhile: ApprovalCallback = async (tool, args, request) => {
+      app.say({ type: "hello", protocol: 1, appVersion: "1.2.3", abilities: { screen: true, input: true, commands: true }, stopped: false });
+      return person(tool, args, request);
+    };
+    const { sessionId, result } = await open(chat(ALICE, "chat-a", switchedOnMeanwhile));
+    expect(cards[0]?.args["allows"]).toBe("See the screen until the session ends");
+    expect(result.output).toContain("They are asked about each click");
+    await click(chat(ALICE, "chat-a"), sessionId);
+    expect(asked()).toEqual(["computer_session_start", "computer_click"]);
+  });
+
+  it("asks again once somebody else has written into the turn, or answered its question", async () => {
+    new TestApp(link(ALICE, "Office PC"));
+    const run = chat(ALICE, "sub:chat-a:computer_use_agent:1");
+    const by = (identity: Identity): PromptResponder => ({ connId: `page of ${identity.userId}`, caller: { userId: identity.userId, identity, role: "admin", isAdmin: true } });
+    const signal = turnPrompts.openTurn("turn-a", { sessionId: "chat-a", connId: "gone", owner: ALICE, sender: ALICE } as Parameters<typeof turnPrompts.openTurn>[1]);
+    userInputBroker.openTurn("turn-a", "chat-a", ALICE);
+    const question = async (who: Identity): Promise<void> => {
+      const answered = turnPrompts.requestAnswer("turn-a", { question: "Which one?", timeoutMs: 60_000, signal });
+      const [open] = turnPrompts.listOpen("chat-a", by(who));
+      expect(turnPrompts.respondAnswer(String((open!.data as { inputId?: string }).inputId), "the red one", by(who))).toBe("taken");
+      await answered;
+    };
+    const form = async (who: Identity): Promise<void> => {
+      const answered = userInputBroker.request({ rootSessionId: "chat-a", turnId: "turn-a", mode: "interactive" },
+        { kind: "image_settings", title: "Settings", payload: {}, timeoutMs: 60_000, validate: () => ({ ok: true, value: 1 }) }, { requesterSessionId: "chat-a" });
+      const [open] = userInputBroker.listOpen("chat-a", by(who).caller);
+      expect(await userInputBroker.respond(open!.inputId, {}, by(who).caller)).toEqual({ ok: true });
+      await answered;
+    };
+    userInputBroker.attachSink("chat-a", "tab", () => {});
+    new TestApp(link(ALICE, "Laptop"));
+    const elsewhere = await open(chat(ALICE, "chat-c"), "Laptop");
+    try {
+      for (const answers of [question, form]) {
+        const { sessionId } = await open(run);
+        cards = [];
+        await answers(ALICE);
+        await click(run, sessionId);
+        expect(asked(), "their own answer changes nothing").toEqual([]);
+        await answers(BOB);
+        await click(run, sessionId);
+        expect(asked()).toEqual(["computer_click"]);
+      }
+      expect(computerSessionManager.controlIsApproved(elsewhere.sessionId, "chat-c"), "another chat of hers").toBe(true);
+    } finally {
+      userInputBroker.resetForTests();
+      turnPrompts.closeTurn("turn-a");
+    }
+  });
+
+  it("is left to the run that is opening it", async () => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    app.answers["session.start"] = () => "silence";
+    const [first, second] = [open(chat(ALICE, "sub:chat-a:computer_use_agent:1")), chat(ALICE, "sub:chat-a:computer_use_agent:2")];
+    await vi.waitFor(() => expect(app.methods()).toEqual(["session.start"]));
+    expect((await open(second)).result).toMatchObject({ success: false, error: expect.stringMatching(/being opened right now/), metadata: { unreachable: true } });
+    app.say({ type: "response", id: app.ids[0], ok: true, result: { topology: { monitors: [], primary: 0 } } });
+    expect((await first).result.success).toBe(true);
+  });
+
+  it("stays stopped when Stop came while it was being opened again", async () => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    const ctx = chat(ALICE, "chat-a");
+    const { sessionId } = await open(ctx);
+    const stopMeanwhile = () => {
+      computerSessionManager.emergencyStop(sessionId);
+      return { topology: { monitors: [], primary: 0 } };
+    };
+    app.answers["session.start"] = stopMeanwhile;
+    app.answers["session.stop"] = () => "silence";
+    const again = open(ctx);
+    // Once for the Stop, and for what was opened after it.
+    await vi.waitFor(() => expect(app.methods().filter((method) => method === "session.stop").length).toBeGreaterThan(0));
+    for (const id of app.ids) app.say({ type: "response", id, ok: true, result: {} });
+    expect((await again).result).toMatchObject({ success: false, error: expect.stringMatching(/stopped while/) });
+  });
+
+  it("is acted in only where the step was decided: nothing slips from a sandbox to the person's own computer", async () => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    nodes = { lab: { adapter: "remote_vnc", host: "192.0.2.10", port: 5900, protocol: "vnc" } };
+    const lab = computerSessionManager.startSession("remote_vnc", "chat-a", { nodeId: "lab" });
+    computerSessionManager.activateSession(lab.id);
+    await open(chat(ALICE, "chat-a"));
+    const endsMeanwhile: ApprovalCallback = async () => { computerSessionManager.stopSession(lab.id); return true; };
+    const read = await executeTool("computer_clipboard_read", {}, chat(ALICE, "chat-a", endsMeanwhile));
+    expect(read).toMatchObject({ success: false, error: expect.stringMatching(/has ended meanwhile/) });
+    expect(app.methods()).toEqual(["session.start"]);
+  });
+
+  it("is not named to somebody else who learned its id", async () => {
+    new TestApp(link(ALICE, "Office PC"));
+    const { sessionId } = await open(chat(ALICE, "chat-a"));
+    cards = [];
+    expect((await click(chat(BOB, "chat-b"), sessionId)).error).toMatch(/not found/);
+    expect(JSON.stringify(cards)).not.toContain("Office PC");
+  });
+
+  it("is never recorded", async () => {
+    recordsByDefault = true;
+    new TestApp(link(ALICE, "Office PC"));
+    const result = await executeTool("computer_session_start", { node: "Office PC", recordingEnabled: true }, chat(ALICE, "chat-a"));
+    expect(result.success).toBe(true);
+    expect(computerSessionManager.getSession(String(result.metadata?.["sessionId"]))?.recordingEnabled).toBe(false);
   });
 
   it("asks again when nothing was done for a while, when an alarm took the yes back, and in another run", async () => {
@@ -161,7 +363,11 @@ describe("a session on a linked computer", () => {
     const app = new TestApp(link(ALICE, "Office PC"));
     const { sessionId } = await open(chat(ALICE, "sub:chat-a:computer_use_agent:1"));
     const lab = computerSessionManager.startSession("remote_vnc", "sub:chat-a:computer_use_agent:1", { nodeId: "lab" });
-    expect(computerSessionManager.returnSubRunLeases("chat-a").map((each) => each.sessionId)).toEqual([lab.id]);
+    // Another run of the same chat ends: this one goes on.
+    expect(computerSessionManager.returnSubRunLeases("sub:chat-a:computer_use_agent:2", "chat-a")).toEqual([]);
+    expect(computerSessionManager.getSession(sessionId)?.state).toBe("active");
+    expect(computerSessionManager.returnSubRunLeases("sub:chat-a:computer_use_agent:1", "chat-a")).toEqual([lab.id]);
+    expect(computerSessionManager.getSession(lab.id)?.leaseOwner).toBe("chat-a");
     expect(computerSessionManager.getSession(sessionId)?.state).toBe("stopped");
     await vi.waitFor(() => expect(app.methods()).toEqual(["session.start", "session.stop"]));
   });
@@ -237,6 +443,22 @@ describe("a session on a linked computer", () => {
     expect(asked()).toEqual(["computer_session_start"]);
   });
 
+  it("waits as long as a long text takes to type", async () => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    const ctx = chat(ALICE, "chat-a");
+    const { sessionId } = await open(ctx);
+    app.answers["computer.action"] = () => "silence";
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const ended: string[] = [];
+    const type = (text: string) => void executeTool("computer_type", { text, sessionId }, ctx).then(() => ended.push(text.slice(0, 1)));
+    type("a");
+    type("b".repeat(1_000));
+    await vi.advanceTimersByTimeAsync(21_000);
+    expect(ended).toEqual(["a"]);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(ended).toEqual(["a", "b"]);
+  });
+
   it("checks a click against what the last picture showed", async () => {
     const app = new TestApp(link(ALICE, "Office PC"));
     const ctx = chat(ALICE, "chat-a");
@@ -245,6 +467,15 @@ describe("a session on a linked computer", () => {
     app.answers["computer.snapshot"] = () => ({ screenshotHash: "h", timestamp: 1, frameId: "f", dataUrl: "data:image/png;base64,AAAA", width: 1_920, height: 1_080 });
     await executeTool("computer_snapshot", { sessionId }, ctx);
     expect((await executeTool("computer_click", { x: 1_700, y: 10, sessionId }, ctx)).success).toBe(true);
+  });
+
+  it("closes a configured machine too that was stopped while it was being opened", async () => {
+    nodes = { lab: { adapter: "remote_vnc", host: "192.0.2.10", port: 5900, protocol: "vnc" } };
+    vi.spyOn(VncComputerAdapter.prototype, "initialize").mockImplementation(async (session) => { computerSessionManager.emergencyStop(session.id); });
+    const closed = vi.spyOn(VncComputerAdapter.prototype, "cleanup").mockResolvedValue();
+    const session = computerSessionManager.startSession("remote_vnc", "chat-a", { nodeId: "lab" });
+    await expect(initializeComputerSessionAdapter(session)).rejects.toThrow(/stopped while/);
+    expect(closed).toHaveBeenCalledTimes(1);
   });
 
   it("leaves a configured machine as it was: every click asks", async () => {
@@ -321,7 +552,7 @@ describe("computer_run_command", () => {
   it("looks again after the person decided: the switch may be off by then", async () => {
     const id = link(ALICE, "Office PC");
     const app = new TestApp(id);
-    const late: ApprovalCallback = async () => { new TestApp(id, { commands: false }); return true; };
+    const late: ApprovalCallback = async (...call) => { new TestApp(id, { commands: false }); return person(...call); };
     expect((await run(chat(ALICE, "chat-a", late))).error).toMatch(/switched off/);
     expect(app.methods()).toEqual([]);
   });

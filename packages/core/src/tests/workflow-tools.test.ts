@@ -1092,8 +1092,10 @@ describe("workflow catalog tools", () => {
 
     const runTurnMock = vi.fn();
     const requestApprovalViaChannelMock = vi.fn(async () => true);
-    const runSubAgentWithStatsMock = vi.fn(async (opts: { approvalCallback?: (toolName: string, args: Record<string, unknown>) => Promise<boolean> }) => {
+    let refusal = "";
+    const runSubAgentWithStatsMock = vi.fn(async (opts: { approvalCallback?: (toolName: string, args: Record<string, unknown>, request?: { creditsSender: () => void }) => Promise<boolean> }) => {
       const approved = await opts.approvalCallback?.("site_fill_credentials", { hostname: "app.example.com" });
+      await opts.approvalCallback?.("computer_run_command", { command: "dir" }, { creditsSender: () => {} }).catch((error: Error) => { refusal = error.message; });
       return {
         output: `approval: ${String(approved)}`,
         stats: {
@@ -1151,6 +1153,8 @@ describe("workflow catalog tools", () => {
       expect(result.success).toBe(true);
       expect(runSubAgentWithStatsMock).toHaveBeenCalledTimes(1);
       expect(runTurnMock).not.toHaveBeenCalled();
+      // What only the person who asked may approve does not go to the channel.
+      expect(refusal).toMatch(/requires human approval by the person who asked/);
       expect(requestApprovalViaChannelMock).toHaveBeenCalledTimes(1);
       // The turn's signal goes with the request: a stopped turn withdraws it (approval/index.ts).
       expect(requestApprovalViaChannelMock).toHaveBeenCalledWith(

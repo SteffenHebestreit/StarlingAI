@@ -27,6 +27,18 @@ export const INTERNAL_SESSION_ID_PREFIXES: readonly string[] = [
 /** The namespace of agents the ephemeral-agent factory mints; part of the agent name, not the parent. */
 const EPHEMERAL_NAMESPACE = "ephemeral";
 
+let lastRunStamp = 0;
+
+/**
+ * The stamp of a new sub-agent run: the time, or one more than the last. Two runs of one agent that a
+ * fan-out starts in the same millisecond had the same id, and so one session on a computer, with the
+ * person's yes to it.
+ */
+export function nextRunStamp(): number {
+  lastRunStamp = Math.max(Date.now(), lastRunStamp + 1);
+  return lastRunStamp;
+}
+
 /**
  * The session a nested run was started from, or null when `sessionId` carries none of `prefixes`.
  * A degenerate id without the full `<parent>:<name>:<stamp>` tail resolves to its body.

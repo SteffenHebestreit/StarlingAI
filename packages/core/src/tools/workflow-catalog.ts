@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { logAudit } from "../audit/logger.js";
 import { requestApprovalViaChannel, routeSceneStepsToChannel } from "../approval/index.js";
+import { onlySenderApproves } from "../approval/routed.js";
 import { ApprovalWithdrawn } from "../approval/store.js";
 import { archiveSession, createSession, type AgentSession, type SessionHistoryMessage } from "../agent/session.js";
 import { createFanOutExecutionRecords, readExecutionRecord, unbackedFiguresMasked } from "../agent/delegated-run-record.js";
@@ -841,6 +842,7 @@ function resolveWorkflowApprovalCallback(
   }
 
   return async (toolName, args, request) => {
+    if (request?.creditsSender) throw onlySenderApproves(toolName);
     const stopped = request?.signal ?? ctx.signal;
     const approved = await requestApprovalViaChannel(
       scene.approvalChannel!, toolName, args, scene.name, scene.approvalTimeoutMs, undefined, stopped,

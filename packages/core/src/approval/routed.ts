@@ -66,6 +66,12 @@ export function isRequesterApprovalCallback(callback: ApprovalCallback | undefin
   return callback !== undefined && requesterCallbacks.has(callback);
 }
 
+/** Why a call is refused that only the person who sent the message may approve (ApprovalRequest.creditsSender)
+ *  where it would be put to somebody else: a scene's channel, whose link anybody may hold, or nobody at all. */
+export function onlySenderApproves(toolName: string): Error {
+  return new Error(`Tool '${toolName}' requires human approval by the person who asked, on the approval card in their own chat, and this run cannot ask them there`);
+}
+
 export interface RoutedApprovalRequest {
   toolName: string;
   args: Record<string, unknown>;

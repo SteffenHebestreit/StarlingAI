@@ -100,14 +100,16 @@ describe("the owner of a job's notifications", () => {
 
   it("is the account the job runs as for the scene worker's approval request", async () => {
     configure(false);
+    let refusal = "";
     vi.doMock("../approval/index.js", async (importActual) => ({
       ...(await importActual<typeof import("../approval/index.js")>()),
       requestApprovalViaChannel: async () => true,
     }));
     vi.doMock("../agent/runtime.js", async (importActual) => ({
       ...(await importActual<typeof import("../agent/runtime.js")>()),
-      runTurn: async (opts: { approvalCallback?: (tool: string, args: Record<string, unknown>) => Promise<boolean> }) => {
+      runTurn: async (opts: { approvalCallback?: (tool: string, args: Record<string, unknown>, request?: { creditsSender: () => void }) => Promise<boolean> }) => {
         await opts.approvalCallback?.("send_letter", { to: "the referring clinic" });
+        await opts.approvalCallback?.("computer_run_command", { command: "dir" }, { creditsSender: () => {} }).catch((error: Error) => { refusal = error.message; });
         return { response: "sent", toolCallsExecuted: 1, guardrailEvents: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, blocked: false };
       },
     }));
@@ -124,6 +126,9 @@ describe("the owner of a job's notifications", () => {
       if (Date.now() > deadline) throw new Error(`job stayed ${(await jobs.getJob(job.id))?.status}`);
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
+    // What only the person who asked may approve is refused, and nobody is called to approve it.
+    expect(refusal).toMatch(/requires human approval by the person who asked/);
+    expect(published.filter((n) => n.title === "Approval required")).toHaveLength(1);
     const approval = published.find((n) => n.title === "Approval required");
     expect(approval).toBeDefined();
     expect(approval!.owner).toEqual(ALICE);

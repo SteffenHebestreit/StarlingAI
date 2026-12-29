@@ -23,6 +23,7 @@ import { transformInboundToolArguments } from "../providers/llm-boundary.js";
 import { policyAdmitsRole } from "../gateway/route-policies.js";
 import {
   isRequesterApprovalCallback,
+  onlySenderApproves,
   requestRoutedApproval,
   type ApprovalPendingListener,
 } from "../approval/routed.js";
@@ -53,8 +54,9 @@ export interface ToolHandler {
    */
   approvalView?: (args: Record<string, unknown>, context: ToolContext) => Promise<Record<string, unknown> | undefined>;
   /**
-   * This call is answered by a person, on the screen, under --auto too: like a step a scene names in
-   * humanInLoopSteps. For what reaches somebody's own computer (tools/computer-use.ts).
+   * This call is answered by the person who sent the message, on the card in their chat, under --auto too.
+   * Nobody else's yes counts: not an approval channel's, whose link anybody may hold, and not an admin's who
+   * may answer for the chat. For what reaches somebody's own computer (tools/computer-use.ts).
    */
   personDecides?: (args: Record<string, unknown>, context: ToolContext) => boolean;
   /**
@@ -204,8 +206,8 @@ export interface ApprovalRequest {
   /** What the call would do, when a spoken yes may approve it (guardrails/spoken-approval.ts). */
   spokenApproval?: SpokenApproval;
   /** The yes is credited to the person who sent the message (a tool with an approval policy that admits
-   *  them): it must be theirs, not that of another who may answer for the chat. Called with the role
-   *  they give it in, before the callback answers. */
+   *  them, or ToolHandler.personDecides): it must be theirs, not that of another who may answer for the
+   *  chat. Called with the role they give it in, before the callback answers. */
   creditsSender?: (role: string | undefined) => void;
   /** Aborted when the run that asks is stopped: what it asks goes with it. */
   signal?: AbortSignal;
@@ -243,6 +245,7 @@ export function autoApprovingCallback(askPerson?: ApprovalCallback, humanInLoopS
     return askPerson(toolName, args, {
       humanInLoopStep: true,
       ...(request?.reason ? { reason: request.reason } : {}),
+      ...(request?.creditsSender ? { creditsSender: request.creditsSender } : {}),
       ...(request?.signal ? { signal: request.signal } : {}),
     });
   };
@@ -1354,7 +1357,8 @@ export async function executeTool(
     }
   }
 
-  const sceneRequiresApproval = (context.humanInLoopSteps?.includes(name) ?? false) || (handler.personDecides?.(args, context) ?? false);
+  const senderDecides = handler.personDecides?.(args, context) ?? false;
+  const sceneRequiresApproval = (context.humanInLoopSteps?.includes(name) ?? false) || senderDecides;
   const tierRequiresApproval = (callAsksForApproval(def, args) && !(handler.approvedAlready?.(args, context) ?? false)) || sceneRequiresApproval;
   if (effectDemandsApproval && effectContractsMode === "shadow" && !tierRequiresApproval) {
     const wouldBlockTarget = safeEffectTarget(handler.effect!, args);
@@ -1395,6 +1399,7 @@ export async function executeTool(
   let asksApprovalCallback = requiresApproval || consentAsks;
   let cardPolicy: ToolApprovalPolicy | undefined;
   let cardGivenAs: string | undefined;
+  let senderAnswered = false;
   if (requiresApproval && def.approval) {
     const gate = await approveUnderPolicy(name, args, context, def.approval);
     if ("refused" in gate) return gate.refused;
@@ -1425,7 +1430,7 @@ export async function executeTool(
           humanInLoopStep: sceneRequiresApproval || consentAsks,
           ...(consent.kind === "ask_person" ? { reason: consent.question } : {}),
           ...(spokenApproval ? { spokenApproval } : {}),
-          ...(cardPolicy ? { creditsSender: (role: string | undefined) => { cardGivenAs = role; } } : {}),
+          ...(cardPolicy || senderDecides ? { creditsSender: (role: string | undefined) => { cardGivenAs = role; senderAnswered = true; } } : {}),
           ...(stopped ? { signal: stopped } : {}),
         });
         runStopped = stopped?.aborted === true;
@@ -1468,6 +1473,10 @@ export async function executeTool(
       }
       if (!approved) {
         return { success: false, output: "", error: `Tool '${name}' execution denied by user. ${USER_DECLINED}` };
+      }
+      // A yes that no card of theirs has credited came from somebody else, or from nobody.
+      if (senderDecides && !senderAnswered) {
+        return { success: false, output: "", error: onlySenderApproves(name).message };
       }
     } else {
       // No approval channel available — block the call rather than silently skip the gate

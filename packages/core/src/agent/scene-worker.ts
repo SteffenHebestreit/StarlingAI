@@ -27,6 +27,7 @@ import {
   type SceneJobProgress,
 } from "./jobs.js";
 import { sceneChannelApprovalCallback } from "../approval/index.js";
+import { onlySenderApproves } from "../approval/routed.js";
 import { buildApprovalIdempotencyKey } from "../approval/durable-store.js";
 import { logAudit } from "../audit/logger.js";
 import { childLogger } from "../logger.js";
@@ -916,6 +917,7 @@ function buildApprovalCallback(
   if (!viaChannel) return undefined;
 
   return async (toolName, args, request) => {
+    if (request?.creditsSender) throw onlySenderApproves(toolName); // nobody is asked, so nobody is told to answer
     counters.approvalsRequested += 1;
     await safeProgressUpdate(job.id, {
       stage: "approval",

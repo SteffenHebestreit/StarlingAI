@@ -4,8 +4,11 @@
  */
 import type { ActionResult, ComputerAction, ComputerAdapter, WindowInfo } from "./base.js";
 import type { ComputerSession, ComputerSessionSnapshot, DisplayTopology } from "../computer-session.js";
-import { linkedComputerHub } from "../linked-computers/hub.js";
+import { DEFAULT_REQUEST_TIMEOUT_MS, linkedComputerHub } from "../linked-computers/hub.js";
 import type { AppMethod, AppRequests } from "../linked-computers/protocol.js";
+
+/** On Linux a text is typed in pieces of a quarter of a second, with a look at the window before each. */
+const TYPING_MS_PER_CHARACTER = 40;
 
 /** What stands before a linked computer's id in ComputerSession.nodeId. A configured node's name has no colon. */
 const LINKED_NODE_PREFIX = "linked:";
@@ -45,7 +48,8 @@ export class LinkedComputerAdapter implements ComputerAdapter {
   }
 
   async executeAction(action: ComputerAction): Promise<ActionResult> {
-    return this.ask("computer.action", { sessionId: this.sessionId, action });
+    const typing = action.type === "type" ? action.text.length * TYPING_MS_PER_CHARACTER : 0;
+    return this.ask("computer.action", { sessionId: this.sessionId, action }, DEFAULT_REQUEST_TIMEOUT_MS + typing);
   }
 
   async getDisplayTopology(): Promise<DisplayTopology> {
@@ -75,11 +79,16 @@ export class LinkedComputerAdapter implements ComputerAdapter {
     const { topology } = await linkedComputerHub.request(this.computerId, "session.start", { sessionId: this.sessionId });
     this.topology = topology;
     this.connectionId = linkedComputerHub.connectionId(this.computerId);
+    // Stopped meanwhile: what has just been opened there would stay open.
+    if (this.session?.state === "stopped") {
+      await this.cleanup();
+      throw new Error("The session was stopped while it was being opened.");
+    }
   }
 
-  private async ask<M extends AppMethod>(method: M, params: AppRequests[M]["params"]): Promise<AppRequests[M]["result"]> {
+  private async ask<M extends AppMethod>(method: M, params: AppRequests[M]["params"], timeoutMs?: number): Promise<AppRequests[M]["result"]> {
     // The app was away for a moment and is back: it forgot the session with its old connection.
     if (this.connectionId !== linkedComputerHub.connectionId(this.computerId)) await this.start();
-    return linkedComputerHub.request(this.computerId, method, params);
+    return linkedComputerHub.request(this.computerId, method, params, { timeoutMs });
   }
 }

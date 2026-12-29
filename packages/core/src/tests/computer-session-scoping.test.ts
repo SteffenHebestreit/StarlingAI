@@ -379,6 +379,48 @@ describe("computer sessions under multi-user auth", () => {
     expect(captureMock).toHaveBeenCalledTimes(2);
   });
 
+  it("shows a linked computer's screen to its owner alone, an admin included, and takes no picture for a page", async () => {
+    configure(true);
+    const store = await import("../agent/linked-computers/store.js");
+    store._setLinkedComputersPathForTests(join(FILE_DIR, "linked-computers.json"));
+    try {
+      const { code } = store.issueLinkCode({ userId: "ana", account: opA.id! }) as { code: string };
+      const linked = store.redeemLinkCode({ code, name: "Laptop", platform: "linux" });
+      if ("error" in linked) throw new Error(linked.error);
+      const { chat } = startComputerSessionFor("ana", opA);
+      const manager = mods.computer.computerSessionManager;
+      const session = manager.startSession("linked_computer", `sub:${chat.id}:computer_agent:1790000000009`, { nodeId: `linked:${linked.computer.id}` });
+      manager.activateSession(session.id);
+      const frame = (frameId: string) => manager.updateSnapshot(session.id, { screenshotHash: "h", frameId, timestamp: Date.now(), dataUrl: PRIVATE_FRAME, width: 10, height: 10 });
+
+      const [ana, admin] = [await openSocket("ana", opA), await openSocket("root", root)];
+      const looks = async (socket: typeof ana) => (await socket.call("computer.request_screenshot", { computerSessionId: session.id })).payload;
+      expect(await looks(ana)).toEqual({ ok: true });
+      expect(ana.screenshots()).toEqual([]);
+      frame("one");
+      for (let n = 0; n < 3; n += 1) expect(await looks(ana)).toEqual({ ok: true });
+      frame("two");
+      await looks(ana);
+      expect(ana.screenshots().map(({ data }) => (data as { frameId: string }).frameId)).toEqual(["one", "two"]);
+      expect(captureMock).not.toHaveBeenCalled();
+
+      expect(await looks(admin)).toEqual({ ok: false, error: `No active session: ${session.id}` });
+      expect(admin.screenshots()).toEqual([]);
+      const listed = ((await admin.call("computer.list_sessions")).payload as { sessions: unknown }).sessions;
+      expectRestricted(entryFor(listed, session.id));
+      // Another account is not even told that her agent works on her computer.
+      const ben = ((await (await openSocket("ben", opB)).call("computer.list_sessions")).payload as { sessions: unknown }).sessions;
+      expect(idsOf(ben)).not.toContain(session.id);
+      expect((await rest("GET", `/api/computer-sessions/${session.id}`, "root", root)).status).toBe(404);
+      expect((await rest("GET", `/api/computer-sessions/${session.id}`, "ana", opA)).status).toBe(200);
+      // Ending it stays anybody's who may operate.
+      expect((await admin.call("computer.emergency_stop", { computerSessionId: session.id })).payload).toEqual({ ok: true });
+      expect(manager.getSession(session.id)?.state).toBe("stopped");
+    } finally {
+      store._setLinkedComputersPathForTests(null);
+    }
+  });
+
   it("drops a frame whose session changed hands while it was taken", async () => {
     configure(true);
     const anas = startComputerSessionFor("ana", opA).session;
@@ -648,12 +690,11 @@ describe("computer-session leases under multi-user auth", () => {
     const bensEphemeral = manager.startSession("remote_rdp", benEphemeralLease, { nodeId: "office-pc" });
     for (const session of [anas, bens, bensEphemeral]) manager.activateSession(session.id);
 
-    // A sub-run of Ben's chat "a" ends: agent/sub-agent.ts hands its chat's leases back to "a".
-    expect(manager.returnSubRunLeases("a")).toEqual([
-      { sessionId: bens.id, from: benLease },
-      { sessionId: bensEphemeral.id, from: benEphemeralLease },
-    ]);
+    // A sub-run of Ben's chat "a" ends: agent/sub-agent.ts hands its leases back to "a", and those alone.
+    expect(manager.returnSubRunLeases(benLease, "a")).toEqual([bens.id]);
     expect(manager.getSession(bens.id)!.leaseOwner).toBe("a");
+    expect(manager.getSession(bensEphemeral.id)!.leaseOwner).toBe(benEphemeralLease);
+    expect(manager.returnSubRunLeases(benEphemeralLease, "a")).toEqual([bensEphemeral.id]);
     expect(manager.getSession(bensEphemeral.id)!.leaseOwner).toBe("a");
     expect(manager.getSession(anas.id)!.leaseOwner).toBe(anaLease);
     // So Ben does not get Ana's desktop through it.

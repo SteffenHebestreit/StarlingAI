@@ -13,7 +13,6 @@ import { childLogger } from "../logger.js";
 import { logAudit } from "../audit/logger.js";
 import { getConfig } from "../config/loader.js";
 import type { Identity } from "../runtime/accounts.js";
-import { parentSessionOf } from "./session-ids.js";
 
 const log = childLogger("agent:computer-session");
 
@@ -195,6 +194,8 @@ class ComputerSessionManager extends EventEmitter {
   activateSession(sessionId: ComputerSessionId, topology?: DisplayTopology): void {
     const session = this._requireSession(sessionId);
     const prev = session.state;
+    // A stop during the start stays one.
+    if (prev !== "initializing") throw new Error(`Computer session '${sessionId}' was ${prev} while it was being opened`);
     session.state = "active";
     const now = Date.now();
     session.updatedAt = now;
@@ -235,27 +236,25 @@ class ComputerSessionManager extends EventEmitter {
   }
 
   /**
-   * Hand the live sessions whose lease a direct sub-run of `parentSessionId` holds back to that
-   * parent, when one of its sub-runs ends, so the orchestrator can go on with them. Returns what
-   * moved. The holder's parent must BE `parentSessionId` (parentSessionOf): a holder id that merely
-   * starts with `sub:<parentSessionId>` also matched every chat whose id begins with it, so a run of
-   * chat `a` took the session of chat `ab`'s computer agent, of another account, when it ended. The
-   * lease decides who sees a session's frames in the dashboard.
+   * Hand the live sessions a sub-run holds back to the session that started it, when it ends, so the
+   * orchestrator can go on with them. Returns what moved. Only the ended run's own: its siblings may
+   * still work in theirs, and another chat's are not its parent's (a holder id that merely started
+   * with `sub:<parentSessionId>` also matched every chat whose id begins with it). The lease decides who
+   * sees a session's frames in the dashboard.
    *
    * A session on a linked computer ends instead. The person's yes was for that run and goes with it, so
    * the next one asks again anyway, and until then nothing keeps looking at their own computer.
    */
-  returnSubRunLeases(parentSessionId: string): Array<{ sessionId: ComputerSessionId; from: string }> {
-    const moved: Array<{ sessionId: ComputerSessionId; from: string }> = [];
+  returnSubRunLeases(endedRunId: string, parentSessionId: string): ComputerSessionId[] {
+    const moved: ComputerSessionId[] = [];
     for (const session of this.listActiveSessions()) {
-      const from = session.leaseOwner;
-      if (!from || parentSessionOf(from) !== parentSessionId) continue;
+      if (session.leaseOwner !== endedRunId) continue;
       if (session.adapter === "linked_computer") {
         this.stopSession(session.id, "run_ended");
         continue;
       }
       this.attachSession(session.id, parentSessionId, true);
-      moved.push({ sessionId: session.id, from });
+      moved.push(session.id);
     }
     return moved;
   }

@@ -41,6 +41,8 @@ export const CLOSE_UNLINKED = 4401;
 export const CLOSE_UPDATE_APP = 4426;
 /** Another connection of the same computer took over. */
 export const CLOSE_REPLACED = 4409;
+/** It said nothing: a slow line, or a gateway that was busy. The app tries again after this, as after any other. */
+export const CLOSE_NO_HELLO = 4408;
 
 const HELLO_TIMEOUT_MS = 10_000;
 const PING_INTERVAL_MS = 20_000;
@@ -81,20 +83,31 @@ function parseHello(message: AppHello): AppHello {
     // Only a plain true switches something on.
     abilities: { screen: abilities.screen === true, input: abilities.input === true, commands: abilities.commands === true },
     stopped: message.stopped === true,
+    ...(typeof message.stoppedAt === "number" ? { stoppedAt: message.stoppedAt } : {}),
   };
 }
 
 /** `stopped` when the person at the computer pressed Stop, `offline` when its connection ended; both with the computer's id. */
 class LinkedComputerHub extends EventEmitter {
   private readonly _connections = new Map<string, Connection>();
+  /** What each computer last said about Stop (`_noteStop`). */
+  private readonly _lastStop = new Map<string, Pick<AppHello, "stopped" | "stoppedAt">>();
 
-  /** Take over a connection whose key was checked: it is this computer's until it closes. */
-  accept(computerId: string, socket: AppSocket): void {
+  /**
+   * Take over a connection whose key was checked: it is this computer's until it closes.
+   * `received` is how many bytes have come in on it. A large picture on a slow line takes longer than
+   * the time between two pings, and the answer to one waits behind it: what still arrives is alive.
+   */
+  accept(computerId: string, socket: AppSocket, received: () => number = () => 0): void {
     const connection: Connection = { id: randomUUID(), computerId, socket, hello: null, alive: true, pending: new Map(), timers: [] };
     const helloTimer = setTimeout(() => {
-      if (!connection.hello) socket.close(CLOSE_UPDATE_APP, "The app did not introduce itself");
+      if (!connection.hello) socket.close(CLOSE_NO_HELLO, "The app did not introduce itself");
     }, HELLO_TIMEOUT_MS);
+    let bytes = received();
     const pingTimer = setInterval(() => {
+      const now = received();
+      if (now !== bytes) connection.alive = true;
+      bytes = now;
       if (!connection.alive) {
         socket.terminate();
         return;
@@ -177,6 +190,7 @@ class LinkedComputerHub extends EventEmitter {
 
   /** End the computer's connection because it is no longer linked. */
   unlink(computerId: string): void {
+    this._lastStop.delete(computerId);
     this._connections.get(computerId)?.socket.close(CLOSE_UNLINKED, "This computer is no longer linked");
   }
 
@@ -205,7 +219,7 @@ class LinkedComputerHub extends EventEmitter {
     else if (message?.type === "response") this._answer(connection, message);
     else if (message?.type === "stopped") {
       connection.hello.stopped = true;
-      this.emit("stopped", connection.computerId);
+      this._noteStop(connection.computerId, connection.hello);
     }
   }
 
@@ -214,9 +228,17 @@ class LinkedComputerHub extends EventEmitter {
       connection.socket.close(CLOSE_UPDATE_APP, "The app and the gateway do not speak the same version");
       return;
     }
+    // Removed since its key was checked.
+    if (!getLinkedComputer(connection.computerId)) {
+      connection.socket.close(CLOSE_UNLINKED, "This computer is no longer linked");
+      return;
+    }
     const first = connection.hello === null;
     connection.hello = hello;
-    if (!first) return;
+    if (!first) {
+      if (this._connections.get(connection.computerId) === connection) this._noteStop(connection.computerId, hello);
+      return;
+    }
     const before = this._connections.get(connection.computerId);
     this._connections.set(connection.computerId, connection);
     if (before) {
@@ -230,6 +252,16 @@ class LinkedComputerHub extends EventEmitter {
     }
     log.info({ computerId: connection.computerId, appVersion: hello.appVersion }, "Linked computer connected");
     this.emit("online", connection.computerId);
+    this._noteStop(connection.computerId, hello);
+  }
+
+  /** Tell once that Stop was pressed, however it was heard: at once, or when the app is back that was offline
+   *  then, also when the person has allowed it again since. */
+  private _noteStop(computerId: string, { stopped, stoppedAt }: Pick<AppHello, "stopped" | "stoppedAt">): void {
+    const before = this._lastStop.get(computerId);
+    this._lastStop.set(computerId, { stopped, stoppedAt });
+    if (before?.stopped) return;
+    if (stopped || (before && (stoppedAt ?? 0) > (before.stoppedAt ?? 0))) this.emit("stopped", computerId);
   }
 
   private _answer(connection: Connection, message: AppResponse): void {
@@ -263,6 +295,7 @@ class LinkedComputerHub extends EventEmitter {
   resetForTests(): void {
     for (const connection of [...this._connections.values()]) connection.socket.close();
     this._connections.clear();
+    this._lastStop.clear();
     this.removeAllListeners();
   }
 }

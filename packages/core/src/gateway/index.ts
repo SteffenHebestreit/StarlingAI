@@ -95,6 +95,7 @@ import { getSceneJobWorkerStatus } from "../agent/scene-worker.js";
 import { getAgentMessageBacklog, readAllFacts } from "../swarm/memory.js";
 import { deriveSharedSessionId } from "../tools/memory.js";
 import { userWorkspaceRoot } from "../tools/workspace-path.js";
+import { endControlUnlessOwn } from "../agent/linked-computers/control.js";
 import { turnSteeringManager } from "../agent/turn-steering.js";
 import { getLoadedDynamicTools, listPromotionCandidates, approvePromotion, rejectPromotion, getDynamicToolStats } from "../tools/dynamic-tools.js";
 import { capabilityGapReader, listCapabilityGaps } from "../agent/self-improve.js";
@@ -3100,7 +3101,8 @@ export function createGateway() {
     // Steering text becomes part of someone's running turn — and now reaches every specialist
     // delegated after it as that user's own words — so it gets what any message gets: the
     // session ownership check and the input guardrail.
-    if (!callerMayUseSession(await authenticatedUser(c.req.header("Authorization")), sessionId)) {
+    const caller = await authenticatedUser(c.req.header("Authorization"));
+    if (!callerMayUseSession(caller, sessionId)) {
       return c.json({ error: "Session not found" }, 404);
     }
     const inputCheck = checkInput(message);
@@ -3112,6 +3114,7 @@ export function createGateway() {
       return c.json({ error: `I can't process that message: ${inputCheck.reason ?? "Prompt injection detected"}` }, 400);
     }
 
+    endControlUnlessOwn(callerIdentity(caller), sessionId);
     // active says whether any turn runs at all, so the client knows whether to
     // fall back to a normal new-message send.
     return c.json(steerChatTurn(sessionId, message, clientMessageId, requestId));
@@ -4738,7 +4741,7 @@ export function createGateway() {
         socket.destroy();
         return;
       }
-      handOver(computerWss, (ws) => acceptLinkedComputer(computer, ws));
+      handOver(computerWss, (ws) => acceptLinkedComputer(computer, ws, () => req.socket.bytesRead));
       return;
     }
 

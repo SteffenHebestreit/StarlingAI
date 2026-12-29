@@ -29,7 +29,7 @@ import { owningChatSessionId } from "../agent/session-ids.js";
 import { ownsRecord } from "../runtime/user-scope.js";
 import { analyzeScreenshot } from "../agent/computer-vision.js";
 import { linkedComputerIdOf, linkedNodeId } from "../agent/computer-adapters/linked-computer.js";
-import { getLinkedComputer } from "../agent/linked-computers/store.js";
+import { getLinkedComputer, type LinkedComputer } from "../agent/linked-computers/store.js";
 import {
   describeLinkedComputer,
   HOW_TO_LINK,
@@ -38,6 +38,7 @@ import {
   linkedComputersFor,
   linkedSessionApproval,
   linkedSessionNote,
+  allowsInput,
   listedName,
   nodeName,
   refuseLinkedSession,
@@ -47,6 +48,7 @@ import {
   executeComputerSessionAction,
   initializeComputerSessionAdapter,
   listComputerSessionWindows,
+  restartComputerSessionAdapter,
 } from "../agent/computer-adapters/runtime.js";
 
 const log = childLogger("tool:computer-use");
@@ -151,10 +153,19 @@ function leaseHoldersShareOwner(holder: string, taker: string): boolean {
   return ownsRecord(getSessionRecord(takerChat)?.identity(), getSessionRecord(holderChat)?.identity());
 }
 
-function requireActiveSession(sessionId?: string, leaseOwner?: string): { sessionId: string } {
+const NO_SESSION = "No active computer session. Start one with computer_session_start first.";
+
+/** The sessions a run holds that its person may use. */
+const openSessions = (ctx: ToolContext): ComputerSession[] => computerSessionManager.listActiveSessions()
+  .filter((session) => (!ctx.sessionId || session.leaseOwner === ctx.sessionId) && !isForeignComputer(session.nodeId, ctx));
+
+/** The session a call acts in: the one it names, or the first that is open for its run. */
+function requireActiveSession(named: unknown, ctx: ToolContext): { sessionId: string } {
+  const leaseOwner = ctx.sessionId;
+  const sessionId = named ? String(named) : undefined;
   if (sessionId) {
     const session = computerSessionManager.getSession(sessionId);
-    if (!session) throw new Error(`Computer session '${sessionId}' not found`);
+    if (!session || isForeignComputer(session.nodeId, ctx)) throw new Error(`Computer session '${sessionId}' not found`);
     // Auto-resume paused sessions when a tool call arrives — the LLM is
     // clearly still using the session so the heartbeat-loss was a false
     // positive (typically caused by long LLM thinking time between actions).
@@ -169,12 +180,12 @@ function requireActiveSession(sessionId?: string, leaseOwner?: string): { sessio
     return { sessionId };
   }
   // Find the first active session (also attempt to wake paused ones)
-  const candidates = computerSessionManager.listActiveSessions().filter((session) => !leaseOwner || session.leaseOwner === leaseOwner);
+  const candidates = openSessions(ctx);
   for (const c of candidates) {
     if (c.state === "paused") computerSessionManager.resumeSession(c.id);
   }
   const active = candidates.filter((s) => s.state === "active");
-  if (active.length === 0) throw new Error("No active computer session. Start one with computer_session_start first.");
+  if (active.length === 0) throw new Error(NO_SESSION);
   return { sessionId: active[0]!.id };
 }
 
@@ -183,9 +194,55 @@ function linkedSessionOf(args: Record<string, unknown>, ctx: ToolContext): Compu
   const named = args["sessionId"] ? String(args["sessionId"]) : undefined;
   const session = named
     ? computerSessionManager.getSession(named)
-    : computerSessionManager.listActiveSessions().find((each) => each.leaseOwner === ctx.sessionId && each.state !== "initializing");
+    : openSessions(ctx).find((each) => each.state !== "initializing");
   return linkedComputerIdOf(session?.nodeId) ? session : undefined;
 }
+
+/** Why a step cannot be done in the session it names or would find: said before anybody is asked to approve it. */
+function refuseStep(args: Record<string, unknown>, ctx: ToolContext): string | undefined {
+  if (args["sessionId"]) {
+    const named = String(args["sessionId"]);
+    return isForeignComputer(computerSessionManager.getSession(named)?.nodeId, ctx) ? `Computer session '${named}' not found` : undefined;
+  }
+  return openSessions(ctx).length === 0 ? NO_SESSION : undefined;
+}
+
+/** What a call was decided for, by its arguments. A person can take minutes to answer, and what the call finds
+ *  then may be another session, or a computer that allows more than their card said. */
+const decidedFor = new WeakMap<object, { sessionId?: string; input?: boolean }>();
+
+/** The linked session a call is decided for now (personDecides). */
+function decide(args: Record<string, unknown>, ctx: ToolContext): ComputerSession | undefined {
+  const session = linkedSessionOf(args, ctx);
+  decidedFor.set(args, { sessionId: session?.id });
+  return session;
+}
+
+/** requireActiveSession for a step a person may have to approve: on a linked computer, only in the session it was decided for. */
+function requireDecidedSession(args: Record<string, unknown>, ctx: ToolContext): { sessionId: string } {
+  const found = requireActiveSession(args["sessionId"], ctx);
+  if (linkedComputerIdOf(computerSessionManager.getSession(found.sessionId)?.nodeId) && decidedFor.get(args)?.sessionId !== found.sessionId) {
+    throw new Error("The session this step was meant for has ended meanwhile. Nothing was done. Name the sessionId of the one you mean.");
+  }
+  return found;
+}
+
+/** What the card of a session on a linked computer says. */
+function linkedSessionCard(linked: LinkedComputer, args: Record<string, unknown>): Record<string, unknown> {
+  decidedFor.set(args, { input: allowsInput(linked) });
+  return linkedSessionApproval(linked);
+}
+
+/** The person said yes to the session. Mouse and keyboard are covered when their card said so and the app still allows them. */
+function approveInput(linked: Pick<LinkedComputer, "id">, args: Record<string, unknown>, sessionId: string): void {
+  if (decidedFor.get(args)?.input && allowsInput(linked)) computerSessionManager.approveControl(sessionId);
+}
+
+/** Which computer a step in such a session is done on, for the person who decides it. */
+const linkedStepView = async (args: Record<string, unknown>, ctx: ToolContext): Promise<Record<string, unknown> | undefined> => {
+  const computer = nodeName(linkedSessionOf(args, ctx)?.nodeId);
+  return computer ? { computer } : undefined;
+};
 
 /** Mouse and keyboard on a linked computer: covered by the person's yes to the session (approvedAlready).
  *  Without one, or when it ran out, a person answers for the step itself, under --auto too. */
@@ -194,10 +251,10 @@ const linkedInputIsApproved = (args: Record<string, unknown>, ctx: ToolContext):
   return session !== undefined && computerSessionManager.controlIsApproved(session.id, ctx.sessionId);
 };
 const linkedInputNeedsPerson = (args: Record<string, unknown>, ctx: ToolContext): boolean =>
-  linkedSessionOf(args, ctx) !== undefined && !linkedInputIsApproved(args, ctx);
+  decide(args, ctx) !== undefined && !linkedInputIsApproved(args, ctx);
 
 /** The clipboard and stored passwords of a linked computer are asked about every time. */
-const onLinkedComputer = (args: Record<string, unknown>, ctx: ToolContext): boolean => linkedSessionOf(args, ctx) !== undefined;
+const onLinkedComputer = (args: Record<string, unknown>, ctx: ToolContext): boolean => decide(args, ctx) !== undefined;
 
 function enforcePacing(sessionId: string): void {
   const cuCfg = getComputerUseConfig();
@@ -605,7 +662,7 @@ registerTool({
   personDecides: (args, ctx) => linkedComputerNamed(args["node"], ctx) !== undefined,
   approvalView: async (args, ctx) => {
     const linked = linkedComputerNamed(args["node"], ctx);
-    return linked ? linkedSessionApproval(linked) : undefined;
+    return linked ? linkedSessionCard(linked, args) : undefined;
   },
   async execute(args, ctx) {
     let effectiveNodeId: string | undefined;
@@ -697,6 +754,10 @@ registerTool({
 
       // ── Idempotency: reuse an existing active/paused session for the same target ──
       const existing = findReusableSession(adapter, effectiveNodeId);
+      if (linked && existing?.state === "initializing") {
+        // Taking it over would end it for the run that is opening it.
+        return fail(`A session on '${listedName(linked)}' is being opened right now. Nothing was done. Try again in a moment.`, { machine: listedName(linked), unreachable: true });
+      }
       if (existing) {
         const existingOwner = existing.leaseOwner;
         const sameOwner = existingOwner === ctx.sessionId;
@@ -720,7 +781,16 @@ registerTool({
         if (existing.state === "paused") computerSessionManager.resumeSession(existing.id);
         const reused = computerSessionManager.getSession(existing.id)!;
         computerSessionManager.refreshLeaseAutoApprove(reused.id);
-        if (linked) computerSessionManager.approveControl(reused.id);
+        if (linked) {
+          // The app forgets a session when its person ends it or picks another display.
+          try {
+            await restartComputerSessionAdapter(reused);
+          } catch (error) {
+            computerSessionManager.emergencyStop(reused.id, { via: "system" }, "adapter_initialization_failed");
+            throw error;
+          }
+          approveInput(linked, args, reused.id);
+        }
         emitSessionState(ctx, reused.id, reused.state);
         const topology = reused.displayTopology;
         return ok(
@@ -731,7 +801,7 @@ registerTool({
           `State: ${reused.state}\n` +
           (topology?.monitors?.[0] ? `Primary display: ${topology.monitors[0].width}x${topology.monitors[0].height}\n` : "") +
             sandboxNote(reused.nodeId) +
-            (linked ? linkedSessionNote(linked) : "") +
+            (linked ? linkedSessionNote(linked, reused) : "") +
             `Next: call computer_list_windows and then computer_snapshot before taking any action.`,
           { sessionId: reused.id, adapter: reused.adapter, requestedAdapter, nodeId: effectiveNodeId, reused: true },
         );
@@ -740,7 +810,8 @@ registerTool({
       const recording = typeof args["recordingEnabled"] === "boolean" ? args["recordingEnabled"] : undefined;
 
       const session = computerSessionManager.startSession(adapter, ctx.sessionId, {
-        recordingEnabled: recording,
+        // Never of somebody's own computer: what is on its screen is theirs.
+        recordingEnabled: linked ? false : recording,
         nodeId: effectiveNodeId,
       });
 
@@ -754,7 +825,7 @@ registerTool({
 
       // Grant lease auto-approve for this session
       computerSessionManager.refreshLeaseAutoApprove(session.id);
-      if (linked) computerSessionManager.approveControl(session.id);
+      if (linked) approveInput(linked, args, session.id);
       emitSessionState(ctx, session.id, "active");
 
       logAudit("computer_action", { sessionId: session.id, action: "session_start", adapter, nodeId: effectiveNodeId });
@@ -770,7 +841,7 @@ registerTool({
         `State: active\n` +
         (topology?.monitors?.[0] ? `Primary display: ${topology.monitors[0].width}x${topology.monitors[0].height}\n` : "") +
         sandboxNote(effectiveNodeId) +
-        (linked ? linkedSessionNote(linked) : "") +
+        (linked ? linkedSessionNote(linked, session) : "") +
         `Next: call computer_list_windows and then computer_snapshot before taking any action.`,
         { sessionId: session.id, adapter, requestedAdapter, nodeId: effectiveNodeId, machine: linked ? listedName(linked) : failureKey },
       );
@@ -825,7 +896,7 @@ registerTool({
   personDecides: onLinkedComputer,
   approvalView: async (args, ctx) => {
     const linked = getLinkedComputer(linkedComputerIdOf(linkedSessionOf(args, ctx)?.nodeId) ?? "");
-    return linked ? linkedSessionApproval(linked) : undefined;
+    return linked ? linkedSessionCard(linked, args) : undefined;
   },
   async execute(args, ctx) {
     try {
@@ -834,7 +905,8 @@ registerTool({
       const force = args["force"] === true;
 
       const session = computerSessionManager.attachSession(sessionId, ctx.sessionId, force);
-      if (linkedComputerIdOf(session.nodeId)) computerSessionManager.approveControl(sessionId);
+      const linkedId = linkedComputerIdOf(session.nodeId);
+      if (linkedId) approveInput({ id: linkedId }, args, sessionId);
       emitSessionState(ctx, sessionId, session.state);
       return ok(
         `Attached to computer session ${sessionId}.\nAdapter: ${session.adapter}\nState: ${session.state}\n${sandboxNote(session.nodeId)}`.trimEnd(),
@@ -858,7 +930,7 @@ registerTool({
   },
   async execute(args, ctx) {
     try {
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireActiveSession(args["sessionId"], ctx);
       computerSessionManager.stopSession(sessionId, "user_requested");
       _lastActionAt.delete(sessionId);
       emitSessionState(ctx, sessionId, "stopped");
@@ -890,7 +962,7 @@ registerTool({
   async execute(args, ctx) {
     try {
       requireEnabled();
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireActiveSession(args["sessionId"], ctx);
       const session = computerSessionManager.getSession(sessionId)!;
       const focus = typeof args["focus"] === "string" ? args["focus"].trim() : "";
       const snapshot = await captureComputerSessionSnapshot(sessionId);
@@ -927,12 +999,14 @@ registerTool({
     },
     required: ["x", "y"],
   },
+  refuse: refuseStep,
   personDecides: linkedInputNeedsPerson,
+  approvalView: linkedStepView,
   approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
     try {
       requireEnabled();
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireDecidedSession(args, ctx);
       enforcePacing(sessionId);
 
       const x = Number(args["x"]);
@@ -978,12 +1052,14 @@ registerTool({
     },
     required: ["text"],
   },
+  refuse: refuseStep,
   personDecides: linkedInputNeedsPerson,
+  approvalView: linkedStepView,
   approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
     try {
       requireEnabled();
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireDecidedSession(args, ctx);
       enforcePacing(sessionId);
 
       const text = String(args["text"]);
@@ -1011,12 +1087,14 @@ registerTool({
     },
     required: ["keys"],
   },
+  refuse: refuseStep,
   personDecides: linkedInputNeedsPerson,
+  approvalView: linkedStepView,
   approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
     try {
       requireEnabled();
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireDecidedSession(args, ctx);
       enforcePacing(sessionId);
 
       let keys = String(args["keys"]);
@@ -1084,12 +1162,14 @@ registerTool({
     },
     required: ["x", "y", "direction"],
   },
+  refuse: refuseStep,
   personDecides: linkedInputNeedsPerson,
+  approvalView: linkedStepView,
   approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
     try {
       requireEnabled();
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireDecidedSession(args, ctx);
       enforcePacing(sessionId);
 
       const x = Number(args["x"]);
@@ -1124,12 +1204,14 @@ registerTool({
     },
     required: ["startX", "startY", "endX", "endY"],
   },
+  refuse: refuseStep,
   personDecides: linkedInputNeedsPerson,
+  approvalView: linkedStepView,
   approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
     try {
       requireEnabled();
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireDecidedSession(args, ctx);
       enforcePacing(sessionId);
 
       const startX = Number(args["startX"]);
@@ -1165,7 +1247,7 @@ registerTool({
   async execute(args, ctx) {
     try {
       requireEnabled();
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireActiveSession(args["sessionId"], ctx);
       const description = String(args["description"]);
       const timeoutMs = Number(args["timeoutMs"] ?? 30_000);
 
@@ -1192,7 +1274,7 @@ registerTool({
     let sessionId: string | undefined;
     try {
       requireEnabled();
-      ({ sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId));
+      ({ sessionId } = requireActiveSession(args["sessionId"], ctx));
 
       logAudit("computer_action", { sessionId, action: "list_windows" });
 
@@ -1234,21 +1316,23 @@ registerTool({
 
 registerTool({
   name: "computer_focus_window",
-  description: "Focus a window by title pattern (substring or regex match).",
+  description: "Bring a window to the front by a part of its title.",
   parameters: {
     type: "object",
     properties: {
-      titlePattern: { type: "string", description: "Window title pattern to match" },
+      titlePattern: { type: "string", description: "A part of the window's title, as computer_list_windows gives it" },
       sessionId: { type: "string", description: "Session ID (default: first active)" },
     },
     required: ["titlePattern"],
   },
+  refuse: refuseStep,
   personDecides: linkedInputNeedsPerson,
+  approvalView: linkedStepView,
   approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
     try {
       requireEnabled();
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireDecidedSession(args, ctx);
       enforcePacing(sessionId);
 
       const titlePattern = String(args["titlePattern"]);
@@ -1279,7 +1363,7 @@ registerTool({
   async execute(args, ctx) {
     try {
       requireEnabled();
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireActiveSession(args["sessionId"], ctx);
 
       const x = Number(args["x"]);
       const y = Number(args["y"]);
@@ -1308,11 +1392,13 @@ registerTool({
       sessionId: { type: "string", description: "Session ID (default: first active)" },
     },
   },
+  refuse: refuseStep,
   personDecides: onLinkedComputer,
+  approvalView: linkedStepView,
   async execute(args, ctx) {
     try {
       requireEnabled();
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireDecidedSession(args, ctx);
 
       logAudit("computer_action", { sessionId, action: "clipboard_read" });
       const result = await executeComputerSessionAction(sessionId, { type: "clipboard_read" });
@@ -1338,11 +1424,13 @@ registerTool({
     },
     required: ["text"],
   },
+  refuse: refuseStep,
   personDecides: onLinkedComputer,
+  approvalView: linkedStepView,
   async execute(args, ctx) {
     try {
       requireEnabled();
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireDecidedSession(args, ctx);
 
       const text = String(args["text"]);
       return await executeActionTool(ctx, sessionId, {
@@ -1367,11 +1455,13 @@ registerTool({
     },
     required: ["localPath"],
   },
+  refuse: refuseStep,
   personDecides: onLinkedComputer,
+  approvalView: linkedStepView,
   async execute(args, ctx) {
     try {
       requireEnabled();
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireDecidedSession(args, ctx);
 
       const localPath = String(args["localPath"]);
       const targetPath = args["targetPath"] ? String(args["targetPath"]) : undefined;
@@ -1397,11 +1487,13 @@ registerTool({
     },
     required: ["remotePath"],
   },
+  refuse: refuseStep,
   personDecides: onLinkedComputer,
+  approvalView: linkedStepView,
   async execute(args, ctx) {
     try {
       requireEnabled();
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireDecidedSession(args, ctx);
 
       const remotePath = String(args["remotePath"]);
       const localPath = args["localPath"] ? String(args["localPath"]) : undefined;
@@ -1676,7 +1768,9 @@ registerTool({
     },
     required: ["hostname", "field"],
   },
+  refuse: refuseStep,
   personDecides: onLinkedComputer,
+  approvalView: linkedStepView,
   async execute(args, ctx) {
     try {
       requireEnabled();
@@ -1694,7 +1788,7 @@ registerTool({
       }
       const cred = lookup.credential;
 
-      const { sessionId } = requireActiveSession(args["sessionId"] as string | undefined, ctx.sessionId);
+      const { sessionId } = requireDecidedSession(args, ctx);
       enforcePacing(sessionId);
 
       const value = field === "username" ? cred.username : cred.password;

@@ -163,8 +163,8 @@ export function linkedComputerOfUpgrade(req: IncomingMessage): LinkedComputer | 
   return computerOfKey(extractBearerToken(req.headers["authorization"]));
 }
 
-export function acceptLinkedComputer(computer: LinkedComputer, socket: AppSocket): void {
+export function acceptLinkedComputer(computer: LinkedComputer, socket: AppSocket, received?: () => number): void {
   // Removed while the handshake ran.
   if (!getLinkedComputer(computer.id)) socket.close(4401, "This computer is no longer linked");
-  else linkedComputerHub.accept(computer.id, socket);
+  else linkedComputerHub.accept(computer.id, socket, received);
 }
