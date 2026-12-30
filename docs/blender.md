@@ -100,7 +100,7 @@ The server is used over stdio only. Its HTTP mode has no login, no DNS-rebinding
 | `mcp__blender__search_api_docs` | Blender's Python API documentation | no |
 | `mcp__blender__execute_blender_code` | Any Python in your Blender | **every time** |
 
-The window screenshot is saved as a picture in the workspace (`generated/mcp/`). The answer names the file, `analyze_image` tells the agent what it shows, and the chat shows it too. This holds for every MCP server that answers with a picture, except Playwright, whose screenshots its address check looks at first. A picture of one flat colour says so in the answer.
+The window screenshot is saved as a picture in the workspace (`generated/mcp/`). The answer names the file, `analyze_image` tells the agent what it shows, and the chat shows it too. This holds for every MCP server that answers with a picture. A screenshot of the browser is written only after the check of the page it shows ([security.md](security.md)). A picture of one flat colour says so in the answer.
 
 The screenshot shows what the window last drew, and a minimized Blender draws nothing. So its screenshot was either empty or an old picture without the model that had just been imported. Before a window or area screenshot the gateway therefore checks that Blender draws (`mcp/blender-window.ts`):
 

@@ -1230,14 +1230,9 @@ export async function refusedFrameUrls(reported: unknown): Promise<string | null
   return null;
 }
 
-/** Whether a Playwright MCP answer carries an image of the page (a screenshot), which shows its frames too. */
-function carriesImage(output: string): boolean {
-  return /"type"\s*:\s*"image"/.test(output);
-}
-
-/** Whether a Playwright MCP answer carries something of the page: a snapshot, an image or a result. */
+/** Whether a Playwright MCP answer's text carries something of the page: a snapshot or a result. */
 function carriesPageContent(output: string): boolean {
-  return /```ya?ml/.test(output) || carriesImage(output) || /^#{1,4}[ \t]*Result\b/m.test(output);
+  return /```ya?ml/.test(output) || /^#{1,4}[ \t]*Result\b/m.test(output);
 }
 
 /** Whether a snapshot in the answer shows a frame's content: an iframe, or an element inside one (a ref such as f1e2). */
@@ -1266,17 +1261,18 @@ async function readPageAddresses(): Promise<{ page: string | null; frames: strin
  * checked. An answer that carries something of the page but reports no URL, such as a
  * screenshot taken while the tab's header had not changed, passed unchecked; the tab's address
  * is now read for it, and one that cannot be read refuses it. An answer that shows frames (an
- * iframe in its snapshot, or an image of the page) has its frames' addresses read and checked;
- * a page without frames costs no extra call.
+ * iframe in its snapshot, or a picture of the page) has its frames' addresses read and checked;
+ * a page without frames costs no extra call. `picture` says that one came with the answer: it
+ * stands beside the text (mcp/answer-pictures.ts).
  */
-export async function refusedBrowserAnswer(outputs: readonly string[]): Promise<string | null> {
+export async function refusedBrowserAnswer(outputs: readonly string[], picture = false): Promise<string | null> {
   const pageUrls = outputs.flatMap((output) => reportedPageUrls(output));
   if (pageUrls.length > 0) {
     const refused = await refusedBrowserPage(pageUrls);
     if (refused) return refused;
   }
-  const pageUnknown = pageUrls.length === 0 && outputs.some((output) => carriesPageContent(output));
-  const framesShown = outputs.some((output) => showsFrames(output) || carriesImage(output));
+  const pageUnknown = pageUrls.length === 0 && (picture || outputs.some((output) => carriesPageContent(output)));
+  const framesShown = picture || outputs.some((output) => showsFrames(output));
   if (!pageUnknown && !framesShown) return null;
   const read = await readPageAddresses();
   if (pageUnknown) {

@@ -5,19 +5,15 @@
  * - Routes tool calls to the right MCP server
  * - Handles graceful shutdown
  */
-import { mkdir, writeFile } from "node:fs/promises";
-import { basename, dirname } from "node:path";
-import { Jimp } from "jimp";
 import { cleanupConfiguredDockerMcpContainers, connectMcpServer, type McpClientConnection, type McpTool } from "./client.js";
 import { drainBrowserContextPool, leasePooledPlaywrightConnection, type PooledPlaywrightLease } from "./browser-pool.js";
 import { BLENDER_NOT_DRAWING, BLENDER_PIXEL_TOOLS, blenderWindowDraws } from "./blender-window.js";
 import { FILES_META, TIME_ZONE_META, fileArguments, keepCarriedOutputs, prepareCarriedCall, type CarriedCall } from "./carry-files.js";
 import { personalMetaFor } from "./personal-meta.js";
+import { browserAnswer, readMcpAnswer, withKeptPictures, type McpContentPart } from "./answer-pictures.js";
 import { mayCallAgain, mayHaveRun } from "./repeat-call.js";
 import { registerTool, unregisterTool, warmToolEmbeddings, type ToolContext, type ToolResult } from "../tools/registry.js";
-import { resolveWorkspaceWritePath } from "../tools/workspace-path.js";
 import { requiresSandbox } from "../guardrails/tool-tiers.js";
-import { decodesWithinDeclaredSize, readImageHeaderSize } from "../multimodal/image-generation.js";
 import { getConfig } from "../config/loader.js";
 import { currentRequestContext } from "../runtime/request-context.js";
 import { validTimeZone } from "../runtime/user-time.js";
@@ -150,79 +146,6 @@ export function getMcpConnections(): ReadonlyMap<string, McpClientConnection> {
   return _connections;
 }
 
-// ─── Pictures in an answer ──────────────────────────────────────────────────
-
-interface McpContentPart { type: string; text?: string; data?: string; mimeType?: string }
-
-const PICTURE_EXTENSIONS: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp" };
-/** A screenshot of an 8K screen; a picture that declares more is kept, not decoded. */
-const MAX_CHECKED_PIXELS = 40_000_000;
-
-/**
- * Whether a picture is one flat colour. Blender's window screenshot of a minimized window is: the
- * agent read it as an empty scene. Undefined when the picture is not decoded (too large, a format
- * Jimp does not read, or a header the decode guard refuses).
- */
-export async function isFlatPicture(bytes: Buffer): Promise<boolean | undefined> {
-  const size = readImageHeaderSize(bytes);
-  if (!size || size.width * size.height > MAX_CHECKED_PIXELS || !decodesWithinDeclaredSize(bytes)) return undefined;
-  const image = await Jimp.read(bytes).catch(() => undefined);
-  if (!image) return undefined;
-  const { data } = image.bitmap;
-  // Every 97th pixel: a prime stride lands on other columns in each row.
-  for (let i = 4 * 97; i + 3 < data.length; i += 4 * 97) {
-    for (let c = 0; c < 4; c++) if (Math.abs(data[i + c]! - data[c]!) > 2) return false;
-  }
-  return true;
-}
-
-/**
- * An MCP answer as the agent reads it. A picture in it was JSON text with the base64 inside, which
- * the tool-result cap cut into noise: no agent ever saw Blender's window. Each picture is kept as a
- * workspace file now, and the answer names it, for analyze_image to look at and the chat to show.
- */
-export async function readMcpAnswer(
-  parts: McpContentPart[],
-  serverName: string,
-  toolName: string,
-  ctx: ToolContext | undefined,
-): Promise<{ output: string; artifacts: Array<Record<string, unknown>> }> {
-  const lines: string[] = [];
-  const artifacts: Array<Record<string, unknown>> = [];
-  const pictures = parts.filter((part) => part.type === "image");
-  const base = `mcp/${serverName}_${toolName}_${Date.now()}`.replace(/[^a-z0-9_/]/gi, "_");
-  for (const part of parts) {
-    if (part.type === "text") { lines.push(part.text ?? ""); continue; }
-    const extension = part.type === "image" && typeof part.data === "string" ? PICTURE_EXTENSIONS[part.mimeType ?? ""] : undefined;
-    if (!extension) { lines.push(JSON.stringify(part)); continue; }
-    if (!ctx?.workspacePath) { lines.push("(A picture came back; with no workspace it is not kept.)"); continue; }
-    const index = pictures.indexOf(part);
-    try {
-      const bytes = Buffer.from(part.data!, "base64");
-      const { resolved, relativePath } = resolveWorkspaceWritePath(`${base}${pictures.length > 1 ? `_${index + 1}` : ""}${extension}`, ctx.workspacePath);
-      await mkdir(dirname(resolved), { recursive: true });
-      await writeFile(resolved, bytes);
-      const size = readImageHeaderSize(bytes);
-      const flat = await isFlatPicture(bytes);
-      lines.push(
-        `Picture saved as ${relativePath}${size ? ` (${size.width}x${size.height})` : ""}. Pass it to analyze_image to see what it shows.`
-        + (flat ? " It is one flat colour, so it shows nothing: a screenshot of a minimized window looks like this. Ask the user to bring the window up, then take it again." : ""),
-      );
-      artifacts.push({
-        outputPath: relativePath,
-        filename: basename(relativePath),
-        contentType: part.mimeType,
-        bytes: bytes.byteLength,
-        ...(size ? { width: size.width, height: size.height } : {}),
-        ...(flat ? { flat: true } : {}),
-      });
-    } catch (err) {
-      lines.push(`(A picture came back but could not be kept: ${err instanceof Error ? err.message : String(err)})`);
-    }
-  }
-  return { output: lines.join("\n"), artifacts };
-}
-
 /** Fixed code in the desktop Blender, through its server's own code tool; the answer's text. */
 async function runBlenderCode(connection: McpClientConnection, code: string): Promise<string> {
   const result = await connection.client.callTool({ name: "execute_blender_code", arguments: { code } });
@@ -269,7 +192,8 @@ function _registerBridgedTool(
 
   try {
     const bridged = {
-      async execute(args: Record<string, unknown>, ctx?: ToolContext): Promise<ToolResult> {
+      /** `pictures` takes what a browser's answer shows, for its guard to judge the page first (guardBrowserCall). */
+      async execute(args: Record<string, unknown>, ctx?: ToolContext, pictures: McpContentPart[] = []): Promise<ToolResult> {
         // A server that does not see the workspace gets the files the call names with it, and
         // sends back the files it writes (mcp/carry-files.ts); one that is given a person's
         // credentials gets that person's own (mcp/personal-meta.ts).
@@ -313,12 +237,10 @@ function _registerBridgedTool(
                 ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
               }, undefined, callOptions);
               const parts = (result.content ?? []) as McpContentPart[];
-              // Playwright's pictures stay in the answer: its guard reads the page a screenshot
-              // shows only after the call, and a file kept before that check would hold an
-              // internal page the guard then refuses (guardBrowserCall).
               if (serverName === "playwright") {
-                const output = parts.map(c => (c.type === "text" ? (c.text ?? "") : JSON.stringify(c))).join("\n");
-                return { success: true as const, output, metadata: { mcpServer: serverName, mcpTool: mcpToolName } };
+                const answer = browserAnswer(parts);
+                pictures.push(...answer.pictures);
+                return { success: true as const, output: answer.output, metadata: { mcpServer: serverName, mcpTool: mcpToolName } };
               }
               // The server said the call failed: the agent reads its reason as a failure, not as an
               // answer to work from.
@@ -405,7 +327,7 @@ function _registerBridgedTool(
       description: `[MCP:${serverName}] ${description}`,
       parameters: inputSchema,
       execute: (args, ctx) => serverName === "playwright"
-        ? guardBrowserCall(mcpToolName, args, () => bridged.execute(args, ctx))
+        ? guardBrowserCall(mcpToolName, args, ctx, (pictures) => bridged.execute(args, ctx, pictures))
         : serverName === "blender" && BLENDER_PIXEL_TOOLS.test(mcpToolName)
           ? screenshotOfDrawnWindow(() => bridged.execute(args, ctx), (code) => runBlenderCode(_connections.get(serverName) ?? conn, code))
           : bridged.execute(args, ctx),
@@ -426,17 +348,23 @@ function _registerBridgedTool(
  * (or, for an answer of the page that reports none, such as a screenshot, the tab's address read
  * now), which ends the call and sends the tab to about:blank when the guard refuses it.
  */
-async function guardBrowserCall(mcpToolName: string, args: Record<string, unknown>, call: () => Promise<ToolResult>): Promise<ToolResult> {
+async function guardBrowserCall(
+  mcpToolName: string,
+  args: Record<string, unknown>,
+  ctx: ToolContext | undefined,
+  call: (pictures: McpContentPart[]) => Promise<ToolResult>,
+): Promise<ToolResult> {
   const { checkUrlSsrf, leaveRefusedPage, refusedBrowserAnswer } = await import("../tools/web.js");
   const url = args["url"];
   if (mcpToolName === "browser_navigate" && typeof url === "string" && url.trim()) {
     const blocked = await checkUrlSsrf(url);
     if (blocked) return { success: false, output: "", error: `Refusing to navigate the browser: ${blocked}.` };
   }
-  const result = await call();
+  const pictures: McpContentPart[] = [];
+  const result = await call(pictures);
   if (!result.success) return result;
-  const refused = await refusedBrowserAnswer([result.output]);
-  if (!refused) return result;
+  const refused = await refusedBrowserAnswer([result.output], pictures.length > 0);
+  if (!refused) return withKeptPictures(result, pictures, mcpToolName, ctx);
   await leaveRefusedPage();
   return { success: false, output: "", error: `Refusing to show the page the browser is on: ${refused}. The browser was sent to about:blank.` };
 }

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -35,8 +35,11 @@ describe("bridged Playwright MCP tools pass the same SSRF checks as the gateway'
   // An IP literal: the SSRF guard needs no DNS for it.
   const PUBLIC = "http://93.184.215.14";
   const INTERNAL = "Jenkins credentials: deploy-key-prod";
-  const ctx = { sessionId: "session-mcp-browser-bridge", workspacePath: "/workspace" };
   const tempDir = mkdtempSync(join(tmpdir(), "sai-mcp-browser-bridge-"));
+  const ctx = { sessionId: "session-mcp-browser-bridge", workspacePath: join(tempDir, "workspace") };
+  /** Every file in the workspace. */
+  const kept = (): string[] => (existsSync(ctx.workspacePath) ? readdirSync(ctx.workspacePath, { recursive: true, encoding: "utf8" }) : [])
+    .filter((path) => statSync(join(ctx.workspacePath, path)).isFile()).map((path) => path.replaceAll("\\", "/"));
   let getTool: typeof import("../tools/registry.js").getTool;
   let shutdown: () => Promise<void>;
 
@@ -133,7 +136,7 @@ describe("bridged Playwright MCP tools pass the same SSRF checks as the gateway'
   // checked and the image of the page the tab had drifted to went out.
   const IMAGE = "aW50ZXJuYWwgZGFzaGJvYXJk";
   const screenshot: Array<Record<string, string>> = [
-    { type: "text", text: "### Result\nTook the viewport screenshot and saved it as page.png" },
+    { type: "text", text: "### Result\n- [Screenshot of viewport](.playwright-mcp/page-2026-12-29T13-25-06-712Z.png)\n### Ran Playwright code\n```js\n// Screenshot viewport and save it as .playwright-mcp/page-2026-12-29T13-25-06-712Z.png\nawait page.screenshot({ path: '.playwright-mcp/page-2026-12-29T13-25-06-712Z.png', scale: 'css', type: 'png' });\n```" },
     { type: "image", data: IMAGE, mimeType: "image/png" },
   ];
 
@@ -146,15 +149,20 @@ describe("bridged Playwright MCP tools pass the same SSRF checks as the gateway'
     expect(r.error).toBe("Refusing to show the page the browser is on: requesting private/internal network addresses is not allowed. The browser was sent to about:blank.");
     expect(JSON.stringify(r)).not.toContain(IMAGE);
     expect(calls()).toEqual(["browser_screenshot", "browser_evaluate", "navigate about:blank"]);
+    expect(kept(), "a refused page left on disk").toEqual([]);
   });
 
-  it("returns a bridged screenshot of a public tab as it was", async () => {
+  it("keeps a bridged screenshot of a public tab as a file and names it", async () => {
     answers["browser_screenshot"] = screenshot;
     answers["browser_evaluate"] = addresses(`${PUBLIC}/galerie`, []);
 
     const r = await getTool("mcp__playwright__browser_screenshot")!.execute({}, ctx);
     expect(r.success).toBe(true);
-    expect(r.output).toContain(IMAGE);
+    const [file, ...more] = kept();
+    expect(more).toEqual([]);
+    expect(r.output).toBe(`Picture saved as ${file}. Pass it to analyze_image to see what it shows.`);
+    expect(readFileSync(join(ctx.workspacePath, file!)).toString("base64")).toBe(IMAGE);
+    expect(r.metadata).toMatchObject({ mcpServer: "playwright", artifacts: [{ outputPath: file }] });
     expect(calls()).toEqual(["browser_screenshot", "browser_evaluate"]);
   });
 });

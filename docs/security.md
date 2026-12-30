@@ -102,7 +102,7 @@ Two keys narrow the legacy A2A route further. `a2a.legacyAgentRoute: false` turn
 Outside the VNC bridge a viewer can still reach that browser, which may be signed in to sites. When `/mcp` is served (`mcp.expose.enabled` and `mcp.expose.http.enabled`), it lets a viewer call every Tier-0 tool it exposes (all of them while `mcp.expose.exposeTools` is empty), though no agent, scene or Tier-1+ tool, and several Tier-0 tools use the shared browser:
 
 - `browser_navigate` sends it to a URL and returns the page it lands on.
-- `browser_snapshot`, `browser_screenshot` and `browser_wait_for` return the page it shows.
+- `browser_snapshot`, `browser_screenshot` and `browser_wait_for` return the page it shows. A screenshot is kept as a file in the caller's own workspace (`generated/mcp/`), and only once the page's address and its frames' have passed the check: of a refused page nothing is written.
 - `browser_axe_audit` can do both.
 - `web_fetch` renders a page in it, with its sign-ins, when the direct request fails, is answered with an error status or returns almost no text, as a page behind a login does.
 - `web_search` moves it when it falls back to the browser.

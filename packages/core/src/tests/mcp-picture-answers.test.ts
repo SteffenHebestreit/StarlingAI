@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Jimp, JimpMime } from "jimp";
+import { loadWorkspaceAgents } from "./support/workspace-shards.js";
 
 // One fake MCP server answering from `answers` with content parts. Its code tool answers the
 // draw check (mcp/blender-window.ts) as `window.drawn` says: undefined = an add-on that cannot tell.
@@ -30,6 +31,13 @@ vi.mock("../mcp/client.js", () => ({
   })),
   cleanupConfiguredDockerMcpContainers: vi.fn(async () => {}),
 }));
+
+it("every shipped agent that takes a screenshot of the browser can look at it", () => {
+  const agents = Object.entries(loadWorkspaceAgents<{ tools?: string[] }>());
+  const photographers = agents.filter(([, { tools }]) => tools?.some((tool) => /browser_(?:take_)?screenshot$/.test(tool)));
+  expect(photographers.length).toBeGreaterThan(1);
+  expect(photographers.filter(([, { tools }]) => !tools!.includes("analyze_image")).map(([name]) => name)).toEqual([]);
+});
 
 async function png(draw: (x: number, y: number) => number): Promise<string> {
   const image = new Jimp({ width: 64, height: 48, color: 0x1a1a1aff });

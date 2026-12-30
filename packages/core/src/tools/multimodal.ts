@@ -6,6 +6,7 @@ import { childLogger } from "../logger.js";
 import { sendChunkedTtsRequests } from "../multimodal/tts-chunking.js";
 import { hubVoiceFor, requestHubSpeech } from "../multimodal/tts-stt-gateway.js";
 import { fetchTtsVoiceCatalog } from "../multimodal/tts-voice-catalog.js";
+import { browserAnswer, withKeptPictures, type McpContentPart } from "../mcp/answer-pictures.js";
 import { getMcpConnections, reconnectAfterFailedCall } from "../mcp/registry.js";
 import { leasePooledPlaywrightConnection } from "../mcp/browser-pool.js";
 import { mayCallAgain, mayHaveRun } from "../mcp/repeat-call.js";
@@ -1522,7 +1523,7 @@ registerBrowserTool({
 
 registerBrowserTool({
   name: "browser_screenshot",
-  description: "Capture a screenshot of the current browser page.",
+  description: "Capture a screenshot of the current browser page. It is saved as a workspace file; analyze_image tells you what is on it.",
   parameters: {
     type: "object",
     properties: {
@@ -1581,14 +1582,14 @@ function registerBrowserTool(input: {
         }
       }
       try {
-        const raw = await callPlaywrightTool(input.mcpToolName, args);
+        const { output: raw, pictures } = await askPlaywright(input.mcpToolName, args);
         // The check above sees only the URL the browser is sent to. A redirect, the page's own
         // script or a click then moved it with nothing checking where, and the answer carried
         // that page: a public URL that redirected to http://10.0.0.5/ answered with its snapshot.
         // The page an answer reports, and the snapshot fetched after an action, are now checked
         // before any of it is shown; an answer of the page that reports no URL (a screenshot)
         // has the tab's address read for it.
-        let refused = await refusedBrowserAnswer([raw]);
+        let refused = await refusedBrowserAnswer([raw], pictures.length > 0);
         let output = raw;
         if (!refused && PAGE_ACTION_TOOLS.has(input.mcpToolName)) {
           const inlined = await withInlineSnapshot(raw);
@@ -1600,7 +1601,7 @@ function registerBrowserTool(input: {
           return fail(`Refusing to show the page the browser is on: ${refused}. The browser was sent to about:blank.`);
         }
         void browserWatchdog().then((watchdog) => watchdog.noteSuccess()).catch(() => {});
-        return { success: true, output, metadata: { server: "playwright", tool: input.mcpToolName } };
+        return await withKeptPictures({ success: true, output, metadata: { server: "playwright", tool: input.mcpToolName } }, pictures, input.mcpToolName, ctx);
       } catch (error) {
         log.error({ err: error, tool: input.mcpToolName }, "browser tool failed");
         const message = error instanceof Error ? error.message : String(error);
@@ -2029,7 +2030,12 @@ const MCP_CONNECTION_GONE_RE = /\bNot connected\b|\bConnection closed\b/i;
 /** The browser's own answer that a call failed: its service is there. */
 class BrowserAnsweredError extends Error {}
 
+/** What the browser answers in words; a picture that comes with it is left out. */
 export async function callPlaywrightTool(toolName: string, args: Record<string, unknown>): Promise<string> {
+  return (await askPlaywright(toolName, args)).output;
+}
+
+async function askPlaywright(toolName: string, args: Record<string, unknown>): Promise<ReturnType<typeof browserAnswer>> {
   // With browser.isolation "per-user" the call goes to the browser context of the person the work
   // is for, looked up now from the request context it runs in (mcp/browser-pool.ts); shared mode,
   // and work that runs for nobody, keep the one shared connection.
@@ -2054,7 +2060,7 @@ async function callPlaywrightOn(
   reconnect: () => Promise<McpClientConnection | null>,
   toolName: string,
   args: Record<string, unknown>,
-): Promise<string> {
+): Promise<ReturnType<typeof browserAnswer>> {
   if (!connection) {
     throw new Error("Playwright MCP server is not connected");
   }
@@ -2093,16 +2099,13 @@ async function callPlaywrightOn(
     answered = await call(reconnected);
   }
   const { result, resolvedToolName } = answered;
-  const output = (result.content as Array<{ type: string; text?: string }> | undefined)
-    ?.map(item => (item.type === "text" ? (item.text ?? "") : JSON.stringify(item)))
-    .join("\n")
-    .trim() ?? "";
+  const { output, pictures } = browserAnswer((result.content ?? []) as McpContentPart[]);
 
   if ((result as { isError?: boolean }).isError) {
-    throw new BrowserAnsweredError(output || `Playwright tool ${resolvedToolName} failed`);
+    throw new BrowserAnsweredError(output.trim() || `Playwright tool ${resolvedToolName} failed`);
   }
 
-  return output;
+  return { output: output.trim(), pictures };
 }
 
 function upstreamUrl(baseUrl: string, routePath: string): string {
