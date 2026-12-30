@@ -81,7 +81,7 @@ Switch on **Call it by voice** in the app's settings, or **Listen for "Hey Starl
 
 Your own voice, your microphone and your room may do better or worse.
 
-**Another word** is typed in and works at once, in German or English. It can have up to four words, and numbers are written as words: "Computer two". Nobody has practised it, so it is missed more often. At *In between*, German words were heard 86 times out of 100 and English ones 76 times, and they called the figure by mistake about once in two hours of talk. Some do much better and some much worse, so try yours. Three to five syllables work best.
+**Another word** is typed in and works at once, in German or English. It can have up to six words, and numbers are written as words: "Computer five". Nobody has practised it, so it is missed more often. At *In between*, German words were heard 86 times out of 100 and English ones 76 times, and they called the figure by mistake about once in two hours of talk. Some do much better and some much worse, so try yours. Three to five syllables work best.
 
 **It pauses** until you have signed in, while you talk with the assistant, and while the screen is locked; on Ubuntu's usual desktop a blank screen counts as locked. Locking the screen also ends a talk, in the figure and in the app's window, and the recording of a voice in the settings: whoever sits there next need not be you, so the assistant neither listens nor speaks until it is unlocked. *Do not disturb* does not switch it off: whoever calls it wants it to come.
 

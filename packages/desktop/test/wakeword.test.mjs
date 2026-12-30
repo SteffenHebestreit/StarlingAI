@@ -40,9 +40,9 @@ describe("the word that calls the assistant", () => {
     assert.equal(wordOf(`${"a".repeat(39)} bc`), "a".repeat(39));
   });
 
-  it("is the usual one instead of what would never be heard, and who types that is told why", () => {
+  it("is the usual one instead of what would be missed too often, and who types that is told why", () => {
     for (const [typed, why] of /** @type {const} */ ([
-      ["Computer 2", "wakePhraseDigits"], ["Юля 7", "wakePhraseDigits"], ["Hey you up there, listen", "wakePhraseWords"], [" Computer \n", undefined], ["Hey you up there", undefined], ["", undefined], ["!?", undefined], [undefined, undefined],
+      ["Computer 2", "wakePhraseDigits"], ["Юля 7", "wakePhraseDigits"], ["Hey you up there, please listen now", "wakePhraseWords"], [" Computer \n", undefined], ["Hey you up there, please listen", undefined], ["", undefined], ["!?", undefined], [undefined, undefined],
     ])) {
       assert.equal(refusalOf(typed), why, typed);
       if (why) assert.equal(wordOf(typed), WAKE_WORD, typed);

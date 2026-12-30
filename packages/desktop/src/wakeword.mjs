@@ -38,7 +38,7 @@ const FETCHED_MS = 10_000;
 /** @param {unknown} typed */
 const tidy = (typed) => (typeof typed === "string" ? typed.replace(/\s+/g, " ").trim().slice(0, MOST_LETTERS).trim() : "");
 
-/** What somebody typed for a word. Nothing is the usual one, and so is what would never be heard. @param {unknown} typed */
+/** What somebody typed for a word. Nothing is the usual one, and so is what would be missed too often. @param {unknown} typed */
 export function wordOf(typed) {
   const word = tidy(typed);
   return problemWith(word) ? WAKE_WORD : word;

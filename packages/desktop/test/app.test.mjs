@@ -454,12 +454,12 @@ describe("the settings", () => {
     assert.equal((await lost.own("state")).owner, undefined);
   });
 
-  it("do not take a wake word that would never be heard, and say why", async () => {
+  it("do not take a wake word that would be missed too often, and say why", async () => {
     const app = await start();
     await app.choose("Settings");
     assert.deepEqual(await app.own("wakePhrase", " Computer  zwei"), { ok: true, word: "Computer zwei" });
     assert.match((await app.own("wakePhrase", "Computer 2")).error, /as words/);
-    assert.match((await app.own("wakePhrase", "Hey you up there, listen")).error, /Four words/);
+    assert.match((await app.own("wakePhrase", "Hey you up there, please listen now")).error, /Six words/);
     assert.equal((await app.own("state")).wake.word, "Computer zwei");
     assert.deepEqual(await app.own("wakePhrase", "!"), { ok: true, word: "Hey Starling" });
   });
