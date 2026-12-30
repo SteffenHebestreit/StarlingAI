@@ -28,6 +28,10 @@ describe("an answer as the page draws it", () => {
     expect(html).not.toMatch(/class=|<button|<input/);
   });
 
+  it("is the text it is where quotes stand dozens of times in one another", () => {
+    expect(answerMarkup(`${">".repeat(60)} <b>Text</b>`)).toBe(`${"&gt;".repeat(60)} &lt;b&gt;Text&lt;/b&gt;`);
+  });
+
   it("is not the chat's way to draw the same message, whichever of the two came first", () => {
     const raw = "<b class=\"st-ask\">ja</b>";
     const chat = memoizedRenderMarkdown("m1", raw);

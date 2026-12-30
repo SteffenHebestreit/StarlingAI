@@ -25,7 +25,7 @@ it("lets nothing in that gets at an approval's card, or sends what is typed into
 });
 
 it("cleans a drawing once by itself, with the style it brings, and once more with the message around it", () => {
-  expect(renderMarkdown("```svg\n<svg><rect/></svg>\n```")).toContain("aria-label=\"SVG preview\"><svg><rect/></svg></div>");
+  expect(renderMarkdown("```svg\n<svg><rect width=\"9\"/></svg>\n```")).toContain("aria-label=\"SVG preview\"><svg><rect width=\"9\"/></svg></div>");
   expect(sanitize).toHaveBeenCalledTimes(2);
   // Nothing of a page: only what draws. Its own style counts for it alone (composables/markdown.ts).
   expect(rulesOf(0)).toEqual({ USE_PROFILES: { svg: true, svgFilters: true }, ADD_TAGS: ["use", "animate"], RETURN_DOM_FRAGMENT: true });

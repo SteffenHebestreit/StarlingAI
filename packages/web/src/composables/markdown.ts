@@ -81,13 +81,18 @@ function highlightCode(code: string, lang: string): string {
     .replace(/>/g, "&gt;");
 }
 
-/** The drawing that begins where `src` does, up to its own end: another one may stand inside it. Between two names in a sentence is none. */
+/**
+ * The drawing that begins where `src` does, up to its own end: another one may stand inside it. A sentence that names a few tags
+ * of the format is none: it has nothing to draw, without a single attribute.
+ */
 function drawingAt(src: string): string | undefined {
   if (!/^<svg[\s>]/i.test(src)) return undefined;
   let open = 0;
   for (const tag of src.matchAll(/<(\/?)svg(?=[\s/>])[^>]*?(\/?)>/gi)) {
     open += tag[1] ? -1 : tag[2] ? 0 : 1;
-    if (open === 0) return /<[a-z]/i.test(src.slice(1, tag.index)) ? src.slice(0, tag.index + tag[0].length) : undefined;
+    if (open !== 0) continue;
+    const drawing = src.slice(0, tag.index + tag[0].length);
+    return /<[a-z]/i.test(drawing.slice(1)) && /<[a-z][^<>]*=/i.test(drawing) ? drawing : undefined;
   }
   return undefined;
 }
@@ -119,12 +124,17 @@ function renderSvgPreviewBlock(code: string, lang: string): string | null {
 }
 
 /**
- * Tags whose content no browser shows as text. Where an answer only names one, in a sentence or a list, all that follows would be
- * its content, and gone. So these are the text they are; the second kind unless it is closed again.
+ * Tags whose content no browser shows as text, and those of a drawing, which outside of one go with all they hold (cleanMarkup.ts).
+ * Where an answer only names one, in a sentence or a list, all that follows would be its content, and gone. So these are the text
+ * they are; the last kind unless it is closed again.
  */
-const HIDES = /^ {0,3}<(?:\/?(?:title|textarea|style|xmp|iframe|noembed|noframes|noscript|script|plaintext|select|template|datalist|math|rp)\b|\/?svg>)/i;
-const HIDES_OPEN = /^ {0,3}<(audio|video|canvas|dialog|meter|progress)\b(?!(?:(?!<\1\b)[^])*<\/\1)/i;
+const DRAWS = "svg|animate[a-z]*|annotation-xml|circle|clippath|defs|desc|ellipse|fe[a-z]+|filter|foreignobject|g|[a-z]*glyph[a-z]*|[hv]kern|image|line|(?:linear|radial)gradient|marker|mask|metadata|m(?:[inos]|text)|m?path|pattern|poly(?:gon|line)|rect|set|stop|switch|symbol|text(?:path)?|tref|tspan|use|view";
+const HIDES = new RegExp(String.raw`^ {0,3}<\/?(?:(?:title|textarea|style|xmp|iframe|noembed|noframes|noscript|script|plaintext|select|template|datalist|math)\b|(?:${DRAWS})\s*\/?>)`, "i");
+const HIDES_OPEN = /^ {0,3}<(audio|video|canvas|dialog|meter|progress|rp)\b(?!(?:(?!<\1\b)[^])*<\/\1)/i;
 const isNamed = (src: string): boolean => HIDES.test(src) || HIDES_OPEN.test(src);
+
+/** Where the next empty line begins, or the end. */
+const emptyLineIn = (src: string): number => /\n[^\S\n]*(?:\n|$)/.exec(src)?.index ?? src.length;
 
 /** The blocks this renderer makes, told from those an answer brings as markup: an answer cannot know it. */
 export const OWN_BLOCK = `data-own="${Math.random().toString(36).slice(2)}"`;
@@ -151,8 +161,18 @@ marked.use({
     },
   ],
   tokenizer: {
-    html: (src) => (isNamed(src) ? undefined : false),
-    tag: (src) => (isNamed(src) ? { type: "html", raw: "<", text: "&lt;", block: false, inLink: false, inRawBlock: false } : false),
+    // A block of markup ends at an empty line, but not at one of the drawing that stands in it: centred, for example, or in a link.
+    html(src) {
+      const named = isNamed(src);
+      const end = emptyLineIn(src);
+      const at = /^ {0,3}<[a-z]/i.test(src) ? src.slice(0, end).search(/<svg[\s>]/i) : -1;
+      const drawing = at < 0 || (named && at > 3) ? undefined : drawingAt(src.slice(at));
+      if (drawing === undefined || at + drawing.length <= end) return named ? undefined : false;
+      const raw = src.slice(0, at + drawing.length + emptyLineIn(src.slice(at + drawing.length)));
+      return { type: "html", block: true, raw, pre: false, text: raw.replace(drawing, () => drawn(drawing) ?? "") };
+    },
+    // Asked at the blank before the tag as well, after bold text for example.
+    tag: (src) => (src.startsWith("<") && isNamed(src) ? { type: "html", raw: "<", text: "&lt;", block: false, inLink: false, inRawBlock: false } : false),
   },
   renderer: {
     code({ text, lang }: Tokens.Code): string {
@@ -194,12 +214,28 @@ marked.use({
   },
 });
 
+/** How many quotes and lists stand in one another where most do. */
+function deepest(html: string): number {
+  let depth = 0;
+  let most = 0;
+  for (const [, ends] of html.matchAll(/<(\/?)(?:ul|ol|blockquote)\b/gi)) {
+    depth = ends ? Math.max(0, depth - 1) : depth + 1;
+    most = Math.max(most, depth);
+  }
+  return most;
+}
+
 /**
- * Quotes or lists dozens of times in one another, by a model that repeats itself. From some 150 on a browser's layout can give up
+ * Quotes or lists dozens of times in one another, by a model that repeats itself. From some 100 on a browser's layout can give up
  * on them, and the tab with it; from some 2,000 on the parser does. Such an answer is shown as the text it is.
  */
-const TOO_DEEP = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))){50}/m;
-export const unlessTooDeep = (raw: string, parse: (raw: string) => string): string => (TOO_DEEP.test(raw) ? escapeHtml(raw).replaceAll("\n", "<br>") : parse(raw));
+export function unlessTooDeep(raw: string, parse: (raw: string) => string): string {
+  try {
+    const html = parse(raw);
+    if (deepest(html) <= 50) return html;
+  } catch { /* too deep for the parser itself */ }
+  return escapeHtml(raw).replaceAll("\n", "<br>");
+}
 
 // breaks=true: single \n in source becomes <br> so multi-line user messages
 //   don't get collapsed into one wrapped paragraph by CommonMark rules.

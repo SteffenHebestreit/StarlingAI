@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
 import { onAnswerClick } from "./answerClicks";
 import { OWN_BLOCK } from "./markdown";
@@ -74,6 +75,16 @@ it("changes a block between the drawing and its code", () => {
   expect(copied).toEqual([]);
 });
 
+it("shows one of the two, also against a component's own rules for them: those are loaded later, and win where they weigh as much", () => {
+  const [style, bubble] = ["style.css", "components/MessageBubble.vue"].map((file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8").replace(/\/\*[^]*?\*\//g, ""));
+  const weight = (selector: string): number => selector.match(/\.[\w-]+|\[[^\]]+\]/g)!.length;
+  const hiding = [...style!.matchAll(/^([^\s{][^{}]*?\[data-svg-panel="\w+"\])(?:,| \{ display: none; \})/gm)].map(([, selector]) => weight(selector!));
+  // A scoped rule has the component's own attribute as well.
+  const theirs = [...bubble!.matchAll(/^([^\s{][^{}]*code-block__svg-preview[^{}]*) \{/gm)].map(([, selector]) => weight(selector!) + 1);
+  expect([hiding.length, theirs.length]).toEqual([2, 2]);
+  expect(Math.min(...hiding)).toBeGreaterThan(theirs[0]!);
+});
+
 it("opens a link in a new tab, also one of the workspace or in a drawing, and leaves the page where it is", () => {
   for (const [where, address] of [[{ href: "https://example.org/a" }, "https://example.org/a"], [{ href: "report.html" }, "https://home.example/report.html"], [{ old: " https://example.org/b " }, "https://example.org/b"]] as const) {
     expect(click(link(where)).preventDefault).toHaveBeenCalled();
@@ -88,4 +99,13 @@ it("lets a jump on the page be one, runs no script, and lets what is no address 
   // Made up by a model. The page must not be left for it either.
   expect(click(link({ href: "https://" })).preventDefault).toHaveBeenCalled();
   expect(opened).toEqual([]);
+});
+
+it("is asked wherever the chat draws an answer: in a message, in the preview of a file, and in what a specialist handed back", () => {
+  const [bubble, status] = ["MessageBubble", "SwarmStatusPanel"].map((name) => readFileSync(new URL(`../components/${name}.vue`, import.meta.url), "utf8"));
+  const asked = (page: string, what: string): boolean => new RegExp(String.raw`@click="onAnswerClick"\s*(?:>\s*<div(?:(?!v-html)[^])*)?v-html="${what}"`).test(page);
+  expect(["renderedStreamingContent", "artifactPreview.html"].map((what) => asked(bubble!, what))).toEqual([true, true]);
+  // The finished message takes the place of the one that is being written, in the same frame.
+  expect(bubble).toMatch(/v-html="renderedStreamingContent"\s*\/>\s*<div\s+v-else-if="mainContent"[^>]*v-html="renderedContent"/);
+  expect(asked(status!, String.raw`renderOutput\(task.output\)`)).toBe(true);
 });
