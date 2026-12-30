@@ -205,6 +205,29 @@ describe("the end of the app", () => {
     assert.deepEqual(second.app.did, ["asked: Leave this page?", "gone: main", "gone: settings", "started: bash", "exit 0"]);
     assert.deepEqual(second.app.started.at(-1)?.args.slice(2), [String(process.pid), process.execPath, "app", "--settings"]);
   });
+
+  it("is none when the figure it was for is switched off again while the person is asked", async () => {
+    /** @type {(leaves: boolean) => void} */ let answer = () => {};
+    const { app } = await withWork({ ...WAYLAND, settings: { gateway: GATEWAY, companion: false }, args: ["--hidden"], answers: () => new Promise((resolve) => { answer = resolve; }) });
+    await app.choose("Settings");
+    const switched = app.own("companion", true);
+    await settled();
+    await app.own("companion", false);
+    answer(true);
+    await switched;
+    assert.deepEqual([app.did, app.ended], [["asked: Leave this page?", "gone: main"], undefined]);
+    assert.deepEqual([(await app.own("state")).companion, app.windows.map(({ kind }) => kind)], [false, ["settings", "main"]]);
+
+    // Once more, and on again before they answer.
+    app.window("main").webContents.unsaved = true;
+    const again = app.own("companion", true);
+    await settled();
+    await app.own("companion", false);
+    await app.own("companion", true);
+    answer(true);
+    await again;
+    assert.deepEqual([app.did.slice(-2), app.ended], [["started: bash", "exit 0"], 0]);
+  });
 });
 
 describe("the beginning of the app", () => {
@@ -563,6 +586,24 @@ describe("the settings", () => {
     const choosing = app.own("choose", OTHER);
     await app.own("keep");
     assert.deepEqual([await choosing, (await app.own("state")).gateway], [{ ok: false, error: "" }, GATEWAY]);
+  });
+
+  it("stay with the gateway there is also when the person gives the other one up while they are asked whether to leave its page", async () => {
+    mock.method(globalThis, "fetch", async () => Response.json({ authEnabled: true }));
+    /** @type {(leaves: boolean) => void} */ let answer = () => {};
+    const app = await start({ answers: () => new Promise((resolve) => { answer = resolve; }) });
+    await app.choose("Open the window");
+    await app.choose("Settings");
+    const main = app.window("main");
+    main.webContents.unsaved = true;
+    const choosing = app.own("choose", OTHER);
+    await settled();
+    await app.own("keep");
+    answer(true);
+    const { ok, error } = await choosing;
+    assert.deepEqual([ok, error, (await app.own("state")).gateway], [false, "", GATEWAY]);
+    // The page they have left is there again.
+    assert.deepEqual([main.isDestroyed(), app.window("main").options.webPreferences.additionalArguments[0]], [true, `--gateway=${GATEWAY}`]);
   });
 
   it("say whose assistant uses this computer, and so does the log", async (test) => {

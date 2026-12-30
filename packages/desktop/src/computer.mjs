@@ -7,6 +7,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { GOES_ON } from "./commands.mjs";
 import { LOCKED, refusal } from "./guard.mjs";
 import { parseKeys } from "./keys.mjs";
 
@@ -475,7 +476,8 @@ export class Computer extends EventEmitter {
     this.emit("activity");
     try {
       const result = await this.runCommand({ command, cwd, timeoutMs, signal: AbortSignal.any([signal, controller.signal]) });
-      this.log.add("command-ended", result.timedOut ? "timeout" : `exit ${result.exitCode ?? "?"}`);
+      const ended = result.timedOut ? "timeout" : `exit ${result.exitCode ?? "?"}`;
+      this.log.add("command-ended", result.stderr?.endsWith(GOES_ON) ? `${ended}. ${GOES_ON}` : ended);
       return result;
     } catch (error) {
       this.log.add("command-ended", error instanceof Error ? error.message : String(error));

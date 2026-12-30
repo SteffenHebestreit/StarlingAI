@@ -1,6 +1,7 @@
 // @ts-check
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
+import { GOES_ON } from "../src/commands.mjs";
 import { Computer } from "../src/computer.mjs";
 
 const PNG = Buffer.from("png");
@@ -415,6 +416,14 @@ describe("commands", () => {
     await w.ask("command.run", { command: "x", cwd: ["/tmp"] });
     assert.deepEqual([request.cwd, w.log[4]], ["", ["command", "x", "~"]]);
     await assert.rejects(w.ask("command.run", { command: "  " }), /no command/);
+  });
+
+  it("that could not be ended when their time was over are in the log as such: whoever looks there sees that they go on", async () => {
+    for (const [stderr, ended] of [["", "timeout"], [`E: held back\n${GOES_ON}`, `timeout. ${GOES_ON}`]]) {
+      w.at.run = async () => ({ stdout: "", stderr, truncated: false, timedOut: true });
+      await w.ask("command.run", { command: "sudo apt upgrade -y" });
+      assert.deepEqual(w.log.at(-1), ["command-ended", ended]);
+    }
   });
 
   it("three at a time", async () => {

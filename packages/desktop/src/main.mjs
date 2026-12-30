@@ -392,12 +392,16 @@ function start({ settings, log, treatedAsSecure }) {
     return companion.forPage[action](value);
   });
 
+  let wantsFigure = false;
   /** @type {Record<string, (value: any) => unknown>} */
   const forOwnWindow = {
     state,
     choose: async (typed) => {
       const outcome = await linking.choose(typed);
-      if (!outcome.ok) return outcome;
+      if (!outcome.ok) {
+        if (outcome.left) mainWindow.open();
+        return outcome;
+      }
       connect();
       const { gateway } = settings.values;
       if (gateway && isOpenOnTheNetwork(gateway) && gateway !== treatedAsSecure) {
@@ -430,10 +434,16 @@ function start({ settings, log, treatedAsSecure }) {
       displaysChanged();
     },
     companion: async (on) => {
-      const anew = on === true && figure === "startAgain";
-      // Whoever stays, to save something first, has not switched it on.
-      if (anew && !(await leave())) return refresh();
-      settings.update({ companion: on === true });
+      wantsFigure = on === true;
+      const anew = wantsFigure && figure === "startAgain";
+      if (anew) {
+        const left = await leave();
+        // They switched it off again while they were asked.
+        if (left && !wantsFigure) mainWindow.open();
+        // Whoever stays, to save something first, has not switched it on.
+        if (!left || !wantsFigure) return refresh();
+      }
+      settings.update({ companion: wantsFigure });
       if (anew) again();
       else companionChanged();
     },

@@ -103,8 +103,8 @@ export function inSession(leader, proc = "/proc") {
   }).map(Number);
 }
 
-/** For the assistant, which would otherwise start it a second time. */
-const GOES_ON = "Not all of it could be ended: what runs as another user, with sudo for example, goes on. Check whether it has finished before you start it again.";
+/** For the assistant, which would otherwise start it a second time. Behind what the command wrote, when its time was over. */
+export const GOES_ON = "Not all of it could be ended: what runs as another user, with sudo for example, goes on. Check whether it has finished before you start it again.";
 
 /**
  * Ends the command and everything it has started.
@@ -136,6 +136,22 @@ async function killTree(child, platform) {
     }
   }
   return inSession(child.pid).length > 0;
+}
+
+/** What goes on after its time limit or a stop is heard for so long and so much. What never ends by itself, a log it follows for example, ends then. */
+const HEARD_MS = 6 * 60 * 60_000;
+const HEARD_BYTES = 200_000_000;
+
+/**
+ * Its output goes on being read: what still runs would end at a closed pipe, in the middle of an installation for example.
+ * @param {import("node:child_process").ChildProcessByStdio<null, import("node:stream").Readable, import("node:stream").Readable>} child
+ */
+function hearOut({ stdout, stderr }) {
+  if (stdout.destroyed && stderr.destroyed) return; // nothing goes on
+  let left = HEARD_BYTES;
+  const close = () => { for (const stream of [stdout, stderr]) stream.destroy(); };
+  setTimeout(close, HEARD_MS).unref();
+  for (const stream of [stdout, stderr]) stream.on("data", (chunk) => { if ((left -= chunk.length) < 0) close(); });
 }
 
 /** So long a folder has to answer. */
@@ -205,7 +221,7 @@ export async function runCommand({ command, cwd, timeoutMs, signal, platform = p
       clearTimeout(giveUp);
       signal?.removeEventListener("abort", onAbort);
       const more = (await goesOn) ? GOES_ON : "";
-      // Its output goes on being read. What still runs would end at a closed pipe: in the middle of an installation, for example.
+      if (stopped || timedOut) hearOut(child);
       if (stopped) reject(new Error(`Stopped. ${more}`.trim()));
       else {
         resolve({

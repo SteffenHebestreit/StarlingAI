@@ -132,8 +132,8 @@ describe("what a command has started and nobody ends", () => {
     for (const end = Date.now() + 20_000; !holds(); await new Promise((resolve) => setImmediate(resolve))) assert.ok(Date.now() < end, `not within 20 s: ${holds}`);
   };
 
-  /** A program that writes only once somebody says so. @param {import("node:test").TestContext} test */
-  function program(test) {
+  /** A program that writes only once somebody says so. @param {import("node:test").TestContext} test @param {number} [times] @param {"stdout" | "stderr"} [where] */
+  function program(test, times = 3, where = "stdout") {
     const dir = mkdtempSync(join(tmpdir(), "starling-behind-"));
     test.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
     const script = join(dir, "goes on.mjs");
@@ -141,19 +141,28 @@ describe("what a command has started and nobody ends", () => {
     writeFileSync(script, `import { appendFileSync, existsSync, writeFileSync } from "node:fs";
       const at = (name) => new URL(name, import.meta.url);
       writeFileSync(at("begun"), "");
+      process.on("exit", () => writeFileSync(at("over"), ""));
       for (const end = Date.now() + 60_000; !existsSync(at("go")); await new Promise((go) => setTimeout(go, 50))) if (Date.now() > end) process.exit();
-      for (let n = 0; n < 3; n += 1) { await new Promise((go) => process.stdout.write("on\\n".repeat(50_000), go)); appendFileSync(at("steps"), "x"); }`);
+      for (let n = 0; n < ${times}; n += 1) { await new Promise((go) => process.${where}.write("on\\n".repeat(50_000), go)); appendFileSync(at("steps"), "x"); }`);
     const steps = () => (existsSync(join(dir, "steps")) ? readFileSync(join(dir, "steps"), "utf8").length : 0);
+    /** @returns {Promise<number>} how often it has got rid of what it wrote */
+    const goes = async () => {
+      assert.equal(steps(), 0);
+      writeFileSync(join(dir, "go"), "");
+      await until(() => existsSync(join(dir, "over")));
+      return steps();
+    };
     return {
-      node: process.execPath, script,
+      node: process.execPath, script, goes,
       begun: () => until(() => existsSync(join(dir, "begun"))),
-      goesOn: async () => {
-        assert.equal(steps(), 0);
-        writeFileSync(join(dir, "go"), "");
-        await until(() => steps() === 3);
-      },
+      goesOn: async () => assert.equal(await goes(), times),
     };
   }
+
+  /** @param {{ node: string, script: string }} about */
+  const leftRunning = ({ node, script }) => either(`Start-Process -NoNewWindow -FilePath '${node}' -ArgumentList '"${script}"'; 'started'`, `'${node}' '${script}' & echo started`);
+  /** @param {{ node: string, script: string }} about */
+  const outOfReach = ({ node, script }) => either(`cmd --% /c start /b "" "${node}" "${script}"\n'started'\nStart-Sleep 60`, `setsid '${node}' '${script}' & echo started; sleep 60`);
 
   /** The time limit, and a stop. @param {import("node:test").TestContext} test @param {(about: { node: string, script: string }) => string} command */
   async function ended(test, command) {
@@ -173,14 +182,38 @@ describe("what a command has started and nobody ends", () => {
 
   it("goes on, and gets rid of what it prints: what the command left running, and what is out of reach", async (test) => {
     const left = program(test);
-    const result = await runCommand({ command: either(
-      `Start-Process -NoNewWindow -FilePath '${left.node}' -ArgumentList '"${left.script}"'; 'started'`, `'${left.node}' '${left.script}' & echo started`,
-    ), timeoutMs });
+    const result = await runCommand({ command: leftRunning(left), timeoutMs });
     assert.deepEqual([result.stdout.trim(), result.exitCode], ["started", 0]);
     await left.goesOn();
-    assert.deepEqual(await ended(test, ({ node, script }) => either(
-      `cmd --% /c start /b "" "${node}" "${script}"\n'started'\nStart-Sleep 60`, `setsid '${node}' '${script}' & echo started; sleep 60`,
-    )), { said: ["started", true], more: ["", "Stopped."] });
+    assert.deepEqual(await ended(test, outOfReach), { said: ["started", true], more: ["", "Stopped."] });
+  });
+
+  it("does not go on without end: it is heard for some hours, or some hundred megabytes", async (test) => {
+    const timers = test.mock.method(globalThis, "setTimeout");
+    const hours = () => timers.mock.calls.filter(({ arguments: [, ms] }) => Number(ms) > 3_600_000);
+    const stopped = async (/** @type {string} */ command, begun = () => new Promise((resolve) => setTimeout(resolve, 1_000))) => {
+      const controller = new AbortController();
+      const outcome = assert.rejects(runCommand({ command, timeoutMs, signal: controller.signal }), /Stopped/);
+      await begun();
+      controller.abort();
+      await outcome;
+    };
+    const [loud, late, left] = [program(test, Infinity), program(test, 3, "stderr"), program(test)];
+    await stopped(outOfReach(loud), loud.begun);
+    assert.ok(await loud.goes() > 100);
+
+    // No less after its time limit.
+    assert.equal((await runCommand({ command: outOfReach(late), timeoutMs: 5_000 })).timedOut, true);
+    const [, inHours] = hours();
+    assert.equal(/** @type {any} */ (inHours.result).hasRef(), false, "it keeps nobody from ending");
+    inHours.arguments[0]();
+    assert.ok(await late.goes() < 3);
+
+    // Nothing is left to be heard; and what a command left running on purpose has no end.
+    await stopped(either("Start-Sleep 60", "sleep 60"));
+    await runCommand({ command: leftRunning(left), timeoutMs });
+    assert.equal(hours().length, 2);
+    await left.goesOn();
   });
 
   it("goes on as well when it is another user's, and the assistant is told", { skip: process.platform !== "linux" }, async (test) => {
@@ -208,9 +241,7 @@ describe("what a command has started and nobody ends", () => {
       return emit.apply(this, about);
     }));
     test.mock.timers.enable({ apis: ["setTimeout"] });
-    const running = runCommand({ command: either(
-      `Start-Process -NoNewWindow -FilePath '${left.node}' -ArgumentList '"${left.script}"'; 'started'`, `'${left.node}' '${left.script}' & echo started`,
-    ), timeoutMs: 400 });
+    const running = runCommand({ command: leftRunning(left), timeoutMs: 400 });
     await ended;
     await left.begun();
     test.mock.timers.tick(400);

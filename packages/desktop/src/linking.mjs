@@ -9,7 +9,7 @@ const AS_A_HEADER = /^[\x21-\x7e]{1,500}$/;
 const plain = (name) => (typeof name === "string" && [...name.replace(/[\s\p{Cc}]+/gu, " ").trim()].slice(0, 80).join("")) || undefined;
 
 /**
- * @typedef {{ ok: true } | { ok: false, error: string }} Outcome
+ * @typedef {{ ok: true } | { ok: false, error: string, left?: boolean }} Outcome left: nothing changes, but the pages are closed
  * @typedef {{ message: string, detail: string, yes: string, about: "settings" | "page" }} Question about: whose window it belongs to
  */
 
@@ -64,6 +64,7 @@ export class Linking {
         }
         signal.throwIfAborted();
         if (!(await this.leave())) return this.#no("cancelled");
+        if (signal.aborted) return { ok: false, error: "", left: true };
         // Another gateway knows neither this computer nor its key.
         this.settings.update({ gateway, computer: undefined, key: undefined, product: undefined });
         return { ok: true };
