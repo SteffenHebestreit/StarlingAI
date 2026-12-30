@@ -1,8 +1,10 @@
-import { registerTool } from "./registry.js";
+import { registerTool, toolCallIdentity } from "./registry.js";
 import { browserSessionManager } from "../agent/browser-session.js";
+import { owningChatSessionId } from "../agent/session-ids.js";
 import { whilePersonDecides } from "../agent/user-input-broker.js";
 import { MAX_USER_INPUT_TIMEOUT_MS, clampUserInputTimeoutMs } from "../agent/user-input.js";
 import { holdCallerBrowserContext } from "../mcp/browser-pool.js";
+import { publishNotification } from "../runtime/notifications.js";
 
 /**
  * request_human_assist — hand the live browser to a human, then resume.
@@ -13,7 +15,8 @@ import { holdCallerBrowserContext } from "../mcp/browser-pool.js";
  * challenge — it calls this tool. The dashboard surfaces the live browser with a
  * "Your help is needed" banner; the operator solves the challenge directly in it
  * and clicks "I solved it — continue", which resolves the wait and lets the agent
- * carry on from the now-unblocked page.
+ * carry on from the now-unblocked page. Whoever has none of its pages before them
+ * gets a notice (the figure on the desktop, a tab in the background).
  *
  * This is NOT for ordinary clarifying questions (use ask_user for those) — it is
  * specifically the browser take-over handoff.
@@ -81,6 +84,19 @@ registerTool({
       });
     }
 
+    // No page of its own: every page of the dashboard brings the live browser up by itself.
+    const owner = toolCallIdentity(context);
+    const tell = (title: string, message: string): void => void publishNotification({
+      id: `browser-assist:${session.id}`,
+      title,
+      message,
+      level: "warn",
+      category: "browser",
+      sessionId: owningChatSessionId(context.sessionId),
+      ...(owner ? { owner } : {}),
+    });
+    tell("The browser needs you", page ? `${page}: ${reason}` : reason);
+
     // With a browser context per person (browser.isolation "per-user") the window the person works
     // in is this run's own context: it stays open however long they take, and what they signed in
     // to is saved when they are done (mcp/browser-pool.ts).
@@ -106,6 +122,8 @@ registerTool({
       };
     }
     if (outcome === "timeout") {
+      // In place of the first notice, for whoever finds it only now.
+      tell("The browser no longer waits for you", `Nobody came in time. ${reason}`);
       return {
         success: false,
         output: "",

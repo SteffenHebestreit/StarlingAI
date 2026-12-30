@@ -379,7 +379,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     drop(item);
     item.action?.run();
   }
-  /** What it is about: a conversation goes on right here, everything else has a page of its own in the window. */
+  /** What it is about: a conversation goes on right here, everything else has a page of its own in the window, or is on the stage as on all of them. */
   async function open(item: BrowserNotificationItem): Promise<void> {
     const session = item.targetPath === "/" ? item.sessionId : undefined;
     // For another conversation this one would be left, with the answer that is still to come, or with words that are nowhere else.
@@ -387,7 +387,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     else if (session && await gateway.switchSession(session).then(() => true, () => false)) {
       // However long ago its last word was: they want to go on with it.
       [begunHere.value, composing.value, touchedAt.value, readAt.value] = [true, true, Date.now(), Date.now()];
-    } else openBeside({ path: item.targetPath || "/" });
+    } else openBeside({ path: item.targetPath || "/stage" });
     // Last of all: the next piece of news moves up into its place, and nobody has seen that one.
     drop(item);
   }

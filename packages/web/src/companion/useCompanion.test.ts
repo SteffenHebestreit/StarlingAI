@@ -989,6 +989,9 @@ describe("news", () => {
     expect([w.it.here.value, w.gateway.currentSessionId], "what was talked about here is still here").toEqual([false, "s7"]);
     await w.news("c", { sessionId: "gone", targetPath: "/" }); await w.it.open(w.it.news.value[0]!);
     expect(w.app.opened).toEqual([{ path: "/jobs" }, { path: "/" }]);
+    // A browser that needs a hand has no page of its own (core/src/tools/browser-assist.ts): the stage brings it up, as every page does.
+    await w.news("d", { sessionId: "s8", targetPath: undefined }); await w.it.open(w.it.news.value[0]!);
+    expect([w.app.opened.at(-1), w.gateway.currentSessionId]).toEqual([{ path: "/stage" }, "s7"]);
   });
 
   it("opened in the window, do not take along the one that moves up into their place", async () => {
