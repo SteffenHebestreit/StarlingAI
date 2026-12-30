@@ -1,6 +1,6 @@
 <template>
   <div ref="dialogEl"
-       class="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-modal p-4"
+       class="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-login p-4"
        role="dialog" aria-modal="true" aria-labelledby="login-heading"
        @click.self="onBackdrop">
     <div class="glass-card modal-pop relative w-full max-w-sm p-8 shadow-2xl shadow-purple-500/10">

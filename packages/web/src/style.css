@@ -789,6 +789,8 @@
   --z-popover-catch: 235;
   --z-popover: 240;
   --z-modal: 300;
+  /* It comes up by itself, over whatever dialog is open. */
+  --z-login: 310;
   --z-toast: 320;
   --z-confirm: 340;
 }
@@ -796,6 +798,7 @@
 .z-popover-catch { z-index: var(--z-popover-catch); }
 .z-popover { z-index: var(--z-popover); }
 .z-modal { z-index: var(--z-modal); }
+.z-login { z-index: var(--z-login); }
 .z-toast { z-index: var(--z-toast); }
 .z-confirm { z-index: var(--z-confirm); }
 

@@ -1396,7 +1396,7 @@
     <div
       v-if="previewModalUrl"
       ref="previewModalEl"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs"
+      class="fixed inset-0 z-modal flex items-center justify-center bg-black/75 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="Image preview"
@@ -5150,7 +5150,7 @@ onUnmounted(() => {
 }
 
 /* Drag-and-drop overlay shown while a file drag is hovering the chat surface.
-   Sits above all chat content but below modals (z-30 vs z-50). Pointer-events
+   Sits above all chat content but below modals. Pointer-events
    stay on so the overlay itself receives the drop event. */
 .chat-drop-overlay {
   position: absolute;
