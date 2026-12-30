@@ -2,6 +2,7 @@
 /** The app's windows: the gateway's pages, the app's own settings, and the bar while something is done here. */
 import { BrowserWindow, clipboard, dialog, Menu, screen, session, shell } from "electron";
 import { dirname, join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { navigation, opening, originOf, pageOf, permitted } from "./navigation.mjs";
 import { beside, overlap } from "./place.mjs";
@@ -445,6 +446,15 @@ export class SettingsWindow {
       this.parts.onClosed();
     });
     window.loadFile(join(here, "ui", "settings.html")).catch((error) => console.error(error));
+  }
+
+  /** Resolves once it is gone, and what stands in its fields is saved, or when its page does not answer for so long. @param {number} ms */
+  async close(ms) {
+    const window = this.#window;
+    if (!window) return;
+    const gone = new Promise((resolve) => window.once("closed", () => resolve(undefined)));
+    window.close();
+    await Promise.race([gone, pause(ms)]);
   }
 
   /** @param {unknown} state */

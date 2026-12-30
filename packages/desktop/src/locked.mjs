@@ -46,6 +46,7 @@ export function onBus(tell, start = spawn) {
 
 export class LockedScreen {
   #told = false;
+  /** As it was seen last. */
   #before = false;
 
   /**
@@ -71,13 +72,16 @@ export class LockedScreen {
   }
 
   get now() {
-    return this.#told || this.monitor.getSystemIdleState(1) === "locked";
+    return this.#look();
   }
 
+  /** Everybody hears of a change, whoever has seen it by asking: it may be over by the next look, and some would go by it and others not. */
   #look() {
-    const { now } = this;
-    if (now === this.#before) return;
-    this.#before = now;
-    this.onChange();
+    const locked = this.#told || this.monitor.getSystemIdleState(1) === "locked";
+    if (locked !== this.#before) {
+      this.#before = locked;
+      queueMicrotask(this.onChange);
+    }
+    return locked;
   }
 }

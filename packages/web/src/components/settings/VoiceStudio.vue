@@ -214,7 +214,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { screenLocked } from "@/desktop/screenLock";
 import { useGatewayStore, type HubVoiceInfo, type VoiceTrainingJob } from "@/stores/gateway";
 import { useMultimodalStore } from "@/stores/multimodal";
 import { unlockAudio } from "@/speech/audioOutput";
@@ -449,6 +450,12 @@ async function toggleRecording(): Promise<void> {
   recording.value = true;
   next.record();
 }
+
+// Nobody is recorded at a locked screen. What they have read by then is kept.
+watch(screenLocked(), (locked) => {
+  if (locked && recording.value) capture?.finish();
+  else if (locked) stopCapture();
+});
 
 function onCloneFile(event: Event): void {
   const input = event.target as HTMLInputElement;

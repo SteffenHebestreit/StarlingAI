@@ -949,6 +949,16 @@ describe("VoiceCapture", () => {
       expect(await levelsIn(utterances[0]!)).toEqual([[WORD, 0.7], [REQUEST, 0.12]]);
     });
 
+    it("has it as well when it comes only now, whatever the assistant has said meanwhile", async () => {
+      const { instance, processor, utterances } = await opened(async () => sound(16_000, 2.7, [ROOM, 2], [WORD, 0.7], [ROOM, 0.1]), ROOM);
+      instance.setBargeIn(true);
+      instance.setBargeIn(false);
+      deliver(processor, LIVE, 5);
+      deliver(processor, ROOM, 60);
+      instance.close();
+      expect(await levelsIn(utterances[0]!)).toEqual([[WORD, 0.7], [LIVE, 0.16]]);
+    });
+
     it.each([
       ["when it comes later", 60, 0],
       ["after a longer thing they said right away", 0, 20],
@@ -956,6 +966,7 @@ describe("VoiceCapture", () => {
       const { instance, processor, utterances, starts } = await opened(async () => sound(16_000, 2.7, [ROOM, 2], [WORD, 0.7], [ROOM, 0.1]), ROOM);
       deliver(processor, LIVE, said);
       deliver(processor, ROOM, quiet || 50);
+      instance.setBargeIn(false);
       const before = starts.mock.calls.length;
       expect(utterances).toHaveLength(before);
       deliver(processor, LIVE, 5);

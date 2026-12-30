@@ -594,7 +594,7 @@ function start({ settings, log, treatedAsSecure }) {
     link?.stop();
     computer.endAll();
     settings.save();
-    void computer.idle(QUIT_MS).then(() => {
+    void Promise.all([computer.idle(QUIT_MS), settingsWindow.close(QUIT_MS)]).then(() => {
       input.close();
       globalShortcut.unregisterAll();
       app.exit(0);

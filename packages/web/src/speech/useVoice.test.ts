@@ -1532,9 +1532,14 @@ describe("called by its wake word", () => {
       await t.pass(60_000);
       return call.inVain.mock.calls;
     };
-    expect(await outcome(() => { heard.value = false; }), "out of sight").toEqual([[{ noMicrophone: false }]]);
-    expect(await outcome(() => { world.mic!.events.onLost?.(); }), "pulled out").toEqual([[{ noMicrophone: true }]]);
+    expect(await outcome(() => { heard.value = false; }), "out of sight").toEqual([[{ cannotHear: false }]]);
+    expect(await outcome(() => { world.mic!.events.onLost?.(); }), "pulled out").toEqual([[{ cannotHear: true }]]);
     expect(await outcome(async () => { await t.say("Wie wird das Wetter?"); heard.value = false; }), "somebody was there").toEqual([]);
+    const { transcribeAudio } = t.gateway;
+    t.gateway.transcribeAudio = async () => { throw new Error("no speech service"); };
+    expect(await outcome(async () => { await t.say("Und morgen?"); await t.say("Und morgen?"); }), "nothing is understood").toEqual([[{ cannotHear: true }]]);
+    expect(t.voice.notice.value).toContain("no speech service");
+    t.gateway.transcribeAudio = transcribeAudio;
     // Before the browser gives the microphone, or when it does not.
     let answer!: () => void;
     world.permission = new Promise<void>((resolve) => { answer = resolve; });
@@ -1543,13 +1548,13 @@ describe("called by its wake word", () => {
     await t.pass();
     heard.value = false;
     await t.pass();
-    expect(waits.inVain.mock.calls).toEqual([[{ noMicrophone: false }]]);
+    expect(waits.inVain.mock.calls).toEqual([[{ cannotHear: false }]]);
     answer();
     heard.value = true;
     world.permission = Promise.reject(new Error("Permission denied"));
     await t.voice.answerCall(refused);
     await t.pass();
-    expect([t.voice.conversation.value, t.voice.notice.value, refused.inVain.mock.calls]).toEqual([false, "Permission denied", [[{ noMicrophone: true }]]]);
+    expect([t.voice.conversation.value, t.voice.notice.value, refused.inVain.mock.calls]).toEqual([false, "Permission denied", [[{ cannotHear: true }]]]);
   });
 
   it("puts no tone over somebody who speaks to it already", async () => {
@@ -1558,6 +1563,21 @@ describe("called by its wake word", () => {
     await t.voice.answerCall(spokenCall());
     await t.pass();
     expect([t.phase(), world.tones]).toEqual(["hearing", []]);
+  });
+
+  it("is not called off by a press on Talk before it has begun, and ended by one after that", async () => {
+    const t = setup();
+    let allow!: () => void;
+    world.permission = new Promise<void>((resolve) => { allow = resolve; });
+    const call = spokenCall();
+    void t.voice.answerCall(call);
+    await t.pass();
+    await t.voice.toggleConversation();
+    allow();
+    await t.pass();
+    expect([t.voice.conversation.value, call.inVain.mock.calls.length]).toEqual([true, 0]);
+    await t.voice.toggleConversation();
+    expect(t.voice.conversation.value).toBe(false);
   });
 
   it("ends no talk that has begun, or is about to", async () => {
@@ -1589,6 +1609,24 @@ describe("called by its wake word", () => {
     expect(t.calls[0]).toBe('interpret call "Hey Starling, das blaue." over "Hey Starling"');
     expect(t.gateway.judgedBy.approval).toContain("Das grüne oder das blaue?");
     expect(t.calls.at(-1)).toBe("answer q1 Das blaue.");
+  });
+
+  it("gives them their whole time to answer a question once it has read it to them", async () => {
+    const t = setup();
+    t.gateway.messages.push({ id: "u-1", role: "user", content: "Welches Zelt?" }, { id: "streaming", role: "assistant", content: "", steps: [] });
+    t.gateway.isLoading = true;
+    await t.voice.answerCall(spokenCall());
+    await t.pass(5_000);
+    world.holding.add("Das grüne oder das blaue?");
+    t.gateway.pendingInputRequest = { inputId: "q1", question: "Das grüne oder das blaue?" };
+    await t.pass(8_000);
+    expect([world.clip?.text, t.phase()]).toEqual(["Das grüne oder das blaue?", "speaking"]);
+    world.clip!.end();
+    world.holding.clear();
+    await t.pass(14_000);
+    expect(t.voice.conversation.value).toBe(true);
+    await t.pass(1_000);
+    expect(t.voice.conversation.value).toBe(false);
   });
 });
 

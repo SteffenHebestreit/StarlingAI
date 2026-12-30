@@ -262,18 +262,21 @@ describe("a locked screen", () => {
     return { screen, monitor, asked, seen, bus: () => bus };
   }
 
-  it("is told of by Windows and macOS, once for each change", (t) => {
+  it("is told of by Windows and macOS, once for each change", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval"] });
     for (const platform of ["win32", "darwin"]) {
       const { screen, monitor, seen, bus } = lockedScreen(platform);
       assert.equal(screen.now, false);
-      for (const event of ["lock-screen", "lock-screen", "unlock-screen", "unlock-screen"]) monitor.emit(event);
+      for (const event of ["lock-screen", "lock-screen", "unlock-screen", "unlock-screen"]) {
+        monitor.emit(event);
+        await settled();
+      }
       assert.deepEqual(seen, [true, false]);
       assert.equal(bus(), undefined);
     }
   });
 
-  it("is told of by a Linux desktop on its bus", (t) => {
+  it("is told of by a Linux desktop on its bus", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval"] });
     const { screen, seen, bus } = lockedScreen("linux");
     const line = signalsIn(bus() ?? assert.fail("it does not listen on the bus"));
@@ -282,6 +285,7 @@ describe("a locked screen", () => {
     signal("org.gnome.ScreenSaver");
     line("   boolean true");
     assert.equal(screen.now, true);
+    await settled();
     signal("org.freedesktop.ScreenSaver");
     line("   boolean false");
     // Others have a signal of that name, too, and the same desktop has others.
@@ -289,6 +293,7 @@ describe("a locked screen", () => {
     line("   boolean true");
     signal("org.gnome.ScreenSaver", "WakeUpScreen");
     line("   boolean true");
+    await settled();
     assert.deepEqual([screen.now, seen], [false, [true, false]]);
   });
 
@@ -308,19 +313,37 @@ describe("a locked screen", () => {
     assert.equal(process.listenerCount("exit"), atExit - 1);
   });
 
-  it("is asked for as well: it was locked before the app began, or nobody tells", (t) => {
+  it("is asked for as well: it was locked before the app began, or nobody tells", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval"] });
-    const { screen, monitor, asked, seen } = lockedScreen("win32");
+    const { monitor, asked, seen } = lockedScreen("win32");
     asked.state = "locked";
-    assert.equal(screen.now, true);
     t.mock.timers.tick(2_000);
+    await settled();
     assert.deepEqual(seen, [true]);
     // The system still says "locked" as it tells that it no longer is.
     monitor.emit("unlock-screen");
     asked.state = "active";
     t.mock.timers.tick(2_000);
     t.mock.timers.tick(2_000);
+    await settled();
     assert.deepEqual(seen, [true, false]);
+  });
+
+  it("is news for all of them once one has asked, however soon it is over again", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { screen, asked, seen } = lockedScreen("linux");
+    for (const [state, locked] of /** @type {const} */ ([["locked", true], ["active", false], ["locked", true]])) {
+      asked.state = state;
+      const before = seen.length;
+      assert.equal(screen.now, locked);
+      assert.equal(screen.now, locked);
+      assert.equal(seen.length, before, "not while whoever asked is still at it");
+      await settled();
+    }
+    assert.deepEqual(seen, [true, false, true]);
+    t.mock.timers.tick(2_000);
+    await settled();
+    assert.equal(seen.length, 3);
   });
 });
 

@@ -191,7 +191,7 @@ export class UtteranceRecorder {
     this.vad.setOptions(on ? BARGE_IN_VAD_OPTIONS : {
       minLevel: DEFAULT_VAD_OPTIONS.minLevel,
       startRatio: DEFAULT_VAD_OPTIONS.startRatio,
-      startMs: DEFAULT_VAD_OPTIONS.startMs,
+      startMs: this.breathMs > 0 ? SAME_BREATH_START_MS : DEFAULT_VAD_OPTIONS.startMs,
       echoRatio: DEFAULT_VAD_OPTIONS.echoRatio,
     });
   }

@@ -163,6 +163,8 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   // ── Called ──────────────────────────────────────────────────────────────────
   /** By hand, or by the wake word. */
   function call({ word }: { word?: string } = {}): void {
+    // They have not waited for the talk they called for. Until somebody fetches what was said since, the word is not listened for.
+    if (word === undefined && calledFor.value?.word !== undefined) void bridge?.heard();
     const away = [...putAway];
     putAway.clear();
     if (!goesOn.value && gateway.currentSessionId) gateway.leaveSession();
@@ -198,11 +200,11 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
       sendAway();
     } else if (word !== undefined && inSight.value && gateway.connected && canTalk.value) {
       calledFor.value = undefined;
-      await voice.answerCall({ word, sound: () => bridge!.heard(), inVain: ({ noMicrophone }) => {
+      await voice.answerCall({ word, sound: () => bridge!.heard(), inVain: ({ cannotHear }) => {
         // It goes again when nobody was there who called, unless somebody has clicked on it meanwhile.
         if (touchedAt.value > at) return;
-        // That it cannot hear them is still to be said.
-        if (!noMicrophone) touchedAt.value = 0;
+        // That it cannot hear them is still to be read.
+        touchedAt.value = cannotHear ? Date.now() : 0;
         sendAway();
       } });
     }

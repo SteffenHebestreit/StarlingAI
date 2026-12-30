@@ -169,5 +169,7 @@ for (const each of ["companion", "quiet", "autostart"]) field(each).addEventList
 field("wake-word").addEventListener("change", () => own.do("wakeWord", field("wake-word").checked));
 field("wake-phrase").addEventListener("change", () => own.do("wakePhrase", field("wake-phrase").value));
 field("wake-sensitivity").addEventListener("change", () => own.do("wakeSensitivity", field("wake-sensitivity").value));
+// Closed while they are still in a field: what stands there counts as entered.
+addEventListener("beforeunload", () => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
 
 own.onState(show);

@@ -124,7 +124,7 @@ function setup(options: Setup = {}) {
     quietTurn: () => { log.push("quietTurn"); },
     signal: (kind, detail) => { log.push(`signal ${kind}${detail ? ` ${detail}` : ""}`); },
     calledClearly: () => state.calledClearly,
-    nobodyCame: () => { log.push("nobody came"); conversation.stop(); },
+    nobodyCame: (why) => { log.push(why?.noService ? "nobody can be understood" : "nobody came"); conversation.stop(); },
     onPhase: (phase) => { phases.push(phase); },
     now: () => state.now,
   };
@@ -1640,6 +1640,83 @@ describe("called by its wake word", () => {
     expect(t.state.closed).toBe(false);
     await t.pass(500);
     expect(t.log.at(-1)).toBe("nobody came");
+  });
+
+  it("gives them their time from the end of what was read to them, however long that took", async () => {
+    const t = await calledTalk();
+    t.state.speaking = "reply";
+    t.conversation.sync();
+    await t.pass(CALL_MS - 1_000);
+    t.state.speaking = null;
+    t.conversation.sync();
+    await t.pass(CALL_MS - 500);
+    expect(t.state.closed).toBe(false);
+    await t.pass(500);
+    expect(t.log.at(-1)).toBe("nobody came");
+    // They have spoken to it meanwhile: nothing ends then.
+    const spoken = await calledTalk();
+    await spoken.say("Wie wird das Wetter?");
+    spoken.state.speaking = "reply";
+    spoken.conversation.sync();
+    spoken.state.speaking = null;
+    spoken.conversation.sync();
+    await spoken.pass(60_000);
+    expect(spoken.state.closed).toBe(false);
+  });
+
+  it("gives them no time anew for every line about its work", async () => {
+    const t = await calledTalk();
+    for (let gone = 0; gone < CALL_MS; gone += 5_000) {
+      expect(t.state.closed).toBe(false);
+      t.state.speaking = "line";
+      t.conversation.sync();
+      await t.pass(1_000);
+      t.state.speaking = null;
+      t.conversation.sync();
+      await t.pass(4_000);
+    }
+    expect(t.log.at(-1)).toBe("nobody came");
+  });
+
+  it("lets them say it once more when it was lost, and does not listen on where nothing is understood", async () => {
+    const broken = new Error("no speech service");
+    const t = await calledTalk({ transcripts: { eins: broken, zwei: broken, drei: broken, noise: { text: "[Musik]" } }, called: ["backchannel"] });
+    await t.pass(CALL_MS - 1_000);
+    await t.say("eins");
+    await t.pass(CALL_MS - 500);
+    expect(t.state.closed).toBe(false);
+    // One that was understood in between, whatever it was, and the service is there.
+    await t.say("noise");
+    await t.say("zwei");
+    await t.pass(CALL_MS - 500);
+    expect([t.state.closed, t.log.filter((line) => line !== "signal heard")]).toEqual([false, ["signal failed no speech service", "signal failed no speech service"]]);
+    // Nor is it there again because something was read to them since.
+    t.state.speaking = "reply";
+    t.conversation.sync();
+    t.state.speaking = null;
+    t.conversation.sync();
+    await t.say("drei");
+    expect([t.state.closed, t.log.at(-1)]).toEqual([true, "nobody can be understood"]);
+    await t.pass(60_000);
+    expect(t.log.at(-1)).toBe("nobody can be understood");
+  });
+
+  it("waits as long for a service that hangs, and goes on in a talk that has begun, whatever is lost", async () => {
+    const hangs = new Promise<Transcript>(() => undefined);
+    const t = await calledTalk({ transcripts: { eins: hangs, kaputt: new Error("no speech service") } });
+    await t.say("eins");
+    await t.pass(20_000);
+    expect([t.state.closed, t.log.at(-1)?.startsWith("signal failed")]).toEqual([false, true]);
+    // Nobody says it again.
+    await t.pass(CALL_MS - 500);
+    expect(t.state.closed).toBe(false);
+    await t.pass(500);
+    expect(t.log.at(-1)).toBe("nobody came");
+    const begun = await calledTalk({ transcripts: { kaputt: new Error("no speech service") } });
+    await begun.say("Wie wird das Wetter?");
+    for (let index = 0; index < 3; index += 1) await begun.say("kaputt");
+    await begun.pass(60_000);
+    expect(begun.state.closed).toBe(false);
   });
 
   it("has no such time once they have spoken to it, nor when it was called by hand", async () => {

@@ -62,7 +62,7 @@ While the assistant looks at the screen the figure stands on, or uses it, the fi
 
 ## Call it by voice
 
-Switch on **Call it by voice** in the app's settings, or **Listen for "Hey Starling"** at the icon next to the clock. At first it is off. Then say "Hey Starling", and the figure comes and listens. You need not wait for it: "Hey Starling, what's the weather tomorrow?" works in one breath. If nobody says anything for 15 seconds, the microphone closes and the figure goes.
+Switch on **Call it by voice** in the app's settings, or **Listen for "Hey Starling"** at the icon next to the clock. At first it is off. Then say "Hey Starling", and the figure comes and listens. You need not wait for it: "Hey Starling, what's the weather tomorrow?" works in one breath. If nobody says anything for 15 seconds, the microphone closes and the figure goes; if it reads something to you first, the time begins when it has finished.
 
 **Until then no sound leaves the computer.** The app recognises the word itself, without a server and without the network. It keeps the last twelve seconds in memory, never on the disk. What you say after the word goes to the speech service of your StarlingAI, as in every spoken conversation, and with it the second and a half before the word was recognised.
 
@@ -80,7 +80,7 @@ Your own voice, your microphone and your room may do better or worse.
 
 **Another word** is typed in and works at once, in German or English. Nobody has practised it, so it is missed more often. At *In between*, German words were heard 86 times out of 100 and English ones 76 times, and they called the figure by mistake about once in two hours of talk. Some do much better and some much worse, so try yours. Three to five syllables work best.
 
-**It pauses** until you have signed in, while you talk with the assistant, and while the screen is locked; on Ubuntu's usual desktop a blank screen counts as locked. Locking the screen also ends a talk, in the figure and in the app's window: whoever sits there next need not be you, so the assistant neither listens nor speaks until it is unlocked. *Do not disturb* does not switch it off: whoever calls it wants it to come.
+**It pauses** until you have signed in, while you talk with the assistant, and while the screen is locked; on Ubuntu's usual desktop a blank screen counts as locked. Locking the screen also ends a talk, in the figure and in the app's window, and the recording of a voice in the settings: whoever sits there next need not be you, so the assistant neither listens nor speaks until it is unlocked. *Do not disturb* does not switch it off: whoever calls it wants it to come.
 
 **The microphone stays open** for this, and the system shows that. A Bluetooth headset then stays in its telephone sound, in which music sounds poor, and Windows may no longer go to sleep by itself until the screen is locked. It takes less than a tenth of one processor core.
 

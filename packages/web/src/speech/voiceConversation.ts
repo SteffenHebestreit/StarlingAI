@@ -156,8 +156,8 @@ export interface ConversationPorts {
   signal(kind: "heard" | "added" | "approved" | "refused" | "onScreen" | "tooLate" | "failed", detail?: string): void;
   /** The wake word was heard so clearly that it can hardly have been anything else. */
   calledClearly(): boolean;
-  /** The wake word was heard, and then nobody said anything to the assistant. */
-  nobodyCame(): void;
+  /** The wake word was heard, and then nobody said anything to the assistant. noService: they may have, but nothing they say can be understood. */
+  nobodyCame(why?: { noService: boolean }): void;
   onPhase(phase: ConversationPhase): void;
   now(): number;
 }
@@ -320,8 +320,10 @@ export class VoiceConversation {
   private wakeWord: string | null = null;
   /** Somebody has said something to the assistant in it. */
   private spokenTo = false;
-  /** Nobody has said anything to the assistant since then. `over`: they had their time, which ended at `until`. */
-  private call: { until: number; over: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
+  /** Nobody has said anything to the assistant since then. `over`: they had their time, which ended at `until`. `lost`: what they said last could not be understood. */
+  private call: { until: number; over: boolean; lost: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
+  /** An answer or a question is being read to them. */
+  private reading = false;
   /** From start() to stop(): what the microphone of an earlier one still reports is nobody's. */
   private session = {};
   /** Ends the understanding of what was said to the chat that was open. */
@@ -398,9 +400,9 @@ export class VoiceConversation {
   }
 
   /** From now on they have their time to say something. */
-  private waitForThem(): void {
+  private waitForThem(lost = this.call?.lost ?? false): void {
     this.endCall();
-    const call = { until: this.ports.now() + CALL_MS, over: false, timer: setTimeout(() => {
+    const call = { until: this.ports.now() + CALL_MS, over: false, lost, timer: setTimeout(() => {
       call.over = true;
       this.endIfNobodyCame();
     }, CALL_MS) };
@@ -421,6 +423,12 @@ export class VoiceConversation {
     else this.ports.nobodyCame();
   }
 
+  /** What they said after the call is lost. The service may only have had to wake up: they can say it once more. After that it is no use to listen on. */
+  private lostWords(): void {
+    if (this.call?.lost) this.ports.nobodyCame({ noService: true });
+    else if (this.call) this.waitForThem(true);
+  }
+
   stop(): void {
     this.session = {};
     this.dropEarly();
@@ -428,6 +436,7 @@ export class VoiceConversation {
     this.microphone = null;
     this.begun = null;
     this.held = false;
+    this.reading = false;
     this.wakeWord = null;
     this.endCall();
     this.forget();
@@ -474,6 +483,9 @@ export class VoiceConversation {
     // Another turn, by whatever way it was opened: its answer is the last one from now on.
     if (this.ports.turn.running()) this.silencedAt = null;
     const speaking = this.ports.voice.speaking();
+    // It has been read to its end: only from here on do they have their time to say something to it.
+    if (this.reading && speaking !== "reply" && this.call) this.waitForThem();
+    this.reading = speaking === "reply";
     // The assistant's own voice comes back through the loudspeaker, whatever it says.
     this.microphone.setBargeIn(speaking !== null && !this.hearing);
     if (this.hearing) this.setPhase("hearing");
@@ -645,6 +657,7 @@ export class VoiceConversation {
     try {
       const transcript = await this.transcriptOf(said, signal);
       if (signal.aborted) return;
+      if (this.call) this.call.lost = false;
       if (!transcript || (overlap && isEcho(transcript.text, overlap, said.speechEndedAt))) return;
       await this.act(transcript, said, signal);
     } catch (error) {
@@ -652,6 +665,7 @@ export class VoiceConversation {
       // Something was said after their yes, and nobody knows what.
       this.takeBackYes();
       this.ports.signal("failed", error instanceof Error ? error.message : String(error));
+      this.lostWords();
     }
   }
 

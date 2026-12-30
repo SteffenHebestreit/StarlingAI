@@ -67,6 +67,8 @@ function invent({ token = signIn("mira") } = {}) {
     hangs: undefined as Promise<void> | undefined,
     toldInWindow: async (matter: string, done = false) => { other.postMessage({ matter, done }); await settle(); }, windowHeard: heard,
     sound: { samples: new Float32Array(3), rate: 16_000, word: 1.5, clear: true } satisfies HeardSound as HeardSound,
+    /** So often it was asked for that: only then it listens for the word again. */
+    fetched: 0,
     /** Do not disturb; the app's window in front; the assistant works on this screen; a question of the app lies in its place; it was called. */
     quiet: false, window: false, works: false, asks: false, called: false, tell: (_event: CompanionEvent) => {},
     async update(change: { quiet?: boolean; window?: boolean; works?: boolean; asks?: boolean; called?: boolean } = {}) {
@@ -84,7 +86,7 @@ function invent({ token = signIn("mira") } = {}) {
       app.called &&= here;
       queueMicrotask(() => { void app.update(); });
     },
-    shape: () => {}, moveBy: () => {}, moved: () => {}, open: (where) => app.opened.push(where), heard: async () => app.sound,
+    shape: () => {}, moveBy: () => {}, moved: () => {}, open: (where) => app.opened.push(where), heard: async () => { app.fetched += 1; return app.sound; },
     tell: (state) => app.told.push(state), idle: async () => { await app.hangs; return app.leftAt === undefined ? app.idleS : (Date.now() - app.leftAt) / 1_000; }, onEvent: (listener) => { app.tell = listener; },
   };
   let focused = 0;
@@ -100,7 +102,7 @@ function invent({ token = signIn("mira") } = {}) {
   };
   const call = async (by: "hand" | "word" = "hand") => { app.called = true; app.tell({ type: "called", ...(by === "hand" ? { by } : { by, word: "Hey Starling" }) }); await app.update(); await settle(); };
   /** Nobody said anything after the wake word, or could have. */
-  const nobodyCame = async (noMicrophone = false) => { talking.value = false; answered[0]!.inVain({ noMicrophone }); await settle(); };
+  const nobodyCame = async (cannotHear = false) => { talking.value = false; answered[0]!.inVain({ cannotHear }); await settle(); };
   const ask = async (session = "s1") => { world.onSend(); gateway.currentSessionId ??= session; gateway.isLoading = true; await settle(); };
   const reply = async (words: string) => {
     scene.value = { ...scene.value, caption: words, asked: "?" };
@@ -486,6 +488,17 @@ describe("called", () => {
     expect(w.it.here.value).toBe(false);
   });
 
+  it("by hand before the talk they called for could begin, it begins none, and the word is listened for again", async () => {
+    w.gateway.connected = false; await w.call("word"); await w.call("word");
+    expect(w.app.fetched).toBe(0);
+    await w.call();
+    expect(w.app.fetched).toBe(1);
+    w.gateway.connected = true; await w.pass(1_000);
+    expect([w.answered.length, w.focused()]).toEqual([0, 1]);
+    await w.call();
+    expect(w.app.fetched).toBe(1);
+  });
+
   it("by a word nobody said, it does not leave a question on the screen that was sent away", async () => {
     w.gateway.waitsForMe = ["a1"]; await w.pass(ELSEWHERE_MS + 1_000);
     expect(w.it.here.value).toBe(true);
@@ -500,7 +513,7 @@ describe("called", () => {
     await w.pass(2_000);
     expect(w.it.here.value).toBe(false);
     // The same without a microphone.
-    w.stage.canTalk.value = true; await w.call("word"); await w.nobodyCame(true); await w.pass(CALLED_MS - 1_000);
+    w.stage.canTalk.value = true; await w.call("word"); await w.pass(35_000); await w.nobodyCame(true); await w.pass(CALLED_MS - 1_000);
     expect(w.it.here.value).toBe(true);
     await w.pass(2_000);
     expect(w.it.here.value).toBe(false);

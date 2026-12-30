@@ -116,8 +116,8 @@ export interface SpokenCall {
   word: string;
   /** What was said since. */
   sound(): Promise<HeardSound | null>;
-  /** The conversation is over again, and nobody has said anything to the assistant. noMicrophone: nor could they have, for there is none. */
-  inVain(how: { noMicrophone: boolean }): void;
+  /** The conversation is over again, and nobody has said anything to the assistant. cannotHear: nor could they have, for there is no microphone, or nothing that understands them. */
+  inVain(how: { cannotHear: boolean }): void;
 }
 
 export interface UseVoiceOptions {
@@ -910,7 +910,7 @@ export function useVoice(options: UseVoiceOptions) {
       if (speechUpdates.value === "voice") say(({ added: "understood", approved: "approved", refused: "refused", onScreen: "onScreen", tooLate: "notTaken", failed: "notTaken" } as const)[kind], turn?.language ?? preferredLanguage());
     },
     calledClearly: () => calledClearly,
-    nobodyCame: () => stopConversation(),
+    nobodyCame: (why) => stopConversation({ cannotHear: why?.noService === true }),
     onPhase: (next) => { phase.value = next; },
     now: () => Date.now(),
   });
@@ -929,7 +929,7 @@ export function useVoice(options: UseVoiceOptions) {
       if (!await talk.start(call?.word)) return;
     } catch (error) {
       notice.value = errorText(error);
-      call?.inVain({ noMicrophone: true });
+      call?.inVain({ cannotHear: true });
       return;
     }
     conversation.value = true;
@@ -947,7 +947,7 @@ export function useVoice(options: UseVoiceOptions) {
     if (!talk.active) await startConversation(call);
   }
 
-  function stopConversation({ noMicrophone = false } = {}): void {
+  function stopConversation({ cannotHear = false } = {}): void {
     const inVain = talk.calledInVain;
     // What was typed before a call that nobody made is answered in writing all the same.
     if (conversation.value && !inVain) spokenTo.value = true;
@@ -956,13 +956,13 @@ export function useVoice(options: UseVoiceOptions) {
     talk.stop();
     micLevel.value = 0;
     stopSpeaking();
-    if (inVain) spokenCall?.inVain({ noMicrophone });
+    if (inVain) spokenCall?.inVain({ cannotHear });
   }
 
   /** Nobody is to go on talking to a page that no longer hears them. */
   function endWithoutMicrophone(): void {
     tone("error");
-    stopConversation({ noMicrophone: true });
+    stopConversation({ cannotHear: true });
     notice.value = chatText.micLost(browserLanguage());
   }
 
@@ -974,6 +974,8 @@ export function useVoice(options: UseVoiceOptions) {
   }
 
   async function toggleConversation(): Promise<void> {
+    // Called by voice, it is about to begin, and that is what they want.
+    if (talk.active && !conversation.value && spokenCall) return;
     // Pressed again while the browser still asks for the microphone, it is called off.
     if (conversation.value || talk.active) stopConversation();
     else await startConversation();
