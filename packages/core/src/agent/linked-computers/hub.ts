@@ -254,7 +254,8 @@ class LinkedComputerHub extends EventEmitter {
   private _noteStop(computerId: string, { stopped, stoppedAt }: StopState): void {
     const before = getLinkedComputer(computerId)?.lastStop;
     // The message of the key press comes without a time: the time that is said next is that of the same stop.
-    const timeIsNew = before !== undefined && !(before.stopped && before.stoppedAt === undefined) && (stoppedAt ?? 0) > (before.stoppedAt ?? 0);
+    // Another time is a new stop, an earlier one too: a computer's clock can be set back.
+    const timeIsNew = before !== undefined && !(before.stopped && before.stoppedAt === undefined) && stoppedAt !== undefined && stoppedAt !== before.stoppedAt;
     if ((stopped && !before?.stopped) || timeIsNew) this.emit("stopped", computerId);
     this._keep(() => rememberStop(computerId, { stopped, ...(stoppedAt !== undefined ? { stoppedAt } : {}) }));
   }

@@ -345,15 +345,16 @@ describe("the connection", () => {
       expect(told).toEqual([id, id, id]);
     });
 
-    it("is none when the gateway has never heard of one of this computer", () => {
+    it("is none when the gateway has never heard of one of this computer, or the app says no time", () => {
       const { id } = link();
       new TestApp(id, {}, { stoppedAt: 1_000 });
+      new TestApp(id);
       expect(told).toEqual([]);
     });
 
-    it("is told although the list cannot be written", () => {
+    it("is told although the list cannot be written, and once all the same", () => {
       const { id } = link();
-      const app1 = new TestApp(id);
+      const app1 = new TestApp(id, {}, { stoppedAt: 1_000 });
       const file = join(dir, "state", "linked-computers.json");
       rmSync(join(dir, "state"), { recursive: true });
       writeFileSync(join(dir, "state"), "no folder any more", "utf8");
@@ -361,6 +362,26 @@ describe("the connection", () => {
       expect(told).toEqual([id]);
       expect(linkedComputerHub.status(id)).toMatchObject({ online: true, stopped: true });
       expect(existsSync(file)).toBe(false);
+
+      // Allowed again, with the time of that stop. What the person has the assistant do from then on goes on.
+      const allowedAgain = { type: "hello", protocol: 1, appVersion: "1.2.3", abilities: { screen: true, input: true, commands: true }, stopped: false, stoppedAt: 2_000 } as const;
+      app1.say(allowedAgain);
+      const session = computerSessionManager.startSession("linked_computer", "chat-a", { nodeId: linkedNodeId(id) });
+      app1.say(allowedAgain);
+      app1.close(1006);
+      new TestApp(id, {}, { stoppedAt: 2_000 });
+      expect(told).toEqual([id]);
+      expect(computerSessionManager.getSession(session.id)?.state).toBe("initializing");
+    });
+
+    it("is told when the computer's clock was set back since the one before it", () => {
+      const { id } = link();
+      const app1 = new TestApp(id, {}, { stoppedAt: 1_000 });
+      app1.say({ type: "stopped" });
+      app1.say({ type: "hello", protocol: 1, appVersion: "1.2.3", abilities: { screen: true, input: true, commands: true }, stopped: false, stoppedAt: 9_000 });
+      app1.close(1006);
+      new TestApp(id, {}, { stoppedAt: 2_000 });
+      expect(told).toEqual([id, id]);
     });
   });
 

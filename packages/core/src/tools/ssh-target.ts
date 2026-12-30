@@ -31,11 +31,13 @@ import { childLogger } from "../logger.js";
 import { formatCliExecutionError, isSafeConnectionTarget, resolveSecretRef } from "./infrastructure-shared.js";
 import { comparableAddress } from "./ip-address.js";
 import { resourceGuardIdentity, type ToolContext, type ToolResult } from "./registry.js";
+import { withUnseenShown } from "./shown-text.js";
 import { keepHostKeys, knownHostName, knownHostsFile, knownHostsOnly } from "./ssh-known-hosts.js";
 
 const log = childLogger("tool:ssh-target");
 const execFileAsync = promisify(execFile);
 const KEY_LOOKUP_TIMEOUT_MS = 10_000;
+const MAX_USERNAME_CHARS = 128;
 /** The output of a system update runs to megabytes; at Node's own limit of one the command is killed. */
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 
@@ -112,9 +114,9 @@ export async function resolveSshTarget(args: Record<string, unknown>, ctx: ToolC
   if ("error" in target) return target;
   const host = oneHost(target.host);
   if (!host) return { error: "The host must be one plain name or one IP address in full. Port and username have fields of their own." };
-  // With ":" or "/" in it, ssh and scp read login and host as a URL or a path.
-  if (!isSafeConnectionTarget(target.username) || /[:/]/.test(target.username)) {
-    return { error: "The username must not contain whitespace, shell control characters, \":\" or \"/\", nor begin with a dash." };
+  // With ":" or "/" in it, ssh and scp read login and host as a URL or a path. It stands on the card before the command.
+  if (!isSafeConnectionTarget(target.username) || /[:/]/.test(target.username) || target.username.length > MAX_USERNAME_CHARS || withUnseenShown(target.username) !== target.username) {
+    return { error: `The username must not contain whitespace, characters that do not show, shell control characters, ":" or "/", nor begin with a dash, nor be longer than ${MAX_USERNAME_CHARS} characters.` };
   }
   if (nodeName) return { ...target, host };
   const allowed = await notOfOthers(host, target.port, who);

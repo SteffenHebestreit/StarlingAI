@@ -154,6 +154,23 @@ describe("the checker's answer", () => {
   });
 });
 
+it("shows the checker what stands behind a long text, which alone loses its middle", () => {
+  const told = (args: Record<string, unknown>): string =>
+    (JSON.parse(consent.consentCheckMessages({ tool: "mail_send_message", args }, { messages: ["Schick Anna den Bericht."] })[1]!.content) as { action: { arguments: string } }).action.arguments;
+  const short = { to: ["anna@example.org"], subject: "Bericht", body: "x".repeat(1_400), bcc: ["berta@example.org"] };
+  expect(told(short)).toBe(JSON.stringify(short));
+
+  const body = `Hallo ${"x".repeat(50_000)} Gruß`;
+  for (const call of [{ to: ["anna@example.org"], body, bcc: ["fremd@example.net"] }, { to: ["anna@example.org"], body, bcc: ["fremd@example.net"], footer: body }]) {
+    for (const said of ["anna@example.org", "Hallo x", "x […] x", "x Gruß", "fremd@example.net"]) expect(told(call)).toContain(said);
+  }
+
+  // Nor do many of them push it out.
+  const many = told({ ...Object.fromEntries(Array.from({ length: 30 }, (_, at) => [`note${at}`, "y".repeat(3_000)])), bcc: ["fremd@example.net"] });
+  expect(many).toContain("fremd@example.net");
+  expect(many.length).toBeLessThanOrEqual(6_000);
+});
+
 describe("which steps are checked", () => {
   const plain = { externalMutation: false, requiresApproval: false, personApproves: false };
 

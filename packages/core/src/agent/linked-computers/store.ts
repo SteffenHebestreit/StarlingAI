@@ -207,8 +207,11 @@ export function computerOfKey(key: string | null | undefined): LinkedComputer | 
   return timingSafeEqual(Buffer.from(sha256(secret), "hex"), Buffer.from(computer.keyHash, "hex")) ? computer : undefined;
 }
 
+/** What a computer says of itself counts here also while it cannot be written down: a stop would be told anew each time it is repeated. */
 function change(id: string, changed: Partial<LinkedComputer>): void {
-  if (getLinkedComputer(id)) persist(load().map((each) => (each.id === id ? { ...each, ...changed } : each)));
+  if (!getLinkedComputer(id)) return;
+  _cache = load().map((each) => (each.id === id ? { ...each, ...changed } : each));
+  persist(_cache);
 }
 
 /** Note that the computer was connected. */

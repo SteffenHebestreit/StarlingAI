@@ -3114,10 +3114,12 @@ export function createGateway() {
       return c.json({ error: `I can't process that message: ${inputCheck.reason ?? "Prompt injection detected"}` }, 400);
     }
 
-    endControlUnlessOwn(callerIdentity(caller), sessionId);
     // active says whether any turn runs at all, so the client knows whether to
     // fall back to a normal new-message send.
-    return c.json(steerChatTurn(sessionId, message, clientMessageId, requestId));
+    const outcome = steerChatTurn(sessionId, message, clientMessageId, requestId);
+    // Words the turn did not take are in nobody's way.
+    if (outcome.steered) endControlUnlessOwn(callerIdentity(caller), sessionId);
+    return c.json(outcome);
   });
 
   // Cancel an in-flight turn — gracefully by default, hard only when asked.

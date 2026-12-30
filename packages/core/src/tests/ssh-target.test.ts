@@ -252,7 +252,7 @@ it("takes no host or user that ssh would read as more than that", async () => {
   for (const host of ["-oProxyCommand=id", "other.example,*", "other.example,10.0.0.5", "*", "other.exampl?", "!other.example", "@cert-authority", "a@other.example", "other.example:22", "ssh://other.example", "other..example", "fe80::1%a*", "10.5", "0x0a000005", "167772165", "012.0.0.5"]) {
     expect((await call("ssh_exec", { host, command: "uptime" })).error).toContain("one plain name or one IP address");
   }
-  for (const username of ["-oProxyCommand=id", "ssh://root", "root:x", "a b"]) {
+  for (const username of ["-oProxyCommand=id", "ssh://root", "root:x", "a b", "root\u202e", "a".repeat(200)]) {
     expect((await call("ssh_exec", { host: "lab.example", username, command: "uptime" })).error).toContain("The username must not");
   }
   expect(runs).toEqual([]);
@@ -294,12 +294,20 @@ describe("the key of a machine", () => {
     expect(card["newHostKey"]).toContain(FINGERPRINT);
   });
 
-  it("stands behind the command, which is shown as it runs, with what does not show in it written out", async () => {
+  it("stands with the machine before the command, which is shown as it runs, with what does not show in it written out", async () => {
     const command = "echo \u202eoffice; rm\u00a0-rf /srv/data";
     const { card } = await shown({ note: "It only looks.", command, host: "other.example" }, true);
-    expect(Object.keys(card)).toEqual(["command", "machine", "newHostKey", "host"]);
+    expect(Object.keys(card)).toEqual(["machine", "newHostKey", "command", "host"]);
     expect(card["command"]).toBe("echo \u27e8U+202E\u27e9office; rm\u27e8U+00A0\u27e9-rf /srv/data");
     expect(connections()[0]!.args.at(-1)).toBe(command);
+  });
+
+  it("stands with the machine in what the consent check is told of a long command, whose middle is cut there", async () => {
+    const { card } = await shown({ host: "other.example", command: "echo a line of a script\n".repeat(400) }, true);
+    const { consentCheckMessages } = await import("../guardrails/consent-check.js");
+    const told = consentCheckMessages({ tool: "ssh_exec", args: card }, { messages: ["Set it up on lab.example."] }).at(-1)!.content;
+    expect(told.length).toBeLessThan(3_000);
+    for (const said of ["root@other.example:22", FINGERPRINT, "echo a line of a script"]) expect(told).toContain(said);
   });
 
   it("is asked for at an IPv6 address too, which scp wants in brackets", async () => {

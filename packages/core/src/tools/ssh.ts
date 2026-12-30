@@ -38,9 +38,10 @@ registerTool({
     },
     required: ["command"],
   },
+  // The machine first: behind a long command it would be out of sight.
   approvalView: async (args, ctx) => {
     const machine = await sshApprovalView(args, ctx);
-    return machine && { command: withUnseenShown(String(args["command"] ?? "")), ...machine };
+    return machine && { ...machine, command: withUnseenShown(String(args["command"] ?? "")) };
   },
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const target = await resolveSshTarget(args, ctx);

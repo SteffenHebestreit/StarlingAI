@@ -67,6 +67,7 @@ export type ConsentVerdict =
 /** A message longer than this keeps its head and tail: the ask is rarely in the middle of a paste. */
 const MESSAGE_MAX_CHARS = 1_500;
 const ANSWERING_MAX_CHARS = 1_200;
+const ARGUMENTS_MAX_CHARS = 6_000;
 /** A quote in the audit: enough to recognise the message. */
 const QUOTE_MAX_CHARS = 200;
 const CHECK_TIMEOUT_MS = 20_000;
@@ -267,7 +268,9 @@ function checkerInstructions(mayRead: boolean): string {
 
 /** The checker's request: the person's words, numbered, and the step. */
 export function consentCheckMessages(step: ConsentStep, evidence: PersonEvidence): Array<{ role: "system" | "user"; content: string }> {
-  const args = JSON.stringify(step.args ?? {}).slice(0, 1_500);
+  // A long text loses its middle, not the call its end: the recipient or the machine, which the person's words are held
+  // against, can stand behind a body or a script.
+  const args = clipMiddle(JSON.stringify(step.args ?? {}, (_name, value: unknown) => (typeof value === "string" ? clipMiddle(value, MESSAGE_MAX_CHARS) : value)), ARGUMENTS_MAX_CHARS);
   const facts = {
     personMessages: evidence.messages.map((text, index) => ({ id: `message:${index}`, text })),
     ...(evidence.answering ? { ourEarlierMessage: evidence.answering } : {}),
