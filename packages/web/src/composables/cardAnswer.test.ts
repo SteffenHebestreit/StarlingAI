@@ -74,7 +74,7 @@ describe("a card that asks", () => {
     expect(chat).toMatch(/answerQuestion\(\(\) => gateway\.respondInput\(/);
     // A refused answer is worded as one, not as a lost connection to try again over.
     expect(chat.match(/useCardAnswer\([^;]*, tellNotSent\);/g)).toHaveLength(3);
-    expect(chat).toMatch(/function tellNotSent\(error: unknown\): void \{\s*const noAccess = forbiddenReason\(/);
+    expect(chat).toMatch(/function tellNotSent\(error: unknown\): void \{[^}]*message: failureNote\(chatText\.answerNotSentHint, error\),/);
   });
 });
 

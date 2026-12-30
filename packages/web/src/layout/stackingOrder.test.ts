@@ -46,7 +46,8 @@ describe("the stacking order", () => {
     expect(chat).toMatch(/<Teleport to="body" :disabled="!dialogOpen">\s*<Transition name="approval">\s*<div v-if="gateway\.pendingInputRequest"[^>]*:class="\{ 'question-over-dialog': dialogOpen \}"/);
     expect(chat).toMatch(/\n\.question-over-dialog \{[^}]*position: fixed;[^}]*z-index: calc\(var\(--z-question\) - 1\);/);
     expect(scale.get("z-question")! - 1).toBeGreaterThan(scale.get("z-asked")!);
-    expect(chat).toContain("<div v-if=\"gateway.pendingIntervention && !gateway.pendingApproval && !gateway.pendingInputRequest\"");
+    expect(chat).toContain("<div v-if=\"intervention\"");
+    expect(chat).toContain("const intervention = computed(() => (gateway.pendingApproval || gateway.pendingInputRequest ? null : gateway.pendingIntervention));");
   });
 
   it("puts the dock over an open preview only for as long as something in it asks, and a browser that needs a hand with it", () => {

@@ -1485,7 +1485,7 @@ import ShellSessionPanel from "@/components/ShellSessionPanel.vue";
 import SidePanel from "@/components/SidePanel.vue";
 import type { ChatAttachment } from "@/stores/gateway";
 import { useProductStore } from "@/stores/product";
-import { forbiddenReason } from "@/composables/rpcErrors";
+import { failureText } from "@/composables/rpcErrors";
 import type { TurnLanguage } from "@/composables/turnText";
 
 // Product name comes from GET /api/product so a fork rebrands without editing this
@@ -1684,7 +1684,7 @@ async function stopTurn(): Promise<void> {
   try {
     await gateway.cancelTurn();
   } catch (err) {
-    showSteeringNote(chatText.couldNotStop(uiLanguage, err instanceof Error ? err.message : String(err)), "error");
+    showSteeringNote(failureNote(chatText.couldNotStop, err), "error");
   } finally {
     stoppingTurn.value = false;
   }
@@ -3476,15 +3476,8 @@ function giveBackUnsentText(text: string, error: unknown, inChat: boolean, shown
   }
 }
 
-/**
- * What the note under the field says when an action failed: `couldNot` with the reason, or, when the
- * gateway refused this connection's role ("Forbidden: ..."), an access message, not a failure to retry.
- */
-function failureNote(couldNot: (language: TurnLanguage, reason: string) => string, error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  const noAccess = forbiddenReason(message);
-  return noAccess === null ? couldNot(uiLanguage, message) : chatText.noAccess(uiLanguage, noAccess);
-}
+/** What the note under the field says when an action failed. */
+const failureNote = (couldNot: (language: TurnLanguage, reason: string) => string, error: unknown): string => failureText(uiLanguage, couldNot, error);
 
 /** Why an attachment failed, with the file it is about: there may be several. */
 function namedFailure(filename: string, error: unknown): Error {
@@ -3503,10 +3496,9 @@ async function triggerJob(name: string) {
 
 /** The card stays open for another try: a lost connection ends no question. */
 function tellNotSent(error: unknown): void {
-  const noAccess = forbiddenReason(error instanceof Error ? error.message : String(error));
   useNotificationStore().pushLocalNotification({
     title: chatText.answerNotSent(uiLanguage),
-    message: noAccess === null ? chatText.answerNotSentHint(uiLanguage) : chatText.noAccess(uiLanguage, noAccess),
+    message: failureNote(chatText.answerNotSentHint, error),
     level: "warn",
   });
 }
@@ -3565,7 +3557,7 @@ function onInputRequestKeydown(event: KeyboardEvent) {
 
 async function handleInterventionAction(action: InterventionAction) {
   if (action.kind === "stop_turn") {
-    await gateway.cancelTurn();
+    await stopTurn();
     gateway.dismissIntervention();
     return;
   }

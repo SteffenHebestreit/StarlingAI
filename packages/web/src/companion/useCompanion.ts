@@ -224,8 +224,10 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
 
   // ── The conversation ────────────────────────────────────────────────────────
   const lastWord = computed(() => Math.max(readAt.value, gateway.messages.at(-1)?.timestamp.getTime() ?? 0));
+  /** Words of theirs that no turn has read yet are on this page and nowhere else. */
+  const unheard = computed(() => sending.value || gateway.messages.some(({ steer }) => steer && steer.state !== "consumed"));
   /** What was said last still belongs to now, is still to be read, or waits for an answer. */
-  const goesOn = computed(() => underWay.value || waiting.value.length > 0 || !answer.value.seen || lastWord.value > now.value - CONVERSATION_MS);
+  const goesOn = computed(() => underWay.value || unheard.value || waiting.value.length > 0 || !answer.value.seen || lastWord.value > now.value - CONVERSATION_MS);
   /** The conversation is on show, and not only a piece of news. */
   const inTalk = computed(() => goesOn.value && (composing.value || talking.value || begunHere.value || !answer.value.seen));
   /** Only what belongs to the last answer: what was shown before it stands in the window, where there is room. */
@@ -253,8 +255,6 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     focusField();
   }
 
-  /** Words of theirs that no turn has read yet are on this page and nowhere else. */
-  const unheard = computed(() => sending.value || gateway.messages.some(({ steer }) => steer && steer.state !== "consumed"));
   /** The window goes on with the conversation. Held in two places, it would be read out in both. */
   function openWindow(): void {
     const session = gateway.currentSessionId;
@@ -387,7 +387,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     else if (session && await gateway.switchSession(session).then(() => true, () => false)) {
       // However long ago its last word was: they want to go on with it.
       [begunHere.value, composing.value, touchedAt.value, readAt.value] = [true, true, Date.now(), Date.now()];
-    } else openBeside({ path: item.targetPath || "/stage" });
+    } else openBeside(session ? { session } : { path: item.targetPath || "/stage" });
     // Last of all: the next piece of news moves up into its place, and nobody has seen that one.
     drop(item);
   }
@@ -454,7 +454,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   }, { immediate: true });
 
   /** It would lose something with a new version of this page. */
-  const holds = computed(() => here.value || unseen.value.length > 0 || waiting.value.length > 0 || !answer.value.seen || (running.value && begunHere.value) || draft.value.trim() !== "");
+  const holds = computed(() => here.value || unheard.value || unseen.value.length > 0 || waiting.value.length > 0 || !answer.value.seen || (running.value && begunHere.value) || draft.value.trim() !== "");
   holdAppUpdate(() => Boolean(bridge) && holds.value);
   watch(() => appUpdatePending.value && !holds.value, (ready) => { if (ready) applyAppUpdate(); }, { immediate: true });
 

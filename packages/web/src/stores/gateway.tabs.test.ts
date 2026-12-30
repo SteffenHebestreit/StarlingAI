@@ -39,6 +39,7 @@ let sent: Sent[] = [];
 /** The sign-in each connection was opened with. */
 let signIns: Array<string | null> = [];
 let connection: Socket;
+let reachable = true;
 class Socket {
   static readonly OPEN = 1;
   static readonly CONNECTING = 0;
@@ -50,6 +51,11 @@ class Socket {
     signIns.push(url.searchParams.get("token"));
     connection = this;
     queueMicrotask(() => {
+      if (!reachable) {
+        this.readyState = 3;
+        this.onclose?.({ code: 1006 });
+        return;
+      }
       this.onopen?.();
       this.onmessage?.({ data: JSON.stringify({ type: "hello-ok", data: { sessions: chats } }) });
     });
@@ -60,6 +66,7 @@ class Socket {
     if (frame.method === "notifications.subscribe") {
       queueMicrotask(() => { this.onmessage?.({ data: JSON.stringify({ type: "rpc.response", id: frame.id, ok: true, payload: { subscribed: true, at: "2026-01-01T08:00:00Z" } }) }); });
     }
+    if (frame.method === "chat.send") queueMicrotask(() => { this.onmessage?.({ data: JSON.stringify({ type: "rpc.response", id: frame.id, ok: true, payload: { accepted: true } }) }); });
     if (frame.method !== "session.get") return;
     const session = chats.find(({ id }) => id === frame.params?.["sessionId"]);
     const payload = { session, transcript: [{ id: "ask", role: "user", content: "Wann ist die Probe?", timestamp: "2026-01-01T00:00:00Z" }], totalMessages: 1, activeTurn: false };
@@ -133,6 +140,49 @@ it.each([
   const gateway = await reloadedAt(open);
   expect(gateway.currentSessionId).toBeNull();
   gateway.disconnect();
+});
+
+it("still tells of a Stop that waited for the connection when it was reloaded meanwhile, unless somebody else has signed in", async () => {
+  const keyOf = (sub: string, as: string): string => `head.${btoa(JSON.stringify({ sub }))}.${as}`;
+  vi.stubGlobal("WebSocket", Socket);
+  vi.stubGlobal("fetch", async () => { throw new TypeError("Failed to fetch"); });
+  const thisTab = browser.tab();
+  chats = [{ id: "chat-x" }];
+  sent = [];
+  browser.window.localStorage.setItem("gc_token", keyOf("mira", "first-signature"));
+  const gateway = loaded();
+  gateway.currentSessionId = "chat-x";
+  gateway.connect();
+  await vi.waitFor(() => expect(gateway.connected).toBe(true));
+  void gateway.sendMessage("Räum das Archiv auf").catch(() => undefined);
+  await vi.waitFor(() => expect(sent.map(({ method }) => method)).toContain("chat.send"));
+  await nextTick();
+  const turn = sent.find(({ method }) => method === "chat.send")!.params!["requestId"];
+  reachable = false;
+  Object.assign(connection, { readyState: 3 }).onclose?.({ code: 1006 });
+  await gateway.cancelTurn();
+  expect(gateway.stopUnheard).toBe(true);
+  await nextTick();
+  expect([...thisTab.stored.values()].join(), "whose it is stands beside it, and no key").not.toContain("signature");
+  gateway.disconnect();
+  close();
+  reachable = true;
+  for (const [who, signsInOnThePage, told] of [["kai", false, []], ["mira", false, [turn]], ["mira", true, [turn]]] as const) {
+    const tab = browser.tab();
+    for (const [key, value] of thisTab.stored) tab.setItem(key, value);
+    const key = keyOf(who, "second-signature");
+    if (signsInOnThePage) browser.window.localStorage.removeItem("gc_token");
+    else browser.window.localStorage.setItem("gc_token", key);
+    sent = [];
+    const page = loaded();
+    if (signsInOnThePage) { page.token = key; await nextTick(); }
+    page.connect();
+    await vi.waitFor(() => expect(sent.map(({ method }) => method)).toContain("session.get"));
+    expect(sent.filter(({ method }) => method === "chat.cancel").map(({ params }) => params!["requestId"]), who).toEqual(told);
+    page.disconnect();
+    close();
+  }
+  browser.window.localStorage.removeItem("gc_token");
 });
 
 it("comes back to a chat the gateway only parked, as after a turn that ran out of time: the next message continues it", async () => {

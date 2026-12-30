@@ -84,13 +84,13 @@ beforeEach(() => {
 const scope = { stop: () => {} };
 afterEach(() => { scope.stop(); useGatewayStore().disconnect(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-async function open() {
+async function open(how: { beginAtOnce?: boolean; goOnWith?: string } = {}) {
   const gateway = useGatewayStore();
   Object.assign(gateway, { token: "t0k", wsUrl: "ws://gw.invalid/ws" });
   const lives = effectScope();
   scope.stop = () => lives.stop();
   const onSend = vi.fn();
-  const stage = lives.run(() => useStage({ beginAtOnce: false, onSend }))!;
+  const stage = lives.run(() => useStage({ beginAtOnce: false, onSend, ...how }))!;
   gateway.connect();
   const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await nextTick(); };
   await pass(1_000);
@@ -102,6 +102,8 @@ async function open() {
     stop: async () => { void stage.stop(); await pass(1_000); },
     /** What the gateway was asked to begin, in this order. */
     begun: () => asked.filter(({ method }) => method === "session.create" || method === "chat.send").map(({ params }) => params!["message"] ?? "a conversation"),
+    /** The conversations they went into. */
+    into: () => asked.filter(({ method }) => method === "chat.send").map(({ params }) => params!["sessionId"]),
     onPage: () => gateway.messages.filter(({ role }) => role === "user").map(({ content, steer }) => (steer ? `${content} (${steer.state})` : content)),
   };
 }
@@ -131,14 +133,46 @@ describe("a message", () => {
       type("Wie wird das Wetter?");
       await pass(ms);
       type("Morgen, meine ich.");
-      await pass(250 - ms);
-      expect([begun(), onPage()]).toEqual([["a conversation", "Wie wird das Wetter?"], ["Wie wird das Wetter?"]]);
-      await pass(100);
-      expect([onPage(), stage.sending.value], "the first is there, and the second on its way").toEqual([["Wie wird das Wetter?", "Morgen, meine ich. (queued)"], true]);
+      await pass(190 - ms);
+      expect([begun(), onPage(), stage.sending.value]).toEqual([["a conversation"], [], true]);
+      await pass(60);
+      expect([begun(), onPage()], "it waits for the turn of the first to begin, and for nothing else").toEqual([["a conversation", "Wie wird das Wetter?"], ["Wie wird das Wetter?", "Morgen, meine ich. (queued)"]]);
       await pass(1_000);
       expect([begun(), made.length, stage.sending.value]).toEqual([["a conversation", "Wie wird das Wetter?"], 1, false]);
       scope.stop(); useGatewayStore().disconnect(); setActivePinia(createPinia()); [made, asked] = [[], []];
     }
+  });
+
+  it("typed while the page's own conversation is still being made is the first one in it, and makes no other", async () => {
+    takes = 3_000;
+    const { pass, type, begun, into } = await open({ beginAtOnce: true });
+    type("Wie wird das Wetter?");
+    await pass(20_000);
+    expect([begun(), into(), made.length]).toEqual([["a conversation", "Wie wird das Wetter?"], ["invented-1"], 1]);
+  });
+
+  it("typed while a new conversation is being made goes into that one, or back into the field when that comes to nothing", async () => {
+    const { stage, pass, type, stop, into } = await open();
+    type("Hallo"); await pass(1_000); await stop();
+    for (const refused of [["session.create"], []]) {
+      refuses = refused;
+      void stage.startAnew();
+      type("Wie wird das Wetter?");
+      await pass(1_000);
+      expect([into().slice(1), stage.draft.value]).toEqual(refused.length > 0 ? [[], "Wie wird das Wetter?"] : [["invented-2"], ""]);
+    }
+  });
+
+  it("waits for no reply to words that were added to the turn before", async () => {
+    const { stage, pass, type, stop, begun } = await open();
+    type("Hallo"); await pass(1_000);
+    takes = 60_000;
+    type("Und bitte kurz."); await pass(10);
+    takes = 50;
+    expect(stage.sending.value, "they stand in the conversation").toBe(false);
+    await stop();
+    type("Wie wird das Wetter?"); await pass(100);
+    expect([begun().at(-1), stage.sending.value]).toEqual(["Wie wird das Wetter?", false]);
   });
 
   it("goes back into the field with the one before when that one did not get there", async () => {
@@ -153,6 +187,15 @@ describe("a message", () => {
     refuses = [];
     void stage.submit(); await pass(1_000);
     expect(begun().slice(1)).toEqual(["a conversation", "Wie wird das Wetter? Morgen, meine ich."]);
+  });
+
+  it("that did not get there leaves alone what they have typed since", async () => {
+    const { stage, pass, type } = await open();
+    refuses = ["session.create"];
+    type("Wie wird das Wetter?");
+    stage.draft.value = "Und wie spät";
+    await pass(1_000);
+    expect(stage.draft.value).toBe("Und wie spät");
   });
 
   it("typed into a turn stands there at once, however long the gateway takes for the one that began it", async () => {
@@ -211,6 +254,27 @@ it("says what becomes of words for the running turn until that is over, and of w
   type("In Köln."); await pass(1_000);
   await stop();
   expect(stage.note.value).toContain("Nicht zugestellt");
+});
+
+it("opened for a conversation goes there with the next connection when the one it asked over broke, and asks no second time for one that is gone", async () => {
+  for (const gone of [false, true]) {
+    setActivePinia(createPinia());
+    [asked, made, refuses, takes] = [[], ["invented-1", "invented-2"], gone ? ["session.get"] : [], gone ? 50 : 5_000];
+    const { gateway, pass } = await open({ goOnWith: "invented-2" });
+    [refuses, takes] = [[], 50];
+    socket.drop();
+    await pass(10_000);
+    expect([gateway.currentSessionId, asked.filter(({ method }) => method === "session.get").length]).toEqual(gone ? [null, 1] : ["invented-2", 2]);
+    scope.stop(); gateway.disconnect();
+  }
+});
+
+it("says why a Stop was refused, and that the turn can be stopped once more", async () => {
+  const { gateway, stage, pass, type } = await open();
+  type("Räum das Archiv auf"); await pass(1_000);
+  vi.spyOn(gateway, "cancelTurn").mockRejectedValueOnce(new Error("Forbidden: chat.cancel requires role operator"));
+  await stage.stop();
+  expect([stage.note.value, stage.stopping.value, gateway.isLoading]).toEqual(["Kein Zugriff — chat.cancel requires role operator", false, true]);
 });
 
 it("says in the language of the turn that it was stopped", async () => {

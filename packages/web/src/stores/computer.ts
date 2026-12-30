@@ -312,7 +312,8 @@ export const useComputerStore = defineStore("computer", () => {
   watch(
     () => gateway.connected,
     (connected) => {
-      if (connected) fetchSessions();
+      // Asked again with the next connection.
+      if (connected) fetchSessions().catch(() => undefined);
     },
     { immediate: true },
   );

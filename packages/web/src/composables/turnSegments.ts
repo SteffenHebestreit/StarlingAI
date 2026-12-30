@@ -63,6 +63,8 @@ export interface SegmentMessage {
   /** A message the turn posted while it worked (its plan, a finished step) — not its answer either. */
   progress?: boolean;
   steer?: SteerMark;
+  /** What the model is given where the bubble shows less. */
+  forModel?: string;
   steps?: TurnStep[];
   toolCalls?: SegmentToolCall[];
   attachments?: unknown[];
@@ -539,18 +541,21 @@ export function takeFollowUp<T extends SegmentMessage>(
   at: Date,
   belongs: (message: T) => boolean = () => true,
   newId?: () => string,
-): { messages: T[]; messageId: string; text: string; clientIds: string[] } | null {
+): { messages: T[]; messageId: string; text: string; shown: string; attachments: NonNullable<T["attachments"]>; clientIds: string[] } | null {
   const held = messages.filter((message) => message.role === "user" && message.steer?.state === "held" && belongs(message));
   if (held.length === 0) return null;
-  const text = held.map((message) => message.content.trim()).filter(Boolean).join("\n\n");
+  const joined = (words: (message: T) => string) => held.map((message) => words(message).trim()).filter(Boolean).join("\n\n");
+  const shown = joined((message) => message.content);
   const first = held[0]!;
   const { steer: _steer, midTurn: _midTurn, requestId: _requestId, ...plain } = first;
-  const opener = { ...plain, ...(newId ? { id: newId() } : {}), content: text, timestamp: at } as unknown as T;
+  const opener = { ...plain, ...(newId ? { id: newId() } : {}), content: shown, timestamp: at } as unknown as T;
   const heldSet = new Set(held);
   return {
     messages: [...messages.filter((message) => !heldSet.has(message)), opener],
     messageId: opener.id,
-    text,
+    text: joined((message) => message.forModel ?? message.content),
+    shown,
+    attachments: held.flatMap((message) => message.attachments ?? []) as NonNullable<T["attachments"]>,
     clientIds: held.map((message) => message.steer!.clientId),
   };
 }

@@ -36,7 +36,7 @@ The AppImage needs no installation: make it executable (`chmod +x`) and start it
 
 Once you have signed in, close the window. The app stays as an icon next to the clock, and the figure comes by itself when there is something:
 
-- **News**, such as a finished job or a question from another conversation. It does not take the keyboard from you. After a while it goes again; if you were away from the computer, or had locked it, it waits until you are back. While you have the app's window before you, the window tells the news, and the figure brings only what you do not notice there.
+- **News**, such as a finished job, a question from another conversation, or a browser of the assistant that needs your hand for a captcha or a sign-in. It does not take the keyboard from you. After a while it goes again; if you were away from the computer, or had locked it, it waits until you are back. While you have the app's window before you, the window tells the news, and the figure brings only what you do not notice there.
 - **An answer** you asked it for, also when you have sent it away meanwhile. A table, a draft, an approval or a question comes as a card of its own.
 
 Everything beside the figure and its cards stays visible, and a click there goes to the program behind. The icon next to the clock says when there is something you have not seen yet: on Windows it tells how much when the mouse rests on it, on Ubuntu it has a dot. That is kept when the app or the computer starts anew. An answer that comes while the app is not running stands in the conversation, and the figure does not bring it.

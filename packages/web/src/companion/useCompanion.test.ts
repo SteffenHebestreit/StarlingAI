@@ -354,9 +354,18 @@ describe("coming and going", () => {
     expect(await held(), "news nobody saw").toBe(true);
     await w.call(); w.it.putAwayNow(); await settle(); w.gateway.waitsForMe = ["a1"]; await settle();
     expect(await held(), "a question").toBe(true);
-    w.gateway.waitsForMe = []; await settle();
+    w.gateway.waitsForMe = []; const fares = await w.add("undelivered");
+    expect(await held(), "words that no turn has read").toBe(true);
+    await fares("consumed");
     expect(await held()).toBe(false);
     expect(world.updates).toBe(1);
+  });
+
+  it("goes on, however late, with a conversation in which words of theirs still wait to be sent again: they stand nowhere else", async () => {
+    await w.call(); await w.turn("Ja."); const fares = await w.add("undelivered"); await w.pass(2 * CONVERSATION_MS); await w.call();
+    expect(w.calls).not.toContain("leave session");
+    await fares("consumed"); await w.pass(2 * CONVERSATION_MS); await w.call();
+    expect(w.calls).toContain("leave session");
   });
 });
 
@@ -987,8 +996,9 @@ describe("news", () => {
     expect(w.it.words.value, "also when it is from this morning").toBe("Drei Rechnungen sind offen.");
     await w.news("b", { sessionId: "job", targetPath: "/jobs" }); await w.it.open(w.it.news.value[0]!); await settle();
     expect([w.it.here.value, w.gateway.currentSessionId], "what was talked about here is still here").toEqual([false, "s7"]);
+    // It is gone, or cannot be read just now: the window looks for it, and says so when there is none.
     await w.news("c", { sessionId: "gone", targetPath: "/" }); await w.it.open(w.it.news.value[0]!);
-    expect(w.app.opened).toEqual([{ path: "/jobs" }, { path: "/" }]);
+    expect(w.app.opened).toEqual([{ path: "/jobs" }, { session: "gone" }]);
     // A browser that needs a hand has no page of its own (core/src/tools/browser-assist.ts): the stage brings it up, as every page does.
     await w.news("d", { sessionId: "s8", targetPath: undefined }); await w.it.open(w.it.news.value[0]!);
     expect([w.app.opened.at(-1), w.gateway.currentSessionId]).toEqual([{ path: "/stage" }, "s7"]);
@@ -996,7 +1006,7 @@ describe("news", () => {
 
   it("opened in the window, do not take along the one that moves up into their place", async () => {
     const [job, gone, other] = [{}, { sessionId: "gone", targetPath: "/" }, { sessionId: "s7", targetPath: "/" }];
-    for (const [where, opened] of [[job, { path: "/jobs" }], [gone, { path: "/" }], [other, { session: "s7" }]] as const) {
+    for (const [where, opened] of [[job, { path: "/jobs" }], [gone, { session: "gone" }], [other, { session: "s7" }]] as const) {
       load();
       if (where === other) { await w.call(); await w.ask(); }
       await w.app.update({ quiet: true, called: false });

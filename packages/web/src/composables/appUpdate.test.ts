@@ -509,7 +509,8 @@ describe("the wiring", () => {
 
   it("App.vue tells the figure on the desktop what they have had before them on the dashboard, and what they take down there", () => {
     const app = source("../App.vue");
-    expect(app).toMatch(/const \{ takeDown \} = useToldHere\(\(\) => onDashboard\(notifications\.items, gateway, bareLayout\.value\)\);/);
+    expect(app).toMatch(/const toasts = computed\(\(\) => toastsBeside\(notifications\.items, gateway\)\);\s*const \{ takeDown \} = useToldHere\(\(\) => onDashboard\(toasts\.value, gateway, bareLayout\.value\)\);/);
+    expect(app).toMatch(/v-for="item in toasts"/);
     expect(app).toMatch(/@click="takeDown\(item\)"/);
     // By the hand of the person no other way: the figure would come with it again.
     expect(app).not.toMatch(/notifications\.dismiss\(/);

@@ -206,7 +206,10 @@ export function mergeHydrated<T extends HydrationMessage>(
   options: { knownBefore: ReadonlySet<string>; sameSession: boolean },
 ): T[] {
   const readByServer = new Set(fetched.flatMap((message) => message.steer ? [message.steer.clientId] : []));
-  const superseded = (message: T) => isUnsent(message) && readByServer.has(message.steer!.clientId);
+  // One that was to open a turn and is offered again: it did, and only the gateway's reply was lost.
+  const opened = new Set(fetched.flatMap((message) => (message.role === "user" && !message.midTurn && message.requestId ? [message.requestId] : [])));
+  const superseded = (message: T) => isUnsent(message)
+    && (readByServer.has(message.steer!.clientId) || (!message.midTurn && message.requestId !== undefined && opened.has(message.requestId)));
   const extras = local.filter((message) => !superseded(message) && (
     !options.knownBefore.has(message.id)
     || (options.sameSession && (message.id === STREAMING_ID || isUnsent(message)))

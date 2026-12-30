@@ -4,13 +4,13 @@
  * chat's. The page at /stage lays it out over a window (pages/Stage.vue), the one at /companion as single
  * items on the person's desktop (pages/Companion.vue).
  */
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch, type Ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch, type Ref } from "vue";
 import { sanitizeAssistantMessageContent } from "@/composables/assistantContent";
 import { useAnswerDraft, useCardAnswer } from "@/composables/cardAnswer";
 import { browserLanguage, chatText } from "@/composables/chatText";
 import { canObserveComputerSession } from "@/composables/computerSessions";
 import { readImageSettingsPayload } from "@/composables/imageSettings";
-import { forbiddenReason } from "@/composables/rpcErrors";
+import { failureText } from "@/composables/rpcErrors";
 import { STREAMING_ID, turnBubbles } from "@/composables/turnSegments";
 import { stepsFor } from "@/composables/turnSteps";
 import { formatCountdown } from "@/composables/userInputs";
@@ -49,10 +49,12 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
   const needsSignIn = computed(() => !gateway.token || gateway.authFailed);
   watch(() => gateway.connected, async (connected) => {
     if (!connected) return;
-    const wanted = goOnWith;
+    // One that is gone: this page's own, then. Cut off with its connection, it is asked for again with the next one.
+    if (goOnWith && goOnWith !== gateway.currentSessionId) {
+      await gateway.switchSession(goOnWith).catch(() => undefined);
+      if (!gateway.connected) return;
+    }
     goOnWith = undefined;
-    // One that is gone: this page's own, then.
-    if (wanted && wanted !== gateway.currentSessionId) await gateway.switchSession(wanted).catch(() => undefined);
     if (beginAtOnce && !gateway.currentSessionId && gateway.mayCall("session.create")) await gateway.createSession().catch(() => undefined);
     await multimodal.fetch();
   }, { immediate: true });
@@ -91,11 +93,7 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
     if (!deadline) return "";
     return deadline > now.value ? chatText.expiresIn(lang, formatCountdown(deadline - now.value)) : chatText.expiringNow(lang);
   };
-  const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-  function tellNotSent(error: unknown): void {
-    const noAccess = forbiddenReason(reasonOf(error));
-    note.value = noAccess === null ? chatText.answerNotSentHint(lang) : chatText.noAccess(lang, noAccess);
-  }
+  const tellNotSent = (error: unknown): void => { note.value = failureText(lang, chatText.answerNotSentHint, error); };
   const { ready: approvalReady, answer: giveApproval } = useCardAnswer(() => gateway.pendingApproval?.approvalId, tellNotSent);
   // The approval's card stands above the question's, which moves up once that is answered.
   const { ready: questionReady, answer: giveAnswer } = useCardAnswer(() => gateway.pendingInputRequest && `${gateway.pendingInputRequest.inputId} ${gateway.pendingApproval?.approvalId}`, tellNotSent);
@@ -135,33 +133,26 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
     draft.value = [draft.value.trim(), text.trim()].filter(Boolean).join(" ");
   }
 
-  /** Words that did not go out, back where they can be sent again; not over what has been typed since. */
+  /** What is in the field because it did not go out. */
+  let cameBack = "";
+  /** Words that did not go out, back where they can be sent again, after others that came back; not over what has been typed since. */
   function putBack(words: string): void {
-    if (!draft.value.trim()) draft.value = words;
+    if (draft.value.trim() && draft.value !== cameBack) return;
+    addToDraft(words);
+    cameBack = draft.value;
   }
-  /** The message on its way, from the Enter on: where there is no conversation yet, one is made for it before its turn begins. */
-  const onItsWay = shallowRef<Promise<boolean>>();
-  const sending = computed(() => onItsWay.value !== undefined);
+  /** Messages the gateway has not confirmed yet. What is added to a turn stands in the conversation at once. */
+  const onTheirWay = ref(0);
+  const sending = computed(() => onTheirWay.value > 0);
   /** Sends words as an ordinary message, or into the running turn. False when they did not get there. */
-  function send(words: string): Promise<boolean> {
-    const sent = deliver(words, onItsWay.value);
-    onItsWay.value = sent;
-    void sent.finally(() => { if (onItsWay.value === sent) onItsWay.value = undefined; });
-    return sent;
-  }
-  async function deliver(words: string, before: Promise<boolean> | undefined): Promise<boolean> {
+  async function send(words: string): Promise<boolean> {
     note.value = "";
     onSend();
     const spoken = voice.spokenMark(words);
-    // While a conversation is being made for the one before, these words would get there first, or have one of their own.
-    if (!gateway.isLoading && before && !await before) {
-      // That one is back in the field, and they belong to it.
-      addToDraft(words);
-      return false;
-    }
     try {
       if (!gateway.isLoading) {
-        await gateway.sendMessage(words, undefined, undefined, undefined, { spoken });
+        onTheirWay.value += 1;
+        await gateway.sendMessage(words, undefined, undefined, undefined, { spoken }).finally(() => { onTheirWay.value -= 1; });
         return true;
       }
       const state = await gateway.steerRunningTurn(words, { spoken });
@@ -174,8 +165,7 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
       }
       return state !== null && state !== "undelivered";
     } catch (error) {
-      const noAccess = forbiddenReason(reasonOf(error));
-      note.value = noAccess === null ? chatText.notSent(lang, reasonOf(error)) : chatText.noAccess(lang, noAccess);
+      note.value = failureText(lang, chatText.notSent, error);
       putBack(words);
       return false;
     }
@@ -200,12 +190,16 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
     voice.stopSpeaking();
     try {
       await gateway.cancelTurn();
+    } catch (error) {
+      note.value = failureText(lang, chatText.couldNotStop, error);
     } finally {
       stopping.value = false;
     }
   }
+  // The turn can be over while a request about it still finds nobody.
+  watch(() => gateway.isLoading, (loading) => { if (!loading) stopping.value = false; });
   async function startAnew(): Promise<void> {
-    await gateway.createSession().catch((error: unknown) => { note.value = chatText.notSent(lang, reasonOf(error)); });
+    await gateway.createSession().catch((error: unknown) => { note.value = failureText(lang, chatText.notSent, error); });
   }
 
   // ── The voice ───────────────────────────────────────────────────────────────

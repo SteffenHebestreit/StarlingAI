@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { forbiddenReason, rpcErrorText } from "./rpcErrors";
+import { chatText } from "./chatText";
+import { failureText, forbiddenReason, rpcErrorText } from "./rpcErrors";
 
 describe("rpc errors", () => {
   it("reads the gateway's refusal for the caller's role, with or without the Error: prefix", () => {
@@ -13,6 +14,12 @@ describe("rpc errors", () => {
       expect(forbiddenReason(message), message).toBeNull();
       expect(rpcErrorText(message, "en"), message).toBe(message);
     }
+  });
+
+  it("says what did not get through with its reason, and a refusal as an access message, not as a failure to try again", () => {
+    expect(failureText("de", chatText.notSent, new Error("RPC timeout"))).toBe("Nicht gesendet — RPC timeout");
+    expect(failureText("en", chatText.couldNotStop, "RPC timeout")).toBe("Couldn't stop the turn — RPC timeout");
+    expect(failureText("de", chatText.notSent, new Error("Forbidden: chat.send requires role operator"))).toBe("Kein Zugriff — chat.send requires role operator");
   });
 
   it("words a refusal as an access message, in both languages", () => {

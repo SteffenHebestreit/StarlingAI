@@ -12,6 +12,7 @@ import { useGatewayStore } from "./gateway";
 type Data = Record<string, unknown>;
 type Sent = { id: string; method: string; params?: Data };
 const CHAT = "sess-invented-0001";
+const OTHER = "sess-invented-0002";
 
 /** The network is there; without the first the page's connection comes to nothing, without the second no other request. */
 let online = { socket: true, web: true };
@@ -23,6 +24,10 @@ let remembered: string[] = [];
 let saved: Data[] = [];
 let posts: string[] = [];
 let sockets: Socket[] = [];
+/** What the gateway says to a Stop instead: no, or nothing at all. */
+let stopIs: "taken" | "refused" | "lost" = "taken";
+/** A request over the web that finds nobody hangs, until it is let go. */
+let hanging: Array<() => void> | null = null;
 
 class Socket {
   static readonly CONNECTING = 0;
@@ -44,15 +49,16 @@ class Socket {
       }
       this.readyState = Socket.OPEN;
       this.onopen?.();
-      this.push({ type: "hello-ok", data: { sessions: [session], serverNow: Date.now() } });
+      this.push({ type: "hello-ok", data: { sessions: [session, { ...session, id: OTHER }], serverNow: Date.now() } });
     });
   }
   send(raw: string): void {
     const frame = JSON.parse(raw) as Sent;
     this.sent.push(frame);
-    if (this.dead) return;
-    const payload = replyTo(frame);
-    queueMicrotask(() => this.push({ type: "rpc.response", id: frame.id, ok: true, payload }));
+    const stop = frame.method === "chat.cancel";
+    if (this.dead || (stop && stopIs === "lost")) return;
+    const answer = stop && stopIs === "refused" ? { ok: false, error: "Forbidden: chat.cancel requires role operator" } : { ok: true, payload: replyTo(frame) };
+    queueMicrotask(() => this.push({ type: "rpc.response", id: frame.id, ...answer }));
   }
   close(): void { this.readyState = Socket.CLOSED; }
   drop(): void { this.readyState = Socket.CLOSED; this.onclose?.({ code: 1006 }); }
@@ -72,6 +78,7 @@ function replyTo({ method, params }: Sent): unknown {
     if (cancelled) running = null;
     return { cancelled, known: remembered.includes(String(params!["requestId"])) };
   }
+  if (method === "session.get" && params!["sessionId"] === OTHER) return { session: { ...session, id: OTHER }, transcript: [], totalMessages: 0, serverNow: Date.now(), activeTurn: false };
   if (method === "session.get") return { session, transcript: saved, totalMessages: saved.length, serverNow: Date.now(), activeTurn: running !== null, ...(running ? { activeTurnRequestId: running } : {}) };
   return method === "gateway.status" ? { activeTurn: running !== null } : {};
 }
@@ -82,15 +89,16 @@ const pass = async (ms: number): Promise<void> => { for (let gone = 0; gone <= m
 beforeEach(() => {
   vi.useFakeTimers({ now: 1_800_000_000_000 });
   setActivePinia(createPinia());
-  [online, running, remembered, saved, posts, sockets] = [{ socket: true, web: true }, null, [], [], [], []];
+  [online, running, remembered, saved, posts, sockets, stopIs, hanging] = [{ socket: true, web: true }, null, [], [], [], [], "taken", null];
   vi.stubGlobal("navigator", { language: "en" });
   vi.stubGlobal("WebSocket", Socket);
   vi.stubGlobal("fetch", async (url: string, init?: { method?: string }) => {
+    if (hanging && String(url).endsWith("/stop")) await new Promise<void>((done) => { hanging!.push(done); });
     if (!online.web) throw new TypeError("Failed to fetch");
-    const stop = String(url).endsWith("/stop");
     if (init?.method === "POST") posts.push(String(url));
-    if (stop) running = null;
-    return new Response(JSON.stringify(stop ? { stopping: true } : {}), { status: 200, headers: { "content-type": "application/json" } });
+    // The turn itself goes on: its specialists are asked to hand back what they have (core: gateway/index.ts).
+    const body = String(url).endsWith("/stop") ? { stopping: running !== null, active: running !== null, mode: "graceful" } : {};
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
   });
 });
 afterEach(() => { useGatewayStore().disconnect(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -140,6 +148,17 @@ describe("a Stop without a connection", () => {
     expect(posts.filter((url) => url.endsWith("/stop")), "whatever runs in the conversation by then may be another").toEqual([]);
   });
 
+  it("dials at once: the network can be back, and the page's own next try half a minute away", async () => {
+    const { gateway, turn, told } = await working();
+    online = { socket: false, web: false };
+    sockets.at(-1)!.drop();
+    await pass(60_000);
+    online = { socket: true, web: true };
+    void gateway.cancelTurn();
+    await pass(100);
+    expect([told(), running, gateway.isLoading]).toEqual([[turn], null, false]);
+  });
+
   it("is told just the same when nobody had noticed yet that the line is dead", async () => {
     const { gateway, turn, told } = await working();
     sockets.at(-1)!.dead = true;
@@ -149,14 +168,60 @@ describe("a Stop without a connection", () => {
     expect([told(), running, gateway.isLoading, gateway.stopUnheard]).toEqual([[turn, turn], null, false, false]);
   });
 
-  it("stops the turn at once where the gateway can still be asked in another way", async () => {
-    const { gateway, says } = await working();
+  it("waits as well where the gateway can still be asked over the web, which only tells the turn's specialists", async () => {
+    const { gateway, turn, back, says } = await working();
     online = { socket: false, web: true };
     sockets.at(-1)!.drop();
     await pass(500);
     await gateway.cancelTurn();
+    expect([posts, gateway.stopUnheard, gateway.isLoading, running]).toEqual([[expect.stringMatching(/\/stop$/)], true, true, turn]);
+    expect(says()).not.toMatch(/cancelled|angehalten/i);
+    await back();
     expect([gateway.stopUnheard, gateway.isLoading, running]).toEqual([false, false, null]);
     expect(says()).toMatch(/Von dir angehalten/);
+  });
+
+  it("waits for nothing when the gateway says over the web that no turn runs there", async () => {
+    const { gateway, turn, back, says } = await working();
+    online = { socket: false, web: true };
+    sockets.at(-1)!.drop();
+    await pass(500);
+    running = null;
+    saved.push({ id: "m-2", role: "assistant", content: "Das Archiv ist aufgeräumt.", requestId: turn, timestamp: new Date().toISOString() });
+    await gateway.cancelTurn();
+    expect(gateway.stopUnheard).toBe(false);
+    await back();
+    expect([says(), gateway.isLoading]).toEqual([expect.stringMatching(/Das Archiv ist aufgeräumt\.(?!.*(cancelled|angehalten))/i), false]);
+  });
+
+  it("goes out on a connection that is back before the request over the web has come to nothing", async () => {
+    const { gateway, turn, told } = await working();
+    hanging = [];
+    sockets.at(-1)!.drop();
+    await pass(500);
+    const stop = gateway.cancelTurn();
+    await pass(10_000);
+    expect([hanging.length, gateway.connected, gateway.isLoading, running, told()]).toEqual([1, true, false, null, [turn]]);
+    online = { socket: true, web: false };
+    hanging[0]!();
+    await stop;
+    await pass(5_000);
+    expect([gateway.stopUnheard, told()]).toEqual([false, [turn]]);
+  });
+
+  it("is not forgotten when another conversation is opened before anybody has noticed that the line is dead", async () => {
+    const { gateway, turn, back, told } = await working();
+    sockets.at(-1)!.dead = true;
+    online = { socket: false, web: false };
+    void gateway.cancelTurn();
+    await pass(3_000);
+    void gateway.switchSession(OTHER).catch(() => undefined);
+    await pass(3_000);
+    sockets.at(-1)!.drop();
+    await pass(1_000);
+    const before = told().length;
+    await back();
+    expect([told().slice(before), running]).toEqual([[turn], null]);
   });
 
   it("waits for the next connection when the one it is told over is lost as well", async () => {
@@ -209,6 +274,30 @@ describe("a Stop without a connection", () => {
     expect([told().slice(before), running]).toEqual([[turn], null]);
   });
 
+  it("is asked for once more when only its answer is lost, over the connection that is there", async () => {
+    const { gateway, turn, told, says } = await working();
+    stopIs = "lost";
+    void gateway.cancelTurn();
+    await pass(29_000);
+    expect([told(), gateway.stopUnheard, running]).toEqual([[turn], false, turn]);
+    stopIs = "taken";
+    await pass(3_000);
+    expect([told(), running, gateway.isLoading, gateway.stopUnheard, sockets.length]).toEqual([[turn, turn], null, false, false, 1]);
+    expect(says()).toMatch(/Von dir angehalten/);
+  });
+
+  it("waits for no connection when the gateway refuses it, at once or later: whoever pressed it hears why", async () => {
+    const { gateway, turn, stopWithout, back, told } = await working();
+    stopIs = "refused";
+    await expect(gateway.cancelTurn()).rejects.toThrow("Forbidden: chat.cancel requires role operator");
+    expect([gateway.stopUnheard, gateway.isLoading, running]).toEqual([false, true, turn]);
+    await stopWithout();
+    expect(gateway.stopUnheard).toBe(true);
+    const before = told().length;
+    await back();
+    expect([told().slice(before), gateway.stopUnheard, gateway.isLoading, running]).toEqual([[turn], false, true, turn]);
+  });
+
   it("is spoken of in the chat beside each of its two Stop buttons: the bay is folded away while a question waits", () => {
     const chat = readFileSync(new URL("../pages/Chat.vue", import.meta.url), "utf8");
     expect(chat).toContain('<p v-if="gateway.stopUnheard"');
@@ -238,6 +327,6 @@ describe("a Stop without a connection", () => {
     await pass(500);
     gateway.token = signedIn("mira");
     await back();
-    expect([told().slice(before), running], "signed out in between").toEqual([[], turn]);
+    expect([told().slice(before), running], "their sign-in had run out in between").toEqual([[turn], null]);
   });
 });

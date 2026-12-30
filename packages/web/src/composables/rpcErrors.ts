@@ -17,6 +17,13 @@ export function forbiddenReason(message: string): string | null {
   return reason || "Forbidden";
 }
 
+/** What did not get through, with the reason; a refusal for the role as an access message, which is no failure to try again. */
+export function failureText(language: TurnLanguage, couldNot: (language: TurnLanguage, reason: string) => string, error: unknown): string {
+  const reason = error instanceof Error ? error.message : String(error);
+  const refused = forbiddenReason(reason);
+  return refused === null ? couldNot(language, reason) : chatText.noAccess(language, refused);
+}
+
 /** The message for an RPC error: a refusal for the role as an access message, anything else as it came. */
 export function rpcErrorText(message: string, language: TurnLanguage = browserLanguage()): string {
   const reason = forbiddenReason(message);

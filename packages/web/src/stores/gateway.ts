@@ -5,9 +5,9 @@ import { forbiddenReason } from "@/composables/rpcErrors";
 import { readAllowedRpcMethods, rpcMethodAllowed } from "@/composables/rpcAccess";
 import { turnModelTotals } from "@/composables/turnPerf";
 import { browserLanguage, chatText } from "@/composables/chatText";
-import { holderOf } from "@/companion/keptNews";
+import { accountOf, holderOf } from "@/companion/keptNews";
 import { defineStore } from "pinia";
-import { ref, computed, shallowRef, watch } from "vue";
+import { ref, computed, shallowReactive, shallowRef, watch } from "vue";
 import { useStorage } from "@vueuse/core";
 import { receiveSpeech, type SpeechAudio } from "@/speech/speechStream";
 import { useAuditStore } from "./audit";
@@ -125,8 +125,10 @@ export interface ChatMessage {
   midTurn?: boolean;
   /** An assistant segment the turn continued past after reading a mid-turn message; not its answer. */
   continued?: boolean;
-  /** Only on a message sent into a running turn: where it stands (see turnSegments). */
+  /** On a message sent into a running turn, or one that was to open a turn and did not get there: where it stands (see turnSegments). */
   steer?: SteerMark;
+  /** What the model is given with it where the bubble shows less: what its pictures show. */
+  forModel?: string;
   /** Made by this page and never saved on the server — an error note, a stopped stub (see hydration). */
   pageOnly?: boolean;
   /** A page-only note on a turn the user stopped: the server records no stop, only what the turn did. */
@@ -842,7 +844,9 @@ export const useGatewayStore = defineStore("gateway", () => {
   const turnSessions = new Map<string, string>();
   // What turns in other sessions never read, kept until that session is on screen again — the
   // server hands it back only once, in the turn's final status, and nothing saves it.
-  const unreadSteering = new Map<string, Array<{ requestId: string; entries: SteeringEntry[]; error: string }>>();
+  const unreadSteering = shallowReactive(new Map<string, ChatMessage[]>());
+  /** Whose they are, and those on screen. */
+  let wordsOf = holderOf(token.value);
   // Messages already sent on as the next turn (takeFollowUp), which no longer carry their mark.
   const sentAsFollowUp = new Set<string>();
   // Messages spoken into a running turn: the turn one of them opens is answered for the ear.
@@ -1070,8 +1074,12 @@ export const useGatewayStore = defineStore("gateway", () => {
   // The turn the user asked to stop. Its own final status can still arrive as "blocked", and
   // what it never read must not then go out as though it had ended on its own.
   let stoppedRequestId: string | null = null;
-  // The turn whose Stop nobody could be told of. It goes on until somebody can (tellStop).
-  const unheardStop = ref<string | null>(null);
+  // The turn whose Stop nobody could be told of. It goes on until somebody can (tellStop), a page loaded anew included.
+  const keptStop = useStorage("gc_tab_unheard_stop", { turn: "", by: "" }, tabStorage(), { listenToStorageChanges: false });
+  const unheardStop = computed<string | null>({
+    get: () => (keptStop.value.turn && keptStop.value.by === (accountOf(token.value) ?? "") ? keptStop.value.turn : null),
+    set: (turn) => { keptStop.value = { turn: turn ?? "", by: accountOf(token.value) ?? "" }; },
+  });
   /** The turn on screen is to be stopped as soon as the connection is back. */
   const stopUnheard = computed(() => unheardStop.value !== null && unheardStop.value === pendingRequestId.value);
   // The newest turn this page sent that the server accepted (chat.send's reply).
@@ -1320,15 +1328,16 @@ export const useGatewayStore = defineStore("gateway", () => {
     armPendingTurnWatchdog();
   }
 
+  /** Dials now, where the next try may be half a minute away. */
+  function resumeConnection(): void {
+    if (!token.value || authFailed.value || accessDenied.value) return;
+    if (connected.value || connecting.value) return;
+    connect();
+  }
+
   function installLifecycleHooks(): void {
     if (lifecycleHooksInstalled || typeof window === "undefined") return;
     lifecycleHooksInstalled = true;
-
-    const resumeConnection = () => {
-      if (!token.value || authFailed.value || accessDenied.value) return;
-      if (connected.value || connecting.value) return;
-      connect();
-    };
 
     window.addEventListener("online", resumeConnection);
     window.addEventListener("focus", resumeConnection);
@@ -1472,6 +1481,10 @@ export const useGatewayStore = defineStore("gateway", () => {
         clearPendingTurnRecovery();
         if (recovery.stopped) failPendingTurn("Turn cancelled by user.", false, [], true);
         else failRecoveredTurn(recovery, "The connection dropped and the turn ended without an answer. Please try again.");
+        // Sent over a line that was dead already, the message that was to open the turn never got there.
+        if (!recovery.openerSaved && !result.transcript.some(({ requestId }) => requestId === recovery.requestId)) {
+          offerAgain((message) => message.requestId === recovery.requestId, "The connection was lost before it arrived.");
+        }
         return;
       }
 
@@ -2828,25 +2841,43 @@ export const useGatewayStore = defineStore("gateway", () => {
     if (leftovers.length > 0) keepUnread(sessionId, requestId, leftovers, "The turn ended before it read this.");
   }
 
+  /** A message that was to open a turn, and did not get there: with a Resend, as the others that no turn has read. */
+  function offerAgain(isIt: (message: ChatMessage) => boolean, error: string, clientId: string = crypto.randomUUID()): void {
+    messages.value = messages.value.map((message) => (message.role === "user" && !message.steer && isIt(message)
+      ? { ...message, steer: { clientId, state: "undelivered", error } } : message));
+  }
+
+  /** What no turn has read goes with its conversation when the page leaves that, and is there again with it. */
+  function keepUndelivered(): void {
+    for (const message of messages.value) {
+      const { steer, requestId } = message;
+      const sessionId = requestId && turnSessions.get(requestId);
+      if (!sessionId || sessionId === currentSessionId.value || (steer?.state !== "undelivered" && steer?.state !== "held")) continue;
+      const left: ChatMessage = steer.state === "undelivered" ? message : { ...message, steer: { clientId: steer.clientId, state: "undelivered", error: "The turn ended before it read this." } };
+      unreadSteering.set(sessionId, [...(unreadSteering.get(sessionId) ?? []), left]);
+    }
+  }
+
   /** Messages a turn never read, as undelivered: on screen when their session is, else kept until it is. */
   function keepUnread(sessionId: string, requestId: string | undefined, entries: SteeringEntry[], error: string): void {
-    const turnId = requestId ?? "";
-    if (currentSessionId.value === sessionId) {
-      messages.value = appendUnread(messages.value, turnId, entries, "undelivered", { at: new Date(), newId: () => crypto.randomUUID(), error });
-      return;
-    }
-    unreadSteering.set(sessionId, [...(unreadSteering.get(sessionId) ?? []), { requestId: turnId, entries, error }]);
+    const withThem = (list: ChatMessage[]) => appendUnread(list, requestId ?? "", entries, "undelivered", { at: new Date(), newId: () => crypto.randomUUID(), error });
+    if (currentSessionId.value === sessionId) messages.value = withThem(messages.value);
+    else unreadSteering.set(sessionId, withThem(unreadSteering.get(sessionId) ?? []));
   }
 
   function restoreUnreadSteering(sessionId: string): void {
     const kept = unreadSteering.get(sessionId);
     if (!kept) return;
     unreadSteering.delete(sessionId);
-    let next = messages.value;
-    for (const record of kept) {
-      next = appendUnread(next, record.requestId, record.entries, "undelivered", { at: new Date(), newId: () => crypto.randomUUID(), error: record.error });
+    const next = [...messages.value];
+    for (const message of kept) {
+      const { steer, midTurn, requestId } = message;
+      // The gateway lists it as well, or had it after all: it opened its turn, and only the reply was lost.
+      if (next.some((other) => other.steer?.clientId === steer!.clientId || (!midTurn && other.role === "user" && !other.midTurn && other.requestId === requestId))) continue;
+      const before = unreadPlace(next, requestId ?? "");
+      next.splice(before ? next.findIndex(({ id }) => id === before) : next.length, 0, message);
     }
-    if (next !== messages.value) messages.value = next;
+    messages.value = next;
   }
 
   /**
@@ -2902,6 +2933,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     detachPendingTurn();
     clearPendingTurnRecovery();
     clearTurnStallState();
+    keepUndelivered();
     messages.value = [];
     currentSessionTranscriptTotalMessages.value = 0;
     currentSessionTranscriptNextBeforeMessageId.value = null;
@@ -3147,6 +3179,7 @@ export const useGatewayStore = defineStore("gateway", () => {
       const merged = mergeHydrated(ownTurn ? fetched.slice(0, serverFrom + 1) : fetched, local, { knownBefore, sameSession: previousSessionId === sessionId });
       // The server's copies that replaced them, and any segment saved since, are the turn's too.
       const shown = ownTurn ? [...merged, ...ownTurn] : pickedUp && followed ? resumeTurnSegments(merged, followed, stepsFromToolCalls) : merged;
+      if (previousSessionId !== sessionId) keepUndelivered();
       if (!sameList(shown, messages.value)) messages.value = shown;
       restoreUnreadSteering(sessionId);
       restoreServerUnread(sessionId, result.unreadSteering);
@@ -3326,9 +3359,13 @@ export const useGatewayStore = defineStore("gateway", () => {
   // signed out there, the connection of this one ends as well: it would look alive while each of its requests is refused.
   // With the next sign-in, wherever that happens, it goes on.
   let signInGone = false;
-  watch(token, (signedIn, before) => {
-    // What is still to be stopped was the wish of whoever has gone.
-    if (holderOf(signedIn) !== holderOf(before)) unheardStop.value = null;
+  watch(token, (signedIn) => {
+    // What no turn has read waits for whoever wrote it, not for the next one. (A Stop that waits names its own: keptStop.)
+    if (signedIn && holderOf(signedIn) !== wordsOf) {
+      wordsOf = holderOf(signedIn);
+      unreadSteering.clear();
+      messages.value = messages.value.filter(({ steer }) => !steer || steer.state === "consumed");
+    }
     const wasGone = signInGone;
     signInGone = !signedIn;
     if (signedIn) {
@@ -3867,7 +3904,13 @@ export const useGatewayStore = defineStore("gateway", () => {
     });
   }
 
-  async function createSession(): Promise<string> {
+  /** The conversation that is being made: whoever wants one meanwhile gets the same, and what is typed meanwhile is for that one. */
+  let creating: Promise<string> | undefined;
+  function createSession(): Promise<string> {
+    return creating ??= beginSession().finally(() => { creating = undefined; });
+  }
+
+  async function beginSession(): Promise<string> {
     const result = await rpc("session.create", { channel: "webchat" }) as Record<string, unknown>;
     const sid = result["sessionId"] as string;
     currentSessionId.value = sid;
@@ -3961,13 +4004,37 @@ export const useGatewayStore = defineStore("gateway", () => {
     let reply: { cancelled?: unknown; known?: unknown } | undefined;
     try {
       reply = await rpc("chat.cancel", { requestId: rid }) as typeof reply;
-    } catch { /* ignore — WS may have closed */ }
+    } catch (error) {
+      // The gateway has heard it, and says no: no connection to come would change that.
+      if (forbiddenReason(String(error)) !== null) {
+        if (stoppedRequestId === rid) stoppedRequestId = null;
+        throw error;
+      }
+      // Noted before anything else is tried: the next connection can be there before that has come to nothing.
+      unheardStop.value = rid;
+      resumeConnection();
+    }
     let stopped = reply ? reply.cancelled === true : undefined;
     // Stopped by its session only when the server does not know the turn — another instance
     // holds it — or could not be asked. One it knows has ended, or was stopped already by a
     // message from another tab: a session-wide Stop sent for it stopped the turn running there
     // now (review of round 2, B #2).
-    if (elsewhere && stopped !== true && (!reply || reply.known === false) && sessionId) stopped = await stopSessionTurn(sessionId);
+    if (elsewhere && stopped !== true && (!reply || reply.known === false) && sessionId) {
+      const active = await stopSessionTurn(sessionId);
+      // Over the web only its specialists are asked to come to an end, and the turn goes on to its answer.
+      // For one the gateway was not asked about by name, only that none runs there settles it.
+      stopped = reply || active === false ? active : undefined;
+    }
+    // Nobody could be asked, or nobody has said that it has stopped. It goes on there, and is not said to have ended here.
+    if (stopped === undefined) {
+      if (reply) unheardStop.value = rid;
+      // The next connection tells it, or has by now. One that is only thought to be there is looked at first.
+      if (unheardStop.value !== rid || !connected.value) return;
+      const epoch = connectionEpoch;
+      await recoverFromStalledTurn();
+      if (unheardStop.value === rid && connected.value && connectionEpoch === epoch) await tellStop(rid);
+      return;
+    }
     // The stopped turn's own final status can arrive while the cancel is out, and land the turn
     // itself; a new message may even have started the next one. Either way this turn is no
     // longer pending, and failing "it" now would add a second error — or fail the new turn.
@@ -3975,15 +4042,10 @@ export const useGatewayStore = defineStore("gateway", () => {
     // Nothing was running to stop: it ended on its own, or was stopped already. Its answer, if it
     // has one, is in the transcript — read once, not waited on: a turn running there now is another.
     if (elsewhere && stopped === false) {
+      if (unheardStop.value === rid) unheardStop.value = null;
       stoppedRequestId = null;
       if (pendingTurnRecovery.value?.requestId === rid) pendingTurnRecovery.value.stopped = true;
       void recoverPendingTurn();
-      return;
-    }
-    // Nobody could be asked. It goes on there, and is not said to have ended here.
-    if (stopped === undefined) {
-      unheardStop.value = rid;
-      checkConnection();
       return;
     }
     failPendingTurn("Turn cancelled by user.", false, [], true);
@@ -3991,12 +4053,15 @@ export const useGatewayStore = defineStore("gateway", () => {
 
   /** A Stop that waited for the connection, by the turn's own id only: one for its session would hit whatever runs there by now. */
   async function tellStop(requestId: string): Promise<void> {
-    const reply = await rpc("chat.cancel", { requestId }).catch(() => undefined) as { known?: unknown } | undefined;
-    // Lost again, it waits for the next one.
+    // Lost again, it waits for the next one. A no is an answer: the turn goes on, and nothing waits any more.
+    const reply = await rpc("chat.cancel", { requestId }).catch((error: unknown) => (forbiddenReason(String(error)) === null ? undefined : {})) as { known?: unknown } | undefined;
     if (!reply || unheardStop.value !== requestId) return;
     unheardStop.value = null;
     // It has ended with that, or before. Of a turn the gateway does not know, the read says what became of it.
-    if (reply.known === true && pendingTurnRecovery.value?.requestId === requestId) pendingTurnRecovery.value.stopped = true;
+    if (reply.known !== true) return;
+    if (pendingTurnRecovery.value?.requestId === requestId) pendingTurnRecovery.value.stopped = true;
+    // Over the connection it was asked for on: nothing is read there.
+    else if (pendingRequestId.value === requestId) failPendingTurn("Turn cancelled by user.", false, [], true);
   }
 
   /** Stop whatever turn runs on a session. True when one was running, undefined when the request failed. */
@@ -4155,7 +4220,7 @@ export const useGatewayStore = defineStore("gateway", () => {
   }
 
   async function appendPendingUserMessage(content: string, attachments?: ChatAttachment[]): Promise<string> {
-    if (!currentSessionId.value) await createSession();
+    if (creating || !currentSessionId.value) await createSession();
 
     const id = crypto.randomUUID();
     // The message that opens the next turn (one whose attachments had to be read first). A
@@ -4346,13 +4411,15 @@ export const useGatewayStore = defineStore("gateway", () => {
     const spoken = followUp.clientIds.some((clientId) => spokenSteers.has(clientId));
     spokenSteers.clear();
     try {
-      await sendMessage(followUp.text, lastEnableThinking, undefined, undefined, {
+      await sendMessage(followUp.text, lastEnableThinking, followUp.shown, followUp.attachments, {
         userMessageId: followUp.messageId,
         // The next turn begins at once: nothing of the answer that has just come was read aloud.
         ...(spoken ? { spoken: { spoken: true as const, heardReply: "" } } : {}),
       });
-    } catch {
-      // sendMessage has already turned the failure into an error bubble.
+    } catch (error) {
+      // sendMessage has already turned the failure into an error bubble. The words are nowhere else.
+      for (const clientId of followUp.clientIds) sentAsFollowUp.delete(clientId);
+      offerAgain(({ id }) => id === followUp.messageId, error instanceof Error ? error.message : String(error), followUp.clientIds[0]);
     }
   }
 
@@ -4364,7 +4431,8 @@ export const useGatewayStore = defineStore("gateway", () => {
     const clientId = message.steer.clientId;
     // Sent from the page now, however it was made: nobody has just cut an answer off with it.
     spokenSteers.delete(clientId);
-    if (pendingRequestId.value) {
+    // Attachments cannot join a running turn: with them, it waits for that one's end.
+    if (pendingRequestId.value && !message.attachments?.length) {
       messages.value = resteer(messages.value, messageId, "queued", pendingRequestId.value, new Date());
       await deliverSteer(sessionId, clientId);
       return;
@@ -4407,14 +4475,23 @@ export const useGatewayStore = defineStore("gateway", () => {
     attachments?: ChatAttachment[],
     options: SendMessageOptions = {},
   ): Promise<void> {
+    // One that is on the page already belongs to the conversation that is there.
+    if (!currentSessionId.value || (creating && !options.userMessageId)) {
+      const running = pendingRequestId.value;
+      await createSession();
+      // Another message waited for the same conversation, and its turn runs there by now: this one was typed after it.
+      if (pendingRequestId.value && pendingRequestId.value !== running && !attachments?.length) {
+        await steerRunningTurn(text, options);
+        return;
+      }
+    }
     if (pendingRequestId.value) {
       await supersedePendingTurn();
     }
 
-    if (!currentSessionId.value) await createSession();
-
     lastEnableThinking = enableThinking;
     const displayText = displayContent ?? text;
+    const forModel = text === displayText ? undefined : text;
     const existingUserMessage = options.userMessageId
       ? messages.value.find((message) => message.id === options.userMessageId && message.role === "user")
       : undefined;
@@ -4426,6 +4503,7 @@ export const useGatewayStore = defineStore("gateway", () => {
       existingUserMessage.content = displayText;
       existingUserMessage.attachments = cloneAttachments(attachments);
       existingUserMessage.requestId = requestId;
+      existingUserMessage.forModel = forModel;
     } else {
       messages.value.push({
         id: openerId,
@@ -4434,6 +4512,7 @@ export const useGatewayStore = defineStore("gateway", () => {
         timestamp: new Date(),
         attachments: cloneAttachments(attachments),
         requestId,
+        ...(forModel === undefined ? {} : { forModel }),
       });
     }
 
@@ -4474,11 +4553,12 @@ export const useGatewayStore = defineStore("gateway", () => {
       // round 2, B #5). Typed before this turn's message, they go above it.
       if (sentTo) restoreServerUnread(sentTo, reply?.unreadSteering, openerId);
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      if (errorMessage === RPC_TIMEOUT && connected.value && pendingRequestId.value === requestId) {
-        return;
+      // Stopped meanwhile, or its conversation left: the turn on screen by now is another one.
+      if (pendingRequestId.value === requestId) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        if (errorMessage === RPC_TIMEOUT && connected.value) return;
+        failPendingTurn(errorMessage);
       }
-      failPendingTurn(errorMessage);
       throw error;
     }
   }
@@ -5037,9 +5117,9 @@ export const useGatewayStore = defineStore("gateway", () => {
   /**
    * A reload would cost something (composables/appUpdate.ts): the turn that runs would be followed by
    * its transcript only, without its steps and its live text; and what the person typed into a turn
-   * that never read it is on this page and nowhere else, until it goes out as the next one.
+   * that never read it, in this conversation or one they left, is on this page and nowhere else, until it goes out as the next one.
    */
-  const reloadCosts = computed(() => isLoading.value
+  const reloadCosts = computed(() => isLoading.value || unreadSteering.size > 0
     || messages.value.some(({ steer }) => steer?.state === "held" || steer?.state === "undelivered"));
   /** This session's open cards, the first asked first. */
   const sessionUserInputs = computed(() => openInputsFor(userInputs.value, currentSessionId.value));
