@@ -207,13 +207,13 @@ it("a message whose attachments were read goes into the chat it was written in, 
   // Nothing is awaited between the look at the chat and the message.
   expect(reading).toMatch(/if \(gateway\.currentSessionId !== chat\) \{\s*(?:\/\/[^\n]*\s*)*await gateway\.sendIntoLeftChat\(chat, [^}]*return true;\s*\}\s*pendingUserMessageId = await gateway\.appendPendingUserMessage\(/);
   // It comes back with its files when it is in no chat on the page. In the chat it is offered again: the field could take its words only.
-  expect(reading).toMatch(/const inChat = pendingUserMessageId !== undefined && gateway\.unsentInChat\(\);\s*if \(!inChat\) \{\s*(?:\/\/[^\n]*\s*)*pendingImageContexts\.value = /);
+  expect(reading).toMatch(/const inChat = pendingUserMessageId !== undefined && gateway\.unsentInChat\(error\);\s*if \(!inChat\) \{\s*(?:\/\/[^\n]*\s*)*pendingImageContexts\.value = /);
   expect(reading).toMatch(/giveBackUnsentText\(trimmedText, error, inChat, displayContent\);/);
-  expect(reading).toMatch(/if \(inChat && \(shown !== text \|\| inputText\.value\.trim\(\)\)\) gateway\.offerUnsent\([^;]*;\s*else if \(text\) appendToComposer\(text\);/);
+  expect(reading).toMatch(/if \(inChat && \(shown !== text \|\| inputText\.value\.trim\(\)\)\) gateway\.offerUnsent\(error\);\s*else if \(text\) appendToComposer\(text\);/);
   // Where the field is not on screen, the corner says that it did not go out.
   expect(reading).toMatch(/if \(!inChat && \(pageLeft \|\| gateway\.pendingInputRequest\)\) \{\s*useNotificationStore\(\)\.pushLocalNotification\(\{ title: why, message: shown, level: "error", sticky: true \}\);/);
   expect(page).toMatch(/onBeforeUnmount\(\(\) => \{ pageLeft = true; \}\);/);
   // Without files it is the same; and what is written for a new chat is not for the turn that goes on in the one before.
-  expect(page).toMatch(/\} catch \(error\) \{\s*giveBackUnsentText\(trimmedText, error, gateway\.unsentInChat\(\)\);/);
+  expect(page).toMatch(/\} catch \(error\) \{\s*giveBackUnsentText\(trimmedText, error, gateway\.unsentInChat\(error\)\);/);
   expect(page).toMatch(/if \(gateway\.isLoading && !gateway\.startsAnew\(\)\) \{\s*if \(hasImages \|\| hasDocs\)/);
 });

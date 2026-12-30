@@ -194,13 +194,13 @@ describe("a message", () => {
     expect(begun().slice(1)).toEqual(["a conversation", "Wie wird das Wetter? Morgen, meine ich."]);
   });
 
-  it("that did not get there leaves alone what they have typed since", async () => {
-    const { stage, pass, type } = await open();
+  it("that did not get there goes behind what they have typed since when it stands nowhere else", async () => {
+    const { stage, pass, type, onPage } = await open();
     refuses = ["session.create"];
     type("Wie wird das Wetter?");
-    stage.draft.value = "Und wie spät";
+    stage.draft.value = "Und wie spät ist es?";
     await pass(1_000);
-    expect(stage.draft.value).toBe("Und wie spät");
+    expect([stage.draft.value, onPage()]).toEqual(["Und wie spät ist es? Wie wird das Wetter?", []]);
   });
 
   it("that did not get there is offered in its conversation when the field has something else by then, and only then", async () => {

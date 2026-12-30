@@ -3371,7 +3371,7 @@ async function sendFromComposer(): Promise<boolean> {
       await gateway.sendMessage(trimmedText, thinkingMode.value, undefined, undefined, { spoken: voice.spokenMark(trimmedText) });
       return true;
     } catch (error) {
-      giveBackUnsentText(trimmedText, error, gateway.unsentInChat());
+      giveBackUnsentText(trimmedText, error, gateway.unsentInChat(error));
       return false;
     }
   }
@@ -3456,7 +3456,7 @@ async function sendFromComposer(): Promise<boolean> {
     // Said once, as an error, under the field (giveBackUnsentText) — it stood in the status
     // line above it as well, in a label's capitals.
     wakeStatus.value = "";
-    const inChat = pendingUserMessageId !== undefined && gateway.unsentInChat();
+    const inChat = pendingUserMessageId !== undefined && gateway.unsentInChat(error);
     if (!inChat) {
       // It is in no chat on the page — none could be made, reading an attachment failed, or that one
       // was left — so the whole message goes back to the composer, attachments and all.
@@ -3485,7 +3485,7 @@ onBeforeUnmount(() => { pageLeft = true; });
  * left, or a question of the agent's covers it.
  */
 function giveBackUnsentText(text: string, error: unknown, inChat: boolean, shown = text): void {
-  if (inChat && (shown !== text || inputText.value.trim())) gateway.offerUnsent(error instanceof Error ? error.message : String(error));
+  if (inChat && (shown !== text || inputText.value.trim())) gateway.offerUnsent(error);
   else if (text) appendToComposer(text);
   const why = failureNote(chatText.notSent, error);
   showSteeringNote(why, "error");

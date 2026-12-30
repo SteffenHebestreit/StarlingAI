@@ -167,8 +167,11 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
       return state !== null && state !== "undelivered";
     } catch (error) {
       note.value = failureText(lang, chatText.notSent, error);
-      // Those that stand in the conversation are offered there: the next read of it would take them away.
-      if (!putBack(words)) gateway.offerUnsent(error instanceof Error ? error.message : String(error));
+      // Those that stand in the conversation are offered there: the next read of it would take them away. Others stand nowhere else.
+      if (!putBack(words)) {
+        if (gateway.unsentInChat(error)) gateway.offerUnsent(error);
+        else addToDraft(words);
+      }
       return false;
     }
   }

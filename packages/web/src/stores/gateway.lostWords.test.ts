@@ -300,7 +300,7 @@ describe("a message that did not get there", () => {
     await w.say(TRIP); await w.ends();
     socket.dead = true;
     let why = "";
-    void w.gateway.sendMessage(TRAIN).catch((error: Error) => { why = error.message; w.gateway.offerUnsent(why); });
+    void w.gateway.sendMessage(TRAIN).catch((error: Error) => { why = error.message; w.gateway.offerUnsent(error); });
     await pass(500);
     socket.drop(); await pass(10_000);
     expect([w.shown(), w.gateway.messages.find(({ steer }) => steer)!.steer!.error]).toEqual([[TRIP, `${TRAIN} (undelivered)`], why]);
@@ -311,7 +311,8 @@ describe("a message that did not get there", () => {
   it("is in the chat on the page only when it stands there itself: neither the same words of before, nor another one that failed", async () => {
     const w = await page();
     const failed: boolean[] = [];
-    const say = async (words: string): Promise<void> => { void w.gateway.sendMessage(words).catch(() => { failed.push(w.gateway.unsentInChat()); }); await pass(500); };
+    let last: unknown;
+    const say = async (words: string): Promise<void> => { void w.gateway.sendMessage(words).catch((error) => { last = error; failed.push(w.gateway.unsentInChat(error)); }); await pass(500); };
     await say("Weiter"); await w.ends();
     fate = "refused"; await say("Und morgen?");
     expect(failed).toEqual([true]);
@@ -322,7 +323,7 @@ describe("a message that did not get there", () => {
     socket.drop(); await pass(10_000);
     expect(failed).toEqual([true, false]);
     // And nothing is offered there in its place.
-    w.gateway.offerUnsent("The connection was lost");
+    w.gateway.offerUnsent(last);
     expect(w.shown()).toEqual(["Weiter"]);
     // Nor is one of a conversation that was left meanwhile.
     [fate, making] = ["no reply", null];
@@ -332,10 +333,24 @@ describe("a message that did not get there", () => {
     expect(failed).toEqual([true, false, false]);
   });
 
+  it("is not taken for the one before it that fails with it, or while it still waits for its conversation", async () => {
+    const w = await page();
+    await w.say(TRIP); await w.ends();
+    [fate, making] = ["no reply", []];
+    const failed: Record<string, unknown> = {};
+    const say = async (words: string): Promise<void> => { void w.gateway.sendMessage(words).catch((error) => { failed[words] = w.gateway.unsentInChat(error); w.gateway.offerUnsent(error); }); await pass(500); };
+    await say(TRAIN);
+    void w.gateway.createSession().catch(() => undefined);
+    await say("Und zurück?");
+    socket.drop(); await pass(10_000);
+    // The second stands nowhere: whoever sent it has to be told so.
+    expect([failed, w.shown()]).toEqual([{ [TRAIN]: true, "Und zurück?": false }, [TRIP, `${TRAIN} (undelivered)`]]);
+  });
+
   it("comes back with its conversation beside the others that did not", async () => {
     const w = await page();
     fate = "refused";
-    for (const words of [TRIP, TRAIN]) { void w.gateway.sendMessage(words).catch(() => { w.gateway.offerUnsent("The disk is full"); }); await pass(500); }
+    for (const words of [TRIP, TRAIN]) { void w.gateway.sendMessage(words).catch((error) => { w.gateway.offerUnsent(error); }); await pass(500); }
     fate = "taken";
     await w.away(() => w.gateway.switchSession(OTHER));
     expect(w.shown()).toEqual([`${TRIP} (undelivered)`, `${TRAIN} (undelivered)`]);

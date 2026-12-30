@@ -2849,13 +2849,14 @@ export const useGatewayStore = defineStore("gateway", () => {
       ? { ...message, steer: { clientId: crypto.randomUUID(), state: "undelivered", error } } : message));
   }
 
-  /** The message of the send that failed last, by its id. */
-  let unsent: string | null = null;
+  /** The message of a send that failed, by what it failed with: several can fail at once, and one before it stands anywhere. */
+  const unsent = new WeakMap<object, string>();
+  const isUnsent = (error: unknown) => ({ id }: ChatMessage): boolean => error instanceof Error && unsent.get(error) === id;
   /** Whether that one stands in the chat on the page: none does when no conversation could be made for it, or when that was left. */
-  const unsentInChat = (): boolean => messages.value.some(({ id }) => id === unsent);
+  const unsentInChat = (error: unknown): boolean => messages.value.some(isUnsent(error));
   /** Offers it again where it stands, for whoever cannot have it back in the field: the next read would take it away. */
-  function offerUnsent(error: string): void {
-    offerAgain(({ id }) => id === unsent, error);
+  function offerUnsent(error: unknown): void {
+    offerAgain(isUnsent(error), error instanceof Error ? error.message : String(error));
   }
 
   /** What no turn has read goes with its conversation when the page leaves that, and is there again with it. */
@@ -4498,7 +4499,6 @@ export const useGatewayStore = defineStore("gateway", () => {
     attachments?: ChatAttachment[],
     options: SendMessageOptions = {},
   ): Promise<void> {
-    unsent = null;
     // One that is on the page already belongs to the conversation that is there.
     if (!currentSessionId.value || (creating && !options.userMessageId)) {
       await createSession();
@@ -4576,7 +4576,7 @@ export const useGatewayStore = defineStore("gateway", () => {
       // round 2, B #5). Typed before this turn's message, they go above it.
       if (sentTo) restoreServerUnread(sentTo, reply?.unreadSteering, openerId);
     } catch (error) {
-      unsent = openerId;
+      if (error instanceof Error) unsent.set(error, openerId);
       // Stopped meanwhile, or its conversation left: the turn on screen by now is another one.
       if (pendingRequestId.value === requestId) {
         const errorMessage = error instanceof Error ? error.message : String(error);
