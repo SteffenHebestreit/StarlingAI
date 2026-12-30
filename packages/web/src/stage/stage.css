@@ -30,6 +30,7 @@
 .st-asked { margin: 0 0 0.35rem; color: var(--st-dim); font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-caption { margin: 0; max-width: 36em; font-size: clamp(1.15rem, 1.6vw, 1.45rem); line-height: 1.4; color: var(--st-strong); }
 .st-say--status .st-caption { color: var(--st-dim); }
+.st-say > .st-button { margin-top: 0.7rem; }
 .st-unread { margin: 0.35rem 0 0; color: var(--st-bad); font-size: 0.85rem; }
 .st-empty { margin: auto; color: var(--st-dim); }
 
@@ -114,7 +115,7 @@
 .st-screen { flex: 1 1 0; }
 .st-screen .st-screen__view { flex: 1 1 0; }
 
-.st-button { padding: 0.45rem 1rem; border: 1px solid var(--st-edge); border-radius: 0.63rem; background: var(--st-card); color: var(--st-strong); font-weight: 600; text-decoration: none; cursor: pointer; }
+.st-button { display: inline-block; padding: 0.45rem 1rem; border: 1px solid var(--st-edge); border-radius: 0.63rem; background: var(--st-card); color: var(--st-strong); font-weight: 600; text-decoration: none; cursor: pointer; }
 .st-button:hover:not(:disabled) { border-color: var(--st-accent); }
 .st-button:disabled, .st-choice:disabled, .st-link:disabled { opacity: 0.5; cursor: default; }
 .st-button--main { border-color: transparent; background: var(--st-shimmer) border-box; }
