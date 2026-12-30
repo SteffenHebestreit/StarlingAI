@@ -210,6 +210,9 @@ describe("the end of the app", () => {
     /** @type {(leaves: boolean) => void} */ let answer = () => {};
     const { app } = await withWork({ ...WAYLAND, settings: { gateway: GATEWAY, companion: false }, args: ["--hidden"], answers: () => new Promise((resolve) => { answer = resolve; }) });
     await app.choose("Settings");
+    // Off, it can be left off without a question.
+    await app.own("companion", false);
+    assert.deepEqual(app.did, []);
     const switched = app.own("companion", true);
     await settled();
     await app.own("companion", false);
@@ -586,6 +589,8 @@ describe("the settings", () => {
     const choosing = app.own("choose", OTHER);
     await app.own("keep");
     assert.deepEqual([await choosing, (await app.own("state")).gateway], [{ ok: false, error: "" }, GATEWAY]);
+    // No page was left for it, so none is opened.
+    assert.equal(app.window("main"), undefined);
   });
 
   it("stay with the gateway there is also when the person gives the other one up while they are asked whether to leave its page", async () => {
