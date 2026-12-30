@@ -28,7 +28,7 @@
     <!-- Over the figure, where nothing is clicked: beside the stage they would cover its buttons. -->
     <div class="st-aside">
       <!-- What waits for a person outside of this conversation: a job's approval, a browser that needs help. -->
-      <OperatorRequestsDock v-if="gateway.connected" />
+      <OperatorRequestsDock v-if="gateway.connected" in-place />
       <StageNotices :language="lang" />
     </div>
 

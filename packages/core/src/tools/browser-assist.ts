@@ -4,7 +4,7 @@ import { owningChatSessionId } from "../agent/session-ids.js";
 import { whilePersonDecides } from "../agent/user-input-broker.js";
 import { MAX_USER_INPUT_TIMEOUT_MS, clampUserInputTimeoutMs } from "../agent/user-input.js";
 import { holdCallerBrowserContext } from "../mcp/browser-pool.js";
-import { publishNotification } from "../runtime/notifications.js";
+import { publishNotification, withdrawNotification } from "../runtime/notifications.js";
 
 /**
  * request_human_assist — hand the live browser to a human, then resume.
@@ -86,8 +86,9 @@ registerTool({
 
     // No page of its own: every page of the dashboard brings the live browser up by itself.
     const owner = toolCallIdentity(context);
+    const id = `browser-assist:${session.id}`;
     const tell = (title: string, message: string): void => void publishNotification({
-      id: `browser-assist:${session.id}`,
+      id,
       title,
       message,
       level: "warn",
@@ -111,6 +112,7 @@ registerTool({
       }));
     } finally {
       endBrowserHold();
+      withdrawNotification(id);
     }
 
     if (outcome === "resolved") {
@@ -122,7 +124,7 @@ registerTool({
       };
     }
     if (outcome === "timeout") {
-      // In place of the first notice, for whoever finds it only now.
+      // For whoever looks only now.
       tell("The browser no longer waits for you", `Nobody came in time. ${reason}`);
       return {
         success: false,

@@ -41,13 +41,27 @@ describe("the stacking order", () => {
     expect(scale.get(place!)).toBeLessThan(scale.get("z-login")!);
   });
 
-  it("brings a question over a dialog that is open, below an approval that waits as well, and lets a hint make room for both", () => {
+  it("keeps an approval inside the window, however much it shows: which tool asks stands at its top, the buttons at its end", () => {
+    const [, card] = /\n\.approval-banner \{([^}]*)\}/.exec(read("pages/Chat.vue").replaceAll("\r\n", "\n"))!;
+    for (const rule of ["bottom: var(--card-bottom);", "display: flex;", "max-height: calc(100dvh - var(--card-bottom) - 0.5rem);", "overflow: hidden auto;"]) expect(card).toContain(`\n  ${rule}`);
+  });
+
+  it("brings a question over whatever lies over the chat, below an approval that waits as well, and lets a hint make room for both", () => {
     const chat = read("pages/Chat.vue").replaceAll("\r\n", "\n");
-    expect(chat).toMatch(/<Teleport to="body" :disabled="!dialogOpen">\s*<Transition name="approval">\s*<div v-if="gateway\.pendingInputRequest"[^>]*:class="\{ 'question-over-dialog': dialogOpen \}"/);
+    expect(chat).toMatch(/<Teleport to="body" :disabled="!covered">\s*<Transition name="approval">\s*<div v-if="gateway\.pendingInputRequest"[^>]*:class="\{ 'question-over-dialog': covered \}"/);
+    expect(chat).toContain("const covered = computed(() => dialogOpen.value || sidePanelOpen.value || liveBrowser.shown);");
     expect(chat).toMatch(/\n\.question-over-dialog \{[^}]*position: fixed;[^}]*z-index: calc\(var\(--z-question\) - 1\);/);
     expect(scale.get("z-question")! - 1).toBeGreaterThan(scale.get("z-asked")!);
+    // Its field loses the focus when the card moves back into the chat.
+    expect(chat).toMatch(/\nwatch\(covered, \(still\) => \{\n  const field = document\.activeElement;\n  if \(!still && [^\n]*\.closest\("\.question-over-dialog"\)\) void nextTick\(\(\) => field\.focus\(/);
     expect(chat).toContain("<div v-if=\"intervention\"");
     expect(chat).toContain("const intervention = computed(() => (gateway.pendingApproval || gateway.pendingInputRequest ? null : gateway.pendingIntervention));");
+  });
+
+  it("keeps the stage's cards over the live browser, which stands in the page itself there", () => {
+    const [, rule] = /\n\.st-page:has\(\.browser-modal-overlay\) \.st-main > :is\(\.st-ask, \.uic, \.isc\) \{([^}]*)\}/.exec(read("stage/stage.css").replaceAll("\r\n", "\n"))!;
+    expect(rule).toBe(" position: relative; z-index: var(--z-question); ");
+    expect(read("pages/Stage.vue")).toMatch(/<OperatorRequestsDock [^>]*in-place \/>/);
   });
 
   it("puts the dock over an open preview only for as long as something in it asks, and a browser that needs a hand with it", () => {

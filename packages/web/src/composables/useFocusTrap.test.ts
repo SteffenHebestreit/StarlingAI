@@ -1,9 +1,15 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { effectScope, ref } from "vue";
 import { dialogOpen, focusTrapTarget, nextPlaceTarget, useFocusTrap } from "./useFocusTrap";
 
 // Stops stand in for elements: their number is their place in the document.
 const stops = [10, 20, 30];
+
+it("is given back to the chat's field when the connection was away for a moment, unless something else has it by then", () => {
+  const chat = readFileSync(new URL("../pages/Chat.vue", import.meta.url), "utf8");
+  expect(chat).toMatch(/watch\(\(\) => gateway\.connected, \(connected\) => \{\s*if \(!connected\) wasTyping = document\.activeElement === composerTextareaEl\.value;\s*else if \(wasTyping && document\.activeElement === document\.body\) void nextTick\(\(\) => composerTextareaEl\.value\?\.focus\(/);
+});
 
 describe("focusTrapTarget", () => {
   it("turns round at the ends", () => {
@@ -140,6 +146,15 @@ describe("useFocusTrap", () => {
     // Behind the dialog it cannot be read, let alone answered.
     page.covered = [card];
     expect(tab(3)).toEqual([save, close, save]);
+    // One that has nothing to stop at just now, both its buttons being off, is passed over.
+    Object.assign(page, { activeElement: deny, cards: [card, new Spot(20)], covered: [] });
+    expect(tab(1)).toEqual([close]);
+    // In a dialog of its own kind, a key is for what is driven there.
+    const driven = Object.assign(new Spot(30), { closest: () => driven });
+    page.activeElement = driven;
+    const preventDefault = vi.fn();
+    press({ key: "Tab", shiftKey: false, preventDefault });
+    expect([page.activeElement, preventDefault.mock.calls.length]).toEqual([driven, 0]);
     opened.stop();
     expect(dialogOpen.value).toBe(false);
   });

@@ -97,6 +97,8 @@
 .st-work__item--waiting { color: var(--st-dim); }
 
 .st-ask { flex: none; border-color: var(--st-accent); }
+/* What waits for the person stays over the live browser, which comes up by itself. */
+.st-page:has(.browser-modal-overlay) .st-main > :is(.st-ask, .uic, .isc) { position: relative; z-index: var(--z-question); }
 .st-ask .st-label { color: var(--st-link); }
 .st-ask--approval { border-color: var(--st-ask); }
 .st-ask--approval .st-label, .st-ask--approval .st-icon { color: #ffc25f; }

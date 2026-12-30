@@ -3,7 +3,7 @@
  * on the desktop (useCompanion.ts), and only the page that showed one knows whether somebody has had it before
  * them. Taken for granted by the other, a notice was told twice, or by neither.
  */
-import { onScopeDispose, watch } from "vue";
+import { onScopeDispose, shallowRef, watch } from "vue";
 import { desktopBridge } from "../desktop/bridge";
 import { useNotificationStore, type BrowserNotificationItem } from "../stores/notifications";
 import { NOBODY_THERE_MS } from "./companionModel";
@@ -22,15 +22,21 @@ export const questionsOf = ({ waitsForMe, sessionUserInputs }: { waitsForMe: rea
 export const matterOf = ({ id, createdAt, source }: Pick<BrowserNotificationItem, "id" | "createdAt" | "source">): string | undefined =>
   (source === "server" ? `${id} ${createdAt}` : id.startsWith(PROMPT) ? id : undefined);
 
-/** The toasts of the dashboard. An approval whose card is on the page is no toast as well: it lay on the card, on a small screen on the very words that are to be judged. */
-export const toastsBeside = (items: readonly BrowserNotificationItem[], { chatOnScreen, pendingApprovals }: { chatOnScreen: boolean; pendingApprovals: ReadonlyArray<{ approvalId: string }> }): BrowserNotificationItem[] =>
-  items.filter(({ id }) => !(chatOnScreen && pendingApprovals.some(({ approvalId }) => id === PROMPT + approvalId)));
+/** The browsers that need a hand, while the dock has them on this page (components/OperatorRequestsDock.vue). */
+export const needAHand = shallowRef<readonly string[]>([]);
+
+/**
+ * The toasts of the dashboard. What is on the page already is no toast as well. That of an approval lay on its card, on a small
+ * screen on the very words that are to be judged; that of a browser that needs a hand on the buttons of the live browser.
+ */
+export const toastsBeside = (items: readonly BrowserNotificationItem[], { chatOnScreen, pendingApprovals }: { chatOnScreen: boolean; pendingApprovals: ReadonlyArray<{ approvalId: string }> }, needHands: readonly string[]): BrowserNotificationItem[] =>
+  items.filter(({ id }) => !(chatOnScreen && pendingApprovals.some(({ approvalId }) => id === PROMPT + approvalId)) && !needHands.some((session) => id === `browser-assist:${session}`));
 
 /** As many toasts as are not below the edge of a small screen. */
 const TOASTS_IN_VIEW = 5;
-/** What stands on a page of the dashboard (App.vue): its toasts, and the cards of the chat while that is on the screen. A bare page has neither. */
-export const onDashboard = (toasts: readonly BrowserNotificationItem[], gateway: { chatOnScreen: boolean } & Parameters<typeof questionsOf>[0], bare: boolean): Array<string | undefined> =>
-  (bare ? [] : [...toasts.slice(0, TOASTS_IN_VIEW).map(matterOf), ...(gateway.chatOnScreen ? questionsOf(gateway).map((id) => PROMPT + id) : [])]);
+/** What stands on a page of the dashboard (App.vue): its toasts, what is no toast there, and the cards of the chat while that is on the screen. A bare page has none of it. */
+export const onDashboard = (items: readonly BrowserNotificationItem[], toasts: readonly BrowserNotificationItem[], gateway: { chatOnScreen: boolean } & Parameters<typeof questionsOf>[0], bare: boolean): Array<string | undefined> =>
+  (bare ? [] : [...items.filter((item) => toasts.indexOf(item) < TOASTS_IN_VIEW).map(matterOf), ...(gateway.chatOnScreen ? questionsOf(gateway).map((id) => PROMPT + id) : [])]);
 
 export interface Told {
   matter: string;

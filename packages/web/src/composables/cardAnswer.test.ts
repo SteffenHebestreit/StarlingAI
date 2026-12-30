@@ -6,7 +6,7 @@ import { useAnswerDraft, useCardAnswer, type AskedQuestion } from "./cardAnswer"
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
-function onPage(first?: string) {
+function onPage(first?: string | null) {
   const id = ref(first);
   const notSent = vi.fn();
   const page = effectScope();
@@ -18,7 +18,7 @@ describe("a card that asks", () => {
   it("does not take the second click of a double click for the one that comes next", async () => {
     const { id, answer, ready } = onPage("a1");
     await vi.advanceTimersByTimeAsync(5_000);
-    const given: Array<string | undefined> = [];
+    const given: Array<string | null | undefined> = [];
     const click = () => answer(async () => { given.push(id.value); return true; });
     expect(await click()).toBe(true);
     id.value = "a2";
@@ -58,8 +58,11 @@ describe("a card that asks", () => {
 
   it("takes none while there is no card", async () => {
     const { id, ready, leave } = onPage();
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(ready.value).toBe(false);
+    for (const none of [undefined, null]) {
+      id.value = none;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(ready.value).toBe(false);
+    }
     id.value = "a1";
     leave();
     await vi.advanceTimersByTimeAsync(5_000);

@@ -90,6 +90,11 @@ export function publishNotification(input: PublishNotificationInput): RuntimeNot
   return notification;
 }
 
+/** What it says no longer holds: whoever comes after this is not told of it. */
+export function withdrawNotification(id: string): void {
+  recentNotifications.splice(0, Infinity, ...recentNotifications.filter((notification) => notification.id !== id));
+}
+
 /**
  * Hands every notification from now on to `fn`, and before them some of those still known here, oldest first: the
  * latest `replayLatest`, or the ones published after `since` (what a subscriber has missed while it was away).

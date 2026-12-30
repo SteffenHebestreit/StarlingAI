@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, onScopeDispose, ref, watch } from "vue";
 import { useOperatorRequestsStore, type PendingApproval, type PendingLongRunning } from "../stores/operatorRequests";
 import { useBrowserStore } from "../stores/browser";
+import { needAHand } from "../companion/told";
 import { useCardAnswer } from "../composables/cardAnswer";
 import { useEscapeToClose } from "../composables/useEscapeToClose";
 import ApprovalArgs from "./ApprovalArgs.vue";
 import BrowserSessionPanel from "./BrowserSessionPanel.vue";
 
+/** `inPlace`: the live browser stands in the page itself, where the page's own cards can lie over it (stage/stage.css). */
+const { inPlace = false } = defineProps<{ inPlace?: boolean }>();
+
 const requests = useOperatorRequestsStore();
 const browser = useBrowserStore();
 
 const open = ref(false);
-const showBrowser = ref(false);
+const showBrowser = computed({ get: () => browser.shown, set: (shown) => { browser.shown = shown; } });
 
 const browserSessions = computed(() => (browser.enabled ? browser.activeSessions : []));
 const assistCount = computed(() => browser.awaitingAssist.length);
@@ -57,26 +61,24 @@ watch(visible, (now, before) => {
 // viewer keeps it — so Escape there still goes to the page being driven.
 const browserDialog = ref<HTMLElement | null>(null);
 let focusBeforeBrowser: HTMLElement | null = null;
-watch(showBrowser, (shown) => {
-  if (shown) {
-    focusBeforeBrowser = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    void nextTick(() => browserDialog.value?.focus({ preventScroll: true }));
-  } else {
-    if (focusBeforeBrowser?.isConnected) focusBeforeBrowser.focus({ preventScroll: true });
-    focusBeforeBrowser = null;
-  }
-});
+// Asked before anything moves for it: a question's card does, and its field loses the focus (Chat.vue).
+watch(showBrowser, (shown) => { if (shown) focusBeforeBrowser = document.activeElement instanceof HTMLElement ? document.activeElement : null; });
+watch(browserDialog, (dialog) => {
+  if (dialog) dialog.focus({ preventScroll: true });
+  else if (focusBeforeBrowser?.isConnected) focusBeforeBrowser.focus({ preventScroll: true });
+}, { flush: "post" });
 useEscapeToClose(() => showBrowser.value, () => { showBrowser.value = false; });
 
 // A CAPTCHA handoff is urgent — pop the dock and the live browser open so the
 // operator sees the "your help is needed" prompt without hunting for it. Also when
 // the dock comes later than the request, on a page that was opened because of it.
-watch(assistCount, (n, prev = 0) => {
-  if (n > prev) {
-    open.value = true;
-    showBrowser.value = true;
-  }
+watch(() => browser.awaitingAssist, (waiting) => {
+  needAHand.value = waiting.map(({ id }) => id);
+  if (!browser.newRequest()) return;
+  open.value = true;
+  showBrowser.value = true;
 }, { immediate: true });
+onScopeDispose(() => { needAHand.value = []; });
 
 // No focus trap here (composables/useFocusTrap.ts), unlike the other dialogs: Tab is a key the
 // page in the remote browser needs — it moves between that page's fields — so it is never taken
@@ -179,7 +181,7 @@ function longRunningSummary(r: PendingLongRunning): string {
     </div>
 
     <!-- Live browser modal — the clickable browser + resolve control -->
-    <Teleport to="body">
+    <Teleport to="body" :disabled="inPlace">
       <div v-if="showBrowser" class="browser-modal-overlay" @click.self="showBrowser = false">
         <div
           ref="browserDialog"

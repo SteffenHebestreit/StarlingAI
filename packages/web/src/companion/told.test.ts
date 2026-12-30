@@ -52,24 +52,33 @@ it("is the same on both pages for a notice of the gateway and for a question, an
   expect(questionsOf({ waitsForMe: ["a1"], sessionUserInputs: [{ inputId: "i1" }] })).toEqual(["a1", "i1"]);
 });
 
-it("is on the dashboard what one sees of it: the toasts above its edge, and the cards of the chat only with the chat", () => {
+it("is on the dashboard what one sees of it: the toasts above its edge, what is no toast because it is there already, and the cards of the chat only with the chat", () => {
   const createdAt = "2027-01-15T08:00:00.000Z";
   const toasts = Array.from({ length: 7 }, (_, at) => ({ id: `n${at}`, title: "Bericht", message: "fertig", level: "info" as const, createdAt, source: "server" as const }));
   const gateway = { chatOnScreen: true, waitsForMe: ["a1"], sessionUserInputs: [{ inputId: "i1" }] };
   const five = [0, 1, 2, 3, 4].map((at) => `n${at} ${createdAt}`);
-  expect(onDashboard(toasts, gateway, false)).toEqual([...five, "prompt:a1", "prompt:i1"]);
-  expect(onDashboard(toasts, { ...gateway, chatOnScreen: false }, false)).toEqual(five);
-  expect(onDashboard(toasts, gateway, true)).toEqual([]);
+  expect(onDashboard(toasts, toasts, gateway, false)).toEqual([...five, "prompt:a1", "prompt:i1"]);
+  expect(onDashboard(toasts, toasts, { ...gateway, chatOnScreen: false }, false)).toEqual(five);
+  expect(onDashboard(toasts, toasts, gateway, true)).toEqual([]);
+  const hand = { ...toasts[0]!, id: "browser-assist:s1" };
+  expect(onDashboard([hand, ...toasts], toasts, { ...gateway, chatOnScreen: false }, false)).toEqual([`browser-assist:s1 ${createdAt}`, ...five]);
 });
 
 it("is no toast of an approval whose card is on the page: it lay on the very words that are to be judged", () => {
   const items = ["prompt:a1", "prompt:elsewhere", "prompt:q1", "job:1"].map((id) => ({ id, title: "Freigabe", message: "wartet", level: "warn" as const, createdAt: "2027-01-15T08:00:00.000Z", source: "local" as const }));
-  const beside = (chatOnScreen: boolean) => toastsBeside(items, { chatOnScreen, pendingApprovals: [{ approvalId: "a1" }] }).map(({ id }) => id);
+  const beside = (chatOnScreen: boolean) => toastsBeside(items, { chatOnScreen, pendingApprovals: [{ approvalId: "a1" }] }, []).map(({ id }) => id);
   expect(beside(true)).toEqual(["prompt:elsewhere", "prompt:q1", "job:1"]);
   expect(beside(false), "all there is of it on the other pages").toEqual(items.map(({ id }) => id));
   const dashboard = readFileSync(new URL("../App.vue", import.meta.url), "utf8");
   expect(dashboard).toContain('v-for="item in toasts"');
-  expect(dashboard).toContain("const toasts = computed(() => toastsBeside(notifications.items, gateway));");
+  expect(dashboard).toContain("const toasts = computed(() => toastsBeside(notifications.items, gateway, needAHand.value));");
+});
+
+it("is no toast of a browser that needs a hand while the page has it up: it lay on the buttons there", () => {
+  const items = ["browser-assist:s1", "browser-assist:s2", "browser-assist:s1:over"].map((id) => ({ id, title: "The browser needs you", message: "Solve the captcha", level: "warn" as const, createdAt: "2027-01-15T08:00:00.000Z", source: "server" as const }));
+  const beside = (hands: string[]) => toastsBeside(items, { chatOnScreen: true, pendingApprovals: [] }, hands).map(({ id }) => id);
+  expect(beside(["s1"])).toEqual(["browser-assist:s2", "browser-assist:s1:over"]);
+  expect(beside([])).toEqual(items.map(({ id }) => id));
 });
 
 describe("the page in the app's window", () => {

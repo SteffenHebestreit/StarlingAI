@@ -89,33 +89,36 @@ describe("ask_user — a question is not a pure function of its arguments", () =
   it("tells whoever has none of the dashboard's pages before them that a browser needs a hand, and later that nobody came", async () => {
     await import("../tools/browser-assist.js");
     const { browserSessionManager } = await import("../agent/browser-session.js");
-    const { listRecentNotifications, resetNotificationsForTests } = await import("../runtime/notifications.js");
+    const { listRecentNotifications, publishNotification, resetNotificationsForTests } = await import("../runtime/notifications.js");
     resetNotificationsForTests();
     const enabled = vi.spyOn(browserSessionManager, "isEnabled").mockReturnValue(true);
     const told = (): unknown[] => listRecentNotifications().map(({ id, title, message, sessionId, targetPath, owner }) => ({ id, title, message, sessionId, targetPath, owner }));
     let whileItWaits: unknown[] = [];
+    let waits = "";
     let ends: "resolved" | "timeout" | "stopped" = "resolved";
-    const assist = vi.spyOn(browserSessionManager, "requestAssist").mockImplementation(async () => { whileItWaits = told(); return ends; });
+    const assist = vi.spyOn(browserSessionManager, "requestAssist").mockImplementation(async (id) => { waits = id; whileItWaits = told(); return ends; });
     const owner = { userId: "mira", account: "acc-1" };
     const ask = (args: Record<string, unknown>, more: Record<string, unknown> = {}) => getTool("request_human_assist")!.execute(args, { sessionId: "sub:workflow:sess-hand:apply:1:browser_agent:2", ...more } as never);
     try {
       await ask({ reason: "Solve the captcha.", page: "https://example.org/login" }, { userId: "mira", identity: owner });
       // No page of its own: the figure opens the stage for it (packages/web/src/companion/useCompanion.ts).
-      const first = { id: expect.stringMatching(/^browser-assist:./), title: "The browser needs you", message: "https://example.org/login: Solve the captcha.", sessionId: "sess-hand", targetPath: undefined, owner };
+      // By its session the page knows it as well (packages/web/src/companion/told.ts).
+      const first = { id: `browser-assist:${waits}`, title: "The browser needs you", message: "https://example.org/login: Solve the captcha.", sessionId: "sess-hand", targetPath: undefined, owner };
       expect(whileItWaits).toEqual([first]);
-      expect(told(), "done: nothing more to tell").toEqual([first]);
+      expect(told(), "helped: whoever comes now is told nothing any more").toEqual([]);
 
+      // Whatever else there is to tell stays.
+      const other = publishNotification({ title: "Done", message: "The report is ready." });
       ends = "stopped";
       await ask({ reason: "Sign in." });
-      expect(told()).toEqual([expect.objectContaining({ message: "Sign in.", owner: undefined }), first]);
+      expect(whileItWaits).toEqual([expect.objectContaining({ message: "Sign in.", owner: undefined }), expect.objectContaining({ id: other.id })]);
+      expect(told()).toEqual([expect.objectContaining({ id: other.id })]);
 
       resetNotificationsForTests();
       ends = "timeout";
       expect(await ask({ reason: "Solve the captcha." }, { userId: "mira", identity: owner })).toMatchObject({ success: false });
-      const [last, before] = told() as Array<{ id: string }>;
-      expect(last).toEqual({ ...first, title: "The browser no longer waits for you", message: "Nobody came in time. Solve the captcha." });
-      // The page puts it in the place of the first one.
-      expect(last!.id).toBe(before!.id);
+      // One word about it, and the page puts it in the place of the first.
+      expect(told()).toEqual([{ ...first, id: `browser-assist:${waits}`, title: "The browser no longer waits for you", message: "Nobody came in time. Solve the captcha." }]);
     } finally {
       assist.mockRestore();
       enabled.mockRestore();

@@ -522,7 +522,7 @@ import { extensionNavEntries, extensionShellComponents } from "@/extensions/regi
 import ExtensionShellHost from "@/extensions/ExtensionShellHost";
 import { useModelPresetStore } from "@/stores/modelPreset";
 import { useNotificationStore, type BrowserNotificationItem, type NotificationLevel } from "@/stores/notifications";
-import { onDashboard, toastsBeside, useToldHere } from "@/companion/told";
+import { needAHand, onDashboard, toastsBeside, useToldHere } from "@/companion/told";
 import LoginModal from "@/components/LoginModal.vue";
 import { readSsoReturn } from "@/composables/ssoReturn";
 import { loginModalState } from "@/composables/loginModal";
@@ -982,8 +982,8 @@ function notificationDotClass(level: NotificationLevel): string {
   }
 }
 
-const toasts = computed(() => toastsBeside(notifications.items, gateway));
-const { takeDown } = useToldHere(() => onDashboard(toasts.value, gateway, bareLayout.value));
+const toasts = computed(() => toastsBeside(notifications.items, gateway, needAHand.value));
+const { takeDown } = useToldHere(() => onDashboard(notifications.items, toasts.value, gateway, bareLayout.value));
 
 /** A toast's own button: the toast goes, and its action runs. */
 function runNotificationAction(item: BrowserNotificationItem): void {

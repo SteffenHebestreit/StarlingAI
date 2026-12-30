@@ -483,13 +483,13 @@
       </Transition>
     </Teleport>
 
-    <!-- Human-in-the-loop input request banner. The chat makes room for it; a dialog that is open while it comes would hide it. -->
-    <Teleport to="body" :disabled="!dialogOpen">
+    <!-- Human-in-the-loop input request banner. The chat makes room for it; what lies over the chat while it comes would hide it. -->
+    <Teleport to="body" :disabled="!covered">
     <Transition name="approval">
       <div v-if="gateway.pendingInputRequest"
            role="alertdialog" aria-live="assertive"
            class="relative z-20 mx-5 mb-2 rounded-2xl overflow-hidden"
-           :class="{ 'question-over-dialog': dialogOpen }"
+           :class="{ 'question-over-dialog': covered }"
            style="background: rgba(10,18,30,0.97); border: 1px solid rgba(56,189,248,0.5); box-shadow: 0 0 24px rgba(56,189,248,0.2);">
         <div class="px-5 py-4">
           <div class="flex items-center gap-2 mb-2">
@@ -1446,6 +1446,7 @@ import { useScenesStore } from "@/stores/scenes";
 import { useMultimodalStore } from "@/stores/multimodal";
 import { useComputerStore } from "@/stores/computer";
 import { useShellStore } from "@/stores/shell";
+import { useBrowserStore } from "@/stores/browser";
 import { useNotificationStore } from "@/stores/notifications";
 import type { GatewaySessionTranscriptMessage, InterventionAction, EffortTier } from "@/stores/gateway";
 import { useVoice, type RecordingOutcome } from "@/speech/useVoice";
@@ -1502,6 +1503,7 @@ const scenesStore = useScenesStore();
 const multimodalStore = useMultimodalStore();
 const computerStore = useComputerStore();
 const shellStore = useShellStore();
+const liveBrowser = useBrowserStore();
 const router = useRouter();
 const inputText = ref("");
 const steeringNote = ref("");   // transient note shown after a mid-turn steering message is sent
@@ -2216,6 +2218,13 @@ function onGlobalComposerKey(event: KeyboardEvent) {
 onMounted(() => window.addEventListener("keydown", onGlobalComposerKey));
 onUnmounted(() => window.removeEventListener("keydown", onGlobalComposerKey));
 
+// The field is closed while the connection is away, and has lost the focus then. Whoever was typing types on.
+let wasTyping = false;
+watch(() => gateway.connected, (connected) => {
+  if (!connected) wasTyping = document.activeElement === composerTextareaEl.value;
+  else if (wasTyping && document.activeElement === document.body) void nextTick(() => composerTextareaEl.value?.focus({ preventScroll: true }));
+});
+
 const composerMinHeight = computed(() => compactComposer.value ? 64 : 92);
 const composerMaxHeight = computed(() => compactComposer.value ? 160 : 248);
 const composerTextareaStyle = computed(() => ({
@@ -2494,6 +2503,13 @@ const orbStatusCeiling = computed(() => (bayOpen.value && bayHeight.value > 0 ? 
 
 // ── Off-canvas side panel ───────────────────────────────────────────────
 const sidePanelOpen = ref(false);
+/** Whether something lies over the chat, at every width: a dialog, the side panel, the live browser. */
+const covered = computed(() => dialogOpen.value || sidePanelOpen.value || liveBrowser.shown);
+// The question's card goes back into the chat then, and a field that is moved loses the focus. Whoever was answering types on.
+watch(covered, (still) => {
+  const field = document.activeElement;
+  if (!still && field instanceof HTMLElement && field.closest(".question-over-dialog")) void nextTick(() => field.focus({ preventScroll: true }));
+});
 
 /**
  * Per-message execution detail, shown in the panel's Steps tab.

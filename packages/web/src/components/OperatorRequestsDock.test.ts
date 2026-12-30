@@ -1,19 +1,26 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createSSRApp, effectScope, reactive, ssrContextKey, type Ref } from "vue";
 import { renderToString } from "vue/server-renderer";
+import { needAHand } from "@/companion/told";
 import type { PendingApproval, PendingLongRunning } from "@/stores/operatorRequests";
 import OperatorRequestsDock from "./OperatorRequestsDock.vue";
 
 /** What the dock shows when it comes onto a page. The two stores behind it are invented. */
-const world = vi.hoisted(() => ({ approvals: [] as unknown[], longRunning: [] as unknown[], sessions: [] as Array<{ id: string; state: string }> }));
+const world = vi.hoisted(() => ({ approvals: [] as unknown[], longRunning: [] as unknown[], sessions: [] as Array<{ id: string; state: string }>, cameUp: [] as string[], live: { shown: false } }));
 vi.mock("../stores/operatorRequests", () => ({ useOperatorRequestsStore: () => ({ approvals: world.approvals, longRunning: world.longRunning, respondError: () => undefined, isResponding: () => false }) }));
-vi.mock("../stores/browser", () => ({ useBrowserStore: () => ({ enabled: true, activeSessions: world.sessions, awaitingAssist: world.sessions.filter(({ state }) => state === "assist_requested") }) }));
+vi.mock("../stores/browser", async () => {
+  const live = (await import("vue")).reactive(world.live);
+  const waiting = () => world.sessions.filter(({ state }) => state === "assist_requested");
+  const newRequest = () => { const fresh = waiting().filter(({ id }) => !world.cameUp.includes(id)); world.cameUp.push(...fresh.map(({ id }) => id)); return fresh.length > 0; };
+  return { useBrowserStore: () => ({ enabled: true, activeSessions: world.sessions, awaitingAssist: waiting(), get shown() { return live.shown; }, set shown(shown) { live.shown = shown; }, newRequest }) };
+});
 vi.mock("./BrowserSessionPanel.vue", () => ({ default: { render: () => "the live screen" } }));
-beforeEach(() => { Object.assign(world, { approvals: [], longRunning: [], sessions: [] }); });
+beforeEach(() => { Object.assign(world, { approvals: [], longRunning: [], sessions: [], cameUp: [] }); reactive(world.live).shown = false; });
 
-async function draw() {
+async function draw(props: { inPlace?: boolean } = {}) {
   const context: { teleports?: Record<string, string> } = {};
-  const dock = await renderToString(createSSRApp(OperatorRequestsDock), context);
+  const dock = await renderToString(createSSRApp(OperatorRequestsDock, props), context);
   return { dock, over: context.teleports?.["body"] ?? "", asks: /^<div class="([^"]*)"( data-asks)?/.exec(dock)?.slice(1).map((part) => part ?? "") };
 }
 const browser = (state: string) => ({ id: "b1", agentName: "browser_agent", state, page: "https://example.org", assistReason: "Solve the captcha" });
@@ -27,14 +34,50 @@ it("opens the live browser by itself when it comes onto a page that was opened b
   expect(dock).toContain("Needs you: Solve the captcha");
   // One that only runs can be watched. It opens nothing by itself.
   world.sessions = [browser("active")];
+  reactive(world.live).shown = false;
   const watched = await draw();
   expect(watched.over).not.toContain("the live screen");
   expect(watched.dock).toContain("1 live browser");
 });
 
+it("comes with a new connection as it was left: what was put away stays away, and what was open is open", async () => {
+  world.sessions = [browser("assist_requested")];
+  expect((await draw()).over).toContain("the live screen");
+  expect((await draw()).over, "open").toContain("the live screen");
+  reactive(world.live).shown = false;
+  const left = await draw();
+  expect(left.over, "put away").not.toContain("the live screen");
+  expect(left.dock).toContain("1 request");
+  world.sessions = [browser("assist_requested"), { ...browser("assist_requested"), id: "b2" }];
+  expect((await draw()).over, "another one").toContain("the live screen");
+});
+
+it("shows the live browser in the page itself where the page's own cards are to lie over it", async () => {
+  world.sessions = [browser("assist_requested")];
+  const { dock, over } = await draw({ inPlace: true });
+  expect(dock).toContain("the live screen");
+  expect(over).not.toContain("the live screen");
+});
+
+it("hands the focus to the live browser, and back to what had it before anything moved for it", () => {
+  const dock = readFileSync(new URL("./OperatorRequestsDock.vue", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  expect(dock).toMatch(/\nwatch\(showBrowser, \(shown\) => \{ if \(shown\) focusBeforeBrowser = document\.activeElement instanceof HTMLElement \? document\.activeElement : null; \}\);\n/);
+  expect(dock).toMatch(/\nwatch\(browserDialog, \(dialog\) => \{\n  if \(dialog\) dialog\.focus\([^\n]*\n  else if \(focusBeforeBrowser\?\.isConnected\) focusBeforeBrowser\.focus\([^\n]*\n\}, \{ flush: "post" \}\);\n/);
+});
+
+it("tells the page which browsers it shows because they need a hand, for as long as it is there", async () => {
+  world.sessions = [browser("active"), { ...browser("assist_requested"), id: "b2" }];
+  const page = effectScope();
+  const { setup } = OperatorRequestsDock as unknown as { setup: (props: object, context: { expose: () => void }) => unknown };
+  createSSRApp({}).provide(ssrContextKey, {}).runWithContext(() => page.run(() => setup({}, { expose: () => {} })));
+  expect(needAHand.value).toEqual(["b2"]);
+  page.stop();
+  expect(needAHand.value).toEqual([]);
+});
+
 it("says that something in it asks, which brings it over an open preview, and that a browser which only runs does not", async () => {
   for (const [what, asks] of [[{ approvals: [approval] }, true], [{ longRunning: [run] }, true], [{ sessions: [browser("assist_requested")] }, true], [{ sessions: [browser("active")] }, false]] as const) {
-    Object.assign(world, { approvals: [], longRunning: [], sessions: [] }, what);
+    Object.assign(world, { approvals: [], longRunning: [], sessions: [], cameUp: [] }, what);
     expect((await draw()).asks, JSON.stringify(what)).toEqual(asks ? ["operator-dock operator-dock--asked", " data-asks"] : ["operator-dock", ""]);
   }
 });
@@ -43,12 +86,12 @@ it("shows what a scene's or somebody else's call would be given, whole, before i
   for (const kind of ["channel", "routed"] as const) {
     world.approvals = [{ ...approval, kind, requester: "patty" }];
     // Open, as it is once somebody has clicked on the pill, or something has come while the page was there.
-    world.sessions = [browser("assist_requested")];
+    Object.assign(world, { sessions: [browser("assist_requested")], cameUp: [] });
     const { dock } = await draw();
     expect([...dock.matchAll(/<dt[^>]*>([^<]*)<\/dt><dd[^>]*>([^<]*)<\/dd>/g)].map(([, name, value]) => [name, value])).toEqual([["to", "mira@example.org"], ["text", "Hallo\nMira"]]);
     expect(dock.indexOf("mira@example.org")).toBeLessThan(dock.indexOf("Approve</button>"));
   }
-  world.approvals = [{ ...approval, args: undefined }];
+  Object.assign(world, { approvals: [{ ...approval, args: undefined }], cameUp: [] });
   expect((await draw()).dock).toContain("No arguments");
 });
 

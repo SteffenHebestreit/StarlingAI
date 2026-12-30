@@ -31,11 +31,21 @@ export const useBrowserStore = defineStore("browser", () => {
   const sessions = ref<BrowserSession[]>([]);
   const observedSessionId = ref<string | null>(null);
   const loading = ref(false);
+  /** Whether the live browser is open over the page. Kept here: the dock it belongs to comes anew with every connection. */
+  const shown = ref(false);
+  const cameUpFor = new Set<string>();
 
   const activeSessions = computed(() => sessions.value.filter((s) => s.state !== "stopped"));
   const awaitingAssist = computed(() => sessions.value.filter((s) => s.state === "assist_requested"));
   const observedSession = computed(() =>
     sessions.value.find((s) => s.id === observedSessionId.value) ?? null);
+
+  /** Whether a hand is needed that the live browser has not come up for yet. For the same request it comes up once: put away, it stays away. */
+  function newRequest(): boolean {
+    const before = cameUpFor.size;
+    for (const { id, assistRequestedAt } of awaitingAssist.value) cameUpFor.add(`${id} ${assistRequestedAt}`);
+    return cameUpFor.size > before;
+  }
 
   async function fetchConfig() {
     try {
@@ -59,6 +69,8 @@ export const useBrowserStore = defineStore("browser", () => {
         ? [...list].sort((a, b) => b.createdAt - a.createdAt)
         : [];
       ensureObserved();
+      // It ends with the last browser. The next one does not come up by itself because it was still open.
+      if (activeSessions.value.length === 0) shown.value = false;
     } catch {
       /* transient — keep last known state */
     } finally {
@@ -141,6 +153,8 @@ export const useBrowserStore = defineStore("browser", () => {
     observedSessionId,
     observedSession,
     loading,
+    shown,
+    newRequest,
     fetchConfig,
     fetchSessions,
     observeSession,
