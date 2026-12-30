@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { createSSRApp } from "vue";
+import { createSSRApp, effectScope, reactive, ssrContextKey, type Ref } from "vue";
 import { renderToString } from "vue/server-renderer";
 import type { PendingApproval, PendingLongRunning } from "@/stores/operatorRequests";
 import OperatorRequestsDock from "./OperatorRequestsDock.vue";
@@ -50,4 +50,30 @@ it("shows what a scene's or somebody else's call would be given, whole, before i
   }
   world.approvals = [{ ...approval, args: undefined }];
   expect((await draw()).dock).toContain("No arguments");
+});
+
+it("takes no answer for what has only just come under the hand: the next one once one is answered, and the lowest one when the pill opens", async () => {
+  Object.assign(world, { approvals: [approval], longRunning: [run], sessions: [browser("assist_requested")] });
+  expect((await draw()).dock.match(/<button[^>]* dock-btn[^>]* disabled[ >]/g), "all of them when it is drawn").toHaveLength(5);
+
+  vi.useFakeTimers();
+  const approvals = reactive([approval, { ...approval, id: "a2" }]);
+  const longRunning = reactive([run, { ...run, id: "r2" }]);
+  Object.assign(world, { approvals, longRunning, sessions: [] });
+  const page = effectScope();
+  const { setup } = OperatorRequestsDock as unknown as { setup: (props: object, context: { expose: () => void }) => unknown };
+  const { open, ready } = createSSRApp({}).provide(ssrContextKey, {}).runWithContext(() => page.run(() => setup({}, { expose: () => {} }))) as { open: Ref<boolean>; ready: Ref<boolean> };
+  /** Whether it takes an answer at once, for the second click of a double click, and once somebody can have read it. */
+  const takes = async (): Promise<boolean[]> => { const taken = [ready.value]; for (const ms of [300, 400]) { await vi.advanceTimersByTimeAsync(ms); taken.push(ready.value); } return taken; };
+  open.value = false;
+  expect(await takes()).toEqual([false, false, false]);
+  for (const [what, change] of [["the pill", () => { open.value = true; }], ["answered", () => { approvals.shift(); }], ["another one", () => { approvals.push({ ...approval, id: "a3" }); }], ["a run", () => { longRunning.shift(); }]] as const) {
+    change();
+    expect(await takes(), what).toEqual([false, false, true]);
+  }
+  // Asked for again every two seconds, the same ones are the same.
+  approvals.splice(0, 2, ...approvals.map((one) => ({ ...one })));
+  expect(await takes()).toEqual([true, true, true]);
+  page.stop();
+  vi.useRealTimers();
 });

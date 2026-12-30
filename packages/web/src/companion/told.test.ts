@@ -1,9 +1,10 @@
+import { readFileSync } from "node:fs";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { effectScope, nextTick, ref, type EffectScope } from "vue";
 import { useNotificationStore } from "@/stores/notifications";
 import { ChannelInMemory } from "./channel.fixture";
-import { matterOf, Noticed, onDashboard, questionsOf, useToldHere, type Told } from "./told";
+import { matterOf, Noticed, onDashboard, questionsOf, toastsBeside, useToldHere, type Told } from "./told";
 
 describe("what somebody has had before them", () => {
   let page: Noticed;
@@ -59,6 +60,16 @@ it("is on the dashboard what one sees of it: the toasts above its edge, and the 
   expect(onDashboard(toasts, gateway, false)).toEqual([...five, "prompt:a1", "prompt:i1"]);
   expect(onDashboard(toasts, { ...gateway, chatOnScreen: false }, false)).toEqual(five);
   expect(onDashboard(toasts, gateway, true)).toEqual([]);
+});
+
+it("is no toast of an approval whose card is on the page: it lay on the very words that are to be judged", () => {
+  const items = ["prompt:a1", "prompt:elsewhere", "prompt:q1", "job:1"].map((id) => ({ id, title: "Freigabe", message: "wartet", level: "warn" as const, createdAt: "2027-01-15T08:00:00.000Z", source: "local" as const }));
+  const beside = (chatOnScreen: boolean) => toastsBeside(items, { chatOnScreen, pendingApprovals: [{ approvalId: "a1" }] }).map(({ id }) => id);
+  expect(beside(true)).toEqual(["prompt:elsewhere", "prompt:q1", "job:1"]);
+  expect(beside(false), "all there is of it on the other pages").toEqual(items.map(({ id }) => id));
+  const dashboard = readFileSync(new URL("../App.vue", import.meta.url), "utf8");
+  expect(dashboard).toContain('v-for="item in toasts"');
+  expect(dashboard).toContain("const toasts = computed(() => toastsBeside(notifications.items, gateway));");
 });
 
 describe("the page in the app's window", () => {

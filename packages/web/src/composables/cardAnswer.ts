@@ -4,7 +4,8 @@
  * Several can wait at once, and once one is answered the next stands in the same place, with its
  * buttons under the same cursor. The second click of a double click would have approved a call nobody
  * had read, and so would one aimed at a card that ran out at that moment. So a card takes an answer
- * only once it has been on screen for a moment, and one answer at a time.
+ * only once it has been on screen for a moment, and one answer at a time. The same goes for whatever
+ * else moves into the place of a card that was answered.
  */
 import { computed, onScopeDispose, ref, shallowReactive, watch, type ComputedRef, type WritableComputedRef } from "vue";
 
@@ -18,15 +19,15 @@ export interface CardAnswer {
   answer: <T>(send: () => Promise<T>) => Promise<T | undefined>;
 }
 
-/** For the card with the id `card()` gives, undefined while there is none. `notSent` tells the person of a failed send, and why. */
-export function useCardAnswer(card: () => string | undefined, notSent: (error: unknown) => void): CardAnswer {
+/** For the card with the id `card()` gives, none while there is none: a card that comes into another one's place goes by both ids. `notSent` tells the person of a failed send, and why. */
+export function useCardAnswer(card: () => string | null | undefined, notSent: (error: unknown) => void): CardAnswer {
   const seen = ref(false);
   const sending = ref(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
   watch(card, (id) => {
     clearTimeout(timer);
     seen.value = false;
-    if (id !== undefined) timer = setTimeout(() => { seen.value = true; }, SEEN_AFTER_MS);
+    if (id) timer = setTimeout(() => { seen.value = true; }, SEEN_AFTER_MS);
   }, { immediate: true, flush: "sync" });
   onScopeDispose(() => clearTimeout(timer));
 

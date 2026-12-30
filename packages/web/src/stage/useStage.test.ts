@@ -55,6 +55,7 @@ function replyTo({ method, params }: Sent): unknown {
   if (method === "session.list") return made.map(session);
   if (method === "session.get") return { session: session(String(params!["sessionId"])), transcript: [], totalMessages: 0, serverNow: Date.now() };
   if (method === "chat.cancel") return { cancelled: true, known: true };
+  if (method.endsWith(".respond")) return { ok: true };
   return method === "chat.send" ? { accepted: true } : {};
 }
 
@@ -179,6 +180,23 @@ describe("a message", () => {
       expect(readFileSync(new URL(`../pages/${page}.vue`, import.meta.url), "utf8"), page).toContain('@click="resend(message.id)"');
     }
   });
+});
+
+it("takes no answer for the question that stood below an approval in the moment that one is answered", async () => {
+  const { gateway, stage, pass, type } = await open();
+  type("Schick dem Chor die Einladung"); await pass(1_000);
+  const turn = { requestId: asked.find(({ method }) => method === "chat.send")!.params!["requestId"], sessionId: gateway.currentSessionId };
+  socket.push({ type: "agent.approval_needed", data: { ...turn, approvalId: "a1", toolName: "mail_send_draft", args: { to: "chor" } } });
+  socket.push({ type: "agent.input_needed", data: { ...turn, inputId: "q1", question: "Welcher Raum?", choices: ["Saal", "Foyer"] } });
+  await pass(1_000);
+  expect([stage.approvalReady.value, stage.questionReady.value]).toEqual([true, true]);
+  await Promise.all([stage.approve(true), pass(200)]);
+  // The question has moved up, and here comes the second click of a double click.
+  await Promise.all([stage.answerQuestion("Saal"), pass(200)]);
+  expect([gateway.pendingApproval, gateway.pendingInputRequest?.inputId, asked.some(({ method }) => method === "input.respond")]).toEqual([null, "q1", false]);
+  await pass(400);
+  await Promise.all([stage.answerQuestion("Saal"), pass(200)]);
+  expect(asked.filter(({ method }) => method.endsWith(".respond")).map(({ params }) => params)).toEqual([{ approvalId: "a1", approved: true }, { inputId: "q1", answer: "Saal" }]);
 });
 
 it("says what becomes of words for the running turn until that is over, and of words that did not get there until the next ones", async () => {

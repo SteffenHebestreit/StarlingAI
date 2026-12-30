@@ -22,6 +22,10 @@ export const questionsOf = ({ waitsForMe, sessionUserInputs }: { waitsForMe: rea
 export const matterOf = ({ id, createdAt, source }: Pick<BrowserNotificationItem, "id" | "createdAt" | "source">): string | undefined =>
   (source === "server" ? `${id} ${createdAt}` : id.startsWith(PROMPT) ? id : undefined);
 
+/** The toasts of the dashboard. An approval whose card is on the page is no toast as well: it lay on the card, on a small screen on the very words that are to be judged. */
+export const toastsBeside = (items: readonly BrowserNotificationItem[], { chatOnScreen, pendingApprovals }: { chatOnScreen: boolean; pendingApprovals: ReadonlyArray<{ approvalId: string }> }): BrowserNotificationItem[] =>
+  items.filter(({ id }) => !(chatOnScreen && pendingApprovals.some(({ approvalId }) => id === PROMPT + approvalId)));
+
 /** As many toasts as are not below the edge of a small screen. */
 const TOASTS_IN_VIEW = 5;
 /** What stands on a page of the dashboard (App.vue): its toasts, and the cards of the chat while that is on the screen. A bare page has neither. */

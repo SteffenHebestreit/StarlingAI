@@ -548,32 +548,31 @@
     </Transition>
     </Teleport>
 
-    <!-- It makes room for what the turn waits for, and comes back once that is answered: it lay on the card and hid what was asked. -->
     <Teleport to="body">
     <Transition name="approval">
-      <div v-if="gateway.pendingIntervention && !gateway.pendingApproval && !gateway.pendingInputRequest"
+      <div v-if="intervention"
            role="alert" aria-live="assertive"
            class="intervention-banner rounded-2xl overflow-hidden"
-           :class="gateway.pendingIntervention.severity === 'error' ? 'border border-red-500/45' : 'border border-amber-500/45'"
+           :class="intervention.severity === 'error' ? 'border border-red-500/45' : 'border border-amber-500/45'"
            style="background: rgba(18,14,28,0.97); box-shadow: 0 0 24px rgba(245,158,11,0.16);">
         <div class="px-5 py-4">
           <div class="flex items-center justify-between gap-3 mb-2">
             <div>
               <div class="text-xs font-semibold tracking-widest uppercase text-amber-300">{{ chatText.operatorAction(uiLanguage) }}</div>
-              <div class="mt-1 text-sm text-gray-100">{{ gateway.pendingIntervention.summary }}</div>
+              <div class="mt-1 text-sm text-gray-100">{{ intervention.summary }}</div>
             </div>
             <button @click="gateway.dismissIntervention()"
                     class="rounded-full border border-white/10 px-2 py-0.5 text-[11px] text-gray-400 transition hover:border-white/20 hover:text-gray-200">
               {{ chatText.dismiss(uiLanguage) }}
             </button>
           </div>
-          <p class="text-sm text-gray-300 mb-3">{{ gateway.pendingIntervention.detail }}</p>
+          <p class="text-sm text-gray-300 mb-3">{{ intervention.detail }}</p>
           <div class="flex flex-wrap gap-3">
             <button
-              v-for="action in gateway.pendingIntervention.actions"
+              v-for="action in intervention.actions"
               :key="action.kind"
               @click="handleInterventionAction(action)"
-              :disabled="action.kind === 'stop_turn' && !gateway.isLoading"
+              :disabled="!interventionReady || (action.kind === 'stop_turn' && !gateway.isLoading)"
               class="btn-ghost px-4 py-2 rounded-xl text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {{ action.label }}
@@ -3512,7 +3511,11 @@ function tellNotSent(error: unknown): void {
   });
 }
 const { ready: approvalReady, answer: answerApproval } = useCardAnswer(() => gateway.pendingApproval?.approvalId, tellNotSent);
-const { ready: questionReady, answer: answerQuestion } = useCardAnswer(() => gateway.pendingInputRequest?.inputId, tellNotSent);
+// The approval's card lies on the question's, which is under the hand once that is answered.
+const { ready: questionReady, answer: answerQuestion } = useCardAnswer(() => gateway.pendingInputRequest && `${gateway.pendingInputRequest.inputId} ${gateway.pendingApproval?.approvalId}`, tellNotSent);
+/** The notice makes room for what the turn waits for, whose card it hid, and takes that one's place once it is answered. */
+const intervention = computed(() => (gateway.pendingApproval || gateway.pendingInputRequest ? null : gateway.pendingIntervention));
+const { ready: interventionReady } = useCardAnswer(() => intervention.value?.summary, tellNotSent);
 
 // The cards are on this page: elsewhere in the dashboard, what waits is said in the corner.
 onMounted(() => { gateway.chatOnScreen = true; });

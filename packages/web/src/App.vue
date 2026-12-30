@@ -383,7 +383,7 @@
       :style="toastStackStyle"
     >
       <section
-        v-for="item in notifications.items"
+        v-for="item in toasts"
         :key="item.id"
         class="pointer-events-auto overflow-hidden rounded-2xl border bg-gray-950/92 shadow-[0_18px_50px_rgba(0,0,0,0.45)] backdrop-blur-xl"
         :class="notificationCardClass(item.level)"
@@ -522,7 +522,7 @@ import { extensionNavEntries, extensionShellComponents } from "@/extensions/regi
 import ExtensionShellHost from "@/extensions/ExtensionShellHost";
 import { useModelPresetStore } from "@/stores/modelPreset";
 import { useNotificationStore, type BrowserNotificationItem, type NotificationLevel } from "@/stores/notifications";
-import { onDashboard, useToldHere } from "@/companion/told";
+import { onDashboard, toastsBeside, useToldHere } from "@/companion/told";
 import LoginModal from "@/components/LoginModal.vue";
 import { readSsoReturn } from "@/composables/ssoReturn";
 import { loginModalState } from "@/composables/loginModal";
@@ -982,7 +982,8 @@ function notificationDotClass(level: NotificationLevel): string {
   }
 }
 
-const { takeDown } = useToldHere(() => onDashboard(notifications.items, gateway, bareLayout.value));
+const toasts = computed(() => toastsBeside(notifications.items, gateway));
+const { takeDown } = useToldHere(() => onDashboard(toasts.value, gateway, bareLayout.value));
 
 /** A toast's own button: the toast goes, and its action runs. */
 function runNotificationAction(item: BrowserNotificationItem): void {

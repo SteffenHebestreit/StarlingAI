@@ -73,9 +73,21 @@ describe("a card that asks", () => {
     expect(chat.match(/gateway\.respondInput\(/g)).toHaveLength(1);
     expect(chat).toMatch(/answerQuestion\(\(\) => gateway\.respondInput\(/);
     // A refused answer is worded as one, not as a lost connection to try again over.
-    expect(chat.match(/useCardAnswer\([^;]*, tellNotSent\);/g)).toHaveLength(2);
+    expect(chat.match(/useCardAnswer\([^;]*, tellNotSent\);/g)).toHaveLength(3);
     expect(chat).toMatch(/function tellNotSent\(error: unknown\): void \{\s*const noAccess = forbiddenReason\(/);
   });
+});
+
+it("keeps the second click of a double click also from what was under the card, and moves into its place", () => {
+  const [chat, stage] = ["../pages/Chat.vue", "../stage/useStage.ts"].map((file) => readFileSync(new URL(file, import.meta.url), "utf8"));
+  // The question under an approval: once that is answered it is as new as if it had just been asked.
+  for (const page of [chat, stage]) {
+    expect(page).toContain("useCardAnswer(() => gateway.pendingInputRequest && `${gateway.pendingInputRequest.inputId} ${gateway.pendingApproval?.approvalId}`, tellNotSent)");
+  }
+  // "Stop this run" stood where "Approve" had been.
+  expect(chat).toContain("computed(() => (gateway.pendingApproval || gateway.pendingInputRequest ? null : gateway.pendingIntervention))");
+  expect(chat).toContain("useCardAnswer(() => intervention.value?.summary, tellNotSent)");
+  expect(chat).toMatch(/v-for="action in intervention\.actions"[^>]*:disabled="!interventionReady \|\| /);
 });
 
 describe("what is typed as an answer", () => {

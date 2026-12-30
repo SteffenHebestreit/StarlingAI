@@ -97,7 +97,8 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
     note.value = noAccess === null ? chatText.answerNotSentHint(lang) : chatText.noAccess(lang, noAccess);
   }
   const { ready: approvalReady, answer: giveApproval } = useCardAnswer(() => gateway.pendingApproval?.approvalId, tellNotSent);
-  const { ready: questionReady, answer: giveAnswer } = useCardAnswer(() => gateway.pendingInputRequest?.inputId, tellNotSent);
+  // The approval's card stands above the question's, which moves up once that is answered.
+  const { ready: questionReady, answer: giveAnswer } = useCardAnswer(() => gateway.pendingInputRequest && `${gateway.pendingInputRequest.inputId} ${gateway.pendingApproval?.approvalId}`, tellNotSent);
   async function approve(approved: boolean): Promise<void> {
     const approval = gateway.pendingApproval;
     if (!approval) return;

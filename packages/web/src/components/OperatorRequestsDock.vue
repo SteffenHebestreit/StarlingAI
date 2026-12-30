@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { useOperatorRequestsStore, type PendingApproval, type PendingLongRunning } from "../stores/operatorRequests";
 import { useBrowserStore } from "../stores/browser";
+import { useCardAnswer } from "../composables/cardAnswer";
 import { useEscapeToClose } from "../composables/useEscapeToClose";
 import ApprovalArgs from "./ApprovalArgs.vue";
 import BrowserSessionPanel from "./BrowserSessionPanel.vue";
@@ -36,6 +37,9 @@ const visible = computed(() =>
   || browserSessions.value.length > 0
   || longRunningCount.value > 0,
 );
+
+// What was answered goes at once, and the next one stands under the same hand. So does the lowest one when the pill opens.
+const { ready } = useCardAnswer(() => open.value && [...requests.approvals, ...requests.longRunning].map(({ id }) => id).join() || undefined, () => {});
 
 // A paused long-running run is also urgent — the operator's answer is on the
 // critical path of the sub-agent. Pop the dock open the moment one shows up.
@@ -129,8 +133,8 @@ function longRunningSummary(r: PendingLongRunning): string {
             <span v-if="requests.respondError(a.id)" class="approval-error" role="alert">{{ requests.respondError(a.id) }}</span>
           </div>
           <div class="approval-actions">
-            <button type="button" class="btn-grad dock-btn" :disabled="requests.isResponding(a.id)" @click="requests.respond(a.id, true)">Approve</button>
-            <button type="button" class="btn-ghost dock-btn dock-btn--refuse" :disabled="requests.isResponding(a.id)" @click="requests.respond(a.id, false)">Deny</button>
+            <button type="button" class="btn-grad dock-btn" :disabled="!ready || requests.isResponding(a.id)" @click="requests.respond(a.id, true)">Approve</button>
+            <button type="button" class="btn-ghost dock-btn dock-btn--refuse" :disabled="!ready || requests.isResponding(a.id)" @click="requests.respond(a.id, false)">Deny</button>
           </div>
         </div>
       </div>
@@ -144,9 +148,9 @@ function longRunningSummary(r: PendingLongRunning): string {
             <span class="lrg-reason">{{ r.reason }}</span>
           </div>
           <div class="lrg-actions">
-            <button type="button" class="btn-grad dock-btn" :disabled="requests.isResponding(r.id)" @click="requests.respondLongRunning(r.id, 'continue')">+5 min</button>
-            <button type="button" class="btn-ghost dock-btn dock-btn--caution" :disabled="requests.isResponding(r.id)" @click="requests.respondLongRunning(r.id, 'unbounded')">Run unbounded</button>
-            <button type="button" class="btn-ghost dock-btn dock-btn--refuse" :disabled="requests.isResponding(r.id)" @click="requests.respondLongRunning(r.id, 'stop')">Stop now</button>
+            <button type="button" class="btn-grad dock-btn" :disabled="!ready || requests.isResponding(r.id)" @click="requests.respondLongRunning(r.id, 'continue')">+5 min</button>
+            <button type="button" class="btn-ghost dock-btn dock-btn--caution" :disabled="!ready || requests.isResponding(r.id)" @click="requests.respondLongRunning(r.id, 'unbounded')">Run unbounded</button>
+            <button type="button" class="btn-ghost dock-btn dock-btn--refuse" :disabled="!ready || requests.isResponding(r.id)" @click="requests.respondLongRunning(r.id, 'stop')">Stop now</button>
           </div>
         </div>
       </div>
