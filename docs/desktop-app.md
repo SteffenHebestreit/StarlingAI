@@ -66,7 +66,7 @@ Switch on **Call it by voice** in the app's settings, or **Listen for "Hey Starl
 
 **It can be mistaken**, when a television says something that sounds like it, for example. Your StarlingAI therefore looks at the first words after a call. What is clearly meant for somebody else starts nothing.
 
-**How readily it answers** is up to you. This is how "Hey Starling" did with artificial voices it had never heard, and with 163 hours of people who talk or read:
+**How readily it answers** is up to you. This is how "Hey Starling" did with artificial voices it had not been trained with, and with 163 hours of people who talk or read:
 
 | How readily it answers | Heard in a quiet room | Heard with a kitchen, music or other voices around | Called by mistake, while people talk |
 |---|---|---|---|
@@ -76,7 +76,7 @@ Switch on **Call it by voice** in the app's settings, or **Listen for "Hey Starl
 
 Your own voice, your microphone and your room may do better or worse.
 
-**Another word** is typed in, and works at once. It is missed much more often, because nobody has practised it: an English phrase of three or four syllables does best, a German one is often not heard.
+**Another word** is typed in and works at once, in German or English. Nobody has practised it, so it is missed more often. At *In between*, German words were heard 86 times out of 100 and English ones 76 times, and they called the figure by mistake about once in two hours of talk. Some do much better and some much worse, so try yours. Three to five syllables work best.
 
 **It pauses** until you have signed in, while you talk with the assistant, and while the screen is locked; on Ubuntu's usual desktop a blank screen counts as locked. Locking the screen also ends a talk, in the figure and in the app's window: whoever sits there next need not be you, so the assistant neither listens nor speaks until it is unlocked. *Do not disturb* does not switch it off: whoever calls it wants it to come.
 
