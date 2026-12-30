@@ -4,7 +4,7 @@
  * chat's. The page at /stage lays it out over a window (pages/Stage.vue), the one at /companion as single
  * items on the person's desktop (pages/Companion.vue).
  */
-import { computed, onMounted, onUnmounted, ref, watch, type Ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch, type Ref } from "vue";
 import { sanitizeAssistantMessageContent } from "@/composables/assistantContent";
 import { useAnswerDraft, useCardAnswer } from "@/composables/cardAnswer";
 import { browserLanguage, chatText } from "@/composables/chatText";
@@ -124,7 +124,9 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
 
   // ── What the person says ────────────────────────────────────────────────────
   const draft = ref("");
-  const note = ref("");
+  const told = ref("");
+  /** What became of their words; of their Stop, for as long as that waits for the connection. */
+  const note = computed({ get: () => (gateway.stopUnheard ? chatText.stopWaits(lang) : told.value), set: (words: string) => { told.value = words; } });
   function addToDraft(text: string): void {
     draft.value = [draft.value.trim(), text.trim()].filter(Boolean).join(" ");
   }
@@ -133,11 +135,26 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
   function putBack(words: string): void {
     if (!draft.value.trim()) draft.value = words;
   }
+  /** The message on its way, from the Enter on: where there is no conversation yet, one is made for it before its turn begins. */
+  const onItsWay = shallowRef<Promise<boolean>>();
+  const sending = computed(() => onItsWay.value !== undefined);
   /** Sends words as an ordinary message, or into the running turn. False when they did not get there. */
-  async function send(words: string): Promise<boolean> {
+  function send(words: string): Promise<boolean> {
+    const sent = deliver(words, onItsWay.value);
+    onItsWay.value = sent;
+    void sent.finally(() => { if (onItsWay.value === sent) onItsWay.value = undefined; });
+    return sent;
+  }
+  async function deliver(words: string, before: Promise<boolean> | undefined): Promise<boolean> {
     note.value = "";
     onSend();
     const spoken = voice.spokenMark(words);
+    // While a conversation is being made for the one before, these words would get there first, or have one of their own.
+    if (!gateway.isLoading && before && !await before) {
+      // That one is back in the field, and they belong to it.
+      addToDraft(words);
+      return false;
+    }
     try {
       if (!gateway.isLoading) {
         await gateway.sendMessage(words, undefined, undefined, undefined, { spoken });
@@ -156,6 +173,11 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
       putBack(words);
       return false;
     }
+  }
+  /** Once more, what no turn has read. */
+  async function resend(id: string): Promise<void> {
+    onSend();
+    await gateway.resendSteer(id);
   }
   async function submit(): Promise<void> {
     const words = draft.value.trim();
@@ -203,7 +225,7 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
   return {
     gateway, voice, lang, now, needsSignIn, scene, caption, said, unread, work, screenId,
     waitsForPerson, left, approvalReady, approve, questionReady, answerText, answerQuestion, imageSettings,
-    draft, note, send, submit, sendDraft, stopping, stop, startAnew,
+    draft, note, sending, send, resend, submit, sendDraft, stopping, stop, startAnew,
     talking, phase, activity, canTalk, lookForSpeech, voiceNotice, approvalBySpeech, voiceLabel, figure,
   };
 }

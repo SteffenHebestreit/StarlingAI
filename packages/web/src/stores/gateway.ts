@@ -5,6 +5,7 @@ import { forbiddenReason } from "@/composables/rpcErrors";
 import { readAllowedRpcMethods, rpcMethodAllowed } from "@/composables/rpcAccess";
 import { turnModelTotals } from "@/composables/turnPerf";
 import { browserLanguage, chatText } from "@/composables/chatText";
+import { holderOf } from "@/companion/keptNews";
 import { defineStore } from "pinia";
 import { ref, computed, shallowRef, watch } from "vue";
 import { useStorage } from "@vueuse/core";
@@ -1069,6 +1070,10 @@ export const useGatewayStore = defineStore("gateway", () => {
   // The turn the user asked to stop. Its own final status can still arrive as "blocked", and
   // what it never read must not then go out as though it had ended on its own.
   let stoppedRequestId: string | null = null;
+  // The turn whose Stop nobody could be told of. It goes on until somebody can (tellStop).
+  const unheardStop = ref<string | null>(null);
+  /** The turn on screen is to be stopped as soon as the connection is back. */
+  const stopUnheard = computed(() => unheardStop.value !== null && unheardStop.value === pendingRequestId.value);
   // The newest turn this page sent that the server accepted (chat.send's reply).
   let acceptedRequestId: string | null = null;
   // The turn whose final status endUnlessReplaced lands, once a read said nothing replaced it.
@@ -3320,7 +3325,9 @@ export const useGatewayStore = defineStore("gateway", () => {
   // signed out there, the connection of this one ends as well: it would look alive while each of its requests is refused.
   // With the next sign-in, wherever that happens, it goes on.
   let signInGone = false;
-  watch(token, (signedIn) => {
+  watch(token, (signedIn, before) => {
+    // What is still to be stopped was the wish of whoever has gone.
+    if (holderOf(signedIn) !== holderOf(before)) unheardStop.value = null;
     const wasGone = signInGone;
     signInGone = !signedIn;
     if (signedIn) {
@@ -3413,6 +3420,7 @@ export const useGatewayStore = defineStore("gateway", () => {
       auditLine = null;
       notePendingTurnActivity();
       startHeartbeat();
+      if (unheardStop.value) void tellStop(unheardStop.value);
       const data = msg["data"] as Record<string, unknown>;
       sessions.value = (data["sessions"] as GatewaySession[]) ?? [];
       takeOverPrompts(data, Date.now());
@@ -3971,8 +3979,23 @@ export const useGatewayStore = defineStore("gateway", () => {
       void recoverPendingTurn();
       return;
     }
-    // Surface cancellation locally even if RPC failed
+    // Nobody could be asked. It goes on there, and is not said to have ended here.
+    if (stopped === undefined) {
+      unheardStop.value = rid;
+      checkConnection();
+      return;
+    }
     failPendingTurn("Turn cancelled by user.", false, [], true);
+  }
+
+  /** A Stop that waited for the connection, by the turn's own id only: one for its session would hit whatever runs there by now. */
+  async function tellStop(requestId: string): Promise<void> {
+    const reply = await rpc("chat.cancel", { requestId }).catch(() => undefined) as { known?: unknown } | undefined;
+    // Lost again, it waits for the next one.
+    if (!reply || unheardStop.value !== requestId) return;
+    unheardStop.value = null;
+    // It has ended with that, or before. Of a turn the gateway does not know, the read says what became of it.
+    if (reply.known === true && pendingTurnRecovery.value?.requestId === requestId) pendingTurnRecovery.value.stopped = true;
   }
 
   /** Stop whatever turn runs on a session. True when one was running, undefined when the request failed. */
@@ -5184,6 +5207,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     previewUserInputCandidate,
     dismissIntervention,
     cancelTurn,
+    stopUnheard,
     archiveSession,
     deleteSession,
     getSwarmRuns,

@@ -426,7 +426,8 @@ export function withResumedStep<T extends SegmentMessage>(messages: T[], request
  *
  * `leftovers` is the server's own list. A message still queued that is NOT on it is left as it
  * is: its request is still out, and its reply decides. On `undelivered` every message the turn
- * still had queued or held goes too, since nothing further can read it.
+ * still had queued goes too, since nothing further can read it, and every held one, an earlier
+ * turn's as well: it was to go out after this turn, and now nothing sends it.
  */
 export function markUnread<T extends SegmentMessage>(
   messages: T[],
@@ -440,7 +441,7 @@ export function markUnread<T extends SegmentMessage>(
     const steer = message.steer;
     if (!steer || steer.state === "consumed") return message;
     const listed = leftoverIds.has(steer.clientId);
-    const unreadHere = state === "undelivered" && message.requestId === requestId && (steer.state === "queued" || steer.state === "held");
+    const unreadHere = state === "undelivered" && (steer.state === "held" || (steer.state === "queued" && message.requestId === requestId));
     return listed || unreadHere ? { ...message, steer: unreadMark(steer.clientId, state, options.error) } : message;
   });
   // Sent from another tab, never read: this tab has no bubble for it yet.

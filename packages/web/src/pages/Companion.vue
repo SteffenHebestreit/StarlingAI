@@ -64,7 +64,7 @@
         </div>
         <p v-for="message in unread" :key="message.id" class="cp-note" data-solid>
           {{ stageText.unread(lang) }}{{ message.content }}
-          <button type="button" class="st-link" @click="gateway.resendSteer(message.id)">{{ chatText.resend(lang) }}</button>
+          <button type="button" class="st-link" @click="resend(message.id)">{{ chatText.resend(lang) }}</button>
         </p>
         <p v-if="note || voiceNotice" class="cp-note" role="status" data-solid>{{ note || voiceNotice }}</p>
       </div>
@@ -125,7 +125,7 @@ const {
   gateway, voice, lang, scene, unread, left, approvalReady, approve, questionReady, answerText, answerQuestion, draft, note, sendDraft, stopping, stop,
   talking, canTalk, voiceNotice, approvalBySpeech, voiceLabel, figure,
   here, over, side, news, newsShown, composing, inTalk, surfaces, words, finalWords, offline, tools,
-  touch, pointed, putAwayNow, call, submit, changeDraft, openWindow, dismiss, nextNews, run, open,
+  touch, pointed, putAwayNow, call, submit, resend, changeDraft, openWindow, dismiss, nextNews, run, open,
 } = useCompanion({ bridge, focusField: () => field.value?.focus() });
 
 // ── The figure ──────────────────────────────────────────────────────────────

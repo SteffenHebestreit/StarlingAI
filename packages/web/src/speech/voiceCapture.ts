@@ -54,7 +54,7 @@ export interface UtteranceEvents {
 export interface VoiceCaptureEvents extends UtteranceEvents {
   /** The microphone's level, 0..1, about twenty times a second. */
   onLevel?(level: number): void;
-  /** The microphone was unplugged, or the browser no longer allows it: from now on it hears only silence. */
+  /** The microphone was unplugged, or the browser no longer allows it. Without this a recording ends there, with what was heard. */
   onLost?(): void;
 }
 
@@ -406,6 +406,9 @@ function release(stream: MediaStream): void {
   for (const track of stream.getTracks()) track.stop();
 }
 
+/** The contexts that have the part which reads the microphone. */
+const loaded = new WeakSet<AudioContext>();
+
 /** The microphone, read through the page's AudioContext into an UtteranceRecorder. */
 export class VoiceCapture {
   private stream: MediaStream | null = null;
@@ -439,7 +442,12 @@ export class VoiceCapture {
     const opening = {};
     this.opening = opening;
     if (ctx.state === "suspended") await ctx.resume().catch(() => undefined);
-    await ctx.audioWorklet.addModule(workletUrl);
+    // Once is enough. In Safari the microphone counts as asked for by the click only when nothing is loaded in between,
+    // and otherwise one "no" by mistake holds until the page is loaded anew.
+    if (!loaded.has(ctx)) {
+      await ctx.audioWorklet.addModule(workletUrl);
+      loaded.add(ctx);
+    }
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
@@ -449,7 +457,12 @@ export class VoiceCapture {
     }
     this.stream = stream;
     desktopBridge()?.microphone(true);
-    for (const track of stream.getTracks()) track.onended = () => { if (this.stream === stream) this.events.onLost?.(); };
+    for (const track of stream.getTracks()) track.onended = () => {
+      if (this.stream !== stream) return;
+      // From here on Firefox gives no sound at all, not even silence: no pause would ever end the recording.
+      if (this.events.onLost) this.events.onLost();
+      else this.finish();
+    };
     const { soundBefore } = this.options;
     this.held = soundBefore ? [] : null;
     this.known = 0;

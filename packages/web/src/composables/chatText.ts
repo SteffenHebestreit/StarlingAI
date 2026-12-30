@@ -460,6 +460,9 @@ export const chatText = {
   // The gateway refused the caller's role ("Forbidden: chat.send requires role operator"): an
   // access matter, not an error to retry. `reason` is the gateway's words after "Forbidden:".
   noAccess: (l: TurnLanguage, reason: string) => pick(l, `No access — ${reason}`, `Kein Zugriff — ${reason}`),
+  stopWaits: (l: TurnLanguage) => pick(l,
+    "The turn is stopped as soon as the connection is back. Until then it goes on.",
+    "Die Aufgabe wird gestoppt, sobald die Verbindung wieder da ist. Bis dahin läuft sie weiter."),
   couldNotStop: (l: TurnLanguage, reason: string) => pick(l,
     `Couldn't stop the turn — ${reason}`,
     `Die Aufgabe ließ sich nicht stoppen — ${reason}`),

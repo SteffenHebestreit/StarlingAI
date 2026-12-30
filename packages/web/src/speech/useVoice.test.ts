@@ -722,6 +722,10 @@ describe("lines about the work", () => {
     await t.pass(1_000);
     expect(world.heard).toEqual(["Das ist nicht angekommen."]);
     expect(world.clip?.text).toBe("Das ist nicht angekommen.");
+    // Nor is it said after that: it is one matter.
+    world.clip!.end();
+    await t.pass(1_000);
+    expect(world.heard).toEqual(["Das ist nicht angekommen.", "Warum, steht auf dem Bildschirm."]);
   });
 
   it("give way to the word that the turn has failed", async () => {
@@ -1618,6 +1622,24 @@ describe("called by its wake word", () => {
       summary("Morgen trocken, dann windig.");
       await t.pass(5_000);
       expect([world.heard, t.voice.busy.value]).toEqual([TOLD, false]);
+    });
+
+    it("to the end, also when the turn ends meanwhile, and only then reads its answer, unless they stop that", async () => {
+      for (const stopped of [false, true]) {
+        const t = await beingTold();
+        await t.answer(PROSE);
+        await t.pass(1_000);
+        expect([world.clip?.text, world.heard]).toEqual([TOLD[0], [TOLD[0]]]);
+        if (stopped) {
+          t.gateway.transcribeAudio = async (audio) => ({ text: await audio.text(), language: "de" });
+          t.gateway.kind = "stop";
+          await t.say("Stopp");
+        } else world.clip!.end();
+        await t.pass(1_000);
+        expect(world.heard.join(" ")).toBe(stopped ? TOLD[0] : [...TOLD, PROSE].join(" "));
+        expect(t.sent).toEqual([]);
+        world.leave();
+      }
     });
 
     it("but not when they end the talk themselves", async () => {

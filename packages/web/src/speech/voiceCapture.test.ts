@@ -714,6 +714,19 @@ describe("VoiceCapture", () => {
     instance.close();
   });
 
+  it("ends a recording with what was heard when the microphone is taken away, unless somebody is told of that", async () => {
+    for (const onLost of [undefined, vi.fn()]) {
+      const utterances: Array<Utterance | null> = [];
+      const instance = capture({ onUtterance: (utterance) => utterances.push(utterance), ...(onLost ? { onLost } : {}) });
+      await instance.open();
+      instance.record();
+      deliver(nodes.at(-1)!, VOICE, 20);
+      for (const { onended } of tracks) onended!();
+      expect(utterances.map((utterance) => utterance?.speechMs)).toEqual(onLost ? [] : [640]);
+      instance.close();
+    }
+  });
+
   it("wakes the page's context, without which nothing is heard", async () => {
     context.state = "suspended";
     const instance = capture();
@@ -755,11 +768,31 @@ describe("VoiceCapture", () => {
     expect(told).toEqual([true, false]);
   });
 
-  it("does not open the microphone when the part that is to read it is not to be had", async () => {
+  it("does not open the microphone when the part that is to read it is not to be had, and looks for that again the next time", async () => {
+    vi.resetModules();
+    const { VoiceCapture: OfANewPage } = await import("./voiceCapture");
     context.audioWorklet.addModule.mockImplementationOnce(async () => { throw new Error("No such file"); });
-    const instance = capture();
+    const instance = new OfANewPage({ onUtterance: () => undefined }, { endSilenceMs: 1_200 });
     await expect(instance.open()).rejects.toThrow("No such file");
     expect([microphones, instance.isOpen, told]).toEqual([[], false, []]);
+    context.audioWorklet.addModule.mockClear();
+    await instance.open();
+    expect([context.audioWorklet.addModule.mock.calls.length, instance.isOpen]).toEqual([1, true]);
+    instance.close();
+  });
+
+  it("asks for the microphone in the click itself once that part is there: Safari takes no later call for the click's", async () => {
+    const instance = capture();
+    await instance.open();
+    instance.close();
+    context.audioWorklet.addModule.mockClear();
+    const asks = vi.fn(getUserMedia);
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: asks } });
+    const opened = instance.open();
+    expect(asks).toHaveBeenCalledTimes(1);
+    await opened;
+    expect(context.audioWorklet.addModule).not.toHaveBeenCalled();
+    instance.close();
   });
 
   it("tells the desktop app while it is open, which does not listen beside it then", async () => {

@@ -46,7 +46,7 @@
           </p>
           <p v-for="message in unread" :key="message.id" class="st-unread">
             {{ stageText.unread(lang) }}{{ message.content }}
-            <button type="button" class="st-link" :title="chatText.resendTitle(lang)" @click="gateway.resendSteer(message.id)">{{ chatText.resend(lang) }}</button>
+            <button type="button" class="st-link" :title="chatText.resendTitle(lang)" @click="resend(message.id)">{{ chatText.resend(lang) }}</button>
           </p>
         </div>
 
@@ -167,7 +167,7 @@
  * approvals, questions, the work and a computer's screen are drawn here from the turn's own events.
  */
 import { computed, nextTick, ref, watch } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import AvatarCanvas from "@/components/AvatarCanvas.vue";
 import ImageSettingsModal from "@/components/input/ImageSettingsModal.vue";
 import UserInputCard from "@/components/input/UserInputCard.vue";
@@ -189,10 +189,16 @@ import { useAuthStore } from "@/stores/auth";
 import "@/stage/stage.css";
 
 const auth = useAuthStore();
+const route = useRoute();
+const router = useRouter();
 const {
   gateway, voice, lang, needsSignIn, scene, caption, said, unread, work, screenId, waitsForPerson, left, approvalReady, approve, questionReady, answerText, answerQuestion,
-  imageSettings, draft, note, submit, sendDraft, stopping, stop, startAnew, talking, canTalk, voiceNotice, approvalBySpeech, voiceLabel, figure,
-} = useStage({ onSend: () => { focus.value = null; }, goOnWith: String(useRoute().query["session"] ?? "") || undefined });
+  imageSettings, draft, note, resend, submit, sendDraft, stopping, stop, startAnew, talking, canTalk, voiceNotice, approvalBySpeech, voiceLabel, figure,
+} = useStage({ onSend: () => { focus.value = null; }, goOnWith: String(route.query["session"] ?? "") || undefined });
+// Loaded anew, the page goes on with the conversation it was in, which may be another by then than the one that was in its address.
+watch(() => gateway.currentSessionId, (id) => {
+  if (id && id === route.query["session"]) void router.replace({ query: { ...route.query, session: undefined } });
+}, { immediate: true });
 
 // ── What stands where ───────────────────────────────────────────────────────
 const focus = ref<string | null>(null);

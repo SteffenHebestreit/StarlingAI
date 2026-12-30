@@ -273,11 +273,18 @@ export function useVoice(options: UseVoiceOptions) {
     }
   }
 
-  /** Waits for the person to have finished; false when what they said, or anything else, ended this meanwhile. */
+  /**
+   * Waits for the person to have finished, and with an answer until they were told what became of their
+   * words; false when what they said, or anything else, ended this meanwhile.
+   */
   async function floorIsFree(abort: AbortController, hasAnswer: () => boolean): Promise<boolean> {
     const waits = () => !abort.signal.aborted && hasAnswer();
     answerWaiting = waits;
     await talk.whenQuiet();
+    while (telling && waits()) {
+      await telling;
+      await talk.whenQuiet();
+    }
     if (answerWaiting === waits) answerWaiting = () => false;
     return !abort.signal.aborted;
   }
@@ -649,7 +656,7 @@ export function useVoice(options: UseVoiceOptions) {
     stopNarrator();
     const ended = turn;
     turn = null;
-    player.stop("progress");
+    if (!telling) player.stop("progress");
     player.stop("ack");
     if (!ended || ended.sessionId !== gateway.currentSessionId || !readsAloud.value) return;
     const answeredAt = Date.now();

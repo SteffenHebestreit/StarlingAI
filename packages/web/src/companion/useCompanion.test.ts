@@ -32,7 +32,7 @@ function invent({ token = signIn("mira") } = {}) {
   const gateway = reactive({
     waitsForMe: [] as string[], sessionUserInputs: [] as Array<{ inputId: string }>, isLoading: false, token, modelUnreachable: false,
     connected: true, connecting: false, reconnecting: false, authFailed: false, accessDenied: false,
-    messages: [] as Array<{ timestamp: Date }>, currentSessionId: null as string | null,
+    messages: [] as Array<{ timestamp: Date; steer?: { state: "queued" | "held" | "undelivered" | "consumed" } }>, currentSessionId: null as string | null,
     leaveSession: () => { calls.push("leave session"); Object.assign(gateway, { currentSessionId: null, messages: [], isLoading: false, waitsForMe: [] }); },
     switchSession: async (id: string) => { if (id === "gone") throw new Error("gone"); calls.push(`switch ${id}`); gateway.currentSessionId = id; gateway.messages = [{ timestamp: new Date(Date.now() - 3 * CONVERSATION_MS) }]; },
     closeUserInputForm: () => calls.push("close form"), connect: () => calls.push("connect"), disconnect: () => { calls.push("disconnect"); gateway.connected = false; },
@@ -44,7 +44,7 @@ function invent({ token = signIn("mira") } = {}) {
   const scene = ref({ shown: [] as unknown[], standing: [] as string[], fresh: [] as string[], caption: "", more: false, asked: "" });
   const stage = {
     gateway, lang: "de" as const, now: ref(Date.now()), needsSignIn: computed(() => !gateway.token), scene, caption: computed(() => scene.value.caption || "Ich arbeite daran."),
-    imageSettings: ref<unknown>(null), draft: ref(""), startAnew: async () => { calls.push("new"); }, talking, phase: ref("off"), activity: ref<string | null>(null), canTalk: ref(true),
+    imageSettings: ref<unknown>(null), draft: ref(""), note: ref(""), sending: ref(false), voiceNotice: ref(""), startAnew: async () => { calls.push("new"); }, talking, phase: ref("off"), activity: ref<string | null>(null), canTalk: ref(true),
     lookForSpeech: () => { speechAsked += 1; },
     voice: {
       quietTurn: () => calls.push("quiet turn"),
@@ -103,7 +103,16 @@ function invent({ token = signIn("mira") } = {}) {
   const call = async (by: "hand" | "word" = "hand") => { app.called = true; app.tell({ type: "called", ...(by === "hand" ? { by } : { by, word: "Hey Starling" }) }); await app.update(); await settle(); };
   /** Nobody said anything after the wake word, or could have. */
   const nobodyCame = async (cannotHear = false) => { talking.value = false; answered[0]!.inVain({ cannotHear }); await settle(); };
+  /** A message of theirs is on its way, and then its turn runs. */
+  const send = async () => { stage.sending.value = true; world.onSend(); await settle(); };
+  const arrive = async (session = "s1") => { gateway.currentSessionId ??= session; gateway.isLoading = true; stage.sending.value = false; await settle(); };
   const ask = async (session = "s1") => { world.onSend(); gateway.currentSessionId ??= session; gateway.isLoading = true; await settle(); };
+  /** What they add to the turn that runs, and how it fares there. */
+  const add = async (state: "queued" | "undelivered") => {
+    gateway.messages.push({ timestamp: new Date(), steer: { state } }); await settle();
+    const { steer } = gateway.messages.at(-1)!;
+    return async (next: "held" | "undelivered" | "consumed") => { steer!.state = next; await settle(); };
+  };
   const reply = async (words: string) => {
     scene.value = { ...scene.value, caption: words, asked: "?" };
     gateway.messages.push({ timestamp: new Date() });
@@ -116,7 +125,7 @@ function invent({ token = signIn("mira") } = {}) {
   const unread = () => app.told.at(-1)!.unread;
   const ids = (list: ReadonlyArray<{ id: string }>) => list.map(({ id }) => id);
   return {
-    it, stage, gateway, app, calls, pass, call, answered, nobodyCame, ask, reply, turn, news, ofTheGateway, unread, ids,
+    it, stage, gateway, app, calls, pass, call, answered, nobodyCame, send, arrive, ask, add, reply, turn, news, ofTheGateway, unread, ids,
     focused: () => focused, speechAsked: () => speechAsked, known: () => world.known as Known, end: () => { scope.stop(); other.close(); },
   };
 }
@@ -267,6 +276,16 @@ describe("coming and going", () => {
     expect(w.it.here.value).toBe(false);
     await w.call(); w.it.pointed(one); w.it.pointed(other); await w.pass(CALLED_MS + 1_000); w.it.pointed(); await settle();
     expect(w.it.here.value).toBe(false);
+  });
+
+  it("comes back without what it said of itself the last time, but still says why the words in the field were not sent", async () => {
+    await w.call(); w.stage.voiceNotice.value = "Kein Mikrofon."; w.stage.note.value = "Nicht gesendet."; w.stage.draft.value = "Wie wird das Wetter?"; await settle();
+    w.it.putAwayNow(); await settle();
+    expect([w.stage.voiceNotice.value, w.stage.note.value]).toEqual(["", "Nicht gesendet."]);
+    w.stage.draft.value = " "; await settle(); await w.call();
+    expect(w.stage.note.value).toBe("Nicht gesendet.");
+    w.it.putAwayNow(); await settle();
+    expect(w.stage.note.value).toBe("");
   });
 
   it("goes when it is sent away, with a draft or in the middle of a talk, and is touched as before when it is back", async () => {
@@ -450,6 +469,65 @@ describe("the answer", () => {
     expect(w.unread()).toBe(1);
     w.gateway.isLoading = true; await settle();
     expect(w.unread()).toBe(0);
+  });
+});
+
+describe("what they say", () => {
+  it("has its answer told also when the figure was sent away right after the Enter, and no sooner", async () => {
+    await w.call(); await w.send(); w.it.putAwayNow(); await settle();
+    expect([w.it.here.value, world.holding()], "nor is the page loaded anew under it").toEqual([false, true]);
+    await w.arrive(); w.stage.activity.value = "speaking"; await w.pass(60_000);
+    expect(w.it.here.value).toBe(false);
+    w.stage.activity.value = null; await w.reply("Morgen regnet es.");
+    expect([w.it.here.value, w.it.words.value]).toEqual([true, "Morgen regnet es."]);
+  });
+
+  it("and did not get there, it comes back to say, for a while; the next turn of another page is not theirs for that", async () => {
+    await w.call(); await w.send(); w.it.putAwayNow(); await settle();
+    w.stage.note.value = "Nicht gesendet."; w.stage.draft.value = "Wie wird das Wetter?"; w.stage.sending.value = false; await settle();
+    expect([w.it.here.value, w.stage.note.value, w.unread()]).toEqual([true, "Nicht gesendet.", 0]);
+    w.stage.draft.value = ""; await w.pass(15_000);
+    expect(w.it.here.value).toBe(false);
+    w.gateway.isLoading = true; await settle(); await w.reply("Nein.");
+    expect([w.it.here.value, w.unread()]).toEqual([false, 0]);
+  });
+
+  it("into a turn that no longer read it, has a turn of its own, and one answer comes for both", async () => {
+    await w.call(); await w.ask(); const fares = await w.add("queued"); w.it.putAwayNow(); await settle();
+    await fares("held"); await w.reply("Morgen regnet es.");
+    expect(w.it.here.value).toBe(false);
+    w.gateway.messages = [{ timestamp: new Date() }]; w.gateway.isLoading = true; await w.pass(60_000);
+    expect(w.it.here.value).toBe(false);
+    await w.reply("Am Sonntag scheint die Sonne.");
+    expect([w.it.here.value, w.it.words.value]).toEqual([true, "Am Sonntag scheint die Sonne."]);
+  });
+
+  it("into a turn that no longer read it, and did not go out after all, leaves them the answer that came", async () => {
+    await w.call(); await w.ask(); const fares = await w.add("queued"); w.it.putAwayNow(); await settle();
+    await fares("held"); await w.reply("Morgen regnet es.");
+    expect(w.it.here.value).toBe(false);
+    await fares("undelivered");
+    expect([w.it.here.value, w.it.words.value]).toEqual([true, "Morgen regnet es."]);
+  });
+
+  it("and no turn has read yet keeps its conversation here, where alone it stands, whatever the window shows", async () => {
+    await w.call(); await w.turn("Ja."); const fares = await w.add("undelivered");
+    w.it.openWindow(); await settle();
+    expect([w.app.opened, w.it.here.value, w.gateway.currentSessionId]).toEqual([[{ session: "s1" }], false, "s1"]);
+    await w.news("a", { sessionId: "s7", targetPath: "/" }); await w.it.open(w.it.news.value[0]!); await settle();
+    expect([w.app.opened.at(-1), w.gateway.currentSessionId]).toEqual([{ session: "s7" }, "s1"]);
+    await fares("consumed"); w.it.openWindow(); await settle();
+    expect([w.app.opened.at(-1), w.gateway.currentSessionId]).toEqual([{ session: "s1" }, null]);
+  });
+
+  it("is told here also when they go to the window while it is still on its way, or call the figure once more", async () => {
+    await w.call(); await w.send(); w.it.openWindow(); await settle();
+    expect([w.app.opened, w.it.here.value]).toEqual([[{}], false]);
+    // The conversation is made, and the message not in it yet.
+    w.gateway.currentSessionId = "s1"; await w.call(); w.it.openWindow(); await settle();
+    expect([w.app.opened.at(-1), w.calls.includes("leave session")]).toEqual([{ session: "s1" }, false]);
+    await w.arrive(); await w.reply("Morgen regnet es.");
+    expect([w.it.here.value, w.it.words.value]).toEqual([true, "Morgen regnet es."]);
   });
 });
 
@@ -911,6 +989,20 @@ describe("news", () => {
     expect([w.it.here.value, w.gateway.currentSessionId], "what was talked about here is still here").toEqual([false, "s7"]);
     await w.news("c", { sessionId: "gone", targetPath: "/" }); await w.it.open(w.it.news.value[0]!);
     expect(w.app.opened).toEqual([{ path: "/jobs" }, { path: "/" }]);
+  });
+
+  it("opened in the window, do not take along the one that moves up into their place", async () => {
+    const [job, gone, other] = [{}, { sessionId: "gone", targetPath: "/" }, { sessionId: "s7", targetPath: "/" }];
+    for (const [where, opened] of [[job, { path: "/jobs" }], [gone, { path: "/" }], [other, { session: "s7" }]] as const) {
+      load();
+      if (where === other) { await w.call(); await w.ask(); }
+      await w.app.update({ quiet: true, called: false });
+      for (const id of ["eins", "zwei", "drei", "vier"]) await w.news(id, where);
+      await w.app.update({ quiet: false });
+      expect(w.ids(w.it.newsShown.value)).toEqual(["vier", "drei", "zwei"]);
+      await w.it.open(w.it.newsShown.value[0]!); await settle();
+      expect([w.app.opened, w.it.here.value, w.ids(w.it.news.value), w.unread()]).toEqual([[opened], false, ["eins"], 1]);
+    }
   });
 
   it("opened while a turn runs, leave the figure to its question", async () => {

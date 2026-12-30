@@ -55,11 +55,13 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   /** They know that it is there: only then does it speak and listen. */
   const inSight = computed(() => sight.value === "shown" || sight.value === "aside");
   const stage = useStage({ beginAtOnce: false, heard: inSight, onSend: () => { begunHere.value = true; saidAt.value = Date.now(); noteSeen(); } });
-  const { gateway, voice, lang, now, needsSignIn, scene, caption, imageSettings, draft, startAnew, talking, phase, activity, canTalk, lookForSpeech } = stage;
+  const { gateway, voice, lang, now, needsSignIn, scene, caption, imageSettings, draft, note, sending, startAnew, talking, phase, activity, canTalk, lookForSpeech, voiceNotice } = stage;
 
   // ── Coming and going ────────────────────────────────────────────────────────
   /** A turn runs that was asked for here. One that another page began in this conversation is that page's to tell. */
   const begunHere = ref(false);
+  /** One matter, from the Enter to the answer: words on their way, the turn, and what was added to it and goes out as the next one. */
+  const underWay = computed(() => sending.value || gateway.isLoading || gateway.messages.some(({ steer }) => steer?.state === "held"));
   const turns = ref(0);
   /** Until its answer is here, too: a turn often ends together with the last thing it was there for. */
   const running = ref(false);
@@ -144,7 +146,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   watch(draft, () => { typedAt.value = Date.now(); });
   // What it says of its work meanwhile asks for no answer, and is no phase of the talk: it does not keep the microphone open.
   watch([talking, phase], () => { talkedAt.value = Date.now(); });
-  watch(() => gateway.isLoading, (loading) => {
+  watch(underWay, (loading) => {
     running.value = loading;
     if (loading) {
       turns.value += 1;
@@ -223,7 +225,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   // ── The conversation ────────────────────────────────────────────────────────
   const lastWord = computed(() => Math.max(readAt.value, gateway.messages.at(-1)?.timestamp.getTime() ?? 0));
   /** What was said last still belongs to now, is still to be read, or waits for an answer. */
-  const goesOn = computed(() => gateway.isLoading || waiting.value.length > 0 || !answer.value.seen || lastWord.value > now.value - CONVERSATION_MS);
+  const goesOn = computed(() => underWay.value || waiting.value.length > 0 || !answer.value.seen || lastWord.value > now.value - CONVERSATION_MS);
   /** The conversation is on show, and not only a piece of news. */
   const inTalk = computed(() => goesOn.value && (composing.value || talking.value || begunHere.value || !answer.value.seen));
   /** Only what belongs to the last answer: what was shown before it stands in the window, where there is room. */
@@ -251,15 +253,21 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     focusField();
   }
 
+  /** Words of theirs that no turn has read yet are on this page and nowhere else. */
+  const unheard = computed(() => sending.value || gateway.messages.some(({ steer }) => steer && steer.state !== "consumed"));
   /** The window goes on with the conversation. Held in two places, it would be read out in both. */
   function openWindow(): void {
     const session = gateway.currentSessionId;
+    if (unheard.value) {
+      openBeside(session ? { session } : {});
+      return;
+    }
     bridge?.open(session && goesOn.value ? { session } : {});
     putAwayNow();
     begunHere.value = false;
     gateway.leaveSession();
   }
-  /** The window shows something else, and the conversation stays here. */
+  /** The window shows something, and the conversation stays here. */
   function openBeside(where: { session?: string; path?: string }): void {
     bridge?.open(where);
     putAwayNow();
@@ -373,14 +381,15 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   }
   /** What it is about: a conversation goes on right here, everything else has a page of its own in the window. */
   async function open(item: BrowserNotificationItem): Promise<void> {
-    drop(item);
     const session = item.targetPath === "/" ? item.sessionId : undefined;
-    // For another conversation this one would be left, with the answer that is still to come.
-    if (session && running.value && begunHere.value) openBeside({ session });
+    // For another conversation this one would be left, with the answer that is still to come, or with words that are nowhere else.
+    if (session && ((running.value && begunHere.value) || unheard.value)) openBeside({ session });
     else if (session && await gateway.switchSession(session).then(() => true, () => false)) {
       // However long ago its last word was: they want to go on with it.
       [begunHere.value, composing.value, touchedAt.value, readAt.value] = [true, true, Date.now(), Date.now()];
     } else openBeside({ path: item.targetPath || "/" });
+    // Last of all: the next piece of news moves up into its place, and nobody has seen that one.
+    drop(item);
   }
 
   // ── Read or not ─────────────────────────────────────────────────────────────
@@ -439,6 +448,9 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     composing.value = false;
     calledFor.value = undefined;
     begunHere.value &&= running.value;
+    // What it said of itself was for this time. Why words were not sent stays with them in the field.
+    voiceNotice.value = "";
+    if (!draft.value.trim()) note.value = "";
   }, { immediate: true });
 
   /** It would lose something with a new version of this page. */

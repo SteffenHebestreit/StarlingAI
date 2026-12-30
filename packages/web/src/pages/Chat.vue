@@ -539,6 +539,8 @@
               {{ stoppingTurn ? chatText.stopping(uiLanguage) : chatText.stop(uiLanguage) }}
             </button>
           </div>
+          <!-- So is the bay's line that says what became of it. -->
+          <p v-if="gateway.stopUnheard" class="mt-3 text-xs text-red-300">{{ chatText.stopWaits(uiLanguage) }}</p>
         </div>
       </div>
     </Transition>
@@ -795,11 +797,11 @@
             rows="3"
           />
           <div
-            v-if="steeringNote"
+            v-if="composerNote.text"
             class="chat-composer__steering-note"
-            :class="steeringNoteTone === 'error' ? 'chat-composer__steering-note--error' : ''"
-            :role="steeringNoteTone === 'error' ? 'alert' : 'status'"
-          >{{ steeringNote }}</div>
+            :class="composerNote.tone === 'error' ? 'chat-composer__steering-note--error' : ''"
+            :role="composerNote.tone === 'error' ? 'alert' : 'status'"
+          >{{ composerNote.text }}</div>
         </div>
 
         <!-- The options: a row of chips in the bay, or — on a window with the room — nodes on
@@ -1516,6 +1518,10 @@ function showSteeringNote(text: string, tone: "ok" | "error" = "ok"): void {
     steeringNoteTimer = null;
   }, tone === "error" ? 15_000 : 6000);
 }
+/** A Stop that waits for the connection is said for as long as it waits. */
+const composerNote = computed(() => (gateway.stopUnheard
+  ? { text: chatText.stopWaits(uiLanguage), tone: "error" }
+  : { text: steeringNote.value, tone: steeringNoteTone.value }));
 const sessionIdCopied = ref(false); // transient "Copied!" feedback for the session-id click-to-copy
 
 /** Copy the full current session id to the clipboard (clicking the shortened id). */

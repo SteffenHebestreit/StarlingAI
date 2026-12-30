@@ -222,6 +222,24 @@ describe("a message the turn never read", () => {
     shell.stop();
   });
 
+  it("is offered to be sent again when another message got ahead of it and that turn is stopped: nothing sends it by itself then", async () => {
+    const { gateway, socket, requestId } = await startTurn();
+    await gateway.steerRunningTurn("Only the strongest one.");
+    await settle();
+    socket.push({ type: "status", data: {
+      status: "ok", requestId, response: "The standard shelf holds 80 kg.",
+      unconsumedSteering: [{ id: String(steerBodies[0]?.["clientMessageId"]), text: "Only the strongest one." }],
+    } });
+    void gateway.sendMessage("And in white?");
+    await settle();
+    const states = () => gateway.messages.flatMap(({ steer }) => (steer ? [steer.state] : []));
+    expect(states()).toEqual(["held"]);
+    void gateway.cancelTurn();
+    await settle();
+    expect(states()).toEqual(["undelivered"]);
+    expect(socket.sent.filter((frame) => frame.method === "chat.send").map((frame) => frame.params?.["message"])).toEqual(["Which shelf holds the most weight?", "And in white?"]);
+  });
+
   it("carries what the person had heard of the answer they talked over", async () => {
     const { gateway, socket } = await startTurn();
     await gateway.sendMessage("And in white?", undefined, undefined, undefined, { spoken: { spoken: true, heardReply: "The standard shelf holds" } });

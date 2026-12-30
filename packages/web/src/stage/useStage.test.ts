@@ -1,0 +1,196 @@
+import { readFileSync } from "node:fs";
+import { createPinia, setActivePinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { effectScope, nextTick, ref } from "vue";
+
+/** What becomes of what is typed on the stage or into the figure, with the real store and an invented gateway: its socket, and its web address. */
+vi.mock("vue", async (original) => ({ ...await original<typeof import("vue")>(), onMounted: (run: () => void) => run(), onUnmounted: () => {}, onBeforeUnmount: () => {} }));
+vi.mock("@/speech/useVoice", () => ({ useVoice: () => ({ conversation: ref(false), phase: ref("off"), activity: ref(null), notice: ref(""), approvalBySpeech: ref(false), spokenMark: () => undefined, stopSpeaking: () => {} }) }));
+const { useStage } = await import("./useStage");
+const { useGatewayStore } = await import("@/stores/gateway");
+
+type Sent = { id: string; method: string; params?: Record<string, unknown> };
+/** How long the gateway takes for an answer, what it refuses, and whether it can be reached at all. */
+let takes = 50;
+let refuses: string[] = [];
+let online = true;
+/** The conversations it has made. */
+let made: string[] = [];
+let asked: Sent[] = [];
+let socket: Socket;
+class Socket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  readyState = Socket.CONNECTING;
+  onopen: (() => void) | null = null;
+  onclose: ((event: { code: number }) => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  constructor() {
+    socket = this;
+    queueMicrotask(() => {
+      if (!online) {
+        this.drop();
+        return;
+      }
+      this.readyState = Socket.OPEN;
+      this.onopen?.();
+      this.push({ type: "hello-ok", data: { sessions: made.map(session), openPrompts: [], serverNow: Date.now() } });
+    });
+  }
+  send(raw: string) {
+    const frame = JSON.parse(raw) as Sent;
+    asked.push(frame);
+    setTimeout(() => {
+      this.push({ type: "rpc.response", id: frame.id, ...(refuses.includes(frame.method) ? { ok: false, error: "The disk is full" } : { ok: true, payload: replyTo(frame) }) });
+    }, takes);
+  }
+  push(message: unknown) { if (this.readyState === Socket.OPEN) this.onmessage?.({ data: JSON.stringify(message) }); }
+  close() { this.readyState = 3; }
+  /** The network goes. */
+  drop() { this.readyState = 3; this.onclose?.({ code: 1006 }); }
+}
+const session = (id: string) => ({ id, channel: "webchat", createdAt: "", updatedAt: "", turns: 1, messageCount: 1 });
+function replyTo({ method, params }: Sent): unknown {
+  if (method === "session.create") { made.push(`invented-${made.length + 1}`); return { sessionId: made.at(-1) }; }
+  if (method === "session.list") return made.map(session);
+  if (method === "session.get") return { session: session(String(params!["sessionId"])), transcript: [], totalMessages: 0, serverNow: Date.now() };
+  if (method === "chat.cancel") return { cancelled: true, known: true };
+  return method === "chat.send" ? { accepted: true } : {};
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: 1_800_000_000_000 });
+  setActivePinia(createPinia());
+  [takes, refuses, online, made, asked] = [50, [], true, [], []];
+  const target = { addEventListener: () => undefined, removeEventListener: () => undefined, visibilityState: "visible" };
+  const answered = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const fetch = async (url: string, init?: { body?: string }) => {
+    if (!online) throw new TypeError("Failed to fetch");
+    if (!String(url).endsWith("/steer")) return answered(502, {});
+    await new Promise((resolve) => { setTimeout(resolve, takes); });
+    return refuses.includes("steer") ? answered(502, { error: "Bad gateway" }) : answered(200, { steered: true, active: true, id: (JSON.parse(init!.body!) as { clientMessageId: string }).clientMessageId });
+  };
+  vi.stubGlobal("document", target);
+  vi.stubGlobal("window", { setTimeout, clearTimeout, setInterval, clearInterval, fetch, location: { protocol: "http:", host: "gw.invalid", origin: "http://gw.invalid" }, ...target });
+  vi.stubGlobal("fetch", fetch);
+  const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+  vi.stubGlobal("localStorage", storage);
+  vi.stubGlobal("sessionStorage", storage);
+  vi.stubGlobal("navigator", { language: "de" });
+  vi.stubGlobal("WebSocket", Socket);
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+});
+const scope = { stop: () => {} };
+afterEach(() => { scope.stop(); useGatewayStore().disconnect(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+async function open() {
+  const gateway = useGatewayStore();
+  Object.assign(gateway, { token: "t0k", wsUrl: "ws://gw.invalid/ws" });
+  const lives = effectScope();
+  scope.stop = () => lives.stop();
+  const onSend = vi.fn();
+  const stage = lives.run(() => useStage({ beginAtOnce: false, onSend }))!;
+  gateway.connect();
+  const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await nextTick(); };
+  await pass(1_000);
+  return {
+    gateway, stage, onSend, pass,
+    /** Typed, and Enter. */
+    type: (words: string) => { stage.draft.value = words; void stage.submit(); },
+    /** Whatever runs is stopped, and the next message begins a turn. */
+    stop: async () => { void stage.stop(); await pass(1_000); },
+    /** What the gateway was asked to begin, in this order. */
+    begun: () => asked.filter(({ method }) => method === "session.create" || method === "chat.send").map(({ params }) => params!["message"] ?? "a conversation"),
+    onPage: () => gateway.messages.filter(({ role }) => role === "user").map(({ content, steer }) => (steer ? `${content} (${steer.state})` : content)),
+  };
+}
+
+describe("a message", () => {
+  it("is on its way from the Enter until the gateway has it, or it is back in the field", async () => {
+    const { stage, pass, type, stop, onSend } = await open();
+    expect(stage.sending.value).toBe(false);
+    for (const refused of [[], ["chat.send"]]) {
+      refuses = refused;
+      type("Wie wird das Wetter?");
+      expect([stage.sending.value, onSend.mock.calls.length]).toEqual([true, 1]);
+      await pass(40);
+      expect(stage.sending.value).toBe(true);
+      await pass(1_000);
+      expect([stage.sending.value, stage.draft.value]).toEqual([false, refused.length > 0 ? "Wie wird das Wetter?" : ""]);
+      onSend.mockClear();
+      await stop();
+    }
+  });
+
+  it("typed while a conversation is being made for the one before goes into it, after that one", async () => {
+    // The conversation is there after a tenth of a second, and the first message goes into it after another.
+    for (const ms of [20, 120]) {
+      const { stage, pass, type, begun, onPage } = await open();
+      takes = 100;
+      type("Wie wird das Wetter?");
+      await pass(ms);
+      type("Morgen, meine ich.");
+      await pass(250 - ms);
+      expect([begun(), onPage()]).toEqual([["a conversation", "Wie wird das Wetter?"], ["Wie wird das Wetter?"]]);
+      await pass(100);
+      expect([onPage(), stage.sending.value], "the first is there, and the second on its way").toEqual([["Wie wird das Wetter?", "Morgen, meine ich. (queued)"], true]);
+      await pass(1_000);
+      expect([begun(), made.length, stage.sending.value]).toEqual([["a conversation", "Wie wird das Wetter?"], 1, false]);
+      scope.stop(); useGatewayStore().disconnect(); setActivePinia(createPinia()); [made, asked] = [[], []];
+    }
+  });
+
+  it("goes back into the field with the one before when that one did not get there", async () => {
+    const { stage, pass, type, begun } = await open();
+    refuses = ["session.create"];
+    type("Wie wird das Wetter?");
+    await pass(20);
+    type("Morgen, meine ich.");
+    await pass(1_000);
+    expect([stage.draft.value, begun(), stage.sending.value]).toEqual(["Wie wird das Wetter? Morgen, meine ich.", ["a conversation"], false]);
+    expect(stage.note.value).toContain("The disk is full");
+    refuses = [];
+    void stage.submit(); await pass(1_000);
+    expect(begun().slice(1)).toEqual(["a conversation", "Wie wird das Wetter? Morgen, meine ich."]);
+  });
+
+  it("typed into a turn stands there at once, however long the gateway takes for the one that began it", async () => {
+    const { pass, type, stop, onPage } = await open();
+    type("Hallo"); await pass(1_000);
+    await stop();
+    takes = 5_000;
+    type("Wie wird das Wetter?");
+    await pass(20);
+    type("Morgen, meine ich.");
+    await pass(20);
+    expect(onPage().slice(-2)).toEqual(["Wie wird das Wetter?", "Morgen, meine ich. (queued)"]);
+  });
+
+  it("that no turn has read is told of like any other when it is sent once more", async () => {
+    const { gateway, stage, pass, type, onPage, onSend } = await open();
+    type("Wie wird das Wetter?"); await pass(1_000);
+    refuses = ["steer"];
+    type("Morgen, meine ich."); await pass(1_000);
+    expect(onPage().at(-1)).toBe("Morgen, meine ich. (undelivered)");
+    refuses = []; onSend.mockClear();
+    await Promise.all([stage.resend(gateway.messages.find(({ steer }) => steer)!.id), pass(1_000)]);
+    expect([onPage().at(-1), onSend.mock.calls.length]).toEqual(["Morgen, meine ich. (queued)", 1]);
+    for (const page of ["Stage", "Companion"]) {
+      expect(readFileSync(new URL(`../pages/${page}.vue`, import.meta.url), "utf8"), page).toContain('@click="resend(message.id)"');
+    }
+  });
+});
+
+it("says of a Stop that nobody could be told of that it waits for the connection, for as long as it does, and then what it said before", async () => {
+  const { gateway, stage, pass, type } = await open();
+  type("Räum das Archiv auf"); await pass(1_000);
+  stage.note.value = "Ist notiert.";
+  online = false;
+  socket.drop();
+  await pass(10);
+  await stage.stop();
+  expect([stage.note.value, stage.stopping.value, gateway.isLoading]).toEqual(["Die Aufgabe wird gestoppt, sobald die Verbindung wieder da ist. Bis dahin läuft sie weiter.", false, true]);
+  online = true;
+  await pass(60_000);
+  expect([stage.note.value, gateway.isLoading, asked.filter(({ method }) => method === "chat.cancel").length]).toEqual(["Ist notiert.", false, 1]);
+});
