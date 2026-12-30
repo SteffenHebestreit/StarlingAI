@@ -65,6 +65,8 @@ export interface DesktopBridge {
   needsYou(): void;
   /** This page has the microphone open: the app does not listen for its wake word beside it. */
   microphone(open: boolean): void;
+  /** The screen is locked, or no longer. */
+  onLocked(listener: (locked: boolean) => void): void;
   companion?: CompanionBridge;
 }
 

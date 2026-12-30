@@ -79,6 +79,11 @@ export class Companion {
     this.goneMs = goneMs;
   }
 
+  /** Where its window is, or would be if it came now. @returns {Area} */
+  get place() {
+    return this.#visible ? this.#bounds : this.#standAt(this.kept()).bounds;
+  }
+
   /** What waits for the person while the figure is not there. */
   get unread() {
     return this.#state?.unread ?? 0;
@@ -198,9 +203,14 @@ export class Companion {
   }
 
   /** @param {Point | undefined} figure */
-  #stand(figure) {
+  #standAt(figure) {
     const zoom = this.face.zoom();
-    const { bounds, side } = standAt(this.areaAt(figure && middleOf(figure, zoom)), figure, zoom);
+    return standAt(this.areaAt(figure && middleOf(figure, zoom)), figure, zoom);
+  }
+
+  /** @param {Point | undefined} figure */
+  #stand(figure) {
+    const { bounds, side } = this.#standAt(figure);
     this.#bounds = bounds;
     this.#side = side;
     this.face.place(bounds);

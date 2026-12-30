@@ -318,6 +318,8 @@ export class VoiceConversation {
   private lastMessage: { text: string; endedAt: number; takenAt: number } | null = null;
   /** The wake word that began this talk. */
   private wakeWord: string | null = null;
+  /** Somebody has said something to the assistant in it. */
+  private spokenTo = false;
   /** Nobody has said anything to the assistant since then. `over`: they had their time, which ended at `until`. */
   private call: { until: number; over: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
   /** From start() to stop(): what the microphone of an earlier one still reports is nobody's. */
@@ -350,6 +352,11 @@ export class VoiceConversation {
     return this.hearing || this.pending > 1;
   }
 
+  /** It was called by voice, and nobody has said anything to it by now. */
+  get calledInVain(): boolean {
+    return this.wakeWord !== null && !this.spokenTo;
+  }
+
   /** Resolves once the person has nothing under way (at once when they have not), or the conversation ended. */
   whenQuiet(): Promise<void> {
     if (!this.active || !this.userHasFloor) return Promise.resolve();
@@ -364,6 +371,8 @@ export class VoiceConversation {
     if (this.microphone) return false;
     const session = {};
     this.session = session;
+    this.wakeWord = wakeWord ?? null;
+    this.spokenTo = false;
     const microphone = this.ports.openMicrophone({
       onSpeechStart: () => { if (this.session === session) this.speechStarted(); },
       onPause: (snapshot) => { if (this.session === session) this.speechPaused(snapshot); },
@@ -382,10 +391,7 @@ export class VoiceConversation {
       microphone.close();
       return false;
     }
-    if (wakeWord) {
-      this.wakeWord = wakeWord;
-      this.waitForThem();
-    }
+    if (wakeWord) this.waitForThem();
     microphone.listen();
     this.sync();
     return true;
@@ -663,11 +669,18 @@ export class VoiceConversation {
     return wasSaid(said, utterance.speechMs) ? said : null;
   }
 
+  /** What they say, without the wake word before it. Later on in the talk one of a single word may as well be a part of that: "Computer kaufen". */
+  private withoutTheCall(words: string): string {
+    if (this.wakeWord === null) return words;
+    const rest = withoutCall(words, this.wakeWord);
+    return rest && this.spokenTo && !/\s/.test(this.wakeWord) ? words : rest;
+  }
+
   /** Does what the words ask for. Whatever does not silence the held voice lets it go on afterwards. */
   private async act({ text: words, language, confidence }: Transcript, said: Said, signal: AbortSignal): Promise<void> {
     const { voice, turn } = this.ports;
     const { overlap, endedAt, speechEndedAt, prompt } = said;
-    const text = this.wakeWord === null ? words : withoutCall(words, this.wakeWord);
+    const text = this.withoutTheCall(words);
     if (!text) {
       // Only called, or called once more: it listens already.
       if (this.call) this.waitForThem();
@@ -680,6 +693,7 @@ export class VoiceConversation {
       if (signal.aborted || meaning === "backchannel") return;
     }
     this.endCall();
+    this.spokenTo = true;
     const heard = overlap?.heard ?? "";
     const context: SubmitContext = {
       ...(language ? { language } : {}),

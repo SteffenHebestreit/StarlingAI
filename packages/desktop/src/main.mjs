@@ -57,7 +57,7 @@ import { Bar, CompanionWindow, guardSession, MainWindow, SettingsWindow } from "
  * @property {boolean} companionPossible
  * @property {boolean} quiet
  * @property {boolean} callKey whether the key that calls it can be had here
- * @property {{ on: boolean, word: string, sensitivity: string, state: import("./wakeword.mjs").WakeState, heardAt?: number }} wake the word that calls it
+ * @property {{ on: boolean, word: string, sensitivity: string, state: import("./wakeword.mjs").WakeState, called?: { at: number, inVain: boolean } }} wake the word that calls it
  * @property {boolean} [autostart] missing where it cannot be set
  * @property {import("./log.mjs").Entry[]} log
  */
@@ -159,7 +159,7 @@ function start({ settings, log, treatedAsSecure }) {
   guardSession(gatewaySession, {
     gateway: () => settings.values.gateway,
     figureTells: () => companionOn() && companion.signedIn === true,
-    inSight: (contents) => !companionWindow.shows(contents) || companion.inSight,
+    inSight: (contents) => !lockedScreen.now && (!companionWindow.shows(contents) || companion.inSight),
   });
 
   const mainWindow = new MainWindow({
@@ -182,10 +182,12 @@ function start({ settings, log, treatedAsSecure }) {
       }
     },
   });
+  /** @type {SettingsWindow} */
   const settingsWindow = new SettingsWindow({
     title: say("settingsTitle"),
     onClosed: () => { if (!quitting && !mainWindow.isOpen() && !goesOn()) app.quit(); },
     onPlace: () => companion.update(),
+    figureAt: () => (figureOn() ? companion.place : undefined),
   });
   const bar = new Bar({ display: () => display.display() });
   const aside = new Aside(() => mainWindow.asideOn(display.display().id));
@@ -216,6 +218,7 @@ function start({ settings, log, treatedAsSecure }) {
     onChange: () => {
       companion.update();
       wakeWord.update();
+      mainWindow.tellLocked(lockedScreen.now);
       refresh();
     },
   });
@@ -223,13 +226,12 @@ function start({ settings, log, treatedAsSecure }) {
     wakeWord.update();
     refresh();
   });
-  const ear = new Ear({ onBroken: () => void wakeWord.told({ type: "state", state: "failed" }) });
+  const ear = new Ear({ onEvent: (event) => void wakeWord.told(event) });
   const wakeWord = new WakeWord({
     ear, values: () => settings.values,
-    possible: figureOn, signedIn: () => companion.signedIn === true, talking: () => microphones.inUse, locked: () => lockedScreen.now,
+    possible: figureOn, signedIn: () => companion.signedIn, inSight: () => companion.inSight, talking: () => microphones.inUse, locked: () => lockedScreen.now,
     call: (word) => companion.call({ word }), onState: refresh,
   });
-  ipcMain.on("ear", (event, what) => { if (ear.is(event.sender)) void wakeWord.told(what); });
   const signInNotice = new SignInNotice({
     notNow: () => mainWindow.inFront() || settings.values.quiet === true,
     tell: () => {
@@ -473,7 +475,7 @@ function start({ settings, log, treatedAsSecure }) {
       ],
       display: reason === "displayMissing" ? values.displayId ?? 0 : display.display().id,
       companion: values.companion !== false && figure !== "impossible", companionPossible: figure !== "impossible", quiet: values.quiet === true, callKey,
-      wake: { on: wakeWord.on, word: wakeWord.word, sensitivity: values.wakeSensitivity ?? "middle", state: wakeWord.state, heardAt: wakeWord.heardAt },
+      wake: { on: wakeWord.on, word: wakeWord.word, sensitivity: values.wakeSensitivity ?? "middle", state: wakeWord.state, called: wakeWord.called },
       ...(starts ? { autostart: starts.on() } : {}),
       log: log.last(60),
     };

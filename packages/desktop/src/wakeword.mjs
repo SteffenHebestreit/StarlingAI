@@ -14,8 +14,9 @@
  * @typedef {{ type: "ready" } | { type: "state", state: EarState } | { type: "called" }} EarEvent
  * @typedef {{ listen: boolean, word: string, sensitivity: number }} Order
  *
- * signedOut, talking, locked: it does not listen now, and for this reason.
- * @typedef {EarState | "signedOut" | "talking" | "locked"} WakeState
+ * away, signedOut, talking, locked: it does not listen now, and for this reason. away: the page of the assistant's
+ * is not there, so nobody knows whether somebody is signed in.
+ * @typedef {EarState | "away" | "signedOut" | "talking" | "locked"} WakeState
  *
  * @typedef {object} EarPage the page without a window that does it
  * @property {() => void} open anew, when it is open
@@ -43,25 +44,31 @@ export class WakeWord {
   #open = false;
   /** @type {EarState} */ #ear = "off";
   /** @type {string | undefined} */ #ordered;
-  /** The page it has called has yet to fetch the sound. Till then it listens on, beside the microphone of that page. @type {NodeJS.Timeout | undefined} */ #owed;
-  /** When it was called last. @type {number | undefined} */ heardAt;
+  /**
+   * The page it has called has yet to fetch the sound. Till then it listens on, beside the microphone of that page.
+   * came: the assistant has been in sight since. taken: the sound is on its way there.
+   * @type {{ over: NodeJS.Timeout, came: boolean, taken: boolean } | undefined}
+   */ #owed;
+  /** The last call. inVain: the assistant could not come. @type {{ at: number, inVain: boolean } | undefined} */ called;
 
   /**
    * @param {object} parts
    * @param {EarPage} parts.ear
    * @param {() => Values} parts.values
    * @param {() => boolean} parts.possible there is a figure here that could come
-   * @param {() => boolean} parts.signedIn
+   * @param {() => boolean | undefined} parts.signedIn undefined while nobody can tell
+   * @param {() => boolean} parts.inSight the assistant is there, or the bar that says what it works on
    * @param {() => boolean} parts.talking a page of the assistant's has the microphone already
    * @param {() => boolean} parts.locked
    * @param {(word: string) => Promise<boolean>} parts.call false: it cannot come
    * @param {() => void} parts.onState
    */
-  constructor({ ear, values, possible, signedIn, talking, locked, call, onState }) {
+  constructor({ ear, values, possible, signedIn, inSight, talking, locked, call, onState }) {
     this.ear = ear;
     this.values = values;
     this.possible = possible;
     this.signedIn = signedIn;
+    this.inSight = inSight;
     this.talking = talking;
     this.locked = locked;
     this.call = call;
@@ -81,15 +88,19 @@ export class WakeWord {
     return this.#open ? this.#why() ?? this.#ear : "off";
   }
 
-  /** Why it does not listen now. @returns {"signedOut" | "talking" | "locked" | undefined} */
+  /** Why it does not listen now. @returns {"away" | "signedOut" | "talking" | "locked" | undefined} */
   #why() {
-    if (!this.signedIn()) return "signedOut";
+    const signedIn = this.signedIn();
+    if (!signedIn) return signedIn === undefined ? "away" : "signedOut";
     if (this.locked()) return "locked";
     return this.talking() && !this.#owed ? "talking" : undefined;
   }
 
   /** Something it depends on has changed. */
   update() {
+    // It came, and was sent away again: its page fetches nothing any more, and the next call is a new one.
+    if (this.#owed && this.inSight()) this.#owed.came = true;
+    else if (this.#owed?.came) this.#nothingOwed();
     const open = this.on && this.possible();
     if (open !== this.#open) {
       this.#open = open;
@@ -115,9 +126,13 @@ export class WakeWord {
     this.ear.tell(order);
   }
 
-  #forget() {
-    clearTimeout(this.#owed);
+  #nothingOwed() {
+    clearTimeout(this.#owed?.over);
     this.#owed = undefined;
+  }
+
+  #forget() {
+    this.#nothingOwed();
     this.#ordered = undefined;
     this.#ear = "off";
   }
@@ -131,26 +146,29 @@ export class WakeWord {
     } else if (event.type === "state") this.#ear = event.state;
     // Said once more before anybody came, or while it was already being told not to listen.
     else if (this.#open && !this.#owed && this.#why() === undefined) {
-      this.heardAt = Date.now();
-      this.#owed = setTimeout(() => this.#fetched(), FETCHED_MS);
+      this.called = { at: Date.now(), inVain: false };
+      this.#owed = { over: setTimeout(() => this.#fetched(), FETCHED_MS), came: this.inSight(), taken: false };
       this.onState();
-      if (!(await this.call(this.word))) this.#fetched();
-      return;
+      if (await this.call(this.word)) return;
+      this.called.inVain = true;
+      this.#fetched();
     }
     this.onState();
   }
 
   #fetched() {
-    clearTimeout(this.#owed);
-    this.#owed = undefined;
+    this.#nothingOwed();
     this.update();
   }
 
   /** The sound from the wake word on, once, for the page it has called. @returns {Promise<Heard | null>} */
   async heard() {
-    if (!this.#owed) return null;
+    const owed = this.#owed;
+    if (!owed || owed.taken) return null;
+    owed.taken = true;
     const sound = await this.ear.heard();
-    this.#fetched();
+    // It may have been called again meanwhile.
+    if (this.#owed === owed) this.#fetched();
     return sound;
   }
 }

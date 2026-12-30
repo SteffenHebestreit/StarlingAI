@@ -78,7 +78,7 @@ Your own voice, your microphone and your room may do better or worse.
 
 **Another word** is typed in, and works at once. It is missed much more often, because nobody has practised it: an English phrase of three or four syllables does best, a German one is often not heard.
 
-**It pauses** until you have signed in, while you talk with the assistant, and while the screen is locked; on Ubuntu's usual desktop a blank screen counts as locked. *Do not disturb* does not switch it off: whoever calls it wants it to come.
+**It pauses** until you have signed in, while you talk with the assistant, and while the screen is locked; on Ubuntu's usual desktop a blank screen counts as locked. Locking the screen also ends a talk, in the figure and in the app's window: whoever sits there next need not be you, so the assistant neither listens nor speaks until it is unlocked. *Do not disturb* does not switch it off: whoever calls it wants it to come.
 
 **The microphone stays open** for this, and the system shows that. A Bluetooth headset then stays in its telephone sound, in which music sounds poor, and Windows may no longer go to sleep by itself until the screen is locked. It takes less than a tenth of one processor core.
 

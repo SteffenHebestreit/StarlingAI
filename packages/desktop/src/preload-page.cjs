@@ -36,6 +36,8 @@ if (gateway && location.origin === gateway) {
     needsYou: () => { void ipcRenderer.invoke("page", "needsYou"); },
     /** @param {boolean} open */
     microphone: (open) => { void ipcRenderer.invoke("page", "microphone", open); },
+    /** @param {(locked: boolean) => void} listener */
+    onLocked: (listener) => { ipcRenderer.on("locked", (_event, locked) => listener(locked)); },
     ...(process.argv.includes("--companion") ? { companion } : {}),
   });
 }

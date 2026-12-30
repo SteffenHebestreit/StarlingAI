@@ -161,8 +161,8 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   watch(() => gateway.currentSessionId, () => { answer.value = noAnswer(); });
 
   // ── Called ──────────────────────────────────────────────────────────────────
-  /** @param word the wake word, when it was not called by hand */
-  function call(word?: string): void {
+  /** By hand, or by the wake word. */
+  function call({ word }: { word?: string } = {}): void {
     const away = [...putAway];
     putAway.clear();
     if (!goesOn.value && gateway.currentSessionId) gateway.leaveSession();
@@ -198,10 +198,11 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
       sendAway();
     } else if (word !== undefined && inSight.value && gateway.connected && canTalk.value) {
       calledFor.value = undefined;
-      await voice.answerCall({ word, sound: () => bridge!.heard(), inVain: () => {
+      await voice.answerCall({ word, sound: () => bridge!.heard(), inVain: ({ noMicrophone }) => {
         // It goes again when nobody was there who called, unless somebody has clicked on it meanwhile.
         if (touchedAt.value > at) return;
-        touchedAt.value = 0;
+        // That it cannot hear them is still to be said.
+        if (!noMicrophone) touchedAt.value = 0;
         sendAway();
       } });
     }
@@ -434,7 +435,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
 
   const side = ref<"left" | "right">("right");
   bridge?.onEvent((event) => {
-    if (event.type === "called") call(event.by === "word" ? event.word : undefined);
+    if (event.type === "called") call(event.by === "word" ? { word: event.word } : {});
     else if (event.type === "side") side.value = event.side;
     else if (event.type === "sight") {
       sight.value = event.sight;

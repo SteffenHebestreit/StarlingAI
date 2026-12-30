@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HeardSound } from "@/desktop/bridge";
 import { voice } from "./sound.fixture";
 import { UtteranceRecorder, VoiceCapture, frameLength, type SpeechSnapshot, type Utterance, type VoiceCaptureOptions } from "./voiceCapture";
@@ -852,14 +852,22 @@ describe("VoiceCapture", () => {
       expect(await levelsIn(utterances[0]!)).toEqual([[WORD, 0.7], [REQUEST, 0.6], [LIVE, 0.19]]);
     });
 
+    /** Whether this recording is a part of what was to be heard in the room, with nothing missing and nothing there twice. */
+    async function isPartOf(room: Float32Array, utterance: Utterance): Promise<boolean> {
+      const recorded = await samplesOf(utterance);
+      return [...room.keys()].some((start) => recorded.every((sample, index) => Math.abs(sample / 0x7fff - room[start + index]!) < 0.001));
+    }
+    /** A second of quiet, then they speak for three, and it is quiet again. */
+    const spoken = (rate: number) => Float32Array.from([...voice(1, rate).map((sample) => sample * 0.002), ...voice(3, rate, 1), ...voice(2, rate, 4).map((sample) => sample * 0.002)]);
+
     it.each([
       ["as fast as the other one", 0],
       ["a third of a second behind it, as on a busy computer", -0.35],
+      ["a whole second behind it", -0.99],
       ["a little before it", 0.08],
     ])("goes on exactly where the other one ends, %s", async (_how, before) => {
       const rate = context.sampleRate;
-      // The room: a second of quiet, and then they speak for three.
-      const room = Float32Array.from([...voice(1, rate).map((sample) => sample * 0.002), ...voice(3, rate, 1), ...voice(2, rate, 4).map((sample) => sample * 0.002)]);
+      const room = spoken(rate);
       const [asked, heardAlready] = [2 * rate, enough() * buffer.length];
       let at = asked - heardAlready + Math.round(before * rate);
       const hear = (processor: FakeNode, frames: number) => { for (let index = 0; index < frames; index += 1, at += buffer.length) processor.port.onmessage!({ data: room.slice(at, at + buffer.length) }); };
@@ -873,10 +881,31 @@ describe("VoiceCapture", () => {
       instance.listen();
       hear(nodes[1]!, Math.floor((room.length - at) / buffer.length));
       instance.close();
-      const recorded = await samplesOf(utterances[0]!);
-      const inRoom = (start: number) => recorded.every((sample, index) => Math.abs(sample / 0x7fff - room[start + index]!) < 0.001);
-      expect(recorded.length / rate).toBeGreaterThan(3);
-      expect([...room.keys()].some(inRoom), "nothing is missing, and nothing there twice").toBe(true);
+      expect(utterances[0]!.audio.size / 2 / rate).toBeGreaterThan(3);
+      expect(await isPartOf(room, utterances[0]!)).toBe(true);
+    });
+
+    it.each([
+      ["in the middle of their words, which the browser still damps for it", 3],
+      ["in a quiet moment, right before their first word", 2],
+    ])("has everything they say once when it opens %s", async (_when, at) => {
+      const rate = context.sampleRate;
+      const quiet = new Float32Array(2 * rate);
+      const room = Float32Array.from([...quiet, ...voice(3, rate, 1), ...quiet]);
+      const asked = at * rate;
+      const hear = (from: number, to: number, loud = 1) => { for (let at = from; at + buffer.length <= to; at += buffer.length) nodes[1]!.port.onmessage!({ data: room.slice(at, at + buffer.length).map((sample) => sample * loud) }); };
+      const utterances: Array<Utterance | null> = [];
+      const soundBefore = async (): Promise<HeardSound> => ({ samples: room.slice(0, asked), rate, word: 0.5, clear: true });
+      const instance = capture({ onUtterance: (utterance) => utterances.push(utterance) }, { soundBefore });
+      const open = instance.open();
+      await vi.waitFor(() => { expect(nodes).toHaveLength(2); });
+      hear(asked - enough() * buffer.length, asked, 0);
+      await open;
+      instance.listen();
+      hear(asked, room.length);
+      instance.close();
+      expect(utterances[0]!.audio.size / 2 / rate).toBeGreaterThan(3);
+      expect(await isPartOf(room, utterances[0]!)).toBe(true);
     });
 
     it("closed while it was still behind the other one, it leaves out nothing the next time", async () => {
@@ -902,8 +931,8 @@ describe("VoiceCapture", () => {
       expect(await levelsIn(utterances[0]!)).toEqual([[LIVE, 0.51]]);
     });
 
-    it("begins nothing with the word itself", async () => {
-      const { instance, processor, utterances, starts } = await opened(async () => sound(16_000, 2.7, [ROOM, 2], [WORD, 0.8], [ROOM, 0.3]), ROOM);
+    it("begins nothing with the word itself, whose end may still be heard when it was recognised", async () => {
+      const { instance, processor, utterances, starts } = await opened(async () => sound(16_000, 2.7, [ROOM, 2], [WORD, 0.79], [ROOM, 0.3]), ROOM);
       deliver(processor, ROOM, 60);
       expect(starts).not.toHaveBeenCalled();
       expect(utterances).toEqual([]);
@@ -911,6 +940,28 @@ describe("VoiceCapture", () => {
       deliver(processor, ROOM, 60);
       instance.close();
       expect(await levelsIn(utterances[0]!)).toEqual([[LIVE, 0.64]]);
+    });
+
+    it("has a single short word that is said in the same breath", async () => {
+      const { instance, processor, utterances } = await opened(async () => sound(16_000, 2.7, [ROOM, 2], [WORD, 0.7], [ROOM, 0.1], [REQUEST, 0.12], [ROOM, 0.3]), ROOM);
+      deliver(processor, ROOM, 60);
+      instance.close();
+      expect(await levelsIn(utterances[0]!)).toEqual([[WORD, 0.7], [REQUEST, 0.12]]);
+    });
+
+    it.each([
+      ["when it comes later", 60, 0],
+      ["after a longer thing they said right away", 0, 20],
+    ])("takes as brief a sound for a knock, as always, %s", async (_when, quiet, said) => {
+      const { instance, processor, utterances, starts } = await opened(async () => sound(16_000, 2.7, [ROOM, 2], [WORD, 0.7], [ROOM, 0.1]), ROOM);
+      deliver(processor, LIVE, said);
+      deliver(processor, ROOM, quiet || 50);
+      const before = starts.mock.calls.length;
+      expect(utterances).toHaveLength(before);
+      deliver(processor, LIVE, 5);
+      deliver(processor, ROOM, 60);
+      instance.close();
+      expect([before, starts.mock.calls.length]).toEqual(said ? [1, 1] : [0, 0]);
     });
 
     it.each([
@@ -925,25 +976,86 @@ describe("VoiceCapture", () => {
       expect(await levelsIn(utterances[0]!)).toEqual([[LIVE, 0.8]]);
     });
 
-    it("does not wait for it for long, nor for a microphone that gives nothing", async () => {
-      vi.useFakeTimers();
-      try {
-        for (const frames of [4, 0]) {
-          nodes.length = 0;
-          const utterances: Array<Utterance | null> = [];
-          const instance = capture({ onUtterance: (utterance) => utterances.push(utterance) }, { soundBefore: () => new Promise(() => undefined) });
-          const open = instance.open();
-          await vi.waitFor(() => { expect(nodes).toHaveLength(2); });
-          deliver(nodes[1]!, LIVE, frames);
-          await vi.advanceTimersByTimeAsync(1_500);
-          await open;
-          instance.listen();
-          deliver(nodes[1]!, LIVE, 10 - frames);
-          deliver(nodes[1]!, ROOM, 60);
-          instance.close();
-          expect(await levelsIn(utterances[0]!)).toEqual([[LIVE, 0.32]]);
-        }
-      } finally { vi.useRealTimers(); }
+    describe("and time goes by", () => {
+      beforeEach(() => { vi.useFakeTimers(); });
+      afterEach(() => { vi.useRealTimers(); });
+      /** Opens a microphone that has heard so many frames by now. */
+      async function opening(soundBefore: () => Promise<HeardSound | null>, frames: number) {
+        nodes.length = 0;
+        const utterances: Array<Utterance | null> = [];
+        const opens = vi.fn();
+        const instance = capture({ onUtterance: (utterance) => utterances.push(utterance) }, { soundBefore });
+        void instance.open().then(opens);
+        await vi.waitFor(() => { expect(nodes).toHaveLength(2); });
+        deliver(nodes[1]!, LIVE, frames);
+        return { instance, opens, utterances };
+      }
+
+      it("does not wait for it for long once it was asked for", async () => {
+        const { instance, opens, utterances } = await opening(() => new Promise(() => undefined), enough());
+        await vi.advanceTimersByTimeAsync(1_499);
+        expect(opens).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(opens).toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+        instance.listen();
+        deliver(nodes[1]!, ROOM, 60);
+        instance.close();
+        expect(await levelsIn(utterances[0]!)).toEqual([[LIVE, 0.51]]);
+      });
+
+      it("has what was said when the browser takes seconds to begin with the microphone", async () => {
+        const soundBefore = vi.fn(async () => called());
+        const { instance, opens, utterances } = await opening(soundBefore, 0);
+        await vi.advanceTimersByTimeAsync(4_900);
+        expect([soundBefore.mock.calls.length, opens.mock.calls.length]).toEqual([0, 0]);
+        deliver(nodes[1]!, LIVE, enough());
+        await vi.waitFor(() => { expect(opens).toHaveBeenCalled(); });
+        instance.listen();
+        deliver(nodes[1]!, LIVE, 10);
+        deliver(nodes[1]!, ROOM, 60);
+        instance.close();
+        expect(await levelsIn(utterances[0]!)).toEqual([[WORD, 0.7], [REQUEST, 0.6], [LIVE, 0.32]]);
+      });
+
+      it("has it even when that takes too long", async () => {
+        const soundBefore = vi.fn(async () => called());
+        const { instance, opens, utterances } = await opening(soundBefore, 0);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect([soundBefore.mock.calls.length, opens.mock.calls.length]).toEqual([1, 1]);
+        instance.listen();
+        deliver(nodes[1]!, LIVE, 10);
+        deliver(nodes[1]!, ROOM, 60);
+        instance.close();
+        expect(await levelsIn(utterances[0]!)).toEqual([[WORD, 0.7], [REQUEST, 0.6], [LIVE, 0.32]]);
+      });
+
+      it("records nothing twice when it has heard too little to tell where the two belong together", async () => {
+        const rate = context.sampleRate;
+        const room = spoken(rate);
+        const asked = 2 * rate;
+        const { instance, opens, utterances } = await opening(async () => ({ samples: room.slice(0, asked), rate, word: 0.5, clear: true }), 0);
+        const hear = (from: number, to: number) => { for (let at = from; at + 512 <= to; at += 512) nodes[1]!.port.onmessage!({ data: room.slice(at, at + 512) }); };
+        const begins = asked - 6 * 512;
+        hear(begins, asked);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(opens).toHaveBeenCalled();
+        instance.listen();
+        hear(asked, room.length);
+        instance.close();
+        vi.useRealTimers();
+        expect(await isPartOf(room, utterances[0]!)).toBe(true);
+      });
+
+      it("closed before it heard anything, it is done, and leaves that sound to the next one", async () => {
+        const soundBefore = vi.fn(async () => called());
+        const { instance, opens } = await opening(soundBefore, 0);
+        instance.close();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(opens).toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(soundBefore).not.toHaveBeenCalled();
+      });
     });
 
     it("asks for it anew each time it is opened, and leaves nothing of one that was closed meanwhile", async () => {

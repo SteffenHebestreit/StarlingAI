@@ -28,10 +28,17 @@ const world = vi.hoisted(() => ({
   permission: null as null | Promise<void>,
   /** Leaves the page. */
   leave: () => undefined as void,
+  /** Locks the screen, or unlocks it. */
+  lock: (_locked: boolean) => undefined as void,
   gateway: null as unknown,
 }));
 
 vi.mock("vue", async (original) => ({ ...await original<typeof import("vue")>(), onBeforeUnmount: (leave: () => void) => { world.leave = leave; } }));
+vi.mock("@/desktop/screenLock", async () => {
+  const locked = (await import("vue")).ref(false);
+  world.lock = (now) => { locked.value = now; };
+  return { screenLocked: () => locked };
+});
 vi.mock("@/stores/gateway", () => ({ useGatewayStore: () => world.gateway }));
 vi.mock("@/stores/multimodal", () => ({
   useMultimodalStore: () => ({ config: { tts: { defaultLanguage: "German", speakReplySummaryMaxSentences: 3, api: "x", voices: {}, defaultVoiceId: "", defaultSpeaker: "" } } }),
@@ -187,7 +194,9 @@ beforeEach(() => {
   vi.stubGlobal("window", { setTimeout, clearTimeout, setInterval, clearInterval, ...target });
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });
-afterEach(() => {
+afterEach(async () => {
+  world.lock(false);
+  await nextTick();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -1473,6 +1482,76 @@ describe("called by its wake word", () => {
     expect([t.voice.conversation.value, world.mic!.options.soundBefore, call.inVain.mock.calls.length]).toEqual([true, undefined, 1]);
   });
 
+  it("answers in writing what was typed before a call that nobody made", async () => {
+    const t = setup({}, { noSwitch: true });
+    const type = async (words: string) => {
+      t.gateway.messages.push({ id: `u-${words}`, role: "user", content: words }, { id: "streaming", role: "assistant", content: "", steps: [] });
+      t.gateway.isLoading = true;
+      await t.pass();
+    };
+    await type("Wie wird das Wetter?");
+    await t.voice.answerCall(spokenCall());
+    await t.pass(15_000);
+    expect([t.voice.conversation.value, t.voice.busy.value]).toEqual([false, false]);
+    await t.answer(PROSE); await t.pass(1_000);
+    expect(world.heard).toEqual([]);
+    // Typed after it had come: they write to it, also when they have spoken with it before.
+    await t.voice.toggleConversation(); await t.voice.toggleConversation();
+    await t.voice.answerCall(spokenCall());
+    await type("Und am Abend?");
+    await t.pass(60_000);
+    expect(t.voice.conversation.value).toBe(false);
+    await t.answer("Am Abend regnet es."); await t.pass(1_000);
+    expect(world.heard).toEqual([]);
+    // A talk that was called off before it had begun is none either.
+    await type("Und übermorgen?");
+    let allow!: () => void;
+    world.permission = new Promise<void>((resolve) => { allow = resolve; });
+    void t.voice.toggleConversation(); await t.pass();
+    await t.voice.toggleConversation(); allow(); await t.pass();
+    await t.answer("Übermorgen schneit es."); await t.pass(1_000);
+    expect(world.heard).toEqual([]);
+    // Whoever has spoken to it hears the answer after the talk as well.
+    await t.voice.answerCall(spokenCall());
+    await t.say("Und nachts?");
+    await t.voice.toggleConversation();
+    await t.answer("Nachts friert es."); await t.pass(1_000);
+    expect(world.heard).toEqual(["Nachts friert es."]);
+  });
+
+  it("tells who called also when the talk ends in another way before anybody has said anything", async () => {
+    const heard = ref(true);
+    const t = setup({}, { heard });
+    const outcome = async (end: (call: ReturnType<typeof spokenCall>) => unknown) => {
+      const call = spokenCall();
+      await t.voice.answerCall(call);
+      await end(call);
+      await t.pass();
+      expect(t.voice.conversation.value).toBe(false);
+      heard.value = true;
+      await t.pass(60_000);
+      return call.inVain.mock.calls;
+    };
+    expect(await outcome(() => { heard.value = false; }), "out of sight").toEqual([[{ noMicrophone: false }]]);
+    expect(await outcome(() => { world.mic!.events.onLost?.(); }), "pulled out").toEqual([[{ noMicrophone: true }]]);
+    expect(await outcome(async () => { await t.say("Wie wird das Wetter?"); heard.value = false; }), "somebody was there").toEqual([]);
+    // Before the browser gives the microphone, or when it does not.
+    let answer!: () => void;
+    world.permission = new Promise<void>((resolve) => { answer = resolve; });
+    const [waits, refused] = [spokenCall(), spokenCall()];
+    void t.voice.answerCall(waits);
+    await t.pass();
+    heard.value = false;
+    await t.pass();
+    expect(waits.inVain.mock.calls).toEqual([[{ noMicrophone: false }]]);
+    answer();
+    heard.value = true;
+    world.permission = Promise.reject(new Error("Permission denied"));
+    await t.voice.answerCall(refused);
+    await t.pass();
+    expect([t.voice.conversation.value, t.voice.notice.value, refused.inVain.mock.calls]).toEqual([false, "Permission denied", [[{ noMicrophone: true }]]]);
+  });
+
   it("puts no tone over somebody who speaks to it already", async () => {
     const t = setup();
     world.speaksAlready = true;
@@ -1600,14 +1679,17 @@ describe("a page that can be out of sight", () => {
   const LINE = "Ich vergleiche jetzt die drei Zelte.";
   const progress = async (t: World, ms = 30_000) => { t.gateway.liveProgress = { text: LINE, kind: "step" }; await t.pass(ms); };
 
-  it("closes its microphone then and says nothing, and tells of the turn again once it is back", async () => {
+  it.each([
+    ["nobody sees it", (heard: Ref<boolean>, now: boolean) => { heard.value = !now; }],
+    ["the screen is locked", (_heard: Ref<boolean>, now: boolean) => { world.lock(now); }],
+  ])("closes its microphone while %s and says nothing, and tells of the turn again after that", async (_while, away) => {
     const heard = ref(true);
     const t = await talking({ heard });
     await t.say("Such mir ein Zelt");
     world.holding.add(LINE);
     await progress(t, 1_000);
     expect(world.clip?.text).toBe(LINE);
-    heard.value = false;
+    away(heard, true);
     await t.pass();
     expect([world.clip, world.mic!.closed, t.voice.conversation.value, t.phase()]).toEqual([null, true, false, "off"]);
     world.heard.length = 0; world.tones.length = 0; world.mic = null; world.holding.clear();
@@ -1615,10 +1697,20 @@ describe("a page that can be out of sight", () => {
     await t.voice.toggleConversation();
     await t.pass();
     expect([world.heard, world.tones, world.mic, t.voice.conversation.value]).toEqual([[], [], null, false]);
-    heard.value = true;
+    away(heard, false);
     await t.pass();
     await progress(t);
     expect(world.heard).toContain(LINE);
+  });
+
+  it("ends a recording from the microphone's button as well", async () => {
+    const t = setup();
+    const recorded = t.voice.startRecording();
+    await t.pass();
+    expect(t.voice.recording.value).toBe("recording");
+    world.lock(true);
+    await t.pass();
+    expect([world.mic!.closed, t.voice.recording.value, await recorded]).toEqual([true, "idle", { kind: "empty" }]);
   });
 
   it("tells of a turn that began meanwhile from when it is there, and reads its answer", async () => {

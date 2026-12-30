@@ -1455,7 +1455,7 @@ describe("called by its wake word", () => {
   afterEach(() => { vi.useRealTimers(); });
 
   /** A talk that began with the wake word, whose clock goes with the timers. */
-  async function calledTalk(options: Setup = {}) {
+  async function calledTalk(options: Setup = {}, word = WORD) {
     const t = setup(options);
     const pass = async (ms: number) => {
       // Step by step, as the clock is read in between.
@@ -1475,7 +1475,7 @@ describe("called by its wake word", () => {
       t.events().onSpeechStart();
       await end(name);
     };
-    await t.conversation.start(WORD);
+    await t.conversation.start(word);
     t.log.length = 0;
     return { ...t, pass, say, end };
   }
@@ -1503,6 +1503,35 @@ describe("called by its wake word", () => {
     Object.assign(yes.state, { calledClearly: true, running: true, question: { id: "a1", kind: "approval", bySpeech: true } });
     await yes.say("Hey Starling, ja, mach das.");
     expect(yes.log).toContain("approval a1: approve");
+  });
+
+  it("knows whether anybody has said anything to it by now, from the moment it was called", async () => {
+    const t = await calledTalk({ called: ["backchannel", "message"] });
+    expect(t.conversation.calledInVain).toBe(true);
+    await t.say("Hey Starling?");
+    await t.say("Kommst du zum Essen?");
+    expect(t.conversation.calledInVain).toBe(true);
+    await t.say("Wie wird das Wetter?");
+    expect(t.conversation.calledInVain).toBe(false);
+    t.conversation.stop();
+    // The browser still asks whether the page may have the microphone.
+    const opened = t.conversation.start(WORD);
+    expect(t.conversation.calledInVain).toBe(true);
+    await opened;
+    t.conversation.stop();
+    expect(t.conversation.calledInVain).toBe(false);
+    await t.conversation.start();
+    expect(t.conversation.calledInVain).toBe(false);
+  });
+
+  it("leaves a wake word of a single word in what they say later on, where it may belong to that", async () => {
+    const t = await calledTalk({}, "Computer");
+    await t.say("Computer, was kostet ein Drucker?");
+    t.state.running = false;
+    await t.say("Computer kaufen lohnt sich nicht?");
+    t.state.running = false;
+    await t.say("Computer?");
+    expect(t.log.filter((line) => line.startsWith("submit"))).toEqual(["submit Was kostet ein Drucker?", "submit Computer kaufen lohnt sich nicht?"]);
   });
 
   it("drops what was said to somebody else, and hears the next words as the first ones", async () => {

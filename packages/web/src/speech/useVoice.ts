@@ -18,6 +18,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from "vue
 import { useGatewayStore, type ChatMessage, type SpokenMark, type VoiceTiming } from "@/stores/gateway";
 import { useMultimodalStore } from "@/stores/multimodal";
 import type { HeardSound } from "@/desktop/bridge";
+import { screenLocked } from "@/desktop/screenLock";
 import { browserLanguage, chatText } from "@/composables/chatText";
 import { turnLanguage, turnText } from "@/composables/turnText";
 import { playEarcon, unlockAudio, webAudioSink, type Earcon } from "./audioOutput";
@@ -115,8 +116,8 @@ export interface SpokenCall {
   word: string;
   /** What was said since. */
   sound(): Promise<HeardSound | null>;
-  /** Nobody said anything to the assistant after it: the conversation is over again. */
-  inVain(): void;
+  /** The conversation is over again, and nobody has said anything to the assistant. noMicrophone: nor could they have, for there is none. */
+  inVain(how: { noMicrophone: boolean }): void;
 }
 
 export interface UseVoiceOptions {
@@ -147,7 +148,7 @@ export function useVoice(options: UseVoiceOptions) {
   const speechUpdates = useStorage<SpeechUpdates>("sai_speech_updates", "voice");
   const sttLanguage = useStorage<SttLanguage>("sai_stt_language", "auto");
   const conversation = ref(false);
-  /** What was asked last was spoken. */
+  /** What was asked last was spoken, or they talked with it since. */
   const spokenTo = ref(false);
   const readsAloud = computed(() => conversation.value || (options.noSwitch ? spokenTo.value : speakEnabled.value));
   const phase = ref<VoicePhase>("off");
@@ -223,7 +224,9 @@ export function useVoice(options: UseVoiceOptions) {
   /** The newest transcript on its way into a message: into the composer, or sent by the conversation. */
   let spokenMessage: SpokenMessage | null = null;
 
-  const heard = () => options.heard?.value ?? true;
+  const locked = screenLocked();
+  /** Whoever is at a locked screen need not be the person who is signed in: it neither speaks to them nor listens. */
+  const heard = () => !locked.value && (options.heard?.value ?? true);
   const audible = () => heard() && readsAloud.value;
 
   function tone(kind: Earcon): void {
@@ -621,7 +624,7 @@ export function useVoice(options: UseVoiceOptions) {
   function onTurnStart(): void {
     turn = turnRecord(spokenMessage);
     answerDue.value = true;
-    if (!spokenMessage && !conversation.value) spokenTo.value = false;
+    if (!spokenMessage) spokenTo.value = false;
     spokenMessage = null;
     // A new request: whatever was still being said belongs to the last one.
     stopSpeaking();
@@ -907,10 +910,7 @@ export function useVoice(options: UseVoiceOptions) {
       if (speechUpdates.value === "voice") say(({ added: "understood", approved: "approved", refused: "refused", onScreen: "onScreen", tooLate: "notTaken", failed: "notTaken" } as const)[kind], turn?.language ?? preferredLanguage());
     },
     calledClearly: () => calledClearly,
-    nobodyCame: () => {
-      stopConversation();
-      spokenCall?.inVain();
-    },
+    nobodyCame: () => stopConversation(),
     onPhase: (next) => { phase.value = next; },
     now: () => Date.now(),
   });
@@ -929,10 +929,10 @@ export function useVoice(options: UseVoiceOptions) {
       if (!await talk.start(call?.word)) return;
     } catch (error) {
       notice.value = errorText(error);
+      call?.inVain({ noMicrophone: true });
       return;
     }
     conversation.value = true;
-    spokenTo.value = true;
     if (!options.noSwitch) speakEnabled.value = true;
     readAgainIfUnheard();
     followTurn();
@@ -947,23 +947,28 @@ export function useVoice(options: UseVoiceOptions) {
     if (!talk.active) await startConversation(call);
   }
 
-  function stopConversation(): void {
+  function stopConversation({ noMicrophone = false } = {}): void {
+    const inVain = talk.calledInVain;
+    // What was typed before a call that nobody made is answered in writing all the same.
+    if (conversation.value && !inVain) spokenTo.value = true;
     conversation.value = false;
     screen.release();
     talk.stop();
     micLevel.value = 0;
     stopSpeaking();
+    if (inVain) spokenCall?.inVain({ noMicrophone });
   }
 
   /** Nobody is to go on talking to a page that no longer hears them. */
   function endWithoutMicrophone(): void {
     tone("error");
-    stopConversation();
+    stopConversation({ noMicrophone: true });
     notice.value = chatText.micLost(browserLanguage());
   }
 
   /** Says nothing more and stops listening, also when the browser is still asking for the microphone. */
   function hush(): void {
+    if (manualCapture) void finishManual(null);
     if (conversation.value || talk.active) stopConversation();
     else stopSpeaking();
   }

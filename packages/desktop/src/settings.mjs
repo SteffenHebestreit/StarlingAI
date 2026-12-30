@@ -84,7 +84,7 @@ export class Settings {
         // Then the next one takes its place.
       }
     }
-    if (existsSync(this.behind)) return { ...stored, abilities: { screen: false, input: false, commands: false }, stopped: true };
+    if (existsSync(this.behind)) return { ...stored, abilities: { screen: false, input: false, commands: false }, stopped: true, wakeWord: false };
     const { abilities } = stored;
     return {
       ...stored,

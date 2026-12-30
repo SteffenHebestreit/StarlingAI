@@ -9,6 +9,9 @@ import { createInterface } from "node:readline";
 /** The system is asked as well, this often: it can be locked already when the app starts, and a simple Linux desktop tells nobody. */
 const ASKED_EVERY_MS = 2_000;
 
+/** What listens on the bus ends with it. One that ended sooner than this never heard anything there. */
+const LISTENED_MS = 10_000;
+
 /** @typedef {(locked: boolean) => void} Tell */
 
 /**
@@ -24,13 +27,21 @@ export function signalsIn(tell) {
   };
 }
 
-/** @param {Tell} tell */
-function onBus(tell) {
-  const bus = spawn("dbus-monitor", ["--session", "type='signal',member='ActiveChanged'"], { stdio: ["ignore", "pipe", "ignore"] });
+/** @param {Tell} tell @param {typeof spawn} [start] */
+export function onBus(tell, start = spawn) {
+  const began = Date.now();
+  const bus = start("dbus-monitor", ["--session", "type='signal',member='ActiveChanged'"], { stdio: ["ignore", "pipe", "ignore"] });
+  const end = () => bus.kill();
   // Without it, asking is left.
   bus.on("error", () => undefined);
   createInterface({ input: bus.stdout }).on("line", signalsIn(tell));
-  process.on("exit", () => bus.kill());
+  process.on("exit", end);
+  bus.on("exit", () => {
+    process.off("exit", end);
+    // Locked stays locked until the next one hears of it. Without a next one, nobody would.
+    if (Date.now() - began >= LISTENED_MS) onBus(tell, start);
+    else tell(false);
+  });
 }
 
 export class LockedScreen {

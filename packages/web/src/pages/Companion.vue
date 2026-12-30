@@ -159,7 +159,7 @@ function letGo(): void {
 }
 function clicked(): void {
   // The end of a drag is a click as well.
-  if (!dragged) call("hand");
+  if (!dragged) call();
   dragged = false;
 }
 

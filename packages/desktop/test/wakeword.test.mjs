@@ -2,10 +2,11 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, sep } from "node:path";
 import { describe, it } from "node:test";
+import { PassThrough } from "node:stream";
 import { fileOf, isOfEar, PAGE } from "../src/ear-files.mjs";
-import { LockedScreen, signalsIn } from "../src/locked.mjs";
+import { LockedScreen, onBus, signalsIn } from "../src/locked.mjs";
 import { Microphones } from "../src/microphones.mjs";
 import { ALL_TEXTS } from "../src/texts.mjs";
 import { SENSITIVITY, WAKE_WORD, WakeWord, wordOf } from "../src/wakeword.mjs";
@@ -19,10 +20,10 @@ const sound = { samples: new Float32Array(4), rate: 16_000, word: 1.5, clear: tr
 async function wakeWord(chosen = { wakeWord: true }) {
   const done = /** @type {(string | Order)[]} */ ([]);
   const called = /** @type {string[]} */ ([]);
-  const about = { values: /** @type {Partial<Values>} */ (chosen), possible: true, signedIn: true, talking: false, locked: false, comes: Promise.resolve(true), states: 0 };
+  const about = { values: /** @type {Partial<Values>} */ (chosen), possible: true, signedIn: /** @type {boolean | undefined} */ (true), inSight: false, talking: false, locked: false, comes: Promise.resolve(true), states: 0 };
   const word = new WakeWord({
     ear: { open: () => done.push("open"), close: () => done.push("close"), tell: (order) => done.push(order), heard: async () => { done.push("heard"); return sound; } },
-    values: () => /** @type {Values} */ (about.values), possible: () => about.possible, signedIn: () => about.signedIn, talking: () => about.talking, locked: () => about.locked,
+    values: () => /** @type {Values} */ (about.values), possible: () => about.possible, signedIn: () => about.signedIn, inSight: () => about.inSight, talking: () => about.talking, locked: () => about.locked,
     call: (what) => { called.push(what); return about.comes; }, onState: () => { about.states += 1; },
   });
   word.update();
@@ -81,24 +82,25 @@ describe("the word that calls the assistant", () => {
   it("does not listen while nobody is signed in, on a locked screen, or beside a talk", async () => {
     const { word, about, orders } = await wakeWord();
     orders();
-    for (const [what, state] of /** @type {const} */ ([["signedIn", "signedOut"], ["locked", "locked"], ["talking", "talking"]])) {
-      about[what] = !about[what];
+    for (const [change, state] of /** @type {const} */ ([[{ signedIn: false }, "signedOut"], [{ signedIn: undefined }, "away"], [{ locked: true }, "locked"], [{ talking: true }, "talking"]])) {
+      Object.assign(about, change);
       word.update();
       assert.equal(word.state, state);
-      assert.deepEqual(orders().map(({ listen }) => listen), [false], what);
-      about[what] = !about[what];
+      assert.deepEqual(orders().map(({ listen }) => listen), [false], state);
+      Object.assign(about, { signedIn: true, locked: false, talking: false });
       word.update();
-      assert.deepEqual(orders().map(({ listen }) => listen), [true], what);
+      assert.deepEqual(orders().map(({ listen }) => listen), [true], state);
     }
   });
 
   it("calls the assistant by the word, and only while it listens", async () => {
     const { word, called, about } = await wakeWord({ wakeWord: true, wakePhrase: "Computer" });
-    assert.equal(word.heardAt, undefined);
+    assert.deepEqual([word.called], [undefined]);
     const { states } = about;
     await word.told({ type: "called" });
     assert.deepEqual(called, ["Computer"]);
-    assert.ok(Date.now() - (word.heardAt ?? 0) < 1_000);
+    assert.ok(Date.now() - (word.called?.at ?? 0) < 1_000);
+    assert.equal(word.called?.inVain, false);
     assert.ok(about.states > states, "the settings say that it was heard");
     await word.heard();
     // It had already been told to stop.
@@ -117,9 +119,62 @@ describe("the word that calls the assistant", () => {
     word.update();
     await word.told({ type: "called" });
     assert.deepEqual([called.length, orders()], [1, []], "said once more, it is still the same call");
-    assert.equal(await word.heard(), sound);
+    assert.deepEqual(await Promise.all([word.heard(), word.heard(), word.heard()]), [sound, null, null], "also when it is asked for three times at once");
     assert.deepEqual([done.splice(0), word.state], [["heard", { listen: false, word: WAKE_WORD, sensitivity: 0.5 }], "talking"]);
     assert.equal(await word.heard(), null);
+  });
+
+  it("says that the assistant could not come", async () => {
+    const { word, about } = await wakeWord();
+    about.comes = Promise.resolve(false);
+    const calling = word.told({ type: "called" });
+    assert.equal(word.called?.inVain, false);
+    const { states } = about;
+    await calling;
+    assert.deepEqual([word.called?.inVain, about.states], [true, states + 1]);
+    about.comes = Promise.resolve(true);
+    await word.told({ type: "called" });
+    assert.equal(word.called?.inVain, false);
+  });
+
+  it("can be called again as soon as the assistant was sent away, and not while it is on its way", async () => {
+    const { word, called, about } = await wakeWord();
+    /** @param {boolean} inSight */
+    const sight = (inSight) => {
+      about.inSight = inSight;
+      word.update();
+    };
+    await word.told({ type: "called" });
+    word.update();
+    await word.told({ type: "called" });
+    assert.equal(called.length, 1, "it is not there yet");
+    sight(true);
+    await word.told({ type: "called" });
+    assert.equal(called.length, 1, "it is there, and has yet to open its microphone");
+    sight(false);
+    assert.equal(await word.heard(), null, "it has gone: what is said now is not for it");
+    await word.told({ type: "called" });
+    assert.equal(called.length, 2);
+    // It stood there already when it was called.
+    sight(true);
+    await word.heard();
+    await word.told({ type: "called" });
+    sight(false);
+    await word.told({ type: "called" });
+    assert.equal(called.length, 4);
+  });
+
+  it("hands over the sound of the last call, and only that, when it was called again meanwhile", async () => {
+    const { word, about } = await wakeWord();
+    await word.told({ type: "called" });
+    about.inSight = true;
+    word.update();
+    const first = word.heard();
+    about.inSight = false;
+    word.update();
+    await word.told({ type: "called" });
+    await first;
+    assert.equal(await word.heard(), sound, "the call before does not end the next one");
   });
 
   it("does not wait for a page that does not come, or never asks for the sound", async (t) => {
@@ -167,7 +222,7 @@ describe("the word that calls the assistant", () => {
 
   it("says how it is in both languages", () => {
     for (const texts of Object.values(ALL_TEXTS)) {
-      for (const state of /** @type {const} */ (["off", "starting", "listening", "lost", "missing", "refused", "failed", "signedOut", "talking", "locked", "called"])) assert.ok(texts[`wake_${state}`], state);
+      for (const state of /** @type {const} */ (["off", "starting", "listening", "lost", "missing", "refused", "failed", "away", "signedOut", "talking", "locked", "called", "inVain"])) assert.ok(texts[`wake_${state}`], state);
       for (const how of /** @type {const} */ (["low", "middle", "high"])) assert.ok(texts[`wakeSensitivity_${how}`]);
     }
     assert.ok(SENSITIVITY.low < SENSITIVITY.middle && SENSITIVITY.middle < SENSITIVITY.high);
@@ -176,7 +231,7 @@ describe("the word that calls the assistant", () => {
 
 describe("what the page that listens may read", () => {
   it("is its own files and the library's", () => {
-    for (const [path, name] of [["ui/ear.html", "ear.html"], ["ui/ear.js", "ear.js"], ["src/index.js", "index.js"], ["src/worker.js?x=1", "worker.js"], ["assets/base.safetensors", "base.safetensors"], ["assets/engine.wasm", "engine.wasm"]]) {
+    for (const [path, name] of [["ui/ear.html", "ear.html"], ["ui/ear.js", "ear.js"], ["src/index.js", "index.js"], ["src/worker.js?x=1", "worker.js"], ["src/index%2ejs", "index.js"], ["assets/base.safetensors", "base.safetensors"], ["assets/engine.wasm", "engine.wasm"]]) {
       const file = fileOf(`starlingai-ear://app/${path}`);
       assert.ok(file && basename(file) === name && existsSync(file), `${path} ${file}`);
     }
@@ -184,7 +239,7 @@ describe("what the page that listens may read", () => {
   });
 
   it("is nothing else", () => {
-    for (const path of ["", "ui", "ui/", "ui/../main.mjs", "ui/..%2fmain.mjs", "ui/%2e%2e%2fmain.mjs", "ui/..%5cmain.mjs", "ui/x/../../main.mjs", "main.mjs", "package.json", "constructor/x", "test/ear.test.js", "assets/../package.json"]) {
+    for (const path of ["", "ui", "ui/", "ui/settings.html", "ui/icon.png", "ui/x/ear.js", "ui/../main.mjs", "ui/..%2fmain.mjs", "ui/%2e%2e%2fmain.mjs", "ui/..%5cmain.mjs", "ui/x/../../main.mjs", "main.mjs", "package.json", "constructor/x", "test/ear.test.js", "assets/../package.json", "src/..%2fpackage.json", "assets/%2e%2e%2fpackage.json", "src/..%2fsrc-of-others/x.js", ...(sep === "\\" ? ["src/..%5cpackage.json"] : [])]) {
       assert.equal(fileOf(`starlingai-ear://app/${path}`), undefined, path);
     }
     for (const address of ["starlingai-ear://other/ui/ear.html", "https://app/ui/ear.html", "file:///ui/ear.html"]) assert.equal(fileOf(address), undefined, address);
@@ -235,6 +290,22 @@ describe("a locked screen", () => {
     signal("org.gnome.ScreenSaver", "WakeUpScreen");
     line("   boolean true");
     assert.deepEqual([screen.now, seen], [false, [true, false]]);
+  });
+
+  it("is listened for anew when the one that listened on the bus has ended, and is open where nobody can", (t) => {
+    t.mock.timers.enable({ apis: ["Date"] });
+    const told = /** @type {boolean[]} */ ([]);
+    const started = /** @type {(EventEmitter & { stdout: PassThrough, kill: () => void })[]} */ ([]);
+    onBus((locked) => told.push(locked), /** @type {any} */ (() => started[started.push(Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill: () => undefined })) - 1]));
+    const atExit = process.listenerCount("exit");
+    t.mock.timers.tick(3_600_000);
+    started[0].emit("exit", 1);
+    assert.deepEqual([started.length, told], [2, []], "it stays as it was told last");
+    // There is no bus any more.
+    t.mock.timers.tick(100);
+    started[1].emit("exit", 1);
+    assert.deepEqual([started.length, told], [2, [false]]);
+    assert.equal(process.listenerCount("exit"), atExit - 1);
   });
 
   it("is asked for as well: it was locked before the app began, or nobody tells", (t) => {

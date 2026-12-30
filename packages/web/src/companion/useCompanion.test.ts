@@ -99,8 +99,8 @@ function invent({ token = signIn("mira") } = {}) {
     }
   };
   const call = async (by: "hand" | "word" = "hand") => { app.called = true; app.tell({ type: "called", ...(by === "hand" ? { by } : { by, word: "Hey Starling" }) }); await app.update(); await settle(); };
-  /** Nobody said anything after the wake word. */
-  const nobodyCame = async () => { talking.value = false; answered[0]!.inVain(); await settle(); };
+  /** Nobody said anything after the wake word, or could have. */
+  const nobodyCame = async (noMicrophone = false) => { talking.value = false; answered[0]!.inVain({ noMicrophone }); await settle(); };
   const ask = async (session = "s1") => { world.onSend(); gateway.currentSessionId ??= session; gateway.isLoading = true; await settle(); };
   const reply = async (words: string) => {
     scene.value = { ...scene.value, caption: words, asked: "?" };
@@ -499,8 +499,13 @@ describe("called", () => {
     expect(w.it.here.value).toBe(true);
     await w.pass(2_000);
     expect(w.it.here.value).toBe(false);
+    // The same without a microphone.
+    w.stage.canTalk.value = true; await w.call("word"); await w.nobodyCame(true); await w.pass(CALLED_MS - 1_000);
+    expect(w.it.here.value).toBe(true);
+    await w.pass(2_000);
+    expect(w.it.here.value).toBe(false);
     // Whoever is there and has called has it again until it is answered.
-    w.stage.canTalk.value = true; await w.call("word"); await w.pass(5_000); w.it.touch(); await w.nobodyCame(); await w.pass(CALLED_MS + 1_000);
+    await w.call("word"); await w.pass(5_000); w.it.touch(); await w.nobodyCame(); await w.pass(CALLED_MS + 1_000);
     expect(w.it.here.value).toBe(true);
   });
 

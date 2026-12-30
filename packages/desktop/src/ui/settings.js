@@ -13,8 +13,8 @@ const field = (id) => /** @type {HTMLInputElement} */ (el(id));
 /** @type {State | undefined} */
 let shown;
 let changingAddress = false;
-/** So long "Heard!" stands there. */
-const HEARD_MS = 4_000;
+/** So long it stands there that somebody has called; and that the assistant could not come, which takes longer to read. */
+const CALLED_MS = { called: 4_000, inVain: 12_000 };
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let heardOver;
 
@@ -32,8 +32,9 @@ function showWake({ texts, companion, wake }) {
   // Not under the fingers of who is typing.
   if (document.activeElement !== el("wake-phrase")) field("wake-phrase").value = wake.word;
   field("wake-sensitivity").value = wake.sensitivity;
-  const left = (wake.heardAt ?? 0) + HEARD_MS - Date.now();
-  const now = left > 0 ? /** @type {const} */ ("called") : wake.state;
+  const last = wake.called?.inVain ? "inVain" : "called";
+  const left = (wake.called?.at ?? 0) + CALLED_MS[last] - Date.now();
+  const now = left > 0 ? last : wake.state;
   el("wake-state").textContent = texts[`wake_${now}`].replace("%word%", wake.word);
   clearTimeout(heardOver);
   if (left > 0) heardOver = setTimeout(() => { if (shown) showWake(shown); }, left);

@@ -17,7 +17,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const KINDS = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json" };
 /** Its own files, and WebAssembly out of them. */
 const POLICY = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'";
-/** A page that broke down is opened anew after this long. */
+/** By then it says that it is there. */
+const THERE_MS = 20_000;
+/** A page that broke down, or never came, is opened anew after this long. */
 const AGAIN_MS = 10_000;
 
 /** Before the app is ready: from then on such a page counts as a safe one, and may ask for a microphone. */
@@ -39,14 +41,9 @@ export class Ear {
   /** @type {NodeJS.Timeout | undefined} */ #again;
   /** @type {Electron.Session | undefined} */ #session;
 
-  /** @param {{ onBroken: () => void }} parts */
-  constructor({ onBroken }) {
-    this.onBroken = onBroken;
-  }
-
-  /** @param {Electron.WebContents} contents */
-  is(contents) {
-    return this.#window?.webContents === contents;
+  /** @param {{ onEvent: (event: import("./wakeword.mjs").EarEvent) => void }} parts */
+  constructor({ onEvent }) {
+    this.onEvent = onEvent;
   }
 
   /** In memory only: there is nothing to be remembered. */
@@ -75,14 +72,22 @@ export class Ear {
     const { webContents: contents } = window;
     contents.on("will-navigate", (event) => event.preventDefault());
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
-    contents.on("render-process-gone", (_event, { reason }) => {
+    /** @param {unknown} why */
+    const broken = (why) => {
       if (this.#window !== window) return;
-      console.error("The page that listens for the wake word broke down:", reason);
+      console.error("The page that listens for the wake word does not work:", why);
       clearTimeout(this.#again);
       this.#again = setTimeout(() => this.open(), AGAIN_MS);
-      this.onBroken();
+      this.onEvent({ type: "state", state: "failed" });
+    };
+    contents.ipc.on("ear", (_event, what) => {
+      if (what.type === "ready") clearTimeout(this.#again);
+      this.onEvent(what);
     });
-    window.loadURL(PAGE).catch((error) => console.error(error));
+    contents.on("render-process-gone", (_event, { reason }) => broken(reason));
+    // One of its files may be held by another program, a virus scanner for example.
+    this.#again = setTimeout(() => broken("it did not start"), THERE_MS);
+    window.loadURL(PAGE).catch(broken);
   }
 
   close() {

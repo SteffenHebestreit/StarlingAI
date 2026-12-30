@@ -147,7 +147,7 @@ describe("what the app remembers", () => {
     const file = join(dir, "settings.json");
     const settings = new Settings(file, sealer());
     settings.link({ gateway: "https://example.org", id: "pc-1", name: "Laptop", key: "k" });
-    settings.update({ abilities: { screen: true, input: true, commands: true } });
+    settings.update({ abilities: { screen: true, input: true, commands: true }, wakeWord: true });
     /** @type {boolean[]} */ const told = [];
     settings.onSaved = () => told.push(settings.saved);
     mock.method(console, "error", () => undefined);
@@ -158,6 +158,7 @@ describe("what the app remembers", () => {
     const next = new Settings(file, sealer());
     assert.equal(next.values.stopped, true);
     assert.deepEqual(next.values.abilities, { screen: false, input: false, commands: false });
+    assert.equal(next.values.wakeWord, false, "nor is the microphone open");
     assert.equal(next.key(), "k");
     rmdirSync(`${file}.tmp`);
     settings.update({ stopped: false });

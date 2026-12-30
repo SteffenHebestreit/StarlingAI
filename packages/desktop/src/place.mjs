@@ -34,6 +34,27 @@ export function standAt(area, figure, zoom = 1) {
 /** @param {Area} one @param {Area} other */
 export const overlap = (one, other) => one.x < other.x + other.width && other.x < one.x + one.width && one.y < other.y + other.height && other.y < one.y + one.height;
 
+/** Between two windows side by side. */
+const GAP = 8;
+
+/**
+ * Where a window goes that would lie over `taken` in the middle of the screen: beside it, narrower if it has to be.
+ * @param {Area} area @param {{ width: number, height: number, minWidth: number }} window @param {Area} taken
+ * @returns {Area | undefined} undefined when the middle is free, or there is no room beside it
+ */
+export function beside(area, { width, height, minWidth }, taken) {
+  const high = Math.min(height, area.height);
+  const y = area.y + Math.round((area.height - high) / 2);
+  if (!overlap({ x: area.x + Math.round((area.width - width) / 2), y, width, height: high }, taken)) return undefined;
+  const left = taken.x - GAP - area.x;
+  const right = area.x + area.width - (taken.x + taken.width + GAP);
+  const room = Math.max(left, right);
+  if (room < minWidth) return undefined;
+  const wide = Math.min(width, room);
+  const x = Math.round((room - wide) / 2);
+  return { x: left >= right ? area.x + x : area.x + area.width - x - wide, y, width: wide, height: high };
+}
+
 /** The middle of the figure: the display it stands on is the one that has this. @param {Point} figure @param {number} [zoom] @returns {Point} */
 export const middleOf = ({ x, y }, zoom = 1) => ({ x: Math.round(x + (FIGURE * zoom) / 2), y: Math.round(y - (FIGURE * zoom) / 2) });
 

@@ -4,7 +4,7 @@ import { BrowserWindow, clipboard, dialog, Menu, screen, session, shell } from "
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { navigation, opening, originOf, pageOf, permitted } from "./navigation.mjs";
-import { overlap } from "./place.mjs";
+import { beside, overlap } from "./place.mjs";
 import { Undisturbed } from "./undisturbed.mjs";
 
 /** @typedef {ReturnType<typeof import("./texts.mjs").textsIn>} Say @typedef {import("./companion.mjs").Face} Face */
@@ -131,6 +131,11 @@ export class MainWindow {
   /** @param {Electron.WebContents} contents */
   shows(contents) {
     return this.#window?.webContents === contents;
+  }
+
+  /** @param {boolean} locked the screen is */
+  tellLocked(locked) {
+    this.#window?.webContents.send("locked", locked);
   }
 
   get window() {
@@ -389,7 +394,10 @@ export class CompanionWindow {
 export class SettingsWindow {
   /** @type {BrowserWindow | null} */ #window = null;
 
-  /** @param {{ title: string, onClosed: () => void, onPlace: () => void }} parts onPlace: it is somewhere else now, or there or gone */
+  /**
+   * @param {{ title: string, onClosed: () => void, onPlace: () => void, figureAt: () => Electron.Rectangle | undefined }} parts
+   *   onPlace: it is somewhere else now, or there or gone. figureAt: where the figure is, or would be
+   */
   constructor(parts) {
     this.parts = parts;
   }
@@ -420,8 +428,11 @@ export class SettingsWindow {
       else this.#window.show();
       return;
     }
+    const size = { width: 680, height: 780, minWidth: 380, minHeight: 420 };
+    // Where it lies, the figure does not come: on a small screen the middle would often be there.
+    const figure = this.parts.figureAt();
     const window = new BrowserWindow({
-      width: 680, height: 780, minWidth: 380, minHeight: 420, title: this.parts.title, icon: ICON, autoHideMenuBar: true, show: false,
+      ...size, ...(figure && beside(screen.getPrimaryDisplay().workArea, size, figure)), title: this.parts.title, icon: ICON, autoHideMenuBar: true, show: false,
       webPreferences: { ...ISOLATED, preload: join(here, "preload-own.cjs") },
     });
     this.#window = window;

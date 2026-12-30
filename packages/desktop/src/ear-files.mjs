@@ -9,6 +9,7 @@ const ORIGIN = `${SCHEME}://app`;
 export const PAGE = `${ORIGIN}/ui/ear.html`;
 
 const LIBRARY = dirname(createRequire(import.meta.url).resolve("wake-word-detection/package.json"));
+const ITS_OWN = new Set(["ear.html", "ear.js"]);
 /** By the first part of the address. @type {Readonly<Record<string, string>>} */
 const FOLDERS = { ui: join(dirname(fileURLToPath(import.meta.url)), "ui"), src: join(LIBRARY, "src"), assets: join(LIBRARY, "assets") };
 
@@ -23,6 +24,7 @@ export function isOfEar(address) {
 export function fileOf(address) {
   if (!isOfEar(address)) return undefined;
   const [, folder = "", ...rest] = decodeURIComponent(new URL(address).pathname).split("/");
+  if (folder === "ui" && !ITS_OWN.has(rest.join("/"))) return undefined;
   const root = Object.hasOwn(FOLDERS, folder) ? FOLDERS[folder] : undefined;
   const file = root && normalize(join(root, ...rest));
   return root && file?.startsWith(root + sep) ? file : undefined;

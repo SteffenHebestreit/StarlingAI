@@ -85,18 +85,22 @@ const PAUSE_MS = 350;
 const LEAD_IN_MS = 450;
 /** How far back that first sound is looked for when speech is detected: a soft or halting beginning takes this long to be heard as speech. */
 const PRE_ROLL_MS = 2_000;
-/** So long after the wake word was recognised, it may still be what is heard. */
-const WORD_ENDS_S = 0.2;
-/** The other microphone's sound is not waited for any longer. */
-const SOUND_BEFORE_LIMIT_MS = 1_500;
-/** That sound is asked for when this microphone has heard as much itself. Its first tenths are softer, until the browser has settled what is noise. */
+/** A word this soon after the wake word was said in the same breath: "Hey Starling, stopp". Such a one is shorter than one said by itself… */
+const SAME_BREATH_MS = 1_000;
+/** …and this much of a voice is enough to begin with. The wake word's own end, which may still be heard once it was recognised, is shorter. */
+const SAME_BREATH_START_MS = 120;
+/** The other microphone's sound is asked for when this one has heard as much itself. Its first tenths are softer, until the browser has settled what is noise. */
 const HEARD_BY_BOTH_S = 0.5;
+/** The first microphone a page opens can take two seconds to give its first sound. Asked for later than this, the other one's would be of no use. */
+const BEGINS_LIMIT_MS = 5_000;
+/** Once asked for, that sound is there at once, or not at all. */
+const SOUND_BEFORE_LIMIT_MS = 1_500;
 /** The two are put together by this much of it… */
 const COMPARED_S = 0.3;
 /** …but not by the last of it: the other one may be a little behind. */
 const BEHIND_S = 0.1;
-/** However busy the computer, neither is further behind than that. */
-const LOOKED_THROUGH_S = 1;
+/** However busy the computer, this one is not further behind the other than that. */
+const AHEAD_S = 1;
 /** After a snapshot, a sound this loud… */
 const TRAILING_LEVEL = 0.004;
 /** …and above the room's noise by this factor… */
@@ -131,6 +135,8 @@ export class UtteranceRecorder {
   private trailingMs = 0;
   private trailed = false;
   private bargeIn = false;
+  /** So long it is still the breath the wake word was said in. */
+  private breathMs = 0;
   /** The speech under way started over the assistant's voice. */
   private overVoice = false;
   /** The last sound that was dropped, while what follows may still belong to it. */
@@ -214,8 +220,9 @@ export class UtteranceRecorder {
 
     if (this.currentMode === "listening" && !this.capturing) {
       this.keep({ samples, ms, voiced: voiced && (!this.bargeIn || level > echoLevel), speech: this.bargeIn ? level > startLevel : voiced });
-      if (!begins) this.vad.reset();
+      if (!begins) this.takeBreath();
       else if (event === "start") this.begin();
+      else if (this.breathMs > 0 && (this.breathMs -= ms) <= 0) this.endBreath();
       return;
     }
     if (!this.capturing) return;
@@ -233,6 +240,18 @@ export class UtteranceRecorder {
       return;
     }
     if (!this.heardSpeech && this.recordedMs >= (this.options.noSpeechTimeoutMs ?? 8_000)) this.emit();
+  }
+
+  /** This was the wake word. What is said next may be a single short word. */
+  private takeBreath(): void {
+    this.vad.reset();
+    this.vad.setOptions({ startMs: SAME_BREATH_START_MS });
+    this.breathMs = SAME_BREATH_MS;
+  }
+
+  private endBreath(): void {
+    this.breathMs = 0;
+    this.vad.setOptions({ startMs: (this.bargeIn ? BARGE_IN_VAD_OPTIONS : DEFAULT_VAD_OPTIONS).startMs });
   }
 
   /** Keeps a frame heard while nothing is being said: it may be the beginning of the next utterance. */
@@ -329,6 +348,7 @@ export class UtteranceRecorder {
     this.preRoll.drain();
     this.vad.reset();
     this.vad.setOptions({ endSilenceMs: this.options.endSilenceMs });
+    this.endBreath();
   }
 }
 
@@ -353,7 +373,7 @@ function framesAt(rate: number, { samples, rate: from, word }: HeardSound): Arra
       const one = samples[before]!;
       return one + ((samples[before + 1] ?? one) - one) * (place - before);
     });
-    return { samples: frame, ofWord: start < (word + WORD_ENDS_S) * rate };
+    return { samples: frame, ofWord: start < word * rate };
   });
 }
 
@@ -361,9 +381,10 @@ function framesAt(rate: number, { samples, rate: from, word }: HeardSound): Arra
 function heardByBoth(own: Sound, before: Sound): number {
   const { samples, rate } = own;
   const from = samples.length - Math.round((COMPARED_S + BEHIND_S) * rate);
-  const last = { samples: before.samples.subarray(-LOOKED_THROUGH_S * before.rate), rate: before.rate };
+  if (from < 0) return samples.length;
+  const last = { samples: before.samples.subarray(-(AHEAD_S + COMPARED_S + BEHIND_S) * before.rate), rate: before.rate };
   const place = secondsInto(last, { samples: samples.subarray(from, from + Math.round(COMPARED_S * rate)), rate });
-  // In a quiet moment there is nothing to go by, and nothing to be lost either.
+  // Nothing to go by: it is quiet, or the browser still damps what this one hears. The two are rarely more than 0.06 s apart, and then the other one is behind.
   if (place === undefined) return samples.length;
   return from + Math.round((last.samples.length / last.rate - place) * rate);
 }
@@ -371,6 +392,13 @@ function heardByBoth(own: Sound, before: Sound): number {
 /** How much of these frames is speech. */
 function speechIn(frames: readonly HeardFrame[]): number {
   return frames.reduce((sum, frame) => sum + (frame.speech ? frame.ms : 0), 0);
+}
+
+/** What comes of it, or null when that takes longer. */
+async function within<T>(ms: number, coming: Promise<T>): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+  return await Promise.race([coming, late]).finally(() => clearTimeout(timer));
 }
 
 /** Gives a microphone back to the browser, which shows it as in use until then. */
@@ -437,17 +465,11 @@ export class VoiceCapture {
   /** Whatever goes wrong with it: what this microphone hears is there. */
   private async fetch(soundBefore: () => Promise<HeardSound | null>): Promise<void> {
     const { held, rate } = this;
-    let own = new Float32Array();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const sound = await Promise.race([
-      new Promise<void>((resolve) => { this.onEnough = resolve; }).then(() => {
-        own = Float32Array.from(held!.flatMap((piece) => [...piece]));
-        return soundBefore();
-      }),
-      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), SOUND_BEFORE_LIMIT_MS); }),
-    ]).catch(() => null);
-    clearTimeout(timer);
-    // Closed meanwhile, it is for nobody any more.
+    await within(BEGINS_LIMIT_MS, new Promise<void>((resolve) => { this.onEnough = resolve; }));
+    // Closed meanwhile, it is for nobody any more. The next one to be opened may want that sound.
+    if (this.held !== held) return;
+    const own = Float32Array.from(held!.flatMap((piece) => [...piece]));
+    const sound = await within(SOUND_BEFORE_LIMIT_MS, soundBefore()).catch(() => null);
     if (!sound || this.held !== held) return;
     this.before = sound;
     this.known = heardByBoth({ samples: own, rate }, sound);
@@ -511,6 +533,7 @@ export class VoiceCapture {
     }
     this.held = null;
     this.before = null;
+    this.onEnough();
     this.processor = null;
     this.source = null;
     this.stream = null;

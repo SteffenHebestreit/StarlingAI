@@ -68,7 +68,7 @@ Every public schema field, where it is declared, and how many production files r
 | `blendMode` | packages/core/src/config/schemas/retrieval.ts:40 | 4 |
 | `blockOn` | packages/core/src/config/schema.ts:1515 | 1 |
 | `botToken` | packages/core/src/config/schemas/channels.ts:10 | 11 |
-| `browser` | packages/core/src/config/schemas/decisions.ts:104 | 167 |
+| `browser` | packages/core/src/config/schemas/decisions.ts:104 | 168 |
 | `bucket` | packages/core/src/config/schema.ts:668 | 35 |
 | `budget` | packages/core/src/config/schema.ts:2029 | 114 |
 | `budgets` | packages/core/src/config/schema.ts:729 | 16 |
@@ -591,7 +591,7 @@ Every public schema field, where it is declared, and how many production files r
 | `trustModelRouting` | packages/core/src/config/schema.ts:445 | 2 |
 | `trustProxyHeader` | packages/core/src/config/schema.ts:651 | 1 |
 | `turnTimeoutMs` | packages/core/src/config/schema.ts:486 | 23 |
-| `type` | packages/core/src/config/schema.ts:1216 | 715 |
+| `type` | packages/core/src/config/schema.ts:1216 | 716 |
 | `unbackedActionClaims` | packages/core/src/config/schemas/orchestration.ts:1010 | 1 |
 | `ungroundedFactualAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:166 | 2 |
 | `untrustedContentFrame` | packages/core/src/config/schema.ts:1505 | 1 |

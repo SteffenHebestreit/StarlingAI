@@ -7,7 +7,7 @@ import vm from "node:vm";
 import { withDot } from "../src/badge.mjs";
 import { Companion } from "../src/companion.mjs";
 import { pageOf, permitted } from "../src/navigation.mjs";
-import { figureIn, middleOf, overlap, standAt } from "../src/place.mjs";
+import { beside, figureIn, middleOf, overlap, standAt } from "../src/place.mjs";
 import { SignInNotice } from "../src/signin.mjs";
 import { Undisturbed } from "../src/undisturbed.mjs";
 import { figureHere, onWayland, unusedFor } from "../src/wayland.mjs";
@@ -52,6 +52,34 @@ describe("where the figure stands", () => {
     assert.deepEqual([bounds.width, bounds.height], [530, 1000]);
     assert.deepEqual(figureIn(bounds, side, 1.25), { x: 1000, y: 1000 });
     assert.deepEqual(middleOf({ x: 1000, y: 1000 }, 1.25), { x: 1130, y: 870 });
+  });
+});
+
+describe("a window that would lie where the figure comes", () => {
+  const settings = { width: 680, height: 780, minWidth: 380 };
+
+  it("opens beside it on every common screen, as large as there is room for", () => {
+    for (const [width, height] of [[1024, 768], [1280, 720], [1366, 768], [1440, 900], [1463, 914], [1504, 1003], [1536, 864], [1600, 900], [1680, 1050], [1920, 1080]]) {
+      const area = { x: 100, y: 30, width, height: height - 48 };
+      const inside = (/** @type {Area} */ one) => one.x >= area.x && one.y >= area.y && one.x + one.width <= area.x + area.width && one.y + one.height <= area.y + area.height;
+      for (const figure of [undefined, { x: area.x + 12, y: area.y + area.height - 12 }, { x: area.x + width / 2 - 250, y: area.y + height - 200 }]) {
+        const { bounds: taken } = standAt(area, figure);
+        const place = beside(area, settings, taken) ?? { x: area.x + (width - 680) / 2, y: area.y, width: 680, height: Math.min(780, area.height) };
+        const what = `${width} ${figure?.x} ${JSON.stringify(place)}`;
+        assert.ok(inside(place) && place.width >= settings.minWidth, what);
+        if (width > 1024 || figure?.x !== area.x + width / 2 - 250) assert.ok(!overlap(place, taken), what);
+      }
+    }
+  });
+
+  it("stays in the middle where that is free, or no side has room", () => {
+    const area = { x: 0, y: 0, width: 1920, height: 1040 };
+    assert.equal(beside(area, settings, standAt(area, undefined).bounds), undefined);
+    assert.deepEqual(beside(area, settings, { x: 1200, y: 240, width: 424, height: 800 }), { x: 256, y: 130, width: 680, height: 780 });
+    assert.deepEqual(beside(area, settings, { x: 300, y: 240, width: 424, height: 800 }), { x: 986, y: 130, width: 680, height: 780 });
+    assert.deepEqual(beside({ ...area, width: 1000, height: 700 }, settings, { x: 0, y: 0, width: 424, height: 700 }), { x: 432, y: 0, width: 568, height: 700 });
+    assert.equal(beside({ ...area, width: 1000 }, settings, { x: 380, y: 240, width: 424, height: 800 }), undefined);
+    assert.deepEqual(beside({ ...area, width: 812 }, settings, { x: 388, y: 240, width: 424, height: 800 }), { x: 0, y: 130, width: 380, height: 780 });
   });
 });
 
@@ -256,6 +284,18 @@ describe("the figure on the desktop", () => {
     about.covers = () => false;
     it.standAgain();
     assert.deepEqual(seen(), ["show"]);
+  });
+
+  it("says where it would stand before it has come, without going there", async () => {
+    const { it, about, calls } = companion({ kept: { x: 30, y: 1000 } });
+    const { bounds } = standAt(screen, { x: 30, y: 1000 });
+    assert.deepEqual(it.place, bounds);
+    about.keptAt = undefined;
+    assert.deepEqual(it.place, standAt(screen, undefined).bounds);
+    assert.ok(!calls.some((call) => call.place));
+    it.forPage.show({ here: true });
+    it.forPage.moveBy({ x: -300, y: -40 });
+    assert.deepEqual(it.place, { x: 1196, y: 200, width: 424, height: 800 }, "where it is being dragged to");
   });
 
   it("goes when nobody is signed in any more", () => {
