@@ -20,6 +20,9 @@ import { dirname } from "node:path";
  * @property {boolean} [companion] the figure on the desktop; missing is on
  * @property {boolean} [quiet] it comes only when it is called
  * @property {{ x: number, y: number }} [figure] where the person put it
+ * @property {boolean} [wakeWord] this computer listens for a word that calls it; missing is off
+ * @property {string} [wakePhrase] the word, when it is not the usual one
+ * @property {"low" | "middle" | "high"} [wakeSensitivity] missing is middle
  * @property {string} [product] what this StarlingAI calls itself: it stands in the title of its pages
  *
  * @typedef {object} Sealer the system's key store (Electron's safeStorage)

@@ -12,9 +12,15 @@ files:
   - "!node_modules/@fontsource/*/{scss,files}/**"
   - node_modules/@fontsource/inter/files/inter-latin-{400,600}-normal.woff2
   - node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-500-normal.woff2
+  # Of the wake word library what runs.
+  - "!node_modules/wake-word-detection/{types,test,demo,train}/**"
+  - "!node_modules/wake-word-detection/{README.md,index.html,tsconfig.json,src/engine.c}"
 extraResources:
   - from: ../../LICENSE
     to: LICENSE.txt
+  - from: node_modules/wake-word-detection
+    to: licenses/wake-word-detection
+    filter: [LICENSE, LICENSE-APACHE, NOTICE]
 electronLanguages: [de, en-US, en-GB]
 # The program is this app and nothing else: no Node to run scripts with, no debugger to attach at the start.
 electronFuses:

@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AFTER_APPROVAL_MS,
   BEFORE_MS,
+  CALL_MS,
   MIN_CONFIDENCE,
   PAUSE_MS,
   TRANSCRIBE_LIMIT_MS,
@@ -34,6 +35,8 @@ interface Setup {
   /** What the recogniser makes of a recording, by the recording's name. */
   transcripts?: Record<string, Transcript | Promise<Transcript> | Error>;
   interpret?: Interjection | Promise<Interjection>;
+  /** What the judge makes of the first words after a wake word, one after the other: at the end the last one stays. */
+  called?: Array<Interjection | Promise<Interjection>>;
   openFails?: Error;
 }
 
@@ -52,6 +55,7 @@ function setup(options: Setup = {}) {
     /** Whether the page gets a message out. */
     sends: true,
     waiting: false,
+    calledClearly: false,
     now: 10_000,
     closed: false,
     bargeIn: false,
@@ -86,6 +90,8 @@ function setup(options: Setup = {}) {
       interpreted.push([words.text, words.during, words.saying]);
       before.push(words.before);
       judgedFor.push(words.approval);
+      const { called = [] } = options;
+      if (words.during === "call") return (called.length > 1 ? called.shift() : called[0]) ?? "message";
       return options.interpret ?? "message";
     },
     voice: {
@@ -117,6 +123,8 @@ function setup(options: Setup = {}) {
     stopTurn: async () => { log.push("stopTurn"); state.running = false; },
     quietTurn: () => { log.push("quietTurn"); },
     signal: (kind, detail) => { log.push(`signal ${kind}${detail ? ` ${detail}` : ""}`); },
+    calledClearly: () => state.calledClearly,
+    nobodyCame: () => { log.push("nobody came"); conversation.stop(); },
     onPhase: (phase) => { phases.push(phase); },
     now: () => state.now,
   };
@@ -1438,5 +1446,212 @@ describe("starting and ending", () => {
     expect(t.log.filter((entry) => /^(?:submit|add) /.test(entry))).toEqual([]);
     expect(t.state.closed).toBe(true);
     expect(t.conversation.phase).toBe("off");
+  });
+});
+
+describe("called by its wake word", () => {
+  const WORD = "Hey Starling";
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** A talk that began with the wake word, whose clock goes with the timers. */
+  async function calledTalk(options: Setup = {}) {
+    const t = setup(options);
+    const pass = async (ms: number) => {
+      // Step by step, as the clock is read in between.
+      for (let gone = 0; gone < ms; gone += 500) {
+        t.state.now += 500;
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      await flush();
+    };
+    const end = async (name: string) => {
+      t.events().onUtterance(said(name));
+      // Blob.text() resolves on a task of its own, which is no timer.
+      await new Promise((done) => setImmediate(done));
+      await flush();
+    };
+    const say = async (name: string) => {
+      t.events().onSpeechStart();
+      await end(name);
+    };
+    await t.conversation.start(WORD);
+    t.log.length = 0;
+    return { ...t, pass, say, end };
+  }
+
+  it("asks whether its first words were for the assistant, sends them without the call, and does not ask again", async () => {
+    const t = await calledTalk();
+    await t.say("Hey Sterling, wie wird das Wetter?");
+    expect(t.interpreted).toEqual([["Hey Sterling, wie wird das Wetter?", "call", WORD]]);
+    expect(t.log).toEqual(["signal heard", "submit Wie wird das Wetter?"]);
+    t.state.running = false;
+    await t.say("Und morgen?");
+    await t.say("Hey Starling, hör auf damit.");
+    expect(t.interpreted).toHaveLength(2);
+    expect(t.interpreted[1]).toEqual(["Hör auf damit.", "work", ""]);
+  });
+
+  it("takes the words for its own that begin with a clear call, and asks about any others", async () => {
+    const clear = await calledTalk({ called: ["backchannel"] });
+    clear.state.calledClearly = true;
+    await clear.say("Und nun das Wetter für morgen.");
+    expect([clear.interpreted.length, clear.log.at(-1)]).toEqual([1, "signal heard"]);
+    await clear.say("Hey Stalin, und morgen?");
+    expect([clear.interpreted.length, clear.log.at(-1)]).toEqual([1, "submit Und morgen?"]);
+    const yes = await calledTalk({ interpret: "approve" });
+    Object.assign(yes.state, { calledClearly: true, running: true, question: { id: "a1", kind: "approval", bySpeech: true } });
+    await yes.say("Hey Starling, ja, mach das.");
+    expect(yes.log).toContain("approval a1: approve");
+  });
+
+  it("drops what was said to somebody else, and hears the next words as the first ones", async () => {
+    const t = await calledTalk({ called: ["backchannel", "backchannel", "message"] });
+    await t.say("Und nun das Wetter für morgen.");
+    await t.say("Kommst du zum Essen?");
+    expect(t.log.filter((line) => line !== "signal heard")).toEqual([]);
+    await t.say("Schreib Anna, dass ich komme.");
+    expect(t.interpreted.map(([, during]) => during)).toEqual(["call", "call", "call"]);
+    expect(t.log.at(-1)).toBe("submit Schreib Anna, dass ich komme.");
+  });
+
+  it("closes the microphone when nobody says anything to it, and not while they are at it", async () => {
+    const t = await calledTalk({ called: ["backchannel"] });
+    await t.pass(5_000);
+    await t.say("Und nun das Wetter für morgen.");
+    await t.pass(CALL_MS - 5_500);
+    expect(t.state.closed).toBe(false);
+    await t.pass(500);
+    expect(t.log.at(-1)).toBe("nobody came");
+    expect(t.state.closed).toBe(true);
+    // Once.
+    await t.pass(60_000);
+    expect(t.log.filter((line) => line === "nobody came")).toHaveLength(1);
+  });
+
+  it("hears what they began in time to its end, and then goes by what that was", async () => {
+    for (const [meaning, last] of [["backchannel", "nobody came"], ["message", "submit Wie wird das Wetter?"]] as const) {
+      const t = await calledTalk({ called: [meaning] });
+      await t.pass(CALL_MS - 500);
+      t.events().onSpeechStart();
+      await t.pass(4_000);
+      expect(t.state.closed).toBe(false);
+      await t.end("Wie wird das Wetter?");
+      expect(t.log.at(-1)).toBe(last);
+      await t.pass(60_000);
+      expect(t.state.closed).toBe(meaning === "backchannel");
+    }
+  });
+
+  it("waits for the recogniser and the judge, and not for what somebody begins after that time", async () => {
+    const meaning = deferred<Interjection>();
+    const t = await calledTalk({ called: [meaning.promise] });
+    await t.pass(CALL_MS - 1_000);
+    await t.say("Kommst du zum Essen?");
+    await t.pass(3_000);
+    expect(t.state.closed).toBe(false);
+    t.events().onSpeechStart();
+    meaning.resolve("backchannel");
+    await flush();
+    expect(t.log.at(-1)).toBe("nobody came");
+  });
+
+  it("goes on by a cough, and by whatever nobody said", async () => {
+    const t = await calledTalk({ transcripts: { noise: { text: "[Musik]" } } });
+    t.events().onSpeechStart();
+    t.events().onUtterance(null);
+    await t.say("noise");
+    expect(t.interpreted).toEqual([]);
+    await t.pass(CALL_MS);
+    expect(t.log.at(-1)).toBe("nobody came");
+  });
+
+  it("gives them the time anew when they only called once more", async () => {
+    const t = await calledTalk();
+    await t.pass(10_000);
+    await t.say("Hey Starling?");
+    expect(t.interpreted).toEqual([]);
+    expect(t.log).toEqual(["signal heard"]);
+    await t.pass(CALL_MS - 500);
+    expect(t.state.closed).toBe(false);
+    await t.pass(500);
+    expect(t.log.at(-1)).toBe("nobody came");
+  });
+
+  it("closes nothing any more when they call once more in the middle of the talk", async () => {
+    const t = await calledTalk();
+    await t.say("Hey Starling, wie wird das Wetter?");
+    t.state.running = false;
+    await t.say("Hey Starling?");
+    await t.pass(60_000);
+    expect(t.state.closed).toBe(false);
+  });
+
+  it("says nothing to a chat that is opened while the judge thinks it over", async () => {
+    const meaning = deferred<Interjection>();
+    const t = await calledTalk({ called: [meaning.promise, "message"] });
+    await t.say("Schreib Anna, dass ich komme.");
+    t.conversation.changeChat();
+    meaning.resolve("message");
+    await flush();
+    expect(t.log).toEqual(["signal heard"]);
+    // Nor do they count as the first ones of the chat that is open now.
+    await t.say("Wie wird das Wetter?");
+    expect(t.interpreted.map(([, during]) => during)).toEqual(["call", "call"]);
+    expect(t.log.at(-1)).toBe("submit Wie wird das Wetter?");
+  });
+
+  it("does not count its own voice as their time", async () => {
+    const t = await calledTalk();
+    t.state.speaking = "line";
+    await t.pass(CALL_MS + 5_000);
+    t.state.speaking = null;
+    expect(t.state.closed).toBe(false);
+    await t.pass(CALL_MS - 5_500);
+    expect(t.state.closed).toBe(false);
+    await t.pass(500);
+    expect(t.log.at(-1)).toBe("nobody came");
+  });
+
+  it("has no such time once they have spoken to it, nor when it was called by hand", async () => {
+    const spoken = await calledTalk();
+    await spoken.say("Wie wird das Wetter?");
+    await spoken.pass(60_000);
+    expect(spoken.state.closed).toBe(false);
+    spoken.conversation.stop();
+    spoken.state.running = false;
+    await spoken.conversation.start();
+    await spoken.say("Hey Starling, was heißt das?");
+    expect(spoken.log.at(-1)).toBe("submit Hey Starling, was heißt das?");
+    await spoken.pass(60_000);
+    expect(spoken.log).not.toContain("nobody came");
+  });
+
+  it("ends with the talk: nobody is told of it later", async () => {
+    const t = await calledTalk();
+    t.conversation.stop();
+    await t.conversation.start();
+    await t.pass(60_000);
+    expect(t.log).not.toContain("nobody came");
+  });
+
+  it("asks once more after a yes that came first, for somebody on the telephone may have said it", async () => {
+    const t = await calledTalk({ interpret: "approve" });
+    t.state.running = true;
+    t.state.question = { id: "a1", kind: "approval", bySpeech: true };
+    await t.say("Hey Starling, ja, mach das.");
+    expect(t.interpreted).toEqual([["Hey Starling, ja, mach das.", "call", WORD], ["Ja, mach das.", "work", ""]]);
+    expect(t.judgedFor).toEqual(["a1", "a1"]);
+    expect(t.log).toEqual(["signal heard", "ask a1 again"]);
+    await t.say("Ja.");
+    expect(t.log.slice(2)).toEqual(["signal heard", "silence", "approval a1: approve", "signal approved"]);
+  });
+
+  it("takes a no at its word the first time", async () => {
+    const t = await calledTalk({ interpret: "refuse" });
+    t.state.running = true;
+    t.state.question = { id: "a1", kind: "approval", bySpeech: true };
+    await t.say("Hey Starling, nein.");
+    expect(t.log).toContain("approval a1: refuse");
   });
 });

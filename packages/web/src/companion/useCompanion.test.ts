@@ -2,7 +2,8 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computed, createSSRApp, effectScope, nextTick, reactive, ref, type EffectScope, type Ref } from "vue";
 import { renderToString } from "vue/server-renderer";
-import type { CompanionBridge, CompanionEvent, Sight } from "@/desktop/bridge";
+import type { CompanionBridge, CompanionEvent, HeardSound, Sight } from "@/desktop/bridge";
+import type { SpokenCall } from "@/speech/useVoice";
 import { useNotificationStore } from "@/stores/notifications";
 import { ChannelInMemory } from "./channel.fixture";
 import { CALL_WAITS_MS, CALLED_MS, CONVERSATION_MS, ELSEWHERE_MS, LATELY_MS, NEWS_MS, WINDOW_TELLS_MS } from "./companionModel";
@@ -38,6 +39,8 @@ function invent({ token = signIn("mira") } = {}) {
     catchUpOnNotices: (known: Known) => { world.known = known; },
   });
   const talking = ref(false);
+  /** The wake word that has begun a talk, the last one first. */
+  const answered: SpokenCall[] = [];
   const scene = ref({ shown: [] as unknown[], standing: [] as string[], fresh: [] as string[], caption: "", more: false, asked: "" });
   const stage = {
     gateway, lang: "de" as const, now: ref(Date.now()), needsSignIn: computed(() => !gateway.token), scene, caption: computed(() => scene.value.caption || "Ich arbeite daran."),
@@ -47,6 +50,7 @@ function invent({ token = signIn("mira") } = {}) {
       quietTurn: () => calls.push("quiet turn"),
       hush: () => { calls.push("hush"); talking.value = false; },
       toggleConversation: async () => { talking.value = !talking.value; calls.push(talking.value ? "talk" : "talk ends"); },
+      answerCall: async (called: SpokenCall) => { if (!talking.value) { talking.value = true; answered.unshift(called); } },
     },
   };
   world.stage = stage;
@@ -62,6 +66,7 @@ function invent({ token = signIn("mira") } = {}) {
     /** It does not answer for so long. */
     hangs: undefined as Promise<void> | undefined,
     toldInWindow: async (matter: string, done = false) => { other.postMessage({ matter, done }); await settle(); }, windowHeard: heard,
+    sound: { samples: new Float32Array(3), rate: 16_000, word: 1.5, clear: true } satisfies HeardSound as HeardSound,
     /** Do not disturb; the app's window in front; the assistant works on this screen; a question of the app lies in its place; it was called. */
     quiet: false, window: false, works: false, asks: false, called: false, tell: (_event: CompanionEvent) => {},
     async update(change: { quiet?: boolean; window?: boolean; works?: boolean; asks?: boolean; called?: boolean } = {}) {
@@ -79,7 +84,7 @@ function invent({ token = signIn("mira") } = {}) {
       app.called &&= here;
       queueMicrotask(() => { void app.update(); });
     },
-    shape: () => {}, moveBy: () => {}, moved: () => {}, open: (where) => app.opened.push(where),
+    shape: () => {}, moveBy: () => {}, moved: () => {}, open: (where) => app.opened.push(where), heard: async () => app.sound,
     tell: (state) => app.told.push(state), idle: async () => { await app.hangs; return app.leftAt === undefined ? app.idleS : (Date.now() - app.leftAt) / 1_000; }, onEvent: (listener) => { app.tell = listener; },
   };
   let focused = 0;
@@ -93,7 +98,9 @@ function invent({ token = signIn("mira") } = {}) {
       await settle();
     }
   };
-  const call = async (by: "hand" | "word" = "hand") => { app.called = true; app.tell({ type: "called", by }); await app.update(); await settle(); };
+  const call = async (by: "hand" | "word" = "hand") => { app.called = true; app.tell({ type: "called", ...(by === "hand" ? { by } : { by, word: "Hey Starling" }) }); await app.update(); await settle(); };
+  /** Nobody said anything after the wake word. */
+  const nobodyCame = async () => { talking.value = false; answered[0]!.inVain(); await settle(); };
   const ask = async (session = "s1") => { world.onSend(); gateway.currentSessionId ??= session; gateway.isLoading = true; await settle(); };
   const reply = async (words: string) => {
     scene.value = { ...scene.value, caption: words, asked: "?" };
@@ -107,7 +114,7 @@ function invent({ token = signIn("mira") } = {}) {
   const unread = () => app.told.at(-1)!.unread;
   const ids = (list: ReadonlyArray<{ id: string }>) => list.map(({ id }) => id);
   return {
-    it, stage, gateway, app, calls, pass, call, ask, reply, turn, news, ofTheGateway, unread, ids,
+    it, stage, gateway, app, calls, pass, call, answered, nobodyCame, ask, reply, turn, news, ofTheGateway, unread, ids,
     focused: () => focused, speechAsked: () => speechAsked, known: () => world.known as Known, end: () => { scope.stop(); other.close(); },
   };
 }
@@ -239,6 +246,25 @@ describe("coming and going", () => {
     // Taken off the screen, it has no pointer on it any more.
     await w.app.update({ works: true });
     expect([w.it.here.value, w.it.over.value]).toEqual([false, false]);
+  });
+
+  it("stays for a hand that moves on it, not for a pointer that lay there when it came", async () => {
+    const [one, other, higher] = [{ screenX: 1_700, screenY: 900 }, { screenX: 1_701, screenY: 900 }, { screenX: 1_701, screenY: 899 }];
+    await w.call(); w.it.pointed(one); w.it.pointed(one); await w.pass(CALLED_MS + 1_000);
+    expect(w.it.here.value).toBe(false);
+    // It has lain somewhere else before, and nobody has said that it left.
+    await w.call(); w.it.pointed(other); await w.pass(CALLED_MS + 1_000);
+    expect(w.it.here.value).toBe(false);
+    for (const [from, to] of [[one, other], [other, higher]] as const) {
+      w.it.putAwayNow(); await settle();
+      await w.call(); w.it.pointed(from); w.it.pointed(to); w.it.pointed(to); await w.pass(CALLED_MS + 1_000);
+      expect(w.it.here.value).toBe(true);
+    }
+    // The hand still moves when it has sent it away.
+    w.it.putAwayNow(); w.it.pointed(one); w.it.pointed(other); await settle();
+    expect(w.it.here.value).toBe(false);
+    await w.call(); w.it.pointed(one); w.it.pointed(other); await w.pass(CALLED_MS + 1_000); w.it.pointed(); await settle();
+    expect(w.it.here.value).toBe(false);
   });
 
   it("goes when it is sent away, with a draft or in the middle of a talk, and is touched as before when it is back", async () => {
@@ -440,6 +466,42 @@ describe("called", () => {
     expect([w.it.here.value, w.stage.talking.value]).toEqual([true, true]);
     await w.pass(3_000);
     expect([w.it.here.value, w.stage.talking.value, w.app.told.at(-1)!.listens]).toEqual([false, false, false]);
+  });
+
+  it("by voice, what was said since is known, and it goes at once when nobody was there", async () => {
+    await w.call("word");
+    expect(w.answered[0]!.word).toBe("Hey Starling");
+    expect(await w.answered[0]!.sound()).toBe(w.app.sound);
+    await w.pass(15_000); await w.nobodyCame();
+    expect([w.it.here.value, w.it.composing.value]).toEqual([false, false]);
+    // Somebody has come to it meanwhile, by hand.
+    await w.call("word"); await w.pass(5_000); w.it.touch(); await w.pass(10_000); await w.nobodyCame();
+    expect(w.it.here.value).toBe(true);
+    await w.pass(CALLED_MS);
+    expect(w.it.here.value).toBe(false);
+    // Nor does it take anything else along that it is there for.
+    await w.news("Bericht"); await w.call("word"); await w.pass(1_000); await w.nobodyCame();
+    expect(w.it.here.value).toBe(true);
+    await w.pass(NEWS_MS + 1_000);
+    expect(w.it.here.value).toBe(false);
+  });
+
+  it("by a word nobody said, it does not leave a question on the screen that was sent away", async () => {
+    w.gateway.waitsForMe = ["a1"]; await w.pass(ELSEWHERE_MS + 1_000);
+    expect(w.it.here.value).toBe(true);
+    w.it.putAwayNow(); await settle();
+    await w.call("word"); await w.pass(15_000);
+    expect(w.it.here.value).toBe(true);
+    await w.nobodyCame();
+    expect(w.it.here.value).toBe(false);
+    // Where it cannot listen, it says so to whoever may be there, and goes as well.
+    w.stage.canTalk.value = false; await w.call("word"); await w.pass(CALLED_MS - 1_000);
+    expect(w.it.here.value).toBe(true);
+    await w.pass(2_000);
+    expect(w.it.here.value).toBe(false);
+    // Whoever is there and has called has it again until it is answered.
+    w.stage.canTalk.value = true; await w.call("word"); await w.pass(5_000); w.it.touch(); await w.nobodyCame(); await w.pass(CALLED_MS + 1_000);
+    expect(w.it.here.value).toBe(true);
   });
 
   it("does not listen on when nobody goes on with the talk, whatever else it is there for", async () => {

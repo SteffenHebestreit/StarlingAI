@@ -57,6 +57,8 @@ describe("POST /api/voice/interjection", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ kind: "backchannel" });
     expect(state.judged).toEqual([{ text: "mhm", during: "reply", saying: "Der Bus fährt um neun.", sessionId: "miras-chat", signal: expect.any(AbortSignal) }]);
+    await post(path, { text: "Und morgen?", during: "call", saying: "Hey Starling" });
+    expect(state.judged.pop()).toEqual({ text: "Und morgen?", during: "call", saying: "Hey Starling", signal: expect.any(AbortSignal) });
     await post(path, { text: "für zwei Personen", during: "work", before: " Such mir ein Zelt. " });
     expect(state.judged[1]).toEqual({ text: "für zwei Personen", during: "work", before: "Such mir ein Zelt.", signal: expect.any(AbortSignal) });
   });

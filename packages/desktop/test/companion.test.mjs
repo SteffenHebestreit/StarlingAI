@@ -59,14 +59,14 @@ describe("where the figure stands", () => {
 function companion({ kept, zoom = 1, readyMs = 20, signedIn = true } = {}) {
   const calls = /** @type {any[]} */ ([]);
   const told = /** @type {CompanionEvent[]} */ ([]);
-  const about = { quiet: false, inFront: false, inTheWay: true, covers: (/** @type {Area} */ _bounds) => false, area: screen, keptAt: kept };
+  const about = { quiet: false, inFront: false, inTheWay: true, locked: false, covers: (/** @type {Area} */ _bounds) => false, area: screen, keptAt: kept };
   const it = new Companion({
     face: {
       show: ({ active }) => calls.push(active ? "show active" : "show"), hide: () => calls.push("hide"),
       shape: (areas) => calls.push({ shape: areas }), place: (bounds) => calls.push({ place: bounds }), zoom: () => zoom, tell: (event) => told.push(event),
     },
     areaAt: (near) => { calls.push({ near }); return about.area; },
-    inTheWay: () => about.inTheWay, covers: (bounds) => about.covers(bounds), kept: () => about.keptAt, keep: (place) => { about.keptAt = place; },
+    inTheWay: () => about.inTheWay, covers: (bounds) => about.covers(bounds), locked: () => about.locked, kept: () => about.keptAt, keep: (place) => { about.keptAt = place; },
     quiet: () => about.quiet, windowInFront: () => about.inFront, openWindow: (where) => calls.push({ open: where }), onState: () => calls.push("state"), readyMs, goneMs: 0,
   });
   /** What was done, without what only leads there. */
@@ -102,7 +102,7 @@ describe("the figure on the desktop", () => {
 
   it("comes when it is called, with the keyboard only by hand", async () => {
     const { it, calls, told, seen } = companion({ readyMs: 60_000 });
-    assert.equal(await it.call("hand"), true, "at once, when its page is there");
+    assert.equal(await it.call(), true, "at once, when its page is there");
     assert.deepEqual(told, [{ type: "side", side: "right" }, { type: "called", by: "hand" }]);
     it.forPage.show({ here: true });
     assert.deepEqual(seen(), ["show active"]);
@@ -110,24 +110,44 @@ describe("the figure on the desktop", () => {
     assert.deepEqual(seen(), [], "it takes the keyboard once");
     // Called once more while it is there: it gets the keyboard back, and stays where it is.
     calls.length = 0;
-    await it.call("hand");
+    await it.call();
     assert.deepEqual(calls.splice(0), ["show active"]);
     it.leave();
     assert.deepEqual(told.at(-1), { type: "leave" });
     it.forPage.show({ here: false });
-    await it.call("word");
+    await it.call({ word: "Hey Starling" });
     it.forPage.show({ here: true });
     assert.deepEqual(seen(), ["hide", "show"]);
+    assert.deepEqual(told.filter(({ type }) => type === "called").at(-1), { type: "called", by: "word", word: "Hey Starling" });
+  });
+
+  it("is not there while the screen is locked, whatever it was there for, and comes back after that", async () => {
+    const { it, about, seen, sights } = companion();
+    it.forPage.show({ here: true });
+    await it.call();
+    about.locked = true;
+    it.update();
+    assert.equal(it.inSight, false, "its page neither listens nor speaks");
+    about.locked = false;
+    it.update();
+    // Making room for work on that screen is no other matter.
+    await it.makeRoom();
+    about.locked = true;
+    it.update();
+    about.locked = false;
+    it.update();
+    assert.deepEqual(sights(), ["shown", "hidden", "shown", "aside", "hidden", "aside"]);
+    assert.deepEqual(seen(), ["show", "show active", "hide", "show", "hide"]);
   });
 
   it("is not there to be called before somebody is signed in, or while the gateway does not answer", async () => {
     const { it, told } = companion({ readyMs: 30, signedIn: false });
-    assert.equal(await it.call("hand"), false, "no page within the time");
+    assert.equal(await it.call(), false, "no page within the time");
     it.forPage.tell({ signedIn: false, unread: 0 });
-    assert.equal(await it.call("hand"), false);
+    assert.equal(await it.call(), false);
     assert.ok(!told.some(({ type }) => type === "called"));
     it.gone({ away: false });
-    const called = it.call("hand");
+    const called = it.call();
     // Loaded once more meanwhile, it is still waited for.
     it.gone({ away: false });
     await Promise.resolve();
@@ -137,14 +157,14 @@ describe("the figure on the desktop", () => {
 
   it("says at once that it cannot come when its page is known to be away", async () => {
     const { it, calls } = companion({ readyMs: 60_000, signedIn: false });
-    const called = it.call("hand");
+    const called = it.call();
     it.gone({ away: true });
     assert.equal(await called, false);
-    assert.equal(await it.call("hand"), false);
+    assert.equal(await it.call(), false);
     assert.deepEqual(calls.splice(0), ["state"]);
     assert.equal(it.signedIn, undefined);
     it.gone({ away: false });
-    const again = it.call("hand");
+    const again = it.call();
     it.forPage.tell({ signedIn: true, unread: 0 });
     assert.equal(await again, true, "and comes at once when the page is there");
     assert.deepEqual(calls.filter((call) => call === "state"), ["state", "state"]);
@@ -159,7 +179,7 @@ describe("the figure on the desktop", () => {
       // The window shows the same news. What was held back, nobody has seen.
       assert.deepEqual(sights(), what === "inFront" ? ["window"] : [], what);
       assert.equal(it.inSight, false);
-      await it.call("hand");
+      await it.call();
       assert.deepEqual(seen(), ["show active"], "called, it comes all the same");
       it.forPage.show({ here: false });
       it.forPage.show({ here: true });
@@ -213,7 +233,7 @@ describe("the figure on the desktop", () => {
     assert.deepEqual([seen(), sights()], [["show", "hide"], ["shown", "hidden"]]);
     it.needed();
     it.touched();
-    assert.equal(await it.call("hand"), false, "the window comes instead");
+    assert.equal(await it.call(), false, "the window comes instead");
     assert.deepEqual(seen(), []);
     // It is moved away: the figure is back.
     settings.x = 200;
@@ -255,7 +275,7 @@ describe("the figure on the desktop", () => {
     // The assistant works on the screen: the figure cannot come at once.
     it.forPage.show({ here: true });
     await it.makeRoom();
-    await it.call("hand");
+    await it.call();
     seen();
     const { now } = performance;
     performance.now = () => now.call(performance) + 6_000;
@@ -268,7 +288,7 @@ describe("the figure on the desktop", () => {
     // Nothing came of the call: what comes next, comes by itself.
     it.forPage.show({ here: false });
     about.quiet = true;
-    await it.call("hand");
+    await it.call();
     it.forPage.show({ here: false });
     about.quiet = false;
     it.forPage.show({ here: true });
@@ -415,7 +435,7 @@ describe("the figure on the desktop", () => {
     it.forPage.tell({ signedIn: true, unread: 0 });
     it.forPage.show({ here: true });
     assert.deepEqual(sights(), ["shown", "hidden", "shown", "shown"]);
-    await it.call("hand");
+    await it.call();
     it.gone({ away: false });
     seen();
     about.quiet = true;
@@ -532,13 +552,11 @@ describe("what the figure needs of the desktop", () => {
   });
 
   it("somebody is there while they use the computer, and nobody behind a lock screen or where it cannot be told", () => {
-    let locked = false;
-    const monitor = { getSystemIdleTime: () => 7, getSystemIdleState: () => (locked ? /** @type {const} */ ("locked") : "active") };
+    const monitor = { getSystemIdleTime: () => 7 };
     const windows = { platform: "win32", env: {} };
-    assert.equal(unusedFor(monitor, windows), 7);
-    locked = true;
-    assert.equal(unusedFor(monitor, windows), Infinity);
-    assert.equal(unusedFor(monitor, { platform: "linux", env: { XDG_SESSION_TYPE: "wayland" } }), null);
+    const wayland = { platform: "linux", env: { XDG_SESSION_TYPE: "wayland" } };
+    assert.deepEqual([unusedFor(monitor, false, windows), unusedFor(monitor, true, windows)], [7, Infinity]);
+    assert.deepEqual([unusedFor(monitor, false, wayland), unusedFor(monitor, true, wayland)], [null, Infinity]);
   });
 
   it("the window it opens shows the gateway's own pages only", () => {

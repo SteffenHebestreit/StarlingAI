@@ -70,7 +70,7 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   /** They are to write or to speak: the field is there. */
   const composing = ref(!bridge);
   /** What they called it for is still to be done: the app has yet to show it, or the gateway to answer. */
-  const calledFor = ref<{ by: "hand" | "word"; at: number }>();
+  const calledFor = ref<{ word: string | undefined; at: number; away: readonly string[] }>();
   /** Called by voice, it could not listen. */
   const deaf = ref(false);
   const touchedAt = ref(0);
@@ -118,6 +118,14 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     calledFor.value = undefined;
     noteSeen();
   }
+  let pointerAt: { screenX: number; screenY: number } | undefined;
+  /** The pointer is there, or has left it. One that rests where the figure has come is no hand on it. */
+  function pointed(at?: { screenX: number; screenY: number }): void {
+    const moved = at && pointerAt && (at.screenX !== pointerAt.screenX || at.screenY !== pointerAt.screenY);
+    // Nor does it come back for a hand that has just sent it away.
+    over.value = Boolean(here.value && at && (over.value || moved));
+    pointerAt = at && { screenX: at.screenX, screenY: at.screenY };
+  }
   function putAwayNow(): void {
     noteSeen();
     for (const { key } of reasons.value) if (!THEIR_DOING.has(key)) putAway.add(key);
@@ -153,7 +161,9 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   watch(() => gateway.currentSessionId, () => { answer.value = noAnswer(); });
 
   // ── Called ──────────────────────────────────────────────────────────────────
-  function call(by: "hand" | "word"): void {
+  /** @param word the wake word, when it was not called by hand */
+  function call(word?: string): void {
+    const away = [...putAway];
     putAway.clear();
     if (!goesOn.value && gateway.currentSessionId) gateway.leaveSession();
     // Since a reload the last answer is only a notice. The conversation goes on here, and shows it itself.
@@ -164,26 +174,36 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     }
     touchedAt.value = Date.now();
     composing.value = true;
-    calledFor.value = { by, at: Date.now() };
+    calledFor.value = { word, at: Date.now(), away };
     deaf.value = false;
     lookForSpeech();
     if (gateway.token && !gateway.connected && !gateway.connecting && !gateway.accessDenied) gateway.connect();
   }
   watch([calledFor, shown, inSight, () => gateway.connected, canTalk, now], async () => {
     const called = calledFor.value;
-    if (called?.by === "hand" && shown.value) {
+    if (!called) return;
+    const { word, at, away } = called;
+    /** Perhaps nobody has called. What was sent away does not stand there for whoever comes by. */
+    const sendAway = (): void => { for (const key of away) putAway.add(key); };
+    if (word === undefined && shown.value) {
       // It may have been covered since, and the person gone.
-      if (Date.now() - called.at <= CALL_WAITS_MS) noteSeen();
+      if (Date.now() - at <= CALL_WAITS_MS) noteSeen();
       if (!gateway.connected) return;
       calledFor.value = undefined;
       await nextTick();
       focusField();
-    } else if (called?.by === "word" && Date.now() - called.at > CALL_WAITS_MS) {
+    } else if (word !== undefined && Date.now() - at > CALL_WAITS_MS) {
       calledFor.value = undefined;
-      deaf.value = !canTalk.value;
-    } else if (called?.by === "word" && inSight.value && gateway.connected && canTalk.value) {
+      deaf.value = true;
+      sendAway();
+    } else if (word !== undefined && inSight.value && gateway.connected && canTalk.value) {
       calledFor.value = undefined;
-      if (!talking.value) await voice.toggleConversation();
+      await voice.answerCall({ word, sound: () => bridge!.heard(), inVain: () => {
+        // It goes again when nobody was there who called, unless somebody has clicked on it meanwhile.
+        if (touchedAt.value > at) return;
+        touchedAt.value = 0;
+        sendAway();
+      } });
     }
   });
 
@@ -414,17 +434,17 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
 
   const side = ref<"left" | "right">("right");
   bridge?.onEvent((event) => {
-    if (event.type === "called") call(event.by);
+    if (event.type === "called") call(event.by === "word" ? event.word : undefined);
     else if (event.type === "side") side.value = event.side;
     else if (event.type === "sight") {
       sight.value = event.sight;
       // Taken from under the pointer, it is not told that the pointer is gone.
-      if (event.sight !== "shown") over.value = false;
+      pointed();
     } else putAwayNow();
   });
 
   return {
     ...stage, here, over, side, news, newsShown, composing, inTalk, surfaces, words, finalWords, offline, tools,
-    touch, putAwayNow, call, changeDraft, openWindow, dismiss, nextNews, run, open,
+    touch, pointed, putAwayNow, call, changeDraft, openWindow, dismiss, nextNews, run, open,
   };
 }

@@ -17,6 +17,7 @@ import { useStorage } from "@vueuse/core";
 import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from "vue";
 import { useGatewayStore, type ChatMessage, type SpokenMark, type VoiceTiming } from "@/stores/gateway";
 import { useMultimodalStore } from "@/stores/multimodal";
+import type { HeardSound } from "@/desktop/bridge";
 import { browserLanguage, chatText } from "@/composables/chatText";
 import { turnLanguage, turnText } from "@/composables/turnText";
 import { playEarcon, unlockAudio, webAudioSink, type Earcon } from "./audioOutput";
@@ -108,6 +109,15 @@ const OF_THEIR_WORDS: ReadonlySet<PhraseKind> = new Set(["understood", "approved
 const COMES_MS = 2_000;
 /** As many of the microphone's levels in a row as start an utterance over the voice (vad.ts startMs, some 43 ms each). */
 const ECHO_LEVELS = 3;
+
+/** The assistant was called by its wake word, which something else has heard. */
+export interface SpokenCall {
+  word: string;
+  /** What was said since. */
+  sound(): Promise<HeardSound | null>;
+  /** Nobody said anything to the assistant after it: the conversation is over again. */
+  inVain(): void;
+}
 
 export interface UseVoiceOptions {
   ttsAvailable: Ref<boolean>;
@@ -811,10 +821,19 @@ export function useVoice(options: UseVoiceOptions) {
     return card ? { id: card.inputId, kind: "screen", known: true } : null;
   }
 
+  /** What the conversation was begun with, when it was not a click. */
+  let spokenCall: SpokenCall | undefined;
+  let calledClearly = false;
+  const soundSince = async ({ sound }: SpokenCall): Promise<HeardSound | null> => {
+    const heardSince = await sound();
+    calledClearly = heardSince?.clear === true;
+    return heardSince;
+  };
+
   const talk = new VoiceConversation({
     openMicrophone: (events) => new VoiceCapture(
       { ...events, onLevel: (level) => { micLevel.value = level; noteEcho(level); }, onLost: endWithoutMicrophone },
-      { endSilenceMs: UNKNOWN_END_SILENCE_MS, pauseMs: PAUSE_MS },
+      { endSilenceMs: UNKNOWN_END_SILENCE_MS, pauseMs: PAUSE_MS, ...(spokenCall ? { soundBefore: soundSince.bind(null, spokenCall) } : {}) },
     ),
     transcribe,
     interpret: ({ text, during, saying, before, approval }, signal) => gateway.interpretInterjection(
@@ -887,6 +906,11 @@ export function useVoice(options: UseVoiceOptions) {
       if (turn) turn.acknowledged = true;
       if (speechUpdates.value === "voice") say(({ added: "understood", approved: "approved", refused: "refused", onScreen: "onScreen", tooLate: "notTaken", failed: "notTaken" } as const)[kind], turn?.language ?? preferredLanguage());
     },
+    calledClearly: () => calledClearly,
+    nobodyCame: () => {
+      stopConversation();
+      spokenCall?.inVain();
+    },
     onPhase: (next) => { phase.value = next; },
     now: () => Date.now(),
   });
@@ -896,11 +920,13 @@ export function useVoice(options: UseVoiceOptions) {
 
   const screen = new ScreenAwake();
 
-  async function startConversation(): Promise<void> {
+  async function startConversation(call?: SpokenCall): Promise<void> {
     if (!heard()) return;
     unlockAudio();
+    spokenCall = call;
+    calledClearly = false;
     try {
-      if (!await talk.start()) return;
+      if (!await talk.start(call?.word)) return;
     } catch (error) {
       notice.value = errorText(error);
       return;
@@ -912,7 +938,13 @@ export function useVoice(options: UseVoiceOptions) {
     followTurn();
     screen.keep();
     notice.value = "";
-    playEarcon("listen");
+    // Whoever called it by voice may be speaking to it already.
+    if (!talk.userHasFloor) playEarcon("listen");
+  }
+
+  /** Somebody said the wake word. In a conversation it listens already. */
+  async function answerCall(call: SpokenCall): Promise<void> {
+    if (!talk.active) await startConversation(call);
   }
 
   function stopConversation(): void {
@@ -1041,6 +1073,7 @@ export function useVoice(options: UseVoiceOptions) {
     approvalBySpeech,
     toggleSpeak,
     toggleConversation,
+    answerCall,
     startRecording,
     finishRecording,
     transcribeFile,

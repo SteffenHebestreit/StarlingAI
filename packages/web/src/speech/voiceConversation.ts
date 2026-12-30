@@ -12,6 +12,9 @@
  * - An approval the turn waits for is refused by a spoken no, whatever it is for. A spoken yes gives it
  *   only when it is one that may be given by voice and all of it had been read out before they spoke.
  *   Either waits until they have nothing more under way: "yes", and after a breath "but at ten".
+ * - A wake word may come from a television as well. What is heard after one is the assistant's only when it
+ *   was said to it, unless the call itself was beyond doubt; and when nobody says anything to it the
+ *   microphone closes again.
  * - What the turn asked may end as they speak to it, by a click, on another device or with its time. Their
  *   words are still about that: a no is no halt to the whole turn.
  *
@@ -22,6 +25,7 @@
  * Free of Vue, the store and the browser's audio: they are passed in.
  */
 
+import { withoutCall } from "./calledBy";
 import { endSilenceFor } from "./endpointing";
 import type { SpeechSnapshot, Utterance } from "./voiceCapture";
 
@@ -80,11 +84,11 @@ export interface SubmitContext {
   timing: UtteranceTiming;
 }
 
-/** Words said over the assistant's voice or its work, for the judge of what they amount to. */
+/** Words said over the assistant's voice or its work, or after its wake word, for the judge of what they amount to. */
 export interface WordsOver {
   text: string;
-  during: "work" | "reply";
-  /** What the assistant had been heard saying. */
+  during: "work" | "reply" | "call";
+  /** What the assistant had been heard saying; after a call the wake word. */
   saying: string;
   /** What the person had said a moment before, which this may be the rest of. */
   before: string;
@@ -150,6 +154,10 @@ export interface ConversationPorts {
   quietTurn(): void;
   /** Marks something on the page or in sound: heard, taken into the running turn, approved, refused, only on the screen, an approval that had ended, failed. */
   signal(kind: "heard" | "added" | "approved" | "refused" | "onScreen" | "tooLate" | "failed", detail?: string): void;
+  /** The wake word was heard so clearly that it can hardly have been anything else. */
+  calledClearly(): boolean;
+  /** The wake word was heard, and then nobody said anything to the assistant. */
+  nobodyCame(): void;
   onPhase(phase: ConversationPhase): void;
   now(): number;
 }
@@ -192,6 +200,9 @@ const ECHO_FADES_MS = 400;
  * included, and any answer wait for it too. Long enough for a recogniser that has to be loaded first.
  */
 export const TRANSCRIBE_LIMIT_MS = 20_000;
+
+/** So long whoever said the wake word has time to say something to the assistant. What they begin by then is heard to its end. */
+export const CALL_MS = 15_000;
 
 /** What `work` comes to. Rejects, and aborts it, when it takes longer than `ms`; `signal` aborts it as well. */
 async function within<T>(ms: number, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -305,6 +316,10 @@ export class VoiceConversation {
   private ended: (Prompt & { at: number }) | null = null;
   /** The last thing they said that went to the assistant, and when it did: from then on the voice is silent. */
   private lastMessage: { text: string; endedAt: number; takenAt: number } | null = null;
+  /** The wake word that began this talk. */
+  private wakeWord: string | null = null;
+  /** Nobody has said anything to the assistant since then. `over`: they had their time, which ended at `until`. */
+  private call: { until: number; over: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
   /** From start() to stop(): what the microphone of an earlier one still reports is nobody's. */
   private session = {};
   /** Ends the understanding of what was said to the chat that was open. */
@@ -341,8 +356,11 @@ export class VoiceConversation {
     return new Promise((resolve) => { this.waiters.push(resolve); });
   }
 
-  /** Opens the microphone, and resolves with whether the conversation has begun. Rejects when it cannot be had. */
-  async start(): Promise<boolean> {
+  /**
+   * Opens the microphone, and resolves with whether the conversation has begun. Rejects when it cannot be had.
+   * @param wakeWord what it was called with, when it was called by voice
+   */
+  async start(wakeWord?: string): Promise<boolean> {
     if (this.microphone) return false;
     const session = {};
     this.session = session;
@@ -364,9 +382,37 @@ export class VoiceConversation {
       microphone.close();
       return false;
     }
+    if (wakeWord) {
+      this.wakeWord = wakeWord;
+      this.waitForThem();
+    }
     microphone.listen();
     this.sync();
     return true;
+  }
+
+  /** From now on they have their time to say something. */
+  private waitForThem(): void {
+    this.endCall();
+    const call = { until: this.ports.now() + CALL_MS, over: false, timer: setTimeout(() => {
+      call.over = true;
+      this.endIfNobodyCame();
+    }, CALL_MS) };
+    this.call = call;
+  }
+
+  /** Somebody speaks to the assistant, or nobody does any more. */
+  private endCall(): void {
+    clearTimeout(this.call?.timer);
+    this.call = null;
+  }
+
+  private endIfNobodyCame(): void {
+    const { call, begun } = this;
+    if (!call?.over || this.pending > 0 || (begun && begun.at < call.until)) return;
+    // It has told or asked them something meanwhile, and they may be about to answer.
+    if (this.ports.voice.speaking() !== null) this.waitForThem();
+    else this.ports.nobodyCame();
   }
 
   stop(): void {
@@ -376,6 +422,8 @@ export class VoiceConversation {
     this.microphone = null;
     this.begun = null;
     this.held = false;
+    this.wakeWord = null;
+    this.endCall();
     this.forget();
     this.setPhase("off");
     this.wake();
@@ -453,6 +501,7 @@ export class VoiceConversation {
     }
     this.sync();
     this.wake();
+    this.endIfNobodyCame();
   }
 
   private silence(): void {
@@ -615,9 +664,22 @@ export class VoiceConversation {
   }
 
   /** Does what the words ask for. Whatever does not silence the held voice lets it go on afterwards. */
-  private async act({ text, language, confidence }: Transcript, said: Said, signal: AbortSignal): Promise<void> {
+  private async act({ text: words, language, confidence }: Transcript, said: Said, signal: AbortSignal): Promise<void> {
     const { voice, turn } = this.ports;
     const { overlap, endedAt, speechEndedAt, prompt } = said;
+    const text = this.wakeWord === null ? words : withoutCall(words, this.wakeWord);
+    if (!text) {
+      // Only called, or called once more: it listens already.
+      if (this.call) this.waitForThem();
+      return;
+    }
+    // The first words are theirs when they begin with the call, and that was clear: two have heard it then.
+    const doubtful = this.call !== null && !(text !== words && this.ports.calledClearly());
+    if (doubtful) {
+      const meaning = await this.ports.interpret({ text: words, during: "call", saying: this.wakeWord ?? "", before: "", ...(prompt ? { approval: prompt.id } : {}) }, signal);
+      if (signal.aborted || meaning === "backchannel") return;
+    }
+    this.endCall();
     const heard = overlap?.heard ?? "";
     const context: SubmitContext = {
       ...(language ? { language } : {}),
@@ -656,7 +718,8 @@ export class VoiceConversation {
     const before = during === "work" && this.lastMessage && said.at - this.lastMessage.endedAt < BEFORE_MS ? this.lastMessage.text : "";
     const meaning = await this.ports.interpret({ text, during, saying: ended ? "" : heard, before, ...(prompt ? { approval: prompt.id } : {}) }, signal);
     if (signal.aborted || meaning === "backchannel") return;
-    const sure = confidence === undefined || confidence >= DOUBTFUL_CONFIDENCE;
+    // Nor is a yes the first time after a wake word that somebody on the telephone may have seemed to say.
+    const sure = !doubtful && (confidence === undefined || confidence >= DOUBTFUL_CONFIDENCE);
     // What the turn waits for by now. What came up only while they spoke is not what they were speaking of.
     const open = turn.question();
     const still = open?.id === prompt?.id ? open : null;

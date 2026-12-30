@@ -72,9 +72,10 @@ async function jsonObject(c: Context): Promise<Record<string, unknown> | undefin
 }
 
 export function registerVoiceRoutes(app: Hono): void {
-  // POST /api/voice/interjection — words picked up while the assistant speaks or works: a listener's
-  // sound, a halt, a message, or the answer to an approval (agent/spoken-interjection.ts). It decides
-  // nothing itself: the page goes on speaking, stops, or sends the words or the answer by the usual ways.
+  // POST /api/voice/interjection — words picked up while the assistant speaks or works, or right after its
+  // wake word: a listener's sound or words to somebody else, a halt, a message, or the answer to an approval
+  // (agent/spoken-interjection.ts). It decides nothing itself: the page goes on speaking, stops, or sends the
+  // words or the answer by the usual ways.
   app.post("/api/voice/interjection", async (c) => {
     const authorization = c.req.header("Authorization");
     const token = extractBearerToken(authorization);
@@ -85,7 +86,7 @@ export function registerVoiceRoutes(app: Hono): void {
     const text = typeof body["text"] === "string" ? body["text"].trim() : "";
     if (!text) return c.json({ error: "text is required" }, 400);
     const during = body["during"];
-    if (during !== "work" && during !== "reply") return c.json({ error: "during must be \"work\" or \"reply\"" }, 400);
+    if (during !== "work" && during !== "reply" && during !== "call") return c.json({ error: "during must be \"work\", \"reply\" or \"call\"" }, 400);
     const sessionId = voiceId(body["sessionId"]);
     const saying = typeof body["saying"] === "string" ? body["saying"].trim() : "";
     const before = typeof body["before"] === "string" ? body["before"].trim() : "";

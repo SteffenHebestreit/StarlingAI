@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /**
- * Words picked up while the assistant speaks or works (agent/spoken-interjection.ts). The model says
+ * Words picked up while the assistant speaks or works, or after its wake word (agent/spoken-interjection.ts). The model says
  * what they were; these pin what it is asked, how its answer is read, and that everything unsure is
  * a message.
  */
@@ -10,7 +10,7 @@ const seen = vi.hoisted(() => ({ resolved: 0, tier: undefined as unknown }));
 vi.mock("../agent/routing-tier-provider.js", () => ({ resolveRoutingTierProvider: () => { seen.resolved += 1; return seen.tier; } }));
 
 const {
-  APPROVAL_SYSTEM, approvalUser, classifyInterjection, interjectionUser, INTERJECTION_SYSTEM, INTERJECTION_TIMEOUT_MS, parseVerdict, SCOPE_SYSTEM,
+  APPROVAL_SYSTEM, approvalUser, CALL_SYSTEM, callUser, classifyInterjection, interjectionUser, INTERJECTION_SYSTEM, INTERJECTION_TIMEOUT_MS, parseVerdict, SCOPE_SYSTEM,
   TALKING_SYSTEM, WORK_INTERJECTION_SYSTEM,
 } = await import("../agent/spoken-interjection.js");
 const { currentRequestContext, runWithRequestContext } = await import("../runtime/request-context.js");
@@ -94,6 +94,40 @@ describe("the question", () => {
       options: { maxTokens: 8, temperature: 0, controls: { enableThinking: false, reasoningEffort: "none" } },
       context: { identity: { userId: "mira" }, callSite: "routing_tier", agentName: "spoken_interjection", sessionId: "chat-1" },
     });
+  });
+});
+
+describe("the first words after a wake word", () => {
+  const call = { text: "Hey Sterling, wie wird das Wetter?", during: "call", saying: "Hey Starling" } as const;
+
+  it("are judged by one question only: whether they were said to the assistant", async () => {
+    const asked: string[][] = [];
+    const judge = (content: string) => providerOf(async (messages) => { asked.push(messages.map((message) => message.content)); return { content }; });
+    expect(await classifyInterjection({ ...call, approval: "Darf ich?" }, judge("OTHERS"))).toBe("backchannel");
+    expect(await classifyInterjection(call, judge("ASSISTANT"))).toBe("message");
+    expect(asked).toEqual([
+      [CALL_SYSTEM, 'The wake word: "Hey Starling"\nThe assistant was waiting for an answer to: "Darf ich?"\nPicked up: "Hey Sterling, wie wird das Wetter?"'],
+      [CALL_SYSTEM, 'The wake word: "Hey Starling"\nPicked up: "Hey Sterling, wie wird das Wetter?"'],
+    ]);
+  });
+
+  it("are for the assistant whenever that is not clear", async () => {
+    for (const content of ["", null, "I cannot tell", "OTHERS or ASSISTANT"]) expect(await classifyInterjection(call, answering(content))).toBe("message");
+    expect(await classifyInterjection(call, providerOf(async () => { throw new Error("down"); }))).toBe("message");
+  });
+
+  it("are judged by their beginning when they go on for long, as a television does", async () => {
+    let user = "";
+    const text = `Und nun das Wetter. ${"Am Freitag regnet es. ".repeat(200)}`;
+    expect(await classifyInterjection({ ...call, text }, providerOf(async (messages) => { user = messages[1]!.content; return { content: "OTHERS" }; }))).toBe("backchannel");
+    expect(user).toContain('Picked up: "Und nun das Wetter. Am Freitag');
+    expect(user.length).toBeLessThan(700);
+    // Said over its work, words that long are something to act on.
+    expect(await classifyInterjection({ text, during: "work" }, answering("BACKCHANNEL"))).toBe("message");
+  });
+
+  it("may answer what stands on the screen", () => {
+    expect(callUser({ text: "ja\nfreigeben", approval: "" })).toBe('The assistant was waiting for an answer to a question on the screen, with the buttons "Approve" or "Freigeben" and "Deny" or "Ablehnen".\nPicked up: "ja freigeben"');
   });
 });
 

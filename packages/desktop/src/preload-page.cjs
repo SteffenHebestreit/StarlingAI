@@ -22,6 +22,7 @@ const companion = {
   /** @param {unknown} state */
   tell: (state) => tell("tell", state),
   idle: () => ipcRenderer.invoke("companion", "idle"),
+  heard: () => ipcRenderer.invoke("companion", "heard"),
   /** @param {(event: unknown) => void} listener */
   onEvent: (listener) => { ipcRenderer.on("companion", (_event, what) => listener(what)); },
 };
@@ -33,6 +34,8 @@ if (gateway && location.origin === gateway) {
     link: (code) => ipcRenderer.invoke("page", "link", code),
     openSettings: () => { void ipcRenderer.invoke("page", "openSettings"); },
     needsYou: () => { void ipcRenderer.invoke("page", "needsYou"); },
+    /** @param {boolean} open */
+    microphone: (open) => { void ipcRenderer.invoke("page", "microphone", open); },
     ...(process.argv.includes("--companion") ? { companion } : {}),
   });
 }

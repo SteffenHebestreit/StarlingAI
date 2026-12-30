@@ -3,7 +3,7 @@ import { nextTick, reactive, ref, watch, type Ref } from "vue";
 import type { SpeechTiming } from "./speechPlayer";
 import type { SpokenApproval } from "./approvalQuestion";
 import type { ConversationPhase, Interjection as Kind } from "./voiceConversation";
-import type { Utterance, VoiceCaptureEvents } from "./voiceCapture";
+import type { Utterance, VoiceCaptureEvents, VoiceCaptureOptions } from "./voiceCapture";
 
 /**
  * The page's voice with everything around it invented: the store, the microphone and the speakers.
@@ -21,7 +21,9 @@ const world = vi.hoisted(() => ({
   played: 0.55,
   /** Whether the screen is kept on. */
   screenOn: false,
-  mic: null as null | { events: VoiceCaptureEvents; closed: boolean },
+  mic: null as null | { events: VoiceCaptureEvents; options: VoiceCaptureOptions; closed: boolean },
+  /** They are speaking by the time it listens. */
+  speaksAlready: false,
   /** What the browser's question for the microphone waits on. */
   permission: null as null | Promise<void>,
   /** Leaves the page. */
@@ -58,10 +60,10 @@ vi.mock("./audioOutput", () => ({
 vi.mock("./screenAwake", () => ({ ScreenAwake: class { keep() { world.screenOn = true; } release() { world.screenOn = false; } } }));
 vi.mock("./voiceCapture", () => ({
   VoiceCapture: class {
-    readonly state: { events: VoiceCaptureEvents; closed: boolean };
-    constructor(events: VoiceCaptureEvents) { this.state = { events, closed: false }; world.mic = this.state; }
-    async open() { await world.permission; }
-    listen() {}
+    readonly state: { events: VoiceCaptureEvents; options: VoiceCaptureOptions; closed: boolean };
+    constructor(events: VoiceCaptureEvents, options: VoiceCaptureOptions) { this.state = { events, options, closed: false }; world.mic = this.state; }
+    async open() { await world.permission; await this.state.options.soundBefore?.().catch(() => null); }
+    listen() { if (world.speaksAlready) this.state.events.onSpeechStart?.(); }
     record() {}
     finish() {}
     setBargeIn() {}
@@ -179,7 +181,7 @@ const WITH_LIST = `${PROSE}\n\n- 8 Uhr: 4 Grad\n- 14 Uhr: 11 Grad`;
 
 beforeEach(() => {
   vi.useFakeTimers();
-  Object.assign(world, { heard: [], tones: [], holding: new Set(), clip: null, played: 0.55, mic: null, permission: null });
+  Object.assign(world, { heard: [], tones: [], holding: new Set(), clip: null, played: 0.55, mic: null, speaksAlready: false, permission: null });
   const target = { addEventListener: () => undefined, removeEventListener: () => undefined, visibilityState: "visible" };
   vi.stubGlobal("document", target);
   vi.stubGlobal("window", { setTimeout, clearTimeout, setInterval, clearInterval, ...target });
@@ -1393,6 +1395,122 @@ it("is called off when the button is pressed again while the browser asks for th
   expect(t.voice.conversation.value).toBe(false);
   expect(world.mic!.closed).toBe(true);
   expect(world.screenOn).toBe(false);
+});
+
+describe("called by its wake word", () => {
+  const spokenCall = (clear = false) => ({ word: "Hey Starling", sound: vi.fn(async () => ({ samples: new Float32Array(1), rate: 16_000, word: 0, clear })), inVain: vi.fn() });
+
+  it("begins to listen with what was said since, and asks whether that was meant for it", async () => {
+    const t = setup();
+    const call = spokenCall();
+    await t.voice.answerCall(call);
+    await t.pass();
+    expect([t.voice.conversation.value, call.sound.mock.calls.length, world.tones]).toEqual([true, 1, ["listen"]]);
+    t.gateway.kind = "backchannel";
+    await t.say("Und nun das Wetter.");
+    expect(t.calls).toEqual(['interpret call "Und nun das Wetter." over "Hey Starling"']);
+    expect(t.sent).toEqual([]);
+    t.gateway.kind = "message";
+    await t.say("Hey Starling, wie wird das Wetter?");
+    expect(t.sent.map(({ text }) => text)).toEqual(["Wie wird das Wetter?"]);
+    await t.pass(60_000);
+    expect(call.inVain).not.toHaveBeenCalled();
+  });
+
+  it("does not ask about words that begin with a clear call, and the next call is judged by itself", async () => {
+    const t = setup();
+    await t.voice.answerCall(spokenCall(true));
+    await t.say("Hey Starling, wie wird das Wetter?");
+    expect([t.calls, t.sent.map(({ text }) => text)]).toEqual([[], ["Wie wird das Wetter?"]]);
+    await t.voice.toggleConversation();
+    t.gateway.isLoading = false;
+    await t.pass();
+    await t.voice.answerCall({ ...spokenCall(), sound: async () => null });
+    await t.say("Hey Starling, und morgen?");
+    expect(t.calls).toEqual(['interpret call "Hey Starling, und morgen?" over "Hey Starling"']);
+  });
+
+  it("does not know a call for clear whose sound it cannot have, whatever the one before was", async () => {
+    const t = setup();
+    await t.voice.answerCall(spokenCall(true));
+    await t.voice.toggleConversation();
+    await t.pass();
+    await t.voice.answerCall({ ...spokenCall(), sound: async () => { throw new Error("The ear is gone"); } });
+    await t.say("Hey Starling, und morgen?");
+    expect(t.calls).toEqual(['interpret call "Hey Starling, und morgen?" over "Hey Starling"']);
+  });
+
+  it("goes by the call that began the talk when there is another one meanwhile", async () => {
+    const t = setup();
+    const [first, second] = [spokenCall(true), spokenCall()];
+    await t.voice.answerCall(first);
+    await t.voice.answerCall(second);
+    await t.say("Hey Starling, wie wird das Wetter?");
+    expect([t.calls, second.sound.mock.calls.length]).toEqual([[], 0]);
+    await t.voice.toggleConversation();
+    // While the browser still asks for the microphone, too.
+    let allow!: () => void;
+    world.permission = new Promise<void>((resolve) => { allow = resolve; });
+    void t.voice.answerCall(first);
+    await t.pass();
+    await t.voice.answerCall(second);
+    allow();
+    await t.pass(15_000);
+    expect([first.inVain.mock.calls.length, second.inVain.mock.calls.length]).toEqual([1, 0]);
+  });
+
+  it("closes the microphone when nobody came, and tells who called", async () => {
+    const t = setup();
+    const call = spokenCall();
+    await t.voice.answerCall(call);
+    await t.pass(14_000);
+    expect([t.voice.conversation.value, call.inVain.mock.calls.length]).toEqual([true, 0]);
+    await t.pass(1_000);
+    expect([t.voice.conversation.value, world.mic!.closed, world.screenOn, call.inVain.mock.calls.length]).toEqual([false, true, false, 1]);
+    // By hand after that, it listens as ever.
+    await t.voice.toggleConversation();
+    await t.pass(60_000);
+    expect([t.voice.conversation.value, world.mic!.options.soundBefore, call.inVain.mock.calls.length]).toEqual([true, undefined, 1]);
+  });
+
+  it("puts no tone over somebody who speaks to it already", async () => {
+    const t = setup();
+    world.speaksAlready = true;
+    await t.voice.answerCall(spokenCall());
+    await t.pass();
+    expect([t.phase(), world.tones]).toEqual(["hearing", []]);
+  });
+
+  it("ends no talk that has begun, or is about to", async () => {
+    const t = setup();
+    let allow!: () => void;
+    world.permission = new Promise<void>((resolve) => { allow = resolve; });
+    void t.voice.toggleConversation();
+    await t.pass();
+    const call = spokenCall();
+    await t.voice.answerCall(call);
+    allow();
+    await t.pass();
+    await t.voice.answerCall(call);
+    await t.pass(60_000);
+    expect([t.voice.conversation.value, world.mic!.closed, world.mic!.options.soundBefore, call.inVain.mock.calls.length]).toEqual([true, false, undefined, 0]);
+  });
+
+  it("knows what the turn waits for, as it was read out", async () => {
+    const t = setup();
+    t.voice.speakEnabled.value = true;
+    t.gateway.messages.push({ id: "u-1", role: "user", content: "Welches Zelt?" }, { id: "streaming", role: "assistant", content: "", steps: [] });
+    t.gateway.isLoading = true;
+    await t.pass();
+    t.gateway.pendingInputRequest = { inputId: "q1", question: "Das grüne oder das blaue?" };
+    await t.pass(2_000);
+    await t.voice.answerCall(spokenCall());
+    await t.pass(5_000);
+    await t.say("Hey Starling, das blaue.");
+    expect(t.calls[0]).toBe('interpret call "Hey Starling, das blaue." over "Hey Starling"');
+    expect(t.gateway.judgedBy.approval).toContain("Das grüne oder das blaue?");
+    expect(t.calls.at(-1)).toBe("answer q1 Das blaue.");
+  });
 });
 
 describe("whether somebody speaks, or is about to", () => {

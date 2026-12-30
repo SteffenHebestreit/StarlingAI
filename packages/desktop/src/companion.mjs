@@ -12,7 +12,7 @@ import { figureIn, middleOf, standAt } from "./place.mjs";
  * What the person has before them. shown: the figure. window: the app's window instead, which tells the same news.
  * aside: it made room for the work on the screen, and comes back. hidden: nothing of it.
  * @typedef {"shown" | "window" | "aside" | "hidden"} Sight
- * @typedef {{ type: "called", by: "hand" | "word" } | { type: "leave" } | { type: "side", side: import("./place.mjs").Side } | { type: "sight", sight: Sight }} CompanionEvent
+ * @typedef {{ type: "called", by: "hand" } | { type: "called", by: "word", word: string } | { type: "leave" } | { type: "side", side: import("./place.mjs").Side } | { type: "sight", sight: Sight }} CompanionEvent
  * @typedef {{ session?: string, path?: string }} Where
  *
  * @typedef {object} Face the window it is drawn in
@@ -54,6 +54,7 @@ export class Companion {
    * @param {(near: Point | undefined) => Area} parts.areaAt what is free of the display at this point, or of the main one
    * @param {(bounds: Area) => boolean} parts.inTheWay it stands on the display the assistant sees
    * @param {(bounds: Area) => boolean} parts.covers there it would lie over a question or a switch of the app's own
+   * @param {() => boolean} parts.locked the screen is
    * @param {() => Point | undefined} parts.kept where the person put the figure
    * @param {(figure: Point) => void} parts.keep
    * @param {() => boolean} parts.quiet the person does not want to be disturbed
@@ -62,11 +63,12 @@ export class Companion {
    * @param {() => void} parts.onState what one can ask it here is something else now
    * @param {number} [parts.readyMs] @param {number} [parts.goneMs]
    */
-  constructor({ face, areaAt, inTheWay, covers, kept, keep, quiet, windowInFront, openWindow, onState, readyMs = READY_MS, goneMs = GONE_MS }) {
+  constructor({ face, areaAt, inTheWay, covers, locked, kept, keep, quiet, windowInFront, openWindow, onState, readyMs = READY_MS, goneMs = GONE_MS }) {
     this.face = face;
     this.areaAt = areaAt;
     this.inTheWay = inTheWay;
     this.covers = covers;
+    this.locked = locked;
     this.kept = kept;
     this.keep = keep;
     this.quiet = quiet;
@@ -97,8 +99,8 @@ export class Companion {
     return this.#told === "aside" && this.#state?.listens === true;
   }
 
-  /** Bring it here. @param {"hand" | "word"} by @returns {Promise<boolean>} false: it cannot come. Nobody is signed in, its page is not there, or its place is taken */
-  async call(by) {
+  /** Bring it here. @param {{ word?: string }} [by] word: with this one, and not by hand. @returns {Promise<boolean>} false: it cannot come. Nobody is signed in, its page is not there, or its place is taken */
+  async call({ word } = {}) {
     if (!this.#state && !this.#away) await new Promise((resolve) => {
       const done = () => { clearTimeout(timer); this.#waiting.delete(done); resolve(undefined); };
       const timer = setTimeout(done, this.readyMs);
@@ -108,8 +110,8 @@ export class Companion {
     if (!this.#visible) this.#stand(this.kept());
     if (this.covers(this.#bounds)) return false;
     this.#called = true;
-    this.#keyboardUntil = by === "hand" ? performance.now() + KEYBOARD_MS : 0;
-    this.face.tell({ type: "called", by });
+    this.#keyboardUntil = word === undefined ? performance.now() + KEYBOARD_MS : 0;
+    this.face.tell(word === undefined ? { type: "called", by: "hand" } : { type: "called", by: "word", word });
     this.update();
     return true;
   }
@@ -163,6 +165,8 @@ export class Companion {
 
   /** @returns {Sight} */
   #sight() {
+    // Nobody sees it, and whoever speaks to it need not be the one who is signed in.
+    if (this.locked()) return "hidden";
     // Whoever called it: a page must not lie over what the app itself asks or lets them switch.
     if (!this.#wanted || !this.#state?.signedIn || this.covers(this.#bounds)) return "hidden";
     // Their own window tells them also while they are not to be disturbed.

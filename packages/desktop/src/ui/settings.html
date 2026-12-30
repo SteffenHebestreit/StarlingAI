@@ -91,6 +91,18 @@
           </label>
           <p class="quiet" id="no-companion" data-text="companionImpossible" hidden></p>
           <p class="quiet" id="call-key"><kbd data-text="callKey"></kbd> <span data-text="callKeyHint"></span></p>
+          <label class="switch" id="wake-row">
+            <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5" /></svg></span>
+            <span class="grow"><strong data-text="wakeWord"></strong><span class="quiet" data-text="wakeWordHint"></span></span>
+            <input type="checkbox" id="wake-word" />
+          </label>
+          <div class="body" id="wake-how" hidden>
+            <label class="field"><span class="label" data-text="wakePhrase"></span><input type="text" id="wake-phrase" autocomplete="off" spellcheck="false" maxlength="40" /></label>
+            <p class="quiet" data-text="wakePhraseHint"></p>
+            <label class="field"><span class="label" data-text="wakeSensitivity"></span>
+              <select id="wake-sensitivity"><option value="low" data-text="wakeSensitivity_low"></option><option value="middle" data-text="wakeSensitivity_middle"></option><option value="high" data-text="wakeSensitivity_high"></option></select></label>
+            <p id="wake-state" role="status"></p>
+          </div>
           <label class="switch" id="quiet-row">
             <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 7 7 0 0 0 20 14.5z" /></svg></span>
             <span class="grow"><strong data-text="quiet"></strong><span class="quiet" data-text="quietHint"></span></span>

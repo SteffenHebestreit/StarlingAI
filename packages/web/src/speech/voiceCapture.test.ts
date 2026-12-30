@@ -1,4 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HeardSound } from "@/desktop/bridge";
+import { voice } from "./sound.fixture";
 import { UtteranceRecorder, VoiceCapture, frameLength, type SpeechSnapshot, type Utterance, type VoiceCaptureOptions } from "./voiceCapture";
 
 const RATE = 16_000;
@@ -608,8 +610,8 @@ describe("the mic button", () => {
 describe("VoiceCapture", () => {
   class FakeNode {
     to: FakeNode | null = null;
-    gain = { value: 1 };
-    onaudioprocess: ((event: { inputBuffer: { getChannelData: () => Float32Array } }) => void) | null = null;
+    /** Of the one in the audio thread. */
+    port = { onmessage: null as ((event: { data: Float32Array }) => void) | null, told: [] as unknown[], postMessage(what: unknown) { this.told.push(what); } };
     connect(to: FakeNode): FakeNode { this.to = to; return to; }
     disconnect(): void { this.to = null; }
   }
@@ -620,8 +622,7 @@ describe("VoiceCapture", () => {
     sampleRate: 16_000,
     destination: new FakeNode(),
     createMediaStreamSource: vi.fn(made),
-    createScriptProcessor: vi.fn((_size: number) => made()),
-    createGain: made,
+    audioWorklet: { addModule: vi.fn(async (_url: string) => undefined) },
     resume: vi.fn(async () => { context.state = "running"; }),
   };
   /** The microphones the browser has given, each with two tracks. */
@@ -639,23 +640,31 @@ describe("VoiceCapture", () => {
     tracks = own;
     return { getTracks: () => own };
   };
-  const capture = (events: Partial<ConstructorParameters<typeof VoiceCapture>[0]> = {}) => new VoiceCapture({ onUtterance: () => undefined, ...events }, { endSilenceMs: 1_200 });
-  /** The one buffer in which the browser hands over every frame. */
-  const buffer = new Float32Array(512);
+  const capture = (events: Partial<ConstructorParameters<typeof VoiceCapture>[0]> = {}, options: Partial<VoiceCaptureOptions> = {}) =>
+    new VoiceCapture({ onUtterance: () => undefined, ...events }, { endSilenceMs: 1_200, ...options });
+  const worklet = vi.fn((_context: unknown, _name: string, _options: AudioWorkletNodeOptions) => made());
+  let buffer = new Float32Array(512);
   const deliver = (processor: FakeNode, level: number, count: number) => {
     for (let index = 0; index < count; index += 1) {
-      buffer.fill(level);
-      processor.onaudioprocess!({ inputBuffer: { getChannelData: () => buffer } });
+      processor.port.onmessage!({ data: buffer.slice().fill(level) });
     }
   };
   const connected = () => nodes.filter((node) => node.to !== null).length;
 
+  /** What the app is told of the page's microphone. */
+  const told: boolean[] = [];
+
   beforeEach(() => {
     nodes.length = 0;
     microphones = [];
+    told.length = 0;
+    context.sampleRate = 16_000;
+    buffer = new Float32Array(512);
     permission = Promise.resolve();
     vi.stubGlobal("window", { AudioContext: function AudioContext() { return context; } });
+    vi.stubGlobal("AudioWorkletNode", function AudioWorkletNode(...made: Parameters<typeof worklet>) { return worklet(...made); });
     vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+    vi.stubGlobal("starlingDesktop", { microphone: (open: boolean) => { told.push(open); } });
   });
   afterAll(() => { vi.unstubAllGlobals(); });
 
@@ -669,10 +678,9 @@ describe("VoiceCapture", () => {
       await instance.open();
       expect(microphones).toHaveLength(round);
       expect(instance.isOpen).toBe(true);
-      expect(context.createScriptProcessor).toHaveBeenLastCalledWith(512, 1, 1);
-      const [source, processor, mute] = nodes as [FakeNode, FakeNode, FakeNode];
-      expect([source.to, processor.to, mute.to]).toEqual([processor, mute, context.destination]);
-      expect(mute.gain.value).toBe(0);
+      expect(worklet).toHaveBeenLastCalledWith(context, "microphone", expect.objectContaining({ channelCount: 1, processorOptions: { length: 512 } }));
+      const [source, processor] = nodes as [FakeNode, FakeNode];
+      expect([source.to, processor.to]).toEqual([processor, context.destination]);
       instance.listen();
       deliver(processor, VOICE, 10);
       expect(levels.at(-1)).toBeCloseTo(0.8);
@@ -686,7 +694,7 @@ describe("VoiceCapture", () => {
       instance.close();
       expect(microphones.map((microphone) => microphone.stopped)).toEqual(new Array(round).fill(2));
       expect(connected()).toBe(0);
-      expect(processor.onaudioprocess).toBeNull();
+      expect([processor.port.onmessage, processor.port.told]).toEqual([null, ["close"]]);
       expect(instance.isOpen).toBe(false);
     }
   });
@@ -744,5 +752,225 @@ describe("VoiceCapture", () => {
     await expect(instance.open()).rejects.toThrow("Different sample rates");
     expect(microphones).toEqual([{ stopped: 2 }]);
     expect(instance.isOpen).toBe(false);
+    expect(told).toEqual([true, false]);
+  });
+
+  it("does not open the microphone when the part that is to read it is not to be had", async () => {
+    context.audioWorklet.addModule.mockImplementationOnce(async () => { throw new Error("No such file"); });
+    const instance = capture();
+    await expect(instance.open()).rejects.toThrow("No such file");
+    expect([microphones, instance.isOpen, told]).toEqual([[], false, []]);
+  });
+
+  it("tells the desktop app while it is open, which does not listen beside it then", async () => {
+    const instance = capture();
+    await instance.open();
+    expect(told).toEqual([true]);
+    instance.close();
+    instance.close();
+    expect(told).toEqual([true, false]);
+  });
+
+  it("records for the mic button what it hears from the first moment on", async () => {
+    const utterances: Array<Utterance | null> = [];
+    const instance = capture({ onUtterance: (utterance) => utterances.push(utterance) });
+    await instance.open();
+    instance.record();
+    deliver(nodes[1]!, 0.4, 20);
+    instance.finish();
+    instance.close();
+    expect(utterances[0]?.speechMs).toBeGreaterThan(500);
+  });
+
+  describe("called by a wake word another microphone has heard", () => {
+    const WORD = 0.2;
+    const REQUEST = 0.4;
+    const LIVE = 0.6;
+    /** Sound of these levels, each for so many seconds. */
+    const sound = (rate: number, word: number, ...parts: Array<[level: number, seconds: number]>): HeardSound =>
+      ({ samples: Float32Array.from(parts.flatMap(([level, seconds]) => Array<number>(Math.round(seconds * rate)).fill(level))), rate, word, clear: true });
+    /** Two seconds of the room, the word, and the request right after it. */
+    const called = (rate = 16_000) => sound(rate, 2.7, [ROOM, 2], [WORD, 0.7], [ROOM, 0.2], [REQUEST, 0.6]);
+
+    /** Until this microphone has heard something as well, it is the other one that hears what is said. */
+    async function onlyOnceItHears(soundBefore: () => Promise<HeardSound | null>) {
+      await new Promise((done) => setTimeout(done, 5));
+      if (vi.isMockFunction(soundBefore)) expect(soundBefore).not.toHaveBeenCalled();
+    }
+    /** Half a second of this microphone: then the other one is asked. */
+    const enough = () => Math.ceil((0.5 * context.sampleRate) / buffer.length);
+    /** Opens a microphone that hears `level` while the sound from before is fetched, and listens. That is asked for `late` frames after it could have been. */
+    async function opened(soundBefore: () => Promise<HeardSound | null>, level = LIVE, late = 0) {
+      const starts = vi.fn();
+      const utterances: Array<Utterance | null> = [];
+      const instance = capture({ onSpeechStart: starts, onUtterance: (utterance) => utterances.push(utterance) }, { soundBefore });
+      const open = instance.open();
+      await vi.waitFor(() => { expect(nodes).toHaveLength(2); });
+      const processor = nodes[1]!;
+      deliver(processor, level, enough() - 1);
+      await onlyOnceItHears(soundBefore);
+      deliver(processor, level, 1 + late);
+      await new Promise((done) => setTimeout(done, 5));
+      deliver(processor, level, 3 - late);
+      await open;
+      expect(starts).not.toHaveBeenCalled();
+      instance.listen();
+      return { instance, processor, utterances, starts };
+    }
+    /** The levels in a recording one after the other, each with its share in seconds, but for the room and the edges between two levels. */
+    async function levelsIn(utterance: Utterance): Promise<Array<[number, number]>> {
+      const levels: Array<[number, number]> = [];
+      for (const sample of await samplesOf(utterance)) {
+        const level = Math.round((sample / 0x7fff) * 100) / 100;
+        if (level !== WORD && level !== REQUEST && level !== LIVE) continue;
+        if (levels.at(-1)?.[0] !== level) levels.push([level, 0]);
+        levels.at(-1)![1] += 1 / 16_000;
+      }
+      return levels.filter(([, seconds]) => seconds > 0.01).map(([level, seconds]) => [level, Math.round(seconds * 100) / 100]);
+    }
+
+    it.each([[16_000, 512], [48_000, 2_048]])("records what was said since as if it had been open all along, at %d samples a second", async (rate, length) => {
+      context.sampleRate = rate;
+      buffer = new Float32Array(length);
+      const fetched = vi.fn(async () => called());
+      const { instance, processor, utterances, starts } = await opened(fetched);
+      expect(fetched).toHaveBeenCalledTimes(1);
+      expect(starts).toHaveBeenCalledTimes(1);
+      deliver(processor, LIVE, 6);
+      deliver(processor, ROOM, 60);
+      instance.close();
+      expect(utterances).toHaveLength(1);
+      // Where nothing shows how the two belong together, the other one's sound ends when it was asked for.
+      expect(await levelsIn(utterances[0]!)).toEqual([[WORD, 0.7], [REQUEST, 0.6], [LIVE, Math.round((9 * length * 100) / rate) / 100]]);
+    });
+
+    it("records nothing twice when the page was busy and asks late, and waits for an answer that takes its time", async () => {
+      const { instance, processor, utterances } = await opened(async () => { await new Promise((done) => setTimeout(done, 30)); return called(); }, LIVE, 3);
+      deliver(processor, LIVE, 6);
+      deliver(processor, ROOM, 60);
+      instance.close();
+      expect(await levelsIn(utterances[0]!)).toEqual([[WORD, 0.7], [REQUEST, 0.6], [LIVE, 0.19]]);
+    });
+
+    it.each([
+      ["as fast as the other one", 0],
+      ["a third of a second behind it, as on a busy computer", -0.35],
+      ["a little before it", 0.08],
+    ])("goes on exactly where the other one ends, %s", async (_how, before) => {
+      const rate = context.sampleRate;
+      // The room: a second of quiet, and then they speak for three.
+      const room = Float32Array.from([...voice(1, rate).map((sample) => sample * 0.002), ...voice(3, rate, 1), ...voice(2, rate, 4).map((sample) => sample * 0.002)]);
+      const [asked, heardAlready] = [2 * rate, enough() * buffer.length];
+      let at = asked - heardAlready + Math.round(before * rate);
+      const hear = (processor: FakeNode, frames: number) => { for (let index = 0; index < frames; index += 1, at += buffer.length) processor.port.onmessage!({ data: room.slice(at, at + buffer.length) }); };
+      const utterances: Array<Utterance | null> = [];
+      const soundBefore = async (): Promise<HeardSound> => ({ samples: room.slice(0, asked), rate, word: 0.5, clear: true });
+      const instance = capture({ onUtterance: (utterance) => utterances.push(utterance) }, { soundBefore });
+      const open = instance.open();
+      await vi.waitFor(() => { expect(nodes).toHaveLength(2); });
+      hear(nodes[1]!, enough());
+      await open;
+      instance.listen();
+      hear(nodes[1]!, Math.floor((room.length - at) / buffer.length));
+      instance.close();
+      const recorded = await samplesOf(utterances[0]!);
+      const inRoom = (start: number) => recorded.every((sample, index) => Math.abs(sample / 0x7fff - room[start + index]!) < 0.001);
+      expect(recorded.length / rate).toBeGreaterThan(3);
+      expect([...room.keys()].some(inRoom), "nothing is missing, and nothing there twice").toBe(true);
+    });
+
+    it("closed while it was still behind the other one, it leaves out nothing the next time", async () => {
+      const said = voice(3, 16_000);
+      const soundBefore = vi.fn<() => Promise<HeardSound | null>>(async () => null).mockImplementationOnce(async () => ({ samples: said, rate: 16_000, word: 0.5, clear: true }));
+      const utterances: Array<Utterance | null> = [];
+      const instance = capture({ onUtterance: (utterance) => utterances.push(utterance) }, { soundBefore });
+      const first = instance.open();
+      await vi.waitFor(() => { expect(nodes).toHaveLength(2); });
+      for (let at = 2 * 16_000; at < 2 * 16_000 + enough() * 512; at += 512) nodes[1]!.port.onmessage!({ data: said.slice(at, at + 512) });
+      await first;
+      instance.listen();
+      instance.close();
+      utterances.length = 0;
+      nodes.length = 0;
+      const second = instance.open();
+      await vi.waitFor(() => { expect(nodes).toHaveLength(2); });
+      deliver(nodes[1]!, LIVE, enough());
+      await second;
+      instance.listen();
+      deliver(nodes[1]!, ROOM, 60);
+      instance.close();
+      expect(await levelsIn(utterances[0]!)).toEqual([[LIVE, 0.51]]);
+    });
+
+    it("begins nothing with the word itself", async () => {
+      const { instance, processor, utterances, starts } = await opened(async () => sound(16_000, 2.7, [ROOM, 2], [WORD, 0.8], [ROOM, 0.3]), ROOM);
+      deliver(processor, ROOM, 60);
+      expect(starts).not.toHaveBeenCalled();
+      expect(utterances).toEqual([]);
+      deliver(processor, LIVE, 20);
+      deliver(processor, ROOM, 60);
+      instance.close();
+      expect(await levelsIn(utterances[0]!)).toEqual([[LIVE, 0.64]]);
+    });
+
+    it.each([
+      ["nothing is known of it", async () => null],
+      ["it cannot be had", async () => { throw new Error("The ear is gone"); }],
+    ])("goes by what it hears itself when %s", async (_why, soundBefore) => {
+      const { instance, processor, utterances } = await opened(soundBefore);
+      deliver(processor, LIVE, 6);
+      deliver(processor, ROOM, 60);
+      instance.close();
+      // Half a second until it asked, 3 frames until it had its answer, and the 6.
+      expect(await levelsIn(utterances[0]!)).toEqual([[LIVE, 0.8]]);
+    });
+
+    it("does not wait for it for long, nor for a microphone that gives nothing", async () => {
+      vi.useFakeTimers();
+      try {
+        for (const frames of [4, 0]) {
+          nodes.length = 0;
+          const utterances: Array<Utterance | null> = [];
+          const instance = capture({ onUtterance: (utterance) => utterances.push(utterance) }, { soundBefore: () => new Promise(() => undefined) });
+          const open = instance.open();
+          await vi.waitFor(() => { expect(nodes).toHaveLength(2); });
+          deliver(nodes[1]!, LIVE, frames);
+          await vi.advanceTimersByTimeAsync(1_500);
+          await open;
+          instance.listen();
+          deliver(nodes[1]!, LIVE, 10 - frames);
+          deliver(nodes[1]!, ROOM, 60);
+          instance.close();
+          expect(await levelsIn(utterances[0]!)).toEqual([[LIVE, 0.32]]);
+        }
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("asks for it anew each time it is opened, and leaves nothing of one that was closed meanwhile", async () => {
+      let hand = (_sound: HeardSound | null) => undefined as void;
+      const soundBefore = vi.fn(() => new Promise<HeardSound | null>((resolve) => { hand = resolve; }));
+      const utterances: Array<Utterance | null> = [];
+      const instance = capture({ onUtterance: (utterance) => utterances.push(utterance) }, { soundBefore });
+      const first = instance.open();
+      await vi.waitFor(() => { expect(nodes).toHaveLength(2); });
+      deliver(nodes[1]!, LIVE, enough());
+      await vi.waitFor(() => { expect(soundBefore).toHaveBeenCalledTimes(1); });
+      const handFirst = hand;
+      instance.close();
+      nodes.length = 0;
+      const second = instance.open();
+      await vi.waitFor(() => { expect(nodes).toHaveLength(2); });
+      deliver(nodes[1]!, ROOM, enough());
+      await vi.waitFor(() => { expect(soundBefore).toHaveBeenCalledTimes(2); });
+      hand(null);
+      await second;
+      handFirst(called());
+      await first;
+      instance.listen();
+      deliver(nodes[1]!, LIVE, 10);
+      deliver(nodes[1]!, ROOM, 60);
+      instance.close();
+      expect(await levelsIn(utterances[0]!)).toEqual([[LIVE, 0.32]]);
+    });
   });
 });

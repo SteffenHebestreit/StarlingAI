@@ -13,11 +13,30 @@ const field = (id) => /** @type {HTMLInputElement} */ (el(id));
 /** @type {State | undefined} */
 let shown;
 let changingAddress = false;
+/** So long "Heard!" stands there. */
+const HEARD_MS = 4_000;
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let heardOver;
 
 /** @param {string} id @param {string | undefined} text */
 function say(id, text) {
   el(id).textContent = text ?? "";
   el(id).hidden = !text;
+}
+
+/** @param {State} state */
+function showWake({ texts, companion, wake }) {
+  el("wake-row").hidden = !companion;
+  el("wake-how").hidden = !companion || !wake.on;
+  field("wake-word").checked = wake.on;
+  // Not under the fingers of who is typing.
+  if (document.activeElement !== el("wake-phrase")) field("wake-phrase").value = wake.word;
+  field("wake-sensitivity").value = wake.sensitivity;
+  const left = (wake.heardAt ?? 0) + HEARD_MS - Date.now();
+  const now = left > 0 ? /** @type {const} */ ("called") : wake.state;
+  el("wake-state").textContent = texts[`wake_${now}`].replace("%word%", wake.word);
+  clearTimeout(heardOver);
+  if (left > 0) heardOver = setTimeout(() => { if (shown) showWake(shown); }, left);
 }
 
 /** @param {State} state */
@@ -66,6 +85,7 @@ function show(state) {
   field("companion").disabled = !state.companionPossible;
   el("no-companion").hidden = state.companionPossible;
   el("call-key").hidden = !state.callKey;
+  showWake(state);
   el("quiet-row").hidden = !state.companion;
   field("quiet").checked = state.quiet;
   el("autostart-row").hidden = state.autostart === undefined;
@@ -145,5 +165,8 @@ for (const ability of ["screen", "input", "commands"]) {
 }
 field("display").addEventListener("change", () => own.do("display", Number(field("display").value)));
 for (const each of ["companion", "quiet", "autostart"]) field(each).addEventListener("change", () => own.do(each, field(each).checked));
+field("wake-word").addEventListener("change", () => own.do("wakeWord", field("wake-word").checked));
+field("wake-phrase").addEventListener("change", () => own.do("wakePhrase", field("wake-phrase").value));
+field("wake-sensitivity").addEventListener("change", () => own.do("wakeSensitivity", field("wake-sensitivity").value));
 
 own.onState(show);

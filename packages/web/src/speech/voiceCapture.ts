@@ -7,12 +7,19 @@
  * was said can be transcribed and judged while the pause lasts, and the utterance ended sooner or
  * later than usual (setEndSilence). It never stops listening between two utterances.
  *
+ * Called by a wake word, it was another microphone that heard it (the desktop app's). What was said since is
+ * in the recording as well, as if this one had been open all along: where the one goes on from the other, what
+ * both have heard shows (sameSound.ts).
+ *
  * Recordings are 16 kHz WAV (vad.ts encodeWav): every speech service reads them, and the start of
  * an utterance is in them — a recorder started only once speech was heard lost its first syllable,
  * and the first utterance of a hands-free conversation went to the detector, not the recording.
  */
 
+import { desktopBridge, type HeardSound } from "@/desktop/bridge";
 import { audioContext } from "./audioOutput";
+import workletUrl from "./microphoneWorklet.ts?worker&url";
+import { secondsInto, type Sound } from "./sameSound";
 import { BARGE_IN_VAD_OPTIONS, DEFAULT_VAD_OPTIONS, EnergyVad, PreRoll, beginningOf, encodeWav, levelOf, type HeardFrame } from "./vad";
 
 /** What the user has said up to a pause. */
@@ -60,6 +67,8 @@ export interface VoiceCaptureOptions {
   noSpeechTimeoutMs?: number;
   /** The recording's sample rate: 16 kHz for a transcriber (the default), more for a voice to clone. */
   wavRate?: number;
+  /** What another microphone has heard by now. It is asked for as soon as this one hears as well. */
+  soundBefore?: () => Promise<HeardSound | null>;
 }
 
 /**
@@ -76,6 +85,18 @@ const PAUSE_MS = 350;
 const LEAD_IN_MS = 450;
 /** How far back that first sound is looked for when speech is detected: a soft or halting beginning takes this long to be heard as speech. */
 const PRE_ROLL_MS = 2_000;
+/** So long after the wake word was recognised, it may still be what is heard. */
+const WORD_ENDS_S = 0.2;
+/** The other microphone's sound is not waited for any longer. */
+const SOUND_BEFORE_LIMIT_MS = 1_500;
+/** That sound is asked for when this microphone has heard as much itself. Its first tenths are softer, until the browser has settled what is noise. */
+const HEARD_BY_BOTH_S = 0.5;
+/** The two are put together by this much of it… */
+const COMPARED_S = 0.3;
+/** …but not by the last of it: the other one may be a little behind. */
+const BEHIND_S = 0.1;
+/** However busy the computer, neither is further behind than that. */
+const LOOKED_THROUGH_S = 1;
 /** After a snapshot, a sound this loud… */
 const TRAILING_LEVEL = 0.004;
 /** …and above the room's noise by this factor… */
@@ -183,7 +204,8 @@ export class UtteranceRecorder {
     if (this.capturing) this.emit();
   }
 
-  push(samples: Float32Array, level = levelOf(samples)): void {
+  /** @param begins false for a wake word: nothing was said with it yet. What follows within a breath has it at its beginning. */
+  push(samples: Float32Array, level = levelOf(samples), begins = true): void {
     if (this.currentMode === "paused") return;
     const ms = (samples.length / this.sampleRate) * 1_000;
     const { startLevel, echoLevel } = this.vad;
@@ -192,7 +214,8 @@ export class UtteranceRecorder {
 
     if (this.currentMode === "listening" && !this.capturing) {
       this.keep({ samples, ms, voiced: voiced && (!this.bargeIn || level > echoLevel), speech: this.bargeIn ? level > startLevel : voiced });
-      if (event === "start") this.begin();
+      if (!begins) this.vad.reset();
+      else if (event === "start") this.begin();
       return;
     }
     if (!this.capturing) return;
@@ -318,6 +341,33 @@ export function frameLength(sampleRate: number): number {
   return 2 ** Math.floor(Math.log2(sampleRate * 0.047));
 }
 
+/** Sound at one rate as this microphone would have given it, at another. The last frame may be shorter. */
+function framesAt(rate: number, { samples, rate: from, word }: HeardSound): Array<{ samples: Float32Array; ofWord: boolean }> {
+  const length = frameLength(rate);
+  const total = Math.floor((samples.length * rate) / from);
+  return Array.from({ length: Math.ceil(total / length) }, (_, index) => {
+    const start = index * length;
+    const frame = Float32Array.from({ length: Math.min(length, total - start) }, (_sample, at) => {
+      const place = ((start + at) * from) / rate;
+      const before = Math.floor(place);
+      const one = samples[before]!;
+      return one + ((samples[before + 1] ?? one) - one) * (place - before);
+    });
+    return { samples: frame, ofWord: start < (word + WORD_ENDS_S) * rate };
+  });
+}
+
+/** How much `before` holds of what `own` has heard and still hears, in samples of `own`. */
+function heardByBoth(own: Sound, before: Sound): number {
+  const { samples, rate } = own;
+  const from = samples.length - Math.round((COMPARED_S + BEHIND_S) * rate);
+  const last = { samples: before.samples.subarray(-LOOKED_THROUGH_S * before.rate), rate: before.rate };
+  const place = secondsInto(last, { samples: samples.subarray(from, from + Math.round(COMPARED_S * rate)), rate });
+  // In a quiet moment there is nothing to go by, and nothing to be lost either.
+  if (place === undefined) return samples.length;
+  return from + Math.round((last.samples.length / last.rate - place) * rate);
+}
+
 /** How much of these frames is speech. */
 function speechIn(frames: readonly HeardFrame[]): number {
   return frames.reduce((sum, frame) => sum + (frame.speech ? frame.ms : 0), 0);
@@ -332,13 +382,19 @@ function release(stream: MediaStream): void {
 export class VoiceCapture {
   private stream: MediaStream | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
-  private processor: ScriptProcessorNode | null = null;
-  private mute: GainNode | null = null;
+  private processor: AudioWorkletNode | null = null;
   private readonly recorder: UtteranceRecorder;
   /** The open() under way, until close() or another one. */
   private opening: object | null = null;
+  private rate = 0;
+  /** What is heard while the sound from before is still to come. */
+  private held: Float32Array[] | null = null;
+  private before: HeardSound | null = null;
+  /** So many of the next samples are in that as well. */
+  private known = 0;
+  private onEnough: () => void = () => undefined;
 
-  constructor(private readonly events: VoiceCaptureEvents, options: VoiceCaptureOptions) {
+  constructor(private readonly events: VoiceCaptureEvents, private readonly options: VoiceCaptureOptions) {
     this.recorder = new UtteranceRecorder(events, options);
   }
 
@@ -355,6 +411,7 @@ export class VoiceCapture {
     const opening = {};
     this.opening = opening;
     if (ctx.state === "suspended") await ctx.resume().catch(() => undefined);
+    await ctx.audioWorklet.addModule(workletUrl);
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
@@ -363,34 +420,75 @@ export class VoiceCapture {
       return;
     }
     this.stream = stream;
+    desktopBridge()?.microphone(true);
     for (const track of stream.getTracks()) track.onended = () => { if (this.stream === stream) this.events.onLost?.(); };
+    const { soundBefore } = this.options;
+    this.held = soundBefore ? [] : null;
+    this.known = 0;
     try {
       this.connect(ctx, stream);
     } catch (error) {
       this.close();
       throw error;
     }
+    if (soundBefore) await this.fetch(soundBefore);
+  }
+
+  /** Whatever goes wrong with it: what this microphone hears is there. */
+  private async fetch(soundBefore: () => Promise<HeardSound | null>): Promise<void> {
+    const { held, rate } = this;
+    let own = new Float32Array();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sound = await Promise.race([
+      new Promise<void>((resolve) => { this.onEnough = resolve; }).then(() => {
+        own = Float32Array.from(held!.flatMap((piece) => [...piece]));
+        return soundBefore();
+      }),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), SOUND_BEFORE_LIMIT_MS); }),
+    ]).catch(() => null);
+    clearTimeout(timer);
+    // Closed meanwhile, it is for nobody any more.
+    if (!sound || this.held !== held) return;
+    this.before = sound;
+    this.known = heardByBoth({ samples: own, rate }, sound);
   }
 
   private connect(ctx: AudioContext, stream: MediaStream): void {
+    this.rate = ctx.sampleRate;
     this.recorder.setSampleRate(ctx.sampleRate);
     this.source = ctx.createMediaStreamSource(stream);
-    // ScriptProcessorNode is deprecated but everywhere; an AudioWorklet would need a module of its own.
-    this.processor = ctx.createScriptProcessor(frameLength(ctx.sampleRate), 1, 1);
-    this.mute = ctx.createGain();
-    this.mute.gain.value = 0;
-    this.processor.onaudioprocess = (event) => {
-      const frame = new Float32Array(event.inputBuffer.getChannelData(0));
-      const level = levelOf(frame);
-      this.events.onLevel?.(Math.min(1, level * 4));
-      this.recorder.push(frame, level);
+    this.processor = new AudioWorkletNode(ctx, "microphone", {
+      channelCount: 1, channelCountMode: "explicit", processorOptions: { length: frameLength(ctx.sampleRate) },
+    });
+    this.processor.port.onmessage = ({ data: piece }: MessageEvent<Float32Array>) => {
+      this.events.onLevel?.(Math.min(1, levelOf(piece) * 4));
+      if (!this.held) {
+        this.take(piece);
+        return;
+      }
+      this.held.push(piece);
+      if (this.held.length * piece.length >= HEARD_BY_BOTH_S * this.rate) this.onEnough();
     };
-    this.source.connect(this.processor);
-    // A processor runs only while connected to the output; muted, so the user does not hear themselves.
-    this.processor.connect(this.mute).connect(ctx.destination);
+    // It runs only while connected to the output, and gives nothing out: nobody hears themselves.
+    this.source.connect(this.processor).connect(ctx.destination);
   }
 
-  listen(): void { this.recorder.listen(); }
+  /** What the sound from before holds as well is recorded already. */
+  private take(piece: Float32Array): void {
+    const known = Math.min(this.known, piece.length);
+    this.known -= known;
+    if (known < piece.length) this.recorder.push(piece.subarray(known));
+  }
+
+  listen(): void {
+    this.recorder.listen();
+    const { held, before } = this;
+    this.held = null;
+    this.before = null;
+    if (!held) return;
+    if (before) for (const { samples, ofWord } of framesAt(this.rate, before)) this.recorder.push(samples, undefined, !ofWord);
+    for (const piece of held) this.take(piece);
+  }
   record(endSilenceMs?: number): void { this.recorder.record(endSilenceMs); }
   pause(): void { this.recorder.pause(); }
   setBargeIn(on: boolean): void { this.recorder.setBargeIn(on); }
@@ -401,13 +499,19 @@ export class VoiceCapture {
   close(): void {
     this.opening = null;
     this.recorder.pause();
-    if (this.processor) this.processor.onaudioprocess = null;
-    this.processor?.disconnect();
-    this.mute?.disconnect();
+    if (this.processor) {
+      this.processor.port.onmessage = null;
+      this.processor.port.postMessage("close");
+      this.processor.disconnect();
+    }
     this.source?.disconnect();
-    if (this.stream) release(this.stream);
+    if (this.stream) {
+      release(this.stream);
+      desktopBridge()?.microphone(false);
+    }
+    this.held = null;
+    this.before = null;
     this.processor = null;
-    this.mute = null;
     this.source = null;
     this.stream = null;
   }

@@ -39,11 +39,11 @@ Once you have signed in, close the window. The app stays as an icon next to the 
 
 Everything beside the figure and its cards stays visible, and a click there goes to the program behind. What you have not seen yet is counted on the icon next to the clock. It is kept when the app or the computer starts anew.
 
-You call it with **Ctrl+Shift+F11**, with a click on the icon next to the clock, or by starting the app once more. Then you type, or talk to it if your StarlingAI has a speech service. Esc or the cross sends it away. You can drag the figure to where it is not in the way, on another display as well; it stays there. The arrows open the conversation in the window, where tables and long answers have more room.
+You call it with **Ctrl+Shift+F11**, with a click on the icon next to the clock, by starting the app once more, or [by voice](#call-it-by-voice). Then you type, or talk to it if your StarlingAI has a speech service. Esc or the cross sends it away. You can drag the figure to where it is not in the way, on another display as well; it stays there. The arrows open the conversation in the window, where tables and long answers have more room.
 
 It answers in the way you asked: silently when you typed, aloud when you spoke. The stage in the window does the same.
 
-It listens and speaks only while you see it, or while it has made room for the assistant's work on the screen: then the bar at the top says that the microphone is on. A talk ends, and the microphone closes, when you send the figure away or say nothing for 40 seconds; while you wait for an answer, after three minutes.
+In a talk it listens and speaks only while you see it, or while it has made room for the assistant's work on the screen: then the bar at the top says that the microphone is on. A talk ends, and the microphone closes, when you send the figure away or say nothing for 40 seconds; while you wait for an answer, after three minutes.
 
 After half an hour in which you neither wrote anything nor had the conversation before you, the next call begins a new one.
 
@@ -57,6 +57,30 @@ In the app's settings you can
 While the assistant looks at the screen the figure stands on, or uses it, the figure is gone from there. It comes back with a question or when the work is done.
 
 **On Wayland**, the usual desktop of Ubuntu, a program may not say where its window stands. With the figure on, the app therefore runs as a program for X11, which such a desktop runs as well. On a display with a scale such as 125 % it can look a little blurred; without the figure it does not. No program may take a key for itself there either: call it with the icon next to the clock, or start the app once more.
+
+## Call it by voice
+
+Switch on **Call it by voice** in the app's settings, or **Listen for "Hey Starling"** at the icon next to the clock. At first it is off. Then say "Hey Starling", and the figure comes and listens. You need not wait for it: "Hey Starling, what's the weather tomorrow?" works in one breath. If nobody says anything for 15 seconds, the microphone closes and the figure goes.
+
+**Until then no sound leaves the computer.** The app recognises the word itself, without a server and without the network. It keeps the last twelve seconds in memory, never on the disk. What you say after the word goes to the speech service of your StarlingAI, as in every spoken conversation, and with it the second and a half before the word was recognised.
+
+**It can be mistaken**, when a television says something that sounds like it, for example. Your StarlingAI therefore looks at the first words after a call. What is clearly meant for somebody else starts nothing.
+
+**How readily it answers** is up to you. This is how "Hey Starling" did with artificial voices it had never heard, and with 163 hours of people who talk or read:
+
+| How readily it answers | Heard in a quiet room | Heard with a kitchen, music or other voices around | Called by mistake, while people talk |
+|---|---|---|---|
+| Rarely by mistake | 96 of 100 | 69 of 100 | once in 27 hours |
+| In between | 99 of 100 | 81 of 100 | once in 4 hours |
+| Also from further away | nearly all | 88 of 100 | more than once an hour |
+
+Your own voice, your microphone and your room may do better or worse.
+
+**Another word** is typed in, and works at once. It is missed much more often, because nobody has practised it: an English phrase of three or four syllables does best, a German one is often not heard.
+
+**It pauses** until you have signed in, while you talk with the assistant, and while the screen is locked; on Ubuntu's usual desktop a blank screen counts as locked. *Do not disturb* does not switch it off: whoever calls it wants it to come.
+
+**The microphone stays open** for this, and the system shows that. A Bluetooth headset then stays in its telephone sound, in which music sounds poor, and Windows may no longer go to sleep by itself until the screen is locked. It takes less than a tenth of one processor core.
 
 ## Link a computer
 
@@ -132,6 +156,6 @@ A command runs with your rights, and there is no place to type a password. `sudo
 
 ## For developers
 
-The app is `packages/desktop`: Electron, plain JavaScript with types in comments, a workspace and lockfile of its own, so that Electron stays out of the images. The figure on the desktop is the gateway's page `/companion` ([architecture.md](architecture.md#the-stage-an-interface-that-is-no-chat)); a gateway without that page has the window only. `pnpm test` and `pnpm run check` test it. The rules on both sides are in [security.md](security.md) under "Linked computers", the messages in `packages/core/src/agent/linked-computers/protocol.ts`.
+The app is `packages/desktop`: Electron, plain JavaScript with types in comments, a workspace and lockfile of its own, so that Electron stays out of the images. The figure on the desktop is the gateway's page `/companion` ([architecture.md](architecture.md#the-stage-an-interface-that-is-no-chat)); a gateway without that page has the window only. `pnpm test` and `pnpm run check` test it. The rules on both sides are in [security.md](security.md) under "Linked computers", the messages in `packages/core/src/agent/linked-computers/protocol.ts`. The wake word is recognised by [wake-word-detection](https://github.com/SteffenHebestreit/wake-word-detection), which also says how "Hey Starling" was practised and measured.
 
 The first start asks for an address; `SAI_DESKTOP_DATA` names another folder for the app's data, for trying things out beside an installed one.

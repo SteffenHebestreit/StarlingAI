@@ -14,11 +14,11 @@ export const onWayland = ({ platform = process.platform, env = process.env } = {
 /**
  * So long nobody has used this computer, in seconds. Behind a lock screen nobody sees anything, however lately they
  * locked it. Null: nobody can say. Through X11, a Wayland desktop counts only what is typed into programs of the old kind.
- * @param {Pick<Electron.PowerMonitor, "getSystemIdleState" | "getSystemIdleTime">} monitor @param {Where} [where] @returns {number | null}
+ * @param {Pick<Electron.PowerMonitor, "getSystemIdleTime">} monitor @param {boolean} locked @param {Where} [where] @returns {number | null}
  */
-export function unusedFor(monitor, where) {
-  if (onWayland(where)) return null;
-  return monitor.getSystemIdleState(1) === "locked" ? Infinity : monitor.getSystemIdleTime();
+export function unusedFor(monitor, locked, where) {
+  if (locked) return Infinity;
+  return onWayland(where) ? null : monitor.getSystemIdleTime();
 }
 
 const PLATFORM = "--ozone-platform=";

@@ -8,6 +8,9 @@
  * call beside it tells the wish for silence from a halt to the work, and while an approval is waited for
  * two more tell whether they answer it and how much a no calls off.
  *
+ * A wake word may have been anything: a television, a name in a conversation. The first words after one are
+ * judged as well, by a single question: whether they were said to the assistant at all.
+ *
  * Whatever is unsure, slow, failed or unreadable is a message: a hum taken for a message costs a
  * moment, a correction taken for a hum is lost.
  */
@@ -25,8 +28,8 @@ const log = childLogger("agent:spoken-interjection");
  * cancel, everything is to end and not only this. A stop is then a wait or a wish for silence.
  */
 export type InterjectionKind = "backchannel" | "stop" | "quiet" | "message" | "approve" | "refuse" | "change" | "cancel";
-/** What the assistant was doing when it was said: working on a request, or speaking its answer. */
-export type InterjectionDuring = "work" | "reply";
+/** What the assistant was doing when it was said: working on a request, speaking its answer, or it had just been called by its wake word. */
+export type InterjectionDuring = "work" | "reply" | "call";
 
 /** The person is waiting to see whether the assistant heard them. */
 export const INTERJECTION_TIMEOUT_MS = 2_500;
@@ -35,6 +38,7 @@ const VERDICT_MAX_TOKENS = 8;
 /**
  * The judge reads up to this much, some forty seconds of speech. Nobody hums along for longer, so
  * longer words are a message without asking: judged by a part of them, a request in the rest is lost.
+ * After a wake word it is the other way round: a television talks for longer than that, and the beginning tells.
  */
 const TEXT_CHARS = 600;
 const SAYING_CHARS = 400;
@@ -115,16 +119,31 @@ ALL: the whole task with everything in it: they say so in words like all of it, 
 STEP: only what was asked. A bare no, stop, cancel or leave it is this, and so is any no that does not speak of the whole.
 Unsure: STEP.`;
 
+/**
+ * The question about the first words after a wake word. Unsure is the assistant: a request that is lost is
+ * worse than an answer nobody asked for.
+ *
+ * Measured 2026-12-30 on 357 sentences in eight languages, the last 113 of them after the wording was
+ * settled: 6 of 191 that were for the assistant were taken for words to others, and 18 of 166 the other way
+ * round, most of them questions somebody at home could have asked either ("Kommst du zum Essen?"). A text
+ * that named what is for the assistant first, and others by what is left, lost twice as many requests; one
+ * that did not name the halt and the correction lost "Vergiss es" and "Arrête".
+ */
+export const CALL_SYSTEM = `A voice assistant in a room wakes up when it hears its wake word. The wake word can also be misheard: in a television programme, a telephone call, or while people talk to each other. You read what the microphone picked up right after it. Decide who it was said to. Answer with one word.
+OTHERS: it is clearly meant for a person or an audience: people talking to each other or on the telephone, a presenter, the news, a film, a match, an advertisement, a speech, a story.
+ASSISTANT: everything else: whatever an assistant could answer or carry out, also a bare question, a greeting, a halt, a correction, a remark or an answer to it, however short or unfinished.
+Unsure: ASSISTANT.`;
+
 export interface Interjection {
   text: string;
   during: InterjectionDuring;
-  /** What the assistant was saying or had just said, when it was speaking. */
+  /** What the assistant was saying or had just said, when it was speaking. After a call: its wake word. */
   saying?: string;
   /** What the person had said a moment before: these words may be the rest of it. */
   before?: string;
   /** What the assistant is working on, in the person's words. */
   request?: string;
-  /** What the assistant asked permission for, as it read it out; empty when it stands on the screen only. */
+  /** What the assistant asked permission for, as it read it out; empty when it stands on the screen only. After a call: whatever it had asked them. */
   approval?: string;
   sessionId?: string;
   /** The caller's hang-up. */
@@ -158,6 +177,16 @@ export function approvalUser({ text, approval, before }: Pick<Interjection, "tex
     asked ? `The assistant asked: ${JSON.stringify(asked)}` : "The assistant did not ask aloud; its question and the two buttons are on the screen in front of the person.",
     ...(earlier ? [`A moment before, the person had said: ${JSON.stringify(earlier)}`] : []),
     `Picked up: ${JSON.stringify(oneLine(text))}`,
+  ].join("\n");
+}
+
+/** The first words after a wake word, which is often among them. */
+export function callUser({ text, saying, approval }: Pick<Interjection, "text" | "saying" | "approval">): string {
+  const asked = oneLine(approval ?? "").slice(0, REQUEST_CHARS);
+  return [
+    ...(saying ? [`The wake word: ${JSON.stringify(oneLine(saying).slice(0, SAYING_CHARS))}`] : []),
+    ...(approval === undefined ? [] : [asked ? `The assistant was waiting for an answer to: ${JSON.stringify(asked)}` : 'The assistant was waiting for an answer to a question on the screen, with the buttons "Approve" or "Freigeben" and "Deny" or "Ablehnen".']),
+    `Picked up: ${JSON.stringify(oneLine(text).slice(0, TEXT_CHARS))}`,
   ].join("\n");
 }
 
@@ -196,7 +225,7 @@ export async function classifyInterjection(
   provider: () => ChatProvider = resolveRoutingTierProvider,
 ): Promise<InterjectionKind> {
   const { sessionId, signal } = interjection;
-  if (oneLine(interjection.text).length > TEXT_CHARS) return "message";
+  if (interjection.during !== "call" && oneLine(interjection.text).length > TEXT_CHARS) return "message";
   const ask = async <Kind extends string>(system: string, kinds: readonly Kind[], user = interjectionUser(interjection)): Promise<Kind | undefined> => {
     try {
       const response = await runWithCallAttribution(
@@ -214,6 +243,7 @@ export async function classifyInterjection(
       return undefined;
     }
   };
+  if (interjection.during === "call") return await ask(CALL_SYSTEM, ["assistant", "others"], callUser(interjection)) === "others" ? "backchannel" : "message";
   const [kind, about, answer, scope] = await Promise.all([
     ask(interjection.during === "work" ? WORK_INTERJECTION_SYSTEM : INTERJECTION_SYSTEM, ["backchannel", "stop", "message"]),
     interjection.during === "work" ? ask(TALKING_SYSTEM, ["talk", "work"]) : undefined,

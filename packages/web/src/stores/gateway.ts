@@ -4812,12 +4812,12 @@ export const useGatewayStore = defineStore("gateway", () => {
   }
 
   /**
-   * What something said over the assistant's voice, or while it works, amounts to: a listener's
-   * "mhm", a stop, a wish for silence while it works on, or a message. Whatever goes wrong makes it a
-   * message, so nothing said is lost.
+   * What something said over the assistant's voice, while it works, or after its wake word amounts to: a
+   * listener's "mhm" or words to somebody else, a stop, a wish for silence while it works on, or a message.
+   * Whatever goes wrong makes it a message, so nothing said is lost.
    */
   async function interpretInterjection(
-    input: { text: string; during: "work" | "reply"; saying?: string; before?: string; request?: string; approval?: string },
+    input: { text: string; during: "work" | "reply" | "call"; saying?: string; before?: string; request?: string; approval?: string },
     options: { signal?: AbortSignal } = {},
   ): Promise<Interjection> {
     try {

@@ -19,16 +19,20 @@ import { withDot } from "./badge.mjs";
 import { runCommand } from "./commands.mjs";
 import { Companion } from "./companion.mjs";
 import { Computer } from "./computer.mjs";
+import { Ear, knowEar } from "./ear.mjs";
 import { LinuxInput } from "./input/linux.mjs";
 import { WindowsInput } from "./input/windows.mjs";
 import { Link } from "./link.mjs";
 import { Linking } from "./linking.mjs";
+import { LockedScreen } from "./locked.mjs";
 import { ActivityLog } from "./log.mjs";
+import { Microphones } from "./microphones.mjs";
 import { originOf } from "./navigation.mjs";
 import { DisplayScreen } from "./screen.mjs";
 import { Settings } from "./settings.mjs";
 import { SignInNotice } from "./signin.mjs";
 import { ALL_TEXTS, languageOf, textsIn } from "./texts.mjs";
+import { SENSITIVITY, WakeWord, wordOf } from "./wakeword.mjs";
 import { figureHere, onWayland, unusedFor, X11_ARGUMENT } from "./wayland.mjs";
 import { Bar, CompanionWindow, guardSession, MainWindow, SettingsWindow } from "./windows.mjs";
 
@@ -53,6 +57,7 @@ import { Bar, CompanionWindow, guardSession, MainWindow, SettingsWindow } from "
  * @property {boolean} companionPossible
  * @property {boolean} quiet
  * @property {boolean} callKey whether the key that calls it can be had here
+ * @property {{ on: boolean, word: string, sensitivity: string, state: import("./wakeword.mjs").WakeState, heardAt?: number }} wake the word that calls it
  * @property {boolean} [autostart] missing where it cannot be set
  * @property {import("./log.mjs").Entry[]} log
  */
@@ -111,6 +116,7 @@ function run() {
   const { gateway } = settings.values;
   const treatedAsSecure = gateway && isOpenOnTheNetwork(gateway) ? gateway : undefined;
   if (treatedAsSecure) app.commandLine.appendSwitch(INSECURE_ORIGIN_SWITCH, treatedAsSecure);
+  knowEar();
 
   app.whenReady().then(() => start({ settings, log, treatedAsSecure })).catch(fail);
 }
@@ -148,6 +154,8 @@ function start({ settings, log, treatedAsSecure }) {
   const gatewaySession = session.fromPartition(PARTITION);
   const figure = figureHere(process.argv);
   const companionOn = () => settings.values.companion !== false && figure === "possible";
+  /** And there is a gateway it comes from. */
+  const figureOn = () => companionOn() && settings.values.gateway !== undefined;
   guardSession(gatewaySession, {
     gateway: () => settings.values.gateway,
     figureTells: () => companionOn() && companion.signedIn === true,
@@ -191,16 +199,37 @@ function start({ settings, log, treatedAsSecure }) {
     areaAt: (near) => (near ? screen.getDisplayNearestPoint(near) : screen.getPrimaryDisplay()).workArea,
     inTheWay: (bounds) => screen.getDisplayMatching(bounds).id === display.display().id,
     covers: (bounds) => mainWindow.asks || settingsWindow.isUnder(bounds),
+    locked: () => lockedScreen.now,
     kept: () => settings.values.figure, keep: (place) => settings.update({ figure: place }),
     quiet: () => settings.values.quiet === true,
     windowInFront: () => mainWindow.inFront(),
     openWindow: (at) => mainWindow.open({ at }),
     onState: () => {
       signInNotice.update(companion.signedIn);
+      wakeWord.update();
       tellBar();
       refresh();
     },
   });
+  const lockedScreen = new LockedScreen({
+    monitor: powerMonitor,
+    onChange: () => {
+      companion.update();
+      wakeWord.update();
+      refresh();
+    },
+  });
+  const microphones = new Microphones(() => {
+    wakeWord.update();
+    refresh();
+  });
+  const ear = new Ear({ onBroken: () => void wakeWord.told({ type: "state", state: "failed" }) });
+  const wakeWord = new WakeWord({
+    ear, values: () => settings.values,
+    possible: figureOn, signedIn: () => companion.signedIn === true, talking: () => microphones.inUse, locked: () => lockedScreen.now,
+    call: (word) => companion.call({ word }), onState: refresh,
+  });
+  ipcMain.on("ear", (event, what) => { if (ear.is(event.sender)) void wakeWord.told(what); });
   const signInNotice = new SignInNotice({
     notNow: () => mainWindow.inFront() || settings.values.quiet === true,
     tell: () => {
@@ -211,25 +240,26 @@ function start({ settings, log, treatedAsSecure }) {
   });
 
   /** Without a window the app has something to do all the same. */
-  const goesOn = () => isLinked() || (companionOn() && settings.values.gateway !== undefined);
+  const goesOn = () => isLinked() || figureOn();
   const openMain = () => (settings.values.gateway ? mainWindow.open() : settingsWindow.open());
 
   let callKey = false;
   /** The figure is switched on or off, or lives at another gateway now. */
   function companionChanged() {
     globalShortcut.unregister(CALL_KEY);
-    const on = companionOn() && settings.values.gateway !== undefined;
+    const on = figureOn();
     callKey = on && mayHaveKeys && globalShortcut.register(CALL_KEY, comeHere);
     if (on) companionWindow.open();
     else {
       companionWindow.close();
       companion.gone({ away: true });
     }
+    wakeWord.update();
     refresh();
   }
   /** Somebody asks for the assistant. Without a figure, or before they are signed in, that is the window. */
   async function comeHere() {
-    if (!companionOn() || !(await companion.call("hand"))) openMain();
+    if (!companionOn() || !(await companion.call())) openMain();
   }
 
   // ── This computer ──────────────────────────────────────────────────────────
@@ -348,12 +378,14 @@ function start({ settings, log, treatedAsSecure }) {
   ipcMain.handle("page", (event, action, value) => {
     // The figure's page is always there, seen or not: it gets no further than its own matters.
     if (ofGateway(event) && companionWindow.shows(event.sender) && action === "needsYou") return companion.needed();
+    if (ofGateway(event) && (companionWindow.shows(event.sender) || mainWindow.shows(event.sender)) && action === "microphone") return microphones.tell(event.sender, value === true);
     if (!ofGateway(event) || !mainWindow.shows(event.sender) || !Object.hasOwn(forPages, action)) throw new Error("Not for this page.");
     return forPages[action](value);
   });
   ipcMain.handle("companion", (event, action, value) => {
     if (!ofGateway(event) || !companionWindow.shows(event.sender)) throw new Error("Not for this page.");
-    if (action === "idle") return unusedFor(powerMonitor);
+    if (action === "idle") return unusedFor(powerMonitor, lockedScreen.now);
+    if (action === "heard") return wakeWord.heard();
     if (!Object.hasOwn(companion.forPage, action)) throw new Error("Not for this page.");
     return companion.forPage[action](value);
   });
@@ -401,6 +433,9 @@ function start({ settings, log, treatedAsSecure }) {
       else companionChanged();
     },
     quiet: setQuiet,
+    wakeWord: (on) => setWake({ wakeWord: on === true }),
+    wakePhrase: (typed) => setWake({ wakePhrase: wordOf(typed) }),
+    wakeSensitivity: (how) => { if (Object.hasOwn(SENSITIVITY, how)) setWake({ wakeSensitivity: how }); },
     autostart: (on) => {
       starts?.set(on === true);
       refresh();
@@ -438,6 +473,7 @@ function start({ settings, log, treatedAsSecure }) {
       ],
       display: reason === "displayMissing" ? values.displayId ?? 0 : display.display().id,
       companion: values.companion !== false && figure !== "impossible", companionPossible: figure !== "impossible", quiet: values.quiet === true, callKey,
+      wake: { on: wakeWord.on, word: wakeWord.word, sensitivity: values.wakeSensitivity ?? "middle", state: wakeWord.state, heardAt: wakeWord.heardAt },
       ...(starts ? { autostart: starts.on() } : {}),
       log: log.last(60),
     };
@@ -464,6 +500,13 @@ function start({ settings, log, treatedAsSecure }) {
     refresh();
   }
 
+  /** @param {Partial<import("./settings.mjs").Values>} change */
+  function setWake(change) {
+    settings.update(change);
+    wakeWord.update();
+    refresh();
+  }
+
   let shownPlace = display.where;
   /** A picture of one display and clicks on another do not go together: what was begun on the one before ends. */
   function displaysChanged() {
@@ -479,8 +522,8 @@ function start({ settings, log, treatedAsSecure }) {
     const { stopped } = settings.values;
     const linked = isLinked();
     const { unread } = companion;
-    const figureOn = companionOn() && settings.values.gateway !== undefined;
-    const signedOut = figureOn && companion.signedIn === false;
+    const withFigure = figureOn();
+    const signedOut = withFigure && companion.signedIn === false;
     const news = signedOut ? say("signedOutShort") : unread > 0 ? say("news", { count: String(unread) }) : "StarlingAI";
     if (news !== shownNews) {
       shownNews = news;
@@ -489,9 +532,12 @@ function start({ settings, log, treatedAsSecure }) {
     }
     tray.setContextMenu(Menu.buildFromTemplate([
       ...(signedOut ? [{ label: say("signIn"), click: openMain }, { type: /** @type {const} */ ("separator") }] : []),
-      ...(figureOn ? [{ label: `${say("call")}${callKey ? ` (${say("callKey")})` : ""}`, click: () => { void comeHere(); } }] : []),
+      ...(withFigure ? [{ label: `${say("call")}${callKey ? ` (${say("callKey")})` : ""}`, click: () => { void comeHere(); } }] : []),
       { label: say("open"), click: openMain },
-      ...(figureOn ? [{ label: say("quiet"), type: /** @type {const} */ ("checkbox"), checked: settings.values.quiet === true, click: () => setQuiet(settings.values.quiet !== true) }] : []),
+      ...(withFigure ? [
+        { label: say("quiet"), type: /** @type {const} */ ("checkbox"), checked: settings.values.quiet === true, click: () => setQuiet(settings.values.quiet !== true) },
+        { label: say("listenFor", { word: wakeWord.word }), type: /** @type {const} */ ("checkbox"), checked: wakeWord.on, click: () => setWake({ wakeWord: !wakeWord.on }) },
+      ] : []),
       { label: say("settings"), click: () => settingsWindow.open() },
       { type: "separator" },
       { label: say(/** @type {import("./texts.mjs").TextName} */ (stopped && linked ? "stoppedShort" : `state_${linkState()}`)), enabled: false },
@@ -531,7 +577,10 @@ function start({ settings, log, treatedAsSecure }) {
   app.on("activate", comeHere);
   // Kept alive by the tray. What ends the app is said where a window closes.
   app.on("window-all-closed", () => { /* see onClosed */ });
-  powerMonitor.on("resume", () => link?.retryNow());
+  powerMonitor.on("resume", () => {
+    link?.retryNow();
+    wakeWord.again();
+  });
   screen.on("display-removed", displaysChanged);
   screen.on("display-added", displaysChanged);
   screen.on("display-metrics-changed", displaysChanged);

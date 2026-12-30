@@ -1,5 +1,5 @@
 <template>
-  <div ref="root" class="cp-page" :class="`cp-page--${side}`" @pointerenter="over = true" @pointerleave="over = false" @pointerdown="touch" @keydown="touch" @keydown.esc="putAwayNow">
+  <div ref="root" class="cp-page" :class="`cp-page--${side}`" @pointermove="pointed" @pointerleave="pointed()" @pointerdown="touch" @keydown="touch" @keydown.esc="putAwayNow">
     <template v-if="here">
       <div class="cp-items">
         <button v-if="news.length > newsShown.length" type="button" class="st-link cp-more" data-solid @click="nextNews">{{ stageText.moreNews(lang, news.length - newsShown.length) }}</button>
@@ -125,7 +125,7 @@ const {
   gateway, voice, lang, scene, unread, left, approvalReady, approve, questionReady, answerText, answerQuestion, draft, note, sendDraft, stopping, stop,
   talking, canTalk, voiceNotice, approvalBySpeech, voiceLabel, figure,
   here, over, side, news, newsShown, composing, inTalk, surfaces, words, finalWords, offline, tools,
-  touch, putAwayNow, call, submit, changeDraft, openWindow, dismiss, nextNews, run, open,
+  touch, pointed, putAwayNow, call, submit, changeDraft, openWindow, dismiss, nextNews, run, open,
 } = useCompanion({ bridge, focusField: () => field.value?.focus() });
 
 // ── The figure ──────────────────────────────────────────────────────────────
