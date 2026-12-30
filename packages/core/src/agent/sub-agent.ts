@@ -8820,11 +8820,14 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           result,
           ...(startedAhead ? { ranAlongside: true } : {}),
         });
+        // The machine has answered: what the text says of a connection or an approval is what a program
+        // printed there, and nothing about our connection to it or this person's yes.
+        const answered = result.metadata?.["unreachable"] === false;
         // Recorded only here, where the call RAN. The branches above answer a call without running
         // it, and an approval that was not granted is a refusal, not a failure of the work. A call
         // the person declined (a Skip in the settings step) is recorded as that: listed as a failure,
         // it told the orchestrator the render had broken.
-        if (!result.success && !isApprovalGateFailure(result.error ?? result.output)) {
+        if (!result.success && (answered || !isApprovalGateFailure(result.error ?? result.output))) {
           const target = failedWriteTarget(tc.name, tc.arguments);
           toolFailures.push({
             agent: opts.agentName,
@@ -8880,7 +8883,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             + `The file currently ends with: «${salvagedWriteTail}»`;
         }
 
-        if (!result.success && isApprovalGateFailure(result.error ?? resultContent)) {
+        if (!result.success && !answered && isApprovalGateFailure(result.error ?? resultContent)) {
           const approvalFailure = result.error?.trim() || resultContent.replace(/^Error:\s*/i, "").trim();
           // Stays on the wire; blocked at the call site by approvalBlockedTools, which is
           // checked BEFORE the blockedToolReasons enforcement block and `continue`s. So a
@@ -8900,15 +8903,15 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
 
         const machine = String(result.metadata?.["machine"] ?? tc.name);
         if (result.metadata?.["unreachable"] === true) unreached.add(machine);
-        else if (result.success || result.metadata?.["unreachable"] === false) unreached.delete(machine);
+        else if (result.success || answered) unreached.delete(machine);
 
-        // Backend-unreachable streak accounting for live-state families. A success
-        // clears the family's streak; a same-signature infra failure increments it,
-        // and at the threshold the family is blocked for the rest of the run.
+        // Backend-unreachable streak accounting for live-state families. A success, or a
+        // machine that answered, clears the family's streak; a same-signature infra failure
+        // increments it, and at the threshold the family is blocked for the rest of the run.
         {
           const family = liveToolFamily(tc.name);
           if (family && !infraBlockedFamilies.has(family)) {
-            if (result.success) {
+            if (result.success || answered) {
               infraFailureStreaks.delete(family);
             } else {
               const signature = extractInfraFailureSignature(result.error ?? resultContent);

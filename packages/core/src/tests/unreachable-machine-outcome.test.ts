@@ -32,7 +32,12 @@ const NO_LOGIN: ToolResult = { success: false, output: "", error: "Permission de
 const DONE: ToolResult = { success: true, output: "Computer session started.", metadata: { machine: "office-pc" } };
 const OTHER: ToolResult = { success: true, output: "Computer session started.", metadata: { machine: "desktop" } };
 
+/** A command that ended badly on a machine that answered. */
+const printed = (text: string): ToolResult => ({ success: false, output: text, error: `The command ended with exit code 1 on 'office-pc'.\n${text}`, metadata: { machine: "office-pc", unreachable: false, exitCode: 1 } });
+
 let dir = "";
+/** What the last run says went wrong. */
+let failures: unknown[] | undefined;
 /** What the stubbed tools answer, in call order. */
 let results: ToolResult[] = [];
 
@@ -47,7 +52,7 @@ async function run(calls: Array<[tool: string, result: ToolResult]>, status: "fa
       ? { content: null, tool_calls: [{ id: `call-${step}`, name: call[0], arguments: { n: step } }], usage: USAGE, finishReason: "tool_calls" }
       : { content: `<final_answer status="${status}">This is what the probe has to report about the desk.</final_answer>`, tool_calls: [], usage: USAGE, finishReason: "stop" };
   });
-  await runSubAgentWithStats({ agentName: AGENT, task: "Open the editor on the office computer.", parentSessionId: `parent-${Math.random().toString(36).slice(2)}`, workspacePath: dir, approvalCallback: async () => true });
+  ({ toolFailures: failures } = await runSubAgentWithStats({ agentName: AGENT, task: "Open the editor on the office computer.", parentSessionId: `parent-${Math.random().toString(36).slice(2)}`, workspacePath: dir, approvalCallback: async () => true }));
   expect(results, "every call ran").toHaveLength(0);
   const file = join(dir, PRODUCT.stateDirName, "agent_outcomes.ndjson");
   const entries = existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line) as OutcomeEntry) : [];
@@ -129,6 +134,20 @@ describe("a run that could not reach its machine", () => {
     const gone: ToolResult = { success: false, output: "", error: "Playwright MCP server is not connected", metadata: { unreachable: true } };
     expect(await run([["browser_navigate", gone], ["browser_navigate", { success: false, output: "", error: "No url given" }]])).toMatchObject({ outcome: "failure", unreachable: true });
     expect(await run([["browser_navigate", gone], ["browser_navigate", { success: true, output: "Page loaded." }]])).not.toHaveProperty("unreachable");
+  });
+
+  it("is not one whose machine answered, whatever a program there printed about a connection or an approval", async () => {
+    await deploy();
+    const noDatabase = printed("Error: connect ECONNREFUSED 127.0.0.1:5432");
+    // Every call still runs (run): the machine is not taken for gone.
+    expect(await run([["computer_snapshot", noDatabase], ["computer_snapshot", noDatabase], ["computer_snapshot", noDatabase]])).not.toHaveProperty("unreachable");
+    const gone: ToolResult = { success: false, output: "", error: "getaddrinfo ENOTFOUND computer-remote" };
+    await run([["computer_snapshot", gone], ["computer_snapshot", noDatabase], ["computer_snapshot", gone], ["computer_snapshot", DONE]]);
+
+    const waits = printed("deploy #41: approval timed out, asking again");
+    await run([["computer_snapshot", waits], ["computer_snapshot", waits]]);
+    // Its command failed: whoever sent it is told so, which a refused approval is not.
+    expect(failures).toEqual([expect.objectContaining({ tool: "computer_snapshot" }), expect.objectContaining({ tool: "computer_snapshot" })]);
   });
 
   it("is a success when the run made one of it", async () => {

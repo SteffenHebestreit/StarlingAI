@@ -18,7 +18,7 @@ Every public schema field, where it is declared, and how many production files r
 | `adaptive` | packages/core/src/config/schemas/decisions.ts:76 | 15 |
 | `addHosts` | packages/core/src/config/schema.ts:925 | 2 |
 | `admin` | packages/core/src/config/schema.ts:579 | 85 |
-| `after` | packages/core/src/config/schema.ts:1805 | 425 |
+| `after` | packages/core/src/config/schema.ts:1805 | 426 |
 | `agents` | packages/core/src/config/schema.ts:1793 | 229 |
 | `alertmanager` | packages/core/src/config/schema.ts:1393 | 2 |
 | `all` | packages/core/src/config/schema.ts:1564 | 439 |
@@ -379,8 +379,8 @@ Every public schema field, where it is declared, and how many production files r
 | `password` | packages/core/src/config/schema.ts:1027 | 62 |
 | `passwordHash` | packages/core/src/config/schema.ts:537 | 5 |
 | `passwordSelector` | packages/core/src/config/schema.ts:1031 | 5 |
-| `path` | packages/core/src/config/schemas/decisions.ts:130 | 397 |
-| `pattern` | packages/core/src/config/schema.ts:1657 | 84 |
+| `path` | packages/core/src/config/schemas/decisions.ts:130 | 398 |
+| `pattern` | packages/core/src/config/schema.ts:1657 | 85 |
 | `patterns` | packages/core/src/config/schema.ts:1567 | 37 |
 | `pdf` | packages/core/src/config/schemas/render.ts:18 | 39 |
 | `peers` | packages/core/src/config/schema.ts:795 | 16 |
@@ -552,7 +552,7 @@ Every public schema field, where it is declared, and how many production files r
 | `systemMessages` | packages/core/src/config/schemas/models.ts:101 | 6 |
 | `systemOne` | packages/core/src/config/schemas/decisions.ts:51 | 3 |
 | `systemPrompt` | packages/core/src/config/schema.ts:1163 | 23 |
-| `tags` | packages/core/src/config/schema.ts:777 | 84 |
+| `tags` | packages/core/src/config/schema.ts:777 | 85 |
 | `targetAgreement` | packages/core/src/config/schemas/decisions.ts:78 | 5 |
 | `task` | packages/core/src/config/schema.ts:1575 | 217 |
 | `taskConditionalPrompt` | packages/core/src/config/schema.ts:2212 | 1 |
