@@ -82,8 +82,7 @@ describe("the end of the app", () => {
   it("asks for a window that a page opened as well, and shows the one it asks about", async () => {
     const { app, webContents } = await withWork();
     const main = app.window("main");
-    const opened = new main.constructor({ webPreferences: {} });
-    webContents.emit("did-create-window", opened);
+    const opened = webContents.open(GATEWAY);
     webContents.unsaved = false;
     opened.webContents.unsaved = true;
     opened.minimize();
@@ -191,8 +190,11 @@ describe("the end of the app", () => {
     const { app } = await withWork({ ...WAYLAND, settings: { gateway: GATEWAY, companion: false }, args: ["--hidden"] });
     app.answers = () => false;
     await app.choose("Settings");
+    const { webContents: settings } = app.window("settings");
+    settings.sent.length = 0;
     await app.own("companion", true);
     assert.deepEqual([app.ended, app.did], [undefined, ["asked: Leave this page?"]]);
+    assert.equal(settings.sent.at(-1)?.[1].companion, false, "nor is the figure switched on, which would only come with it");
     app.answers = () => true;
     await app.choose("Quit");
     assert.deepEqual(app.did.slice(1), ["asked: Leave this page?", "gone: main", "gone: settings", "exit 0"], "that was long ago");
@@ -268,6 +270,42 @@ describe("the app's window", () => {
     main.close();
     await settled();
     assert.deepEqual([app.did.slice(3), app.ended], [["asked: Leave this page?", "gone: main"], undefined]);
+  });
+
+  it("leaves those its pages opened when it is closed: each asks for itself, and the app ends with the last one", async () => {
+    const app = await start({ settings: { gateway: GATEWAY, companion: false } });
+    const main = app.window("main");
+    const second = main.webContents.open(`${GATEWAY}/settings`);
+    const third = second.webContents.open(`${GATEWAY}/stage`);
+    assert.equal(main.webContents.open("https://elsewhere.example.org"), undefined);
+    second.webContents.unsaved = true;
+    app.did.length = 0;
+    main.close();
+    second.close();
+    await settled();
+    app.answers = () => true;
+    second.close();
+    await settled();
+    assert.deepEqual([app.did, app.ended], [["gone: main", "asked: Leave this page?", "asked: Leave this page?", "gone: a page's own"], undefined]);
+    // Nor does the app end with its settings, while such a one is there.
+    await app.choose("Settings");
+    app.window("settings").close();
+    third.close();
+    await settled();
+    assert.deepEqual([app.did.slice(4), app.ended], [["gone: settings", "gone: a page's own", "exit 0"], 0]);
+  });
+
+  it("goes on as it was when one that its page opened is closed, or the figure is switched", async () => {
+    const app = await start();
+    await app.choose("Open the window");
+    const { webContents } = app.window("main");
+    webContents.open(GATEWAY).close();
+    webContents.unsaved = true;
+    await app.choose("Settings");
+    app.did.length = 0;
+    await app.own("companion", false);
+    await app.own("companion", true);
+    assert.deepEqual([app.did, app.notices, app.windows.map(({ kind }) => kind)], [["gone: figure"], [], ["main", "settings", "figure"]]);
   });
 
   it("loads a page that broke down again, after a while", async () => {
@@ -423,8 +461,45 @@ describe("a question of the app's own", () => {
   });
 });
 
+/** The settings' own page, with elements that only keep what is set on them. @param {any} app */
+async function settingsPage(app) {
+  const { webContents } = app.window("settings");
+  const element = () => Object.assign(new EventTarget(), { value: "", textContent: "", hidden: false, querySelector: el, focus() {}, append() {}, replaceChildren() {} });
+  /** @type {Map<string, any>} */ const elements = new Map();
+  /** @param {string} id @returns {any} */
+  function el(id) {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id);
+  }
+  const document = { documentElement: {}, getElementById: el, querySelector: el, querySelectorAll: () => [], createElement: element };
+  /** @param {string} action @param {unknown} [value] */
+  const does = (action, value) => app.says(webContents, "own", action, value);
+  /** @param {(state: unknown) => void} show */
+  const onState = (show) => {
+    webContents.send = (/** @type {string} */ _channel, /** @type {unknown} */ state) => show(state);
+    void does("state").then(show);
+  };
+  runInNewContext(readFileSync(new URL("../src/ui/settings.js", import.meta.url), "utf8"), { document, window: { starlingOwn: { do: does, onState } }, Option: class {}, setTimeout, clearTimeout, scrollTo() {}, addEventListener() {} });
+  await settled();
+  return el;
+}
+
 describe("the settings", () => {
   const OTHER = "http://127.0.0.1:3001";
+
+  it("show the address there is now, also while no figure has anything to tell after that", async () => {
+    mock.method(globalThis, "fetch", async () => Response.json({ authEnabled: true }));
+    const app = await start({ settings: { gateway: GATEWAY, companion: false } });
+    await app.choose("Settings");
+    const el = await settingsPage(app);
+    el("change").dispatchEvent(new Event("click"));
+    const seen = () => [el("choosing").hidden, el("linking").hidden, el("gateway").textContent];
+    assert.deepEqual(seen(), [false, true, ""]);
+    el("typed").value = OTHER;
+    el("choose").dispatchEvent(new Event("submit"));
+    await settled();
+    assert.deepEqual(seen(), [true, false, OTHER]);
+  });
 
   it("take another gateway only when the person leaves the page of the one there was", async () => {
     mock.method(globalThis, "fetch", async () => Response.json({ authEnabled: true }));
@@ -438,7 +513,19 @@ describe("the settings", () => {
     app.answers = () => true;
     assert.deepEqual(await app.own("choose", OTHER), { ok: true });
     // A window of its own: what a page may ask for goes by the address it was opened with.
-    assert.deepEqual([main.isDestroyed(), app.window("main").options.webPreferences.additionalArguments], [true, [`--gateway=${OTHER}`]]);
+    const at = () => ["main", "figure"].map((kind) => app.window(kind).options.webPreferences.additionalArguments[0]);
+    assert.deepEqual([main.isDestroyed(), at()], [true, Array(2).fill(`--gateway=${OTHER}`)]);
+    // With nothing to be saved, the window closes by itself.
+    assert.deepEqual([await app.own("choose", GATEWAY), at()], [{ ok: true }, Array(2).fill(`--gateway=${GATEWAY}`)]);
+  });
+
+  it("stay with the gateway there is when the person gives the other one up before it has answered", async () => {
+    mock.method(globalThis, "fetch", (/** @type {string} */ _url, /** @type {{ signal: AbortSignal }} */ { signal }) => new Promise((_resolve, reject) => { signal.addEventListener("abort", () => reject(signal.reason)); }));
+    const app = await start();
+    await app.choose("Settings");
+    const choosing = app.own("choose", OTHER);
+    await app.own("keep");
+    assert.deepEqual([await choosing, (await app.own("state")).gateway], [{ ok: false, error: "" }, GATEWAY]);
   });
 
   it("say whose assistant uses this computer, and so does the log", async (test) => {

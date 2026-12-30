@@ -171,7 +171,7 @@ function start({ settings, log, treatedAsSecure }) {
       if (quitting || leaving) return;
       companion.update();
       if (!goesOn()) {
-        if (!settingsWindow.isOpen()) app.quit();
+        if (!settingsWindow.isOpen() && !mainWindow.isOpen()) app.quit();
       } else if (!settings.values.toldOfTray) {
         settings.update({ toldOfTray: true });
         new Notification({ title: "StarlingAI", body: say(companionOn() ? "inTrayFigure" : "inTray") }).show();
@@ -404,10 +404,11 @@ function start({ settings, log, treatedAsSecure }) {
         again();
         return outcome;
       }
-      mainWindow.open();
       companionChanged();
+      mainWindow.open();
       return outcome;
     },
+    keep: () => linking.giveUp(),
     link: ({ code, name }) => linkWith({ code, name: String(name ?? "").trim() || hostname() }),
     unlink: async () => {
       if (!(await linking.confirm({ message: say("unlinkQuestion"), detail: say("unlinkHint"), yes: say("unlinkYes"), about: "settings" }))) return { done: false };
@@ -428,9 +429,12 @@ function start({ settings, log, treatedAsSecure }) {
       settings.update({ displayId: Number(id) });
       displaysChanged();
     },
-    companion: (on) => {
+    companion: async (on) => {
+      const anew = on === true && figure === "startAgain";
+      // Whoever stays, to save something first, has not switched it on.
+      if (anew && !(await leave())) return refresh();
       settings.update({ companion: on === true });
-      if (on === true && figure === "startAgain") again();
+      if (anew) again();
       else companionChanged();
     },
     quiet: setQuiet,

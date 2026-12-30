@@ -145,6 +145,35 @@ describe("linking", () => {
     assert.equal(w.settings.values.gateway, "https://old.example");
   });
 
+  it("changes nothing once the person has given the address up, and is there for the next one at once", async () => {
+    const answers = /** @type {Record<string, () => Response | Promise<Response>>} */ ({ "GET http://192.168.1.20:3001/api/auth/mode": mode });
+    const w = linking({ chosen: "https://old.example", answers });
+    answers[`GET ${gateway}/api/auth/mode`] = () => new Promise((_resolve, reject) => { w.asked[0].init.signal?.addEventListener("abort", () => reject(new Error("given up"))); });
+    const choosing = w.it.choose("starling.example.org");
+    w.it.giveUp();
+    assert.equal(w.asked[0].init.signal?.aborted, true);
+    assert.deepEqual(await choosing, { ok: false, error: "" });
+    assert.deepEqual(w.asked.map(({ url }) => url), [`${gateway}/api/auth/mode`], "nor is it looked for without encryption");
+    // Or while they are asked about it.
+    const { confirm } = w.it;
+    w.it.confirm = async () => { w.it.giveUp(); return true; };
+    assert.deepEqual(await w.it.choose("http://192.168.1.20:3001"), { ok: false, error: "" });
+    assert.equal(w.settings.values.gateway, "https://old.example");
+    w.it.confirm = confirm;
+    assert.deepEqual(await w.it.choose("http://192.168.1.20:3001"), { ok: true });
+  });
+
+  it("takes the address that was typed last, whichever answers first", async () => {
+    /** @type {(answer: Response) => void} */ let late = () => {};
+    const w = linking({ answers: { "GET https://slow.example/api/auth/mode": () => new Promise((resolve) => { late = resolve; }), [`GET ${gateway}/api/auth/mode`]: mode } });
+    for (const [next, outcome, chosen] of /** @type {const} */ ([["no address", false, undefined], [gateway, true, gateway]])) {
+      const first = w.it.choose("https://slow.example");
+      assert.equal((await w.it.choose(next)).ok, outcome);
+      late(mode());
+      assert.deepEqual([await first, w.settings.values.gateway], [{ ok: false, error: "" }, chosen]);
+    }
+  });
+
   it("learns what this StarlingAI calls itself, and keeps it when it cannot ask", async () => {
     const answers = /** @type {Record<string, () => Response>} */ ({ [`GET ${gateway}/api/product`]: json({ name: " Acme AI " }) });
     const w = linking({ chosen: gateway, answers });
@@ -452,6 +481,20 @@ describe("starting with the sign-in", () => {
     rmSync(file);
     startedFrom(now).renew();
     assert.equal(startedFrom(now).on(), false);
+  });
+
+  it("is on in the version before as well, which still runs while its file is gone: the newer one starts", () => {
+    const [before, now] = ["StarlingAI-3.AppImage", "StarlingAI-4.AppImage"].map((name) => join(folder, name));
+    for (const each of [before, now]) writeFileSync(each, "");
+    startedFrom(now).set(true);
+    const on = () => startedFrom(before).on();
+    assert.equal(on(), false, "both are there: the person chose the other one");
+    rmSync(before);
+    assert.equal(on(), true);
+    rmSync(now);
+    assert.equal(on(), false, "neither is there");
+    rmSync(file);
+    assert.equal(on(), false);
   });
 
   it("does not keep the app from starting when it cannot be written anew", (test) => {

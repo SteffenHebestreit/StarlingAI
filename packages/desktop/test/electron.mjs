@@ -28,7 +28,16 @@ class WebContents extends EventEmitter {
   }
   getURL() { return there(this).url; }
   getZoomFactor() { return 1; }
-  setWindowOpenHandler() { there(this); }
+  setWindowOpenHandler(mayOpen) { there(this).mayOpen = mayOpen; }
+  /** Its page opens a window: where the app says nothing else, that one goes with this one. */
+  open(url) {
+    const { action, outlivesOpener, overrideBrowserWindowOptions } = there(this).mayOpen({ url });
+    if (action !== "allow") return undefined;
+    const window = new BrowserWindow(overrideBrowserWindowOptions);
+    if (!outlivesOpener) this.once("destroyed", () => window.destroy());
+    this.emit("did-create-window", window, { url });
+    return window;
+  }
   send(...what) { there(this).sent.push(what); }
   /** world.network says what there is at an address: a status, an error's code and name, or undefined while nothing answers. */
   async load(url) {
@@ -53,6 +62,8 @@ class WebContents extends EventEmitter {
   }
 }
 
+const names = new Set();
+
 export class BrowserWindow extends EventEmitter {
   static fromWebContents = (contents) => contents.window;
   visible = false;
@@ -60,6 +71,8 @@ export class BrowserWindow extends EventEmitter {
   #contents = new WebContents(this);
   constructor(options) {
     super();
+    if (names.has(options.name)) throw new Error(`Window name '${options.name}' is already in use. Window names must be unique.`);
+    if (options.name) names.add(options.name);
     this.options = options;
     this.bounds = { x: options.x ?? 100, y: options.y ?? 100, width: options.width ?? 800, height: options.height ?? 600 };
     // By what only each of them has.
@@ -96,7 +109,7 @@ export class BrowserWindow extends EventEmitter {
     const asked = event();
     there(this).emit("close", asked);
     if (asked.defaultPrevented || this.#contents.hangs) return;
-    if (!this.#contents.unsaved) return this.destroy();
+    if (!this.#contents.unsaved) return this.#end(setImmediate);
     // Its page answers from another process.
     setImmediate(() => {
       if (this.gone) return;
@@ -106,11 +119,16 @@ export class BrowserWindow extends EventEmitter {
     });
   }
   destroy() {
+    this.#end((free) => free());
+  }
+  /** @param {(free: () => void) => void} then Closed by itself, it has its name until everything is through that follows "closed", promises as well. */
+  #end(then) {
     if (this.gone) return;
     this.#back();
     this.gone = this.#contents.gone = true;
     world.windows.splice(world.windows.indexOf(this), 1);
     world.did.push(`gone: ${this.kind}`);
+    then(() => names.delete(this.options.name));
     this.#contents.emit("destroyed");
     this.emit("closed");
   }

@@ -128,6 +128,8 @@ function onSubmit(form, work) {
     try {
       const outcome = await work();
       say(`${form}-error`, outcome.ok ? undefined : outcome.error);
+    } catch (error) {
+      say(`${form}-error`, String(error));
     } finally {
       button.disabled = false;
     }
@@ -136,7 +138,11 @@ function onSubmit(form, work) {
 
 onSubmit("choose", async () => {
   const outcome = await own.do("choose", field("typed").value);
-  if (outcome.ok) changingAddress = false;
+  if (outcome.ok) {
+    changingAddress = false;
+    // What it was told meanwhile came before the answer.
+    if (shown) show(shown);
+  }
   return outcome;
 });
 onSubmit("link", async () => {
@@ -153,6 +159,7 @@ el("change").addEventListener("click", () => {
 });
 el("keep").addEventListener("click", () => {
   changingAddress = false;
+  void own.do("keep");
   say("choose-error", undefined);
   if (shown) show(shown);
 });

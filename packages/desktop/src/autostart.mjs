@@ -19,7 +19,7 @@ const SWITCHED_OFF = /^(X-GNOME-Autostart-enabled *= *false|Hidden *= *true)$/;
  * @param {Pick<Electron.App, "isPackaged" | "getLoginItemSettings" | "setLoginItemSettings">} app
  * @param {{ platform?: string, env?: NodeJS.ProcessEnv, program?: string }} [options]
  * @returns {{ on: () => boolean, set: (on: boolean) => void, renew: () => void } | undefined} undefined where it cannot be set.
- *   on: whether this program really starts. renew: at every start of the app, whoever started it
+ *   on: whether the app really starts. renew: at every start of the app, whoever started it
  */
 export function autostart(app, { platform = process.platform, env = process.env, program = process.execPath } = {}) {
   if (!app.isPackaged) return undefined;
@@ -33,7 +33,8 @@ export function autostart(app, { platform = process.platform, env = process.env,
   }
   if (platform !== "linux") return undefined;
   const file = join(env["XDG_CONFIG_HOME"] || join(homedir(), ".config"), "autostart", "starlingai-desktop.desktop");
-  const exec = `Exec=${execPath(ownFile({ env, program }))} ${IN_BACKGROUND}`;
+  const own = ownFile({ env, program });
+  const exec = `Exec=${execPath(own)} ${IN_BACKGROUND}`;
   /** What the desktop goes by; nothing where it is switched off. @returns {string[]} */
   const lines = () => {
     try {
@@ -43,6 +44,8 @@ export function autostart(app, { platform = process.platform, env = process.env,
       return [];
     }
   };
+  /** The program that starts. */
+  const named = () => lines().map(pathIn).find(Boolean);
   /** @param {boolean} on */
   const set = (on) => {
     if (!on) {
@@ -53,12 +56,17 @@ export function autostart(app, { platform = process.platform, env = process.env,
     writeFileSync(file, `[Desktop Entry]\nType=Application\nName=StarlingAI\n${exec}\nX-GNOME-Autostart-enabled=true\n`);
   };
   return {
-    on: () => lines().includes(exec),
+    on: () => {
+      if (lines().includes(exec)) return true;
+      // A newer version has put itself there, while this one still runs and its file is gone.
+      const other = named();
+      return other !== undefined && !existsSync(own) && existsSync(other);
+    },
     set,
     // An AppImage has its version in its name. Where the person has put a newer one in its place, nothing would start any more.
     renew: () => {
-      const named = lines().map(pathIn).find(Boolean);
-      if (!named || existsSync(named)) return;
+      const there = named();
+      if (!there || existsSync(there)) return;
       try {
         set(true);
       } catch (error) {

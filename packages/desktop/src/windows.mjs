@@ -75,8 +75,9 @@ function guardPage(contents, about) {
   contents.setWindowOpenHandler(({ url }) => {
     const where = opening(url, gateway());
     if (where === "browser") void shell.openExternal(url);
+    // By itself it would go with the page that opened it, and nobody would be asked about what is not saved on it.
     return where === "window" && mayOpen()
-      ? { action: "allow", overrideBrowserWindowOptions: { ...ORDINARY, icon: ICON, autoHideMenuBar: true, webPreferences: { ...ISOLATED } } }
+      ? { action: "allow", outlivesOpener: true, overrideBrowserWindowOptions: { ...ORDINARY, icon: ICON, autoHideMenuBar: true, webPreferences: { ...ISOLATED } } }
       : { action: "deny" };
   });
   contents.on("did-create-window", (window) => {
@@ -129,7 +130,7 @@ export class MainWindow {
    * @param {string} parts.language
    * @param {Say} parts.say
    * @param {() => string | undefined} parts.gateway
-   * @param {() => void} parts.onClosed
+   * @param {() => void} parts.onClosed it is closed; and the last of those its pages opened, when that comes later
    * @param {() => void} parts.onFocus it came to the front, or is there no longer
    * @param {() => void} parts.onAsking a question of the app's own begins, or is over
    */
@@ -137,8 +138,9 @@ export class MainWindow {
     this.parts = parts;
   }
 
+  /** Or one that a page opened: those stay when it is closed. */
   isOpen() {
-    return this.#window !== null;
+    return this.#window !== null || this.#opened.size > 0;
   }
 
   inFront() {
@@ -237,7 +239,8 @@ export class MainWindow {
   /** @param {BrowserWindow} window its own, or one that a page opened */
   #watch(window) {
     window.on("close", () => { this.#closes(window); });
-    window.on("closed", () => this.#closing.get(window)?.over(true));
+    // One task later: until this one is over it still counts for Electron, and no other window can have its name.
+    window.on("closed", () => setImmediate(() => this.#closing.get(window)?.over(true)));
   }
 
   /**
@@ -281,7 +284,10 @@ export class MainWindow {
       opened: (each) => {
         this.#watch(each);
         this.#opened.add(each);
-        each.once("closed", () => this.#opened.delete(each));
+        each.once("closed", () => {
+          this.#opened.delete(each);
+          if (!this.isOpen()) this.parts.onClosed();
+        });
       },
     });
     let shown = false;

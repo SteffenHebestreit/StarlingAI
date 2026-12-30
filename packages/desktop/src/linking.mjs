@@ -14,6 +14,8 @@ const plain = (name) => (typeof name === "string" && [...name.replace(/[\s\p{Cc}
  */
 
 export class Linking {
+  /** The search that goes on. @type {AbortController | undefined} */ #search;
+
   /**
    * @param {object} parts
    * @param {import("./settings.mjs").Settings} parts.settings
@@ -36,15 +38,23 @@ export class Linking {
     this.leave = leave;
   }
 
+  /** The person does not want the address any more that is looked for: whatever answers there, nothing changes. */
+  giveUp() {
+    this.#search?.abort();
+  }
+
   /** Look for the gateway at what was typed, and remember it. @param {unknown} typed @returns {Promise<Outcome>} */
   async choose(typed) {
+    // The one typed last counts, whichever answers first.
+    this.giveUp();
     if (this.linked()) return this.#no("alreadyLinked");
     const addresses = addressesOf(typed);
     if (addresses.length === 0) return this.#no("noAddress");
+    const { signal } = (this.#search = new AbortController());
     let detail = "";
     for (const address of addresses) {
       try {
-        const gateway = await this.#gatewayAt(address);
+        const gateway = await this.#gatewayAt(address, signal);
         // Whoever sits in between can answer an unencrypted request with an address of their own.
         if (new URL(gateway).hostname !== new URL(address).hostname && !(await this.confirm({ message: this.say("otherHostQuestion"), detail: this.say("otherHostDetail", { typed: new URL(address).host, gateway }), yes: this.say("addressYes"), about: "settings" }))) {
           return this.#no("cancelled");
@@ -52,20 +62,23 @@ export class Linking {
         if (isOpenOnTheNetwork(gateway) && !(await this.confirm({ message: this.say("openNetworkQuestion"), detail: `${gateway}\n\n${this.say("openNetwork")}`, yes: this.say("openNetworkYes"), about: "settings" }))) {
           return this.#no("cancelled");
         }
+        signal.throwIfAborted();
         if (!(await this.leave())) return this.#no("cancelled");
         // Another gateway knows neither this computer nor its key.
         this.settings.update({ gateway, computer: undefined, key: undefined, product: undefined });
         return { ok: true };
       } catch (error) {
+        // There is nothing to say about it: they know.
+        if (signal.aborted) return { ok: false, error: "" };
         detail ||= reasonOf(error);
       }
     }
     return this.#no("notReached", { detail });
   }
 
-  /** @param {string} address @returns {Promise<string>} its origin, after a redirect to https */
-  async #gatewayAt(address) {
-    const response = await this.request(`${address}/api/auth/mode`, { signal: AbortSignal.timeout(ANSWER_MS) });
+  /** @param {string} address @param {AbortSignal} signal @returns {Promise<string>} its origin, after a redirect to https */
+  async #gatewayAt(address, signal) {
+    const response = await this.request(`${address}/api/auth/mode`, { signal: AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MS)]) });
     const body = /** @type {any} */ (await response.json().catch(() => undefined));
     if (!response.ok || typeof body?.authEnabled !== "boolean") throw new Error(`HTTP ${response.status}`);
     return new URL(response.url || address).origin;
