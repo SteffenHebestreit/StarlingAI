@@ -4123,8 +4123,8 @@ onUnmounted(() => {
   right: clamp(1rem, 4vw, 2rem);
   /* above the composer when it is up, above its parked control when it is not */
   bottom: max(5.5rem, calc(env(safe-area-inset-bottom) + 5rem), calc(var(--bay-h, 0px) + 2.5rem));
-  /* a question that waits for an answer beats the page's round controls (220) */
-  z-index: var(--z-popover);
+  /* over the page's round controls, and over a preview that is open while it comes */
+  z-index: var(--z-question);
   max-width: 48rem;
   margin: 0 auto;
   overflow: hidden;
@@ -5817,7 +5817,7 @@ onUnmounted(() => {
   left: clamp(1rem, 4vw, 2rem);
   right: clamp(1rem, 4vw, 2rem);
   bottom: max(5.5rem, calc(var(--bay-h, 0px) + 2.5rem));
-  z-index: var(--z-popover);
+  z-index: var(--z-question);
   max-width: 48rem;
   margin: 0 auto;
 }

@@ -34,4 +34,10 @@ describe("the stacking order", () => {
     expect(scale.get("z-login")).toBeGreaterThan(scale.get("z-modal")!);
     expect(scale.get("z-login")).toBeLessThan(scale.get("z-toast")!);
   });
+
+  it.each(["approval-banner", "intervention-banner"])("shows the %s over a preview that is open: the turn waits for its answer", (banner) => {
+    const [, place] = new RegExp(String.raw`\n\.${banner} \{[^}]*?z-index: var\(--([\w-]+)\)`).exec(read("pages/Chat.vue").replaceAll("\r\n", "\n"))!;
+    expect(scale.get(place!)).toBeGreaterThan(scale.get("z-modal")!);
+    expect(scale.get(place!)).toBeLessThan(scale.get("z-login")!);
+  });
 });
