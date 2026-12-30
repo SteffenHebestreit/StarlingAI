@@ -768,16 +768,21 @@ describe("VoiceCapture", () => {
     expect(told).toEqual([true, false]);
   });
 
-  it("does not open the microphone when the part that is to read it is not to be had, and looks for that again the next time", async () => {
+  it("does not open the microphone when the part that is to read it is not to be had, and looks for that again under another address: a browser never asks twice for one", async () => {
     vi.resetModules();
     const { VoiceCapture: OfANewPage } = await import("./voiceCapture");
-    context.audioWorklet.addModule.mockImplementationOnce(async () => { throw new Error("No such file"); });
-    const instance = new OfANewPage({ onUtterance: () => undefined }, { endSilenceMs: 1_200 });
-    await expect(instance.open()).rejects.toThrow("No such file");
-    expect([microphones, instance.isOpen, told]).toEqual([[], false, []]);
+    const addresses: string[] = [];
     context.audioWorklet.addModule.mockClear();
+    const instance = new OfANewPage({ onUtterance: () => undefined }, { endSilenceMs: 1_200 });
+    for (let again = 0; again < 2; again += 1) {
+      context.audioWorklet.addModule.mockImplementationOnce(async () => { throw new Error("No such file"); });
+      await expect(instance.open()).rejects.toThrow("No such file");
+      expect([microphones, instance.isOpen, told]).toEqual([[], false, []]);
+    }
     await instance.open();
-    expect([context.audioWorklet.addModule.mock.calls.length, instance.isOpen]).toEqual([1, true]);
+    for (const [address] of context.audioWorklet.addModule.mock.calls as unknown as string[][]) addresses.push(address!);
+    expect([addresses.length, new Set(addresses).size, instance.isOpen]).toEqual([3, 3, true]);
+    expect(addresses.map((address) => address.replace(/[?&]again=\d+$/, ""))).toEqual([addresses[0], addresses[0], addresses[0]]);
     instance.close();
   });
 

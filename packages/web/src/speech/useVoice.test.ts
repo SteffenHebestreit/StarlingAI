@@ -705,6 +705,24 @@ describe("lines about the work", () => {
     }
   });
 
+  it("of which the sound never comes hold up the answer, or a question of the turn, for eight seconds and no longer", async () => {
+    for (const next of ["answer", "question"] as const) {
+      const t = await talking();
+      const { streamSpeech } = t.gateway;
+      t.gateway.streamSpeech = (request) => (["Ist notiert.", "Alles klar."].includes(request.text) ? new Promise<Blob>(() => undefined) : streamSpeech(request));
+      await t.say("Such mir ein Zelt");
+      await t.pass(15_000);
+      await t.say("Für zwei Personen");
+      world.heard.length = 0;
+      if (next === "answer") await t.answer(PROSE);
+      else t.gateway.pendingInputRequest = { inputId: "q1", question: "Welcher Teil des Tages?" };
+      await t.pass(6_000);
+      expect(world.heard).toEqual([]);
+      await t.pass(4_000);
+      expect(world.heard[0]).toBe(next === "answer" ? "Morgen bleibt es trocken." : "Welcher Teil des Tages?");
+    }
+  });
+
   it("nor does the failing of a turn take the place of a message that did not get through", async () => {
     const t = await talking();
     // As without a connection: the turn begins on the page and is failed at once.

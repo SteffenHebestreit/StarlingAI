@@ -108,6 +108,8 @@ const QUESTION = "question";
 const OF_THEIR_WORDS: ReadonlySet<PhraseKind> = new Set(["understood", "approved", "refused", "onScreen", "notTaken"]);
 /** The figure on the desktop comes with the answer, and is in sight a moment after that. */
 const COMES_MS = 2_000;
+/** A line about their words that has not begun by then is left out: the answer and the turn's questions wait for it. */
+const LINE_BEGINS_MS = 8_000;
 /** As many of the microphone's levels in a row as start an utterance over the voice (vad.ts startMs, some 43 ms each). */
 const ECHO_LEVELS = 3;
 
@@ -243,7 +245,11 @@ export function useVoice(options: UseVoiceOptions) {
     const phrase = phrases.pick(kind, language);
     const said = player.speak({ text: phrase.text, language: phrase.language, priority, label: phrase.text });
     if (!ofTheirWords) return;
-    const told = said.finally(() => { if (telling === told) telling = null; });
+    const late = window.setTimeout(() => { if (telling === told && !player.sounding && !activity.value?.paused) player.stop(priority); }, LINE_BEGINS_MS);
+    const told = said.finally(() => {
+      window.clearTimeout(late);
+      if (telling === told) telling = null;
+    });
     telling = told;
   }
 

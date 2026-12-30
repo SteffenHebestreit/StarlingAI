@@ -408,6 +408,8 @@ function release(stream: MediaStream): void {
 
 /** The contexts that have the part which reads the microphone. */
 const loaded = new WeakSet<AudioContext>();
+/** How often it was not to be had. A browser keeps that for good for an address in a context: it is asked for under another one. */
+const failed = new WeakMap<AudioContext, number>();
 
 /** The microphone, read through the page's AudioContext into an UtteranceRecorder. */
 export class VoiceCapture {
@@ -445,7 +447,11 @@ export class VoiceCapture {
     // Once is enough. In Safari the microphone counts as asked for by the click only when nothing is loaded in between,
     // and otherwise one "no" by mistake holds until the page is loaded anew.
     if (!loaded.has(ctx)) {
-      await ctx.audioWorklet.addModule(workletUrl);
+      const times = failed.get(ctx);
+      await ctx.audioWorklet.addModule(times ? `${workletUrl}${workletUrl.includes("?") ? "&" : "?"}again=${times}` : workletUrl).catch((error: unknown) => {
+        failed.set(ctx, (times ?? 0) + 1);
+        throw error;
+      });
       loaded.add(ctx);
     }
     const stream = await navigator.mediaDevices.getUserMedia({
