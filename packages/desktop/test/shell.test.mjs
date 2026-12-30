@@ -402,24 +402,65 @@ describe("the key that stops everything", () => {
     assert.equal(stopKey({ others: [KEY] }).key.had, false);
     const wayland = stopKey({ possible: false });
     wayland.key.take();
-    wayland.key.typing(true);
+    wayland.key.pressing([]);
     assert.deepEqual([wayland.key.had, wayland.held()], [false, []]);
   });
 
-  it("is what is left of it as well while a text is typed on X11, whoever else has one of those", () => {
+  it("is what is left of it as well when the assistant presses keys on X11, and until whoever had begun is through", ({ mock }) => {
+    mock.timers.enable({ apis: ["setTimeout"] });
     for (const other of LEFT) {
       const { key, held, press } = stopKey({ others: [other] });
-      key.take();
-      key.typing(true);
-      key.typing(true);
       const ours = LEFT.filter((name) => name !== other);
-      assert.deepEqual([key.had, held(), ours.map(press), press(other)], [true, [KEY, ...ours], [1, 2], 2]);
-      key.typing(false);
-      assert.deepEqual(held(), [KEY], "F12 is the front program's again, and the assistant's to press there");
+      key.take();
+      key.pressing();
+      assert.deepEqual(held(), [KEY], "nothing was pressed yet");
+      for (const keys of [[], ["ctrl", "s"], []]) {
+        key.pressing(keys);
+        mock.timers.tick(60_000);
+        assert.deepEqual(held(), [KEY, ...ours], "however long it takes");
+        key.pressing();
+        mock.timers.tick(1_500);
+      }
+      assert.deepEqual([key.had, held(), ours.map(press), press(other)], [true, [KEY, ...ours], [1, 2], 2], "whoever else has one of those");
+      mock.timers.tick(500);
+      assert.deepEqual(held(), [KEY], "F12 is the front program's again");
     }
     const windows = stopKey({ platform: "win32" });
-    windows.key.typing(true);
+    windows.key.pressing([]);
     assert.deepEqual(windows.held(), []);
+  });
+
+  it("is not what the assistant presses itself: its F12 is meant for the program in front", ({ mock }) => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const { key, held } = stopKey();
+    key.take();
+    key.pressing([]);
+    key.pressing();
+    key.pressing(["shift", "f12"]);
+    assert.deepEqual(held(), [KEY]);
+    // Ctrl and Shift were let go of for that as well.
+    key.pressing();
+    assert.deepEqual(held(), [KEY, ...LEFT]);
+    mock.timers.tick(2_000);
+    assert.deepEqual(held(), [KEY]);
+  });
+
+  it("is given back as a whole, and nothing of it is taken by what was under way", ({ mock }) => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    for (const under of [() => {}, (/** @type {StopKey} */ key) => key.pressing()]) {
+      const { key, held } = stopKey();
+      key.take();
+      key.pressing([]);
+      under(key);
+      key.giveBack();
+      assert.deepEqual(held(), []);
+      key.pressing();
+      assert.deepEqual(held(), []);
+      // Nor does the end of the time before take anything from what begins now.
+      key.pressing([]);
+      mock.timers.tick(60_000);
+      assert.deepEqual(held(), LEFT);
+    }
   });
 });
 

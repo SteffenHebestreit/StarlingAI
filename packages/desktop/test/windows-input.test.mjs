@@ -5,7 +5,7 @@ import { PassThrough } from "node:stream";
 import { it } from "node:test";
 import { WindowsInput } from "../src/input/windows.mjs";
 
-/** The helper's side: says yes to everything, in its order. @param {(asked: string) => void} [on] called before each yes */
+/** The helper's side: says yes to everything, in its order. @param {(asked: string) => string | void} [on] called before each yes, and may say more */
 function helper(on = () => {}) {
   /** @type {string[]} */ const asked = [];
   const input = new WindowsInput("helper.ps1", () => {
@@ -14,8 +14,8 @@ function helper(on = () => {}) {
       for (const line of String(chunk).trim().split("\n")) {
         const [id, ...words] = line.split(" ");
         asked.push(words.join(" "));
-        on(words.join(" "));
-        stdout.write(`${id} ok\n`);
+        const more = on(words.join(" "));
+        stdout.write(`${id} ok${more ? ` ${more}` : ""}\n`);
       }
     });
     stdout.write("0 ok\n");
@@ -41,4 +41,11 @@ it("a stop between two keys of a combination leaves the second one out: alone it
   await input.keys(["ctrl", "w"]);
   assert.equal(asked.filter((each) => each.endsWith("down")).length, 1, asked.join(", "));
   assert.ok(asked.includes("release"));
+});
+
+it("a computer is locked on Windows while another desktop has the keyboard: one for a password", async () => {
+  for (const [desktop, locked] of /** @type {const} */ ([["Default", false], ["Winlogon", true]])) {
+    const { input } = helper((what) => (what === "desktop" ? `=${Buffer.from(desktop).toString("base64")}` : undefined));
+    for (const why of /** @type {const} */ (["unavailable", "locked"])) assert.equal(/locked/.test(String(await input[why]())), locked, `${desktop} ${why}`);
+  }
 });

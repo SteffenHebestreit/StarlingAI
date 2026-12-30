@@ -292,13 +292,13 @@ function start({ settings, log, treatedAsSecure }) {
       aside.done();
       companion.done();
     }
-    stopKey.typing(computer.activity.typing);
     if (doneHere()) {
       stopKey.take();
       tellBar();
     } else bar.hide(() => stopKey.giveBack(), { now: settings.values.stopped });
     refresh();
   });
+  computer.on("keys", (keys) => stopKey.pressing(keys));
   computer.on("changed", () => {
     if (settings.values.stopped) link?.sayStopped();
     else link?.sayHello();

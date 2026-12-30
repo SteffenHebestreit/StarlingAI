@@ -27,9 +27,9 @@ const TERMINALS = new Set([
 const TERMINAL_CLASSES = new Set(["consolewindowclass", "cascadia_hosting_window_class", "pseudoconsolewindow", "virtualconsoleclass"]);
 
 const PASSWORD_WINDOWS = new Set([
-  "consent", "credentialuibroker", "logonui", "keepass", "keepassxc", "bitwarden", "1password",
-  "polkit-gnome-authentication-agent-1", "polkit-kde-authentication-agent-1", "polkit-mate-authentication-agent-1", "lxpolkit", "lxqt-policykit-agent",
-  "gcr-prompter", "ssh-askpass", "ssh-askpass-gnome", "ksshaskpass", "pinentry", "pinentry-gnome3", "pinentry-gtk-2", "pinentry-qt", "kdesu", "gksu",
+  "consent", "credentialuibroker", "logonui", "keepass", "keepass2", "keepassxc", "bitwarden", "1password",
+  "polkit-gnome-authentication-agent-1", "polkit-kde-authentication-agent-1", "polkit-mate-authentication-agent-1", "lxpolkit", "lxqt-policykit-agent", "lxqt-sudo", "lxsudo", "lxsu",
+  "gcr-prompter", "ssh-askpass", "ssh-askpass-gnome", "ksshaskpass", "lxqt-openssh-askpass", "pinentry", "pinentry-gnome3", "pinentry-gtk-2", "pinentry-qt", "kdesu", "gksu",
   "seahorse", "org.gnome.seahorse.application", "kwalletmanager", "kwalletmanager5", "kwalletd5", "kwalletd6", "enpass", "protonpass", "proton-pass", "proton pass", "nordpass", "dashlane", "lastpass",
 ]);
 

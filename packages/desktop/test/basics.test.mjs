@@ -77,6 +77,8 @@ describe("the windows that are left alone", () => {
     for (const keeper of [
       { process: "seahorse" }, { process: "", className: "org.gnome.seahorse.Application, org.gnome.seahorse.Application" }, { process: "kwalletmanager" }, { process: "kwalletmanager5" }, { process: "kwalletd5" }, { process: "kwalletd6" }, { process: "Enpass.exe" },
       { process: "ProtonPass.exe" }, { process: "proton-pass" }, { process: "", className: "Proton Pass, Proton Pass" }, { process: "NordPass.exe" }, { process: "Dashlane" }, { process: "LastPass" },
+      // On Linux: KeePass runs in mono there, and calls its windows something else.
+      { process: "cli", className: "keepass2, KeePass2" }, { process: "lxqt-sudo" }, { process: "lxsudo" }, { process: "lxsu" }, { process: "lxqt-openssh-askpass" },
     ]) assert.match(String(refused(keeper)), /password/, JSON.stringify(keeper));
   });
 

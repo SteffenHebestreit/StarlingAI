@@ -1,5 +1,6 @@
 // @ts-check
 import assert from "node:assert/strict";
+import { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -89,28 +90,6 @@ describe("a command on this computer", () => {
     await assert.rejects(runCommand({ command: "echo x", timeoutMs, signal: AbortSignal.abort() }), /before it began/);
   });
 
-  it("may leave something running, which goes on writing to where nobody reads any more", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "starling-behind-"));
-    const mark = join(dir, "went-on");
-    const script = join(dir, "goes on.mjs");
-    const steps = () => (existsSync(mark) ? readFileSync(mark, "utf8").length : 0);
-    try {
-      // It ends at the first word it cannot get rid of, as most programs do. They are more than a pipe holds.
-      writeFileSync(script, `import { appendFileSync } from "node:fs";
-        for (let n = 0; n < 3; n += 1) { await new Promise((go) => setTimeout(go, 1_000)); await new Promise((go) => process.stdout.write("on\\n".repeat(50_000), go)); appendFileSync(process.argv[2], "x"); }`);
-      const command = either(
-        `Start-Process -NoNewWindow -FilePath '${process.execPath}' -ArgumentList '"${script}" "${mark}"'; 'started'`,
-        `'${process.execPath}' '${script}' '${mark}' & echo started`,
-      );
-      const result = await runCommand({ command, timeoutMs });
-      assert.deepEqual([result.stdout.trim(), result.exitCode, steps()], ["started", 0, 0]);
-      for (const until = Date.now() + 15_000; steps() < 3 && Date.now() < until;) await new Promise((resolve) => setTimeout(resolve, 100));
-      assert.equal(steps(), 3);
-    } finally {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    }
-  });
-
   it("is ended on Linux with what is in a group of its own, as timeout and what it runs", { skip: process.platform !== "linux" }, async () => {
     /** @param {string} mark */
     const running = (mark) => readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid).filter((pid) => {
@@ -145,6 +124,100 @@ describe("a command on this computer", () => {
     } finally {
       delete process.env["ELECTRON_RUN_AS_NODE"];
     }
+  });
+});
+
+describe("what a command has started and nobody ends", () => {
+  const until = async (/** @type {() => boolean} */ holds) => {
+    for (const end = Date.now() + 20_000; !holds(); await new Promise((resolve) => setImmediate(resolve))) assert.ok(Date.now() < end, `not within 20 s: ${holds}`);
+  };
+
+  /** A program that writes only once somebody says so. @param {import("node:test").TestContext} test */
+  function program(test) {
+    const dir = mkdtempSync(join(tmpdir(), "starling-behind-"));
+    test.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+    const script = join(dir, "goes on.mjs");
+    // It ends at the first word it cannot get rid of, as most programs do. They are more than a pipe holds.
+    writeFileSync(script, `import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+      const at = (name) => new URL(name, import.meta.url);
+      writeFileSync(at("begun"), "");
+      for (const end = Date.now() + 60_000; !existsSync(at("go")); await new Promise((go) => setTimeout(go, 50))) if (Date.now() > end) process.exit();
+      for (let n = 0; n < 3; n += 1) { await new Promise((go) => process.stdout.write("on\\n".repeat(50_000), go)); appendFileSync(at("steps"), "x"); }`);
+    const steps = () => (existsSync(join(dir, "steps")) ? readFileSync(join(dir, "steps"), "utf8").length : 0);
+    return {
+      node: process.execPath, script,
+      begun: () => until(() => existsSync(join(dir, "begun"))),
+      goesOn: async () => {
+        assert.equal(steps(), 0);
+        writeFileSync(join(dir, "go"), "");
+        await until(() => steps() === 3);
+      },
+    };
+  }
+
+  /** The time limit, and a stop. @param {import("node:test").TestContext} test @param {(about: { node: string, script: string }) => string} command */
+  async function ended(test, command) {
+    const [late, stopped] = [program(test), program(test)];
+    const controller = new AbortController();
+    const outcomes = Promise.allSettled([
+      runCommand({ command: command(late), timeoutMs: 5_000 }), runCommand({ command: command(stopped), timeoutMs, signal: controller.signal }),
+    ]);
+    await Promise.all([late.begun(), stopped.begun()]);
+    controller.abort();
+    const [atLimit, atStop] = await outcomes;
+    assert.ok(atLimit.status === "fulfilled" && atStop.status === "rejected", JSON.stringify([atLimit, atStop]));
+    const { stdout, stderr, timedOut } = atLimit.value;
+    await Promise.all([late.goesOn(), stopped.goesOn()]);
+    return { said: [stdout.trim(), timedOut], more: [stderr.trim(), atStop.reason.message] };
+  }
+
+  it("goes on, and gets rid of what it prints: what the command left running, and what is out of reach", async (test) => {
+    const left = program(test);
+    const result = await runCommand({ command: either(
+      `Start-Process -NoNewWindow -FilePath '${left.node}' -ArgumentList '"${left.script}"'; 'started'`, `'${left.node}' '${left.script}' & echo started`,
+    ), timeoutMs });
+    assert.deepEqual([result.stdout.trim(), result.exitCode], ["started", 0]);
+    await left.goesOn();
+    assert.deepEqual(await ended(test, ({ node, script }) => either(
+      `cmd --% /c start /b "" "${node}" "${script}"\n'started'\nStart-Sleep 60`, `setsid '${node}' '${script}' & echo started; sleep 60`,
+    )), { said: ["started", true], more: ["", "Stopped."] });
+  });
+
+  it("goes on as well when it is another user's, and the assistant is told", { skip: process.platform !== "linux" }, async (test) => {
+    const { kill } = process;
+    const denied = () => Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+    const TOLD = "Not all of it could be ended: what runs as another user, with sudo for example, goes on. Check whether it has finished before you start it again.";
+    const outcome = { said: ["started", true], more: [TOLD, `Stopped. ${TOLD}`] };
+    // sudo ends, and what it runs is root's.
+    const signals = test.mock.method(process, "kill", (/** @type {number} */ pid, /** @type {NodeJS.Signals} */ signal) => {
+      if (pid > 0) throw denied();
+      return kill.call(process, -pid, signal);
+    });
+    assert.deepEqual(await ended(test, ({ node, script }) => `'${node}' '${script}' & echo started; wait`), outcome);
+    // pkexec becomes what it runs: nothing here is still ours.
+    signals.mock.mockImplementation(() => { throw denied(); });
+    test.mock.method(ChildProcess.prototype, "kill", /** @this {ChildProcess} */ function () { return this.emit("error", denied()) && false; });
+    assert.deepEqual(await ended(test, ({ node, script }) => `echo started; exec '${node}' '${script}'`), outcome);
+  });
+
+  it("is not what the time limit is about: the command had ended before", async (test) => {
+    const left = program(test);
+    const { emit } = ChildProcess.prototype;
+    const ended = new Promise((resolve) => test.mock.method(ChildProcess.prototype, "emit", /** @this {ChildProcess} @param {[string, ...any[]]} about */ function (...about) {
+      if (about[0] === "exit") setImmediate(resolve, undefined);
+      return emit.apply(this, about);
+    }));
+    test.mock.timers.enable({ apis: ["setTimeout"] });
+    const running = runCommand({ command: either(
+      `Start-Process -NoNewWindow -FilePath '${left.node}' -ArgumentList '"${left.script}"'; 'started'`, `'${left.node}' '${left.script}' & echo started`,
+    ), timeoutMs: 400 });
+    await ended;
+    await left.begun();
+    test.mock.timers.tick(400);
+    test.mock.timers.tick(100);
+    const { stdout, exitCode, timedOut } = await running;
+    assert.deepEqual([stdout.trim(), exitCode, timedOut], ["started", 0, false]);
+    await left.goesOn();
   });
 });
 

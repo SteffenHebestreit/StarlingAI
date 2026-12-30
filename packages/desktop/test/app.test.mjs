@@ -374,51 +374,88 @@ describe("the app's window", () => {
   });
 });
 
-describe("a lock", () => {
-  /** The assistant types a text on this computer; next(): one piece of it is through. @param {import("node:test").TestContext} test */
-  async function typist(test) {
-    const gateway = await gatewayHere(test);
-    let pieces = 0;
-    /** @type {() => void} */ let next = () => {};
-    const app = await start({
-      platform: "linux", args: ["--hidden"],
-      settings: { gateway: gateway.address, computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "key" }, abilities: { screen: true, input: true, commands: false } },
-      program: async (program, args) => {
-        if (args.includes("type")) await new Promise((resolve) => { pieces += 1; next = () => resolve(undefined); });
-        if (program === "xprop") return args[0] === "-root" ? "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x2" : 'WM_CLASS(STRING) = "gedit", "Gedit"\n_NET_WM_NAME(UTF8_STRING) = "Notes"';
-        return "";
-      },
-    });
-    assert.equal((await gateway.ask("session.start", {})).ok, true);
-    return {
-      app,
-      /** @param {number} letters */
-      type: (letters) => gateway.ask("computer.action", { action: { type: "type", text: "a".repeat(letters) } }),
-      /** @param {number} count */
-      piece: async (count) => {
-        for (const until = Date.now() + 5_000; pieces < count; await settled()) assert.ok(Date.now() < until, `piece ${count} is not typed`);
-      },
-      next: () => next(), pieces: () => pieces,
-      /** What the desktop says on its bus. @param {boolean} locked */
-      tell: async (locked) => {
-        app.started.find(({ program }) => program === "dbus-monitor")?.child.stdout.write(`signal time=1 sender=:1.5 path=/org/gnome/ScreenSaver; interface=org.gnome.ScreenSaver; member=ActiveChanged\n   boolean ${locked}\n`);
-        await settled();
-      },
-    };
-  }
+/** The assistant at the keyboard of this computer; next(): one piece of its text is through. @param {import("node:test").TestContext} test */
+async function typist(test) {
+  const gateway = await gatewayHere(test);
+  let pieces = 0;
+  /** @type {() => void} */ let next = () => {};
+  /** @type {string[]} */ const pressed = [];
+  const keys = () => [...app.keys.keys()].filter((key) => key.endsWith("F12"));
+  const app = await start({
+    platform: "linux", args: ["--hidden"],
+    settings: { gateway: gateway.address, computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "key" }, abilities: { screen: true, input: true, commands: false } },
+    program: async (program, args) => {
+      if (args.includes("type")) await new Promise((resolve) => { pieces += 1; next = () => resolve(undefined); });
+      if (args.includes("key")) pressed.push(`${args.at(-1)}, ours: ${keys().join(" ")}`);
+      if (program === "xprop") return args[0] === "-root" ? "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x2" : 'WM_CLASS(STRING) = "gedit", "Gedit"\n_NET_WM_NAME(UTF8_STRING) = "Notes"';
+      return "";
+    },
+  });
+  assert.equal((await gateway.ask("session.start", {})).ok, true);
+  const act = (/** @type {object} */ action) => gateway.ask("computer.action", { action });
+  return {
+    app, keys, pressed, act,
+    /** @param {number} letters */
+    type: (letters) => act({ type: "type", text: "a".repeat(letters) }),
+    /** @param {number} count */
+    piece: async (count) => {
+      for (const until = Date.now() + 5_000; pieces < count; await settled()) assert.ok(Date.now() < until, `piece ${count} is not typed`);
+    },
+    next: () => next(), pieces: () => pieces,
+    /** What the desktop says on its bus. @param {boolean} locked */
+    tell: async (locked) => {
+      app.started.find(({ program }) => program === "dbus-monitor")?.child.stdout.write(`signal time=1 sender=:1.5 path=/org/gnome/ScreenSaver; interface=org.gnome.ScreenSaver; member=ActiveChanged\n   boolean ${locked}\n`);
+      await settled();
+    },
+  };
+}
 
-  it("ends what is being typed; and so long, what is left of the stop key stops as well", async (test) => {
-    const { app, type, piece, next, pieces, tell } = await typist(test);
-    const keys = () => [...app.keys.keys()].filter((key) => key.endsWith("F12"));
-    assert.deepEqual(keys(), ["CommandOrControl+Shift+F12"]);
+describe("the stop key", () => {
+  const KEY = "CommandOrControl+Shift+F12";
+  const ALL = [KEY, "F12", "CommandOrControl+F12", "Shift+F12"];
+
+  it("is what is left of it as well while a text is typed and just after, when somebody had begun to press it", async (test) => {
+    const { app, keys, type, piece, next, act } = await typist(test);
+    assert.deepEqual(keys(), [KEY]);
+    const typing = type(5);
+    await piece(1);
+    assert.deepEqual(keys(), ALL);
+    next();
+    await settled();
+    // Then the window gets some time to show it.
+    await tick(500);
+    assert.equal((await typing).ok, true);
+    assert.deepEqual(keys(), ALL);
+    app.keys.get("F12")?.();
+    await tick(1);
+    assert.deepEqual(keys(), [], "and at once they are everybody's again");
+    assert.match(String((await act({ type: "hotkey", keys: "enter" })).error), /pressed stop/);
+  });
+
+  it("is that around a combination as well, but not where the assistant presses F12 itself", async (test) => {
+    const { keys, pressed, act } = await typist(test);
+    for (const combination of ["ctrl+s", "shift+F12"]) {
+      const pressing = act({ type: "hotkey", keys: combination });
+      for (const until = Date.now() + 5_000; !pressed.at(-1)?.startsWith(combination); await settled()) assert.ok(Date.now() < until, combination);
+      await tick(500);
+      assert.deepEqual([(await pressing).ok, keys()], [true, ALL]);
+    }
+    assert.deepEqual(pressed, [`ctrl+s, ours: ${ALL.join(" ")}`, `shift+F12, ours: ${KEY}`]);
+    await tick(1_500);
+    assert.deepEqual(keys(), [KEY]);
+  });
+});
+
+describe("a lock", () => {
+  it("ends what is being typed", async (test) => {
+    const { type, piece, next, pieces, tell } = await typist(test);
     const typing = type(100);
     await piece(1);
-    assert.deepEqual(keys(), ["CommandOrControl+Shift+F12", "F12", "CommandOrControl+F12", "Shift+F12"]);
     await tell(true);
     next();
     const { ok, error } = await typing;
     assert.match(String(error), /computer is locked/);
-    assert.deepEqual([ok, pieces(), keys()], [false, 1, ["CommandOrControl+Shift+F12"]]);
+    assert.deepEqual([ok, pieces()], [false, 1]);
   });
 
   it("that was only a dark screen ends nothing when it is over: the assistant's own work wakes it", async (test) => {

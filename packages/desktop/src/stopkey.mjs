@@ -3,14 +3,19 @@
 
 const STOP_KEY = "CommandOrControl+Shift+F12";
 /**
- * What is left of it on X11 while a text is typed: before every piece, Ctrl and Shift are let go of, whoever holds
- * them (input/linux.mjs). Only so long: at other times F12 is the front program's, and the assistant may press it there.
+ * What is left of it on X11 when the assistant presses keys: before each step, Ctrl and Shift are let go of, whoever
+ * holds them (input/linux.mjs), and fingers that stay on them do not press them again. Not at other times: F12 is the
+ * front program's.
  */
-const WHILE_TYPING = ["F12", "CommandOrControl+F12", "Shift+F12"];
+const LEFT_OF_IT = ["F12", "CommandOrControl+F12", "Shift+F12"];
+/** Whoever had begun to press it when that happened is through by then, with a slow hand as well. */
+const LEFT_MS = 2_000;
 
 export class StopKey {
   /** Whether it can be had here. */
   had = false;
+  /** The assistant presses something. */ #pressing = false;
+  /** @type {NodeJS.Timeout | undefined} */ #through;
 
   /**
    * @param {object} parts
@@ -23,7 +28,7 @@ export class StopKey {
     this.keys = keys;
     this.onPress = onPress;
     this.possible = possible;
-    this.whileTyping = possible && platform === "linux" ? WHILE_TYPING : [];
+    this.leftOfIt = possible && platform === "linux" ? LEFT_OF_IT : [];
     // Another program can hold it. The settings say so before it is needed.
     this.take();
     this.giveBack();
@@ -35,14 +40,26 @@ export class StopKey {
 
   giveBack() {
     this.keys.unregister(STOP_KEY);
+    this.#pressing = false;
+    this.#giveBackTheRest();
   }
 
-  /** Whoever holds one of those makes no difference to `had`. @param {boolean} on */
-  typing(on) {
-    for (const key of this.whileTyping) {
-      if (on) this.#take(key);
-      else this.keys.unregister(key);
-    }
+  /**
+   * Whoever holds what is left of it makes no difference to `had`.
+   * @param {readonly string[]} [keys] what the assistant is about to press: a combination, or nothing for a text. Missing once it has
+   */
+  pressing(keys) {
+    if (!keys && !this.#pressing) return;
+    this.#pressing = keys !== undefined;
+    clearTimeout(this.#through);
+    // Its own F12 is meant for the program in front, and stops nothing.
+    if (keys?.includes("f12")) return this.#giveBackTheRest();
+    for (const key of this.leftOfIt) this.#take(key);
+    if (!keys) this.#through = setTimeout(() => this.#giveBackTheRest(), LEFT_MS);
+  }
+
+  #giveBackTheRest() {
+    for (const key of this.leftOfIt) this.keys.unregister(key);
   }
 
   /** @param {string} key */

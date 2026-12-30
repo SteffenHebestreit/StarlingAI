@@ -115,14 +115,14 @@ describe("a lock screen on X11", () => {
 
   it("is found wherever the pointer is, and under it", async () => {
     const { input } = desktop({ windows: { "0x2": EDITOR }, menus: { 70: waiting, 71: lock }, under: 0 });
-    assert.equal(await input.lockScreen(), true);
+    assert.match(String(await input.locked()), /locked/);
     assert.equal((await input.windowAt({ x: 5, y: 5 }))?.process, "xfce4-screensaver");
-    assert.equal(await desktop({ menus: { 71: { ...lock, at: [2000, 0, 1000, 1000] } } }).input.lockScreen(), true);
+    assert.match(String(await desktop({ menus: { 71: { ...lock, at: [2000, 0, 1000, 1000] } } }).input.locked()), /locked/);
   });
 
   it("is not the window one keeps at hand, nor any other that lies there", async () => {
     const menus = { 70: waiting, 71: { is: { WM_CLASS: '(STRING) = "gedit", "Gedit"' }, title: 'a": ("i3lock" "i3lock")  1x1+0+0  +0+0', override: true }, 72: { override: true } };
-    assert.equal(await desktop({ windows: { "0x2": EDITOR }, menus }).input.lockScreen(), false);
+    assert.equal(await desktop({ windows: { "0x2": EDITOR }, menus }).input.locked(), undefined);
   });
 });
 
@@ -145,7 +145,7 @@ describe("mouse and keyboard on X11", () => {
     const { input, ran } = desktop();
     await input.type("eins\nzwei");
     await input.keys(["ctrl", "s"]);
-    const before = ["xdotool", "keyup", "--delay", "0", "ctrl", "shift", "alt", "super", "Control_R", "Shift_R"];
+    const before = ["xdotool", "keyup", "--delay", "0", "ctrl", "shift", "alt", "super", "105", "62"];
     assert.deepEqual(ran.map((words) => [words.slice(0, before.length), words[before.length]]), ["type", "key", "type", "key"].map((what) => [before, what]));
   });
 
@@ -188,7 +188,7 @@ describe("mouse and keyboard on X11", () => {
     for (const program of ["xdotool", "xprop", "xwininfo"]) assert.match(String(await system(program).unavailable()), /xwininfo/, program);
     assert.equal(await system("").unavailable(), undefined);
     assert.equal(await system("loginctl").unavailable(), undefined);
-    assert.match(String(await system("", "LockedHint=yes").unavailable()), /locked/);
+    for (const why of /** @type {const} */ (["unavailable", "locked"])) assert.match(String(await system("", "LockedHint=yes")[why]()), /locked/);
   });
 
   it("do not take a window they could not look at for one that is not there", async () => {
@@ -199,7 +199,7 @@ describe("mouse and keyboard on X11", () => {
       } });
       await assert.rejects(input.windowAt({ x: 1, y: 1 }), /no answer/);
       await assert.rejects(input.activeWindow(), /no answer/);
-      await assert.rejects(input.lockScreen(), /no answer/);
+      await assert.rejects(input.locked(), /no answer/);
     }
   });
 });

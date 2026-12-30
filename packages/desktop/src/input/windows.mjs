@@ -124,9 +124,9 @@ export class WindowsInput {
     return readWindow(await this.#ask("active"));
   }
 
-  /** It is a desktop of its own here (unavailable). */
-  async lockScreen() {
-    return false;
+  /** It is a desktop of its own here. */
+  async locked() {
+    return this.unavailable();
   }
 
   async windows() {

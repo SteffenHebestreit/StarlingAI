@@ -13,7 +13,7 @@ function world() {
   const at = {
     /** @type {any} */ pointer: notes,
     /** @type {any} */ keyboard: notes,
-    lockScreen: false,
+    /** @type {string | undefined} */ locked: undefined,
     /** @type {any[]} */ windows: [notes],
     /** @type {string | undefined} */ noScreen: undefined,
     /** @type {string | undefined} */ noInput: undefined,
@@ -39,7 +39,7 @@ function world() {
       unavailable: async () => { at.between("ready"); return at.noInput; },
       windowAt: async () => { at.between("look"); return at.pointer; },
       activeWindow: async () => { at.between("look"); return at.keyboard; },
-      lockScreen: async () => at.lockScreen,
+      locked: async () => at.locked,
       windows: async () => { at.between("look"); return at.windows; },
       focus: async (id) => void did.push(`focus ${id}`),
       move: async ({ x, y }) => void did.push(`move ${x},${y}`),
@@ -155,19 +155,32 @@ it("work on the screen is in the log from its beginning to its end, however it e
 
 describe("a locked screen", () => {
   const LOCK = { id: "9", pid: 40, process: "xfce4-screensaver", title: "", className: "xfce4-screensaver, Xfce4-screensaver" };
+  const LOCKED = "The computer is locked.";
   beforeEach(async () => { await w.ask("session.start"); });
 
-  it("gets nothing where only its own window tells of it", async () => {
-    w.at.lockScreen = true;
+  it("gets nothing where only its own window tells of it, and what is behind it stays there", async () => {
+    w.at.locked = LOCKED;
     w.at.pointer = LOCK;
-    for (const action of [{ type: "click", x: 1, y: 1 }, { type: "scroll", x: 1, y: 1, direction: "down" }, { type: "type", text: "Dear", pressEnter: true }, { type: "hotkey", keys: "enter" }]) {
-      assert.match((await w.act(action)).error, /computer is locked/, action.type);
+    for (const action of [
+      { type: "click", x: 1, y: 1 }, { type: "scroll", x: 1, y: 1, direction: "down" }, { type: "type", text: "Dear", pressEnter: true }, { type: "hotkey", keys: "enter" },
+      { type: "focus_window", titlePattern: "Notes" }, { type: "clipboard_read" }, { type: "clipboard_write", text: "x" },
+    ]) {
+      const { success, output, error } = await w.act(action);
+      assert.deepEqual([success, output], [false, undefined], action.type);
+      assert.match(error, /computer is locked/, action.type);
     }
+    await assert.rejects(w.ask("computer.windows"), /computer is locked/);
     assert.deepEqual(w.did.filter((each) => !/^move/.test(each)), []);
+    assert.deepEqual(w.log.map(([what]) => what), ["screen-started"]);
+  });
+
+  it("is no reason to keep the windows back that mouse and keyboard only lack a program for", async () => {
+    w.at.noInput = "Mouse and keyboard need the program xdotool.";
+    assert.equal((await w.ask("computer.windows")).windows.length, 1);
   });
 
   it("gets nothing more of a text that was being typed, nor its enter", async () => {
-    w.at.onType = () => { w.at.lockScreen = true; };
+    w.at.onType = () => { w.at.locked = LOCKED; };
     assert.match((await w.act({ type: "type", text: "a".repeat(100), pressEnter: true })).error, /computer is locked/);
     assert.deepEqual(w.did.filter((each) => /type|keys/.test(each)), [`type ${"a".repeat(20)}`]);
   });
@@ -319,16 +332,24 @@ describe("mouse and keyboard", () => {
     assert.equal(JSON.stringify(w.log).includes("end\""), false);
   });
 
-  it("say while a text is typed: the stop key takes more keys then", async () => {
-    /** @type {boolean[]} */ const told = [];
-    w.computer.on("activity", () => told.push(w.computer.activity.typing));
-    w.at.onType = () => assert.equal(w.computer.activity.typing, true);
-    await w.act({ type: "type", text: "a".repeat(50), pressEnter: true });
-    await w.act({ type: "hotkey", keys: "f12" });
-    assert.deepEqual(told, [true, false]);
-    w.at.keyboard = undefined;
+  it("say what they are about to press, and when they have: the stop key has to know", async () => {
+    w.computer.on("keys", (/** @type {string[] | undefined} */ keys) => w.did.push(keys ? `about to press ${keys.join("+") || "a text"}` : "pressed"));
+    const told = () => w.did.splice(0).filter((each) => !["capture", "release"].includes(each));
+    await w.act({ type: "type", text: "a".repeat(22), pressEnter: true });
+    assert.deepEqual(told(), ["about to press a text", `type ${"a".repeat(20)}`, "pressed", "about to press a text", "type aa", "pressed", "about to press enter", "keys enter", "pressed"]);
+    await w.act({ type: "hotkey", keys: "F12+ctrl" });
+    assert.deepEqual(told(), ["about to press ctrl+f12", "keys ctrl+f12", "pressed"]);
+    w.at.onType = () => { throw new Error("no answer"); };
     await w.act({ type: "type", text: "x" });
-    assert.deepEqual(told, [true, false, true, false], "also when nothing came of it");
+    assert.deepEqual(told(), ["about to press a text", "type x", "pressed"], "also when nothing came of it");
+    // Nor is anything said where nothing is pressed any more.
+    w.at.between = (when) => { if (when === "look") w.computer.stop(); };
+    for (const action of [{ type: "type", text: "x" }, { type: "hotkey", keys: "enter" }]) {
+      w.computer.allow();
+      await w.ask("session.start");
+      await assert.rejects(w.act(action), /Stopped/);
+    }
+    assert.deepEqual(told(), []);
   });
 
   it("let go of the button when a drag is stopped half-way", async () => {
@@ -390,6 +411,9 @@ describe("commands", () => {
     await w.ask("command.run", { command: "x", timeoutMs: 1e12 });
     assert.deepEqual(w.log[2], ["command", "x", "~"], "without a folder it runs at home");
     assert.equal(request.timeoutMs, 15 * 60_000);
+    // What is no name of a folder is not used for one, so the log does not name it either.
+    await w.ask("command.run", { command: "x", cwd: ["/tmp"] });
+    assert.deepEqual([request.cwd, w.log[4]], ["", ["command", "x", "~"]]);
     await assert.rejects(w.ask("command.run", { command: "  " }), /no command/);
   });
 

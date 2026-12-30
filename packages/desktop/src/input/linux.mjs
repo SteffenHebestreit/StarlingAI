@@ -8,7 +8,9 @@ import { xKey } from "../keys.mjs";
 /** @typedef {import("../computer.mjs").Input} Input @typedef {import("../computer.mjs").Window} Window @typedef {import("../computer.mjs").Point} Point */
 
 const BUTTONS = { left: "1", middle: "2", right: "3" };
-const LET_GO = ["keyup", "--delay", "0", "ctrl", "shift", "alt", "super", "Control_R", "Shift_R"];
+// The last two are Ctrl and Shift on the right, by their places: where one of them has another use, no key has its name,
+// and xdotool would change the whole keyboard each time to have one.
+const LET_GO = ["keyup", "--delay", "0", "ctrl", "shift", "alt", "super", "105", "62"];
 const MAX_WINDOWS = 60;
 
 /** @param {string} program @param {string[]} args @param {string} [stdin] @returns {Promise<string>} */
@@ -66,9 +68,13 @@ export class LinuxInput {
         ? "Mouse and keyboard need the programs xdotool, xprop and xwininfo on that computer (on Ubuntu: sudo apt install xdotool x11-utils). The person there has to install them."
         : `Mouse and keyboard cannot be used on that computer: ${error instanceof Error ? error.message : String(error)}`;
     }
-    // The desktop's own lock screen is in no list of windows. Not every system says whether it is there.
+    return await this.#lockedBySystem() ? LOCKED : undefined;
+  }
+
+  /** The desktop's own lock screen is in no list of windows. Not every system says whether it is there. */
+  async #lockedBySystem() {
     const session = await this.run("loginctl", ["show-session", this.env["XDG_SESSION_ID"] || "auto", "-p", "LockedHint"]).catch(() => "");
-    return session.includes("LockedHint=yes") ? LOCKED : undefined;
+    return session.includes("LockedHint=yes");
   }
 
   /**
@@ -142,8 +148,12 @@ export class LinuxInput {
     };
   }
 
+  async locked() {
+    return (await Promise.all([this.#lockedBySystem(), this.#lockScreen()])).includes(true) ? LOCKED : undefined;
+  }
+
   /** Those of simple desktops: each is an ordinary program, and nobody else says that the screen is locked. */
-  async lockScreen() {
+  async #lockScreen() {
     const { pile } = await this.#pile();
     const locks = await Promise.all(pile.filter(isLockScreen).map(({ id }) => this.#window(id, {})));
     // They keep a window at hand that is not shown before there is something to lock.

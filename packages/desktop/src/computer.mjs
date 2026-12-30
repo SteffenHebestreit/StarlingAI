@@ -38,7 +38,7 @@ const MAX_COMMAND_MS = 15 * 60_000;
  * @property {() => Promise<string | undefined>} unavailable why mouse and keyboard cannot be used here now
  * @property {(point: Point) => Promise<Window | undefined>} windowAt asked when the pointer is there
  * @property {() => Promise<Window | undefined>} activeWindow
- * @property {() => Promise<boolean>} lockScreen whether one is shown that `unavailable` does not know of
+ * @property {() => Promise<string | undefined>} locked why what is open here is for nobody but the person now. Not all of it is in `unavailable`
  * @property {() => Promise<Window[]>} windows
  * @property {(id: string) => Promise<void>} focus
  * @property {(point: Point) => Promise<void>} move
@@ -79,13 +79,15 @@ const hasTheWordsOf = (pattern, title) => pattern.replace(/\\[a-z]/g, " ").split
   return words.length > 0 && words.every((word) => title.includes(word));
 });
 
-/** Emits `activity` when something begins or ends here, and `changed` when stop or allow was pressed. */
+/**
+ * Emits `activity` when something begins or ends here, `changed` when stop or allow was pressed, and `keys` before the
+ * assistant presses some, with their names, and once it has.
+ */
 export class Computer extends EventEmitter {
   /** @type {Set<string>} */ #sessions = new Set();
   /** @type {Map<AbortController, string>} */ #commands = new Map();
   /** Ends what is being done on the screen. */
   #screenWork = new AbortController();
-  #typing = false;
   /** @type {Promise<unknown>} One thing at a time happens on the screen. */
   #turn = Promise.resolve();
 
@@ -116,7 +118,7 @@ export class Computer extends EventEmitter {
 
   /** What is going on here now, for the bar on the screen and the stop key. */
   get activity() {
-    return { onScreen: this.#sessions.size > 0, typing: this.#typing, commands: [...this.#commands.values()] };
+    return { onScreen: this.#sessions.size > 0, commands: [...this.#commands.values()] };
   }
 
   /**
@@ -247,7 +249,14 @@ export class Computer extends EventEmitter {
     return { dataUrl, width, height, timestamp: Date.now(), frameId: randomUUID(), screenshotHash: createHash("sha256").update(png).digest("hex").slice(0, 16) };
   }
 
+  /** What is open or was copied before the screen was locked is not told then, nor changed. */
+  async #unlessLocked() {
+    const reason = await this.input.locked();
+    if (reason) throw new Error(reason);
+  }
+
   async #windows() {
+    await this.#unlessLocked();
     const { ownPids } = this.own();
     const windows = (await this.input.windows()).filter((window) => window.title && !ownPids.has(window.pid));
     return windows.map((window) => {
@@ -335,15 +344,17 @@ export class Computer extends EventEmitter {
       case "hotkey": {
         const keys = parseKeys(action["keys"]);
         await this.#withKeyboard(signal);
-        await this.input.keys(keys);
+        await this.#press(keys, () => this.input.keys(keys));
         this.log.add("keys", keys.join("+"));
         return `Pressed ${keys.join("+")}.`;
       }
       case "focus_window": return this.#focus(String(action["titlePattern"] ?? ""), signal);
       case "clipboard_read":
+        await this.#unlessLocked();
         this.log.add("clipboard-read");
         return (await this.clipboard.readText()).slice(0, 100_000);
       case "clipboard_write":
+        await this.#unlessLocked();
         unlessStopped(signal);
         await this.clipboard.writeText(String(action["text"] ?? ""));
         this.log.add("clipboard-written");
@@ -376,8 +387,7 @@ export class Computer extends EventEmitter {
    * @param {AbortSignal} signal
    */
   async #withKeyboard(signal) {
-    const [window, locked] = await Promise.all([this.input.activeWindow(), this.input.lockScreen()]);
-    if (locked) throw new Error(LOCKED);
+    const [window] = await Promise.all([this.input.activeWindow(), this.#unlessLocked()]);
     this.#allowed(window, { keyboard: true }, signal);
     return window;
   }
@@ -388,6 +398,16 @@ export class Computer extends EventEmitter {
     unlessStopped(signal);
     await this.input.move(point);
     this.#allowed(await this.input.windowAt(point), { keyboard: false, pastes }, signal);
+  }
+
+  /** Every key goes this way: the stop key has to know (stopkey.mjs). @param {readonly string[]} keys none for a text @param {() => Promise<void>} press */
+  async #press(keys, press) {
+    this.emit("keys", keys);
+    try {
+      await press();
+    } finally {
+      this.emit("keys");
+    }
   }
 
   /** @param {string} text @param {boolean} pressEnter @param {AbortSignal} signal */
@@ -402,23 +422,19 @@ export class Computer extends EventEmitter {
       if (now?.id !== first?.id) throw new Error(`Another window took the keyboard after ${typed} of ${characters.length} characters; the rest was not typed. Look at the screen first.`);
     };
     let entered = false;
-    this.#typing = true;
-    this.emit("activity");
     try {
       while (typed < characters.length) {
         await look();
         const piece = characters.slice(typed, typed + TYPED_AT_ONCE);
-        await this.input.type(piece.join(""));
+        await this.#press([], () => this.input.type(piece.join("")));
         typed += piece.length;
       }
       if (pressEnter) {
         await look();
-        await this.input.keys(["enter"]);
+        await this.#press(["enter"], () => this.input.keys(["enter"]));
         entered = true;
       }
     } finally {
-      this.#typing = false;
-      this.emit("activity");
       // Also what was typed before something ended it.
       if (typed > 0 || entered) this.log.add("typed", `${typed}${typed < characters.length ? ` / ${characters.length}` : ""}${entered ? " + enter" : ""}`);
     }
@@ -428,6 +444,7 @@ export class Computer extends EventEmitter {
   /** @param {string} pattern @param {AbortSignal} signal */
   async #focus(pattern, signal) {
     if (!pattern.trim()) throw new Error("Name the window by a part of its title.");
+    await this.#unlessLocked();
     const { ownPids } = this.own();
     const windows = (await this.input.windows()).filter((window) => window.title && !ownPids.has(window.pid));
     const wanted = pattern.toLowerCase();
@@ -452,11 +469,12 @@ export class Computer extends EventEmitter {
     const timeoutMs = Math.min(MAX_COMMAND_MS, asked > 0 ? asked : 60_000);
     const controller = new AbortController();
     this.#commands.set(controller, command);
-    // Without one it runs at home.
-    this.log.add("command", command, String(params["cwd"] ?? "").trim() || "~");
+    // Without one it runs at home. What is no folder's name is none, here and there.
+    const cwd = typeof params["cwd"] === "string" ? params["cwd"].trim() : "";
+    this.log.add("command", command, cwd || "~");
     this.emit("activity");
     try {
-      const result = await this.runCommand({ command, cwd: params["cwd"], timeoutMs, signal: AbortSignal.any([signal, controller.signal]) });
+      const result = await this.runCommand({ command, cwd, timeoutMs, signal: AbortSignal.any([signal, controller.signal]) });
       this.log.add("command-ended", result.timedOut ? "timeout" : `exit ${result.exitCode ?? "?"}`);
       return result;
     } catch (error) {

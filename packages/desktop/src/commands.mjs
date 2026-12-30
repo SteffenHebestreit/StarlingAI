@@ -103,31 +103,39 @@ export function inSession(leader, proc = "/proc") {
   }).map(Number);
 }
 
-/** The command and everything it has started. @param {import("node:child_process").ChildProcess} child @param {NodeJS.Platform} platform */
+/** For the assistant, which would otherwise start it a second time. */
+const GOES_ON = "Not all of it could be ended: what runs as another user, with sudo for example, goes on. Check whether it has finished before you start it again.";
+
+/**
+ * Ends the command and everything it has started.
+ * @param {import("node:child_process").ChildProcess} child @param {NodeJS.Platform} platform
+ * @returns {Promise<boolean>} whether some of it goes on all the same, where that can be seen
+ */
 async function killTree(child, platform) {
-  if (child.pid === undefined) return;
+  if (child.pid === undefined) return false;
   if (platform === "win32") {
     spawn(windowsProgram("taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => child.kill());
-    return;
+    return false;
   }
   try {
     process.kill(-child.pid, "SIGKILL");
   } catch {
     child.kill("SIGKILL");
   }
-  if (platform !== "linux") return;
+  if (platform !== "linux") return false;
   for (const until = Date.now() + ENDED_MS; Date.now() < until; await pause(50)) {
     const left = inSession(child.pid);
     // Until a look finds nobody: between one and its signals, somebody may have started another.
-    if (left.length === 0) return;
+    if (left.length === 0) return false;
     for (const pid of left) {
       try {
         process.kill(pid, "SIGKILL");
       } catch {
-        // It has ended meanwhile.
+        // It has ended meanwhile, or is another user's.
       }
     }
   }
+  return inSession(child.pid).length > 0;
 }
 
 /** So long a folder has to answer. */
@@ -175,9 +183,12 @@ export async function runCommand({ command, cwd, timeoutMs, signal, platform = p
     let stopped = false;
     /** @type {NodeJS.Timeout | undefined} */
     let giveUp;
-    let gone = Promise.resolve();
+    let goesOn = Promise.resolve(false);
     const end = () => {
-      gone = killTree(child, platform).catch((error) => console.error("What a command has started could not be looked for:", error));
+      goesOn = killTree(child, platform).catch((error) => {
+        console.error("What a command has started could not be looked for:", error);
+        return false;
+      });
       // A process that survives this, or one that went out of reach with our pipes open, does not hold the answer.
       giveUp = setTimeout(() => finish(null), GIVEN_UP_MS);
     };
@@ -193,32 +204,32 @@ export async function runCommand({ command, cwd, timeoutMs, signal, platform = p
       clearTimeout(timer);
       clearTimeout(giveUp);
       signal?.removeEventListener("abort", onAbort);
-      await gone;
-      for (const stream of [child.stdout, child.stderr]) {
-        if (stopped || timedOut) stream.destroy();
-        // What the command has left running may still write there, and would end at a closed pipe. It goes on being read, and nobody listens.
-        else stream.removeAllListeners("data");
-      }
-      if (stopped) reject(new Error("Stopped."));
+      const more = (await goesOn) ? GOES_ON : "";
+      // Its output goes on being read. What still runs would end at a closed pipe: in the middle of an installation, for example.
+      if (stopped) reject(new Error(`Stopped. ${more}`.trim()));
       else {
         resolve({
           ...(code !== null && !timedOut ? { exitCode: code } : {}),
-          stdout: String(stdout), stderr: String(stderr), truncated: stdout.truncated || stderr.truncated, timedOut,
+          stdout: String(stdout), stderr: [String(stderr), more].filter(Boolean).join("\n"), truncated: stdout.truncated || stderr.truncated, timedOut,
         });
       }
     };
     child.stdout.on("data", (chunk) => stdout.add(chunk));
     child.stderr.on("data", (chunk) => stderr.add(chunk));
     child.on("error", (error) => {
-      if (done) return;
+      // One that has begun has a number. It says this when it may not be ended: with pkexec it has become root's.
+      if (done || child.pid !== undefined) return;
       done = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       reject(new Error(`${program} could not be started: ${error.message}`));
     });
     // The command itself has ended. What it left running in the background may hold the pipes: a moment
-    // for the last of the output, then the answer.
-    child.on("exit", (code) => { setTimeout(() => finish(code), 500); });
+    // for the last of the output, then the answer. Its time limit does not concern what it left.
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      setTimeout(() => finish(code), 500);
+    });
     child.on("close", (code) => finish(code));
   });
 }
