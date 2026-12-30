@@ -48,9 +48,9 @@ export interface ToolHandler {
    * What a person deciding this call is shown beside its arguments, read when they are asked: what
    * the arguments only point to. mail_send_draft's one argument is a draft id, and the approval card
    * showed that id, not who the mail goes to or which files go with it. The consent check under
-   * --auto reads the same. Its keys stand before an argument of the same name, which the tool does not
-   * have: a model that made one up would otherwise write on the card what the tool found out. Nothing, or
-   * a throw, leaves the arguments alone. The call itself still runs with its arguments.
+   * --auto reads the same. Its keys stand first and before an argument of the same name, and of the arguments
+   * only those the tool has are shown: a model that made one up would otherwise write on the card itself.
+   * Nothing, or a throw, leaves the tool's arguments alone. The call itself still runs with its arguments.
    */
   approvalView?: (args: Record<string, unknown>, context: ToolContext) => Promise<Record<string, unknown> | undefined>;
   /**
@@ -1230,19 +1230,21 @@ function requesterCardApproval(
 }
 
 /**
- * A call's arguments as the person deciding it sees them: with what the tool's approvalView adds,
- * which no argument the model made up can replace. Only the arguments when the tool has no view, the view
- * gives nothing or it fails: the person is still asked, about the call as it stands.
+ * A call as the person deciding it sees it: what the tool's approvalView says, then the tool's other arguments,
+ * and none the model made up beside them. Only the arguments when the view gives nothing or fails: the person
+ * is still asked, about the call as it stands. A tool without a view is shown with all it was given: another
+ * server's tool may read an argument its description does not name.
  */
 async function approvalShownArgs(handler: ToolHandler, args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
   if (!handler.approvalView) return args;
+  const own = Object.keys((handler.parameters["properties"] ?? {}) as object).filter((key) => key in args).map((key) => [key, args[key]] as const);
+  let view: Record<string, unknown> | undefined;
   try {
-    const view = await handler.approvalView(args, context);
-    return view ? { ...view, ...args, ...view } : args;
+    view = await handler.approvalView(args, context);
   } catch (err) {
     registryLog.warn({ err, tool: handler.name }, "approvalView failed: the person is shown the arguments alone");
-    return args;
   }
+  return { ...view, ...Object.fromEntries(own), ...view };
 }
 
 export async function executeTool(

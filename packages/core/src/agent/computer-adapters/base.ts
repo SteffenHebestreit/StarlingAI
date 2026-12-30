@@ -144,8 +144,9 @@ export interface ComputerAdapter {
   /** Capture the current screen state. */
   captureSnapshot(): Promise<ComputerSessionSnapshot>;
 
-  /** Execute a computer action and return the result (with optional post-action screenshot). */
-  executeAction(action: ComputerAction): Promise<ActionResult>;
+  /** Execute a computer action and return the result (with optional post-action screenshot). `signal`: the run
+   *  that wants it was stopped. An adapter whose actions take long ends them then; the others may ignore it. */
+  executeAction(action: ComputerAction, signal?: AbortSignal): Promise<ActionResult>;
 
   /** Get the display topology (monitors, resolution, DPI). */
   getDisplayTopology(): Promise<DisplayTopology>;

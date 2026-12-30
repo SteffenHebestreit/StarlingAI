@@ -23,6 +23,12 @@ const log = childLogger("agent:linked-computers");
 export const COMPUTER_PLATFORMS = ["windows", "linux", "mac"] as const;
 export type ComputerPlatform = (typeof COMPUTER_PLATFORMS)[number];
 
+/** What a computer's app says about Stop: whether it holds, and when it was last pressed, by the computer's clock. */
+export interface StopState {
+  stopped: boolean;
+  stoppedAt?: number;
+}
+
 export interface LinkedComputer {
   id: string;
   /** What the person calls it. No two computers of one owner share a name, whatever the case. */
@@ -33,6 +39,8 @@ export interface LinkedComputer {
   keyHash: string;
   createdAt: string;
   lastSeenAt?: string;
+  /** As the gateway heard it last. Missing until then: a stop from before is none it has to tell. */
+  lastStop?: StopState;
 }
 
 /** How long a code can be typed in. */
@@ -199,9 +207,19 @@ export function computerOfKey(key: string | null | undefined): LinkedComputer | 
   return timingSafeEqual(Buffer.from(sha256(secret), "hex"), Buffer.from(computer.keyHash, "hex")) ? computer : undefined;
 }
 
+function change(id: string, changed: Partial<LinkedComputer>): void {
+  if (getLinkedComputer(id)) persist(load().map((each) => (each.id === id ? { ...each, ...changed } : each)));
+}
+
 /** Note that the computer was connected. */
 export function markComputerSeen(id: string): void {
-  if (getLinkedComputer(id)) persist(load().map((each) => (each.id === id ? { ...each, lastSeenAt: new Date().toISOString() } : each)));
+  change(id, { lastSeenAt: new Date().toISOString() });
+}
+
+/** Keep what the computer said last about Stop. */
+export function rememberStop(id: string, lastStop: StopState): void {
+  const known = getLinkedComputer(id)?.lastStop;
+  if (known?.stopped !== lastStop.stopped || known.stoppedAt !== lastStop.stoppedAt) change(id, { lastStop });
 }
 
 /** Take the computer off the list: its key opens nothing any more. */

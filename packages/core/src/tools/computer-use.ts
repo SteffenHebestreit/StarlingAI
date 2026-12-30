@@ -29,6 +29,7 @@ import { owningChatSessionId } from "../agent/session-ids.js";
 import { ownsRecord } from "../runtime/user-scope.js";
 import { analyzeScreenshot } from "../agent/computer-vision.js";
 import { linkedComputerIdOf, linkedNodeId } from "../agent/computer-adapters/linked-computer.js";
+import { onlyOwnWords } from "../agent/linked-computers/control.js";
 import { getLinkedComputer, type LinkedComputer } from "../agent/linked-computers/store.js";
 import {
   describeLinkedComputer,
@@ -227,15 +228,19 @@ function requireDecidedSession(args: Record<string, unknown>, ctx: ToolContext):
   return found;
 }
 
+/** Whether a yes to a session covers mouse and keyboard now: the app there allows them, and nobody else has written into this turn. */
+const yesCoversInput = (linked: LinkedComputer, ctx: ToolContext): boolean => allowsInput(linked) && onlyOwnWords(linked, ctx.sessionId);
+
 /** What the card of a session on a linked computer says. */
-function linkedSessionCard(linked: LinkedComputer, args: Record<string, unknown>): Record<string, unknown> {
-  decidedFor.set(args, { input: allowsInput(linked) });
-  return linkedSessionApproval(linked);
+function linkedSessionCard(linked: LinkedComputer, args: Record<string, unknown>, ctx: ToolContext): Record<string, unknown> {
+  const input = yesCoversInput(linked, ctx);
+  decidedFor.set(args, { input });
+  return linkedSessionApproval(linked, input);
 }
 
-/** The person said yes to the session. Mouse and keyboard are covered when their card said so and the app still allows them. */
-function approveInput(linked: Pick<LinkedComputer, "id">, args: Record<string, unknown>, sessionId: string): void {
-  if (decidedFor.get(args)?.input && allowsInput(linked)) computerSessionManager.approveControl(sessionId);
+/** The person said yes to the session. Mouse and keyboard are covered when their card said so and that still holds. */
+function approveInput(linked: LinkedComputer | undefined, args: Record<string, unknown>, sessionId: string, ctx: ToolContext): void {
+  if (linked && decidedFor.get(args)?.input && yesCoversInput(linked, ctx)) computerSessionManager.approveControl(sessionId);
 }
 
 /** Which computer a step in such a session is done on, for the person who decides it. */
@@ -368,7 +373,7 @@ async function executeActionTool(
   auditData: Record<string, unknown>,
 ): Promise<ToolResult> {
   logAudit("computer_action", { sessionId, action: action.type, ...auditData });
-  const result = await executeComputerSessionAction(sessionId, action);
+  const result = await executeComputerSessionAction(sessionId, action, ctx.signal);
   emitAction(ctx, sessionId, action.type, auditData);
 
   // ── Auto-screenshot after every action (Anthropic / OpenAI pattern) ──
@@ -662,7 +667,7 @@ registerTool({
   personDecides: (args, ctx) => linkedComputerNamed(args["node"], ctx) !== undefined,
   approvalView: async (args, ctx) => {
     const linked = linkedComputerNamed(args["node"], ctx);
-    return linked ? linkedSessionCard(linked, args) : undefined;
+    return linked ? linkedSessionCard(linked, args, ctx) : undefined;
   },
   async execute(args, ctx) {
     let effectiveNodeId: string | undefined;
@@ -789,7 +794,7 @@ registerTool({
             computerSessionManager.emergencyStop(reused.id, { via: "system" }, "adapter_initialization_failed");
             throw error;
           }
-          approveInput(linked, args, reused.id);
+          approveInput(linked, args, reused.id, ctx);
         }
         emitSessionState(ctx, reused.id, reused.state);
         const topology = reused.displayTopology;
@@ -825,7 +830,7 @@ registerTool({
 
       // Grant lease auto-approve for this session
       computerSessionManager.refreshLeaseAutoApprove(session.id);
-      if (linked) approveInput(linked, args, session.id);
+      approveInput(linked, args, session.id, ctx);
       emitSessionState(ctx, session.id, "active");
 
       logAudit("computer_action", { sessionId: session.id, action: "session_start", adapter, nodeId: effectiveNodeId });
@@ -896,7 +901,7 @@ registerTool({
   personDecides: onLinkedComputer,
   approvalView: async (args, ctx) => {
     const linked = getLinkedComputer(linkedComputerIdOf(linkedSessionOf(args, ctx)?.nodeId) ?? "");
-    return linked ? linkedSessionCard(linked, args) : undefined;
+    return linked ? linkedSessionCard(linked, args, ctx) : undefined;
   },
   async execute(args, ctx) {
     try {
@@ -905,8 +910,7 @@ registerTool({
       const force = args["force"] === true;
 
       const session = computerSessionManager.attachSession(sessionId, ctx.sessionId, force);
-      const linkedId = linkedComputerIdOf(session.nodeId);
-      if (linkedId) approveInput({ id: linkedId }, args, sessionId);
+      approveInput(getLinkedComputer(linkedComputerIdOf(session.nodeId) ?? ""), args, sessionId, ctx);
       emitSessionState(ctx, sessionId, session.state);
       return ok(
         `Attached to computer session ${sessionId}.\nAdapter: ${session.adapter}\nState: ${session.state}\n${sandboxNote(session.nodeId)}`.trimEnd(),
@@ -1401,7 +1405,7 @@ registerTool({
       const { sessionId } = requireDecidedSession(args, ctx);
 
       logAudit("computer_action", { sessionId, action: "clipboard_read" });
-      const result = await executeComputerSessionAction(sessionId, { type: "clipboard_read" });
+      const result = await executeComputerSessionAction(sessionId, { type: "clipboard_read" }, ctx.signal);
       emitAction(ctx, sessionId, "clipboard_read");
       if (!result.success) {
         return fail(result.error ?? "Clipboard read failed");
@@ -1799,7 +1803,7 @@ registerTool({
         type: "type",
         text: value,
         pressEnter: args["pressEnter"] === true,
-      });
+      }, ctx.signal);
 
       // Auto-screenshot after typing
       let snapshot;

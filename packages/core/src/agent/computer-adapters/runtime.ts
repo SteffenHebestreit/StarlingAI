@@ -214,10 +214,11 @@ export async function captureComputerSessionSnapshot(sessionId: ComputerSessionI
 export async function executeComputerSessionAction(
   sessionId: ComputerSessionId,
   action: ComputerAction,
+  signal?: AbortSignal,
 ): Promise<ActionResult & { snapshot?: ComputerSessionSnapshot }> {
   const adapter = getComputerAdapter(sessionId);
   await recordEvent(sessionId, "action", { actionType: action.type, action });
-  const result = await adapter.executeAction(action);
+  const result = await adapter.executeAction(action, signal);
   computerSessionManager.heartbeat(sessionId);
 
   let snapshot: ComputerSessionSnapshot | undefined;

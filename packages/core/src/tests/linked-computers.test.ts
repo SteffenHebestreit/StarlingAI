@@ -4,7 +4,7 @@
  * sign-in mocked at the module seam; the real store, hub and session manager underneath.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -290,6 +290,80 @@ describe("the connection", () => {
     expect(computerSessionManager.getSession(session.id)?.state).toBe("stopped");
   });
 
+  describe("a Stop pressed while this gateway was away", () => {
+    const told: string[] = [];
+    const listen = (computerId: string) => { told.push(computerId); };
+    /** The gateway starts anew: nothing is left of it but the file. */
+    const restart = (): void => {
+      const listeners = linkedComputerHub.listeners("stopped") as Array<(computerId: string) => void>;
+      linkedComputerHub.resetForTests();
+      for (const each of listeners) linkedComputerHub.on("stopped", each);
+      _setLinkedComputersPathForTests(join(dir, "state", "linked-computers.json"));
+    };
+    beforeEach(() => { told.length = 0; linkedComputerHub.on("stopped", listen); });
+    afterEach(() => { linkedComputerHub.off("stopped", listen); });
+
+    it("is told once, also when it was taken back again", () => {
+      const { id } = link();
+      new TestApp(id, {}, { stoppedAt: 1_000 });
+      restart();
+      new TestApp(id, {}, { stoppedAt: 2_000 });
+      expect(told).toEqual([id]);
+      restart();
+      new TestApp(id, {}, { stoppedAt: 2_000 });
+      expect(told).toEqual([id]);
+      restart();
+      new TestApp(id, {}, { stopped: true, stoppedAt: 3_000 });
+      expect(told).toEqual([id, id]);
+      restart();
+      new TestApp(id, {}, { stopped: true, stoppedAt: 3_000 });
+      expect(told, "it still holds").toEqual([id, id]);
+      restart();
+      new TestApp(id, {}, { stopped: true, stoppedAt: 4_000 });
+      expect(told, "pressed again").toEqual([id, id, id]);
+    });
+
+    it("is not told a second time by its time, when the key press itself was heard", () => {
+      const { id } = link();
+      const app1 = new TestApp(id);
+      app1.say({ type: "stopped" });
+      expect(told).toEqual([id]);
+      app1.say({ type: "hello", protocol: 1, appVersion: "1.2.3", abilities: { screen: true, input: true, commands: true }, stopped: true, stoppedAt: 5_000 });
+      restart();
+      new TestApp(id, {}, { stopped: false, stoppedAt: 5_000 });
+      expect(told).toEqual([id]);
+
+      // Heard, and the gateway gone before the time was said.
+      const app2 = new TestApp(id, {}, { stoppedAt: 5_000 });
+      app2.say({ type: "stopped" });
+      expect(told).toEqual([id, id]);
+      restart();
+      new TestApp(id, {}, { stopped: false, stoppedAt: 6_000 });
+      expect(told).toEqual([id, id]);
+      restart();
+      new TestApp(id, {}, { stopped: false, stoppedAt: 7_000 });
+      expect(told).toEqual([id, id, id]);
+    });
+
+    it("is none when the gateway has never heard of one of this computer", () => {
+      const { id } = link();
+      new TestApp(id, {}, { stoppedAt: 1_000 });
+      expect(told).toEqual([]);
+    });
+
+    it("is told although the list cannot be written", () => {
+      const { id } = link();
+      const app1 = new TestApp(id);
+      const file = join(dir, "state", "linked-computers.json");
+      rmSync(join(dir, "state"), { recursive: true });
+      writeFileSync(join(dir, "state"), "no folder any more", "utf8");
+      app1.say({ type: "stopped" });
+      expect(told).toEqual([id]);
+      expect(linkedComputerHub.status(id)).toMatchObject({ online: true, stopped: true });
+      expect(existsSync(file)).toBe(false);
+    });
+  });
+
   it("does not take a computer for gone whose picture is still arriving", () => {
     vi.useFakeTimers();
     const app1 = new TestApp(link().id);
@@ -321,8 +395,9 @@ describe("the routes", () => {
     const { code } = await (await post("/api/computers/codes")).json() as { code: string };
     const linked = await post("/api/computers/link", { code, name: "Office PC", platform: "windows" }, {});
     expect(linked.status).toBe(200);
-    const { id, key } = await linked.json() as { id: string; key: string };
+    const { id, key, owner } = await linked.json() as { id: string; key: string; owner?: string };
     expect(computerOfKey(key)?.owner).toEqual(ALICE);
+    expect(owner, "whose it is now, for the person at the computer").toBe("alice");
     new TestApp(id, { commands: false });
     computerSessionManager.startSession("linked_computer", "chat-1", { nodeId: linkedNodeId(id) });
 
@@ -331,6 +406,14 @@ describe("the routes", () => {
       id, name: "Office PC", platform: "windows", createdAt: expect.any(String), lastSeenAt: expect.any(String),
       online: true, abilities: { screen: true, input: true, commands: false }, stopped: false, appVersion: "1.2.3", inUse: true, mine: true,
     }]);
+  });
+
+  it("name nobody as the owner where there are no accounts", async () => {
+    multiUser = false;
+    state.user = null;
+    const { code } = await (await post("/api/computers/codes")).json() as { code: string };
+    const linked = await (await post("/api/computers/link", { code, name: "Office PC", platform: "windows" }, {})).json() as Record<string, unknown>;
+    expect(Object.keys(linked).sort()).toEqual(["id", "key", "name"]);
   });
 
   it("tell the app why a code is refused", async () => {

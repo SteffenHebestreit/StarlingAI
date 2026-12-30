@@ -25,6 +25,7 @@
 import { randomUUID } from "node:crypto";
 import { childLogger } from "../logger.js";
 import { logAudit } from "../audit/logger.js";
+import type { Identity } from "../runtime/accounts.js";
 import { rootSessionOf } from "./session-ids.js";
 
 const log = childLogger("agent:turn-steering");
@@ -91,6 +92,8 @@ interface TurnSteeringState {
   takenIds: Set<string>;
   /** Called once per message queued into this turn (whenQueued). */
   listeners: Set<() => void>;
+  /** Who put words into it while it ran, once each (noteWriter). */
+  writers: Map<string, Identity | undefined>;
 }
 
 /** One chat turn's key in a root's records: request ids are the client's, and two sessions may use
@@ -290,8 +293,18 @@ class TurnSteeringManager {
     // A request id used again for a new turn names that turn now, not the one it replaced: a client
     // reusing ids had a steer into a turn that simply ended refused as replaced (final review, LOW 2).
     if (requestId) this._replacedBy.delete(turnKey(root, requestId));
-    this._turns.set(root, { token, ...(requestId ? { requestId } : {}), queue: [], seenIds: new Set(), log: [], takenIds: new Set(), listeners: new Set() });
+    this._turns.set(root, { token, ...(requestId ? { requestId } : {}), queue: [], seenIds: new Set(), log: [], takenIds: new Set(), listeners: new Set(), writers: new Map() });
     return retired;
+  }
+
+  /** Somebody puts words into the running turn: a message sent into it, or the answer to its question. */
+  noteWriter(sessionId: string, writer: Identity | undefined): void {
+    this._turns.get(rootOf(sessionId))?.writers.set(JSON.stringify([writer?.userId, writer?.account]), writer);
+  }
+
+  /** Everybody who has put words into the turn that runs now, beside the message it began with. */
+  writersOf(sessionId: string): Array<Identity | undefined> {
+    return [...this._turns.get(rootOf(sessionId))?.writers.values() ?? []];
   }
 
   /** Is a turn currently running for this (root) session? */

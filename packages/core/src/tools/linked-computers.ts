@@ -19,6 +19,7 @@ import type { CommandResult } from "../agent/linked-computers/protocol.js";
 import { currentRequestContext } from "../runtime/request-context.js";
 import { refuseMarkSentOut } from "./redaction-mark.js";
 import { registerTool, resourceGuardIdentity, type ToolContext, type ToolResult } from "./registry.js";
+import { withUnseenShown } from "./shown-text.js";
 
 /** How a person gets their own computer on the list. In every text that says a computer is not set up. */
 export const HOW_TO_LINK =
@@ -120,13 +121,14 @@ export function linkedSessionNote(computer: LinkedComputer, session: Pick<Comput
     : `${own}Mouse and keyboard are switched off in the app there: you can look, not operate it.\n`;
 }
 
-/** What a person approving a session is told beside its name. */
-export function linkedSessionApproval(computer: LinkedComputer): Record<string, unknown> {
+/** What a person approving a session is told beside its name. `input`: whether their yes covers mouse and keyboard. */
+export function linkedSessionApproval(computer: LinkedComputer, input: boolean): Record<string, unknown> {
+  const screenOnly = "See the screen until the session ends";
   return {
     node: listedName(computer),
-    allows: allowsInput(computer)
-      ? "See the screen and use mouse and keyboard until the session ends, without asking for each step"
-      : "See the screen until the session ends",
+    allows: input ? "See the screen and use mouse and keyboard until the session ends, without asking for each step"
+      : allowsInput(computer) ? `${screenOnly}. You are asked about each click and each key, because somebody else has written into this conversation`
+      : screenOnly,
   };
 }
 
@@ -134,6 +136,13 @@ export function linkedSessionApproval(computer: LinkedComputer): Record<string, 
 
 const DEFAULT_COMMAND_SECONDS = 60;
 const MAX_COMMAND_SECONDS = 900;
+/** How much of a command its line in the audit log holds. */
+const MAX_AUDITED_CHARS = 2_000;
+
+/** The command as it is shown, run and written down. Its lines end in LF, whatever they came with: PowerShell takes a
+ *  lone CR for the end of one too, and on a card that looks like a blank. */
+const commandOf = (args: Record<string, unknown>): string => String(args["command"] ?? "").replace(/\r\n?/g, "\n");
+const folderOf = (args: Record<string, unknown>): string => String(args["workingDirectory"] ?? "").trim();
 
 const commandSeconds = (value: unknown): number => {
   const seconds = Number(value ?? DEFAULT_COMMAND_SECONDS);
@@ -148,7 +157,12 @@ function refuseCommand(args: Record<string, unknown>, ctx: ToolContext): string 
     const known = linkedComputersFor(ctx).map((each) => `'${listedName(each)}'`);
     return `There is no linked computer '${String(args["computer"] ?? "")}'. ${known.length > 0 ? `Linked: ${known.join(", ")}.` : `None is linked; ${HOW_TO_LINK}.`}`;
   }
-  if (!String(args["command"] ?? "").trim()) return "command cannot be empty.";
+  const command = commandOf(args);
+  if (!command.trim()) return "command cannot be empty.";
+  const control = /[^\P{Cc}\n\t]/u.exec(command)?.[0];
+  if (control) {
+    return `The command holds a control character (${withUnseenShown(control).slice(1, -1)}), which the person approving it would not see. Write it as an escape of the shell instead.`;
+  }
   const why = notNow(computer);
   if (why) return `'${listedName(computer)}' is ${why}. Report that; no other machine is a replacement for it.`;
   if (!linkedComputerHub.status(computer.id).abilities?.commands) {
@@ -193,17 +207,30 @@ registerTool({
   personDecides: () => true,
   approvalView: async (args, ctx) => {
     const computer = linkedComputerNamed(args["computer"], ctx);
-    return computer ? { computer: listedName(computer), runsWith: computer.platform === "windows" ? "PowerShell" : "bash" } : undefined;
+    if (!computer) return undefined;
+    return {
+      command: withUnseenShown(commandOf(args)),
+      computer: listedName(computer),
+      runsWith: computer.platform === "windows" ? "PowerShell" : "bash",
+      ...(folderOf(args) ? { workingDirectory: withUnseenShown(folderOf(args)) } : {}),
+      ...(args["timeoutSeconds"] !== undefined ? { timeoutSeconds: commandSeconds(args["timeoutSeconds"]) } : {}),
+    };
   },
   async execute(args, ctx) {
     const refusal = refuseCommand(args, ctx); // the app may have been closed while the person decided
     const computer = linkedComputerNamed(args["computer"], ctx);
     if (refusal || !computer) return { success: false, output: "", error: refusal ?? "The computer is no longer linked." };
     const name = listedName(computer);
-    const command = String(args["command"]);
-    const cwd = String(args["workingDirectory"] ?? "").trim();
+    const command = commandOf(args);
+    const cwd = folderOf(args);
     const seconds = commandSeconds(args["timeoutSeconds"]);
-    logAudit("computer_action", { computerId: computer.id, action: "run_command", command: command.slice(0, 2_000), ...(cwd ? { cwd } : {}) }, { sessionId: ctx.sessionId });
+    const more = command.length - MAX_AUDITED_CHARS;
+    logAudit("computer_action", {
+      computerId: computer.id,
+      action: "run_command",
+      command: more > 0 ? `${command.slice(0, MAX_AUDITED_CHARS)}\u2026 [${more} more characters]` : command,
+      ...(cwd ? { cwd } : {}),
+    }, { sessionId: ctx.sessionId });
     try {
       const result = await linkedComputerHub.request(
         computer.id,

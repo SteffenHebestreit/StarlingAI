@@ -197,7 +197,7 @@ All writes are confined to the configured `workspacePath`. The agent cannot writ
 | `site_fill_credentials` | Securely fill stored credentials into browser login fields | Per-call | No |
 | `computer_type_credential` | Securely type stored credentials into a desktop login form | Per-call | No |
 | `browser_click` / `browser_type` / `browser_select_option` | Mutating browser interactions in the shared session | Per-call | No |
-| `computer_*` (mouse / keyboard / file transfer) | Remote desktop interactions via the computer-use agent | Per-call; on a computer linked with the desktop app once per session | No |
+| `computer_*` (mouse / keyboard / file transfer) | Remote desktop interactions via the computer-use agent | Per-call; mouse and keyboard on a computer linked with the desktop app once per session | No |
 
 Internal orchestration tools stay inside the guarded runtime, so they do not need per-call approval even though they are execution-tier. Tools that execute commands, mutate git state, or reach outside the workspace remain approval-gated.
 

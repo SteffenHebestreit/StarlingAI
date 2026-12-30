@@ -11,7 +11,7 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { childLogger } from "../../logger.js";
-import { getLinkedComputer, markComputerSeen } from "./store.js";
+import { getLinkedComputer, markComputerSeen, rememberStop, type StopState } from "./store.js";
 import {
   LINK_PROTOCOL_VERSION,
   type AppHello,
@@ -90,8 +90,6 @@ function parseHello(message: AppHello): AppHello {
 /** `stopped` when the person at the computer pressed Stop, `offline` when its connection ended; both with the computer's id. */
 class LinkedComputerHub extends EventEmitter {
   private readonly _connections = new Map<string, Connection>();
-  /** What each computer last said about Stop (`_noteStop`). */
-  private readonly _lastStop = new Map<string, Pick<AppHello, "stopped" | "stoppedAt">>();
 
   /**
    * Take over a connection whose key was checked: it is this computer's until it closes.
@@ -173,7 +171,7 @@ class LinkedComputerHub extends EventEmitter {
         this._send(connection, { type: "cancel", id });
         reject(error);
       };
-      const onAbort = (): void => giveUp(reached(`Stopped, on '${name}' too.`));
+      const onAbort = (): void => giveUp(reached(`Stopped, on '${name}' too. What it had done until then stays done.`));
       const timer = setTimeout(() => giveUp(notReached(
         `'${name}' did not answer within ${Math.round(timeoutMs / 1000)} seconds. Whether the step was carried out there is not known.`,
       )), timeoutMs);
@@ -190,7 +188,6 @@ class LinkedComputerHub extends EventEmitter {
 
   /** End the computer's connection because it is no longer linked. */
   unlink(computerId: string): void {
-    this._lastStop.delete(computerId);
     this._connections.get(computerId)?.socket.close(CLOSE_UNLINKED, "This computer is no longer linked");
   }
 
@@ -219,7 +216,7 @@ class LinkedComputerHub extends EventEmitter {
     else if (message?.type === "response") this._answer(connection, message);
     else if (message?.type === "stopped") {
       connection.hello.stopped = true;
-      this._noteStop(connection.computerId, connection.hello);
+      this._noteStop(connection.computerId, { stopped: true });
     }
   }
 
@@ -245,23 +242,30 @@ class LinkedComputerHub extends EventEmitter {
       this._failPending(before);
       before.socket.close(CLOSE_REPLACED, "Connected again");
     }
-    try {
-      markComputerSeen(connection.computerId);
-    } catch (err) {
-      log.warn({ err }, "Could not note when a linked computer was last connected");
-    }
+    this._keep(() => markComputerSeen(connection.computerId));
     log.info({ computerId: connection.computerId, appVersion: hello.appVersion }, "Linked computer connected");
     this.emit("online", connection.computerId);
     this._noteStop(connection.computerId, hello);
   }
 
   /** Tell once that Stop was pressed, however it was heard: at once, or when the app is back that was offline
-   *  then, also when the person has allowed it again since. */
-  private _noteStop(computerId: string, { stopped, stoppedAt }: Pick<AppHello, "stopped" | "stoppedAt">): void {
-    const before = this._lastStop.get(computerId);
-    this._lastStop.set(computerId, { stopped, stoppedAt });
-    if (before?.stopped) return;
-    if (stopped || (before && (stoppedAt ?? 0) > (before.stoppedAt ?? 0))) this.emit("stopped", computerId);
+   *  then, also when the person has allowed it again since. What was heard last is kept with the computer, so
+   *  it holds when it was this gateway that was away. */
+  private _noteStop(computerId: string, { stopped, stoppedAt }: StopState): void {
+    const before = getLinkedComputer(computerId)?.lastStop;
+    // The message of the key press comes without a time: the time that is said next is that of the same stop.
+    const timeIsNew = before !== undefined && !(before.stopped && before.stoppedAt === undefined) && (stoppedAt ?? 0) > (before.stoppedAt ?? 0);
+    if ((stopped && !before?.stopped) || timeIsNew) this.emit("stopped", computerId);
+    this._keep(() => rememberStop(computerId, { stopped, ...(stoppedAt !== undefined ? { stoppedAt } : {}) }));
+  }
+
+  /** Write down something about a computer. What cannot be written keeps nobody from using it. */
+  private _keep(write: () => void): void {
+    try {
+      write();
+    } catch (err) {
+      log.warn({ err }, "Could not write the list of linked computers");
+    }
   }
 
   private _answer(connection: Connection, message: AppResponse): void {
@@ -283,11 +287,7 @@ class LinkedComputerHub extends EventEmitter {
     this._failPending(connection);
     if (this._connections.get(connection.computerId) !== connection) return;
     this._connections.delete(connection.computerId);
-    try {
-      markComputerSeen(connection.computerId);
-    } catch (err) {
-      log.warn({ err }, "Could not note when a linked computer was last connected");
-    }
+    this._keep(() => markComputerSeen(connection.computerId));
     log.info({ computerId: connection.computerId }, "Linked computer disconnected");
     this.emit("offline", connection.computerId);
   }
@@ -295,7 +295,6 @@ class LinkedComputerHub extends EventEmitter {
   resetForTests(): void {
     for (const connection of [...this._connections.values()]) connection.socket.close();
     this._connections.clear();
-    this._lastStop.clear();
     this.removeAllListeners();
   }
 }

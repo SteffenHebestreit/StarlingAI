@@ -47,9 +47,9 @@ export class LinkedComputerAdapter implements ComputerAdapter {
     return snapshot;
   }
 
-  async executeAction(action: ComputerAction): Promise<ActionResult> {
+  async executeAction(action: ComputerAction, signal?: AbortSignal): Promise<ActionResult> {
     const typing = action.type === "type" ? action.text.length * TYPING_MS_PER_CHARACTER : 0;
-    return this.ask("computer.action", { sessionId: this.sessionId, action }, DEFAULT_REQUEST_TIMEOUT_MS + typing);
+    return this.ask("computer.action", { sessionId: this.sessionId, action }, { timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS + typing, ...(signal ? { signal } : {}) });
   }
 
   async getDisplayTopology(): Promise<DisplayTopology> {
@@ -86,9 +86,9 @@ export class LinkedComputerAdapter implements ComputerAdapter {
     }
   }
 
-  private async ask<M extends AppMethod>(method: M, params: AppRequests[M]["params"], timeoutMs?: number): Promise<AppRequests[M]["result"]> {
+  private async ask<M extends AppMethod>(method: M, params: AppRequests[M]["params"], options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<AppRequests[M]["result"]> {
     // The app was away for a moment and is back: it forgot the session with its old connection.
     if (this.connectionId !== linkedComputerHub.connectionId(this.computerId)) await this.start();
-    return linkedComputerHub.request(this.computerId, method, params, { timeoutMs });
+    return linkedComputerHub.request(this.computerId, method, params, options);
   }
 }

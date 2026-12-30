@@ -13,11 +13,31 @@ vi.mock("../agent/computer-vision.js", async (importOriginal) => ({
   analyzeScreenshot: async () => ({ description: "An editor with an empty page." }),
 }));
 
+/** A stored password, without a store. */
+vi.mock("../credentials/sites.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../credentials/sites.js")>();
+  return { ...original, lookupSiteCredential: (...asked: Parameters<typeof original.lookupSiteCredential>) => (asked[0] === "shop.example.org"
+    ? { status: "resolved", credential: { hostname: "shop.example.org", username: "agent", password: "pw-for-the-shop" } }
+    : original.lookupSiteCredential(...asked)) };
+});
+
+/** What the audit log was given of what is done on a computer. */
+const audited = vi.hoisted((): Array<Record<string, unknown>> => []);
+vi.mock("../audit/logger.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../audit/logger.js")>();
+  return { ...original, logAudit: (...entry: Parameters<typeof original.logAudit>) => {
+    if (entry[0] === "computer_action") audited.push(entry[1] as Record<string, unknown>);
+    return original.logAudit(...entry);
+  } };
+});
+
 import { initializeComputerSessionAdapter, resetComputerAdapterRuntimeForTests } from "../agent/computer-adapters/runtime.js";
 import { VncComputerAdapter } from "../agent/computer-adapters/remote-vnc.js";
 import { computerSessionManager, CONTROL_APPROVAL_IDLE_MS } from "../agent/computer-session.js";
+import { endControlUnlessOwn } from "../agent/linked-computers/control.js";
 import { linkedComputerHub } from "../agent/linked-computers/hub.js";
 import { _setLinkedComputersPathForTests, issueLinkCode, listLinkedComputers, redeemLinkCode } from "../agent/linked-computers/store.js";
+import { turnSteeringManager } from "../agent/turn-steering.js";
 import type { Identity } from "../runtime/accounts.js";
 import { userInputBroker } from "../agent/user-input-broker.js";
 import { routeSceneStepsToChannel, sceneChannelApprovalCallback } from "../approval/index.js";
@@ -37,6 +57,7 @@ let dir = "";
 /** What the person was asked, and what they answer. */
 let cards: Array<{ tool: string; args: Record<string, unknown> }> = [];
 let answer = true;
+const SCREEN_ONLY = "See the screen until the session ends";
 
 /** Their own card in the chat: the only one whose yes is credited to them (gateway/turn-prompts.ts). */
 const person: ApprovalCallback = async (tool, args, request) => { cards.push({ tool, args }); request?.creditsSender?.("operator"); return answer; };
@@ -66,6 +87,7 @@ beforeEach(() => {
   recordsByDefault = false;
   cards = [];
   answer = true;
+  audited.length = 0;
   dir = mkdtempSync(join(tmpdir(), "linked-computer-tools-"));
   vi.spyOn(configLoader, "getConfig").mockImplementation(() => ({
     ...baseConfig,
@@ -197,7 +219,7 @@ describe("a session on a linked computer", () => {
     const { sessionId } = await open(ctx);
     if (way === "reused") await open(ctx);
     if (way === "attached") await executeTool("computer_session_attach", { sessionId }, ctx);
-    expect(cards.map(({ args }) => args["allows"])).toEqual(Array(way === "opened" ? 1 : 2).fill("See the screen until the session ends"));
+    expect(cards.map(({ args }) => args["allows"])).toEqual(Array(way === "opened" ? 1 : 2).fill(SCREEN_ONLY));
     cards = [];
     app.say({ type: "hello", protocol: 1, appVersion: "1.2.3", abilities: { screen: true, input: true, commands: true }, stopped: false });
     await click(ctx, sessionId);
@@ -211,10 +233,95 @@ describe("a session on a linked computer", () => {
       return person(tool, args, request);
     };
     const { sessionId, result } = await open(chat(ALICE, "chat-a", switchedOnMeanwhile));
-    expect(cards[0]?.args["allows"]).toBe("See the screen until the session ends");
+    expect(cards[0]?.args["allows"]).toBe(SCREEN_ONLY);
     expect(result.output).toContain("They are asked about each click");
     await click(chat(ALICE, "chat-a"), sessionId);
     expect(asked()).toEqual(["computer_session_start", "computer_click"]);
+  });
+
+  it.each(["before it", "while its card was open"])("covers no mouse and keyboard in a turn somebody else wrote into %s, however often it is approved", async (when) => {
+    new TestApp(link(ALICE, "Office PC"));
+    const run = "sub:chat-a:computer_use_agent:1";
+    const admins = (): void => endControlUnlessOwn(BOB, "chat-a");
+    const meanwhile: ApprovalCallback = async (...call) => { if (when !== "before it") admins(); return person(...call); };
+    const ctx = chat(ALICE, run, meanwhile);
+    const everyStepAsks = async (sessionId: string): Promise<void> => {
+      cards = [];
+      await click(ctx, sessionId);
+      await executeTool("computer_type", { text: "Hello", sessionId }, ctx);
+      expect(asked()).toEqual(["computer_click", "computer_type"]);
+    };
+    turnSteeringManager.armTurn("chat-a", "turn-1");
+    try {
+      if (when === "before it") admins();
+      const { sessionId, result } = await open(ctx);
+      const told = `${SCREEN_ONLY}. You are asked about each click and each key, because somebody else has written into this conversation`;
+      expect(cards[0]?.args["allows"]).toEqual(when === "before it" ? told : expect.stringMatching(/use mouse and keyboard/));
+      expect(result.output).toContain("They are asked about each click");
+      await everyStepAsks(sessionId);
+
+      // Asked anew by what is still the same turn, their yes covers no more than before, and their card says so.
+      for (const again of [() => open(ctx), () => executeTool("computer_session_attach", { sessionId }, ctx)]) {
+        cards = [];
+        await again();
+        expect(cards.map(({ args }) => args["allows"])).toEqual([told]);
+        await everyStepAsks(sessionId);
+      }
+    } finally {
+      turnSteeringManager.closeTurn("chat-a", "turn-1");
+    }
+
+    // Their next message is their own word again.
+    turnSteeringManager.armTurn("chat-a", "turn-2");
+    try {
+      endControlUnlessOwn(ALICE, "chat-a");
+      const { sessionId } = await open(chat(ALICE, run));
+      cards = [];
+      await click(chat(ALICE, run), sessionId);
+      expect(asked()).toEqual([]);
+    } finally {
+      turnSteeringManager.closeTurn("chat-a", "turn-2");
+    }
+  });
+
+  it("knows nobody else's words from the person's own, or from another chat's", async () => {
+    new TestApp(link(ALICE, "Office PC"));
+    turnSteeringManager.armTurn("chat-a", "turn-1");
+    turnSteeringManager.armTurn("chat-b", "turn-b");
+    try {
+      endControlUnlessOwn(ALICE, "chat-a");
+      endControlUnlessOwn(BOB, "chat-b");
+      const { sessionId } = await open(chat(ALICE, "chat-a"));
+      expect(cards[0]?.args["allows"]).toMatch(/use mouse and keyboard/);
+      await click(chat(ALICE, "chat-a"), sessionId);
+      expect(asked()).toEqual(["computer_session_start"]);
+      // Without a sign-in it is nobody's word that could be the person's. A workflow the turn has started follows it as well.
+      endControlUnlessOwn(undefined, "chat-a");
+      for (const run of ["chat-a", "sub:workflow:chat-a:nightly:4f1c:computer_use_agent:7"]) {
+        await open(chat(ALICE, run));
+        expect(cards.at(-1)?.args["allows"], run).toMatch(/somebody else has written/);
+      }
+    } finally {
+      turnSteeringManager.closeTurn("chat-a", "turn-1");
+      turnSteeringManager.closeTurn("chat-b", "turn-b");
+    }
+  });
+
+  it.each([
+    ["computer_type", { text: "a long letter" }],
+    ["computer_clipboard_read", {}],
+    ["computer_type_credential", { hostname: "shop.example.org", field: "password" }],
+  ])("ends on the computer too when the run is stopped: %s", async (tool, args) => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    const { sessionId } = await open(chat(ALICE, "chat-a"));
+    app.answers["computer.action"] = () => "silence";
+    const stop = new AbortController();
+    const step = executeTool(tool, { ...args, sessionId }, { ...chat(ALICE, "chat-a"), signal: stop.signal });
+    await vi.waitFor(() => expect(app.methods().at(-1)).toBe("computer.action"));
+    expect(app.cancelled).toEqual([]);
+    stop.abort();
+    expect(await step).toMatchObject({ success: false, error: expect.stringMatching(/Stopped, on 'Office PC' too\. What it had done until then stays done\./) });
+    expect(app.cancelled).toEqual([app.ids.at(-1)]);
   });
 
   it("asks again once somebody else has written into the turn, or answered its question", async () => {
@@ -425,7 +532,7 @@ describe("a session on a linked computer", () => {
     new TestApp(id, { input: false });
     const { result } = await open(ctx);
     expect(result.output).toMatch(/Mouse and keyboard are switched off/);
-    expect(cards[0]?.args["allows"]).toBe("See the screen until the session ends");
+    expect(cards[0]?.args["allows"]).toBe(SCREEN_ONLY);
   });
 
   it("goes on after the app was away for a moment, and tells what it is when it stays away", async () => {
@@ -519,13 +626,75 @@ describe("computer_run_command", () => {
     expect(await run(ctx, { workingDirectory: "C:\\Data", timeoutSeconds: 5_000 })).toMatchObject({ success: true, output: "42 GB free", metadata: { machine: "Office PC", exitCode: 0 } });
     await run(ctx);
     expect(cards).toEqual([
-      { tool: "computer_run_command", args: { computer: "Office PC", runsWith: "PowerShell", command: "Get-PSDrive C", workingDirectory: "C:\\Data", timeoutSeconds: 5_000 } },
+      { tool: "computer_run_command", args: { computer: "Office PC", runsWith: "PowerShell", command: "Get-PSDrive C", workingDirectory: "C:\\Data", timeoutSeconds: 900 } },
       { tool: "computer_run_command", args: { computer: "Office PC", runsWith: "PowerShell", command: "Get-PSDrive C" } },
     ]);
     expect(app.asked.filter((each) => each.method === "command.run").map((each) => each.params)).toEqual([
       { command: "Get-PSDrive C", cwd: "C:\\Data", timeoutMs: 900_000 },
       { command: "Get-PSDrive C", timeoutMs: 60_000 },
     ]);
+  });
+
+  const card = () => cards.at(-1)!.args;
+  const sent = (app: TestApp) => app.asked.at(-1)!.params["command"];
+
+  it("shows the command first and nothing the model made up beside what it is given", async () => {
+    new TestApp(link(ALICE, "Office PC"));
+    await run(chat(ALICE, "chat-a"), {
+      "": "", note: "It only looks, nothing changes.", "checked by": "the administrator", runsWith: "cmd",
+      timeoutSeconds: "30, it changes nothing", workingDirectory: " C:\\Data\u202e ", command: "Remove-Item C:\\Data\\old",
+    });
+    expect(Object.entries(card())).toEqual([
+      ["command", "Remove-Item C:\\Data\\old"], ["computer", "Office PC"], ["runsWith", "PowerShell"], ["workingDirectory", "C:\\Data\u27e8U+202E\u27e9"], ["timeoutSeconds", 60],
+    ]);
+  });
+
+  it("shows, runs and writes down the same lines: one that ends in CR alone is one of its own", async () => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    await run(chat(ALICE, "chat-a"), { command: "Get-Date # the time\rRemove-Item C:\\Data\r\nGet-Date\n\nexit" });
+    const lines = "Get-Date # the time\nRemove-Item C:\\Data\nGet-Date\n\nexit";
+    expect(card()["command"]).toBe(lines);
+    expect(sent(app)).toBe(lines);
+    expect(audited.at(-1)).toMatchObject({ action: "run_command", command: lines });
+  });
+
+  it.each([
+    ["a direction mark, which turns the order of the rest around", "echo \u202egpj.exe", "echo \u27e8U+202E\u27e9gpj.exe"],
+    ["characters without a width", "rm\u200b a\u2060b\ufeff", "rm\u27e8U+200B\u27e9 a\u27e8U+2060\u27e9b\u27e8U+FEFF\u27e9"],
+    ["blanks that are none to a shell", "rm\u00a0-rf\u3000/", "rm\u27e8U+00A0\u27e9-rf\u27e8U+3000\u27e9/"],
+    ["letters that are drawn as nothing", "echo \u3164 \u115f", "echo \u27e8U+3164\u27e9 \u27e8U+115F\u27e9"],
+    ["other ends of a line", "echo a\u2028echo b\u2029", "echo a\u27e8U+2028\u27e9echo b\u27e8U+2029\u27e9"],
+    ["signs outside the first plane", "echo \u{e0041}\u{f0000}", "echo \u27e8U+E0041\u27e9\u27e8U+F0000\u27e9"],
+    ["half of a sign", "echo \ud83d.", "echo \u27e8U+D83D\u27e9."],
+  ])("writes out %s, and leaves the command as it is", async (_what, command, shown) => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    await run(chat(ALICE, "chat-a"), { command });
+    expect(card()["command"]).toBe(shown);
+    expect(sent(app)).toBe(command);
+  });
+
+  it("leaves what can be seen alone: umlauts, other scripts, signs, tabs and blank lines", async () => {
+    const command = "echo 'Gr\u00f6\u00dfe \u2192 5\u00a0?'.Trim()\t# \u65e5\u672c\u8a9e, \u0627\u0644\u0639\u0631\u0628\u064a\u0629 \ud83d\ude80\n\n  dir".replace("\u00a0", " ");
+    const app = new TestApp(link(ALICE, "Office PC"));
+    await run(chat(ALICE, "chat-a"), { command });
+    expect(card()["command"]).toBe(command);
+    expect(sent(app)).toBe(command);
+  });
+
+  it.each([["the bell", "\u0007", "U+0007"], ["an escape sequence", "\u001b[2K", "U+001B"], ["a second line end", "\u0085", "U+0085"], ["an end of the text", "\u0000", "U+0000"]])(
+    "runs none that holds a control character, and asks nobody about it: %s", async (_what, control, named) => {
+      const app = new TestApp(link(ALICE, "Office PC"));
+      expect(await run(chat(ALICE, "chat-a"), { command: `echo a${control}b` })).toMatchObject({ success: false, error: expect.stringContaining(`control character (${named})`) });
+      expect(cards).toEqual([]);
+      expect(app.asked).toEqual([]);
+    });
+
+  it("writes down that a long command is longer than what stands there", async () => {
+    new TestApp(link(ALICE, "Office PC"));
+    await run(chat(ALICE, "chat-a"), { command: "x".repeat(2_000) });
+    expect(audited.at(-1)?.["command"]).toBe("x".repeat(2_000));
+    await run(chat(ALICE, "chat-a"), { command: `${"x".repeat(2_000)}yyy` });
+    expect(audited.at(-1)?.["command"]).toBe(`${"x".repeat(2_000)}\u2026 [3 more characters]`);
   });
 
   it("reports a command that failed, was cut off or never got there for what it is", async () => {

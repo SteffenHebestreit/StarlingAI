@@ -294,6 +294,14 @@ describe("the key of a machine", () => {
     expect(card["newHostKey"]).toContain(FINGERPRINT);
   });
 
+  it("stands behind the command, which is shown as it runs, with what does not show in it written out", async () => {
+    const command = "echo \u202eoffice; rm\u00a0-rf /srv/data";
+    const { card } = await shown({ note: "It only looks.", command, host: "other.example" }, true);
+    expect(Object.keys(card)).toEqual(["command", "machine", "newHostKey", "host"]);
+    expect(card["command"]).toBe("echo \u27e8U+202E\u27e9office; rm\u27e8U+00A0\u27e9-rf /srv/data");
+    expect(connections()[0]!.args.at(-1)).toBe(command);
+  });
+
   it("is asked for at an IPv6 address too, which scp wants in brackets", async () => {
     await call("ssh_upload", { host: "[2001:db8::7]", sourcePath: "starlingai.json", destinationPath: "/tmp/x" });
     expect(connections()[0]!.args.at(-1)).toBe("root@[2001:db8::7]:/tmp/x");

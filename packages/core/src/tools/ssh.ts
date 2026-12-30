@@ -2,6 +2,7 @@ import { refuseMarkSentOut } from "./redaction-mark.js";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
 import { normalizeExecutionTimeout } from "./infrastructure-shared.js";
+import { withUnseenShown } from "./shown-text.js";
 import { refuseSshTarget, resolveSshTarget, runOnMachine, sshApprovalView } from "./ssh-target.js";
 
 const log = childLogger("tool:ssh");
@@ -37,7 +38,10 @@ registerTool({
     },
     required: ["command"],
   },
-  approvalView: sshApprovalView,
+  approvalView: async (args, ctx) => {
+    const machine = await sshApprovalView(args, ctx);
+    return machine && { command: withUnseenShown(String(args["command"] ?? "")), ...machine };
+  },
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const target = await resolveSshTarget(args, ctx);
     if ("error" in target) return { success: false, output: "", error: target.error };

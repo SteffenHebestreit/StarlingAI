@@ -31,6 +31,7 @@ import {
 import { logAudit } from "../audit/logger.js";
 import { getConfig } from "../config/loader.js";
 import type { Identity } from "../runtime/accounts.js";
+import { multiUserAuthActive } from "../runtime/user-scope.js";
 import { registerAccountBindingTeardown } from "./account-connections.js";
 import { authenticatedUser, callerIdentity, extractBearerToken, userHasRole, verifyToken } from "./auth.js";
 
@@ -130,7 +131,8 @@ export function registerLinkedComputerRoutes(app: Hono): void {
     }
     const { computer, key } = outcome;
     logAudit("computer_linked", { computerId: computer.id, name: computer.name, platform: computer.platform }, computer.owner.userId ? { userId: computer.owner.userId } : undefined);
-    return c.json({ id: computer.id, name: computer.name, key });
+    // Whose it is from now on, said on the computer: a code can come from somebody else than the person who types it in.
+    return c.json({ id: computer.id, name: computer.name, key, ...(multiUserAuthActive() && computer.owner.userId ? { owner: computer.owner.userId } : {}) });
   });
 
   app.delete("/api/computers/self", async (c) => {
