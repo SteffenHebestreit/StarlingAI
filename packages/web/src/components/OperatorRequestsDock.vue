@@ -62,7 +62,7 @@ watch(visible, (now, before) => {
 const browserDialog = ref<HTMLElement | null>(null);
 let focusBeforeBrowser: HTMLElement | null = null;
 // Asked before anything moves for it: a question's card does, and its field loses the focus (Chat.vue).
-watch(showBrowser, (shown) => { if (shown) focusBeforeBrowser = document.activeElement instanceof HTMLElement ? document.activeElement : null; });
+watch(showBrowser, (shown) => { if (shown) focusBeforeBrowser = document.activeElement instanceof HTMLElement ? document.activeElement : null; }, { flush: "sync" });
 watch(browserDialog, (dialog) => {
   if (dialog) dialog.focus({ preventScroll: true });
   else if (focusBeforeBrowser?.isConnected) focusBeforeBrowser.focus({ preventScroll: true });

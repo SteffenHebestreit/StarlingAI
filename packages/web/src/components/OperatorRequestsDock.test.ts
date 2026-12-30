@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
-import { createSSRApp, effectScope, reactive, ssrContextKey, type Ref } from "vue";
+import { createSSRApp, effectScope, nextTick, reactive, ssrContextKey, type Ref } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { needAHand } from "@/companion/told";
 import type { PendingApproval, PendingLongRunning } from "@/stores/operatorRequests";
@@ -16,7 +15,11 @@ vi.mock("../stores/browser", async () => {
   return { useBrowserStore: () => ({ enabled: true, activeSessions: world.sessions, awaitingAssist: waiting(), get shown() { return live.shown; }, set shown(shown) { live.shown = shown; }, newRequest }) };
 });
 vi.mock("./BrowserSessionPanel.vue", () => ({ default: { render: () => "the live screen" } }));
-beforeEach(() => { Object.assign(world, { approvals: [], longRunning: [], sessions: [], cameUp: [] }); reactive(world.live).shown = false; });
+/** What has the focus. Nothing else of a page is here. */
+class HTMLElement { isConnected = true; focus = (): void => { page.activeElement = this; }; }
+const page: { activeElement: HTMLElement | null } = { activeElement: null };
+vi.stubGlobal("HTMLElement", HTMLElement); vi.stubGlobal("document", page);
+beforeEach(() => { Object.assign(world, { approvals: [], longRunning: [], sessions: [], cameUp: [] }); reactive(world.live).shown = false; page.activeElement = null; });
 
 async function draw(props: { inPlace?: boolean } = {}) {
   const context: { teleports?: Record<string, string> } = {};
@@ -59,10 +62,23 @@ it("shows the live browser in the page itself where the page's own cards are to 
   expect(over).not.toContain("the live screen");
 });
 
-it("hands the focus to the live browser, and back to what had it before anything moved for it", () => {
-  const dock = readFileSync(new URL("./OperatorRequestsDock.vue", import.meta.url), "utf8").replaceAll("\r\n", "\n");
-  expect(dock).toMatch(/\nwatch\(showBrowser, \(shown\) => \{ if \(shown\) focusBeforeBrowser = document\.activeElement instanceof HTMLElement \? document\.activeElement : null; \}\);\n/);
-  expect(dock).toMatch(/\nwatch\(browserDialog, \(dialog\) => \{\n  if \(dialog\) dialog\.focus\([^\n]*\n  else if \(focusBeforeBrowser\?\.isConnected\) focusBeforeBrowser\.focus\([^\n]*\n\}, \{ flush: "post" \}\);\n/);
+it("hands the focus to the live browser, and back to what had it before anything moved for it", async () => {
+  const { setup } = OperatorRequestsDock as unknown as { setup: (props: object, context: { expose: () => void }) => { showBrowser: Ref<boolean>; browserDialog: Ref<HTMLElement | null> } };
+  const scope = effectScope();
+  const { showBrowser, browserDialog } = createSSRApp({}).provide(ssrContextKey, {}).runWithContext(() => scope.run(() => setup({}, { expose: () => {} }))!);
+  const [field, dialog] = [new HTMLElement(), new HTMLElement()];
+  for (const gone of [false, true]) {
+    page.activeElement = field;
+    showBrowser.value = true;
+    // The card with the field moves over the live browser before anything else is told of it.
+    page.activeElement = null;
+    browserDialog.value = dialog; await nextTick();
+    expect(page.activeElement).toBe(dialog);
+    field.isConnected = !gone;
+    showBrowser.value = false; browserDialog.value = null; await nextTick();
+    expect(page.activeElement).toBe(gone ? dialog : field);
+  }
+  scope.stop();
 });
 
 it("tells the page which browsers it shows because they need a hand, for as long as it is there", async () => {
