@@ -101,9 +101,7 @@
 .st-ask--approval { border-color: var(--st-ask); }
 .st-ask--approval .st-label, .st-ask--approval .st-icon { color: #ffc25f; }
 .st-ask--approval .st-icon { border-color: #f5a62347; background: #f5a6231f; }
-.st-ask__args { display: grid; grid-template-columns: minmax(6rem, auto) minmax(0, 1fr); gap: 0.25rem 1rem; max-height: 14rem; margin: 0; overflow: auto; font-size: 0.85rem; }
-.st-ask__args dt { color: var(--st-dim); }
-.st-ask__args dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--st-mono); font-variant-ligatures: none; }
+.st-ask__args { --args-height: 14rem; --args-ground: var(--st-card); --args-names: var(--st-dim); --args-more: #ffc25f; flex: none; font-size: 0.85rem; }
 .st-ask__free { display: flex; gap: 0.6rem; }
 .st-choices { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 .st-choice { padding: 0.7rem 1.1rem; border: 1px solid var(--st-ring); border-radius: 0.63rem; background: var(--st-tint); color: var(--st-strong); text-align: left; cursor: pointer; }

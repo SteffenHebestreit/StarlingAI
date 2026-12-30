@@ -467,7 +467,7 @@
             <code class="approval-banner__tool">{{ gateway.pendingApproval.toolName }}</code>
             {{ chatText.approvalWithArguments(uiLanguage) }}
           </p>
-          <pre class="approval-banner__args">{{ JSON.stringify(shownArgs(gateway.pendingApproval.args, uiLanguage), null, 2) }}</pre>
+          <ApprovalArgs class="approval-banner__args" :args="gateway.pendingApproval.args" :language="uiLanguage" />
           <p v-if="voiceConversationMode" class="approval-banner__copy">
             {{ approvalBySpeech ? chatText.approvalBySpeech(uiLanguage) : chatText.approvalNeedsClick(uiLanguage) }}
           </p>
@@ -1450,7 +1450,7 @@ import MessageBubble from "@/components/MessageBubble.vue";
 import StepDetailPanel from "@/components/StepDetailPanel.vue";
 import OrbActivity from "@/components/OrbActivity.vue";
 import OrbNode from "@/components/OrbNode.vue";
-import { shownArgs } from "@/composables/approvalArgs";
+import ApprovalArgs from "@/components/ApprovalArgs.vue";
 import { activityRing, freeHalfWidth, liveActivity } from "@/composables/orbActivity";
 import {
   controlLayout, optionLabelLines, optionStations, optionsFit, optionsFloor, starterLayout, stationBox, stepLabelFloor,
@@ -4173,16 +4173,18 @@ onUnmounted(() => {
 }
 
 .approval-banner__args {
-  max-height: min(11rem, 28vh);
-  overflow: auto;
+  --args-height: min(11rem, 28vh);
+  --args-room: 0.65rem 0.75rem;
+  --args-ground: rgb(5 8 24);
+  --args-names: rgb(148 163 184);
+  --args-more: rgb(216 180 254);
   border-radius: 0.65rem;
   border: 1px solid rgba(168, 85, 247, 0.22);
   background: rgba(2, 6, 23, 0.68);
-  color: rgb(148 163 184);
-  font-size: 0.75rem;
+  color: rgb(226 232 240);
+  font-size: 0.8rem;
   line-height: 1.45;
   margin-bottom: 0.85rem;
-  padding: 0.65rem 0.75rem;
 }
 
 .approval-banner__actions {

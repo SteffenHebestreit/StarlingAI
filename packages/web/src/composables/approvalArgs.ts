@@ -9,6 +9,8 @@ const ALLOWS_DE: Readonly<Record<string, string>> = {
   "See the screen and use mouse and keyboard until the session ends, without asking for each step":
     "Bildschirm sehen, Maus und Tastatur benutzen, bis die Sitzung endet, ohne bei jedem Schritt zu fragen",
   "See the screen until the session ends": "Bildschirm sehen, bis die Sitzung endet",
+  "See the screen until the session ends. You are asked about each click and each key, because somebody else has written into this conversation":
+    "Bildschirm sehen, bis die Sitzung endet. Bei jedem Klick und jeder Taste wird gefragt, weil jemand anderes in dieses Gespräch geschrieben hat",
 };
 
 /** An approval's arguments as its card shows them: the call's own, with that one sentence in the reader's language. */

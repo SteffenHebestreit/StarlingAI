@@ -206,6 +206,9 @@ export const chatText = {
   // The tool's name stands between the two: "The agent wants to call X with these arguments:".
   approvalAsksToCall: (l: TurnLanguage) => pick(l, "The agent wants to call", "Der Agent möchte"),
   approvalWithArguments: (l: TurnLanguage) => pick(l, "with these arguments:", "mit diesen Angaben aufrufen:"),
+  approvalNoArguments: (l: TurnLanguage) => pick(l, "No arguments", "Keine Angaben"),
+  /** Over the lower edge of a long one, until its end is in sight. */
+  approvalGoesOn: (l: TurnLanguage) => pick(l, "There is more below", "Weiter unten steht noch mehr"),
   /** To an admin, who may answer for the person it is put to ("" when no name is known). */
   askedOf: (l: TurnLanguage, name: string) => pick(l,
     `This is for ${name || "somebody else"} to answer. You can do it for them.`,

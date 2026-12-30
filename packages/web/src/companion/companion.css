@@ -8,7 +8,7 @@ html.cp-clear body::before, html.cp-clear body::after { display: none; }
 .cp-items .st-card { padding: 0.75rem 0.85rem 0.85rem; box-shadow: 0 4px 10px #0007; }
 .cp-items .st-card__head { margin: 0 -0.85rem; padding: 0 0.85rem 0.65rem; }
 .cp-items .st-card__body { max-height: 15rem; user-select: text; }
-.cp-items .st-ask__args { max-height: 9rem; user-select: text; }
+.cp-items .st-ask__args { --args-height: 9rem; user-select: text; }
 .cp-items .st-card--main.st-card--statement .st-text { font-size: 0.95rem; }
 .cp-items .st-notice { box-shadow: 0 4px 10px #0007; }
 .cp-items .st-notice p { user-select: text; }
