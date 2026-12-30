@@ -2626,12 +2626,13 @@ export const useGatewayStore = defineStore("gateway", () => {
     // The gateway refused the caller's role ("Forbidden: …"): said as an access message, not as a
     // failure, and not flashed red.
     const noAccess = forbiddenReason(errorText);
+    const language = streamingMessage?.language ?? browserLanguage();
     const errorMsg: ChatMessage = {
       id: crypto.randomUUID(),
       role: "assistant",
       content: noAccess === null
-        ? `⚠️ ${errorText}`
-        : `🔒 ${chatText.noAccess(streamingMessage?.language ?? browserLanguage(), noAccess)}`,
+        ? `⚠️ ${stopped ? chatText.turnStopped(language) : errorText}`
+        : `🔒 ${chatText.noAccess(language, noAccess)}`,
       timestamp: new Date(),
       blocked: true,
       pageOnly: true,

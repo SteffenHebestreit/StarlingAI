@@ -130,12 +130,12 @@ describe("a Stop without a connection", () => {
     const { gateway, turn, stopWithout, back, says } = await working();
     await stopWithout();
     expect([gateway.stopUnheard, gateway.isLoading, running]).toEqual([true, true, turn]);
-    expect(says()).not.toMatch(/cancelled/i);
+    expect(says()).not.toMatch(/cancelled|angehalten/i);
     const asked = await back();
     expect(asked[0]).toEqual(["chat.cancel", turn]);
     expect(asked.map(([method]) => method).indexOf("session.get")).toBeGreaterThan(0);
     expect([gateway.stopUnheard, gateway.isLoading, running]).toEqual([false, false, null]);
-    expect(says()).toMatch(/cancelled by user/);
+    expect(says()).toMatch(/Von dir angehalten/);
     expect(says(), "it is no turn that was lost").not.toMatch(/dropped|could not be recovered/);
     expect(posts.filter((url) => url.endsWith("/stop")), "whatever runs in the conversation by then may be another").toEqual([]);
   });
@@ -156,7 +156,7 @@ describe("a Stop without a connection", () => {
     await pass(500);
     await gateway.cancelTurn();
     expect([gateway.stopUnheard, gateway.isLoading, running]).toEqual([false, false, null]);
-    expect(says()).toMatch(/cancelled by user/);
+    expect(says()).toMatch(/Von dir angehalten/);
   });
 
   it("waits for the next connection when the one it is told over is lost as well", async () => {
@@ -180,7 +180,7 @@ describe("a Stop without a connection", () => {
     saved.push({ id: "m-2", role: "assistant", content: "Das Archiv ist aufgeräumt.", requestId: turn, timestamp: new Date().toISOString() });
     await back();
     expect(says()).toContain("Das Archiv ist aufgeräumt.");
-    expect(says()).not.toMatch(/cancelled/i);
+    expect(says()).not.toMatch(/cancelled|angehalten/i);
     expect([gateway.isLoading, gateway.stopUnheard]).toEqual([false, false]);
   });
 
@@ -194,7 +194,7 @@ describe("a Stop without a connection", () => {
       if (!runs) running = null;
       await back();
       expect([gateway.isLoading, gateway.stopUnheard, posts.filter((url) => url.endsWith("/stop"))]).toEqual([runs, false, []]);
-      expect(says()).not.toMatch(/cancelled/i);
+      expect(says()).not.toMatch(/cancelled|angehalten/i);
       gateway.disconnect();
     }
   });

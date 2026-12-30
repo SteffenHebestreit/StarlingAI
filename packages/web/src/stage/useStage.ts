@@ -126,7 +126,10 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
   const draft = ref("");
   const told = ref("");
   /** What became of their words; of their Stop, for as long as that waits for the connection. */
-  const note = computed({ get: () => (gateway.stopUnheard ? chatText.stopWaits(lang) : told.value), set: (words: string) => { told.value = words; } });
+  const note = computed({ get: () => (gateway.stopUnheard ? chatText.stopWaits(lang) : told.value), set: (words: string) => { told.value = words; ofTurn = false; } });
+  /** It says what the running turn does with their words, and is gone when that is over. */
+  let ofTurn = false;
+  watch(() => gateway.isLoading, () => { if (ofTurn) note.value = ""; });
   function addToDraft(text: string): void {
     draft.value = [draft.value.trim(), text.trim()].filter(Boolean).join(" ");
   }
@@ -164,8 +167,10 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
       // Nothing went out. What the turn did not take is in the conversation, and must not come back here as well.
       if (state === null) putBack(words);
       if (state === "undelivered") note.value = chatText.steerUndelivered(lang);
-      else if (state === "held") note.value = chatText.steerHeld(lang);
-      else if (state === "queued") note.value = chatText.steerQueued(lang);
+      else if (state === "held" || state === "queued") {
+        note.value = state === "held" ? chatText.steerHeld(lang) : chatText.steerQueued(lang);
+        ofTurn = true;
+      }
       return state !== null && state !== "undelivered";
     } catch (error) {
       const noAccess = forbiddenReason(reasonOf(error));

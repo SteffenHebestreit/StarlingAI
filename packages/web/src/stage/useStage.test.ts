@@ -181,6 +181,30 @@ describe("a message", () => {
   });
 });
 
+it("says what becomes of words for the running turn until that is over, and of words that did not get there until the next ones", async () => {
+  const { stage, pass, type, stop } = await open();
+  type("Wie wird das Wetter?"); await pass(1_000);
+  type("Morgen, meine ich."); await pass(1_000);
+  expect(stage.note.value).toBe("Eingereiht — fließt beim nächsten Schritt in die laufende Aufgabe ein.");
+  await stop();
+  expect(stage.note.value).toBe("");
+  type("Und übermorgen?"); await pass(1_000);
+  refuses = ["steer"];
+  type("In Köln."); await pass(1_000);
+  await stop();
+  expect(stage.note.value).toContain("Nicht zugestellt");
+});
+
+it("says in the language of the turn that it was stopped", async () => {
+  const { gateway, stage, pass, type, stop } = await open();
+  type("Räum das Archiv auf"); await pass(1_000);
+  await stop();
+  expect([gateway.messages.at(-1)?.content, stage.caption.value]).toEqual(["⚠️ Von dir angehalten.", "Von dir angehalten."]);
+  type("Please clean up the archive for me"); await pass(1_000);
+  await stop();
+  expect(gateway.messages.at(-1)?.content).toBe("⚠️ Turn cancelled by user.");
+});
+
 it("says of a Stop that nobody could be told of that it waits for the connection, for as long as it does, and then what it said before", async () => {
   const { gateway, stage, pass, type } = await open();
   type("Räum das Archiv auf"); await pass(1_000);

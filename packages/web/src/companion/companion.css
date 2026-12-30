@@ -34,7 +34,8 @@ html.cp-clear body::before, html.cp-clear body::after { display: none; }
 .cp-label { position: absolute; bottom: 0.4rem; padding: 0.15rem 0.65rem; border-radius: 99px; background: var(--st-card); color: #b6c4d8; font-size: 0.72rem; font-weight: 600; pointer-events: none; }
 .cp-page--right .cp-label { right: 6.5rem; transform: translateX(50%); }
 .cp-page--left .cp-label { left: 6.5rem; transform: translateX(-50%); }
-.cp-foot--open .cp-label { bottom: 3.6rem; right: auto; left: 0; transform: none; }
+/* As wide as the space beside the round buttons: longer words take a second line. */
+.cp-foot--open .cp-label { bottom: 3.6rem; right: auto; left: 0; max-width: calc(100% - 15.1rem); border-radius: 0.8rem; transform: none; }
 .cp-page--left .cp-foot--open .cp-label { right: 0; left: auto; }
 .cp-composer { position: absolute; right: 0; bottom: 0; left: 0; display: flex; gap: 0.45rem; padding: 0.4rem; border: 1px solid var(--st-edge); border-radius: 1rem; background: var(--st-card); box-shadow: 0 4px 10px #0007; }
 .cp-composer .st-field { padding: 0.45rem 0.7rem; user-select: text; }
