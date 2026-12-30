@@ -8,7 +8,9 @@ import type { Context, Hono } from "hono";
 import { readFile, writeFile, stat, lstat, readdir, mkdir, realpath, unlink } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ZipFile } from "yazl";
-import { verifyToken, extractBearerToken, authenticatedUser, authenticatedUserFromToken, callerIdentity, userHasRole } from "./auth.js";
+import type { JWTPayload } from "jose";
+import { verifyToken, extractBearerToken, authenticatedUser, authenticatedUserOfClaims, callerIdentity, userHasRole } from "./auth.js";
+import { folderKey, openedByKey } from "./folder-key.js";
 import type { Identity } from "../runtime/accounts.js";
 import { getConfig } from "../config/loader.js";
 import {
@@ -31,9 +33,11 @@ import { logAudit } from "../audit/logger.js";
 // CSP for agent-authored workspace previews. The artifact renders inside a
 // sandboxed (allow-scripts, opaque-origin) iframe — that sandbox is the real
 // isolation boundary: the artifact cannot reach the dashboard origin, its
-// cookies/token storage, forms, popups, or top-level navigation regardless of
-// this header. The CSP is defense-in-depth for RESOURCE LOADING, and must let
-// real artifacts render: generated docs/decks/apps pull libraries (reveal.js,
+// cookies/token storage, forms, popups, or top-level navigation. The header
+// names the same sandbox, so that it holds in a tab of its own as well, where
+// there is no iframe around it. The rest of the CSP is defense-in-depth for
+// RESOURCE LOADING, and must let real artifacts render: generated
+// docs/decks/apps pull libraries (reveal.js,
 // chart.js, mermaid, highlight.js, katex, three.js, d3, …) from arbitrary CDNs
 // and use inline <script>/<style>, so script/style/font/img/connect allow any
 // https: origin plus inline/eval. What stays locked down is what the sandbox
@@ -56,6 +60,7 @@ const WORKSPACE_PREVIEW_CSP = [
   "form-action 'none'",
   "base-uri 'none'",
   "object-src 'none'",
+  "sandbox allow-scripts",
 ].join("; ");
 
 /**
@@ -67,14 +72,16 @@ const WORKSPACE_PREVIEW_CSP = [
  * refused. Without multi-user auth the token's signature is all there is to check, as before.
  */
 async function bareTokenCaller(token: string | undefined | null): Promise<{ identity: Identity | undefined } | null> {
-  if (!token) return null;
+  return token ? callerOfClaims(await verifyToken(token)) : null;
+}
+
+function callerOfClaims(claims: JWTPayload | null): { identity: Identity | undefined } | null {
+  if (!claims) return null;
   if (getConfig().auth?.enabled === true) {
-    const user = await authenticatedUserFromToken(token);
+    const user = authenticatedUserOfClaims(claims);
     return user ? { identity: callerIdentity(user) } : null;
   }
-  const payload = await verifyToken(token);
-  if (!payload) return null;
-  return { identity: typeof payload.sub === "string" ? { userId: payload.sub } : undefined };
+  return { identity: typeof claims.sub === "string" ? { userId: claims.sub } : undefined };
 }
 
 /** An archive refused for an entry that is no file, directory or link (a socket, a pipe): it names the entry. */
@@ -676,83 +683,61 @@ export function registerWorkspaceRoutes(app: Hono): void {
   });
 
   // ── Workspace static preview server ──────────────────────────────────────
-  // GET /api/workspace/preview?root=<dir>&file=<rel>&token=<jwt>
+  // A page the assistant made, and what it refers to beside itself, shown out of the workspace. An iframe
+  // cannot send an Authorization header, so the person's sign-in comes in the query of the first request.
+  // The answer is a redirect to an address that holds a key for this one folder instead (folder-key.ts):
+  // of the sign-in nothing is left there that a script in the page could read.
   //
-  // Serves any file within a workspace directory as a proper static response.
-  // Designed for iframe use: the token travels as a query parameter because
-  // browsers cannot set Authorization headers on iframe src attributes.
-  // `root` is the workspace-relative directory that forms the document root.
-  // `file` is the file path relative to that root (defaults to index.html).
-  // Only files strictly inside the root are served (path-traversal blocked).
+  //   GET /api/workspace/site/<folder as base64url>/<file>?token=<jwt>  →  /api/workspace/site/~<key>/<file>
+  //   GET /api/workspace/preview?root=<folder>&file=<file>&token=<jwt>  →  the same address
   //
-  // This enables multi-file web projects (HTML + CSS + JS + assets) to load
-  // with all relative imports resolved correctly, including fonts and images.
+  // The folder is one segment of the PATH, so that relative addresses in the HTML (theme.css, the next page,
+  // a picture) stay below it. Whoever sends an Authorization header gets the file at once.
+  const SITE_PREVIEW_PREFIX = "/api/workspace/site/";
+
+  /** Where a file of this folder lies for this caller, or the answer that says why it does not come. */
+  async function fileOfFolder(c: Context, folder: string, file: string, identity: Identity | undefined): Promise<string | Response> {
+    let path: string;
+    try {
+      const { resolved } = runWithRequestContext({ identity }, () => resolveWorkspaceTarget(folder));
+      // Within the folder, not only within the workspace: `../../etc/passwd` is no file of it.
+      path = resolve(resolved, file.replace(/^\/+/, ""));
+      if (!path.startsWith(resolved + sep) && path !== resolved) return c.text("File path escapes root directory", 400);
+      if (!runWithRequestContext({ identity }, () => staysInCallerRoot(path))) return c.text("Path escapes workspace boundary", 400);
+    } catch {
+      return c.text("Path escapes workspace boundary", 400);
+    }
+    const found = await stat(path).catch(() => null);
+    if (!found?.isFile()) return c.text("File not found", 404);
+    if (found.size > WORKSPACE_FILE_MAX_BYTES) return c.text("File too large", 413);
+    return path;
+  }
+
+  /** On to the address that holds the key. `query` is what else stood in the address, without the sign-in. */
+  async function toItsKey(c: Context, signedIn: string, folder: string, file: string, query = new URLSearchParams()): Promise<Response> {
+    const key = await folderKey(signedIn, folder);
+    if (!key) return c.text("Unauthorized", 401);
+    const path = file.split("/").map(encodeURIComponent).join("/");
+    return c.redirect(`${SITE_PREVIEW_PREFIX}~${key}/${path}${query.size > 0 ? `?${query}` : ""}`);
+  }
+
   app.get("/api/workspace/preview", async (c) => {
-    const queryToken = c.req.query("token")?.trim();
+    const signedIn = c.req.query("token")?.trim() ?? "";
     // THE /api/* MIDDLEWARE NEVER SAW THIS CALLER. It reads the Authorization header, and an
     // iframe cannot set one — which is exactly why the token rides in the query string here.
     // So the identity is established from the token itself (bareTokenCaller); without it every
     // per-user path this route resolves resolves as nobody's, and the caller would be served
     // a 404 for their own artifact.
-    const previewCaller = await bareTokenCaller(queryToken);
-    if (!previewCaller) {
-      return c.text("Unauthorized", 401);
-    }
-    const previewIdentity = previewCaller.identity;
-
-    const root = c.req.query("root")?.trim();
-    const file = c.req.query("file")?.trim() || "index.html";
-
-    if (!root) return c.text("root query parameter is required", 400);
-
-    // Validate that both root and file stay within the workspace
-    let rootResolved: string;
-    let fileResolved: string;
-    try {
-      const rootTarget = runWithRequestContext({ identity: previewIdentity }, () => resolveWorkspaceTarget(root));
-      rootResolved = rootTarget.resolved;
-
-      // Resolve the requested file within the root (not the workspace) to
-      // block path traversal attempts like `../../etc/passwd`.
-      const candidate = resolve(rootResolved, file.replace(/^\/+/, ""));
-      if (!candidate.startsWith(rootResolved + sep) && candidate !== rootResolved) {
-        return c.text("File path escapes root directory", 400);
-      }
-      if (!runWithRequestContext({ identity: previewIdentity }, () => staysInCallerRoot(candidate))) {
-        return c.text("Path escapes workspace boundary", 400);
-      }
-      fileResolved = candidate;
-    } catch {
-      return c.text("Path escapes workspace boundary", 400);
-    }
-
-    const fileStat = await stat(fileResolved).catch(() => null);
-    if (!fileStat?.isFile()) {
-      return c.text("File not found", 404);
-    }
-    if (fileStat.size > WORKSPACE_FILE_MAX_BYTES) {
-      return c.text("File too large", 413);
-    }
-
-    const bytes = await readFile(fileResolved);
-    const filename = basename(fileResolved);
-    return c.body(bytes, 200, {
-      "Content-Type": guessWorkspaceContentType(filename),
-      "Cross-Origin-Resource-Policy": "same-origin",
-      "Content-Security-Policy": WORKSPACE_PREVIEW_CSP,
-    });
+    const caller = await bareTokenCaller(signedIn);
+    if (!caller) return c.text("Unauthorized", 401);
+    const folder = c.req.query("root")?.trim();
+    const file = c.req.query("file")?.trim().replace(/^\/+/, "") || "index.html";
+    if (!folder) return c.text("root query parameter is required", 400);
+    const path = await fileOfFolder(c, folder, file, caller.identity);
+    if (typeof path !== "string") return path;
+    return toItsKey(c, signedIn, folder, file);
   });
 
-  // Path-based static site preview for multi-page websites. Unlike the
-  // query-param form above (?root=&file=), the artifact directory is served
-  // under a PATH prefix, so RELATIVE urls inside the HTML — <link href="theme.css">,
-  // <a href="bom.html">, images — resolve against the document URL instead of
-  // collapsing to /api/workspace/<file> and 404-ing (which left multi-page sites
-  // unstyled with dead inter-page links). The directory is base64url-encoded into
-  // one path segment; the token rides in ?token= on the first navigation and is
-  // mirrored into a path-scoped cookie so the browser's own relative sub-resource
-  // requests authenticate (mirrors the /api/app/:id/* live-app proxy).
-  const SITE_PREVIEW_PREFIX = "/api/workspace/site/";
   app.get("/api/workspace/site/:enc", (c) => {
     const enc = c.req.param("enc");
     const tok = c.req.query("token");
@@ -760,64 +745,41 @@ export function registerWorkspaceRoutes(app: Hono): void {
   });
   app.get("/api/workspace/site/:enc/*", async (c) => {
     const enc = c.req.param("enc");
-    const queryToken = c.req.query("token")?.trim();
-    const cookieToken = /(?:^|;\s*)sai_site_token=([^;]+)/.exec(c.req.header("Cookie") ?? "")?.[1];
-    const token = queryToken || (cookieToken ? decodeURIComponent(cookieToken) : undefined) || extractBearerToken(c.req.header("Authorization"));
-    // Same reason as the preview route above: a browser fetching a page's own stylesheet sends
-    // the cookie, not an Authorization header, so the caller has to be read off the token.
-    const siteCaller = await bareTokenCaller(token);
-    if (!siteCaller) return c.text("Unauthorized", 401);
-    const siteIdentity = siteCaller.identity;
+    const opened = enc.startsWith("~") ? await openedByKey(enc.slice(1)) : undefined;
+    const signedIn = opened === undefined ? c.req.query("token")?.trim() : undefined;
+    // Same reason as the preview route above: whose folder it is has to be read off the token, or off the key.
+    const caller = opened === undefined
+      ? await bareTokenCaller(signedIn || extractBearerToken(c.req.header("Authorization")))
+      : callerOfClaims(opened?.whose ?? null);
+    if (!caller) return c.text("Unauthorized", 401);
+    const folder = opened?.folder ?? Buffer.from(enc, "base64url").toString("utf8");
+    if (!folder) return c.text("Invalid site root", 400);
 
-    let root: string;
+    const below = c.req.path.slice(SITE_PREVIEW_PREFIX.length);
+    const rest = below.slice(below.indexOf("/") + 1);
+    let file: string;
     try {
-      root = Buffer.from(enc, "base64url").toString("utf8");
+      file = decodeURIComponent(rest);
     } catch {
-      return c.text("Invalid site root", 400);
+      file = rest;
     }
-    if (!root) return c.text("Invalid site root", 400);
-
-    const dirPrefix = `${SITE_PREVIEW_PREFIX}${enc}/`;
-    const rawRel = c.req.path.startsWith(dirPrefix) ? c.req.path.slice(dirPrefix.length) : "";
-    let rel: string;
-    try {
-      rel = decodeURIComponent(rawRel);
-    } catch {
-      rel = rawRel;
+    file = file.trim() || "index.html";
+    const path = await fileOfFolder(c, folder, file, caller.identity);
+    if (typeof path !== "string") return path;
+    if (signedIn) {
+      const { searchParams } = new URL(c.req.url);
+      searchParams.delete("token");
+      return toItsKey(c, signedIn, folder, file, searchParams);
     }
-    const file = rel.trim() || "index.html";
-
-    let fileResolved: string;
-    try {
-      const rootTarget = runWithRequestContext({ identity: siteIdentity }, () => resolveWorkspaceTarget(root));
-      const candidate = resolve(rootTarget.resolved, file.replace(/^\/+/, ""));
-      if (!candidate.startsWith(rootTarget.resolved + sep) && candidate !== rootTarget.resolved) {
-        return c.text("File path escapes root directory", 400);
-      }
-      if (!runWithRequestContext({ identity: siteIdentity }, () => staysInCallerRoot(candidate))) {
-        return c.text("Path escapes workspace boundary", 400);
-      }
-      fileResolved = candidate;
-    } catch {
-      return c.text("Path escapes workspace boundary", 400);
-    }
-
-    const fileStat = await stat(fileResolved).catch(() => null);
-    if (!fileStat?.isFile()) return c.text("File not found", 404);
-    if (fileStat.size > WORKSPACE_FILE_MAX_BYTES) return c.text("File too large", 413);
-
-    const bytes = await readFile(fileResolved);
-    const headers: Record<string, string> = {
-      "Content-Type": guessWorkspaceContentType(basename(fileResolved)),
-      "Cross-Origin-Resource-Policy": "same-origin",
+    return c.body(await readFile(path), 200, {
+      "Content-Type": guessWorkspaceContentType(basename(path)),
       "Content-Security-Policy": WORKSPACE_PREVIEW_CSP,
-    };
-    // Set the path-scoped cookie only on the token-bearing first navigation so the
-    // iframe's subsequent relative requests (CSS, sub-pages, images) authenticate.
-    if (queryToken) {
-      headers["Set-Cookie"] = `sai_site_token=${encodeURIComponent(queryToken)}; Path=${dirPrefix}; HttpOnly; SameSite=Lax`;
-    }
-    return c.body(bytes, 200, headers);
+      // Its address holds the key: whoever it asks for something is told its host and no more.
+      "Referrer-Policy": "strict-origin",
+      // A page without an origin of its own counts as another site to everything beside it. Its stylesheet comes only when
+      // the answer allows that, a font, a module or its data only with the second line. Whoever asks here has the key.
+      ...(opened ? { "Cross-Origin-Resource-Policy": "cross-origin", "Access-Control-Allow-Origin": "*" } : { "Cross-Origin-Resource-Policy": "same-origin" }),
+    });
   });
 
   // ── Live app reverse proxy ────────────────────────────────────────────────

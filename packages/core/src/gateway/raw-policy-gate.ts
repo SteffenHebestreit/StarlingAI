@@ -33,10 +33,10 @@ import {
 } from "./route-policies.js";
 
 /**
- * Cookies that carry a session token: the served-site preview and the live-app proxy mirror a
- * `?token=` into them for a page's own sub-resource requests (gateway/workspace-routes.ts).
+ * Cookies that carry a session token: the live-app proxy mirrors a `?token=` into one for a page's own
+ * sub-resource requests (gateway/workspace-routes.ts).
  */
-const SESSION_TOKEN_COOKIES: readonly string[] = ["sai_site_token", "sai_app_token"];
+const SESSION_TOKEN_COOKIES: readonly string[] = ["sai_app_token"];
 
 /** The session tokens a request presents, in no particular order, without duplicates or blanks. */
 export function presentedTokens(sources: {

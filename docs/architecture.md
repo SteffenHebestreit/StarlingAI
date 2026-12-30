@@ -457,7 +457,7 @@ Beyond static deliverables, the swarm can build and **run** a dynamic web app:
 - **`serve_app`** runs the app as a dedicated container (`sai-app-<id>`) on the gateway's docker network, health-checks it, and registers it; lifecycle actions are `start` / `stop` / `list` / `logs`. The docker exec and health probe are injected so the lifecycle is unit-tested without a daemon.
 - The **gateway reverse-proxy** (`/api/app/:id/*`) forwards authenticated requests to the container by name and injects a `<base>` so relative URLs resolve under the subpath (see `docs/api.md`).
 
-Separation of concerns holds: a *static* page or slide deck never needs this path — it is served by `/api/workspace/preview`. The live-app path is only for apps that need a running server.
+Separation of concerns holds: a *static* page or slide deck never needs this path — it comes [out of the workspace](api.md#workspace-previews). The live-app path is only for apps that need a running server.
 
 ---
 

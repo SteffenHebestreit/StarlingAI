@@ -347,7 +347,11 @@ export async function authenticatedUser(authHeader: string | null | undefined): 
  * set a header (an iframe preview, a served site, a WebSocket handshake).
  */
 export async function authenticatedUserFromToken(token: string): Promise<AuthenticatedUser | null> {
-  const payload = await verifyToken(token);
+  return authenticatedUserOfClaims(await verifyToken(token));
+}
+
+/** The same for claims that were verified already: a session token's, or those of a key made from one (folder-key.ts). */
+export function authenticatedUserOfClaims(payload: JWTPayload | null): AuthenticatedUser | null {
   if (!payload || typeof payload.sub !== "string") return null;
   const username = payload.sub;
 

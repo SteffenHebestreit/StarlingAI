@@ -206,7 +206,7 @@ Creating, deleting or resetting the password of an account (`POST`/`DELETE`/`PAT
 
 **Route policies.** A core extension can limit any `/api/*` route, and the surfaces the gateway answers before its router (`POST /api/chat/stream`, `/mcp`, `/a2a/v1`, `/a2a/agents/:name`, `/.well-known/agent-card.json` and the WebSocket upgrades `/ws` and `/ws/browser-vnc/*`), to listed roles (`roles`), or keep listed roles off them (`denyRoles`): see [forking.md](forking.md#3-add-your-domain-backend-as-a-core-extension). Without a matching policy each of those surfaces keeps its own check: the token must resolve to an account, and the four that run agents or reach the live browser (the AG-UI stream, the legacy A2A route, `tasks/send` at `/a2a/v1` and the browser preview) also take operator rank ([Roles On The Surfaces Outside `/api`](#roles-on-the-surfaces-outside-api)). Any signed-in role, a viewer included, can open the dashboard socket and call tools over MCP. A deny policy only subtracts: a caller it does not name meets the next matching policy, core's own included, as if it were not there. A refused `/ws` closes with code 4403, and an open one closes with 4403 once its account's role changes to one the policy refuses. A refusal is audited as `rbac_denied`. A malformed policy refuses every caller on its path instead of being skipped, and a policy naming a role nobody holds is logged at boot.
 
-Remaining gaps (acceptable for trusted-operator deployments): the graph's non-L0 rerank signals and the `graph_*` tools still operate on a shared instance graph; `/api/app/:id/*` (a running served app) takes any signed-in caller, not only the account that started the app; and a dashboard socket opened before its token expired stays open after. See `docs/memory-context-overview.md` §6 for the full account.
+Remaining gaps (acceptable for trusted-operator deployments): the graph's non-L0 rerank signals and the `graph_*` tools still operate on a shared instance graph; `/api/app/:id/*` (a running served app) takes any signed-in caller, not only the account that started the app, and what it serves runs on the dashboard's own origin, where its scripts can use the sign-in of whoever opens it; and a dashboard socket opened before its token expired stays open after. See `docs/memory-context-overview.md` §6 for the full account.
 
 ## Secret-Safe Login Automation
 
@@ -397,6 +397,17 @@ Default resolution:
 The dashboard can filter tool activity, sub-agent tool events, and related audit categories, then export the filtered view as Markdown. Session-level audit bundles are also available through `GET /api/sessions/:sessionId/audit-markdown`, while `debug-markdown` remains the fuller transcript + history + audit export.
 
 Secrets are redacted in audit entries using the same scanner as Layer 3/4 before the entry is written — the audit log itself never contains plain-text credentials.
+
+---
+
+## Pages The Assistant Made
+
+A page or a site out of the workspace is shown in a frame with `sandbox="allow-scripts"`, and its content policy names the same sandbox, so that it holds in a tab of its own as well. Its scripts run, and may send what they know to any `https:` address. So they get to know little:
+
+- The page has no origin. It reads neither the dashboard's storage, where the sign-in is, nor its cookies or its page.
+- Its address holds a key in place of the sign-in (`packages/core/src/gateway/folder-key.ts`, [api.md](api.md#workspace-previews)). It opens the one folder the page lies in, for reading, and ends with the sign-in it was made from. Whoever gets hold of the address can read that folder until then. A route policy is asked when the key is made, not with every file.
+- Another host the page loads something from is told the dashboard's host and not the address (`Referrer-Policy: strict-origin`).
+- The web server's access log holds neither such a key nor what follows the `?` of an address, where a sign-in can stand. Its error log names the whole request when the gateway cannot be reached.
 
 ---
 

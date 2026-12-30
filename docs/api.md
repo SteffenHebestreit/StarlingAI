@@ -70,6 +70,16 @@ The error itself is in the gateway's log alone, with the route it ended. `/api/a
 | --- | --- | --- |
 | `GET` | `/api/avatar/:file` | a file of the avatar that an interface of one's own can show ([avatar.md](avatar.md)), from the workspace's state folder. No token, and readable by a page on any origin. `avatar.json` answers `204` where the installation has no avatar, any other file `404` |
 
+### Workspace Previews
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET` | `/api/workspace/site/<folder>/<file>?token=<jwt>` | `<folder>`: a folder of the workspace as base64url. Redirects to the next address, with the other parameters. With `Authorization: Bearer` in place of `?token=` it gives the file at once |
+| `GET` | `/api/workspace/site/~<key>/<file>` | a file of that folder; the key is the permission |
+| `GET` | `/api/workspace/preview?root=<folder>&file=<file>&token=<jwt>` | redirects to the same address |
+
+This is how a page or a site the assistant made is shown, with its stylesheet, its pictures and its next page. The dashboard shows it in a frame with `sandbox="allow-scripts"`, and its content policy says the same, so that it holds in a tab of its own as well: the page has no origin, and a browser sends no cookie for one. The permission therefore stands in the path, where everything the page asks for beside itself inherits it. The key opens this one folder for reading, no other route takes it, and it ends with the sign-in it was made from. The sign-in stands nowhere a script of the page could read it.
+
 ### Live App Proxy
 
 | Method | Path | Notes |
@@ -77,7 +87,7 @@ The error itself is in the gateway's log alone, with the route it ended. `/api/a
 | `ANY` | `/api/app/:id/*` | reverse-proxy to a running `serve_app` container (auth: `?token=` once → cookie, or `Authorization: Bearer`) |
 | `ANY` | `/api/app/:id` | redirects to `/api/app/:id/` (preserves `?token=`) |
 
-The `backend_coder` agent builds a Node/Express app under `generated/<dir>` and launches it with the `serve_app` tool, which runs it as a dedicated container (`sai-app-<id>`) on the gateway's docker network (`SAI_APP_NETWORK`, default `starlingai-app`). The gateway forwards authenticated requests to the container by name and injects a `<base href="/api/app/<id>/">` into HTML so relative asset and `/api/...` URLs resolve under the subpath. The first navigation carries `?token=<jwt>`, mirrored into a path-scoped `HttpOnly` cookie so sub-resource requests authenticate. Static sites/decks do **not** use this — they are served by `/api/workspace/preview`. `serve_app` is Tier 3 (per-call approval); apps are in-process state and do not survive a gateway restart. Env: `SAI_APP_NODE_IMAGE` (default `node:26-alpine`), `SAI_APP_PORT` (3000), `SAI_APP_HEALTH_TIMEOUT_MS` (180000), `SAI_APP_MAX` (5).
+The `backend_coder` agent builds a Node/Express app under `generated/<dir>` and launches it with the `serve_app` tool, which runs it as a dedicated container (`sai-app-<id>`) on the gateway's docker network (`SAI_APP_NETWORK`, default `starlingai-app`). The gateway forwards authenticated requests to the container by name and injects a `<base href="/api/app/<id>/">` into HTML so relative asset and `/api/...` URLs resolve under the subpath. The first navigation carries `?token=<jwt>`, mirrored into a path-scoped `HttpOnly` cookie so sub-resource requests authenticate. Static sites/decks do **not** use this: they come [out of the workspace](#workspace-previews). `serve_app` is Tier 3 (per-call approval); apps are in-process state and do not survive a gateway restart. Env: `SAI_APP_NODE_IMAGE` (default `node:26-alpine`), `SAI_APP_PORT` (3000), `SAI_APP_HEALTH_TIMEOUT_MS` (180000), `SAI_APP_MAX` (5).
 
 ### Sites
 

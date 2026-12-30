@@ -4915,9 +4915,10 @@ export const useGatewayStore = defineStore("gateway", () => {
    * urls inside the HTML (theme.css, sub-pages like bom.html, images) resolve
    * against the document path — the older ?root=&file= form dropped them to
    * /api/workspace/<file> and 404'd, leaving multi-page sites unstyled with dead
-   * inter-page links. The token rides in ?token= on the first navigation; the
-   * gateway mirrors it into a path-scoped cookie so the browser's relative
-   * sub-resource requests authenticate.
+   * inter-page links. The token rides in ?token= on this first request only: the
+   * gateway answers it with a redirect to an address that has a key for this one
+   * directory in that segment (core/src/gateway/folder-key.ts). So what the page
+   * loads beside itself is let in, and no script in it can read the sign-in.
    * `root` is the workspace-relative directory. `file` is relative to that root.
    */
   function buildWorkspacePreviewUrl(root: string, file = "index.html"): string {

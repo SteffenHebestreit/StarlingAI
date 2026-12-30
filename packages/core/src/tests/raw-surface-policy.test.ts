@@ -527,9 +527,15 @@ describe("deny policies on /api routes that take a token outside the Authorizati
     ]));
     expect(await http("GET", "/api/workspace/preview", query(tokens.operator))).toMatchObject({ status: 400 });
     expect(await http("GET", "/api/workspace/preview", anonymous)).toMatchObject({ status: 401 });
-    // The served-site preview also takes its path-scoped cookie.
-    const cookie = { Cookie: `sai_site_token=${encodeURIComponent(tokens.viewer)}` };
-    expect(await http("GET", "/api/workspace/site/eA/index.html", anonymous, { headers: cookie })).toMatchObject({ status: 403 });
+    // So does the served-site preview; the key it goes on with is made from a sign-in that passed here.
+    expect(await http("GET", "/api/workspace/site/eA/index.html", query(tokens.viewer))).toMatchObject({ status: 403 });
+  });
+
+  it("refuses a denied role's cookie", async () => {
+    policy({ pattern: "/api/app/*", denyRoles: ["viewer"] });
+    const cookie = (token: string) => ({ headers: { Cookie: `sai_app_token=${encodeURIComponent(token)}` } });
+    expect(await http("GET", "/api/app/some/", anonymous, cookie(tokens.viewer))).toMatchObject({ status: 403 });
+    expect(await http("GET", "/api/app/some/", anonymous, cookie(tokens.operator))).toMatchObject({ status: 404 });
   });
 
   it("keeps a roles policy on the Authorization header, as before", async () => {

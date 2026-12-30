@@ -62,7 +62,7 @@ function parseNginx(source: string): Directive[] {
       while (i < source.length && source[i] !== "\n") i++;
     } else if (char === ";") {
       const [name, ...args] = words;
-      if (name) current().push({ name, args });
+      if (name !== undefined) current().push({ name, args });
       words = [];
       i++;
     } else if (char === "{") {
@@ -213,6 +213,43 @@ describe("nginx configs that proxy to the gateway", () => {
   });
 });
 
+describe("what the web server writes down of a request", () => {
+  const KEY = "eyJhbGci.eyJzdWIi.c2lnbmF0dXI";
+  /** What a `map` makes of a value: its first regular expression that fits (nginx tries them in their order), else its default. */
+  function mapped(name: string, value: string): string {
+    const map = web?.directives.find((d) => d.name === "map" && d.args[1] === `$${name}`);
+    const entries = (map?.block ?? []).map((d) => [d.name, d.args[0] ?? ""] as const);
+    const hit = entries.find(([key]) => key === value) ?? entries.find(([key]) => key.startsWith("~") && new RegExp(key.slice(1)).test(value));
+    if (!hit) return entries.some(([key, result]) => key === "default" && result === map?.args[0]) ? value : `no default in ${name}`;
+    return hit[0].startsWith("~") ? value.replace(new RegExp(`${hit[0].slice(1)}.*$`), hit[1]) : hit[1];
+  }
+
+  it("is the path and the page it came from, both through a map", () => {
+    const format = web?.directives.find((d) => d.name === "log_format")?.args.join("") ?? "";
+    expect(format.match(/\$[a-z_]+/g)).toEqual(["$remote_addr", "$remote_user", "$time_local", "$request_method", "$logged_uri", "$server_protocol", "$status", "$body_bytes_sent", "$logged_referer", "$http_user_agent"]);
+    expect(web?.directives.filter((d) => d.name === "map").map((d) => d.args)).toEqual([["$uri", "$logged_uri"], ["$http_referer", "$logged_referer"]]);
+  });
+
+  it.each([
+    [`/api/workspace/site/~${KEY}/teil/a b.html`, "/api/workspace/site/~/teil/a b.html"],
+    [`/api/workspace/site/~${KEY}`, "/api/workspace/site/~"],
+    ["/api/workspace/site/Z2Vu/index.html", "/api/workspace/site/Z2Vu/index.html"],
+    ["/assets/~index.js", "/assets/~index.js"],
+  ])("%j as the path %j", (uri, logged) => {
+    expect(mapped("logged_uri", uri)).toBe(logged);
+  });
+
+  it.each([
+    [`http://localhost:3001/api/workspace/site/~${KEY}/teil/a%20b.html?v=2`, "http://localhost:3001/api/workspace/site/~/teil/a%20b.html"],
+    [`http://localhost:3001/api/workspace/site/%7e${KEY}/index.html`, "http://localhost:3001/api/workspace/site/%7e/index.html"],
+    [`http://localhost:3001/api/app/shop/?token=${KEY}`, "http://localhost:3001/api/app/shop/"],
+    ["http://localhost:3001/stage", "http://localhost:3001/stage"],
+    ["", "-"],
+  ])("%j as the page it came from: %j", (referer, logged) => {
+    expect(mapped("logged_referer", referer)).toBe(logged);
+  });
+});
+
 describe("the rules on request targets, matched as nginx matches them", () => {
   it("refuse the three forms that reached /a2a/agents/<name> and /mcp through location /api/", () => {
     const forms: Array<[target: string, gatewayReads: string]> = [
@@ -264,6 +301,7 @@ describe("the rules on request targets, matched as nginx matches them", () => {
     ["/api/chat/stream", []],
     ["/api/workspace/site/Z2VuZXJhdGVk/a%20b.txt?token=t", []],
     ["/api/workspace/site/Z2VuZXJhdGVk/%C3%A4.html", []],
+    ["/api/workspace/site/~eyJh.eyJz.c2ln/teil/zwei.html?v=2", []],
     ["/api/memory/a%2Fb", []],
     ["/api/files/.hidden", []],
     ["/api/files/..a", []],

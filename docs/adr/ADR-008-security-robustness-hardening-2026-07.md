@@ -94,14 +94,21 @@ dashboard origin or its token storage) plus a defense-in-depth CSP.
 - **Rule:** any new nginx location that proxies gateway artifact/preview routes
   must not re-inherit the dashboard CSP, and any tightening of the dashboard CSP
   must not assume it governs artifact iframes — it does not.
-- **Known tradeoff (accepted):** removing `allow-same-origin` breaks **multi-file
-  site** previews — relative CSS/images/sub-pages rely on the `SameSite=Lax`
-  `sai_site_token` cookie, which an opaque-origin document will not send.
-  Single-file artifacts (the common case: decks, docs, charts) render correctly.
-  The security win (artifact cannot escape its sandbox) outweighs multi-file
-  preview fidelity. **Follow-up:** re-enable multi-file previews via a
-  non-cookie auth mechanism (token in each sub-resource URL, or a
-  service-worker), not by restoring `allow-same-origin`.
+- **Known tradeoff (accepted until 2026-12-30):** removing `allow-same-origin` broke
+  **multi-file site** previews — relative CSS/images/sub-pages relied on the
+  `SameSite=Lax` `sai_site_token` cookie, which an opaque-origin document will not
+  send. Single-file artifacts (the common case: decks, docs, charts) rendered
+  correctly. The security win (artifact cannot escape its sandbox) outweighed
+  multi-file preview fidelity.
+- **Done (2026-12-30):** the first request, which brings the sign-in in `?token=`,
+  is answered with a redirect to an address that holds a key for this one folder in
+  its path (`packages/core/src/gateway/folder-key.ts`). Whatever the page asks for
+  beside itself inherits the key, so multi-file previews work again. The key opens
+  nothing else and ends with the sign-in it was made from. Before, the sign-in itself
+  stood in the page's address, where a script of the page could read it and answer
+  its reader's approvals with it. The cookie is gone. The preview's CSP names the
+  sandbox too (`sandbox allow-scripts`), so that it holds in a tab of its own, and
+  nginx writes neither the key nor a sign-in into its access log.
 - **Follow-up:** the `/api/app/:id/*` live-app proxy still strips the upstream
   CSP and sets none, and can be opened as a top-level tab. It was left untouched
   because served apps are full interactive apps and a blanket CSP would break
@@ -240,7 +247,7 @@ uncommitted.
 ## Consequences
 
 - Generated single-file previews (decks/docs/charts) render again; multi-file
-  site previews are a known, tracked limitation.
+  site previews were a known, tracked limitation until 2026-12-30 (section 3).
 - External mail works; internal sidecars are fail-closed and correctly report
   health.
 - Shell/script secret guards are consistent with the file-tool denylist; the

@@ -443,7 +443,8 @@ describe("/api's routes, matched as before", () => {
     const site = Buffer.from("generated").toString("base64url");
     for (const [file, content] of [["a%20b.txt", "with a space"], ["%C3%A4.txt", "with an umlaut"]] as const) {
       const reply = await send("GET", `/api/workspace/site/${site}/${file}?token=${encodeURIComponent(token)}`);
-      expect({ status: reply.status, body: reply.body }, file).toEqual({ status: 200, body: content });
+      const opened = await send("GET", String(reply.headers["location"]));
+      expect({ status: opened.status, body: opened.body }, file).toEqual({ status: 200, body: content });
     }
   });
 
