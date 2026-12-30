@@ -31,8 +31,9 @@
  *    load" when no call that ran in between brought back a tool + preview the run had not seen — the
  *    shipped loop compares the page's whole text, so a preview that matches over a page that changed
  *    further down counts as the same page here (toward refusing).
- *  - A MAILBOX, A CALENDAR OR AN ADDRESS BOOK READ AGAIN (LIVE_SERVICE_READS) is counted like such a page,
- *    and forgotten after a call that may have changed it: one of any tool that does more than read.
+ *  - A MAILBOX, A CALENDAR OR AN ADDRESS BOOK READ AGAIN, OR A COMMAND SENT TO A LINKED COMPUTER AGAIN
+ *    (countedByAnswer), is counted like such a page, and forgotten after a call that may have changed it:
+ *    one of any tool that does more than read (newLookAfter).
  *  - The SUPERVISOR is sampled at fixed 180 s windows from the run's start (the real one samples at
  *    the top of the first iteration past each window). A new result is an executed, successful call
  *    whose tool + preview the run had not seen; assistant output and reasoning are not in the tool
@@ -53,7 +54,7 @@ import {
 } from "./progress-verifier.js";
 import { truncateToolAuditText } from "./sub-agent-interruption.js";
 import { answerStaleAfterFileChange, UNREPORTED_FILE_CHANGE_TOOLS } from "./unreported-file-changes.js";
-import { LIVE_SERVICE_READS, RETRIED_SERVICE_CALLS } from "./live-service-reads.js";
+import { countedByAnswer, LIVE_SERVICE_READS, newLookAfter, RETRIED_SERVICE_CALLS } from "./live-service-reads.js";
 import { getToolTier, ToolTier } from "../guardrails/tool-tiers.js";
 
 /** Tools no cache ever answers, as in agent/sub-agent.ts (isLiveStateTool, NEVER_REPLAYED_TOOLS). */
@@ -251,19 +252,19 @@ function replayRefusals(run: RunRows, startMs: number): ReplayedRun["refusal"] {
   // Each tool's last EXECUTED arguments since the last write (lastToolCallSig in agent/sub-agent.ts):
   // what the consecutive cache compares a non-idempotent call with. Replays and refusals leave it.
   const lastExecutedArgs = new Map<string, string>();
-  // (tool, arguments) of a page loaded by its address, or of a mailbox, a calendar or an address book
-  // read -> identical calls since the last write that brought back the same preview, and the run's
+  // (tool, arguments) of a page loaded by its address, or of a call counted by its answer
+  // -> identical calls since the last write that brought back the same preview, and the run's
   // count of new results when the last one did.
   const pages = new Map<string, { calls: number; preview: string; answeredAt: number; answerChars: number; novelAt: number }>();
   // New results (tool + preview) among the calls that ran, as the shipped loop counts them.
   const seenOutcomes = new Set<string>();
   let novel = 0;
   const ran = (row: AuditRow, tool: string): void => {
-    // It may have changed a mailbox, a calendar or an address book, whether it succeeded or not: the
-    // next look at one is a new one.
+    // It may have changed a mailbox, a calendar, an address book or a linked computer, whether it
+    // succeeded or not: the next look at one is a new one.
     if (getToolTier(tool).tier !== ToolTier.ZERO_READ_ONLY) {
       for (const page of [...pages.keys()]) {
-        if (LIVE_SERVICE_READS.has(page.slice(0, page.indexOf("\u0000")))) pages.delete(page);
+        if (newLookAfter(page.slice(0, page.indexOf("\u0000")), tool)) pages.delete(page);
       }
     }
     if (row.data["success"] !== true) return;
@@ -310,8 +311,8 @@ function replayRefusals(run: RunRows, startMs: number): ReplayedRun["refusal"] {
       const cacheAnswers = entry !== undefined && (REPLAY_IDEMPOTENT_TOOLS.has(tool) || lastExecutedArgs.get(tool) === argsJson);
       // A page loaded again by its address, which no cache answers (progress-verifier.ts
       // callNamesAnAddress): the same page is its preview, "nothing new since" is the run's count of
-      // new results, unchanged since the last identical load. The reads no cache answers the same.
-      if (!cacheAnswers && (LIVE_SERVICE_READS.has(tool)
+      // new results, unchanged since the last identical load. What is counted by its answer the same.
+      if (!cacheAnswers && (countedByAnswer(tool)
         || (replayWebTool(tool) && callNamesAnAddress(args && typeof args === "object" ? args as Record<string, unknown> : undefined)))) {
         const pageKey = `${tool}\u0000${argsJson}`;
         let prior = pages.get(pageKey);

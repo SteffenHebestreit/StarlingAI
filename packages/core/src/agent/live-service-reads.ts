@@ -6,11 +6,31 @@
  * "Try again" was not sent again. A sub-agent that asks over and over and gets the same answer every time is stopped
  * by the loop brake, like one that keeps loading the same page (pageRepeatsSinceWrite in agent/sub-agent.ts).
  *
- * Dependency-free, both sets: agent/loop-replay.ts takes them, which must not load the sub-agent runner.
+ * Dependency-free, the whole module: agent/loop-replay.ts takes it, which must not load the sub-agent runner.
  */
 export const LIVE_SERVICE_READS: ReadonlySet<string> = new Set([
   "mail_list_mailboxes", "mail_search", "mail_list_unread", "mail_get_draft", "calendar_list_events", "contacts_search",
 ]);
+
+/**
+ * A command on a computer the person linked runs every time as well, for that computer changes without us, and every
+ * time the person is asked first. In a measurement of 2026-12-30 an agent that got the same answer each time asked
+ * for the same command 20 times in a row, so the brake counts it by its answer too.
+ */
+const LINKED_COMMAND = "computer_run_command";
+
+/** Whether the loop brake counts a tool's identical calls by their whole answer: a call no cache may answer. */
+export function countedByAnswer(tool: string): boolean {
+  return LIVE_SERVICE_READS.has(tool) || tool === LINKED_COMMAND;
+}
+
+/**
+ * Whether a call of `ranTool`, one that does more than read, makes the next identical call of `counted` a new look.
+ * What another command changed shows in the command's own answer; two that take turns and bring nothing new are a loop.
+ */
+export function newLookAfter(counted: string, ranTool: string): boolean {
+  return LIVE_SERVICE_READS.has(counted) || (counted === LINKED_COMMAND && ranTool !== LINKED_COMMAND);
+}
 
 /**
  * Calls to the mail service that go out again after one that failed, where a successful one is answered from memory

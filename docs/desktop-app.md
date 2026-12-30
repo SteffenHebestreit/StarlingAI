@@ -127,7 +127,7 @@ You are asked in the chat as well:
 
 - **Screen, mouse and keyboard**: once, before it connects. That holds until it is done, for 30 minutes at the latest (`computerUse.sessionTimeoutMs`). After 15 minutes without a click or a key, or when somebody else writes into the running chat, it asks before every further click.
 - **Reading or setting the clipboard, and typing a stored password**: each time. Copying and pasting by keys belongs to the keyboard, though, and what was pasted can stand in the next picture.
-- **A command**: each time, and you see the whole command.
+- **A command**: each time, and you see the whole command. One that keeps bringing the same answer is not asked for a fourth time in a row.
 
 Only your own answer counts, on the card in the chat you wrote in. No job, no schedule, no approval channel and no administrator gives it in your place.
 

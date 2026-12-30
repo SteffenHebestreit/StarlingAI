@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LIVE_SERVICE_READS } from "../agent/live-service-reads.js";
+import type { ApprovalCallback } from "../tools/registry.js";
 
 /**
  * THE LOOP BRAKE, driven through the real sub-agent loop (agent/sub-agent.ts, the two cache
@@ -103,7 +104,7 @@ type Stub = { name: string; run: (args: Record<string, unknown>) => { success: b
 
 /** Runs the agent with stub tools registered AFTER the runner is imported, so no module import can
  *  put a real tool back over them. Returns the result and how often each stub executed. */
-async function runAgent(stubs: Stub[], opts: { config?: Record<string, unknown>; agent?: Record<string, unknown>; task?: string } = {}) {
+async function runAgent(stubs: Stub[], opts: { config?: Record<string, unknown>; agent?: Record<string, unknown>; task?: string; approvalCallback?: ApprovalCallback } = {}) {
   const { tempDir, configPath } = writeTempConfig(stubs.map((stub) => stub.name), opts.config, opts.agent);
   process.env["SAI_CONFIG_PATH"] = configPath;
   vi.resetModules();
@@ -127,6 +128,7 @@ async function runAgent(stubs: Stub[], opts: { config?: Record<string, unknown>;
       task: opts.task ?? "Check the deck and report.",
       parentSessionId: `loop-brake-${callSeq}`,
       workspacePath: tempDir,
+      ...(opts.approvalCallback ? { approvalCallback: opts.approvalCallback } : {}),
     });
     return { result, executed };
   } finally {
@@ -712,6 +714,66 @@ describe("the loop brake on a mailbox, a calendar or an address book read again"
     const seen = (completeMock.mock.calls.at(-1)![0] as Message[]).find((message) => message.role === "tool");
     expect(String(seen?.content)).toMatch(/^<untrusted_data source="email">/);
     expect(executed).toHaveLength(3);
+    expect(loopStops()).toHaveLength(1);
+  });
+});
+
+describe("the loop brake on a command sent to a linked computer again", () => {
+  afterEach(async () => {
+    delete process.env["SAI_CONFIG_PATH"];
+    completeMock.mockReset();
+    audit.rows.length = 0;
+    vi.resetModules();
+    const configLoader = await import("../config/loader.js");
+    configLoader.resetConfigForTests();
+  });
+
+  const command = (line: string) => call("computer_run_command", { computer: "werkstatt", command: line });
+  const linked = (answer: (line: string) => string): Stub =>
+    ({ name: "computer_run_command", run: (args) => ({ success: true, output: answer(String(args["command"])) }) });
+  /** Runs it with a person who says yes to every card, and counts the cards. */
+  const withPerson = async (stubs: Stub[]) => {
+    const cards: string[] = [];
+    const run = await runAgent(stubs, { approvalCallback: async (tool) => { cards.push(tool); return true; } });
+    return { ...run, cards: cards.filter((tool) => tool === "computer_run_command").length };
+  };
+
+  it("C1: the person is asked for it three times, the 4th is refused before the card, and the run ends", async () => {
+    scriptModel([], () => [command("apt list --upgradable | wc -l")]);
+    const { result, executed, cards } = await withPerson([linked(() => "2")]);
+    expect(executed).toHaveLength(3);
+    expect(cards).toBe(3);
+    expect(refusals().map((row) => row.data["repeats"])).toEqual([4, 5]);
+    expect(loopStops()).toHaveLength(1);
+    expect(result.loopEnforced).toMatchObject({ tool: "computer_run_command", via: "refuse", endedRun: true });
+    const told = completeMock.mock.calls.flatMap((args) => args[0] as Message[]).map((message) => String(message.content));
+    expect(told.find((text) => text.startsWith("Refused: 'computer_run_command'")))
+      .toMatch(/until another call changes something or brings back something new\. It returned the same result 3 times with nothing new in between/);
+  });
+
+  it("C2: two commands taking turns that bring nothing new are stopped as well", async () => {
+    let turn = 0;
+    scriptModel([], () => [command(turn++ % 2 === 0 ? "uptime -p" : "who")]);
+    const { executed } = await withPerson([linked((line) => `answer to ${line}`)]);
+    // The first "who" was new when the second "uptime -p" came, so one of the two gets a look more.
+    expect(executed).toHaveLength(7);
+    expect(loopStops()).toHaveLength(1);
+  });
+
+  it("C3: a changed answer starts the count again: a service that is watched while it starts", async () => {
+    const states = ["activating", "activating", "active"];
+    scriptModel([], () => [command("systemctl is-active druckdienst")]);
+    const { executed } = await withPerson([linked(() => (states.length > 1 ? states.shift()! : states[0]!))]);
+    // The third look brought "active", and the two after it the same again.
+    expect(executed).toHaveLength(5);
+  });
+
+  it("C4: the same look goes out after each click, though every click is reported in the same words", async () => {
+    const look = () => [command("cat notiz.txt")];
+    const script = [1, 2, 3, 4, 5].flatMap(() => [look(), [call("computer_click", { x: 40, y: 12 })]]);
+    scriptModel(script, look);
+    const { executed } = await withPerson([linked(() => "Einkauf"), { name: "computer_click", run: () => ({ success: true, output: "Clicked." }) }]);
+    expect(executed.filter((entry) => entry.tool === "computer_run_command")).toHaveLength(5 + 3);
     expect(loopStops()).toHaveLength(1);
   });
 });

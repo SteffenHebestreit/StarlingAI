@@ -2306,8 +2306,9 @@ export const ConfigSchema = z.object({
        *    conversation, is refused instead of replayed; an iteration of refusals is a blocked one, so the
        *    existing two-in-a-row stop ends the run with its synthesis (progress-verifier.ts
        *    classifyCallReplay); a web tool's call that names its page by address and a read of a
-       *    mailbox, a calendar or an address book, which no cache answers, are refused the same way
-       *    when the same text came back every time and nothing new came back since the last one
+       *    mailbox, a calendar or an address book or a command on a linked computer, which no cache
+       *    answers, are refused the same way when the same text came back every time and nothing new
+       *    came back since the last one
        *    (callNamesAnAddress, live-service-reads.ts);
        *  - the progress supervisor counts NEW results rather than successful calls (a web page by
        *    its text, not the browser's log lines), and a

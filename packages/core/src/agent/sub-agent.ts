@@ -198,7 +198,7 @@ import {
   UNFINISHED_STUB_MARKER,
 } from "./sub-agent-prompt-guidance.js";
 import { answerStaleAfterFileChange, toolOfCacheKey, UNREPORTED_FILE_CHANGE_TOOLS } from "./unreported-file-changes.js";
-import { LIVE_SERVICE_READS, RETRIED_SERVICE_CALLS } from "./live-service-reads.js";
+import { countedByAnswer, LIVE_SERVICE_READS, newLookAfter, RETRIED_SERVICE_CALLS } from "./live-service-reads.js";
 import { containedWorkspaceRealPath, generatedZoneRel, resolveWorkspaceWritePath } from "../tools/workspace-path.js";
 import { buildArtifactTextPreview } from "../tools/artifact-preview.js";
 import { checkBuiltPage } from "../tools/page-check.js";
@@ -4865,8 +4865,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // callNamesAnAddress), which no cache answers: per (tool, exact args), identical calls since the
     // last write that brought back the same page text, that text and the raw answer, the messages
     // that carried it, and novelToolOutcomes when it last came back. Cleared with the map above.
-    // The reads of a mailbox, a calendar or an address book (LIVE_SERVICE_READS) are counted here
-    // too, by the text of their answer, and forgotten after a call that may have changed it.
+    // The reads of a mailbox, a calendar or an address book and the commands on a linked computer
+    // (countedByAnswer) are counted here too, by the text of their answer, and forgotten after a call
+    // that may have changed it.
     const pageRepeatsSinceWrite = new Map<string, { calls: number; page: string; raw: string; answers: LLMMessage[]; novelAt: number }>();
     let loopEnforced: SubAgentLoopEnforced | undefined;
     // One tail hint on the run's first refusal, delivered with the next iteration's nudges.
@@ -8502,7 +8503,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // mutating state (browser session, swarm state, mail send, etc).
         const argsSig = JSON.stringify(tc.arguments);
         const idemKey = `${tc.name}::${argsSig}`;
-        const liveRead = LIVE_SERVICE_READS.has(tc.name);
+        const byAnswer = countedByAnswer(tc.name);
         // DETECT for every tool; RETURN a cached result only for idempotent ones. The
         // restriction below is right as a CACHING rule — never short-circuit a deliberate
         // re-poll of mutating state — and wrong as a DETECTION rule, which is why a
@@ -8525,12 +8526,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // is a blocked one that the two-in-a-row stop below ends. The wire list is not touched.
         const loopBrakeEntry = loopBrakeEnabled ? replaysSinceWrite.get(idemKey) : undefined;
         // The refusal both brakes give (a cached repeat, a page loaded again by its address): the
-        // call did not run, its answer `answered` times since the last write is still above. A read of
-        // a mailbox, a calendar or an address book does not wait for a file, so it is told what does
-        // let it run again.
+        // call did not run, its answer `answered` times since the last write is still above. What is
+        // counted by its answer does not wait for a file, so it is told what does let it run again.
         const refuseRepeat = (answered: number, repeats: number, page: boolean): void => {
-          const until = liveRead ? "another call changes something or brings back something new" : "a file changes";
-          const span = liveRead ? "with nothing new in between" : "since the last file change";
+          const until = byAnswer ? "another call changes something or brings back something new" : "a file changes";
+          const span = byAnswer ? "with nothing new in between" : "since the last file change";
           const refusal = `Refused: '${tc.name}' with these exact arguments is withdrawn until ${until}. `
             + `It returned the same result ${answered} times ${span}, and that answer is still above, `
             + "unchanged. Calling it again with the same arguments will be refused again. Work from that answer: change "
@@ -8664,8 +8664,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           continue;
         }
 
-        // A page loaded again by its address (progress-verifier.ts callNamesAnAddress), or a
-        // mailbox, a calendar or an address book read again: no cache answered it above, so it would
+        // A page loaded again by its address (progress-verifier.ts callNamesAnAddress), or a call
+        // counted by its answer sent again (countedByAnswer): no cache answered it above, so it would
         // run. Refused like a cached repeat when every identical call since the last write brought
         // back the same text, nothing new came back since the last one, and that answer is still in
         // front of the model — whole, as it came back or as the digest's page text (an answer the
@@ -8681,7 +8681,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           });
           if (decision.action === "refuse") {
             pageEntry.calls = decision.identicalAfter;
-            refuseRepeat(pageEntry.answers.length, decision.identicalAfter, !liveRead);
+            refuseRepeat(pageEntry.answers.length, decision.identicalAfter, !byAnswer);
             continue;
           }
           // Taken away, or something new came back since: this load is a re-read, and the count
@@ -9438,13 +9438,14 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             if (answerStaleAfterFileChange(toolOfCacheKey(key), tc.name)) successSinceWrite.delete(key);
           }
         }
-        // A call that may have changed a mailbox, a calendar or an address book does to their reads what
-        // a file change does to the answers above: the next look is a new one. Whether it succeeded or
+        // A call that may have changed a mailbox, a calendar, an address book or a linked computer does to
+        // what is counted by its answer what a file change does to the answers above: the next look is a
+        // new one. Whether it succeeded or
         // not, for a batch that failed may have moved half its mails. And told by the tool, not by a new
         // answer: every mail moved into one folder is reported in the same words.
         if (getToolTier(tc.name).tier !== ToolTier.ZERO_READ_ONLY) {
           for (const key of [...pageRepeatsSinceWrite.keys()]) {
-            if (LIVE_SERVICE_READS.has(toolOfCacheKey(key))) pageRepeatsSinceWrite.delete(key);
+            if (newLookAfter(toolOfCacheKey(key), tc.name)) pageRepeatsSinceWrite.delete(key);
           }
         }
 
@@ -9481,9 +9482,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // A page that came back by its address: one more identical call when it is the same page
         // text (an entry still here had nothing new come back since its last one: the check above
         // drops it otherwise), else the count starts again. A failed load counts for nothing.
-        // A mailbox, a calendar or an address book the same, by the whole answer.
-        if (loopBrakeEnabled && result.success && (liveRead || (isWebReachingToolName(tc.name) && callNamesAnAddress(tc.arguments)))) {
-          const page = liveRead ? resultContent : readableBrowserAnswer(resultContent);
+        // What is counted by its answer the same, by the whole of it.
+        if (loopBrakeEnabled && result.success && (byAnswer || (isWebReachingToolName(tc.name) && callNamesAnAddress(tc.arguments)))) {
+          const page = byAnswer ? resultContent : readableBrowserAnswer(resultContent);
           const prior = pageRepeatsSinceWrite.get(idemKey);
           if (prior && prior.page === page) {
             prior.calls += 1;

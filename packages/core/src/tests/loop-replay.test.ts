@@ -120,6 +120,21 @@ describe("loops:replay — the refusal rule over audit rows", () => {
     expect(refusalOf("moves", (i) => [search, move(i)])).toMatchObject({ firstAt: null, refusals: 0 });
   });
 
+  it("counts a command on a linked computer the same, and only the screen makes its next look a new one", () => {
+    const refusalOf = (id: string, rows: (i: number) => Parameters<typeof iteration>[2]) => {
+      const s = `sub:turn-n:computer_use_agent:${id}`;
+      const body = Array.from({ length: 6 }, (_, i) => iteration(s, 10 + i * 5, rows(i))).flat();
+      return replayLoopBrake(run(s, body, 60, "partial")).runs[0]!.refusal;
+    };
+    const command = (line: string) => ({ tool: "computer_run_command", args: { computer: "werkstatt", command: line }, preview: `answer to ${line}` });
+    expect(refusalOf("same", () => [command("who")])).toMatchObject({ firstAt: { call: 4, tool: "computer_run_command" }, stopAt: { call: 5 } });
+    // Two in one response, six times over: the 8th call is the 4th "uptime -p". The first of them was still
+    // new after the first "who", whose count therefore begins with its second.
+    expect(refusalOf("turns", () => [command("who"), command("uptime -p")])).toMatchObject({ firstAt: { call: 8 } });
+    const click = { tool: "computer_click", args: { x: 40, y: 12 }, preview: "Clicked." };
+    expect(refusalOf("clicks", () => [command("cat notiz.txt"), click])).toMatchObject({ firstAt: null, refusals: 0 });
+  });
+
   it("answers no failed call to the mail service from memory, as the loop does not", () => {
     // Beside each failing call a new one, so that no iteration is blocked and the count alone decides.
     const firstRefusal = (tool: string) => {
