@@ -25,6 +25,12 @@ it("shows a command as the text that runs, with its own lines, in the order it c
   expect(read("./ApprovalArgs.vue")).toMatch(/list \{[^}]*grid-template-columns: fit-content\(40%\) minmax\(0, 1fr\);[\s\S]*dt \{[^}]*overflow-wrap: anywhere;/);
 });
 
+it("writes out what turns a text around, in a name, a value and inside a list", async () => {
+  expect(named(await draw({ "fi\u202Ele": "invoice\u202Egnp.exe", steps: ["a\u200Bb"] }))).toEqual([
+    ["fi⟨U+202E⟩le", "invoice⟨U+202E⟩gnp.exe"], ["steps", "[\n  \"a⟨U+200B⟩b\"\n]"],
+  ]);
+});
+
 it("says so when a call has none", async () => {
   expect(await draw({}, "de")).toContain("Keine Angaben");
   expect(await draw({})).toContain("No arguments");

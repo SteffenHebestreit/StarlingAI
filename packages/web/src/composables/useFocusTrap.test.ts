@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { focusTrapTarget } from "./useFocusTrap";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { effectScope, ref } from "vue";
+import { dialogOpen, focusTrapTarget, nextPlaceTarget, useFocusTrap } from "./useFocusTrap";
 
 // Stops stand in for elements: their number is their place in the document.
 const stops = [10, 20, 30];
@@ -55,5 +56,91 @@ describe("focusTrapTarget", () => {
       expect(focusTrapTarget(stops, 0, false, from(0))).toBeNull();
       expect(focusTrapTarget(stops, 0, true, from(0))).toBe(30);
     });
+  });
+});
+
+describe("nextPlaceTarget", () => {
+  // The dialog, and two cards in front of it that ask something.
+  const places = [stops, [40, 50], [60]];
+
+  it("goes from the end of one place into the next, and round, both ways", () => {
+    expect([nextPlaceTarget(places, 0, 30, false), nextPlaceTarget(places, 1, 50, false), nextPlaceTarget(places, 2, 60, false)]).toEqual([40, 60, 10]);
+    expect([nextPlaceTarget(places, 0, 10, true), nextPlaceTarget(places, 2, 60, true), nextPlaceTarget(places, 1, 40, true)]).toEqual([60, 50, 30]);
+  });
+
+  it("leaves the steps inside one to the browser, also from a spot that is no stop", () => {
+    expect([nextPlaceTarget(places, 0, 10, false), nextPlaceTarget(places, 1, 40, false), nextPlaceTarget(places, 1, 50, true)]).toEqual([null, null, null]);
+    expect(nextPlaceTarget(places, 1, 45, false, (stop) => stop > 45)).toBeNull();
+    expect(nextPlaceTarget(places, 1, 55, false, (stop) => stop > 55)).toBe(60);
+  });
+
+  it("goes into the dialog from anywhere else", () => {
+    expect([nextPlaceTarget(places, -1, null, false), nextPlaceTarget(places, -1, 99, true)]).toEqual([10, 30]);
+  });
+
+  it("is the dialog's own round where nothing lies in front of it", () => {
+    expect([nextPlaceTarget([stops], 0, 30, false), nextPlaceTarget([stops], 0, 10, true), nextPlaceTarget([[10]], 0, 10, false), nextPlaceTarget([], -1, null, false)]).toEqual([10, 30, 10, null]);
+  });
+});
+
+/** Stands in for an element: what lies in it, and where it stands on the screen and in the document. */
+class Spot {
+  isConnected = true;
+  constructor(readonly place: number, readonly inside: Spot[] = []) {}
+  getClientRects = () => [{}];
+  getAttribute = () => null;
+  matches = () => false;
+  closest = () => null;
+  contains = (other: unknown) => other === this || this.inside.includes(other as Spot);
+  querySelectorAll = () => this.inside;
+  compareDocumentPosition = (other: Spot) => (other.place > this.place ? 4 : 2);
+  getBoundingClientRect = () => ({ left: this.place - 2, top: 0, width: 4, height: 0 });
+  focus = () => { page.activeElement = this; };
+}
+const page = { activeElement: null as Spot | null, cards: [] as Spot[], covered: [] as Spot[] };
+
+describe("useFocusTrap", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("goes round through the dialog and what lies in front of it and asks, and leaves out a card that lies behind it", () => {
+    let press = (_event: unknown): void => {};
+    vi.stubGlobal("window", { addEventListener: (_type: string, listener: typeof press) => { press = listener; }, removeEventListener: () => { press = () => {}; } });
+    vi.stubGlobal("HTMLElement", Spot);
+    vi.stubGlobal("HTMLInputElement", class {});
+    vi.stubGlobal("Node", { DOCUMENT_POSITION_FOLLOWING: 4 });
+    vi.stubGlobal("getComputedStyle", () => ({ visibility: "visible" }));
+    const [close, save, approve, deny] = [new Spot(1), new Spot(2), new Spot(11), new Spot(12)];
+    const [dialog, card] = [new Spot(0, [close, save]), new Spot(10, [approve, deny])];
+    Object.assign(page, { activeElement: close, cards: [card], covered: [] });
+    vi.stubGlobal("document", {
+      get activeElement() { return page.activeElement; },
+      querySelectorAll: (what: string) => (what.includes("[data-asks]") && what.includes("[role='alertdialog']:not([aria-modal='true'])") ? page.cards : []),
+      elementFromPoint: (x: number) => (page.covered.some(({ place }) => place === x) ? dialog : page.cards.find(({ place }) => place === x) ?? dialog),
+    });
+    /** Tab, so often: where it goes each time. The browser takes the steps in between. */
+    const order = [close, save, approve, deny];
+    const tab = (times: number, shiftKey = false) => Array.from({ length: times }, () => {
+      const preventDefault = vi.fn();
+      const from = order.indexOf(page.activeElement!);
+      press({ key: "Tab", shiftKey, preventDefault });
+      if (preventDefault.mock.calls.length === 0) page.activeElement = order[from + (shiftKey ? -1 : 1)]!;
+      return page.activeElement;
+    });
+    const scope = effectScope();
+    const element = ref<unknown>(null);
+    scope.run(() => useFocusTrap(element as never));
+    expect(dialogOpen.value).toBe(false);
+    scope.stop();
+
+    const opened = effectScope();
+    opened.run(() => useFocusTrap(dialog as never));
+    expect(dialogOpen.value).toBe(true);
+    expect(tab(4)).toEqual([save, approve, deny, close]);
+    expect(tab(4, true)).toEqual([deny, approve, save, close]);
+    // Behind the dialog it cannot be read, let alone answered.
+    page.covered = [card];
+    expect(tab(3)).toEqual([save, close, save]);
+    opened.stop();
+    expect(dialogOpen.value).toBe(false);
   });
 });

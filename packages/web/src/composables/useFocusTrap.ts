@@ -11,8 +11,11 @@
  * dialog's own business. Traps stack like the overlays of useEscapeToClose — the dialog opened
  * last has the keyboard, so a question asked over a form keeps Tab in the question. A Tab some
  * other handler already took (the command palette, the composer's command popup) is left alone.
+ *
+ * What asks for an answer by itself can lie in front of the dialog (style.css, "Stacking order"):
+ * Tab goes from the dialog's end into it, and from there back.
  */
-import { onScopeDispose, toValue, watch, type MaybeRefOrGetter } from "vue";
+import { computed, onScopeDispose, ref, toValue, watch, type MaybeRefOrGetter } from "vue";
 
 /**
  * Where Tab goes from `active`, given the dialog's tab stops in document order — or null to let
@@ -42,6 +45,23 @@ export function focusTrapTarget<T>(
     if (stopThatWay) return null;
   }
   return backwards ? last : first;
+}
+
+/**
+ * The same over several places, each with its tab stops: at the end of one the next begins. `at` is
+ * the place `active` lies in, -1 for none of them: then it goes into the first.
+ */
+export function nextPlaceTarget<T>(
+  places: ReadonlyArray<readonly T[]>,
+  at: number,
+  active: T | null | undefined,
+  backwards: boolean,
+  liesBefore?: (stop: T) => boolean,
+): T | null {
+  const here = places[at];
+  if (here && focusTrapTarget(here, active, backwards, liesBefore) === null) return null;
+  const to = here ? places[(at + (backwards ? -1 : 1) + places.length) % places.length] : places[0];
+  return (backwards ? to?.at(-1) : to?.[0]) ?? null;
 }
 
 // Everything Tab can stop at by itself, and anything given a tabindex. Wider rather than
@@ -80,7 +100,11 @@ interface Trap {
 
 /** The active traps, in the order they became active: the last one has the keyboard. */
 const traps: Trap[] = [];
+const openDialogs = ref(0);
 let listening = false;
+
+/** Whether a dialog covers the page. */
+export const dialogOpen = computed(() => openDialogs.value > 0);
 
 function topContainer(): HTMLElement | null {
   for (let index = traps.length - 1; index >= 0; index -= 1) {
@@ -88,6 +112,14 @@ function topContainer(): HTMLElement | null {
     if (element?.isConnected) return element;
   }
   return null;
+}
+
+/** What asks for an answer by itself (an approval, a question, a request in the dock) and lies in front of `dialog`. */
+function askedInFront(dialog: HTMLElement): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>("[role='alertdialog']:not([aria-modal='true']), [data-asks]")].filter((card) => {
+    const { left, top, width, height } = card.getBoundingClientRect();
+    return !dialog.contains(card) && card.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  });
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -98,22 +130,25 @@ function onKeydown(event: KeyboardEvent): void {
   if (!container) return;
 
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const inside = active !== null && container.contains(active);
+  const places = [container, ...askedInFront(container)]
+    .map((element) => ({ element, stops: tabStops(element) }))
+    .filter(({ stops }) => stops.length > 0);
+  const at = places.findIndex(({ element }) => element.contains(active));
   // A dialog without a trap may be open above this one — the live browser, where a key belongs
   // to the page being driven. Focus in there is not ours to move.
-  if (active && !inside && active.closest("[aria-modal='true']") && !traps.some((trap) => trap.element?.contains(active))) return;
+  if (active && at < 0 && active.closest("[aria-modal='true']") && !traps.some((trap) => trap.element?.contains(active))) return;
 
-  const stops = tabStops(container);
-  if (stops.length === 0) {
+  if (places.length === 0) {
     // Nothing to stop at: Tab stays where it is rather than leave.
     event.preventDefault();
     return;
   }
-  const target = focusTrapTarget(
-    stops,
-    inside ? active : null,
+  const target = nextPlaceTarget(
+    places.map(({ stops }) => stops),
+    at,
+    active,
     event.shiftKey,
-    inside ? (stop) => Boolean(active.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING) : undefined,
+    active ? (stop) => Boolean(active.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING) : undefined,
   );
   if (!target) return;
   event.preventDefault();
@@ -121,6 +156,7 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 function sync(): void {
+  openDialogs.value = traps.length;
   if (typeof window === "undefined") return;
   if (traps.length > 0 && !listening) {
     window.addEventListener("keydown", onKeydown);

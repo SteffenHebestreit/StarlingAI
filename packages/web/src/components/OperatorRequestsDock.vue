@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import { useOperatorRequestsStore, type PendingApproval, type PendingLongRunning } from "../stores/operatorRequests";
 import { useBrowserStore } from "../stores/browser";
 import { useEscapeToClose } from "../composables/useEscapeToClose";
+import ApprovalArgs from "./ApprovalArgs.vue";
 import BrowserSessionPanel from "./BrowserSessionPanel.vue";
 
 const requests = useOperatorRequestsStore();
@@ -36,15 +37,6 @@ const visible = computed(() =>
   || longRunningCount.value > 0,
 );
 
-// A CAPTCHA handoff is urgent — pop the dock and the live browser open so the
-// operator sees the "your help is needed" prompt without hunting for it.
-watch(assistCount, (n, prev) => {
-  if (n > prev && n > 0) {
-    open.value = true;
-    showBrowser.value = true;
-  }
-});
-
 // A paused long-running run is also urgent — the operator's answer is on the
 // critical path of the sub-agent. Pop the dock open the moment one shows up.
 watch(longRunningCount, (n, prev) => {
@@ -71,26 +63,26 @@ watch(showBrowser, (shown) => {
   }
 });
 useEscapeToClose(() => showBrowser.value, () => { showBrowser.value = false; });
+
+// A CAPTCHA handoff is urgent — pop the dock and the live browser open so the
+// operator sees the "your help is needed" prompt without hunting for it. Also when
+// the dock comes later than the request, on a page that was opened because of it.
+watch(assistCount, (n, prev = 0) => {
+  if (n > prev) {
+    open.value = true;
+    showBrowser.value = true;
+  }
+}, { immediate: true });
+
 // No focus trap here (composables/useFocusTrap.ts), unlike the other dialogs: Tab is a key the
 // page in the remote browser needs — it moves between that page's fields — so it is never taken
 // from the viewer or turned round at this dialog's edge.
-
-function approvalSummary(a: PendingApproval): string {
-  const host = a.args && typeof a.args["hostname"] === "string" ? String(a.args["hostname"]) : "";
-  return host ? `${a.toolName} · ${host}` : a.toolName;
-}
 
 // A routed approval (a tool call whose approval policy names who may grant it) is someone else's
 // request: the approver needs to see who asked and with what, before they answer for it.
 function routedRequester(a: PendingApproval): string {
   const who = a.requester ?? "Unknown requester";
   return a.requesterRole ? `${who} (${a.requesterRole})` : who;
-}
-
-function routedArgs(a: PendingApproval): string {
-  if (!a.args || Object.keys(a.args).length === 0) return "";
-  const text = JSON.stringify(a.args, null, 2);
-  return text.length > 1200 ? `${text.slice(0, 1200)}…` : text;
 }
 
 function formatElapsed(ms: number): string {
@@ -106,7 +98,7 @@ function longRunningSummary(r: PendingLongRunning): string {
 </script>
 
 <template>
-  <div v-if="visible" class="operator-dock">
+  <div v-if="visible" class="operator-dock" :class="{ 'operator-dock--asked': requestCount > 0 }" :data-asks="requestCount > 0 ? '' : undefined">
     <!-- Collapsed pill -->
     <button v-if="!open" type="button" class="dock-pill" :class="{ urgent: assistCount > 0 }" @click="open = true">
       <span class="dock-pill-dot" aria-hidden="true" />
@@ -125,15 +117,15 @@ function longRunningSummary(r: PendingLongRunning): string {
       <!-- Pending approvals -->
       <div v-if="requests.approvals.length" class="dock-section">
         <div class="dock-section-title">Approvals</div>
-        <div v-for="a in requests.approvals" :key="a.id" class="approval-card" :class="{ 'approval-card--routed': a.kind === 'routed' }">
+        <div v-for="a in requests.approvals" :key="a.id" class="approval-card">
           <div class="approval-info">
-            <span class="approval-tool">{{ approvalSummary(a) }}</span>
+            <span class="approval-tool">{{ a.toolName }}</span>
             <span v-if="a.sceneName" class="approval-scene">{{ a.sceneName }}</span>
             <template v-if="a.kind === 'routed'">
               <span class="approval-scene">Requested by {{ routedRequester(a) }}</span>
               <span v-if="a.distinctApprover" class="approval-scene">Needs a second person</span>
-              <pre v-if="routedArgs(a)" class="approval-args">{{ routedArgs(a) }}</pre>
             </template>
+            <ApprovalArgs class="approval-given" :args="a.args ?? {}" language="en" />
             <span v-if="requests.respondError(a.id)" class="approval-error" role="alert">{{ requests.respondError(a.id) }}</span>
           </div>
           <div class="approval-actions">
@@ -220,6 +212,7 @@ function longRunningSummary(r: PendingLongRunning): string {
   font-size: 0.85rem;
   color: rgb(229, 231, 235);
 }
+.operator-dock--asked { z-index: var(--z-asked); }
 
 /* The popover surface over the page's own colour: opaque without a backdrop blur, which would be
    paid on every frame for as long as the dock is up. */
@@ -310,12 +303,16 @@ function longRunningSummary(r: PendingLongRunning): string {
   margin-bottom: 0.4rem;
 }
 
-.approval-card,
+/* What the call would be given stands under the tool, whole, so the buttons go below. */
+.approval-card { display: flex; flex-direction: column; gap: 0.5rem; }
 .browser-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+}
+.approval-card,
+.browser-row {
   padding: 0.5rem 0.6rem;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-xs);
@@ -325,23 +322,19 @@ function longRunningSummary(r: PendingLongRunning): string {
 .approval-info { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
 .approval-tool { font-family: var(--font-mono); font-size: 0.78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .approval-scene { font-size: 0.7rem; color: rgb(156, 163, 175); }
-/* Someone else's request: who asked and with what sit under the tool, so the buttons go below. */
-.approval-card--routed { flex-direction: column; align-items: stretch; }
-.approval-card--routed .approval-actions { justify-content: flex-end; }
-.approval-args {
-  margin: 0.2rem 0 0;
-  max-height: 8rem;
-  overflow: auto;
-  padding: 0.3rem 0.4rem;
+.approval-given {
+  --args-height: 9rem;
+  --args-room: 0.3rem 0.4rem;
+  --args-ground: rgb(var(--app-bg));
+  --args-names: rgb(156, 163, 175);
+  --args-more: rgb(252, 211, 77);
+  margin-top: 0.2rem;
   border-radius: var(--radius-xs);
   background: var(--surface-3);
-  font-family: var(--font-mono);
-  font-size: 0.7rem;
-  white-space: pre-wrap;
-  word-break: break-word;
+  font-size: 0.72rem;
 }
 .approval-error { font-size: 0.72rem; color: rgb(248, 113, 113); }
-.approval-actions { display: flex; gap: 0.3rem; flex-shrink: 0; }
+.approval-actions { display: flex; justify-content: flex-end; gap: 0.3rem; flex-shrink: 0; }
 
 /* The shared button classes give the look; this is the dock's size for them. */
 .dock-btn {
@@ -382,7 +375,7 @@ function longRunningSummary(r: PendingLongRunning): string {
 .browser-modal-overlay {
   position: fixed;
   inset: 0;
-  z-index: var(--z-modal);
+  z-index: var(--z-asked);
   background: rgba(0, 0, 0, 0.6);
   display: flex;
   align-items: center;

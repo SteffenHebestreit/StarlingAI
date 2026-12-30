@@ -483,11 +483,13 @@
       </Transition>
     </Teleport>
 
-    <!-- Human-in-the-loop input request banner -->
+    <!-- Human-in-the-loop input request banner. The chat makes room for it; a dialog that is open while it comes would hide it. -->
+    <Teleport to="body" :disabled="!dialogOpen">
     <Transition name="approval">
       <div v-if="gateway.pendingInputRequest"
            role="alertdialog" aria-live="assertive"
            class="relative z-20 mx-5 mb-2 rounded-2xl overflow-hidden"
+           :class="{ 'question-over-dialog': dialogOpen }"
            style="background: rgba(10,18,30,0.97); border: 1px solid rgba(56,189,248,0.5); box-shadow: 0 0 24px rgba(56,189,248,0.2);">
         <div class="px-5 py-4">
           <div class="flex items-center gap-2 mb-2">
@@ -544,13 +546,14 @@
         </div>
       </div>
     </Transition>
+    </Teleport>
 
+    <!-- It makes room for what the turn waits for, and comes back once that is answered: it lay on the card and hid what was asked. -->
     <Teleport to="body">
     <Transition name="approval">
-      <div v-if="gateway.pendingIntervention"
+      <div v-if="gateway.pendingIntervention && !gateway.pendingApproval && !gateway.pendingInputRequest"
            role="alert" aria-live="assertive"
            class="intervention-banner rounded-2xl overflow-hidden"
-           :style="gateway.pendingApproval ? { bottom: 'calc(max(5.5rem, var(--bay-h, 0px) + 2.5rem) + 11rem)' } : undefined"
            :class="gateway.pendingIntervention.severity === 'error' ? 'border border-red-500/45' : 'border border-amber-500/45'"
            style="background: rgba(18,14,28,0.97); box-shadow: 0 0 24px rgba(245,158,11,0.16);">
         <div class="px-5 py-4">
@@ -1471,7 +1474,7 @@ import { formatCountdown } from "@/composables/userInputs";
 import { stepsFor } from "@/composables/turnSteps";
 import { followFocusedStep, latestTurn } from "@/composables/turnSegments";
 import { useEscapeToClose } from "@/composables/useEscapeToClose";
-import { useFocusTrap } from "@/composables/useFocusTrap";
+import { dialogOpen, useFocusTrap } from "@/composables/useFocusTrap";
 import { confirmAction } from "@/composables/useConfirm";
 import { browserLanguage, chatText } from "@/composables/chatText";
 import { parseJobCommand, submitJobCommand } from "@/composables/jobCommand";
@@ -4117,21 +4120,39 @@ onUnmounted(() => {
 }
 
 .approval-banner {
+  /* above the composer when it is up, above its parked control when it is not */
+  --card-bottom: max(5.5rem, calc(env(safe-area-inset-bottom) + 5rem), calc(var(--bay-h, 0px) + 2.5rem));
   position: fixed;
   left: clamp(1rem, 4vw, 2rem);
   right: clamp(1rem, 4vw, 2rem);
-  /* above the composer when it is up, above its parked control when it is not */
-  bottom: max(5.5rem, calc(env(safe-area-inset-bottom) + 5rem), calc(var(--bay-h, 0px) + 2.5rem));
+  bottom: var(--card-bottom);
+  /* It never grows out of the window: which tool asks stands at its top. The values give way, and scroll. */
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - var(--card-bottom) - 0.5rem);
   /* over the page's round controls, and over a preview that is open while it comes */
   z-index: var(--z-question);
   max-width: 48rem;
   margin: 0 auto;
-  overflow: hidden;
+  overflow: hidden auto;
   border-radius: 1rem;
   border: 1px solid rgba(168, 85, 247, 0.62);
   background: rgba(13, 11, 26, 0.98);
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(236, 72, 153, 0.08), 0 0 34px rgba(168, 85, 247, 0.26);
   padding: 1rem;
+}
+
+/* Just below an approval that waits as well: that one is answered first. */
+.question-over-dialog {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1rem;
+  left: 1.25rem;
+  z-index: calc(var(--z-question) - 1);
+  max-width: 48rem;
+  max-height: calc(100dvh - 2rem);
+  margin: 0 auto;
+  overflow: hidden auto;
 }
 
 .approval-banner__header {
@@ -4191,7 +4212,9 @@ onUnmounted(() => {
   font-size: 0.8rem;
   line-height: 1.45;
   margin-bottom: 0.85rem;
+  min-height: 3.5rem;
 }
+.approval-banner > :not(.approval-banner__args) { flex: none; }
 
 .approval-banner__actions {
   display: flex;
@@ -4214,7 +4237,7 @@ onUnmounted(() => {
 
 @media (max-width: 640px) {
   .approval-banner {
-    bottom: max(4.75rem, calc(env(safe-area-inset-bottom) + 4.5rem));
+    --card-bottom: max(4.75rem, calc(env(safe-area-inset-bottom) + 4.5rem));
     padding: 0.85rem;
   }
 
@@ -4226,6 +4249,10 @@ onUnmounted(() => {
   .approval-banner__button {
     flex: 1 1 8rem;
   }
+}
+/* A phone held sideways, a low window: all of its height, the composer's as well. */
+@media (max-height: 34rem) {
+  .approval-banner { --card-bottom: max(0.5rem, env(safe-area-inset-bottom)); }
 }
 
 .multimodal-action {

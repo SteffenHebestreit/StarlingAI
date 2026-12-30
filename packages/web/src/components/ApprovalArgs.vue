@@ -19,14 +19,14 @@
  * nothing said so. The card of the chat, of the stage and of the figure on the desktop all show it with this.
  */
 import { computed, ref } from "vue";
-import { shownArgs } from "@/composables/approvalArgs";
+import { shownArgs, withHiddenShown } from "@/composables/approvalArgs";
 import { chatText } from "@/composables/chatText";
 import { useMoreBelow } from "@/composables/moreBelow";
 import type { TurnLanguage } from "@/composables/turnText";
 
 const props = defineProps<{ args: Readonly<Record<string, unknown>>; language: TurnLanguage }>();
 const shown = computed(() => Object.entries(shownArgs(props.args, props.language)).map(([name, value]) =>
-  [name, typeof value === "string" ? value : JSON.stringify(value, null, 2)] as const));
+  [withHiddenShown(name), withHiddenShown(typeof value === "string" ? value : JSON.stringify(value, null, 2))] as const));
 const box = ref<HTMLElement | null>(null);
 const end = ref<HTMLElement | null>(null);
 const more = useMoreBelow(box, end);
@@ -34,8 +34,8 @@ const more = useMoreBelow(box, end);
 
 <style scoped>
 /* Each card sets how high the box may get, and what it stands on. */
-.approval-args { position: relative; overflow: hidden; }
-.approval-args__box { max-height: var(--args-height); padding: var(--args-room, 0); overflow: auto; }
+.approval-args { position: relative; display: flex; flex-direction: column; overflow: hidden; }
+.approval-args__box { flex: 0 1 auto; min-height: 0; max-height: var(--args-height); padding: var(--args-room, 0); overflow: auto; }
 /* A name can be as long as whoever made the call likes. It must not take the width from its value. */
 .approval-args__list { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 0.25rem 1rem; margin: 0; }
 .approval-args__list dt { min-width: 6rem; overflow-wrap: anywhere; color: var(--args-names); }

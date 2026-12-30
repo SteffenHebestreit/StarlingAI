@@ -9,6 +9,12 @@ html.cp-clear body::before, html.cp-clear body::after { display: none; }
 .cp-items .st-card__head { margin: 0 -0.85rem; padding: 0 0.85rem 0.65rem; }
 .cp-items .st-card__body { max-height: 15rem; user-select: text; }
 .cp-items .st-ask__args { --args-height: 9rem; user-select: text; }
+/* What is asked keeps its buttons in sight, whatever stands above it, and in a low window too: no bar tells that the list goes on. */
+.cp-items > [role="alertdialog"] { max-height: calc(100dvh - 13rem - 0.6rem - 24px); overflow: hidden auto; }
+.cp-items > [role="alertdialog"]:not([role="alertdialog"] ~ *) { position: sticky; bottom: 0; z-index: 1; }
+.cp-items > [role="alertdialog"] > .st-ask__args { flex-shrink: 1; min-height: 3.5rem; }
+/* And where even that is not enough, over the rest of the card. */
+.cp-items > [role="alertdialog"] > :last-child { position: sticky; bottom: 0; background: var(--st-card); box-shadow: 0 0.85rem var(--st-card); }
 .cp-items .st-card--main.st-card--statement .st-text { font-size: 0.95rem; }
 .cp-items .st-notice { box-shadow: 0 4px 10px #0007; }
 .cp-items .st-notice p { user-select: text; }

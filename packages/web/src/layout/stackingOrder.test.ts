@@ -40,4 +40,21 @@ describe("the stacking order", () => {
     expect(scale.get(place!)).toBeGreaterThan(scale.get("z-modal")!);
     expect(scale.get(place!)).toBeLessThan(scale.get("z-login")!);
   });
+
+  it("brings a question over a dialog that is open, below an approval that waits as well, and lets a hint make room for both", () => {
+    const chat = read("pages/Chat.vue").replaceAll("\r\n", "\n");
+    expect(chat).toMatch(/<Teleport to="body" :disabled="!dialogOpen">\s*<Transition name="approval">\s*<div v-if="gateway\.pendingInputRequest"[^>]*:class="\{ 'question-over-dialog': dialogOpen \}"/);
+    expect(chat).toMatch(/\n\.question-over-dialog \{[^}]*position: fixed;[^}]*z-index: calc\(var\(--z-question\) - 1\);/);
+    expect(scale.get("z-question")! - 1).toBeGreaterThan(scale.get("z-asked")!);
+    expect(chat).toContain("<div v-if=\"gateway.pendingIntervention && !gateway.pendingApproval && !gateway.pendingInputRequest\"");
+  });
+
+  it("puts the dock over an open preview only for as long as something in it asks, and a browser that needs a hand with it", () => {
+    const dock = read("components/OperatorRequestsDock.vue").replaceAll("\r\n", "\n");
+    const places = [...dock.matchAll(/\n\.(operator-dock|operator-dock--asked|browser-modal-overlay) \{[^}]*?z-index: var\(--([\w-]+)\)/g)].map(([, name, place]) => [name, place]);
+    expect(places).toEqual([["operator-dock", "z-dock"], ["operator-dock--asked", "z-asked"], ["browser-modal-overlay", "z-asked"]]);
+    expect(scale.get("z-dock")).toBeLessThan(scale.get("z-modal")!);
+    expect(scale.get("z-asked")).toBeGreaterThan(scale.get("z-modal")!);
+    expect(scale.get("z-asked")).toBeLessThan(scale.get("z-question")!);
+  });
 });

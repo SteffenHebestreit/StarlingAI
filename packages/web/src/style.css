@@ -792,6 +792,8 @@
   --z-popover-catch: 235;
   --z-popover: 240;
   --z-modal: 300;
+  /* A browser that needs a hand, and somebody else's request, come by themselves over what is open. */
+  --z-asked: 302;
   /* What a turn waits for comes by itself as well, and nothing goes on until it is answered. */
   --z-question: 305;
   /* It comes up by itself, over whatever dialog is open. */

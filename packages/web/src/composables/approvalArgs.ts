@@ -13,6 +13,17 @@ const ALLOWS_DE: Readonly<Record<string, string>> = {
     "Bildschirm sehen, bis die Sitzung endet. Bei jedem Klick und jeder Taste wird gefragt, weil jemand anderes in dieses Gespräch geschrieben hat",
 };
 
+/**
+ * Signs that nobody sees and that make a text read as another one than it is: they turn the order of what follows around, go
+ * back to the beginning of the line, or stand between two letters. What belongs to a word or an emoji stays, and so do the
+ * blanks and soft hyphens of an ordinary mail. (The gateway is stricter with a command: core/src/tools/shown-text.ts.)
+ */
+const HIDDEN = /\u{1F3F4}[\u{E0061}-\u{E007A}]+\u{E007F}|(?![\n\t])([\p{Cc}\p{Bidi_Control}\u200B\u2028\u2029\u2060-\u2064\uFEFF\u{E0000}-\u{E007F}])/gu;
+
+/** A text as whoever approves it has to see it: such a sign is written out by its number. */
+export const withHiddenShown = (text: string): string => text.replaceAll("\r\n", "\n")
+  .replace(HIDDEN, (whole, sign?: string) => (sign ? `⟨U+${sign.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩` : whole));
+
 /** An approval's arguments as its card shows them: the call's own, with that one sentence in the reader's language. */
 export function shownArgs(args: Readonly<Record<string, unknown>>, language: TurnLanguage): Record<string, unknown> {
   const german = language === "de" && typeof args["allows"] === "string" ? ALLOWS_DE[args["allows"]] : undefined;

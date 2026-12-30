@@ -232,4 +232,6 @@ async function changeDraft(surface: StageSurface): Promise<void> {
 // ── The whole conversation, in words ────────────────────────────────────────
 const transcriptOpen = ref(false);
 useEscapeToClose(() => transcriptOpen.value, () => { transcriptOpen.value = false; });
+// It lies over the cards, on a phone over all of them: it makes room for each one that comes.
+watch(() => gateway.pendingApproval?.approvalId ?? gateway.pendingInputRequest?.inputId ?? gateway.hasOpenUserInput, (waits) => { if (waits) transcriptOpen.value = false; });
 </script>
