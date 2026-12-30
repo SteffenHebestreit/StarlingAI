@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
+import { desktopBridge } from "@/desktop/bridge";
 
 export type NotificationLevel = "info" | "success" | "warn" | "error";
 
@@ -82,12 +83,16 @@ export const useNotificationStore = defineStore("notifications", () => {
     // It can change while the page is open: the desktop app gives it when its figure is switched off.
     syncPermission();
     if (!supported.value || permission.value !== "granted") return;
+    const id = `${item.source}:${item.id}`;
+    const app = desktopBridge();
+    if (app?.notify) {
+      // Its window can stay in view behind another one, or on a second screen, with nobody looking at it.
+      if (!document.hasFocus()) app.notify({ id, title: item.title, message: item.message });
+      return;
+    }
     if (typeof document !== "undefined" && document.visibilityState === "visible") return;
 
-    const notification = new window.Notification(item.title, {
-      body: item.message,
-      tag: `${item.source}:${item.id}`,
-    });
+    const notification = new window.Notification(item.title, { body: item.message, tag: id });
 
     notification.onclick = () => {
       window.focus();

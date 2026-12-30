@@ -63,6 +63,10 @@ export interface DesktopBridge {
   openSettings(): void;
   /** An answer is waited for on this page: the app's window comes back when it stepped aside for the assistant. */
   needsYou(): void;
+  /** A notice of the system, shown by the app: a click on it brings the app's window, also from the list the system keeps of
+   *  past ones, where a page hears nothing of it any more. One with the same id takes the place of the one before. An older
+   *  app has no such thing. */
+  notify?(notice: { id: string; title: string; message: string }): void;
   /** This page has the microphone open: the app does not listen for its wake word beside it. */
   microphone(open: boolean): void;
   /** The screen is locked, or no longer. */

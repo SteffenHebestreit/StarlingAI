@@ -25,6 +25,40 @@ describe("the system's own notices", () => {
     expect([shown, store.permission]).toEqual([["zwei"], "denied"]);
     store.clear();
   });
+
+  describe("in the desktop app, which shows them itself", () => {
+    const told: unknown[] = [];
+    /** What a push brings, with the app's window as it is: the notices of the app's, and the page's own. */
+    const push = (window: { visible: boolean; inFront: boolean }): unknown[][] => {
+      [told.length, shown.length] = [0, 0];
+      vi.stubGlobal("document", { visibilityState: window.visible ? "visible" : "hidden", hasFocus: () => window.inFront });
+      const store = useNotificationStore();
+      store.pushServerNotification({ id: "job:1", title: "Auftrag fertig", message: "Der Bericht liegt bereit.", level: "success" });
+      store.clear();
+      return [[...told], [...shown]];
+    };
+    const theApps = [[{ id: "server:job:1", title: "Auftrag fertig", message: "Der Bericht liegt bereit." }], []];
+    beforeEach(() => { vi.stubGlobal("starlingDesktop", { notify: (notice: unknown) => told.push(notice) }); });
+
+    it("come unless its window is the one in front, also when that is still in view", () => {
+      allow("granted");
+      expect(push({ visible: true, inFront: true })).toEqual([[], []]);
+      expect(push({ visible: true, inFront: false })).toEqual(theApps);
+      expect(push({ visible: false, inFront: false })).toEqual(theApps);
+    });
+
+    it("do not come while the figure tells the news: the app gives no permission then", () => {
+      allow("denied");
+      expect(push({ visible: false, inFront: false })).toEqual([[], []]);
+    });
+
+    it("are the page's own where the app is too old to show any", () => {
+      vi.stubGlobal("starlingDesktop", {});
+      allow("granted");
+      expect(push({ visible: true, inFront: false })).toEqual([[], []]);
+      expect(push({ visible: false, inFront: false })).toEqual([[], ["Auftrag fertig"]]);
+    });
+  });
 });
 
 describe("notification actions", () => {
