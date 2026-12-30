@@ -198,13 +198,16 @@ describe("what a command has started and nobody ends", () => {
       controller.abort();
       await outcome;
     };
-    const [loud, late, left] = [program(test, Infinity), program(test, 3, "stderr"), program(test)];
-    await stopped(outOfReach(loud), loud.begun);
-    assert.ok(await loud.goes() > 100);
+    const [late, left] = [program(test, 3, "stderr"), program(test)];
+    for (const where of /** @type {const} */ (["stdout", "stderr"])) {
+      const loud = program(test, Infinity, where);
+      await stopped(outOfReach(loud), loud.begun);
+      assert.ok(await loud.goes() > 100, where);
+    }
 
     // No less after its time limit.
     assert.equal((await runCommand({ command: outOfReach(late), timeoutMs: 5_000 })).timedOut, true);
-    const [, inHours] = hours();
+    const [, , inHours] = hours();
     assert.equal(/** @type {any} */ (inHours.result).hasRef(), false, "it keeps nobody from ending");
     inHours.arguments[0]();
     assert.ok(await late.goes() < 3);
@@ -212,7 +215,7 @@ describe("what a command has started and nobody ends", () => {
     // Nothing is left to be heard; and what a command left running on purpose has no end.
     await stopped(either("Start-Sleep 60", "sleep 60"));
     await runCommand({ command: leftRunning(left), timeoutMs });
-    assert.equal(hours().length, 2);
+    assert.equal(hours().length, 3);
     await left.goesOn();
   });
 
