@@ -123,7 +123,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
 import { marked } from "marked";
-import DOMPurify from "dompurify";
+import { cleanMarkup } from "@/composables/cleanMarkup";
 import type { SwarmRunRecord, SwarmState, SwarmTaskState } from "@/stores/gateway";
 
 const props = defineProps<{
@@ -202,8 +202,7 @@ function outputLabel(task: SwarmTaskState): string {
 }
 
 function renderOutput(text: string): string {
-  const html = marked.parse(text, { async: false }) as string;
-  return DOMPurify.sanitize(html);
+  return cleanMarkup(marked.parse(text, { async: false }) as string);
 }
 
 function taskDuration(task: SwarmTaskState): string | null {

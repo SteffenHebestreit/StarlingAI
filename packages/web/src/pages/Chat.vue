@@ -1457,6 +1457,7 @@ import {
   type ControlId,
 } from "@/composables/orbControls";
 import { turnLanguage } from "@/composables/turnText";
+import { cleanMarkup } from "@/composables/cleanMarkup";
 import { detectLanguage } from "@/speech/speechText";
 import UserInputCard from "@/components/input/UserInputCard.vue";
 import ImageSettingsModal from "@/components/input/ImageSettingsModal.vue";
@@ -3864,7 +3865,7 @@ async function exportPDF(): Promise<void> {
       const roleClass = msg.role === "user" ? "role-user" : msg.role === "system" ? "role-system" : "role-ai";
       const time = new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       const bodyHtml = msg.content
-        ? marked.parse(msg.content, { async: false }) as string
+        ? cleanMarkup(marked.parse(msg.content, { async: false }) as string)
         : "<em>(no content)</em>";
       return `
         <div class="message ${roleClass}">

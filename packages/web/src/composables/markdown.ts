@@ -13,7 +13,6 @@
  * (session transcripts, the swarm panel) have always rendered with them once a chat was open.
  */
 import { marked, type Tokens } from "marked";
-import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import css from "highlight.js/lib/languages/css";
@@ -33,6 +32,7 @@ import sql from "highlight.js/lib/languages/sql";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
+import { cleanMarkup } from "./cleanMarkup";
 import { renderInlineImage } from "./inlineImages";
 
 // ── highlight.js: register only the languages we expect to see in chat to keep
@@ -81,13 +81,18 @@ function highlightCode(code: string, lang: string): string {
     .replace(/>/g, "&gt;");
 }
 
+/** A picture that brings a `<style>`: inside an image of its own that counts for the picture alone. */
+function svgAsImage(svg: string): string | null {
+  const picture = new DOMParser().parseFromString(svg, "text/html").querySelector("svg");
+  return picture && `<img alt="SVG preview" src="data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(picture))}">`;
+}
+
 function sanitizeSvgMarkup(raw: string): string | null {
   const normalized = raw.replace(/^\uFEFF/, "").replace(/^<\?xml[^>]*>\s*/i, "").trim();
   const match = normalized.match(/<svg[\s\S]*?<\/svg>/i);
   if (!match) return null;
-  const sanitized = DOMPurify.sanitize(match[0], {
-    USE_PROFILES: { html: true, svg: true, svgFilters: true },
-  }).trim();
+  if (/<style[\s>]/i.test(match[0])) return svgAsImage(match[0]);
+  const sanitized = cleanMarkup(match[0]).trim();
   return /<svg[\s\S]*?<\/svg>/i.test(sanitized) ? sanitized : null;
 }
 
@@ -150,10 +155,7 @@ marked.use({
 // gfm=true:    GitHub-flavored extras (tables, autolinks, ~~strikethrough~~)
 //   that match the conventions assistant messages already use.
 export function renderMarkdown(raw: string): string {
-  const html = marked.parse(raw, { async: false, breaks: true, gfm: true }) as string;
-  return DOMPurify.sanitize(html, {
-    USE_PROFILES: { html: true, svg: true, svgFilters: true },
-  });
+  return cleanMarkup(marked.parse(raw, { async: false, breaks: true, gfm: true }) as string);
 }
 
 /**

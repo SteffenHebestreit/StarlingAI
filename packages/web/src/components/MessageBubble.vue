@@ -2006,11 +2006,12 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid rgba(168, 85, 247, 0.14);
   overflow: auto;
 }
-.prose-content :deep(.code-block__svg-preview svg) {
+.prose-content :deep(.code-block__svg-preview :is(svg, img)) {
   display: block;
   max-width: min(100%, 26rem);
   height: auto;
   max-height: 24rem;
+  border-radius: 0;
 }
 .prose-content :deep(.code-block--svg[data-svg-mode='preview'] pre[data-svg-panel='code']) {
   display: none;

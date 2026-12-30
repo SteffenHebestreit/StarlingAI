@@ -409,6 +409,8 @@ A page or a site out of the workspace is shown in a frame with `sandbox="allow-s
 - Another host the page loads something from is told the dashboard's host and not the address (`Referrer-Policy: strict-origin`).
 - The web server's access log holds neither such a key nor what follows the `?` of an address, where a sign-in can stand. Its error log names the whole request when the gateway cannot be reached.
 
+An answer in the chat has no frame. It stands in the dashboard itself, as Markdown that is cleaned first (`packages/web/src/composables/cleanMarkup.ts`). A `<style>` in it is taken out: it would count for the whole page, and could hide the card that asks for an approval or lay the card's button over everything. `popover` and `commandfor` are taken out too, because what they open lies above that card. Classes and styles on an element stay; they do not reach it. A drawing that brings a `<style>` is shown as a picture. The pages to print of a conversation are cleaned in the same way. The stage and the figure let in less still (`packages/web/src/stage/answerMarkup.ts`).
+
 ---
 
 ## Dashboard Proxy: No Request Data on Disk

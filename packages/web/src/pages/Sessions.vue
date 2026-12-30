@@ -212,6 +212,7 @@ import { marked } from "marked";
 import { useRoute, useRouter } from "vue-router";
 import SwarmStatusPanel from "@/components/SwarmStatusPanel.vue";
 import { sanitizeAssistantMessageContent, useGatewayStore, type GatewaySessionTranscript, type GatewaySessionTranscriptMessage, type SwarmRunRecord } from "@/stores/gateway";
+import { cleanMarkup } from "@/composables/cleanMarkup";
 import { writeClipboard } from "@/composables/clipboard";
 import { formatDateTime, isoTimestamp } from "@/composables/formatDate";
 import { noMatchLine, useListWindow } from "@/composables/listWindow";
@@ -643,7 +644,7 @@ async function exportTranscriptPDF(): Promise<void> {
     const roleClass = `role-${message.role}`;
     const time = new Date(message.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const bodyHtml = message.content
-      ? marked.parse(message.content, { async: false }) as string
+      ? cleanMarkup(marked.parse(message.content, { async: false }) as string)
       : "<em>(no text content)</em>";
     const toolHtml = message.toolCalls?.map((toolCall) => `
       <div class="tool-call">
