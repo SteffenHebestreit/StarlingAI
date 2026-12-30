@@ -112,10 +112,16 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   const besideWindow = computed(() => isHere(reasons.value.filter(({ inWindow }) => !inWindow), putAway, now.value));
   const shown = computed(() => sight.value === "shown");
 
+  /** What they called it for is done in another way, or no more. */
+  function forgetCall(): void {
+    // Until somebody fetches what was said since, the app does not listen for the word.
+    if (calledFor.value?.word !== undefined) void bridge?.heard();
+    calledFor.value = undefined;
+  }
   /** They use it. */
   function touch(): void {
     touchedAt.value = Date.now();
-    calledFor.value = undefined;
+    forgetCall();
     noteSeen();
   }
   let pointerAt: { screenX: number; screenY: number } | undefined;
@@ -132,7 +138,8 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     // Nor does it come back to say how far the turn is.
     putAway.add(`voice:${turns.value}`);
     voice.quietTurn();
-    [touchedAt.value, typedAt.value, talkedAt.value, over.value, calledFor.value] = [0, 0, 0, false, undefined];
+    forgetCall();
+    [touchedAt.value, typedAt.value, talkedAt.value, over.value] = [0, 0, 0, false];
   }
   watch(draft, () => { typedAt.value = Date.now(); });
   // What it says of its work meanwhile asks for no answer, and is no phase of the talk: it does not keep the microphone open.
@@ -163,8 +170,8 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
   // ── Called ──────────────────────────────────────────────────────────────────
   /** By hand, or by the wake word. */
   function call({ word }: { word?: string } = {}): void {
-    // They have not waited for the talk they called for. Until somebody fetches what was said since, the word is not listened for.
-    if (word === undefined && calledFor.value?.word !== undefined) void bridge?.heard();
+    // By hand, they have not waited for the talk they called for.
+    if (word === undefined) forgetCall();
     const away = [...putAway];
     putAway.clear();
     if (!goesOn.value && gateway.currentSessionId) gateway.leaveSession();
@@ -201,11 +208,14 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     } else if (word !== undefined && inSight.value && gateway.connected && canTalk.value) {
       calledFor.value = undefined;
       await voice.answerCall({ word, sound: () => bridge!.heard(), inVain: ({ cannotHear }) => {
+        // Without a microphone nobody has fetched what was said since.
+        void bridge?.heard();
         // It goes again when nobody was there who called, unless somebody has clicked on it meanwhile.
-        if (touchedAt.value > at) return;
+        const used = touchedAt.value > at;
         // That it cannot hear them is still to be read.
-        touchedAt.value = cannotHear ? Date.now() : 0;
-        sendAway();
+        if (cannotHear) touchedAt.value = Date.now();
+        else if (!used) touchedAt.value = 0;
+        if (!used) sendAway();
       } });
     }
   });

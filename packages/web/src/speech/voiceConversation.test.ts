@@ -124,7 +124,7 @@ function setup(options: Setup = {}) {
     quietTurn: () => { log.push("quietTurn"); },
     signal: (kind, detail) => { log.push(`signal ${kind}${detail ? ` ${detail}` : ""}`); },
     calledClearly: () => state.calledClearly,
-    nobodyCame: (why) => { log.push(why?.noService ? "nobody can be understood" : "nobody came"); conversation.stop(); },
+    nobodyCame: ({ noService }) => { log.push(noService ? "nobody can be understood" : "nobody came"); conversation.stop(); },
     onPhase: (phase) => { phases.push(phase); },
     now: () => state.now,
   };
@@ -1422,8 +1422,16 @@ describe("starting and ending", () => {
     permission.resolve();
     expect(await first).toBe(false);
     expect(t.state.closed).toBe(true);
+    // Refused only then, it is nothing they have to be told of, and not of the talk that has begun since.
+    const refusal = deferred<void>();
+    t.ports.openMicrophone = (events) => ({ ...open(events), open: () => refusal.promise });
+    const called = t.conversation.start("Hey Starling");
+    t.conversation.stop();
     t.ports.openMicrophone = open;
     expect(await t.conversation.start()).toBe(true);
+    refusal.reject(new Error("Permission denied"));
+    expect(await called).toBe(false);
+    expect(t.conversation.active).toBe(true);
   });
 
   it("rejects without a microphone, and can be started again", async () => {
@@ -1446,6 +1454,19 @@ describe("starting and ending", () => {
     expect(t.log.filter((entry) => /^(?:submit|add) /.test(entry))).toEqual([]);
     expect(t.state.closed).toBe(true);
     expect(t.conversation.phase).toBe("off");
+  });
+
+  it.each([
+    ["ended", (t: ReturnType<typeof setup>) => t.conversation.stop()],
+    ["gone over to another chat", (t: ReturnType<typeof setup>) => t.conversation.changeChat()],
+  ])("does not even have understood what still waited for that when it has %s", async (_how, end) => {
+    const t = setup({ transcripts: { eins: new Promise<Transcript>(() => undefined) } });
+    await t.conversation.start();
+    await t.say("eins");
+    await t.say("zwei");
+    end(t);
+    await t.settle();
+    expect(t.transcribed).toEqual(["eins"]);
   });
 });
 
@@ -1678,45 +1699,78 @@ describe("called by its wake word", () => {
     expect(t.log.at(-1)).toBe("nobody came");
   });
 
-  it("lets them say it once more when it was lost, and does not listen on where nothing is understood", async () => {
-    const broken = new Error("no speech service");
-    const t = await calledTalk({ transcripts: { eins: broken, zwei: broken, drei: broken, noise: { text: "[Musik]" } }, called: ["backchannel"] });
+  const BROKEN = new Error("no speech service");
+
+  it("gives them their time once more when what they said was lost, and only once", async () => {
+    const t = await calledTalk({ transcripts: { eins: BROKEN, zwei: BROKEN } });
     await t.pass(CALL_MS - 1_000);
     await t.say("eins");
-    await t.pass(CALL_MS - 500);
-    expect(t.state.closed).toBe(false);
-    // One that was understood in between, whatever it was, and the service is there.
-    await t.say("noise");
+    await t.pass(CALL_MS - 1_000);
     await t.say("zwei");
-    await t.pass(CALL_MS - 500);
-    expect([t.state.closed, t.log.filter((line) => line !== "signal heard")]).toEqual([false, ["signal failed no speech service", "signal failed no speech service"]]);
-    // Nor is it there again because something was read to them since.
+    await t.pass(500);
+    expect(t.state.closed).toBe(false);
+    await t.pass(500);
+    expect(t.log.filter((line) => line !== "signal heard")).toEqual(["signal failed no speech service", "signal failed no speech service", "nobody can be understood"]);
+  });
+
+  it("hears them to the end, and does what they say, however much was lost before", async () => {
+    const second = deferred<Transcript>();
+    const t = await calledTalk({ transcripts: { eins: BROKEN, zwei: second.promise } });
+    // In one go: nobody knows yet that the first one is lost.
+    await t.say("eins");
+    await t.say("zwei");
+    t.events().onSpeechStart();
+    second.reject(BROKEN);
+    await t.pass(500);
+    expect([t.state.closed, t.log.at(-1)]).toEqual([false, "signal failed no speech service"]);
+    await t.pass(CALL_MS);
+    await t.end("Wie wird das Wetter?");
+    expect(t.log.at(-1)).toBe("submit Wie wird das Wetter?");
+    // In a talk that has begun nothing that is lost has its time.
+    for (let index = 0; index < 3; index += 1) await t.say("eins");
+    await t.pass(60_000);
+    expect(t.state.closed).toBe(false);
+  });
+
+  it("does not listen on to a television of which it understands only a part", async () => {
+    const t = await calledTalk({ transcripts: { lost: BROKEN }, called: ["backchannel"] });
+    const from = t.state.now;
+    for (let passage = 0; passage < 40 && !t.state.closed; passage += 1) {
+      await t.say(passage % 2 ? "Und nun zum Sport." : "lost");
+      await t.pass(4_000);
+    }
+    expect([t.state.closed, t.state.now - from <= 2 * CALL_MS + 4_000]).toEqual([true, true]);
+  });
+
+  it("ends in time while it tells them of that, and reads them to the end what it has for them", async () => {
+    const t = await calledTalk({ transcripts: { eins: BROKEN, zwei: BROKEN } });
+    await t.say("eins");
     t.state.speaking = "reply";
     t.conversation.sync();
+    await t.pass(CALL_MS + 5_000);
     t.state.speaking = null;
     t.conversation.sync();
-    await t.say("drei");
-    expect([t.state.closed, t.log.at(-1)]).toEqual([true, "nobody can be understood"]);
-    await t.pass(60_000);
+    await t.pass(CALL_MS - 500);
+    await t.say("zwei");
+    expect(t.state.closed).toBe(false);
+    t.state.speaking = "line";
+    await t.pass(500);
     expect(t.log.at(-1)).toBe("nobody can be understood");
   });
 
-  it("waits as long for a service that hangs, and goes on in a talk that has begun, whatever is lost", async () => {
+  it("says when it ends whether the last they said was lost", async () => {
     const hangs = new Promise<Transcript>(() => undefined);
-    const t = await calledTalk({ transcripts: { eins: hangs, kaputt: new Error("no speech service") } });
-    await t.say("eins");
-    await t.pass(20_000);
-    expect([t.state.closed, t.log.at(-1)?.startsWith("signal failed")]).toEqual([false, true]);
-    // Nobody says it again.
-    await t.pass(CALL_MS - 500);
-    expect(t.state.closed).toBe(false);
-    await t.pass(500);
-    expect(t.log.at(-1)).toBe("nobody came");
-    const begun = await calledTalk({ transcripts: { kaputt: new Error("no speech service") } });
-    await begun.say("Wie wird das Wetter?");
-    for (let index = 0; index < 3; index += 1) await begun.say("kaputt");
-    await begun.pass(60_000);
-    expect(begun.state.closed).toBe(false);
+    for (const [then, ends] of [["", "nobody can be understood"], ["noise", "nobody came"], ["Kommst du zum Essen?", "nobody came"], ["hangs", "nobody can be understood"]] as const) {
+      const t = await calledTalk({ transcripts: { hangs, noise: { text: "[Musik]" } }, called: ["backchannel"] });
+      await t.say("hangs");
+      await t.pass(TRANSCRIBE_LIMIT_MS);
+      expect([t.state.closed, t.log.at(-1)?.startsWith("signal failed")]).toEqual([false, true]);
+      if (then) await t.say(then);
+      await t.pass(CALL_MS - 500);
+      expect(t.state.closed).toBe(false);
+      await t.pass(TRANSCRIBE_LIMIT_MS);
+      expect(t.log.at(-1), then).toBe(ends);
+    }
   });
 
   it("has no such time once they have spoken to it, nor when it was called by hand", async () => {

@@ -186,7 +186,8 @@ function start({ settings, log, treatedAsSecure }) {
   const settingsWindow = new SettingsWindow({
     title: say("settingsTitle"),
     onClosed: () => { if (!quitting && !mainWindow.isOpen() && !goesOn()) app.quit(); },
-    onPlace: () => companion.update(),
+    // Closed as the app ends, it leaves its place to nobody.
+    onPlace: () => { if (!quitting) companion.update(); },
     figureAt: () => (figureOn() ? companion.place : undefined),
   });
   const bar = new Bar({ display: () => display.display() });

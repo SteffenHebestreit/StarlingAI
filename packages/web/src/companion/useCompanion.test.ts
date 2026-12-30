@@ -481,6 +481,11 @@ describe("called", () => {
     expect(w.it.here.value).toBe(true);
     await w.pass(CALLED_MS);
     expect(w.it.here.value).toBe(false);
+    // Why it could not hear them has its time from then on, whenever they have come to it.
+    await w.call("word"); await w.pass(5_000); w.it.touch(); await w.pass(35_000); await w.nobodyCame(true); await w.pass(CALLED_MS - 1_000);
+    expect(w.it.here.value).toBe(true);
+    await w.pass(2_000);
+    expect(w.it.here.value).toBe(false);
     // Nor does it take anything else along that it is there for.
     await w.news("Bericht"); await w.call("word"); await w.pass(1_000); await w.nobodyCame();
     expect(w.it.here.value).toBe(true);
@@ -496,6 +501,17 @@ describe("called", () => {
     w.gateway.connected = true; await w.pass(1_000);
     expect([w.answered.length, w.focused()]).toEqual([0, 1]);
     await w.call();
+    expect(w.app.fetched).toBe(1);
+    // The same when they turn to it in another way, or send it away.
+    for (const other of [() => w.it.touch(), () => w.it.putAwayNow()]) {
+      w.app.fetched = 0;
+      w.gateway.connected = false; await w.call("word"); other();
+      expect(w.app.fetched).toBe(1);
+      w.gateway.connected = true; await w.pass(1_000);
+      expect(w.answered).toEqual([]);
+    }
+    // Nobody has fetched it where the microphone was refused.
+    w.app.fetched = 0; await w.call("word"); await w.nobodyCame(true);
     expect(w.app.fetched).toBe(1);
   });
 

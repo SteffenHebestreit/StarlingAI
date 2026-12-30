@@ -116,7 +116,7 @@ export interface SpokenCall {
   word: string;
   /** What was said since. */
   sound(): Promise<HeardSound | null>;
-  /** The conversation is over again, and nobody has said anything to the assistant. cannotHear: nor could they have, for there is no microphone, or nothing that understands them. */
+  /** The conversation is over again, and nobody has said anything to the assistant. cannotHear: they may have, but there is no microphone, or what was said last could not be understood. */
   inVain(how: { cannotHear: boolean }): void;
 }
 
@@ -910,7 +910,7 @@ export function useVoice(options: UseVoiceOptions) {
       if (speechUpdates.value === "voice") say(({ added: "understood", approved: "approved", refused: "refused", onScreen: "onScreen", tooLate: "notTaken", failed: "notTaken" } as const)[kind], turn?.language ?? preferredLanguage());
     },
     calledClearly: () => calledClearly,
-    nobodyCame: (why) => stopConversation({ cannotHear: why?.noService === true }),
+    nobodyCame: ({ noService }) => stopConversation({ cannotHear: noService }),
     onPhase: (next) => { phase.value = next; },
     now: () => Date.now(),
   });
@@ -955,7 +955,12 @@ export function useVoice(options: UseVoiceOptions) {
     screen.release();
     talk.stop();
     micLevel.value = 0;
-    stopSpeaking();
+    if (cannotHear && telling) {
+      // Why it does not hear them is said to its end, for they may not be before the screen, and goes on when they spoke over it.
+      queueOfLines = {};
+      dropReply();
+      player.resume();
+    } else stopSpeaking();
     if (inVain) spokenCall?.inVain({ cannotHear });
   }
 

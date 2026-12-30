@@ -1537,7 +1537,7 @@ describe("called by its wake word", () => {
     expect(await outcome(async () => { await t.say("Wie wird das Wetter?"); heard.value = false; }), "somebody was there").toEqual([]);
     const { transcribeAudio } = t.gateway;
     t.gateway.transcribeAudio = async () => { throw new Error("no speech service"); };
-    expect(await outcome(async () => { await t.say("Und morgen?"); await t.say("Und morgen?"); }), "nothing is understood").toEqual([[{ cannotHear: true }]]);
+    expect(await outcome(async () => { await t.say("Und morgen?"); await t.pass(15_000); }), "nothing is understood").toEqual([[{ cannotHear: true }]]);
     expect(t.voice.notice.value).toContain("no speech service");
     t.gateway.transcribeAudio = transcribeAudio;
     // Before the browser gives the microphone, or when it does not.
@@ -1551,10 +1551,81 @@ describe("called by its wake word", () => {
     expect(waits.inVain.mock.calls).toEqual([[{ cannotHear: false }]]);
     answer();
     heard.value = true;
+    // Refused only once nobody waits for it any more, it is told to nobody.
+    let refuse!: (why: Error) => void;
+    world.permission = new Promise<void>((_resolve, reject) => { refuse = reject; });
+    const over = spokenCall();
+    void t.voice.answerCall(over);
+    await t.pass();
+    heard.value = false;
+    await t.pass();
+    t.voice.notice.value = "";
+    refuse(new Error("Permission denied"));
+    await t.pass();
+    expect([t.voice.notice.value, over.inVain.mock.calls]).toEqual(["", [[{ cannotHear: false }]]]);
+    heard.value = true;
     world.permission = Promise.reject(new Error("Permission denied"));
     await t.voice.answerCall(refused);
     await t.pass();
     expect([t.voice.conversation.value, t.voice.notice.value, refused.inVain.mock.calls]).toEqual([false, "Permission denied", [[{ cannotHear: true }]]]);
+  });
+
+  describe("tells whoever is not before the screen why it does not hear them", () => {
+    const TOLD = ["Das ist nicht angekommen.", "Warum, steht auf dem Bildschirm."];
+    /** Called while what they had typed is worked on. What they say is lost, and they are being told so. */
+    async function beingTold(before: (t: World) => Promise<void> = async () => {}) {
+      const t = setup({}, { noSwitch: true });
+      t.gateway.messages.push({ id: "u-1", role: "user", content: "Such mir ein Zelt" }, { id: "streaming", role: "assistant", content: "", steps: [] });
+      t.gateway.isLoading = true;
+      await t.voice.answerCall(spokenCall());
+      await before(t);
+      t.gateway.transcribeAudio = async () => { throw new Error("no speech service"); };
+      world.heard.length = 0;
+      world.holding.add(TOLD[0]!);
+      await t.say("Und morgen?");
+      expect(world.clip?.text).toBe(TOLD[0]);
+      return t;
+    }
+
+    it("to the end, also when the talk ends with that, and says nothing more after it", async () => {
+      const t = await beingTold();
+      t.gateway.liveProgress = { text: "Ich vergleiche jetzt die drei Zelte.", kind: "step" };
+      await t.pass(14_000);
+      await t.say("Und morgen?");
+      await t.pass(1_000);
+      expect([t.voice.conversation.value, world.clip?.text]).toEqual([false, TOLD[0]]);
+      world.clip!.end();
+      await t.pass(1_000);
+      expect([world.heard.slice(-2), t.voice.busy.value]).toEqual([TOLD, false]);
+      await t.pass(30_000);
+      expect(world.heard).not.toContain("Ich vergleiche jetzt die drei Zelte.");
+    });
+
+    it("also when the microphone is pulled out while they speak over it, and does not read out the answer to what they had typed", async () => {
+      let summary!: (text: string) => void;
+      const t = await beingTold(async (called) => {
+        called.gateway.summarizeForSpeech = () => new Promise((resolve) => { summary = resolve; });
+        await called.answer(`${PROSE} `.repeat(12));
+        expect(called.voice.preparingReply.value).toBe(true);
+      });
+      begin();
+      await t.pass();
+      expect(world.clip?.paused).toBe(true);
+      world.mic!.events.onLost!();
+      await t.pass();
+      expect([t.voice.conversation.value, world.clip?.paused]).toEqual([false, false]);
+      world.clip!.end();
+      summary("Morgen trocken, dann windig.");
+      await t.pass(5_000);
+      expect([world.heard, t.voice.busy.value]).toEqual([TOLD, false]);
+    });
+
+    it("but not when they end the talk themselves", async () => {
+      const t = await beingTold();
+      await t.voice.toggleConversation();
+      await t.pass();
+      expect([t.voice.conversation.value, world.clip]).toEqual([false, null]);
+    });
   });
 
   it("puts no tone over somebody who speaks to it already", async () => {
@@ -1875,9 +1946,12 @@ describe("a page that can be out of sight", () => {
 
 it("ends with a word on the screen when the microphone is taken away", async () => {
   const t = await talking();
-  await t.pass(1_000);
+  await t.say("Wie wird das Wetter?");
+  world.holding.add("Morgen bleibt es trocken.");
+  await t.answer(PROSE);
   world.mic!.events.onLost!();
   await t.pass();
+  expect(world.clip).toBeNull();
   expect(t.voice.conversation.value).toBe(false);
   expect(t.phase()).toBe("off");
   expect(world.screenOn).toBe(false);

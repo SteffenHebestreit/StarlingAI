@@ -156,8 +156,8 @@ export interface ConversationPorts {
   signal(kind: "heard" | "added" | "approved" | "refused" | "onScreen" | "tooLate" | "failed", detail?: string): void;
   /** The wake word was heard so clearly that it can hardly have been anything else. */
   calledClearly(): boolean;
-  /** The wake word was heard, and then nobody said anything to the assistant. noService: they may have, but nothing they say can be understood. */
-  nobodyCame(why?: { noService: boolean }): void;
+  /** The wake word was heard, and then nobody said anything to the assistant. noService: they may have, but what was said last could not be understood. */
+  nobodyCame(why: { noService: boolean }): void;
   onPhase(phase: ConversationPhase): void;
   now(): number;
 }
@@ -320,8 +320,11 @@ export class VoiceConversation {
   private wakeWord: string | null = null;
   /** Somebody has said something to the assistant in it. */
   private spokenTo = false;
-  /** Nobody has said anything to the assistant since then. `over`: they had their time, which ended at `until`. `lost`: what they said last could not be understood. */
-  private call: { until: number; over: boolean; lost: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
+  /**
+   * Nobody has said anything to the assistant since then. `over`: they had their time, which ended at `until`.
+   * `lost`: what they said last could not be understood. `again`: they have been given their time once more for that.
+   */
+  private call: { until: number; over: boolean; lost: boolean; again: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
   /** An answer or a question is being read to them. */
   private reading = false;
   /** From start() to stop(): what the microphone of an earlier one still reports is nobody's. */
@@ -385,7 +388,9 @@ export class VoiceConversation {
     try {
       await microphone.open();
     } catch (error) {
-      if (this.microphone === microphone) this.stop();
+      // Ended by then, and nobody waits for it any more.
+      if (this.session !== session) return false;
+      this.stop();
       throw error;
     }
     // Ended while the browser was still asking for permission.
@@ -400,9 +405,10 @@ export class VoiceConversation {
   }
 
   /** From now on they have their time to say something. */
-  private waitForThem(lost = this.call?.lost ?? false): void {
+  private waitForThem(again = this.call?.again ?? false): void {
+    const lost = this.call?.lost ?? false;
     this.endCall();
-    const call = { until: this.ports.now() + CALL_MS, over: false, lost, timer: setTimeout(() => {
+    const call = { until: this.ports.now() + CALL_MS, over: false, lost, again, timer: setTimeout(() => {
       call.over = true;
       this.endIfNobodyCame();
     }, CALL_MS) };
@@ -418,15 +424,22 @@ export class VoiceConversation {
   private endIfNobodyCame(): void {
     const { call, begun } = this;
     if (!call?.over || this.pending > 0 || (begun && begun.at < call.until)) return;
-    // It has told or asked them something meanwhile, and they may be about to answer.
-    if (this.ports.voice.speaking() !== null) this.waitForThem();
-    else this.ports.nobodyCame();
+    // It has told or asked them something meanwhile, and they may be about to answer. That it could not understand
+    // them once more is no such thing: it would be told after each passage a television has.
+    const speaking = this.ports.voice.speaking();
+    if (speaking === "reply" || (speaking === "line" && !call.lost)) this.waitForThem();
+    else this.ports.nobodyCame({ noService: call.lost });
   }
 
-  /** What they said after the call is lost. The service may only have had to wake up: they can say it once more. After that it is no use to listen on. */
+  /**
+   * What somebody said after the call is lost. The service may only have had to wake up: they have their time once
+   * more to say it again. However much is lost after that, they are heard until it is over.
+   */
   private lostWords(): void {
-    if (this.call?.lost) this.ports.nobodyCame({ noService: true });
-    else if (this.call) this.waitForThem(true);
+    const { call } = this;
+    if (!call) return;
+    call.lost = true;
+    if (!call.again) this.waitForThem(true);
   }
 
   stop(): void {
@@ -638,12 +651,12 @@ export class VoiceConversation {
     this.enqueue((signal) => this.takeUtterance(said, signal));
   }
 
-  /** Does `work` once what came before it is dealt with. It never rejects. */
+  /** Does `work` once what came before it is dealt with, unless the chat it was for is gone by then. It never rejects. */
   private enqueue(work: (signal: AbortSignal) => Promise<void>): void {
     this.pending += 1;
     this.sync();
     const { signal } = this.chat;
-    this.queue = this.queue.then(() => work(signal)).then(() => {
+    this.queue = this.queue.then(() => (signal.aborted ? undefined : work(signal))).then(() => {
       if (signal.aborted) return;
       this.pending -= 1;
       this.settle();

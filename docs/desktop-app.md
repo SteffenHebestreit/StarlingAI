@@ -62,7 +62,7 @@ While the assistant looks at the screen the figure stands on, or uses it, the fi
 
 ## Call it by voice
 
-Switch on **Call it by voice** in the app's settings, or **Listen for "Hey Starling"** at the icon next to the clock. At first it is off. Then say "Hey Starling", and the figure comes and listens. You need not wait for it: "Hey Starling, what's the weather tomorrow?" works in one breath. If nobody says anything for 15 seconds, the microphone closes and the figure goes; if it reads something to you first, the time begins when it has finished.
+Switch on **Call it by voice** in the app's settings, or **Listen for "Hey Starling"** at the icon next to the clock. At first it is off. Then say "Hey Starling", and the figure comes and listens. You need not wait for it: "Hey Starling, what's the weather tomorrow?" works in one breath. If nobody says anything for 15 seconds, the microphone closes and the figure goes; if it reads something to you first, the time begins when it has finished. If the speech service fails on what you say, the figure tells you so, and you have the time once more; then it closes the microphone and stays a little longer with the reason.
 
 **Until then no sound leaves the computer.** The app recognises the word itself, without a server and without the network. It keeps the last twelve seconds in memory, never on the disk. What you say after the word goes to the speech service of your StarlingAI, as in every spoken conversation, and with it the second and a half before the word was recognised.
 
