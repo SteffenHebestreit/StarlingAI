@@ -1041,6 +1041,13 @@ describe("signing in and out, which is done in the window", () => {
     expect(w.app.told.at(-1)).toEqual({ signedIn: true, unread: 0, listens: false });
   });
 
+  it("connects for whoever has signed in while this page was still being loaded", async () => {
+    // The app had looked for a sign-in before that, and this page was not there yet to hear of it.
+    load(); w.gateway.connected = false;
+    await w.pass(1_000);
+    expect(w.calls).toEqual(["connect"]);
+  });
+
   it("goes on when the same person is back", async () => {
     await w.call(); await w.turn("Ja."); await w.news("Bericht"); w.calls.length = 0;
     w.gateway.token = ""; w.gateway.connected = false; await settle();

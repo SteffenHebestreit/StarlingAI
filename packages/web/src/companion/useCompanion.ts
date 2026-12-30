@@ -400,7 +400,8 @@ export function useCompanion({ bridge, focusField, startOver = () => window.loca
     return talking.value && lately(saidAt.value) && idle !== Infinity ? 0 : idle * 1_000;
   }
   let before = Date.now();
-  let triedAt = before;
+  // Never yet: whoever signs in after the app has looked for that, and before this page is there to hear of it, is found at the first look.
+  let triedAt = 0;
   let looking = false;
   watch(now, async (time) => {
     // What a computer that slept had on its screen, nobody has seen for that long.
