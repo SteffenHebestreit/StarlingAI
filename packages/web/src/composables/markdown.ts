@@ -81,20 +81,21 @@ function highlightCode(code: string, lang: string): string {
     .replace(/>/g, "&gt;");
 }
 
-/**
- * The drawing that begins where `src` does, up to its own end: another one may stand inside it. A sentence that names a few tags
- * of the format is none: it has nothing to draw, without a single attribute.
- */
-function drawingAt(src: string): string | undefined {
+/** The `<svg>` that begins where `src` does, up to its own end: another one may stand inside it. Nothing as long as that is not written. */
+function svgAt(src: string): string | undefined {
   if (!/^<svg[\s>]/i.test(src)) return undefined;
   let open = 0;
   for (const tag of src.matchAll(/<(\/?)svg(?=[\s/>])[^>]*?(\/?)>/gi)) {
     open += tag[1] ? -1 : tag[2] ? 0 : 1;
-    if (open !== 0) continue;
-    const drawing = src.slice(0, tag.index + tag[0].length);
-    return /<[a-z]/i.test(drawing.slice(1)) && /<[a-z][^<>]*=/i.test(drawing) ? drawing : undefined;
+    if (open === 0) return src.slice(0, tag.index + tag[0].length);
   }
   return undefined;
+}
+
+/** The same, when it is a drawing. A sentence that names a few tags of the format is none: it has nothing to draw, without a single attribute. */
+function drawingAt(src: string): string | undefined {
+  const svg = svgAt(src);
+  return svg !== undefined && /<[a-z]/i.test(svg.slice(1)) && /<[a-z][^<>]*=/i.test(svg) ? svg : undefined;
 }
 
 /** What a drawing takes for "the colour of the text around it" inside an image, which has no text around it. */
@@ -126,12 +127,24 @@ function renderSvgPreviewBlock(code: string, lang: string): string | null {
 /**
  * Tags whose content no browser shows as text, and those of a drawing, which outside of one go with all they hold (cleanMarkup.ts).
  * Where an answer only names one, in a sentence or a list, all that follows would be its content, and gone. So these are the text
- * they are; the last kind unless it is closed again.
+ * they are; the last kind unless it is closed again. With their attributes too: what is left open takes the rest away. Only an
+ * `<svg>` that has some may be a drawing that is not finished yet, and an `<image>` with a `src` is the picture browsers show for it.
  */
-const DRAWS = "svg|animate[a-z]*|annotation-xml|circle|clippath|defs|desc|ellipse|fe[a-z]+|filter|foreignobject|g|[a-z]*glyph[a-z]*|[hv]kern|image|line|(?:linear|radial)gradient|marker|mask|metadata|m(?:[inos]|text)|m?path|pattern|poly(?:gon|line)|rect|set|stop|switch|symbol|text(?:path)?|tref|tspan|use|view";
-const HIDES = new RegExp(String.raw`^ {0,3}<\/?(?:(?:title|textarea|style|xmp|iframe|noembed|noframes|noscript|script|plaintext|select|template|datalist|math)\b|(?:${DRAWS})\s*\/?>)`, "i");
+const DRAWS = "animate[a-z]*|annotation-xml|circle|clippath|defs|desc|ellipse|fe[a-z]+|filter|foreignobject|g|[a-z]*glyph[a-z]*|[hv]kern|image|line|(?:linear|radial)gradient|marker|mask|metadata|m(?:[inos]|text)|m?path|pattern|poly(?:gon|line)|rect|set|stop|switch|symbol|text(?:path)?|tref|tspan|use|view";
+const HIDES = new RegExp(String.raw`^ {0,3}<\/?(?:(?:title|textarea|style|xmp|iframe|noembed|noframes|noscript|script|plaintext|select|template|datalist|math)\b|svg\s*\/?>|(?!image\s[^<>]*\bsrc\s*=)(?:${DRAWS})(?=[\s/>]))`, "i");
 const HIDES_OPEN = /^ {0,3}<(audio|video|canvas|dialog|meter|progress|rp)\b(?!(?:(?!<\1\b)[^])*<\/\1)/i;
 const isNamed = (src: string): boolean => HIDES.test(src) || HIDES_OPEN.test(src);
+
+/** Whether a block of markup leaves one of them open, outside of a drawing: the next empty line ends the block, but not that, and nothing below would be seen. */
+function hidesTheRest(markup: string): boolean {
+  const open: string[] = [];
+  for (const [, end, name] of markup.matchAll(/<(\/?)([a-z][\w:-]*)[^<>]*>/gi)) {
+    const tag = name!.toLowerCase();
+    if (!end) open.push(tag);
+    else if (open.includes(tag)) open.length = open.lastIndexOf(tag);
+  }
+  return open.slice(0, open.includes("svg") ? open.indexOf("svg") : undefined).some((tag) => HIDES.test(`<${tag}>`));
+}
 
 /** Where the next empty line begins, or the end. */
 const emptyLineIn = (src: string): number => /\n[^\S\n]*(?:\n|$)/.exec(src)?.index ?? src.length;
@@ -161,15 +174,29 @@ marked.use({
     },
   ],
   tokenizer: {
-    // A block of markup ends at an empty line, but not at one of the drawing that stands in it: centred, for example, or in a link.
+    // A block of markup ends at an empty line, but not at one of the drawings that stand in it: centred, for example, or in a link.
     html(src) {
       const named = isNamed(src);
-      const end = emptyLineIn(src);
-      const at = /^ {0,3}<[a-z]/i.test(src) ? src.slice(0, end).search(/<svg[\s>]/i) : -1;
-      const drawing = at < 0 || (named && at > 3) ? undefined : drawingAt(src.slice(at));
-      if (drawing === undefined || at + drawing.length <= end) return named ? undefined : false;
-      const raw = src.slice(0, at + drawing.length + emptyLineIn(src.slice(at + drawing.length)));
-      return { type: "html", block: true, raw, pre: false, text: raw.replace(drawing, () => drawn(drawing) ?? "") };
+      const ends = emptyLineIn(src);
+      // Not in a comment or a `<pre>`: those end at their own end.
+      const endsThere = /^ {0,3}<\/?(?!pre\b)[a-z]/i.test(src);
+      const first = endsThere ? src.slice(0, ends).search(/<svg[\s>]/i) : -1;
+      // A line that only begins with a tag is a sentence: what stands below it, a block of code for example, is not part of it, nor what it names in backticks.
+      const isBlock = first >= 0 && !(named && first > 3) && (this.rules.block.html.test(src) || !/[\n`]/.test(src.slice(0, first)));
+      let end = ends;
+      let text = "";
+      let done = 0;
+      for (let at = isBlock ? first : -1; at >= 0;) {
+        const drawing = drawingAt(src.slice(done + at));
+        if (drawing === undefined) break;
+        text += src.slice(done, done + at) + (drawn(drawing) ?? "");
+        done += at + drawing.length;
+        end = done + emptyLineIn(src.slice(done));
+        at = src.slice(done, end).search(/<svg[\s>]/i);
+      }
+      if (end === ends) return named || (endsThere && hidesTheRest(src.slice(0, ends))) ? undefined : false;
+      if (hidesTheRest(src.slice(done, end))) end = done;
+      return { type: "html", block: true, raw: src.slice(0, end), pre: false, text: text + src.slice(done, end) };
     },
     // Asked at the blank before the tag as well, after bold text for example.
     tag: (src) => (src.startsWith("<") && isNamed(src) ? { type: "html", raw: "<", text: "&lt;", block: false, inLink: false, inRawBlock: false } : false),
@@ -205,6 +232,8 @@ marked.use({
   <pre${svgPreview ? ' data-svg-panel="code"' : ""}><code class="language-${escapeHtml(language || "plaintext")} hljs">${highlighted}</code></pre>
 </div>`;
     },
+    // Nobody sees a comment. Beside a tag that is text it makes the sanitizer throw the whole paragraph away, and one that an empty line cuts off would take all the rest with it.
+    html: ({ text }: Tokens.HTML | Tokens.Tag): string => text.replace(/<!--[^]*?(?:-->|$)/g, ""),
     // An inline image of a workspace file becomes a short reference: as a relative URL it only
     // ever reached the SPA's index.html, and the attachment card shows the picture itself.
     // Remote and data: images fall through to marked's own renderer (see inlineImages).
@@ -251,6 +280,8 @@ export function renderMarkdown(raw: string, breaks = true): string {
  *  - Unclosed fenced code block: append a closing ``` so the partial code is
  *    still rendered as a code block (with the right language class) instead of
  *    cascading into the rest of the message as paragraph text.
+ *  - Drawing without a fence: an empty line would end it as long as its own end is not
+ *    written, and show the rest of it as the code it is.
  *  - Half-typed inline code (``foo``) is a non-issue — a single ` rolls back
  *    to a literal backtick at render time.
  */
@@ -259,6 +290,11 @@ function stabilizePartialMarkdown(raw: string): string {
   if (fenceCount % 2 === 1) {
     const trailing = raw.endsWith("\n") ? "" : "\n";
     return `${raw}${trailing}\`\`\``;
+  }
+  const afterCode = raw.lastIndexOf("\n```") + 1;
+  for (const { index } of raw.slice(afterCode).matchAll(/^ {0,3}(?=<svg\s)/gim)) {
+    const at = afterCode + index;
+    if (svgAt(raw.slice(at).trimStart()) === undefined) return raw.slice(0, at) + raw.slice(at).replace(/\n(?:[^\S\n]*\n)+(?=[^\S\n]*<)/g, "\n");
   }
   return raw;
 }

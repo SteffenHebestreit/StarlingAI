@@ -53,8 +53,11 @@ describe("a drawing in an answer", () => {
   it.each([
     ["centred", "<div align=\"center\">\n", "\n</div>"],
     ["in a link", "<p><a href=\"https://example.org\">\n", "\n</a></p>"],
+    ["in a link of its own", "<a href=\"https://example.org\">", "</a>"],
+    ["below the end of another block", "</section>\n", ""],
     ["in a section", "<section>\n", "\n<p>Darunter</p>\n</section>"],
     ["after a word", "<div><b>Logo</b>\n", "\n</div>"],
+    ["after a word on its line", "<b>Logo</b> ", ""],
     ["further in", "  ", ""],
   ])("stays whole with its empty lines, %s as well", (_, before, after) => {
     const svg = `<svg viewBox="0 0 9 9">\n\n<title>Logo</title>\n\n<g>\n<rect width="9"/>\n</g>\n \n</svg>`;
@@ -64,6 +67,66 @@ describe("a drawing in an answer", () => {
     expect(images(html)).toEqual([styled.replace("<svg", "<svg color=\"#e2e8f0\"")]);
     expect(html).toMatch(/<p><strong>Unten<\/strong><\/p>\n$/);
     expect(html).not.toContain("svg>");
+  });
+
+  it("stays whole beside another one, both with empty lines, and each with a style is an image", () => {
+    const [one, two] = ["1", "2"].map((n) => `<svg viewBox="0 0 9 ${n}">\n\n<rect width="${n}"/>\n\n</svg>`) as [string, string];
+    for (const between of ["\n", " ", "\n<br>\n"]) expect(renderMarkdown(`<p align="center">\n${one}${between}${two}\n</p>\n\n**Unten**`)).toBe(`<p align="center">\n${one}${between}${two}\n</p><p><strong>Unten</strong></p>\n`);
+    // Also when only the second has them.
+    const [flat, styled] = ["<svg width=\"9\"><rect/></svg>", two.replace("<rect", `${STYLE}<rect`)];
+    expect(renderMarkdown(`<div>\n${flat}\n${two}\n</div>\n\n**Unten**`)).toBe(`<div>\n${flat}\n${two}\n</div><p><strong>Unten</strong></p>\n`);
+    expect(images(renderMarkdown(`<div>\n${styled}\n${styled}\n</div>`))).toHaveLength(2);
+    // Beside an empty one as well. Another block is another one.
+    expect(renderMarkdown(`<div>\n${one}\n<svg></svg>\n</div>\n\n**Unten**`)).toBe(`<div>\n${one}\n<svg></svg>\n</div><p><strong>Unten</strong></p>\n`);
+    expect(renderMarkdown(`<div>\n${one}\n</div>\n\n**Mitte**\n\n${two}`)).toBe(`<div>\n${one}\n</div><p><strong>Mitte</strong></p>\n${two}`);
+  });
+
+  it("is not looked for where a block has an end of its own", () => {
+    for (const inside of ["<svg width=\"9\">\n\n<rect/>\n</svg>\n\n**eins**", "<title>\n\n**eins**"]) {
+      const html = renderMarkdown(`<pre>\n${inside}\n</pre>\n\n**Unten**`);
+      expect(html.replace(/\s+(?=<p>)/, "")).toBe(`<pre>\n${inside}\n</pre><p><strong>Unten</strong></p>\n`);
+      // Nobody sees a comment.
+      expect(renderMarkdown(`<!--\n${inside}\n-->\n\n**Unten**`)).toBe("<p><strong>Unten</strong></p>\n");
+    }
+  });
+
+  it.each([
+    ["a component's name", "<Icon> sieht so aus:"],
+    ["bold as a tag", "<b>Variante 1</b> hat zwei Teile:"],
+    ["a key", "<kbd>icon.tsx</kbd>"],
+    ["a link", "<a href=\"https://example.org\">Quelle</a>:"],
+    ["an address", "<https://example.org/icon>"],
+  ])("in a block of code stays in it, right below a line that begins with %s", (_, line) => {
+    const code = "```tsx\nexport const Icon = () => (\n  <svg width=\"24\">\n    <path d=\"M3 3h18\"/>\n\n    <path d=\"M3 12h18\"/>\n  </svg>\n);\n```";
+    const alone = renderMarkdown(code);
+    expect(alone).toContain("data-copy-code");
+    expect(renderMarkdown(`${line}\n${code}\n\nDanach.`)).toBe(`${renderMarkdown(line)}${alone}<p>Danach.</p>\n`);
+    expect(renderMarkdown(`1. ${line}\n   ${code.replaceAll("\n", "\n   ")}\n2. zwei`)).toContain(alone);
+  });
+
+  it("is none where a line that begins with a tag names its parts in backticks, and stands for itself right below one", () => {
+    expect(renderMarkdown("<b>1.</b> Beginne mit `<svg width=\"24\">`.\n\n<b>2.</b> Setze `<rect/>` hinein.\n\n<b>3.</b> Schließe mit `</svg>`.")).toBe("<p><b>1.</b> Beginne mit <code>&lt;svg width=&quot;24&quot;&gt;</code>.</p>\n<p><b>2.</b> Setze <code>&lt;rect/&gt;</code> hinein.</p>\n<p><b>3.</b> Schließe mit <code>&lt;/svg&gt;</code>.</p>\n");
+    const svg = "<svg viewBox=\"0 0 9 9\">\n\n<rect width=\"9\"/>\n\n</svg>";
+    expect(renderMarkdown(`<b>Logo</b> mit **zwei** Teilen:\n${svg}\n\nEnde`)).toBe(`<p><b>Logo</b> mit <strong>zwei</strong> Teilen:</p>\n${svg}<p>Ende</p>\n`);
+    expect(renderMarkdown(`<https://example.org/logo>\n${svg}`)).toBe(`<p><a href="https://example.org/logo">https://example.org/logo</a></p>\n${svg}`);
+  });
+
+  it("grows part by part while it is written, and shows none of its code", () => {
+    for (const [before, after] of [["", ""], ["<div align=\"center\">\n", "\n</div>"], ["```js\nconst a = 1;\n```\n\n", ""]] as const) {
+      const lines = `${before}<svg viewBox="0 0 9 9">\n\n<defs>\n<linearGradient id="a"/>\n</defs>\n \n\n<g>\n\n<rect width="1"/>\n\n<rect width="2"/>\n</g>\n\n</svg>${after}\n\nDanach.`.split("\n");
+      const shown = lines.map((_, at) => renderStreamingMarkdown(lines.slice(0, at + 1).join("\n")));
+      for (const html of shown) expect(html).not.toMatch(/&lt;(?!\/?div)/);
+      const parts = shown.map((html) => html.match(/<rect/g)?.length ?? 0);
+      expect(parts).toEqual([...parts].sort());
+      expect(new Set(parts)).toEqual(new Set([0, 1, 2]));
+      expect(shown.at(-1)).toMatch(/<p>Danach\.<\/p>\n$/);
+    }
+    // A sentence that only begins with its tag goes on in paragraphs, and a finished one leaves the others alone.
+    expect(renderStreamingMarkdown("<svg viewBox=\"0 0 9 9\"> beginnt sie.\n\nDanach **mehr**.\n\n- eins")).toMatch(/<p>Danach <strong>mehr<\/strong>\.<\/p>\n<ul>/);
+    for (const before of ["<svg width=\"9\"><rect/></svg>", "```html\n<svg viewBox=\"0 0 9 9\">\n```"]) {
+      const whole = `${before}\n\n<b>Danach</b>\n\n<i>mehr</i>`;
+      expect(renderStreamingMarkdown(whole)).toBe(renderMarkdown(whole));
+    }
   });
 
   it("takes nothing with it that stands before it, after markup of its own or in a sentence", () => {
@@ -117,11 +180,55 @@ describe("a tag that an answer only names", () => {
       const text = tag.replace("<", "&lt;").replace(">", "&gt;");
       expect(renderMarkdown(`Das ${tag} steht hier.\n\nDanach.`)).toBe(`<p>Das ${text} steht hier.</p>\n<p>Danach.</p>\n`);
       expect(renderMarkdown(`${tag} steht hier.\n\nDanach.`)).toBe(`<p>${text} steht hier.</p>\n<p>Danach.</p>\n`);
+      expect(renderMarkdown(`${tag}\nsteht hier.\n\nDanach.`)).toBe(`<p>${text}<br>steht hier.</p>\n<p>Danach.</p>\n`);
     }
+    // With something in it as well: left as markup it would be open, for its end is text.
+    if (name !== "svg") expect(renderMarkdown(`Das <${name} x="1">Feld</${name}> steht hier.\n\n<${name} x="1"/>\n\nDanach.`)).toBe(`<p>Das &lt;${name} x=&quot;1&quot;&gt;Feld&lt;/${name}&gt; steht hier.</p>\n<p>&lt;${name} x=&quot;1&quot;/&gt;</p>\n<p>Danach.</p>\n`);
+  });
+
+  it.each([
+    ["the style of a page", "<div class=\"card\">\n<style>\n.card { color: red }", ".card b { color: blue }\n</style>\n<b>Hallo</b>\n</div>"],
+    ["an element of some XML", "<project>\n<name>x</name>\n<desc lang=\"de\">\nText", "</desc>\n</project>"],
+    ["one that never ends", "<project>\n<br>\n<filter>", "src/main"],
+    ["one beside another that ends", "<project>\n<title>x</title><Title>", "y</Title>"],
+    ["one around another that ends", "<project>\n<desc>\n<desc>x</desc>", "y\n</desc>\n</project>"],
+  ])("is the text it is where a block of markup ends before it does: %s", (_, above, below) => {
+    const html = renderMarkdown(`${above}\n\n${below}\n\nDanach **mehr**.`);
+    expect(html).toMatch(/<p>Danach <strong>mehr<\/strong>\.<\/p>\n$/);
+    expect(html).not.toMatch(/<\/?(?:style|desc|filter|title)/i);
+    expect(html).toMatch(/&lt;(?:style|desc|filter|title)/i);
+  });
+
+  it("is markup where its block holds it whole", () => {
+    for (const whole of ["<section>\n<style>.a { color: red }</style>\n<p>x</p>\n</section>", "<details>\n<summary>Mehr</summary>\n<STYLE>.b { color: red }</style>", "<div>\n<g><rect width=\"3\"/>\n</div>", "<table>\n<tr><td><svg width=\"9\"><g><rect/></g></svg></td></tr>\n</table>"]) {
+      expect(renderMarkdown(`${whole}\n\nDanach.`)).toBe(`${whole}<p>Danach.</p>\n`);
+    }
+    // The last block as well: `<rect>` would take the end of the sentence.
+    expect(renderMarkdown("</div>\n- eins\n- Das `<rect>` steht hier.")).toContain("<li>Das <code>&lt;rect&gt;</code> steht hier.</li>");
+    // Cut off in the middle of a drawing: what there is of it is seen.
+    expect(renderMarkdown("<div>\n<svg viewBox=\"0 0 9 9\">\n<g>\n<rect/>\n\nDanach")).toMatch(/^<div>\n<svg viewBox="0 0 9 9">\n<g>\n<rect\/>/);
+  });
+
+  it("is the text it is below a drawing in the same block, and beside a comment", () => {
+    const svg = "<svg viewBox=\"0 0 9 9\">\n\n<rect/>\n\n</svg>";
+    expect(renderMarkdown(`<p>${svg}</p>\n<kbd>a</kbd> \`<rect>\` **b**\n\nDanach.`)).toMatch(/<kbd>a<\/kbd> <code>&lt;rect&gt;<\/code> <strong>b<\/strong><\/p>\n<p>Danach\.<\/p>\n$/);
+    expect(renderMarkdown("Ein <rect> steht <!-- x\ny --> hier <!-- z -->.")).toBe("<p>Ein &lt;rect&gt; steht  hier .</p>\n");
+    expect(renderMarkdown("<div><!-- x --><b>Oben</b><!-- y --></div>")).toBe("<div><b>Oben</b></div>");
+    // Cut off by an empty line it is over as well.
+    expect(renderMarkdown("<div>Oben</div>\n<!-- x\n\ny -->\n\n**Unten**")).toBe("<div>Oben</div>\n<p>y --&gt;</p>\n<p><strong>Unten</strong></p>\n");
   });
 
   it("is the text it is after bold text too, once and with its blank", () => {
     expect(renderMarkdown("**The** <title> tag, `code` <rect> and [more](https://example.org) </style>.")).toBe("<p><strong>The</strong> &lt;title&gt; tag, <code>code</code> &lt;rect&gt; and <a href=\"https://example.org\">more</a> &lt;/style&gt;.</p>\n");
+  });
+
+  it("is the picture browsers show for it when it is an image with an address", () => {
+    expect(renderMarkdown("Hier: <image width=\"9\" src=\"https://example.org/a.png\"> Ende")).toBe("<p>Hier: <image width=\"9\" src=\"https://example.org/a.png\"> Ende</p>\n");
+    expect(renderMarkdown("Hier: <Image source={logo}/> Ende")).toBe("<p>Hier: &lt;Image source={logo}/&gt; Ende</p>\n");
+  });
+
+  it("is not one that only begins with the same letters", () => {
+    for (const other of ["<text-field>Name</text-field>", "<g-emoji>ja</g-emoji>"]) expect(renderMarkdown(`Hier: ${other} Ende`)).toBe(`<p>Hier: ${other} Ende</p>\n`);
   });
 
   it("is a tag where it is used as one", () => {
