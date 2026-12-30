@@ -30,6 +30,7 @@ import { getEmbeddingProvider } from "../providers/index.js";
 import { getSession } from "../agent/session.js";
 import { claimsArtifactWrittenButUnproduced } from "../agent/deliverable-intent.js";
 import { orchestratorTurnChangeState } from "../agent/turn-change-request.js";
+import { wroteElsewhere } from "../agent/work-elsewhere.js";
 import {
   compactUserMemoryRecords,
   compactWorkspaceMemoryRecords,
@@ -445,11 +446,12 @@ const UNMADE_CHANGE_REFUSED =
  * exist first stored "the heading … was updated to …" as a workspace fact and only then looked;
  * its reply was honest, the stored fact was not, and later turns would recall it. Checked for the
  * orchestrator's own writes: a specialist's file reaches the turn's history only when its
- * delegation returns, after the run that wrote it (orchestratorTurnChangeState).
+ * delegation returns, after the run that wrote it (orchestratorTurnChangeState). One saved on another
+ * machine never reaches it.
  */
 function claimsUnmadeChange(content: string, ctx: ToolContext): boolean {
   const change = orchestratorTurnChangeState(ctx.sessionId);
-  return change !== null && change.wantsChange && !change.produced && claimsArtifactWrittenButUnproduced(content);
+  return change !== null && change.wantsChange && !change.produced && !wroteElsewhere(ctx) && claimsArtifactWrittenButUnproduced(content);
 }
 
 registerTool({

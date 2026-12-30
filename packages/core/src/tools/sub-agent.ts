@@ -2160,6 +2160,9 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       // here as it does there. The turn trigger is read again after this routing call, as Step 1
       // reads it after its own: a sibling that engaged the turn's outside source meanwhile has taken
       // the one redirect, and two routed builder slices sent to research leave the build unbuilt.
+      // For the same reason the whole task's own first pick keeps the step once it clears the floor here
+      // too. In the live check of 2026-12-30 "write a line in the editor open on 4f32…" gave
+      // computer_use_agent alone, at 0.7489, and the shortened query put tool_developer before it.
       if (candidateQueue.length === 0 && !request.routingQuery && !explicitAgentRequested) {
         // Of the task as the router read it: in English (agent/routing-english.ts, answered from
         // what Step 1 asked for). Shortened as written, a German task kept "Ermittle Wetter
@@ -2174,12 +2177,14 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
             routedTurnTriggered === true && ctx.turnEvidence?.outsideEngaged === engagedBeforeRoute,
             shortened,
           );
-          const top = shortlisted[0];
+          const clears = (candidate: AgentRoutingCandidate): boolean =>
+            shouldPreferCatalogAgent(candidate.score, candidate.confidence, skillMatchThreshold);
+          const top = shortlisted.find((candidate) => candidate.name === underThresholdPick?.name && clears(candidate)) ?? shortlisted[0];
           // Held to Step 1's research rule: on a research step the gates left only agents that can
           // reach the web, and the top one takes the step under the floor too, rather than an
           // architect-built agent (Step 1's researchTaskHasCapableCandidate, see there).
           const researchTop = top !== undefined && routedResearchGate === true && agentIsResearchCapable(top.name);
-          if (top && (researchTop || shouldPreferCatalogAgent(top.score, top.confidence, skillMatchThreshold))) {
+          if (top && (researchTop || clears(top))) {
             bestAutoMatchScore = top.score;
             bestAutoMatchConfidence = top.confidence;
             routingCandidateMap.set(top.name, {

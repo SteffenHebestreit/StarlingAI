@@ -72,6 +72,7 @@ import {
   prependQaFailedCaveat,
 } from "./citation-honesty.js";
 import { applyCitationHonestyGuard } from "./turn-terminal-guards.js";
+import { belongsElsewhere, wroteElsewhere } from "./work-elsewhere.js";
 import { findRecentDelegateEvidence } from "./interrupted-delegation-evidence.js";
 import { IN_REPLY_LANGUAGE, localizedFixedText } from "./reply-language.js";
 import { buildCriteriaVerifyInstruction, currentAnswerBlock, qaFlawsForAudit, QA_ACTION_HONESTY_RULE } from "./qa-delivery-loop.js";
@@ -375,6 +376,9 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
   const artifactClaimOptions = { fileExists: answerReferencedFileExists(session) };
 
   let finalResponse = await ctx.finalizeUserFacingAssistantResponse(rawResponse, effectiveToolIterations, session, provider, signal);
+  // Asked at each check: one before it may have started one more agent, or worded the answer anew.
+  const mayHaveWrittenElsewhere = () => wroteElsewhere(toolContext);
+  const nothingToBuildHere = () => belongsElsewhere([userMessage, finalResponse], toolContext);
 
   // General shared-facts synthesis backstop — fires for ALL turns (not just source-sensitive)
   // when the final response looks like a raw dump or is suspiciously short after orchestration
@@ -532,7 +536,8 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
   // URLs via one search, never rebuilt the deck, but answered "Die Bilder wurden
   // eingefügt … URLs überprüft"). The three AND-conditions keep real builds (an artifact
   // was produced → skipped) and report-only turns (no claim → skipped) untouched;
-  // topic-agnostic. Runs for ALL backends, not only source-sensitive ones.
+  // topic-agnostic. Runs for ALL backends, not only source-sensitive ones. A file saved on
+  // another machine is no file here: such a turn is left alone.
   const artifactClaimUnbacked = claimsArtifactWrittenButUnproduced(finalResponse, artifactClaimOptions);
   const staleArtifactReplay = !artifactClaimUnbacked
     && looksLikeRegurgitatedPriorAnswer(finalResponse, session.getHistory());
@@ -540,6 +545,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     deliverableIntent.wantsArtifactMutation
     && ctx.collectTurnArtifactAttachments(session).length === 0
     && (artifactClaimUnbacked || staleArtifactReplay)
+    && !mayHaveWrittenElsewhere()
   ) {
     logAudit("guardrail_flagged", {
       type: "artifact_completion_claim_unbacked_suppressed",
@@ -906,10 +912,11 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     && deliverableIntent.wantsArtifact;
   // "Described it instead of building it" stays scoped to app builds: for a deck or a
   // report the model writing the content inline IS the deliverable, and forcing a build
-  // there would be wrong.
+  // there would be wrong. So it would be for what belongs on another machine.
   const describedInsteadOfBuilding = qaGateEligible
     && deliverableIntent.isAppBuild
-    && ctx.collectTurnArtifactAttachments(session).length === 0;
+    && ctx.collectTurnArtifactAttachments(session).length === 0
+    && !nothingToBuildHere();
   // AN ARTIFACT THAT EXISTS BUT DOES NOT WORK NEEDS THE BUILD JUST AS MUCH.
   //
   // This gate asked only "was an artifact produced", because it was written for the
@@ -1075,9 +1082,9 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     // fabricated "…erstellt" with 0 tools — the user wants the app, not a denial).
     // Keys off the model's own fabrication, so no brittle need-verb routing keyword is
     // required. When the request is NOT artifact-shaped (only the fabricated-link
-    // signal can get here then), a build would be nonsense — re-route the original
-    // request to a specialist instead. Gated behind finalResponseQaGate + the
-    // qaCorrectiveBuildUsed latch (runCorrectiveBuild self-guards re-entry); a
+    // signal can get here then), or is about a computer the person linked, a build would
+    // be nonsense — re-route the original request to a specialist instead. Gated behind
+    // finalResponseQaGate + the qaCorrectiveBuildUsed latch (runCorrectiveBuild self-guards re-entry); a
     // source-sensitive turn still needs gathered facts. Falls back to the honest
     // message only when the build/reroute produces nothing.
     let fabricationCorrectiveBuild: string | null = null;
@@ -1089,7 +1096,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
       && !ctx.getQaCorrectiveBuildUsed()
       && !signal.aborted
     ) {
-      if (requestIsArtifactShaped) {
+      if (requestIsArtifactShaped && !nothingToBuildHere()) {
         const factsCtx = initialDynamicGuidance?.sourceSensitive
           ? ((await getSharedFactsEvidenceForFinalSynthesis(session.id))?.evidence ?? "")
           : "";
@@ -1098,7 +1105,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
           fabricationCorrectiveBuild = await ctx.runCorrectiveBuild(factsCtx);
         }
       } else {
-        // The request never asked for an artifact (the model fabricated a tool-minted
+        // The request never asked for an artifact here (the model fabricated a tool-minted
         // link on e.g. a mail/lookup question) — a BUILD would compound the fabrication
         // with a deliverable nobody wanted. Re-route the ORIGINAL request once instead.
         fabricationRerouteAttempted = true;
@@ -1142,6 +1149,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     deliverableIntent.wantsArtifactMutation
     && ctx.collectTurnArtifactAttachments(session).length === 0
     && claimsArtifactWrittenButUnproduced(finalResponse, artifactClaimOptions)
+    && !mayHaveWrittenElsewhere()
   ) {
     finalResponse = notedBeside(finalResponse, {
       de: "⚠️ **Die angeforderte Datei wurde NICHT erstellt.** Der Bau wurde nicht abgeschlossen. Bestätige, dann lasse ich sie jetzt bauen.",

@@ -87,7 +87,7 @@ At the code level this means:
 - Reusable scenes and jobs act as local rules too: the orchestrator can search the workflow catalog with `search_workflows` and execute a matched reusable flow with `run_workflow` instead of rebuilding the same plan turn after turn.
 - Sub-agents are isolated at the tool and session boundary. Delegation flows through orchestrator tools; shared evidence, typed messages, and lifecycle events flow through runtime-owned coordination primitives. Sub-agents default to containers, with explicit trusted-agent opt-outs.
 - Config hot-reload updates local rule sets (system prompts, model parameters, tool policies) without restarting the cluster.
-- Heuristic routing now separates headless server administration from desktop automation: SSH, Docker, `systemctl`, `journalctl`, and log-triage requests prefer `shell_agent` or `ops_triage`, while desktop/UI work still prefers `computer_use_agent`.
+- Heuristic routing now separates headless server administration from desktop automation: SSH, Docker, `systemctl`, `journalctl`, and log-triage requests prefer `shell_agent` or `ops_triage`, while desktop/UI work still prefers `computer_use_agent`. A command on a computer the person linked with the desktop app is `computer_use_agent`'s too: the orchestrator is told the names of these computers.
 - The swarm bus (`swarm/bus.ts`) extends local-rule coordination to an event-driven pub/sub layer: agents emit `task_announced` events and peers respond with ranked `task_bid` offers, enabling autonomous peer discovery without a central planner.
 - A default tool registry (`agent/default-tools.ts`) defines canonical direct and orchestration tool sets, so each role follows a consistent local ruleset without relying on a full tool-catalog dump.
 

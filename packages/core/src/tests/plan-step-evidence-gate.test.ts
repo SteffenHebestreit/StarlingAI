@@ -1059,6 +1059,24 @@ describe("the research gate's turn trigger", () => {
       expect(rows("delegation_routing_shortened_recovered")).toEqual([expect.objectContaining({ agent: "evidence_analyst" })]);
     }, 30_000);
 
+    it("gives the step to the whole task's own first pick once it clears the floor in the shortened ranking too", async () => {
+      // Live check of 2026-12-30: computer_use_agent alone, at 0.7489; shortened, another agent stood before it.
+      const step = "Auf dem Rechner werkstatt ist ein Editor offen. Schreibe dort unter den Text eine neue Zeile und speichere die Datei mit Strg+S.";
+      const typed = (args: SubAgentRunOptions): SubAgentRunResult => ({ output: "The line stands there, the file is saved.", stats: { ...statsFor(args), toolNames: ["computer_click", "vscode_run_terminal_command"] } });
+      runner.mockImplementation(async (args: SubAgentRunOptions) => typed(args));
+      routeByQuery([step], [{ name: "computer_use_agent", score: 0.7489 }], [{ name: "web_coder", score: 0.8608 }, { name: "computer_use_agent", score: 0.8667 }]);
+      await delegate({ task: step }, specialistCtx("s-nested-editor"));
+      expect(ran()).toEqual(["computer_use_agent"]);
+      expect(rows("delegation_routing_shortened_recovered")).toEqual([expect.objectContaining({ agent: "computer_use_agent", score: 0.867 })]);
+    }, 30_000);
+
+    it("leaves it to the shortened ranking's first when the pick stays under the floor there as well", async () => {
+      const step = "Auf dem Rechner werkstatt ist ein Editor offen. Lies vor, was darin steht, und wie die Datei heißt.";
+      routeByQuery([step], [{ name: "computer_use_agent", score: 0.7489 }], [{ name: "evidence_analyst", score: 0.7561 }, { name: "computer_use_agent", score: 0.7311 }]);
+      await delegate({ task: step, deliverable: "answer" }, specialistCtx("s-nested-editor-low"));
+      expect(ran()).toEqual(["evidence_analyst"]);
+    }, 30_000);
+
     it("does not keep a builder at the top for naming a web address, nor reach past it for a gatherer", async () => {
       const step = "Baue eine Landingpage für die Nordlicht Werkzeuge GmbH, die auf http://www.nordlicht-werkzeuge.test/ verlinkt.";
       routeByQuery([step], [{ name: "web_coder", score: 0.7213 }, { name: "researcher", score: 0.71 }], [{ name: "web_coder", score: 0.7561 }, { name: "content_writer", score: 0.7507 }]);

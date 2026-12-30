@@ -48,6 +48,7 @@ import { catalogSearchText, startDiscoveryPrefetch, turnContextInjected, type Di
 import { buildUserProfileEvidence } from "./user-profile-prefetch.js";
 import { AGENT_DISCOVERY_TOOL_NAMES } from "./delegation-response-collapse.js";
 import { loadTurnPlan } from "./turn-plan.js";
+import { linkedComputersGuidance } from "../tools/linked-computers.js";
 import { logAudit } from "../audit/logger.js";
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
@@ -327,6 +328,9 @@ export async function assembleTurnSystemMessages(
     const spokenGuidance = spokenTurnGuidance(currentRequestContext()?.spoken);
     // On every iteration too: it names what the turn's tools have returned by now.
     const stageGuidance = currentRequestContext()?.stage?.guidance() ?? "";
+    // Which names are the person's own linked computers is known nowhere else in the prompt. Without it "run df on
+    // werkstatt" went to the shell specialist, who asked them to approve SSH to it (live check 2026-12-30).
+    const linkedComputers = linkedComputersGuidance({ userId: session.userId, identity: session.identity() }, allowedAgents);
     // Memory guidance and procedural-skill guidance are independent and each do a
     // query embedding, so run them concurrently instead of serially on time-to-first
     // -LLM-call. (formatFlowMemoryGuidance above is synchronous — it stays out of the
@@ -618,6 +622,7 @@ export async function assembleTurnSystemMessages(
       ...(effortPromptAddendum ? [{ role: "system" as const, content: effortPromptAddendum }] : []),
       ...(planGuidance ? [{ role: "system" as const, content: planGuidance }] : []),
       ...(discoveryCapsule ? [{ role: "system" as const, content: discoveryCapsule }] : []),
+      ...(linkedComputers ? [{ role: "system" as const, content: linkedComputers }] : []),
       ...(agentPerformanceNote ? [{ role: "system" as const, content: agentPerformanceNote }] : []),
       ...(workflowCatalogGuidance ? [{ role: "system" as const, content: workflowCatalogGuidance }] : []),
       ...(approvedRunCandidateGuidance ? [{ role: "system" as const, content: approvedRunCandidateGuidance }] : []),
@@ -684,6 +689,7 @@ export async function assembleTurnSystemMessages(
         orchestrationModule: orchestrationModuleMsg.length,
         leanToolCatalogNotice: leanToolCatalogNotice.length,
         discoveryCapsule: discoveryCapsule.length,
+        linkedComputers: linkedComputers.length,
         effortAddendum: effortPromptAddendum.length,
         freshnessHonesty: freshnessHonestyPrompt.length,
         userProfileEvidence: userProfileEvidence.length,

@@ -258,6 +258,21 @@ export const ARTIFACT_PRODUCING_TOOLS = new Set([
   "mcp__pdf__pdf_redact", "mcp__pdf__pdf_create", "mcp__pdf__pdf_sign",
 ]);
 
+/**
+ * Tools whose call can make or change a file on ANOTHER machine: on a desktop an agent operates, on a computer the
+ * person linked, on a host it reaches over SSH or Ansible. Such a file never becomes an artifact here, so a run that
+ * called one has not written nothing, and this workspace does not show whether its report of a file is true. Judged by
+ * the workspace alone, "the line is in notiz.txt and the file is saved" was a failed delegation, whose error tells the
+ * orchestrator to hand the task out again: the line would have been typed twice (found on the live check of 2026-12-30).
+ */
+export const OTHER_MACHINE_WRITING_TOOLS: ReadonlySet<string> = new Set([
+  "computer_click", "computer_type", "computer_hotkey", "computer_drag", "computer_upload_file", "computer_run_command",
+  "vscode_command", "vscode_run_terminal_command",
+  "ssh_exec", "ssh_upload", "ansible_task", "ansible_playbook",
+]);
+
+const makesAFile = (tool: string): boolean => ARTIFACT_PRODUCING_TOOLS.has(tool) || OTHER_MACHINE_WRITING_TOOLS.has(tool);
+
 /** The ARTIFACT_PRODUCING_TOOLS that change the workspace without being a deliverable of their own. */
 const WORKSPACE_MUTATION_ONLY_TOOLS: ReadonlySet<string> = new Set(["write_file", "edit_file", "create_dir", "shell_exec", "run_script"]);
 
@@ -325,7 +340,7 @@ export function looksLikeArtifactDeliverableMiss(
   if (availableArtifactTools.length === 0) return false;
 
   const calledTools = new Set(stats.toolNames ?? []);
-  const calledArtifact = [...calledTools].some((t) => ARTIFACT_PRODUCING_TOOLS.has(t));
+  const calledArtifact = [...calledTools].some(makesAFile);
   if (calledArtifact) return false;
 
   // If the agent could delegate (coordinator-shaped) and actually did,
@@ -342,8 +357,8 @@ export function looksLikeArtifactDeliverableMiss(
 
 /**
  * The run wrote nothing: no artifact was recorded, no file was saved (`savedFiles`), and no
- * file-writing tool call it made went through (`failedToolNames`, when known, takes out the ones
- * that failed).
+ * file-writing tool call it made went through, here or on another machine (`failedToolNames`, when
+ * known, takes out the ones that failed).
  */
 function runWroteNothing(
   stats: { toolNames: string[] } | undefined,
@@ -352,8 +367,8 @@ function runWroteNothing(
   savedFiles: readonly string[] | undefined,
 ): boolean {
   if (artifacts.length > 0 || (savedFiles?.length ?? 0) > 0) return false;
-  const fileCalls = (stats?.toolNames ?? []).filter((name) => ARTIFACT_PRODUCING_TOOLS.has(name)).length;
-  const failedFileCalls = (failedToolNames ?? []).filter((name) => ARTIFACT_PRODUCING_TOOLS.has(name)).length;
+  const fileCalls = (stats?.toolNames ?? []).filter(makesAFile).length;
+  const failedFileCalls = (failedToolNames ?? []).filter(makesAFile).length;
   return fileCalls <= failedFileCalls;
 }
 
@@ -393,8 +408,9 @@ export function looksLikeClaimedWriteMiss(
 
 // Routing-time gate. If the delegation asks for a file (delegationAsksForFile:
 // its declaration, else the verb test) the candidate agent must be able to
-// either produce one directly (artifact tool) or fan out via a productive
-// coordinator tool. Without this gate, swarm routing was sending CPSA-F
+// either produce one directly (artifact tool, or a tool that writes on another
+// machine: "write a line in the editor on werkstatt" is computer_use_agent's)
+// or fan out via a productive coordinator tool. Without this gate, swarm routing was sending CPSA-F
 // "erzeuge mir eine Lernwebsite" to `quality_supervisor` (session 2d810e7d,
 // 2026-05-28) — a read/audit-only agent that has no write_file/edit_file/
 // shell_exec — and the agent narrated a review of nothing while burning the
@@ -408,7 +424,7 @@ export function agentCfgCanFulfillArtifactTask(
   if (!delegationAsksForFile(task, deliverable)) return true;
   if (!cfg) return true; // unknown agent — let the downstream attempt fail loudly rather than silently filtering
   const tools = cfg.tools ?? [];
-  return tools.some((t) => ARTIFACT_PRODUCING_TOOLS.has(t))
+  return tools.some(makesAFile)
     || tools.some((t) => PRODUCTIVE_COORDINATOR_TOOLS.has(t));
 }
 

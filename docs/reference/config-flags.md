@@ -19,10 +19,10 @@ Every public schema field, where it is declared, and how many production files r
 | `addHosts` | packages/core/src/config/schema.ts:925 | 2 |
 | `admin` | packages/core/src/config/schema.ts:579 | 85 |
 | `after` | packages/core/src/config/schema.ts:1805 | 427 |
-| `agents` | packages/core/src/config/schema.ts:1793 | 229 |
+| `agents` | packages/core/src/config/schema.ts:1793 | 230 |
 | `alertmanager` | packages/core/src/config/schema.ts:1393 | 2 |
-| `all` | packages/core/src/config/schema.ts:1564 | 439 |
-| `allowedAgents` | packages/core/src/config/schema.ts:1584 | 32 |
+| `all` | packages/core/src/config/schema.ts:1564 | 440 |
+| `allowedAgents` | packages/core/src/config/schema.ts:1584 | 33 |
 | `allowedPrivateHosts` | packages/core/src/config/schema.ts:1527 | 5 |
 | `allowedUserIds` | packages/core/src/config/schemas/channels.ts:11 | 6 |
 | `allowedUsers` | packages/core/src/config/schema.ts:1036 | 22 |
@@ -177,13 +177,13 @@ Every public schema field, where it is declared, and how many production files r
 | `driveMinProbability` | packages/core/src/config/schemas/decisions.ts:107 | 1 |
 | `durableApprovals` | packages/core/src/config/schemas/orchestration.ts:988 | 3 |
 | `durableTaskGraph` | packages/core/src/config/schema.ts:2020 | 4 |
-| `editor` | packages/core/src/config/schema.ts:1759 | 24 |
+| `editor` | packages/core/src/config/schema.ts:1759 | 27 |
 | `effectContracts` | packages/core/src/config/schema.ts:1496 | 1 |
 | `embedding` | packages/core/src/config/schemas/models.ts:117 | 72 |
 | `embeddingApiKey` | packages/core/src/config/schema.ts:201 | 7 |
 | `embeddingBaseUrl` | packages/core/src/config/schema.ts:199 | 6 |
 | `embeddingModel` | packages/core/src/config/schema.ts:197 | 29 |
-| `enabled` | packages/core/src/config/schema.ts:449 | 164 |
+| `enabled` | packages/core/src/config/schema.ts:449 | 165 |
 | `enableThinking` | packages/core/src/config/schema.ts:221 | 28 |
 | `endpoint` | packages/core/src/config/schema.ts:666 | 126 |
 | `endpointUnits` | packages/core/src/config/schema.ts:2070 | 1 |
@@ -230,7 +230,7 @@ Every public schema field, where it is declared, and how many production files r
 | `historyLimit` | packages/core/src/config/schemas/channels.ts:22 | 5 |
 | `holdoutRate` | packages/core/src/config/schema.ts:1864 | 2 |
 | `honestSynthesisOnPartialEvidence` | packages/core/src/config/schemas/orchestration.ts:660 | 1 |
-| `host` | packages/core/src/config/schema.ts:476 | 166 |
+| `host` | packages/core/src/config/schema.ts:476 | 168 |
 | `http` | packages/core/src/config/schema.ts:995 | 93 |
 | `humanInLoopSteps` | packages/core/src/config/schema.ts:1585 | 24 |
 | `id` | packages/core/src/config/schema.ts:548 | 444 |
@@ -554,7 +554,7 @@ Every public schema field, where it is declared, and how many production files r
 | `systemPrompt` | packages/core/src/config/schema.ts:1163 | 23 |
 | `tags` | packages/core/src/config/schema.ts:777 | 85 |
 | `targetAgreement` | packages/core/src/config/schemas/decisions.ts:78 | 5 |
-| `task` | packages/core/src/config/schema.ts:1575 | 217 |
+| `task` | packages/core/src/config/schema.ts:1575 | 218 |
 | `taskConditionalPrompt` | packages/core/src/config/schema.ts:2212 | 1 |
 | `taskGraphFailureDisposition` | packages/core/src/config/schemas/orchestration.ts:546 | 1 |
 | `taskTimeoutMs` | packages/core/src/config/schema.ts:862 | 1 |
@@ -579,7 +579,7 @@ Every public schema field, where it is declared, and how many production files r
 | `toolName` | packages/core/src/config/schemas/multimodal.ts:20 | 84 |
 | `toolPolicy` | packages/core/src/config/schema.ts:1769 | 1 |
 | `toolRerankMinTools` | packages/core/src/config/schemas/orchestration.ts:716 | 2 |
-| `tools` | packages/core/src/config/schema.ts:902 | 336 |
+| `tools` | packages/core/src/config/schema.ts:902 | 337 |
 | `topK` | packages/core/src/config/schema.ts:193 | 7 |
 | `topLogprobs` | packages/core/src/config/schemas/decisions.ts:164 | 7 |
 | `topP` | packages/core/src/config/schema.ts:192 | 5 |
@@ -591,7 +591,7 @@ Every public schema field, where it is declared, and how many production files r
 | `trustModelRouting` | packages/core/src/config/schema.ts:445 | 2 |
 | `trustProxyHeader` | packages/core/src/config/schema.ts:651 | 1 |
 | `turnTimeoutMs` | packages/core/src/config/schema.ts:486 | 23 |
-| `type` | packages/core/src/config/schema.ts:1216 | 721 |
+| `type` | packages/core/src/config/schema.ts:1216 | 722 |
 | `unbackedActionClaims` | packages/core/src/config/schemas/orchestration.ts:1010 | 1 |
 | `ungroundedFactualAnswerGuard` | packages/core/src/config/schemas/orchestration.ts:166 | 2 |
 | `untrustedContentFrame` | packages/core/src/config/schema.ts:1505 | 1 |

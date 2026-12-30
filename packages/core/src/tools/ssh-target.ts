@@ -13,6 +13,8 @@
  * - A key that is not known yet stands on the approval card, and the yes to the card is the yes to that
  *   key (tools/ssh-known-hosts.ts keeps it). Without one, or with another key than the known one, ssh
  *   itself ends the connection before anything is sent.
+ * - The name of a computer the caller linked with the desktop app is no SSH machine
+ *   (tools/linked-computers.ts). A configured one of that name comes first.
  */
 
 import { execFile } from "node:child_process";
@@ -30,6 +32,7 @@ import { canAccessResource } from "../guardrails/resource-access.js";
 import { childLogger } from "../logger.js";
 import { formatCliExecutionError, isSafeConnectionTarget, resolveSecretRef } from "./infrastructure-shared.js";
 import { comparableAddress } from "./ip-address.js";
+import { linkedInsteadOfSsh } from "./linked-computers.js";
 import { resourceGuardIdentity, type ToolContext, type ToolResult } from "./registry.js";
 import { withUnseenShown } from "./shown-text.js";
 import { keepHostKeys, knownHostName, knownHostsFile, knownHostsOnly } from "./ssh-known-hosts.js";
@@ -110,6 +113,10 @@ function configuredSshMachines(): SshNode[] {
 export async function resolveSshTarget(args: Record<string, unknown>, ctx: ToolContext): Promise<SshTarget | { error: string }> {
   const who = resourceGuardIdentity(ctx);
   const nodeName = String(args["nodeName"] ?? "").trim();
+  const called = nodeName || String(args["host"] ?? "").trim();
+  const configured = configuredSshMachines().some(({ host }) => host?.trim().toLowerCase() === called.toLowerCase());
+  const linked = configured ? undefined : linkedInsteadOfSsh(called, ctx);
+  if (linked) return { error: linked };
   const target = nodeName ? namedMachine(nodeName, args, who) : givenMachine(args);
   if ("error" in target) return target;
   const host = oneHost(target.host);

@@ -768,6 +768,11 @@ describe("config loader mutable overlay", () => {
     expect(qualitySupervisor?.systemPrompt).toContain("Do not recommend new research or fresh evidence gathering when the failure is missing review input rather than missing evidence");
   });
 
+  it("lets the shell specialist run a command on a computer the user linked: the words of a task may lead to either", () => {
+    const { shell_agent: shell, computer_use_agent: computer } = loadWorkspaceSubAgents();
+    for (const agent of [shell, computer]) expect(agent?.tools).toContain("computer_run_command");
+  });
+
   it("ships anti-hallucination prompt rules for evidence-bearing delegations", () => {
     // The main-assistant `agents` block lives in 00-platform.jsonc after the agent-tier
     // reorg; 10-core-agents.jsonc now holds only the core-tier subAgents.

@@ -95,7 +95,7 @@ Your own voice, your microphone and your room may do better or worse.
 
 Or with a code: open **Computers** in any browser, get a code there and enter it in the app's settings. It works once and for ten minutes. The computer then belongs to the account the code comes from, and the app's settings say whose that is.
 
-From then on the computer is on the page **Computers**. Ask for something on it by its name: "Open the calculator on the laptop."
+From then on the computer is on the page **Computers**. Ask for something on it by its name: "Open the calculator on the laptop", "How full is the disk of the laptop?" The assistant knows the names of your computers and does not look for a server called so.
 
 A linked computer is yours alone. No other account's assistant sees or uses it, an administrator's included, and an administrator who writes in one of your chats does not reach it either.
 

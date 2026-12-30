@@ -198,6 +198,61 @@ describe("whose machine it is", () => {
   });
 });
 
+describe("the name of a computer linked with the desktop app", () => {
+  const as = (userId: string): Partial<ToolContext> => ({ userId, identity: { userId, account: userId } });
+  /** Linked by this person, in a store beside the configuration of the test. */
+  async function link(name: string, enabled = true): Promise<void> {
+    const config = JSON.parse(readFileSync(join(dir, "starlingai.json"), "utf8")) as { computerUse: Record<string, unknown> };
+    // Without accounts every computer is the one operator's.
+    writeFileSync(join(dir, "starlingai.json"), JSON.stringify({ auth: { enabled: true }, computerUse: { ...config.computerUse, enabled } }), "utf8");
+    const store = await import("../agent/linked-computers/store.js");
+    store._setLinkedComputersPathForTests(join(dir, "linked-computers.json"));
+    const { code } = store.issueLinkCode(as("alice").identity) as { code: string };
+    expect(store.redeemLinkCode({ code, name, platform: "linux" })).toHaveProperty("computer");
+  }
+
+  it.each([
+    ["a command", "ssh_exec", { host: "werkstatt", command: "df -h" }],
+    ["a command, as an entry of the configuration", "ssh_exec", { nodeName: "Werkstatt", command: "df -h" }],
+    ["an upload", "ssh_upload", { host: "WERKSTATT", sourcePath: "starlingai.json", destinationPath: "/tmp/x" }],
+    ["a download", "ssh_download", { host: "werkstatt", sourcePath: "/etc/hosts", destinationPath: "hosts" }],
+    ["a check", "service_check", { protocol: "ssh", host: "werkstatt", command: "uptime" }],
+  ])("leads to the way that works, before a person is asked: %s", async (_what, name, args) => {
+    await link("Werkstatt");
+    const asked = vi.fn(yes);
+    const result = await call(name, args, { ...as("alice"), approvalCallback: asked });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("computer_run_command(computer: 'Werkstatt'");
+    expect(asked).not.toHaveBeenCalled();
+    expect(runs).toEqual([]);
+  });
+
+  it("is a machine of the configuration where one is called so", async () => {
+    await link("shop");
+    await link("attic.example");
+    expect(await call("ssh_exec", { nodeName: "shop", command: "uptime" }, as("alice"))).toMatchObject({ success: true });
+    expect(await call("ssh_exec", { host: "attic.example", command: "uptime" }, as("alice"))).toMatchObject({ success: true });
+    expect(connections()).toHaveLength(2);
+  });
+
+  it("is no name to anybody else, who learns nothing of it, nor while computer use is off", async () => {
+    await link("werkstatt");
+    for (const by of ["nodeName", "host"]) {
+      const [theirs, none] = await Promise.all(["werkstatt", "nosuch"].map((name) => call("ssh_exec", { [by]: name, command: "uptime" }, as("bob"))));
+      expect(theirs!.error).toBe(none!.error!.replace("nosuch", "werkstatt"));
+    }
+    expect((await call("ssh_exec", { host: "werkstatt", command: "uptime" }, as("alice"))).error).toContain("computer_run_command");
+    vi.resetModules();
+    await link("lager", false);
+    expect((await call("ssh_exec", { host: "lager", command: "uptime" }, as("alice"))).error).not.toContain("computer_run_command");
+  });
+
+  it("leaves SSH to its address to whoever asks for that", async () => {
+    await link("werkstatt");
+    expect(await call("ssh_exec", { host: "192.0.2.50", command: "uptime" }, as("alice"))).toMatchObject({ success: true });
+  });
+});
+
 describe("where a stored password goes", () => {
   it.each([
     ["host", { host: "evil.example" }],

@@ -110,6 +110,7 @@ import {
 // (god-file seam): secret redaction → prompt-injection screen → moderation → sig
 // cache → callbacks → model-visible framing → append. Carries no loop control.
 import { postProcessToolResult, type ToolResultPostProcessContext } from "./turn-tool-execution.js";
+import { belongsElsewhere } from "./work-elsewhere.js";
 import { beginFactTurn } from "../swarm/memory.js";
 import {
   buildDynamicTurnGuidance,
@@ -6767,9 +6768,10 @@ async function _runTurn(
   // deliverable type). A source-sensitive turn must have gathered ≥3 curated facts first
   // (never build from nothing and risk fabrication); a non-source-sensitive build request
   // can build directly. Degrades to the honest research-gathered fallback below if the build
-  // still produces nothing.
+  // still produces nothing. What belongs on another machine is not built here.
   {
-    const turnWantsArtifact = deliverableIntent.wantsArtifact || deliverableIntent.wantsComposedGuide;
+    const turnWantsArtifact = (deliverableIntent.wantsArtifact || deliverableIntent.wantsComposedGuide)
+      && !belongsElsewhere([userMessage, evidenceBackstopMsg], toolContext);
     const isAppBuild = deliverableIntent.isAppBuild;
     // Best facts to build from: curated shared facts if present, else the assembled research
     // answer this turn produced (the delegated researcher's result, full of sourced facts).

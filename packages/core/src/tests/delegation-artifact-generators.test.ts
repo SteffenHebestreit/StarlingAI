@@ -20,10 +20,12 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { listToolTierDefs } from "../guardrails/tool-tiers.js";
 import {
   ARTIFACT_PRODUCING_TOOLS,
   classifyDelegationResult,
   looksLikeArtifactDeliverableMiss,
+  OTHER_MACHINE_WRITING_TOOLS,
 } from "../tools/delegation-artifact-classification.js";
 
 type Cfg = import("../config/schema.js").SubAgentConfig;
@@ -114,5 +116,42 @@ describe("generators that write into the workspace", () => {
       );
       expect(verdict, `${tool} should classify as success`).toBe("success");
     }
+  });
+});
+
+/** What a run made on another machine is no artifact here, and its report of it is no empty claim (found live, 2026-12-30). */
+describe("a file on another machine", () => {
+  const OPERATOR = agent(["computer_session_start", "computer_snapshot", "computer_type", "computer_hotkey", "computer_run_command", "share_finding"]);
+  const verdict = (task: string, report: string, toolNames: string[], cfg: Cfg, { deliverable, failedToolNames = [] }: { deliverable?: "file"; failedToolNames?: string[] } = {}) => classifyDelegationResult(
+    report, "success", { toolCount: toolNames.length, toolNames, terminalState: "completed", outcome: "success" }, cfg, "specialist", task, [],
+    { failedToolNames, ...(deliverable ? { deliverable } : {}) },
+  );
+
+  it.each([
+    ["typed in an editor there", "Schreib unter den Text eine neue Zeile und speichere notiz.txt mit Strg+S.", "Ich habe die Zeile in die Datei notiz.txt eingefügt und sie gespeichert.", ["computer_session_start", "computer_snapshot", "computer_type", "computer_hotkey"], OPERATOR],
+    ["written by a command on a linked computer", "Lege auf werkstatt die Datei liste.txt mit einer Zeile Brot an.", "Die Datei liste.txt wurde angelegt.", ["computer_run_command"], OPERATOR],
+    ["written over SSH", "Create /etc/app/settings.conf with x=1 on 192.0.2.10.", "I created the file settings.conf on 192.0.2.10.", ["ssh_exec"], agent(["shell_exec", "ssh_exec", "write_file"])],
+  ])("is taken for made: %s", (_, task, report, toolNames, cfg) => {
+    expect(verdict(task, report, toolNames, cfg)).toBe("success");
+    expect(verdict(task, "Done: the text stands there now.", toolNames, cfg, { deliverable: "file" })).toBe("success");
+  });
+
+  it("may come from each tool that works there, unless it is known to make none", () => {
+    const makesNone = [
+      "ssh_download", "computer_type_credential", "computer_clipboard_write", "computer_clipboard_read", "computer_download_file",
+      "computer_list_nodes", "computer_list_sessions", "computer_session_start", "computer_session_attach", "computer_session_stop",
+      "computer_snapshot", "computer_capture_region", "computer_list_windows", "computer_focus_window", "computer_scroll", "computer_wait_for",
+      "vscode_open_file", "vscode_get_diagnostics", "vscode_focus_panel", "vscode_search_workspace", "vscode_get_active_editor", "vscode_diff",
+    ];
+    const there = listToolTierDefs().map(({ name }) => name).filter((tool) => /^(?:computer|vscode|ssh|ansible)_/.test(tool));
+    expect(there.filter((tool) => !makesNone.includes(tool)).sort()).toEqual([...OTHER_MACHINE_WRITING_TOOLS].sort());
+  });
+
+  it("is not taken for made by a run that only looked there, or whose writing call failed", () => {
+    const task = "Schreib unter den Text eine neue Zeile und speichere notiz.txt mit Strg+S.";
+    const claim = "Ich habe die Zeile in die Datei notiz.txt eingefügt und sie gespeichert.";
+    expect(verdict(task, claim, ["computer_session_start", "computer_snapshot"], OPERATOR)).toBe("failure");
+    expect(verdict(task, claim, ["computer_session_start", "computer_type"], OPERATOR, { failedToolNames: ["computer_type"] })).toBe("failure");
+    expect(verdict(task, claim, ["computer_type", "computer_type"], OPERATOR, { failedToolNames: ["computer_type"] })).toBe("success");
   });
 });

@@ -158,7 +158,7 @@ import { claimAgentMessages, readAllFacts, type AgentMessageClaim } from "../swa
 import { recordRunFile } from "../swarm/run-writes.js";
 import { sanitizeTranscriptContent } from "./sanitize-response.js";
 import { truncateToolResult, extractKeyFacts, extractedFindingIsLowValue, readableBrowserAnswer, stripEditorialNotes } from "../tools/result-shaping.js";
-import { inferCompletedRunOutcome, parseFinalAnswerTag, type DelegationDeliverable } from "../tools/delegation-artifact-classification.js";
+import { inferCompletedRunOutcome, OTHER_MACHINE_WRITING_TOOLS, parseFinalAnswerTag, type DelegationDeliverable } from "../tools/delegation-artifact-classification.js";
 import { coerceJsonArrayArg } from "../tools/json-arg-coercion.js";
 import { clearWebTableSessionState } from "../tools/web-table-budget.js";
 import { describeChain, findArithmeticMismatches, type ArithmeticMismatch } from "./arithmetic-check.js";
@@ -7544,12 +7544,14 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // and stopped — an intention, no call, no file — and the plan counted the step done.
         // The evidence is structural, not the wording: the delegator declared a file, and this
         // run has produced no artifact and written nothing. Handed back once; a run that then
-        // says why it cannot make the file ends with that answer.
+        // says why it cannot make the file ends with that answer. One that worked on another machine
+        // may have made it there, and asked for the call again it would type the line a second time.
         if (
           opts.deliverable === "file"
           && fileDeliverableNudges < FILE_DELIVERABLE_NUDGE_LIMIT
           && artifacts.length === 0
           && mutatedWorkspacePaths.size === 0
+          && !toolNames.some((name) => OTHER_MACHINE_WRITING_TOOLS.has(name))
           && iterations + 1 < maxIterations
           && !lrgOperatorStop
           && !supervisorStop

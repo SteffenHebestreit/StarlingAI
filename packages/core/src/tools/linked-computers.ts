@@ -5,6 +5,8 @@
  * Only the person whose computer it is has an agent use it, in a chat of their own, and they answer on
  * the screen before anything starts there, under --auto too (`personDecides`). Their yes to a session covers the mouse
  * and the keyboard in it (ComputerSession.controlApprovedUntil); a command is asked about every time.
+ * Only the gateway knows which names are such computers. "Run df on werkstatt" reads like a server, so the
+ * main assistant is told them (linkedComputersGuidance) and the SSH tools point here (linkedInsteadOfSsh).
  * What the app itself does not allow (a switch that is off, a terminal it does not type into) it
  * refuses on the computer, whatever the gateway says.
  */
@@ -41,13 +43,22 @@ export function listedName(computer: Pick<LinkedComputer, "name">): string {
 
 /** Whether it is the computer of the account the call acts as, and of the person who sent the message: an
  *  admin who drives somebody's chat has the agent do what that account may, but not at their own desk. */
-function mayUse(computer: LinkedComputer, ctx: ToolContext): boolean {
+function mayUse(computer: LinkedComputer, ctx: Pick<ToolContext, "userId" | "identity">): boolean {
   const sender = currentRequestContext()?.sender?.();
   return ownsComputer(resourceGuardIdentity(ctx), computer) && (!sender || ownsComputer(sender.identity, computer));
 }
 
-export function linkedComputersFor(ctx: ToolContext): LinkedComputer[] {
+export function linkedComputersFor(ctx: Pick<ToolContext, "userId" | "identity">): LinkedComputer[] {
   return listLinkedComputers().filter((computer) => mayUse(computer, ctx));
+}
+
+const plainWords = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+
+/** Whether a text names one of the caller's computers, as words of its own. */
+export function namesLinkedComputer(text: string, ctx: Pick<ToolContext, "userId" | "identity">): boolean {
+  if (!getConfig().computerUse?.enabled) return false;
+  const words = plainWords(text);
+  return linkedComputersFor(ctx).some(({ name }) => words.includes(plainWords(name)));
 }
 
 /** The caller's computer a call names. One of somebody else is as unknown as one that does not exist. */
@@ -97,6 +108,33 @@ export function describeLinkedComputer(computer: LinkedComputer): string {
       ? `  → Run a command on it: computer_run_command(computer: '${name}', command: '...'). Prefer this to clicking whenever a command answers the question or does the job`
       : "  → Commands are switched off in the app there",
   ].join("\n");
+}
+
+/** The agent that works on them: it holds the computer tools. */
+const COMPUTER_AGENT = "computer_use_agent";
+
+/** What the main assistant is told in a turn of somebody who linked computers, for it to choose who does the work there;
+ *  "" for everybody else, and where the turn may not use that agent. */
+export function linkedComputersGuidance(ctx: Pick<ToolContext, "userId" | "identity">, allowedAgents?: readonly string[]): string {
+  if (allowedAgents && !allowedAgents.includes(COMPUTER_AGENT)) return "";
+  const computers = getConfig().computerUse?.enabled ? linkedComputersFor(ctx) : [];
+  if (computers.length === 0) return "";
+  const named = computers.map((computer) => {
+    const { online, stopped } = linkedComputerHub.status(computer.id);
+    return `'${listedName(computer)}' (${PLATFORM_NAMES[computer.platform] ?? computer.platform}${online ? stopped ? ", stopped by the user there" : "" : ", not connected now"})`;
+  });
+  return `THE USER'S OWN COMPUTERS, linked with the StarlingAI app: ${named.join(", ")}. `
+    + `Whatever is to be looked up or done on one of them, a command included, goes to ${COMPUTER_AGENT}, with the computer's name in the task. SSH does not lead there.`;
+}
+
+/** Why SSH is not the way to a host of this name, before a person is asked to approve it; nothing for any other host. */
+export function linkedInsteadOfSsh(host: unknown, ctx: ToolContext): string | undefined {
+  const computer = getConfig().computerUse?.enabled ? linkedComputerNamed(host, ctx) : undefined;
+  if (!computer) return undefined;
+  const name = listedName(computer);
+  return `'${name}' is the user's own computer, linked with the StarlingAI app. SSH does not lead there. `
+    + `Run the command with computer_run_command(computer: '${name}', command: '...'); without that tool, report that ${COMPUTER_AGENT} can do it. `
+    + "Only when the user asks for SSH there, give the computer's IP address as the host.";
 }
 
 /** Why a session on it cannot start, said before a person is asked to approve it. */

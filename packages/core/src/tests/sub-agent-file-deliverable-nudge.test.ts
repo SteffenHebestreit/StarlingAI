@@ -77,9 +77,10 @@ async function run(sequence: StubResponse[], deliverable?: "file" | "answer", to
 
   let index = 0;
   completeViaStreamMock.mockImplementation(() => Promise.resolve(sequence[Math.min(index++, sequence.length - 1)]!));
-  // Registers read_file and write_file, and the mail tools.
+  // Registers read_file and write_file, the mail tools, and those that operate another computer.
   await import("../tools/filesystem.js");
   await import("../tools/mail.js");
+  await import("../tools/computer-use.js");
   const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
   const result = await runSubAgentWithStats({
     agentName: "maker",
@@ -156,6 +157,19 @@ describe("a delegation that declared a file", () => {
     // Handed up, so the delegation's verdict counts the file as written too (session fe2d1c29:
     // judged there as a claimed write that never happened, the run failed as "narrative-only").
     expect(savedFiles).toEqual(["generated/mail-attachments/work/INBOX-7/Vereinbarung.pdf"]);
+  });
+
+  it("asks no run for the call again that may have made the file on another machine", async () => {
+    // Asked again, it would type the line a second time.
+    const tools = ["computer_type", "computer_snapshot"];
+    const typed = await run([call("computer_type", { text: "a new line" }), text("The new line stands in notes.txt over there."), text("Typed once more.")], "file", tools);
+    expect(typed.calls).toBe(2);
+    expect(typed.output).toContain("stands in notes.txt over there");
+
+    completeViaStreamMock.mockReset();
+    const looked = await run([call("computer_snapshot", {}), text(ANNOUNCEMENT), text("The editor is closed.")], "file", tools);
+    expect(looked.calls).toBe(3);
+    expect(userMessagesOfCall(2).at(-1)).toContain(NUDGE);
   });
 
   it("leaves a run alone that made its file, or whose delegation asked for an answer — the controls", async () => {

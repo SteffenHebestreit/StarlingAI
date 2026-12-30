@@ -33,8 +33,8 @@ describe("memory_store on a turn that asked for a change", () => {
     session.addMessage({ role: "user", content: request });
     return session;
   };
-  const store = (sessionId: string, content: string) =>
-    getTool("memory_store")!.execute({ key: "herbstaktion_heading", content, kind: "fact" }, { sessionId, workspacePath: workspace } as ToolContext);
+  const store = (sessionId: string, content: string, swarmState?: ToolContext["swarmState"]) =>
+    getTool("memory_store")!.execute({ key: "herbstaktion_heading", content, kind: "fact" }, { sessionId, workspacePath: workspace, swarmState } as ToolContext);
   const stored = () => listWorkspaceMemoryRecords(workspace).map((record) => record.key);
 
   it("refuses to record the change as done before anything was changed", async () => {
@@ -51,6 +51,16 @@ describe("memory_store on a turn that asked for a change", () => {
     session.addMessage({ role: "tool", tool_call_id: "d1", content: "Delegated result from web_coder — TASK COMPLETED.", metadata: { artifacts: [{ outputPath: "generated/aktionen/herbst.html", filename: "herbst.html" }] } });
     expect((await store(session.id, CLAIM)).success).toBe(true);
     expect(stored()).toEqual(["herbstaktion_heading"]);
+  });
+
+  it("records a change made on another machine, which leaves no file here, and none that the turn before made there", async () => {
+    const session = turn(UPDATE);
+    const typedAt = (startedAt: string): ToolContext["swarmState"] => ({
+      objective: UPDATE, startedAt: "2026-12-30T18:00:00.000Z", updatedAt: "2026-12-30T18:01:00.000Z",
+      tasks: { t1: { id: "t1", title: "Change the heading", status: "completed", dependsOn: [], attempts: [{ agentName: "computer_use_agent", status: "completed", startedAt, toolNames: ["computer_type", "computer_hotkey"] }] } },
+    });
+    expect((await store(session.id, CLAIM, typedAt("2026-12-30T17:50:00.000Z"))).success).toBe(false);
+    expect((await store(session.id, CLAIM, typedAt("2026-12-30T18:00:20.000Z"))).success).toBe(true);
   });
 
   it("records what actually happened", async () => {

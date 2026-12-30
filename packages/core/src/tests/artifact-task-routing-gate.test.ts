@@ -109,6 +109,12 @@ describe("agentCfgCanFulfillArtifactTask", () => {
 // "cite the official sources / use the verified URLs" wording), and researcher narrated
 // but never wrote the deck. isArtifactRenderTask exempts a render/artifact delegation
 // aimed at an artifact-capable agent so the writer actually runs. Structural only.
+it("a task that writes on somebody's computer is not kept from the agent that operates it", () => {
+  const task = "Schreibe im offenen Editor auf dem Rechner werkstatt eine neue Zeile und speichere die Datei.";
+  expect(agentCfgCanFulfillArtifactTask(task, { tools: ["computer_session_start", "computer_snapshot", "computer_type", "share_finding"] })).toBe(true);
+  expect(agentCfgCanFulfillArtifactTask(task, { tools: ["computer_list_nodes", "computer_snapshot", "share_finding"] })).toBe(false);
+});
+
 describe("isArtifactRenderTask — render delegations are not research gathers", () => {
   const writerCfg = { tools: ["read_shared_facts", "generate_presentation", "generate_website", "write_file", "share_finding"] };
   const renderTask =

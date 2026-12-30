@@ -45,6 +45,7 @@ import { turnPrompts, type PromptResponder } from "../gateway/turn-prompts.js";
 import { runWithRequestContext } from "../runtime/request-context.js";
 import { autoApprovingCallback, executeTool, type ApprovalCallback, type ToolContext, type ToolResult } from "../tools/registry.js";
 import "../tools/computer-use.js";
+import { linkedComputersGuidance, namesLinkedComputer } from "../tools/linked-computers.js";
 import { TestApp } from "./support/linked-app.js";
 
 const baseConfig = configLoader.getConfig();
@@ -53,6 +54,7 @@ const BOB = { userId: "bob", account: "bob-0123456789abcdef" };
 let multiUser = true;
 let nodes: Record<string, unknown> = {};
 let recordsByDefault = false;
+let enabled = true;
 let dir = "";
 /** What the person was asked, and what they answer. */
 let cards: Array<{ tool: string; args: Record<string, unknown> }> = [];
@@ -85,6 +87,7 @@ beforeEach(() => {
   multiUser = true;
   nodes = {};
   recordsByDefault = false;
+  enabled = true;
   cards = [];
   answer = true;
   audited.length = 0;
@@ -93,7 +96,7 @@ beforeEach(() => {
     ...baseConfig,
     workspacePath: dir,
     auth: { ...baseConfig.auth, enabled: multiUser },
-    computerUse: { enabled: true, adapters: {}, nodes, actionPacingMs: 0, maxConcurrentSessions: 5, sessionTimeoutMs: 1_800_000, heartbeatTimeoutMs: 45_000, recordingEnabled: recordsByDefault },
+    computerUse: { enabled, adapters: {}, nodes, actionPacingMs: 0, maxConcurrentSessions: 5, sessionTimeoutMs: 1_800_000, heartbeatTimeoutMs: 45_000, recordingEnabled: recordsByDefault },
   }) as unknown as ReturnType<typeof configLoader.getConfig>);
   _setLinkedComputersPathForTests(join(dir, "linked-computers.json"));
 });
@@ -612,6 +615,48 @@ describe("computer_list_nodes", () => {
   it("says how to link a computer when none is set up", async () => {
     const { output } = await executeTool("computer_list_nodes", {}, chat(ALICE, "chat-a"));
     expect(output).toMatch(/No computer is set up.*StarlingAI desktop app.*\/computers.*computerUse\.nodes/);
+  });
+});
+
+describe("what the main assistant is told", () => {
+  it("names the caller's own computers, how each can be reached now, and the agent for them", () => {
+    nodes = { desktop: { adapter: "remote_vnc", host: "sandbox", port: 5901, protocol: "vnc", sandbox: true } };
+    new TestApp(link(ALICE, "Office PC"));
+    new TestApp(link(ALICE, "Desktop", "linux"), {}, { stopped: true });
+    link(ALICE, "Laptop", "mac");
+    link(BOB, "Bob's box", "linux");
+    const told = linkedComputersGuidance(chat(ALICE, "chat-a"));
+    expect(told).toContain("'Office PC' (Windows), 'Desktop (linked)' (Linux, stopped by the user there), 'Laptop' (macOS, not connected now).");
+    expect(told).toMatch(/a command included, goes to computer_use_agent, with the computer's name in the task/);
+    expect(told).not.toContain("box");
+    expect(linkedComputersGuidance(chat(ALICE, "chat-a"), ["computer_use_agent", "researcher"])).toBe(told);
+  });
+
+  it("is nothing where there is none, computer use is off, or the turn may not use that agent", () => {
+    expect(linkedComputersGuidance(chat(ALICE, "chat-a"))).toBe("");
+    link(ALICE, "Office PC");
+    expect(linkedComputersGuidance(chat(BOB, "chat-b"))).toBe("");
+    expect(linkedComputersGuidance(chat(ALICE, "chat-a"), ["researcher"])).toBe("");
+    enabled = false;
+    expect(linkedComputersGuidance(chat(ALICE, "chat-a"))).toBe("");
+  });
+});
+
+describe("a text that names a linked computer", () => {
+  const named = (text: string, who: Identity = ALICE) => namesLinkedComputer(text, chat(who, "chat"));
+
+  it("names it as words of its own, however they are written", () => {
+    link(ALICE, "Büro");
+    link(ALICE, "DESKTOP-7K2QF1");
+    for (const text of ["Schreib auf büro eine Zeile.", "BÜRO: wie voll ist die Platte?", "Ist „Büro“ an?", "Läuft Firefox auf desktop-7k2qf1?", "Öffne auf DESKTOP 7K2QF1 den Editor"]) expect(named(text), text).toBe(true);
+    for (const text of ["Schreib eine Liste für das Bürofest.", "Was kostet ein Desktop?", "Homebüro", "", "7K2QF1"]) expect(named(text), text).toBe(false);
+  });
+
+  it("does not for somebody else, nor while computer use is off", () => {
+    link(ALICE, "Büro");
+    expect(named("Ist Büro an?", BOB)).toBe(false);
+    enabled = false;
+    expect(named("Ist Büro an?")).toBe(false);
   });
 });
 
