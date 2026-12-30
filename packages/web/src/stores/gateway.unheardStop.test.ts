@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
 import { useGatewayStore } from "./gateway";
+import { useNotificationStore } from "./notifications";
 
 /**
  * A Stop that nobody could be told of. The page said "cancelled by user" all the same, and the turn went on:
@@ -18,6 +19,8 @@ const OTHER = "sess-invented-0002";
 let online = { socket: true, web: true };
 /** Each new connection gives out before it has answered anything. */
 let givesOut = false;
+/** How long one takes until it is there. */
+let opensAfter = 0;
 /** The turn that runs, those the gateway remembers, and what is in the transcript. */
 let running: string | null = null;
 let remembered: string[] = [];
@@ -42,7 +45,8 @@ class Socket {
   onmessage: ((event: { data: string }) => void) | null = null;
   constructor() {
     sockets.push(this);
-    queueMicrotask(() => {
+    const begin = (): void => {
+      if (this.readyState === Socket.CLOSED) return;
       if (!online.socket) {
         this.drop();
         return;
@@ -50,7 +54,9 @@ class Socket {
       this.readyState = Socket.OPEN;
       this.onopen?.();
       this.push({ type: "hello-ok", data: { sessions: [session, { ...session, id: OTHER }], serverNow: Date.now() } });
-    });
+    };
+    if (opensAfter > 0) setTimeout(begin, opensAfter);
+    else queueMicrotask(begin);
   }
   send(raw: string): void {
     const frame = JSON.parse(raw) as Sent;
@@ -89,7 +95,7 @@ const pass = async (ms: number): Promise<void> => { for (let gone = 0; gone <= m
 beforeEach(() => {
   vi.useFakeTimers({ now: 1_800_000_000_000 });
   setActivePinia(createPinia());
-  [online, running, remembered, saved, posts, sockets, stopIs, hanging] = [{ socket: true, web: true }, null, [], [], [], [], "taken", null];
+  [online, running, remembered, saved, posts, sockets, stopIs, hanging, opensAfter] = [{ socket: true, web: true }, null, [], [], [], [], "taken", null, 0];
   vi.stubGlobal("navigator", { language: "en" });
   vi.stubGlobal("WebSocket", Socket);
   vi.stubGlobal("fetch", async (url: string, init?: { method?: string }) => {
@@ -157,6 +163,18 @@ describe("a Stop without a connection", () => {
     void gateway.cancelTurn();
     await pass(100);
     expect([told(), running, gateway.isLoading]).toEqual([[turn], null, false]);
+  });
+
+  it("dials once, however long that takes", async () => {
+    const { gateway, turn, told } = await working();
+    online = { socket: false, web: false };
+    sockets.at(-1)!.drop();
+    await pass(60_000);
+    [online, opensAfter] = [{ socket: true, web: false }, 3_000];
+    const before = sockets.length;
+    void gateway.cancelTurn();
+    await pass(4_000);
+    expect([sockets.length - before, told(), running, gateway.isLoading]).toEqual([1, [turn], null, false]);
   });
 
   it("is told just the same when nobody had noticed yet that the line is dead", async () => {
@@ -291,11 +309,58 @@ describe("a Stop without a connection", () => {
     stopIs = "refused";
     await expect(gateway.cancelTurn()).rejects.toThrow("Forbidden: chat.cancel requires role operator");
     expect([gateway.stopUnheard, gateway.isLoading, running]).toEqual([false, true, turn]);
+    expect(useNotificationStore().items, "the page says it where they pressed").toEqual([]);
     await stopWithout();
     expect(gateway.stopUnheard).toBe(true);
     const before = told().length;
     await back();
     expect([told().slice(before), gateway.stopUnheard, gateway.isLoading, running]).toEqual([[turn], false, true, turn]);
+    // By then they may be looking elsewhere.
+    expect(useNotificationStore().items).toEqual([expect.objectContaining({ title: "Not stopped: the turn goes on", message: expect.stringContaining("chat.cancel requires role operator"), sticky: true })]);
+  });
+
+  it("tells of no refusal for a turn that is not theirs to follow any more", async () => {
+    const { gateway, turn, stopWithout, back } = await working();
+    stopIs = "refused";
+    await stopWithout();
+    await gateway.sendMessage("Lass es doch").catch(() => undefined);
+    await back();
+    expect([running, useNotificationStore().items.filter(({ title }) => title.startsWith("Not stopped"))]).toEqual([turn, []]);
+  });
+
+  it.each(["at once", "later"])("changes nothing for what was added to the turn when it is refused %s: that goes out once the turn has ended by itself", async (when) => {
+    const { gateway, turn, stopWithout, back } = await working();
+    void gateway.steerRunningTurn("Und den Keller auch");
+    await pass(500);
+    stopIs = "refused";
+    if (when === "later") {
+      await stopWithout();
+      await back();
+    } else await expect(gateway.cancelTurn()).rejects.toThrow("Forbidden");
+    running = null;
+    saved.push({ id: "m-2", role: "assistant", content: "Das Archiv ist aufgeräumt.", requestId: turn, timestamp: new Date().toISOString() });
+    sockets.at(-1)!.push({ type: "status", data: { status: "ok", requestId: turn, response: "Das Archiv ist aufgeräumt." } });
+    await pass(10_000);
+    expect(sockets.flatMap(({ sent }) => sent.flatMap(({ method, params }) => (method === "chat.send" ? [params!["message"]] : [])))).toEqual(["Räum das Archiv auf", "Und den Keller auch"]);
+  });
+
+  it("goes to its conversation for a turn that another gateway runs, and is said to have been heard there", async () => {
+    const { gateway, says } = await working();
+    gateway.disconnect();
+    // The page is loaded anew, and follows the turn by reading.
+    setActivePinia(createPinia());
+    [posts, sockets, remembered] = [[], [], []];
+    const later = useGatewayStore();
+    Object.assign(later, { token: signedIn("mira"), wsUrl: "ws://gw.invalid/ws" });
+    later.connect();
+    await pass(500);
+    await later.switchSession(CHAT);
+    expect(later.isLoading).toBe(true);
+    await later.cancelTurn();
+    expect([posts, later.isLoading, later.stopUnheard]).toEqual([[expect.stringMatching(/\/stop$/)], false, false]);
+    expect(later.messages.at(-1)!.content).toMatch(/angehalten/);
+    expect(says()).not.toMatch(/angehalten/);
+    later.disconnect();
   });
 
   it("is spoken of in the chat beside each of its two Stop buttons: the bay is folded away while a question waits", () => {

@@ -572,7 +572,8 @@ export function resteer<T extends SegmentMessage>(messages: T[], messageId: stri
     ...message,
     timestamp: at,
     steer: { clientId: message.steer.clientId, state },
-    ...(requestId ? { requestId } : {}),
+    // Also one that was to open a turn of its own: from here on it is that turn's.
+    ...(requestId ? { requestId, midTurn: true } : {}),
   } as T;
   return [...messages.filter((entry) => entry !== message), moved];
 }

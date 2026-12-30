@@ -1,7 +1,7 @@
 import { browserTimeZone } from "@/composables/browserTime";
 import { GatewayHttpError } from "@/composables/httpErrors";
 import { defaultGatewayWsUrl, gatewayRestBaseUrl, normalizeGatewayWsUrl } from "@/composables/gatewayUrl";
-import { forbiddenReason } from "@/composables/rpcErrors";
+import { failureText, forbiddenReason } from "@/composables/rpcErrors";
 import { readAllowedRpcMethods, rpcMethodAllowed } from "@/composables/rpcAccess";
 import { turnModelTotals } from "@/composables/turnPerf";
 import { browserLanguage, chatText } from "@/composables/chatText";
@@ -2737,6 +2737,8 @@ export const useGatewayStore = defineStore("gateway", () => {
     // One of before, when this turn was left for another chat: what ended meanwhile was not heard here.
     auditLine = null;
     turnSessions.set(requestId, sessionId);
+    // The message that opened it got there after all, and only the reply was lost: it is offered no more.
+    messages.value = messages.value.map((message) => (message.steer && !message.midTurn && message.requestId === requestId ? { ...message, steer: undefined } : message));
     messages.value = resumeTurnSegments(messages.value, requestId, stepsFromToolCalls);
     const opener = [...messages.value].reverse().find((message) => message.role === "user" && !message.midTurn);
     const language = turnLanguageFor(opener?.content);
@@ -2842,9 +2844,18 @@ export const useGatewayStore = defineStore("gateway", () => {
   }
 
   /** A message that was to open a turn, and did not get there: with a Resend, as the others that no turn has read. */
-  function offerAgain(isIt: (message: ChatMessage) => boolean, error: string, clientId: string = crypto.randomUUID()): void {
+  function offerAgain(isIt: (message: ChatMessage) => boolean, error: string): void {
     messages.value = messages.value.map((message) => (message.role === "user" && !message.steer && isIt(message)
-      ? { ...message, steer: { clientId, state: "undelivered", error } } : message));
+      ? { ...message, steer: { clientId: crypto.randomUUID(), state: "undelivered", error } } : message));
+  }
+
+  /** The message of the send that failed last, by its id. */
+  let unsent: string | null = null;
+  /** Whether that one stands in the chat on the page: none does when no conversation could be made for it, or when that was left. */
+  const unsentInChat = (): boolean => messages.value.some(({ id }) => id === unsent);
+  /** Offers it again where it stands, for whoever cannot have it back in the field: the next read would take it away. */
+  function offerUnsent(error: string): void {
+    offerAgain(({ id }) => id === unsent, error);
   }
 
   /** What no turn has read goes with its conversation when the page leaves that, and is there again with it. */
@@ -2852,7 +2863,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     for (const message of messages.value) {
       const { steer, requestId } = message;
       const sessionId = requestId && turnSessions.get(requestId);
-      if (!sessionId || sessionId === currentSessionId.value || (steer?.state !== "undelivered" && steer?.state !== "held")) continue;
+      if (!sessionId || (steer?.state !== "undelivered" && steer?.state !== "held")) continue;
       const left: ChatMessage = steer.state === "undelivered" ? message : { ...message, steer: { clientId: steer.clientId, state: "undelivered", error: "The turn ended before it read this." } };
       unreadSteering.set(sessionId, [...(unreadSteering.get(sessionId) ?? []), left]);
     }
@@ -2872,8 +2883,8 @@ export const useGatewayStore = defineStore("gateway", () => {
     const next = [...messages.value];
     for (const message of kept) {
       const { steer, midTurn, requestId } = message;
-      // The gateway lists it as well, or had it after all: it opened its turn, and only the reply was lost.
-      if (next.some((other) => other.steer?.clientId === steer!.clientId || (!midTurn && other.role === "user" && !other.midTurn && other.requestId === requestId))) continue;
+      // The gateway lists it as well, or had it after all: its turn is there, and only the reply was lost.
+      if (next.some((other) => other.steer?.clientId === steer!.clientId || (!midTurn && other.requestId === requestId))) continue;
       const before = unreadPlace(next, requestId ?? "");
       next.splice(before ? next.findIndex(({ id }) => id === before) : next.length, 0, message);
     }
@@ -3179,7 +3190,7 @@ export const useGatewayStore = defineStore("gateway", () => {
       const merged = mergeHydrated(ownTurn ? fetched.slice(0, serverFrom + 1) : fetched, local, { knownBefore, sameSession: previousSessionId === sessionId });
       // The server's copies that replaced them, and any segment saved since, are the turn's too.
       const shown = ownTurn ? [...merged, ...ownTurn] : pickedUp && followed ? resumeTurnSegments(merged, followed, stepsFromToolCalls) : merged;
-      if (previousSessionId !== sessionId) keepUndelivered();
+      keepUndelivered();
       if (!sameList(shown, messages.value)) messages.value = shown;
       restoreUnreadSteering(sessionId);
       restoreServerUnread(sessionId, result.unreadSteering);
@@ -3910,6 +3921,11 @@ export const useGatewayStore = defineStore("gateway", () => {
     return creating ??= beginSession().finally(() => { creating = undefined; });
   }
 
+  /** Whoever writes now writes into a new one: what still runs is in the conversation that is left. */
+  const startsAnew = (): boolean => creating !== undefined;
+  /** The conversation that what is written now is for: the one that is being made, else the one on the page. */
+  const chatToWriteIn = async (): Promise<string> => (startsAnew() || !currentSessionId.value ? createSession() : currentSessionId.value);
+
   async function beginSession(): Promise<string> {
     const result = await rpc("session.create", { channel: "webchat" }) as Record<string, unknown>;
     const sid = result["sessionId"] as string;
@@ -3917,7 +3933,8 @@ export const useGatewayStore = defineStore("gateway", () => {
     resetLocalSessionState();
     currentSessionImageSettingsPrompt.value = "ask";
     applyCurrentSessionRunSelection(sid);
-    await refreshSessions();
+    // It is there. Nobody waits for the list, nor does one that does not come make it fail.
+    void refreshSessions().catch(() => undefined);
     return sid;
   }
 
@@ -4007,7 +4024,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     } catch (error) {
       // The gateway has heard it, and says no: no connection to come would change that.
       if (forbiddenReason(String(error)) !== null) {
-        if (stoppedRequestId === rid) stoppedRequestId = null;
+        stoppedRequestId = null;
         throw error;
       }
       // Noted before anything else is tried: the next connection can be there before that has come to nothing.
@@ -4027,12 +4044,9 @@ export const useGatewayStore = defineStore("gateway", () => {
     }
     // Nobody could be asked, or nobody has said that it has stopped. It goes on there, and is not said to have ended here.
     if (stopped === undefined) {
-      if (reply) unheardStop.value = rid;
       // The next connection tells it, or has by now. One that is only thought to be there is looked at first.
-      if (unheardStop.value !== rid || !connected.value) return;
-      const epoch = connectionEpoch;
-      await recoverFromStalledTurn();
-      if (unheardStop.value === rid && connected.value && connectionEpoch === epoch) await tellStop(rid);
+      if (connected.value) await recoverFromStalledTurn();
+      if (unheardStop.value === rid) await tellStop(rid);
       return;
     }
     // The stopped turn's own final status can arrive while the cancel is out, and land the turn
@@ -4054,7 +4068,13 @@ export const useGatewayStore = defineStore("gateway", () => {
   /** A Stop that waited for the connection, by the turn's own id only: one for its session would hit whatever runs there by now. */
   async function tellStop(requestId: string): Promise<void> {
     // Lost again, it waits for the next one. A no is an answer: the turn goes on, and nothing waits any more.
-    const reply = await rpc("chat.cancel", { requestId }).catch((error: unknown) => (forbiddenReason(String(error)) === null ? undefined : {})) as { known?: unknown } | undefined;
+    const reply = await rpc("chat.cancel", { requestId }).catch((error: unknown) => {
+      if (forbiddenReason(String(error)) === null) return undefined;
+      stoppedRequestId = null;
+      const language = browserLanguage();
+      if (pendingRequestId.value === requestId) notifications.pushLocalNotification({ title: chatText.notStopped(language), message: failureText(language, chatText.couldNotStop, error), level: "warn", sticky: true });
+      return {};
+    }) as { known?: unknown } | undefined;
     if (!reply || unheardStop.value !== requestId) return;
     unheardStop.value = null;
     // It has ended with that, or before. Of a turn the gateway does not know, the read says what became of it.
@@ -4158,6 +4178,8 @@ export const useGatewayStore = defineStore("gateway", () => {
       currentSessionId.value = null;
       resetLocalSessionState();
     }
+    // It does not come back, and its words no more than the rest.
+    unreadSteering.delete(sessionId);
     sessions.value = sessions.value.filter((session) => session.id !== sessionId);
   }
 
@@ -4173,6 +4195,8 @@ export const useGatewayStore = defineStore("gateway", () => {
       currentSessionId.value = null;
       resetLocalSessionState();
     }
+    // Nothing is sent there any more.
+    unreadSteering.delete(sessionId);
   }
 
   /**
@@ -4220,7 +4244,7 @@ export const useGatewayStore = defineStore("gateway", () => {
   }
 
   async function appendPendingUserMessage(content: string, attachments?: ChatAttachment[]): Promise<string> {
-    if (creating || !currentSessionId.value) await createSession();
+    if (!currentSessionId.value) await createSession();
 
     const id = crypto.randomUUID();
     // The message that opens the next turn (one whose attachments had to be read first). A
@@ -4418,8 +4442,7 @@ export const useGatewayStore = defineStore("gateway", () => {
       });
     } catch (error) {
       // sendMessage has already turned the failure into an error bubble. The words are nowhere else.
-      for (const clientId of followUp.clientIds) sentAsFollowUp.delete(clientId);
-      offerAgain(({ id }) => id === followUp.messageId, error instanceof Error ? error.message : String(error), followUp.clientIds[0]);
+      offerAgain(({ id }) => id === followUp.messageId, error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -4475,12 +4498,12 @@ export const useGatewayStore = defineStore("gateway", () => {
     attachments?: ChatAttachment[],
     options: SendMessageOptions = {},
   ): Promise<void> {
+    unsent = null;
     // One that is on the page already belongs to the conversation that is there.
     if (!currentSessionId.value || (creating && !options.userMessageId)) {
-      const running = pendingRequestId.value;
       await createSession();
       // Another message waited for the same conversation, and its turn runs there by now: this one was typed after it.
-      if (pendingRequestId.value && pendingRequestId.value !== running && !attachments?.length) {
+      if (pendingRequestId.value && !attachments?.length) {
         await steerRunningTurn(text, options);
         return;
       }
@@ -4553,6 +4576,7 @@ export const useGatewayStore = defineStore("gateway", () => {
       // round 2, B #5). Typed before this turn's message, they go above it.
       if (sentTo) restoreServerUnread(sentTo, reply?.unreadSteering, openerId);
     } catch (error) {
+      unsent = openerId;
       // Stopped meanwhile, or its conversation left: the turn on screen by now is another one.
       if (pendingRequestId.value === requestId) {
         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -5226,6 +5250,10 @@ export const useGatewayStore = defineStore("gateway", () => {
     updateSessionSettings,
     loadOlderCurrentSessionTranscript,
     createSession,
+    chatToWriteIn,
+    startsAnew,
+    unsentInChat,
+    offerUnsent,
     loadScenes,
     appendPendingUserMessage,
     sendMessage,

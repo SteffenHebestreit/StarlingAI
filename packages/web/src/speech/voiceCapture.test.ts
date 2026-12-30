@@ -3,6 +3,10 @@ import type { HeardSound } from "@/desktop/bridge";
 import { voice } from "./sound.fixture";
 import { UtteranceRecorder, VoiceCapture, frameLength, type SpeechSnapshot, type Utterance, type VoiceCaptureOptions } from "./voiceCapture";
 
+/** Where a built page has it. */
+const WORKLET = "/assets/microphoneWorklet-0a1b2c3d.js";
+vi.mock("./microphoneWorklet.ts?worker&url", () => ({ default: "/assets/microphoneWorklet-0a1b2c3d.js" }));
+
 const RATE = 16_000;
 /** 40 ms at 16 kHz. */
 const FRAME = 640;
@@ -771,7 +775,6 @@ describe("VoiceCapture", () => {
   it("does not open the microphone when the part that is to read it is not to be had, and looks for that again under another address: a browser never asks twice for one", async () => {
     vi.resetModules();
     const { VoiceCapture: OfANewPage } = await import("./voiceCapture");
-    const addresses: string[] = [];
     context.audioWorklet.addModule.mockClear();
     const instance = new OfANewPage({ onUtterance: () => undefined }, { endSilenceMs: 1_200 });
     for (let again = 0; again < 2; again += 1) {
@@ -780,9 +783,8 @@ describe("VoiceCapture", () => {
       expect([microphones, instance.isOpen, told]).toEqual([[], false, []]);
     }
     await instance.open();
-    for (const [address] of context.audioWorklet.addModule.mock.calls as unknown as string[][]) addresses.push(address!);
-    expect([addresses.length, new Set(addresses).size, instance.isOpen]).toEqual([3, 3, true]);
-    expect(addresses.map((address) => address.replace(/[?&]again=\d+$/, ""))).toEqual([addresses[0], addresses[0], addresses[0]]);
+    expect(instance.isOpen).toBe(true);
+    expect(context.audioWorklet.addModule.mock.calls).toEqual([[WORKLET], [`${WORKLET}?again=1`], [`${WORKLET}?again=2`]]);
     instance.close();
   });
 
@@ -893,7 +895,10 @@ describe("VoiceCapture", () => {
     /** Whether this recording is a part of what was to be heard in the room, with nothing missing and nothing there twice. */
     async function isPartOf(room: Float32Array, utterance: Utterance): Promise<boolean> {
       const recorded = await samplesOf(utterance);
-      return [...room.keys()].some((start) => recorded.every((sample, index) => Math.abs(sample / 0x7fff - room[start + index]!) < 0.001));
+      const fits = (start: number, index: number): boolean => Math.abs(recorded[index]! / 0x7fff - room[start + index]!) < 0.001;
+      // Its loudest sample first: where it is quiet, its beginning fits nearly everywhere.
+      const loudest = [...recorded.keys()].reduce((best, index) => (Math.abs(recorded[index]!) > Math.abs(recorded[best]!) ? index : best), 0);
+      return [...room.keys()].some((start) => fits(start, loudest) && recorded.every((_, index) => fits(start, index)));
     }
     /** A second of quiet, then they speak for three, and it is quiet again. */
     const spoken = (rate: number) => Float32Array.from([...voice(1, rate).map((sample) => sample * 0.002), ...voice(3, rate, 1), ...voice(2, rate, 4).map((sample) => sample * 0.002)]);

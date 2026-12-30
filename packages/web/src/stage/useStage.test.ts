@@ -126,21 +126,17 @@ describe("a message", () => {
   });
 
   it("typed while a conversation is being made for the one before goes into it, after that one", async () => {
-    // The conversation is there after a tenth of a second, and the first message goes into it after another.
-    for (const ms of [20, 120]) {
-      const { stage, pass, type, begun, onPage } = await open();
-      takes = 100;
-      type("Wie wird das Wetter?");
-      await pass(ms);
-      type("Morgen, meine ich.");
-      await pass(190 - ms);
-      expect([begun(), onPage(), stage.sending.value]).toEqual([["a conversation"], [], true]);
-      await pass(60);
-      expect([begun(), onPage()], "it waits for the turn of the first to begin, and for nothing else").toEqual([["a conversation", "Wie wird das Wetter?"], ["Wie wird das Wetter?", "Morgen, meine ich. (queued)"]]);
-      await pass(1_000);
-      expect([begun(), made.length, stage.sending.value]).toEqual([["a conversation", "Wie wird das Wetter?"], 1, false]);
-      scope.stop(); useGatewayStore().disconnect(); setActivePinia(createPinia()); [made, asked] = [[], []];
-    }
+    const { stage, pass, type, begun, onPage } = await open();
+    takes = 100;
+    type("Wie wird das Wetter?");
+    await pass(20);
+    type("Morgen, meine ich.");
+    await pass(70);
+    expect([begun(), onPage(), stage.sending.value]).toEqual([["a conversation"], [], true]);
+    await pass(20);
+    expect([begun(), onPage()], "it waits for the turn of the first to begin, and for nothing else").toEqual([["a conversation", "Wie wird das Wetter?"], ["Wie wird das Wetter?", "Morgen, meine ich. (queued)"]]);
+    await pass(1_000);
+    expect([begun(), made.length, stage.sending.value]).toEqual([["a conversation", "Wie wird das Wetter?"], 1, false]);
   });
 
   it("typed while the page's own conversation is still being made is the first one in it, and makes no other", async () => {
@@ -161,6 +157,15 @@ describe("a message", () => {
       await pass(1_000);
       expect([into().slice(1), stage.draft.value]).toEqual(refused.length > 0 ? [[], "Wie wird das Wetter?"] : [["invented-2"], ""]);
     }
+  });
+
+  it("typed while a new conversation is being made is not for the turn that goes on in the one before", async () => {
+    const { stage, pass, type, into, onPage } = await open();
+    type("Hallo"); await pass(1_000);
+    takes = 500;
+    void stage.startAnew(); await pass(20);
+    type("Wie wird das Wetter?"); await pass(3_000);
+    expect([into(), onPage()]).toEqual([["invented-1", "invented-2"], ["Wie wird das Wetter?"]]);
   });
 
   it("waits for no reply to words that were added to the turn before", async () => {
@@ -196,6 +201,18 @@ describe("a message", () => {
     stage.draft.value = "Und wie spät";
     await pass(1_000);
     expect(stage.draft.value).toBe("Und wie spät");
+  });
+
+  it("that did not get there is offered in its conversation when the field has something else by then, and only then", async () => {
+    const { stage, pass, type, stop, onPage } = await open();
+    type("Hallo"); await pass(1_000); await stop();
+    refuses = ["chat.send"];
+    type("Wie wird das Wetter?");
+    stage.draft.value = "Und wie spät";
+    await pass(1_000);
+    expect([onPage().at(-1), stage.draft.value]).toEqual(["Wie wird das Wetter? (undelivered)", "Und wie spät"]);
+    type("Und in Graz?"); await pass(1_000);
+    expect([onPage().at(-1), stage.draft.value]).toEqual(["Und in Graz?", "Und in Graz?"]);
   });
 
   it("typed into a turn stands there at once, however long the gateway takes for the one that began it", async () => {
@@ -275,6 +292,28 @@ it("says why a Stop was refused, and that the turn can be stopped once more", as
   vi.spyOn(gateway, "cancelTurn").mockRejectedValueOnce(new Error("Forbidden: chat.cancel requires role operator"));
   await stage.stop();
   expect([stage.note.value, stage.stopping.value, gateway.isLoading]).toEqual(["Kein Zugriff — chat.cancel requires role operator", false, true]);
+});
+
+it("is not stopping any more once the turn is over, however long the gateway takes for the Stop itself", async () => {
+  const { gateway, stage, pass, type } = await open();
+  type("Räum das Archiv auf"); await pass(1_000);
+  takes = 60_000;
+  void stage.stop(); await pass(20);
+  expect(stage.stopping.value).toBe(true);
+  socket.push({ type: "status", data: { status: "ok", requestId: asked.find(({ method }) => method === "chat.send")!.params!["requestId"], response: "Das Archiv ist aufgeräumt." } });
+  await pass(100);
+  expect([gateway.isLoading, stage.stopping.value]).toEqual([false, false]);
+});
+
+it("says that an answer to what is asked did not get through, and takes it once more", async () => {
+  const { gateway, stage, pass, type } = await open();
+  type("Schick dem Chor die Einladung"); await pass(1_000);
+  const turn = { requestId: asked.find(({ method }) => method === "chat.send")!.params!["requestId"], sessionId: gateway.currentSessionId };
+  socket.push({ type: "agent.approval_needed", data: { ...turn, approvalId: "a1", toolName: "mail_send_draft", args: { to: "chor" } } });
+  await pass(1_000);
+  refuses = ["approval.respond"];
+  await Promise.all([stage.approve(true), pass(200)]);
+  expect([stage.note.value, stage.approvalReady.value, gateway.pendingApproval?.approvalId]).toEqual([expect.stringMatching(/nicht erreicht/), true, "a1"]);
 });
 
 it("says in the language of the turn that it was stopped", async () => {

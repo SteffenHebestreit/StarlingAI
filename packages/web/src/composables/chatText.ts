@@ -464,6 +464,7 @@ export const chatText = {
   stopWaits: (l: TurnLanguage) => pick(l,
     "The turn is stopped as soon as the connection is back. Until then it goes on.",
     "Die Aufgabe wird gestoppt, sobald die Verbindung wieder da ist. Bis dahin läuft sie weiter."),
+  notStopped: (l: TurnLanguage) => pick(l, "Not stopped: the turn goes on", "Nicht gestoppt: Die Aufgabe läuft weiter"),
   couldNotStop: (l: TurnLanguage, reason: string) => pick(l,
     `Couldn't stop the turn — ${reason}`,
     `Die Aufgabe ließ sich nicht stoppen — ${reason}`),

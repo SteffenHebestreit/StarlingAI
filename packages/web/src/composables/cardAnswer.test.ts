@@ -202,12 +202,18 @@ it("a message whose attachments were read goes into the chat it was written in, 
   const start = page.indexOf("analysing.value = true;");
   const reading = page.slice(start, page.indexOf("async function", start));
   // One is opened for it before anything is read: a chat the page opens meanwhile is not another one.
-  expect(reading).toMatch(/try \{\s*(?:\/\/[^\n]*\s*)*const chat = gateway\.currentSessionId \?\? await gateway\.createSession\(\);/);
+  expect(reading).toMatch(/try \{\s*(?:\/\/[^\n]*\s*)*const chat = await gateway\.chatToWriteIn\(\);/);
   expect(reading.match(/persistAttachment\([^)]*\)/g)).toEqual(["persistAttachment(d.file, chat)", "persistAttachment(p.file, chat)"]);
   // Nothing is awaited between the look at the chat and the message.
   expect(reading).toMatch(/if \(gateway\.currentSessionId !== chat\) \{\s*(?:\/\/[^\n]*\s*)*await gateway\.sendIntoLeftChat\(chat, [^}]*return true;\s*\}\s*pendingUserMessageId = await gateway\.appendPendingUserMessage\(/);
+  // It comes back with its files when it is in no chat on the page. In the chat it is offered again: the field could take its words only.
+  expect(reading).toMatch(/const inChat = pendingUserMessageId !== undefined && gateway\.unsentInChat\(\);\s*if \(!inChat\) \{\s*(?:\/\/[^\n]*\s*)*pendingImageContexts\.value = /);
+  expect(reading).toMatch(/giveBackUnsentText\(trimmedText, error, inChat, displayContent\);/);
+  expect(reading).toMatch(/if \(inChat && \(shown !== text \|\| inputText\.value\.trim\(\)\)\) gateway\.offerUnsent\([^;]*;\s*else if \(text\) appendToComposer\(text\);/);
   // Where the field is not on screen, the corner says that it did not go out.
-  expect(reading).toMatch(/giveBackUnsentText\(trimmedText, error, pendingUserMessageId !== undefined, displayContent\);/);
   expect(reading).toMatch(/if \(!inChat && \(pageLeft \|\| gateway\.pendingInputRequest\)\) \{\s*useNotificationStore\(\)\.pushLocalNotification\(\{ title: why, message: shown, level: "error", sticky: true \}\);/);
   expect(page).toMatch(/onBeforeUnmount\(\(\) => \{ pageLeft = true; \}\);/);
+  // Without files it is the same; and what is written for a new chat is not for the turn that goes on in the one before.
+  expect(page).toMatch(/\} catch \(error\) \{\s*giveBackUnsentText\(trimmedText, error, gateway\.unsentInChat\(\)\);/);
+  expect(page).toMatch(/if \(gateway\.isLoading && !gateway\.startsAnew\(\)\) \{\s*if \(hasImages \|\| hasDocs\)/);
 });

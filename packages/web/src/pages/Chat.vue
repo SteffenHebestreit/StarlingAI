@@ -3311,7 +3311,7 @@ async function sendFromComposer(): Promise<boolean> {
   // Mid-turn steering: a turn is already running → fold this text into it. Never a new turn,
   // which would cancel the running one: a message that cannot be delivered stays in the chat
   // marked as such, with a resend.
-  if (gateway.isLoading) {
+  if (gateway.isLoading && !gateway.startsAnew()) {
     if (hasImages || hasDocs) {
       // Text-only — attachments cannot join a running turn. Say so rather than ignore Enter.
       showSteeringNote(chatText.attachmentsCannotJoin(uiLanguage), "error");
@@ -3371,8 +3371,7 @@ async function sendFromComposer(): Promise<boolean> {
       await gateway.sendMessage(trimmedText, thinkingMode.value, undefined, undefined, { spoken: voice.spokenMark(trimmedText) });
       return true;
     } catch (error) {
-      // The message opens the turn, so it is in the chat once there is a session.
-      giveBackUnsentText(trimmedText, error, gateway.currentSessionId !== null);
+      giveBackUnsentText(trimmedText, error, gateway.unsentInChat());
       return false;
     }
   }
@@ -3382,7 +3381,7 @@ async function sendFromComposer(): Promise<boolean> {
   let attachmentsGivenBack = false;
   try {
     // The chat it is for: another can be opened while its attachments are read.
-    const chat = gateway.currentSessionId ?? await gateway.createSession();
+    const chat = await gateway.chatToWriteIn();
     const attachments: ChatAttachment[] = [];
 
     // Documents: persist into the session's workspace so the runtime ingests them
@@ -3457,14 +3456,15 @@ async function sendFromComposer(): Promise<boolean> {
     // Said once, as an error, under the field (giveBackUnsentText) — it stood in the status
     // line above it as well, in a label's capitals.
     wakeStatus.value = "";
-    if (!pendingUserMessageId) {
-      // Nothing reached the chat — no session could be made, or reading an attachment failed —
-      // so the whole message goes back to the composer, attachments and all.
+    const inChat = pendingUserMessageId !== undefined && gateway.unsentInChat();
+    if (!inChat) {
+      // It is in no chat on the page — none could be made, reading an attachment failed, or that one
+      // was left — so the whole message goes back to the composer, attachments and all.
       pendingImageContexts.value = [...pendingImages, ...pendingImageContexts.value];
       pendingDocumentContexts.value = [...pendingDocs, ...pendingDocumentContexts.value];
       attachmentsGivenBack = true;
     }
-    giveBackUnsentText(trimmedText, error, pendingUserMessageId !== undefined, displayContent);
+    giveBackUnsentText(trimmedText, error, inChat, displayContent);
     return false;
   } finally {
     analysing.value = false;
@@ -3478,13 +3478,15 @@ onBeforeUnmount(() => { pageLeft = true; });
 
 /**
  * A send that failed must not take the words with it: the composer was cleared as the send
- * began. They go back unless something new was typed meanwhile, and below that when they are
- * nowhere else. A failure after the message reached the chat is also shown there, as an error
- * under it. Before that it is said in the corner, with the message (`shown`), when the field is
- * not on screen: the page was left, or a question of the agent's covers it.
+ * began. They go back, below what was typed meanwhile. A failure after the message reached the
+ * chat is also shown there, as an error under it; and there it is offered again when it had files,
+ * which the field would not get back, or when something else is in the field by now. Before that it
+ * is said in the corner, with the message (`shown`), when the field is not on screen: the page was
+ * left, or a question of the agent's covers it.
  */
 function giveBackUnsentText(text: string, error: unknown, inChat: boolean, shown = text): void {
-  if (text && !(inChat && inputText.value.trim())) appendToComposer(text);
+  if (inChat && (shown !== text || inputText.value.trim())) gateway.offerUnsent(error instanceof Error ? error.message : String(error));
+  else if (text) appendToComposer(text);
   const why = failureNote(chatText.notSent, error);
   showSteeringNote(why, "error");
   if (!inChat && (pageLeft || gateway.pendingInputRequest)) {

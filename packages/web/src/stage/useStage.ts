@@ -136,10 +136,11 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
   /** What is in the field because it did not go out. */
   let cameBack = "";
   /** Words that did not go out, back where they can be sent again, after others that came back; not over what has been typed since. */
-  function putBack(words: string): void {
-    if (draft.value.trim() && draft.value !== cameBack) return;
+  function putBack(words: string): boolean {
+    if (draft.value.trim() && draft.value !== cameBack) return false;
     addToDraft(words);
     cameBack = draft.value;
+    return true;
   }
   /** Messages the gateway has not confirmed yet. What is added to a turn stands in the conversation at once. */
   const onTheirWay = ref(0);
@@ -150,7 +151,7 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
     onSend();
     const spoken = voice.spokenMark(words);
     try {
-      if (!gateway.isLoading) {
+      if (!gateway.isLoading || gateway.startsAnew()) {
         onTheirWay.value += 1;
         await gateway.sendMessage(words, undefined, undefined, undefined, { spoken }).finally(() => { onTheirWay.value -= 1; });
         return true;
@@ -166,7 +167,8 @@ export function useStage({ onSend = () => {}, beginAtOnce = true, goOnWith, hear
       return state !== null && state !== "undelivered";
     } catch (error) {
       note.value = failureText(lang, chatText.notSent, error);
-      putBack(words);
+      // Those that stand in the conversation are offered there: the next read of it would take them away.
+      if (!putBack(words)) gateway.offerUnsent(error instanceof Error ? error.message : String(error));
       return false;
     }
   }

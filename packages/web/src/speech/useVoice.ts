@@ -245,12 +245,9 @@ export function useVoice(options: UseVoiceOptions) {
     const phrase = phrases.pick(kind, language);
     const said = player.speak({ text: phrase.text, language: phrase.language, priority, label: phrase.text });
     if (!ofTheirWords) return;
-    const late = window.setTimeout(() => { if (telling === told && !player.sounding && !activity.value?.paused) player.stop(priority); }, LINE_BEGINS_MS);
-    const told = said.finally(() => {
-      window.clearTimeout(late);
-      if (telling === told) telling = null;
-    });
+    const told = said.finally(() => { if (telling === told) telling = null; });
     telling = told;
+    window.setTimeout(() => { if (telling === told && !player.sounding && !activity.value?.paused) player.stop(priority); }, LINE_BEGINS_MS);
   }
 
   // ── The answer ──────────────────────────────────────────────────────────

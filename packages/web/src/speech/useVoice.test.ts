@@ -723,6 +723,31 @@ describe("lines about the work", () => {
     }
   });
 
+  it("are not left out once they have begun, also while they are held because the person speaks", async () => {
+    const t = await talking();
+    await t.say("Such mir ein Zelt");
+    await t.pass(15_000);
+    world.holding.add("Ist notiert.");
+    await t.say("Für zwei Personen");
+    await t.pass(7_000);
+    begin();
+    await t.pass(4_000);
+    expect(world.clip).toMatchObject({ text: "Ist notiert.", paused: true });
+  });
+
+  it("are not left out for the one before, whose eight seconds are over while their own sound is still being made", async () => {
+    const t = await talking();
+    await t.say("Such mir ein Zelt");
+    await t.pass(15_000);
+    await t.say("Für zwei Personen");
+    await t.pass(6_500);
+    const { streamSpeech } = t.gateway;
+    t.gateway.streamSpeech = async (request) => { await later(2_000); return streamSpeech(request); };
+    await t.say("Und nicht zu teuer");
+    await t.pass(3_000);
+    expect(world.heard.slice(-2)).toEqual(["Ist notiert.", "Okay, nehme ich mit auf."]);
+  });
+
   it("nor does the failing of a turn take the place of a message that did not get through", async () => {
     const t = await talking();
     // As without a connection: the turn begins on the page and is failed at once.
