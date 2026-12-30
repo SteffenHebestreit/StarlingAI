@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { addressesOf, isOpenOnTheNetwork } from "../src/address.mjs";
-import { refusal } from "../src/guard.mjs";
+import { isLockScreen, refusal } from "../src/guard.mjs";
 import { parseKeys, windowsKey, xKey } from "../src/keys.mjs";
 import { ActivityLog } from "../src/log.mjs";
 import { Settings } from "../src/settings.mjs";
@@ -65,18 +65,42 @@ describe("the windows that are left alone", () => {
     assert.match(String(refused({ pid: 77 })), /StarlingAI app itself/);
     assert.match(String(refused({ process: "chrome.exe", title: "starlingai - Google Chrome" })), /approves/);
     assert.match(String(refused({ process: "", className: "Navigator, firefox", title: "StarlingAI — Mozilla Firefox" })), /approves/);
+    for (const browser of [{ process: "epiphany" }, { process: "", className: "org.gnome.Epiphany, org.gnome.Epiphany" }, { process: "epiphany-browser" }, { process: "waterfox.exe" }, { process: "floorp" }]) {
+      assert.match(String(refused({ ...browser, title: "StarlingAI" })), /approves/, JSON.stringify(browser));
+    }
   });
 
   it("those that ask for a password are, and those with administrator rights", () => {
     assert.match(String(refused({ process: "CredentialUIBroker" })), /password/);
     assert.match(String(refused({ process: "/usr/libexec/polkit-gnome-authentication-agent-1" })), /password/);
     assert.match(String(refused({ elevated: true })), /administrator/);
+    for (const keeper of [
+      { process: "seahorse" }, { process: "", className: "org.gnome.seahorse.Application, org.gnome.seahorse.Application" }, { process: "kwalletmanager" }, { process: "kwalletmanager5" }, { process: "kwalletd5" }, { process: "kwalletd6" }, { process: "Enpass.exe" },
+      { process: "ProtonPass.exe" }, { process: "proton-pass" }, { process: "", className: "Proton Pass, Proton Pass" }, { process: "NordPass.exe" }, { process: "Dashlane" }, { process: "LastPass" },
+    ]) assert.match(String(refused(keeper)), /password/, JSON.stringify(keeper));
+  });
+
+  it("the lock screen of a simple desktop is, and says that it is locked", () => {
+    // As the windows of the real ones call themselves.
+    for (const className of [
+      "xfce4-screensaver, Xfce4-screensaver", "mate-screensaver, Mate-screensaver", "gnome-screensaver, Gnome-screensaver", "cinnamon-screensaver-main.py, Cinnamon-screensaver-main.py",
+      "cs-backup-locker, Cs-backup-locker", "kscreenlocker_greet, kscreenlocker_greet", "light-locker, Light-locker", "xscreensaver, XScreenSaver", "i3lock, i3lock", "background, xsecurelock",
+    ]) {
+      assert.match(String(refused({ process: "", className })), /computer is locked/, className);
+      assert.equal(isLockScreen({ className }), true, className);
+    }
+    for (const className of ["xfce4-screensaver-preferences, Xfce4-screensaver-preferences", "xscreensaver-settings, Xscreensaver-settings", ", "]) assert.equal(isLockScreen({ className }), false, className);
+  });
+
+  it("another program with the same word in its name is not", () => {
+    for (const process of ["warp", "Cloudflare WARP.exe", "warp-svc", "hyper", "secrets", "tabbycat", "protonvpn", "lastpassage"]) assert.equal(refused({ process }, { keyboard: true }), undefined, process);
   });
 
   it("nothing is typed or pasted into a terminal, whichever it is; looking and scrolling is fine", () => {
     for (const terminal of [
       { process: "WindowsTerminal.exe" }, { process: "cmd", className: "ConsoleWindowClass" }, { process: "something", className: "ConsoleWindowClass" },
       { process: "gnome-terminal-server" }, { process: "python3", className: "xterm, XTerm" }, { process: "explorer", className: "#32770", title: "Ausführen" },
+      { process: "Tabby.exe" }, { process: "ConEmu.exe" }, { process: "ConEmu64.exe" }, { process: "something else", className: "VirtualConsoleClass" }, { process: "MobaXterm.exe" }, { process: "warp-terminal" }, { process: "", className: "dev.warp.Warp, dev.warp.Warp" },
     ]) {
       assert.match(String(refused(terminal, { keyboard: true })), /computer_run_command/, terminal.process);
       assert.match(String(refused(terminal, { pastes: true })), /computer_run_command/, terminal.process);
@@ -104,6 +128,20 @@ describe("what the app remembers", () => {
     assert.deepEqual(new Settings(file, sealer()).values.abilities, { screen: false, input: false, commands: false });
     writeFileSync(file, "{ cut off");
     assert.deepEqual(new Settings(file, sealer()).values.abilities, { screen: true, input: true, commands: false });
+  });
+
+  it("asks for the gateway anew when what the file has for it is no address", () => {
+    const file = join(dir, "settings.json");
+    const rest = { computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "k" }, quiet: true };
+    for (const gateway of ["starling.example.org", "192.0.2.10:3001", "http://", "file:///etc/passwd", "", 7, null, undefined]) {
+      writeFileSync(file, JSON.stringify({ ...rest, gateway }));
+      const settings = new Settings(file, sealer());
+      // Not linked either: whoever is, is not asked for an address.
+      assert.deepEqual([Object.keys(settings.values).sort(), settings.key()], [["abilities", "quiet", "stopped"], undefined], String(gateway));
+    }
+    writeFileSync(file, JSON.stringify({ ...rest, gateway: "HTTPS://Example.org/stage?x=1" }));
+    const { values } = new Settings(file, sealer());
+    assert.deepEqual([values.gateway, values.computer?.id], ["https://example.org", "pc-1"]);
   });
 
   it("keeps the key sealed where the system can, and stays stopped over a restart", () => {
@@ -196,6 +234,15 @@ describe("what the app remembers", () => {
     const [whole, cut] = log.last(2).map(({ detail }) => detail ?? "");
     assert.equal(whole, "x".repeat(4_000));
     assert.equal(cut, `${"x".repeat(4_000)} [… 10 more characters]`);
+  });
+
+  it("logs a command with the folder it ran in", () => {
+    const log = new ActivityLog(join(dir, "where.jsonl"));
+    log.add("command", "rm notes.txt", `/home/u/${"y".repeat(4_000)}`);
+    log.add("stopped");
+    const [stopped, command] = log.last(2);
+    assert.deepEqual(Object.keys(stopped), ["at", "what"]);
+    assert.deepEqual([command.detail, command.folder], ["rm notes.txt", `/home/u/${"y".repeat(3_992)} [… 8 more characters]`]);
   });
 
   it("logs newest first, over the change to a new file, and never fails", () => {

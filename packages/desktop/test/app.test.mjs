@@ -1,0 +1,472 @@
+// @ts-check
+/** The app as a whole: what its parts do together when a window closes, a page breaks down, or the computer is locked. */
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+import { WebSocketServer } from "ws";
+import { back, GATEWAY, settled, start, tick } from "./life.mjs";
+
+beforeEach(() => mock.timers.enable({ apis: ["setTimeout", "setInterval"] }));
+afterEach(() => {
+  back();
+  mock.timers.reset();
+  mock.restoreAll();
+});
+
+setFlagsFromString("--expose-gc");
+const collect = async () => {
+  await settled();
+  runInNewContext("gc")();
+};
+/** @param {string} url of the page that says that the gateway is away */
+const said = (url) => Object.fromEntries(new URLSearchParams(new URL(url).hash.slice(1)));
+const WAYLAND = { platform: /** @type {const} */ ("linux"), env: { XDG_SESSION_TYPE: "wayland", DISPLAY: ":0" } };
+
+/** A gateway on this computer, and the connection the app opens to it. @param {import("node:test").TestContext} test */
+async function gatewayHere(test) {
+  /** @type {Record<string, unknown>} */
+  const answers = { "/api/auth/mode": { authEnabled: true }, "/api/computers/link": { id: "pc-1", name: "Laptop", key: "key", owner: "Lena\nExample" }, "/api/product": {} };
+  const http = createServer((request, response) => void response.end(JSON.stringify(answers[String(request.url)])));
+  const sockets = new WebSocketServer({ server: http });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", () => resolve(undefined)));
+  test.after(() => {
+    for (const socket of sockets.clients) socket.terminate();
+    http.close();
+  });
+  const connected = new Promise((resolve) => sockets.once("connection", resolve));
+  let count = 0;
+  return {
+    address: `http://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (http.address()).port}`,
+    /** @param {string} method @param {object} params @returns {Promise<{ ok: boolean, error?: string }>} */
+    ask: async (method, params) => {
+      const socket = /** @type {import("ws").WebSocket} */ (await connected);
+      const id = String(count += 1);
+      socket.send(JSON.stringify({ type: "request", id, method, params: { sessionId: "s", ...params } }));
+      return new Promise((resolve) => socket.on("message", (data) => {
+        const answer = JSON.parse(String(data));
+        if (answer.id === id) resolve(answer);
+      }));
+    },
+  };
+}
+
+describe("the end of the app", () => {
+  /** With something on its page that is not saved. */
+  async function withWork(about = {}) {
+    const app = await start(about);
+    await app.choose("Open the window");
+    const { webContents } = app.window("main");
+    webContents.unsaved = true;
+    app.did.length = 0;
+    return { app, webContents };
+  }
+
+  it("asks first where something is not saved, and where the person stays nothing has ended", async () => {
+    const { app } = await withWork();
+    const byKey = app.menu[0].submenu.find((/** @type {any} */ { label }) => label === "Quit").click;
+    await app.choose("Quit");
+    // Twice at once is one question.
+    byKey();
+    await app.choose("Quit");
+    assert.deepEqual(app.did, ["asked: Leave this page?", "asked: Leave this page?"]);
+    assert.deepEqual([app.ended, app.windows.map(({ kind }) => kind)], [undefined, ["figure", "main"]]);
+    app.answers = () => true;
+    await app.choose("Quit");
+    assert.deepEqual(app.did.slice(2), ["asked: Leave this page?", "gone: main", "gone: figure", "exit 0"]);
+  });
+
+  it("asks for a window that a page opened as well, and shows the one it asks about", async () => {
+    const { app, webContents } = await withWork();
+    const main = app.window("main");
+    const opened = new main.constructor({ webPreferences: {} });
+    webContents.emit("did-create-window", opened);
+    webContents.unsaved = false;
+    opened.webContents.unsaved = true;
+    opened.minimize();
+    const asked = /** @type {unknown[]} */ ([]);
+    app.answers = (_question, over) => {
+      asked.push(over, opened.isMinimized());
+      return false;
+    };
+    await app.choose("Quit");
+    assert.deepEqual([asked, app.did, app.windows.includes(main)], [["a page's own", false], ["asked: Leave this page?"], true]);
+    // It hangs. What the person answers about another page meanwhile has nothing to do with it.
+    opened.webContents.hangs = true;
+    await app.choose("Quit");
+    webContents.emit("will-prevent-unload", { preventDefault: () => assert.fail("they stay on that page") });
+    await tick(3_100);
+    assert.deepEqual(app.did.slice(2), ["gone: a page's own", "gone: main", "gone: figure", "exit 0"]);
+  });
+
+  it("is not held up by a page that does not answer, and hurries nobody who reads the question", async () => {
+    const { app, webContents } = await withWork({ answers: () => { mock.timers.tick(60_000); return false; } });
+    await app.choose("Quit");
+    assert.deepEqual([app.ended, app.window("main")?.isVisible()], [undefined, true]);
+    webContents.hangs = true;
+    await app.choose("Quit");
+    await tick(2_900);
+    assert.equal(app.ended, undefined);
+    await tick(200);
+    assert.equal(app.ended, 0);
+  });
+
+  it("does not wait for an answer when the system wants it: the person signs out", async () => {
+    // Nor for one to a question that is there already.
+    for (const [before, asked] of /** @type {const} */ ([["nothing", []], ["Quit", ["asked: Leave this page?"]], ["close", ["asked: Leave this page?"]]])) {
+      const { app } = await withWork({ answers: () => new Promise(() => {}) });
+      if (before === "Quit") await app.choose("Quit");
+      if (before === "close") app.window("main").close();
+      await settled();
+      app.app.quit();
+      await settled();
+      assert.deepEqual(app.did, [...asked, "gone: figure", "gone: main", "exit 0"], before);
+      back();
+    }
+  });
+
+  it("needs no second question while the one about closing the window is open: its answer counts", async () => {
+    /** @type {(leaves: boolean) => void} */ let answer = () => {};
+    const { app } = await withWork({ answers: () => new Promise((resolve) => { answer = resolve; }) });
+    const main = app.window("main");
+    main.close();
+    await settled();
+    await app.choose("Quit");
+    await tick(60_000);
+    answer(false);
+    await settled();
+    assert.deepEqual([app.did, app.ended], [["asked: Leave this page?"], undefined]);
+    main.close();
+    await settled();
+    main.close();
+    await app.choose("Quit");
+    answer(true);
+    await settled();
+    assert.deepEqual(app.did.slice(1), ["asked: Leave this page?", "gone: main", "gone: figure", "exit 0"]);
+  });
+
+  it("shows nothing more: neither the figure in the window's place, nor that the app goes on", async () => {
+    // The figure has news, and leaves telling them to the window. Or it was called, and only steps aside for the question.
+    for (const [unsaved, args, told] of /** @type {const} */ ([[false, ["--hidden"], []], [true, [], ["hidden"]]])) {
+      const { app, webContents } = await withWork({ answers: () => true, args });
+      const { webContents: figure } = app.window("figure");
+      webContents.unsaved = unsaved;
+      await app.says(figure, "companion", "show", { here: true });
+      figure.sent.length = 0;
+      await app.choose("Quit");
+      assert.deepEqual([app.ended, figure.sent.map((/** @type {any[]} */ [, { sight }]) => sight), app.notices], [0, told, []]);
+      back();
+    }
+    // Nor that somebody has to sign in: the window that said so is gone with the app.
+    const out = await withWork({ figure: { signedIn: false } });
+    out.app.app.quit();
+    await settled();
+    assert.deepEqual([out.app.ended, out.app.notices], [0, []]);
+    back();
+    // Whereas closing the window alone is not the end.
+    const other = await start();
+    await other.choose("Open the window");
+    other.window("main").close();
+    assert.match(other.notices[0].body, /goes on/);
+  });
+
+  it("that did not come leaves nothing behind: what changed meanwhile counts", async () => {
+    const { app } = await withWork({ args: ["--hidden"] });
+    const { webContents: figure } = app.window("figure");
+    await app.says(figure, "companion", "show", { here: true });
+    // Another program is in front once the question is answered.
+    app.answers = () => {
+      app.focused = undefined;
+      app.window("main").emit("blur");
+      return false;
+    };
+    await app.choose("Quit");
+    assert.deepEqual([app.ended, figure.sent.at(-1)], [undefined, ["companion", { type: "sight", sight: "shown" }]]);
+  });
+
+  it("can be a new beginning: as the very last thing, and not when the person stayed", async () => {
+    const { app } = await withWork({ ...WAYLAND, settings: { gateway: GATEWAY, companion: false }, args: ["--hidden"] });
+    app.answers = () => false;
+    await app.choose("Settings");
+    await app.own("companion", true);
+    assert.deepEqual([app.ended, app.did], [undefined, ["asked: Leave this page?"]]);
+    app.answers = () => true;
+    await app.choose("Quit");
+    assert.deepEqual(app.did.slice(1), ["asked: Leave this page?", "gone: main", "gone: settings", "exit 0"], "that was long ago");
+
+    const second = await withWork({ ...WAYLAND, settings: { gateway: GATEWAY, companion: false }, args: ["--hidden"], answers: () => true });
+    await second.app.choose("Settings");
+    await second.app.own("companion", true);
+    assert.deepEqual(second.app.did, ["asked: Leave this page?", "gone: main", "gone: settings", "started: bash", "exit 0"]);
+    assert.deepEqual(second.app.started.at(-1)?.args.slice(2), [String(process.pid), process.execPath, "app", "--settings"]);
+  });
+});
+
+describe("the beginning of the app", () => {
+  it("on Wayland is one more start, never the one of Electron", async () => {
+    const app = await start({ ...WAYLAND, args: ["--hidden"] });
+    assert.deepEqual([app.did, app.windows], [["started: bash", "exit 0"], []]);
+    assert.deepEqual(app.started[0].args.slice(2), [String(process.pid), process.execPath, "app", "--hidden", "--ozone-platform=x11"]);
+  });
+
+  it("asks for the gateway when what is in the settings is no address", async () => {
+    const app = await start({ settings: { gateway: "starling.example.org", computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "k" } } });
+    assert.deepEqual([app.did, app.windows.map(({ kind }) => kind)], [[], ["settings"]]);
+    const { gateway, linked } = await app.own("state");
+    assert.deepEqual([gateway, linked], [undefined, false]);
+  });
+
+  it("says why there is none, once the system can show it", async () => {
+    mock.method(console, "error", () => undefined);
+    /** @type {() => void} */ let isReady = () => {};
+    const app = await start({ platform: "linux", broken: "no memory", ready: new Promise((resolve) => { isReady = () => resolve(); }) });
+    assert.deepEqual(app.did, []);
+    isReady();
+    await settled();
+    assert.deepEqual(app.did, ["error: Error: no memory", "exit 1"]);
+  });
+
+  it("renews the start with the computer also when another one runs already: the version before it, whose file is gone", async () => {
+    const config = join((await start()).folder, "config");
+    const file = join(config, "autostart", "starlingai-desktop.desktop");
+    mkdirSync(join(config, "autostart"), { recursive: true });
+    writeFileSync(file, 'Exec="/home/u/gone.AppImage" --hidden\n');
+    const app = await start({ first: false, platform: "linux", env: { XDG_CONFIG_HOME: config } });
+    assert.deepEqual(app.did, ["exit 0"]);
+    assert.doesNotMatch(readFileSync(file, "utf8"), /gone/);
+  });
+});
+
+describe("the app's window", () => {
+  it("asks before a page with something unsaved is closed, or gives way to another", async () => {
+    const app = await start();
+    await app.choose("Open the window");
+    const main = app.window("main");
+    /** Whether the page may go on to another one. */
+    const goes = () => {
+      let may = false;
+      main.webContents.emit("will-prevent-unload", { preventDefault: () => { may = true; } });
+      return may;
+    };
+    app.did.length = 0;
+    main.webContents.unsaved = true;
+    main.close();
+    await settled();
+    assert.equal(goes(), false);
+    app.answers = () => true;
+    assert.equal(goes(), true);
+    assert.deepEqual(app.did, ["asked: Leave this page?", "asked at once: Leave this page?", "asked at once: Leave this page?"]);
+    // It does not answer, and may do so later: with this window alone, there is no hurry.
+    main.webContents.hangs = true;
+    main.close();
+    await tick(60_000);
+    assert.equal(app.window("main"), main);
+    main.webContents.hangs = false;
+    main.close();
+    await settled();
+    assert.deepEqual([app.did.slice(3), app.ended], [["asked: Leave this page?", "gone: main"], undefined]);
+  });
+
+  it("loads a page that broke down again, after a while", async () => {
+    const app = await start();
+    await app.choose("Open the window");
+    const { webContents } = app.window("main");
+    const page = webContents.loads[0];
+    webContents.end("clean-exit");
+    await settled();
+    assert.equal(webContents.loads.length, 1);
+    webContents.end("oom");
+    await settled();
+    assert.deepEqual(said(webContents.loads[1]), { language: "en", title: "The page broke down", address: GATEWAY, detail: "Trying again … (oom)", hint: "" });
+    // The one that says so breaks down as well.
+    webContents.end("oom");
+    webContents.end("oom");
+    await tick(3_900);
+    assert.equal(webContents.loads.length, 2);
+    await tick(200);
+    assert.deepEqual(webContents.loads.slice(2), [page]);
+    // Its end with the window is none of that.
+    app.window("main").close();
+    webContents.end("killed");
+    assert.equal(webContents.loads.length, 3);
+  });
+
+  it("says what a certificate has to do with it, and on Linux where the authority is missing", async () => {
+    for (const [platform, code, name, hint] of /** @type {const} */ ([
+      ["linux", -202, "ERR_CERT_AUTHORITY_INVALID", /NSS/], ["win32", -202, "ERR_CERT_AUTHORITY_INVALID", /^[^N]+does not trust the certificate[^N]+$/], ["linux", -201, "ERR_CERT_DATE_INVALID", /^[^N]+does not trust the certificate[^N]+$/],
+      ["linux", -105, "ERR_NAME_NOT_RESOLVED", /^$/],
+    ])) {
+      const app = await start({ platform, network: () => ({ code, name }) });
+      await app.choose("Open the window");
+      const away = said(app.window("main").webContents.loads[1]);
+      assert.match(away.hint, hint, `${platform} ${name}`);
+      assert.deepEqual([away.title, away.detail], ["StarlingAI cannot be reached", `Trying again … (${name})`]);
+      back();
+    }
+  });
+
+  it("is brought by a click on a notice of its page, however long that lay there", async () => {
+    const app = await start();
+    await app.choose("Open the window");
+    const main = app.window("main");
+    await app.says(main.webContents, "page", "notify", { id: "1", title: "Report", message: "It is ready." });
+    main.minimize();
+    await collect();
+    assert.deepEqual(app.notices.map(({ title, body }) => [title, body]), [["Report", "It is ready."]]);
+    app.notices[0].notice.deref()?.emit("click");
+    assert.deepEqual([main.isMinimized(), app.focused === main], [false, true]);
+    // Nobody else can show one in the app's name: the figure has its own way, and what is not the gateway's has none.
+    await assert.rejects(app.says(app.window("figure").webContents, "page", "notify", { message: "x" }), /Not for this page/);
+    main.webContents.url = "https://id.example.org/login";
+    await assert.rejects(app.says(main.webContents, "page", "notify", { message: "x" }), /Not for this page/);
+    assert.equal(app.notices.length, 1);
+  });
+
+  it("is brought by a click on the notice that nobody is signed in", async () => {
+    const app = await start({ figure: { signedIn: false }, args: ["--hidden"] });
+    await tick(60_000);
+    await collect();
+    assert.match(app.notices[0].body, /Nobody is signed in/);
+    assert.equal(app.window("main"), undefined);
+    app.notices[0].notice.deref()?.emit("click");
+    assert.ok(app.window("main"));
+  });
+});
+
+describe("a lock", () => {
+  /** The assistant types a text on this computer; next(): one piece of it is through. @param {import("node:test").TestContext} test */
+  async function typist(test) {
+    const gateway = await gatewayHere(test);
+    let pieces = 0;
+    /** @type {() => void} */ let next = () => {};
+    const app = await start({
+      platform: "linux", args: ["--hidden"],
+      settings: { gateway: gateway.address, computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "key" }, abilities: { screen: true, input: true, commands: false } },
+      program: async (program, args) => {
+        if (args.includes("type")) await new Promise((resolve) => { pieces += 1; next = () => resolve(undefined); });
+        if (program === "xprop") return args[0] === "-root" ? "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x2" : 'WM_CLASS(STRING) = "gedit", "Gedit"\n_NET_WM_NAME(UTF8_STRING) = "Notes"';
+        return "";
+      },
+    });
+    assert.equal((await gateway.ask("session.start", {})).ok, true);
+    return {
+      app,
+      /** @param {number} letters */
+      type: (letters) => gateway.ask("computer.action", { action: { type: "type", text: "a".repeat(letters) } }),
+      /** @param {number} count */
+      piece: async (count) => {
+        for (const until = Date.now() + 5_000; pieces < count; await settled()) assert.ok(Date.now() < until, `piece ${count} is not typed`);
+      },
+      next: () => next(), pieces: () => pieces,
+      /** What the desktop says on its bus. @param {boolean} locked */
+      tell: async (locked) => {
+        app.started.find(({ program }) => program === "dbus-monitor")?.child.stdout.write(`signal time=1 sender=:1.5 path=/org/gnome/ScreenSaver; interface=org.gnome.ScreenSaver; member=ActiveChanged\n   boolean ${locked}\n`);
+        await settled();
+      },
+    };
+  }
+
+  it("ends what is being typed; and so long, what is left of the stop key stops as well", async (test) => {
+    const { app, type, piece, next, pieces, tell } = await typist(test);
+    const keys = () => [...app.keys.keys()].filter((key) => key.endsWith("F12"));
+    assert.deepEqual(keys(), ["CommandOrControl+Shift+F12"]);
+    const typing = type(100);
+    await piece(1);
+    assert.deepEqual(keys(), ["CommandOrControl+Shift+F12", "F12", "CommandOrControl+F12", "Shift+F12"]);
+    await tell(true);
+    next();
+    const { ok, error } = await typing;
+    assert.match(String(error), /computer is locked/);
+    assert.deepEqual([ok, pieces(), keys()], [false, 1, ["CommandOrControl+Shift+F12"]]);
+  });
+
+  it("that was only a dark screen ends nothing when it is over: the assistant's own work wakes it", async (test) => {
+    const { type, piece, next, pieces, tell } = await typist(test);
+    await tell(true);
+    const typing = type(40);
+    await piece(1);
+    await tell(false);
+    next();
+    await piece(2);
+    next();
+    await settled();
+    // Then the window gets some time to show it.
+    await tick(500);
+    const { ok, error } = await typing;
+    assert.deepEqual([ok, error, pieces()], [true, undefined, 2]);
+  });
+});
+
+describe("a question of the app's own", () => {
+  it("lies on top of the window it is about, and on none that nobody sees", async () => {
+    const asked = /** @type {string[]} */ ([]);
+    /** @type {import("./life.mjs").World["answers"]} */
+    const answers = ({ message }, over) => {
+      asked.push(`${message} ${over}`);
+      return false;
+    };
+    const linked = await start({ settings: { gateway: GATEWAY, computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "key" } }, answers });
+    await linked.choose("Settings");
+    await linked.own("unlink");
+    const app = await start({ answers });
+    await app.choose("Open the window");
+    await app.choose("Settings");
+    const { webContents } = app.window("main");
+    await app.says(webContents, "page", "link", "ABCD");
+    app.window("main").hide();
+    await app.says(webContents, "page", "link", "ABCD");
+    webContents.emit("will-prevent-unload", { preventDefault: () => assert.fail("they stay") });
+    assert.deepEqual(asked, ["Remove this computer from StarlingAI? settings", "Link this computer with StarlingAI? main", "Link this computer with StarlingAI? nothing", "Leave this page? nothing"]);
+  });
+});
+
+describe("the settings", () => {
+  const OTHER = "http://127.0.0.1:3001";
+
+  it("take another gateway only when the person leaves the page of the one there was", async () => {
+    mock.method(globalThis, "fetch", async () => Response.json({ authEnabled: true }));
+    const app = await start();
+    await app.choose("Open the window");
+    await app.choose("Settings");
+    const main = app.window("main");
+    main.webContents.unsaved = true;
+    assert.deepEqual(await app.own("choose", OTHER), { ok: false, error: "Not linked." });
+    assert.deepEqual([(await app.own("state")).gateway, app.window("main") === main], [GATEWAY, true]);
+    app.answers = () => true;
+    assert.deepEqual(await app.own("choose", OTHER), { ok: true });
+    // A window of its own: what a page may ask for goes by the address it was opened with.
+    assert.deepEqual([main.isDestroyed(), app.window("main").options.webPreferences.additionalArguments], [true, [`--gateway=${OTHER}`]]);
+  });
+
+  it("say whose assistant uses this computer, and so does the log", async (test) => {
+    const { address } = await gatewayHere(test);
+    const app = await start({ settings: { gateway: address } });
+    await app.choose("Settings");
+    assert.deepEqual(await app.own("link", { code: "ABCD", name: "Laptop" }), { ok: true });
+    const { owner, log: [linked] } = await app.own("state");
+    assert.deepEqual([owner, linked.what, linked.detail], ["Lena Example", "linked", `${address} (Lena Example)`]);
+    // Its key does not open any more: nobody uses it.
+    const lost = await start({ settings: { gateway: address, computer: { id: "pc-1", name: "Laptop", owner: "Lena Example" } } });
+    await lost.choose("Settings");
+    assert.equal((await lost.own("state")).owner, undefined);
+  });
+
+  it("do not take a wake word that would never be heard, and say why", async () => {
+    const app = await start();
+    await app.choose("Settings");
+    assert.deepEqual(await app.own("wakePhrase", " Computer  zwei"), { ok: true, word: "Computer zwei" });
+    assert.match((await app.own("wakePhrase", "Computer 2")).error, /as words/);
+    assert.match((await app.own("wakePhrase", "Hey you up there, listen")).error, /Four words/);
+    assert.equal((await app.own("state")).wake.word, "Computer zwei");
+    assert.deepEqual(await app.own("wakePhrase", "!"), { ok: true, word: "Hey Starling" });
+  });
+
+  it("say on Linux what holds there", async () => {
+    const app = await start({ platform: "linux" });
+    await app.choose("Settings");
+    assert.match((await app.own("state")).texts.callKeyHint, /double click/);
+  });
+});

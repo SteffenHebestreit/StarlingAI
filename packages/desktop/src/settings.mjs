@@ -5,12 +5,13 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { originOf } from "./navigation.mjs";
 
 /**
  * @typedef {{ screen: boolean, input: boolean, commands: boolean }} Abilities
  * @typedef {object} Values
  * @property {string} [gateway] the gateway's address, an origin
- * @property {{ id: string, name: string }} [computer] this computer as it is linked there
+ * @property {{ id: string, name: string, owner?: string }} [computer] this computer as it is linked there. owner: whose assistant uses it
  * @property {{ sealed: boolean, value: string }} [key] its key, sealed by the system where that is possible
  * @property {Abilities} abilities
  * @property {number} [displayId] the display the assistant sees; missing is the main one
@@ -84,6 +85,10 @@ export class Settings {
         // Then the next one takes its place.
       }
     }
+    // Written by hand it can be no address: the app asks for one then, and without one nothing is linked.
+    const gateway = originOf(stored.gateway);
+    if (gateway) stored.gateway = gateway;
+    else for (const each of /** @type {const} */ (["gateway", "computer", "key"])) delete stored[each];
     if (existsSync(this.behind)) return { ...stored, abilities: { screen: false, input: false, commands: false }, stopped: true, wakeWord: false };
     const { abilities } = stored;
     return {
@@ -128,12 +133,12 @@ export class Settings {
     if (this.saved !== saved) this.onSaved();
   }
 
-  /** @param {{ gateway: string, id: string, name: string, key: string }} link */
-  link({ gateway, id, name, key }) {
+  /** @param {{ gateway: string, id: string, name: string, key: string, owner?: string }} link */
+  link({ gateway, id, name, key, owner }) {
     const sealed = this.sealer.isEncryptionAvailable();
     this.update({
       gateway,
-      computer: { id, name },
+      computer: { id, name, owner },
       key: { sealed, value: sealed ? this.sealer.encryptString(key).toString("base64") : key },
       // What was allowed to another gateway, or before this computer was removed, is not allowed to this one.
       abilities: { ...FIRST_ABILITIES },

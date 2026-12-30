@@ -31,13 +31,19 @@ export function signalsIn(tell) {
 export function onBus(tell, start = spawn) {
   const began = Date.now();
   const bus = start("dbus-monitor", ["--session", "type='signal',member='ActiveChanged'"], { stdio: ["ignore", "pipe", "ignore"] });
-  const end = () => bus.kill();
+  let over = false;
+  const end = () => {
+    over = true;
+    bus.kill();
+  };
   // Without it, asking is left.
   bus.on("error", () => undefined);
   createInterface({ input: bus.stdout }).on("line", signalsIn(tell));
   process.on("exit", end);
   bus.on("exit", () => {
     process.off("exit", end);
+    // The app is still there for a moment after its end. The next one would stay behind for good.
+    if (over) return;
     // Locked stays locked until the next one hears of it. Without a next one, nobody would.
     if (Date.now() - began >= LISTENED_MS) onBus(tell, start);
     else tell(false);

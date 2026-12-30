@@ -3,8 +3,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { LinuxInput } from "../src/input/linux.mjs";
 
-/** A desktop as xprop, xwininfo and xdotool describe it. menus: windows in no list. under: the one the pointer is over. */
-function desktop({ root = {}, windows = {}, menus = {}, under = "" } = {}) {
+/** The number of the whole screen's own window. */
+const ROOT = 543;
+
+/**
+ * A desktop as xprop, xwininfo and xdotool describe it. windows: those a window manager looks after. menus: those that lie
+ * right on the screen, from top to bottom, and are in no list. under: what xdotool names where the pointer is, at 5,5.
+ */
+function desktop({ root = {}, windows = {}, menus = {}, under = ROOT } = {}) {
   /** @type {string[][]} */ const ran = [];
   /** @type {string[]} */ const typed = [];
   const properties = /** @type {Record<string, string>} */ ({
@@ -15,11 +21,26 @@ function desktop({ root = {}, windows = {}, menus = {}, under = "" } = {}) {
   const run = async (program, args, stdin) => {
     ran.push([program, ...args]);
     if (stdin !== undefined) typed.push(stdin);
-    if (args[0] === "getmouselocation") return `X=5\nY=5\nSCREEN=0\nWINDOW=${under || 543}\n`;
+    if (args[0] === "getmouselocation") return `X=5\nY=5\nSCREEN=0\nWINDOW=${under}\n`;
+    if (args[0] === "-root" && args[1] === "-children") {
+      const lines = Object.entries(/** @type {Record<string, any>} */ (menus)).map(([id, { title = "", is = {}, at: [x, y, width, height] = [0, 0, 100, 100] }]) => {
+        const names = /= (".*"), (".*")/.exec(is.WM_CLASS ?? "");
+        return `     0x${Number(id).toString(16)} ${title ? `"${title}"` : "(has no name)"}: (${names ? `${names[1]} ${names[2]}` : ""})  ${width}x${height}+${x}+${y}  +${x}+${y}`;
+      });
+      const itself = `0x${ROOT.toString(16)} (the root window) (has no name)`;
+      return `\nxwininfo: Window id: ${itself}\n\n  Root window id: ${itself}\n  Parent window id: 0x0 (none)\n     ${lines.length + 1} children:\n     0x9 (has no name): () \n${lines.join("\n")}\n\n`;
+    }
+    if (args[0] === "-id" && Number(args[1]) === 0) throw Object.assign(new Error("xprop: error: Invalid window id format: 0."), { code: 1 });
     if (program === "xprop" && args[0] === "-root") return args.slice(1).map((name) => (properties[name] ? `${name}${properties[name]}` : `${name}:  no such atom on any window.`)).join("\n");
-    const window = /** @type {Record<string, { is?: Record<string, string>, at?: number[], map?: string, override?: boolean }>} */ ({ ...windows, ...menus })[args[1]];
-    if (!window && program !== "xdotool") throw Object.assign(new Error("BadWindow"), { code: 1 });
-    if (program === "xprop") return args.slice(2).map((name) => (window.is?.[name] ? `${name}${window.is[name]}` : `${name}:  not found.`)).join("\n");
+    /** @param {object} those */
+    const oneOf = (those) => Object.entries(/** @type {Record<string, { is?: Record<string, string>, at?: number[], map?: string, override?: boolean }>} */ (those)).find(([id]) => Number(id) === Number(args[1]))?.[1];
+    const known = oneOf(windows) ?? oneOf(menus);
+    if (!known && program !== "xdotool") throw Object.assign(new Error("BadWindow"), { code: 1 });
+    const window = known ?? {};
+    if (program === "xprop") {
+      const managed = oneOf(windows) ? "(WM_STATE):\n\t\twindow state: Normal\n\t\ticon window: 0x0" : undefined;
+      return args.slice(2).map((name) => `${name}${window.is?.[name] ?? (name === "WM_STATE" && managed || ":  not found.")}`).join("\n");
+    }
     if (program === "xwininfo") {
       const [x, y, width, height] = window.at ?? [0, 0, 100, 100];
       return `\nxwininfo: Window id: ${args[1]} "a window"\n\n  Absolute upper-left X:  ${x}\n  Absolute upper-left Y:  ${y}\n  Relative upper-left X:  1\n  Width: ${width}\n  Height: ${height}\n  Border width: 0\n  Map State: ${window.map ?? "IsViewable"}\n  Override Redirect State: ${window.override ? "yes" : "no"}\n`;
@@ -35,7 +56,7 @@ describe("windows on X11", () => {
   it("are read with their title, program and place", async () => {
     const { input } = desktop({ windows: { "0x1": { is: { WM_CLASS: '(STRING) = "xterm", "XTerm"' }, at: [0, 0, 50, 50] }, "0x2": EDITOR } });
     const [first, second] = await input.windows();
-    assert.deepEqual(first, { id: "0x2", pid: 0, className: "mousepad, Mousepad", title: 'Grüße "neu" - Mousepad', process: "mousepad", bounds: { x: 480, y: 217, width: 640, height: 480 }, away: false, focused: true, unmanaged: false });
+    assert.deepEqual(first, { id: "0x2", pid: 0, className: "mousepad, Mousepad", title: 'Grüße "neu" - Mousepad', process: "mousepad", bounds: { x: 480, y: 217, width: 640, height: 480 }, away: false, focused: true, managed: true, unmanaged: false });
     assert.equal(second.title, "", "a property that is not there is no title");
     assert.equal((await input.activeWindow())?.id, "0x2");
   });
@@ -55,14 +76,53 @@ describe("windows on X11", () => {
     assert.equal((await everywhere.input.windowAt({ x: 5, y: 5 }))?.id, "0x2");
   });
 
+  const windows = { "0x2": { ...EDITOR, at: [0, 0, 1000, 1000] } };
+  const bar = { is: { WM_CLASS: '(STRING) = "starlingai-desktop", "StarlingAI"', _NET_WM_PID: "(CARDINAL) = 4000000" }, at: [0, 0, 700, 44], override: true };
+  const menu = { is: { WM_CLASS: '(STRING) = "menu", "Tk"' }, at: [0, 0, 60, 90], override: true };
+
   it("under the pointer are also the ones no window manager knows: menus, lock screens, this app's bar", async () => {
-    const windows = { "0x2": { ...EDITOR, at: [0, 0, 1000, 1000] } };
-    const bar = { is: { WM_CLASS: '(STRING) = "starlingai-desktop", "StarlingAI"', _NET_WM_PID: "(CARDINAL) = 4000000" }, at: [0, 0, 700, 44] };
-    const over = desktop({ windows, menus: { 77: { ...bar, override: true } }, under: "77" });
+    const over = desktop({ windows, menus: { 77: bar }, under: 77 });
     assert.equal((await over.input.windowAt({ x: 5, y: 5 }))?.pid, 4000000);
-    // The frame a window manager draws around a window is no window of its own.
-    const frame = desktop({ windows, menus: { 78: { at: [0, 0, 1000, 1000], is: { WM_CLASS: '(STRING) = "mutter-x11-frames", "mutter-x11-frames"' } } }, under: "78" });
-    assert.equal((await frame.input.windowAt({ x: 5, y: 5 }))?.id, "0x2");
+    assert.equal(over.ran.filter(([, , id]) => id === "0x2").length, 0, "the other windows are not asked for");
+    // The figure lies above it and lets the pointer through: xdotool knows, and is believed.
+    const through = desktop({ windows, menus: { 70: { ...bar, at: [0, 0, 300, 300] }, 71: menu }, under: 71 });
+    assert.equal((await through.input.windowAt({ x: 5, y: 5 }))?.process, "menu");
+  });
+
+  it("under the pointer are found where xdotool names something inside of them, or nothing", async () => {
+    // What lies above it is not shown, or somewhere else.
+    const menus = { 70: { ...bar, map: "IsUnMapped" }, 71: { ...bar, at: [200, 0, 700, 44] }, 72: menu, 73: bar };
+    for (const under of [0, 99]) {
+      const { input } = desktop({ windows, menus, under });
+      assert.equal((await input.windowAt({ x: 5, y: 5 }))?.process, "menu", String(under));
+    }
+  });
+
+  it("are not the frame a window manager draws around them, whatever it says of itself, nor the empty screen", async () => {
+    const around = { at: [0, 0, 1000, 1000], is: { WM_CLASS: '(STRING) = "mutter-x11-frames", "mutter-x11-frames"' } };
+    for (const [frame, under] of /** @type {const} */ ([[around, 78], [{ ...around, override: true }, 2]])) {
+      const { input } = desktop({ windows, menus: { 78: frame }, under });
+      assert.equal((await input.windowAt({ x: 5, y: 5 }))?.id, "0x2", String(under));
+    }
+    const empty = desktop({ windows: { "0x2": EDITOR }, menus: { 70: bar } });
+    assert.equal(await empty.input.windowAt({ x: 5, y: 5 }), undefined, "the figure lets the pointer through to it");
+  });
+});
+
+describe("a lock screen on X11", () => {
+  const lock = { is: { WM_CLASS: '(STRING) = "xfce4-screensaver", "Xfce4-screensaver"' }, at: [0, 0, 1000, 1000], override: true };
+  const waiting = { ...lock, at: [10, 10, 10, 10], map: "IsUnMapped", override: false };
+
+  it("is found wherever the pointer is, and under it", async () => {
+    const { input } = desktop({ windows: { "0x2": EDITOR }, menus: { 70: waiting, 71: lock }, under: 0 });
+    assert.equal(await input.lockScreen(), true);
+    assert.equal((await input.windowAt({ x: 5, y: 5 }))?.process, "xfce4-screensaver");
+    assert.equal(await desktop({ menus: { 71: { ...lock, at: [2000, 0, 1000, 1000] } } }).input.lockScreen(), true);
+  });
+
+  it("is not the window one keeps at hand, nor any other that lies there", async () => {
+    const menus = { 70: waiting, 71: { is: { WM_CLASS: '(STRING) = "gedit", "Gedit"' }, title: 'a": ("i3lock" "i3lock")  1x1+0+0  +0+0', override: true }, 72: { override: true } };
+    assert.equal(await desktop({ windows: { "0x2": EDITOR }, menus }).input.lockScreen(), false);
   });
 });
 
@@ -78,7 +138,15 @@ describe("mouse and keyboard on X11", () => {
     const { input, ran, typed } = desktop();
     await input.type("eins\n\tzwei");
     assert.deepEqual(typed, ["eins", "zwei"]);
-    assert.deepEqual(ran.filter(([, what]) => what === "key").map((words) => words.at(-1)), ["Return", "Tab"]);
+    assert.deepEqual(ran.filter((words) => words.includes("key")).map((words) => words.at(-1)), ["Return", "Tab"]);
+  });
+
+  it("let go of what the person holds before every piece, in the same step, and so press nothing of it again", async () => {
+    const { input, ran } = desktop();
+    await input.type("eins\nzwei");
+    await input.keys(["ctrl", "s"]);
+    const before = ["xdotool", "keyup", "--delay", "0", "ctrl", "shift", "alt", "super", "Control_R", "Shift_R"];
+    assert.deepEqual(ran.map((words) => [words.slice(0, before.length), words[before.length]]), ["type", "key", "type", "key"].map((what) => [before, what]));
   });
 
   it("let go of what is held, once", async () => {
@@ -93,8 +161,9 @@ describe("mouse and keyboard on X11", () => {
     /** @type {string[]} */ const ran = [];
     /** @type {() => void} */ let through = () => {};
     const input = new LinuxInput({ env: {}, run: async (_program, args) => {
-      ran.push(args[0]);
-      if (args[0] === "type") await new Promise((resolve) => { through = () => resolve(undefined); });
+      const types = args.includes("type");
+      ran.push(types ? "type" : args[0]);
+      if (types) await new Promise((resolve) => { through = () => resolve(undefined); });
       return "";
     } });
     const typing = input.type("abc");
@@ -130,6 +199,7 @@ describe("mouse and keyboard on X11", () => {
       } });
       await assert.rejects(input.windowAt({ x: 1, y: 1 }), /no answer/);
       await assert.rejects(input.activeWindow(), /no answer/);
+      await assert.rejects(input.lockScreen(), /no answer/);
     }
   });
 });

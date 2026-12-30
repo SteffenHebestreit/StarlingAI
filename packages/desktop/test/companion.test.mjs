@@ -663,6 +663,13 @@ describe("what a page gets of the app", () => {
     assert.deepEqual(load({ origin: "https://id.example.org", more: ["--companion"] }).given, {});
   });
 
+  it("a notice of the app's in place of its own", () => {
+    const { given, sent } = load();
+    const notice = { id: "1", title: "Report", message: "It is ready." };
+    given["starlingDesktop"].notify(notice);
+    assert.deepEqual(sent, [["page", "notify", notice]]);
+  });
+
   it("passes on what the page says and what the app tells", async () => {
     const { given, sent, listeners } = load({ more: ["--companion"] });
     const { companion: figure } = given["starlingDesktop"];

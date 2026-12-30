@@ -65,10 +65,14 @@ const TEXTS = {
     stopped: "Stopped. The assistant does nothing here until you allow it again.",
     awayTitle: "StarlingAI cannot be reached",
     awayDetail: "Trying again … (%detail%)",
+    awayCertificate: "The part of this app that shows pages does not trust the certificate of this address.",
+    awayUnknownAuthority: "The part of this app that shows pages does not trust the certificate of this address. On Linux it has a list of its own: the authority has to be added to your NSS database as well. Then start the app again.",
+    brokenTitle: "The page broke down",
     inTray: "StarlingAI goes on in the background, so that this computer stays reachable. Quit it with its icon next to the clock.",
     inTrayFigure: "StarlingAI goes on in the background and comes when there is something new. Call it or quit it with its icon next to the clock.",
     // The settings window.
     thisComputer: "This computer",
+    usedBy: "Used by the assistant of %owner%",
     addressTitle: "Your StarlingAI",
     addressLabel: "Address you open it with in the browser",
     addressYes: "Continue",
@@ -81,7 +85,7 @@ const TEXTS = {
     allowedTitle: "What the assistant may do here",
     allowedHint: "Only you change this, here at the computer. The assistant still asks you in the chat: once before it connects to the screen, and before every command.",
     ability_screen: "See the screen",
-    ability_screenHint: "Pictures of the screen go to your StarlingAI while it works here.",
+    ability_screenHint: "Pictures of the screen go to your StarlingAI while it works here, and the titles and programs of all open windows.",
     ability_input: "Use mouse and keyboard",
     ability_inputHint: "Not in password windows, terminals, windows with administrator rights, or StarlingAI itself.",
     ability_commands: "Run commands",
@@ -105,7 +109,9 @@ const TEXTS = {
     wakeWord: "Call it by voice",
     wakeWordHint: "The assistant comes when you say its wake word, and listens to what follows. Until then no sound leaves this computer: it recognises the word itself.",
     wakePhrase: "Wake word",
-    wakePhraseHint: "“Hey Starling” has been practised. Any other word works at once, in German or English, but is missed more often. Three to five syllables work best.",
+    wakePhraseHint: "“Hey Starling” has been practised. Any other word works at once, in German or English, but is missed more often. Three to five syllables work best, four words at most.",
+    wakePhraseDigits: "Write numbers as words, for example “Computer two”.",
+    wakePhraseWords: "Four words at most.",
     wakeSensitivity: "How readily it answers",
     wakeSensitivity_low: "Rarely by mistake",
     wakeSensitivity_middle: "In between",
@@ -151,6 +157,7 @@ const TEXTS = {
     "log_clipboard-written": "Clipboard written",
     log_command: "Command",
     "log_command-ended": "Command ended:",
+    logFolder: "in",
   },
   de: {
     open: "Fenster öffnen",
@@ -211,9 +218,13 @@ const TEXTS = {
     stopped: "Angehalten. Die KI-Assistenz tut hier nichts, bis du sie wieder erlaubst.",
     awayTitle: "StarlingAI ist nicht erreichbar",
     awayDetail: "Es wird weiter versucht … (%detail%)",
+    awayCertificate: "Der Teil der App, der die Seiten zeigt, vertraut dem Zertifikat dieser Adresse nicht.",
+    awayUnknownAuthority: "Der Teil der App, der die Seiten zeigt, vertraut dem Zertifikat dieser Adresse nicht. Unter Linux hat er eine eigene Liste: Die Zertifizierungsstelle muss auch in deine NSS-Datenbank. Starte die App danach neu.",
+    brokenTitle: "Die Seite ist abgestürzt",
     inTray: "StarlingAI läuft im Hintergrund weiter, damit dieser Rechner erreichbar bleibt. Beenden kannst du es über das Symbol neben der Uhr.",
     inTrayFigure: "StarlingAI läuft im Hintergrund weiter und kommt, wenn es etwas Neues gibt. Rufen und beenden kannst du es über das Symbol neben der Uhr.",
     thisComputer: "Dieser Rechner",
+    usedBy: "Wird benutzt von der KI-Assistenz von %owner%",
     addressTitle: "Dein StarlingAI",
     addressLabel: "Adresse, unter der du es im Browser öffnest",
     addressYes: "Weiter",
@@ -226,7 +237,7 @@ const TEXTS = {
     allowedTitle: "Was die KI-Assistenz hier darf",
     allowedHint: "Das änderst nur du, hier am Rechner. Gefragt wirst du im Chat trotzdem: einmal, bevor sie sich mit dem Bildschirm verbindet, und vor jedem Befehl.",
     ability_screen: "Bildschirm sehen",
-    ability_screenHint: "Bilder des Bildschirms gehen an dein StarlingAI, während sie hier arbeitet.",
+    ability_screenHint: "Bilder des Bildschirms gehen an dein StarlingAI, während sie hier arbeitet, dazu die Titel und Programme aller offenen Fenster.",
     ability_input: "Maus und Tastatur benutzen",
     ability_inputHint: "Nicht in Passwortfenstern, Terminals, Fenstern mit Administratorrechten und StarlingAI selbst.",
     ability_commands: "Befehle ausführen",
@@ -250,7 +261,9 @@ const TEXTS = {
     wakeWord: "Mit der Stimme rufen",
     wakeWordHint: "Die KI-Assistenz kommt, wenn du ihr Weckwort sagst, und hört zu, was danach kommt. Bis dahin verlässt kein Ton diesen Rechner: Er erkennt das Wort selbst.",
     wakePhrase: "Weckwort",
-    wakePhraseHint: "„Hey Starling“ ist geübt. Jedes andere Wort geht sofort, deutsch oder englisch, wird aber öfter überhört. Am besten gehen drei bis fünf Silben.",
+    wakePhraseHint: "„Hey Starling“ ist geübt. Jedes andere Wort geht sofort, deutsch oder englisch, wird aber öfter überhört. Am besten gehen drei bis fünf Silben, höchstens vier Wörter.",
+    wakePhraseDigits: "Zahlen bitte als Wort schreiben, zum Beispiel „Computer zwei“.",
+    wakePhraseWords: "Höchstens vier Wörter.",
     wakeSensitivity: "Wie leicht sie anspringt",
     wakeSensitivity_low: "Selten aus Versehen",
     wakeSensitivity_middle: "Dazwischen",
@@ -296,6 +309,19 @@ const TEXTS = {
     "log_clipboard-written": "Zwischenablage beschrieben",
     log_command: "Befehl",
     "log_command-ended": "Befehl beendet:",
+    logFolder: "in",
+  },
+};
+
+/** What is something else on Linux: on Ubuntu, a click on the icon opens its menu, and the icon has no text of its own. */
+const ON_LINUX = {
+  en: {
+    callKeyHint: "calls the assistant, as a double click on the icon next to the clock does, or the first entry of its menu.",
+    quietHint: "It comes only when you call it. A dot at the icon next to the clock says that there is something new.",
+  },
+  de: {
+    callKeyHint: "ruft die KI-Assistenz, genau wie ein Doppelklick auf das Symbol neben der Uhr oder der erste Eintrag in seinem Menü.",
+    quietHint: "Sie kommt nur, wenn du sie rufst. Ein Punkt am Symbol neben der Uhr sagt, dass es etwas Neues gibt.",
   },
 };
 
@@ -309,5 +335,8 @@ export function textsIn(language) {
   /** @param {TextName} name @param {Record<string, string>} [values] */
   return (name, values = {}) => TEXTS[language][name].replace(/%(\w+)%/g, (_, key) => values[key] ?? "");
 }
+
+/** For the settings window. @param {"de" | "en"} language @param {string} [platform] @returns {typeof TEXTS.en} */
+export const settingsTexts = (language, platform = process.platform) => ({ ...TEXTS[language], ...(platform === "linux" ? ON_LINUX[language] : {}) });
 
 export const ALL_TEXTS = TEXTS;

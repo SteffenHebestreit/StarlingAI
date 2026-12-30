@@ -33,6 +33,8 @@ if (gateway && location.origin === gateway) {
     /** @param {string} code */
     link: (code) => ipcRenderer.invoke("page", "link", code),
     openSettings: () => { void ipcRenderer.invoke("page", "openSettings"); },
+    /** @param {{ id?: string, title: string, message: string }} notice a click on it brings the window with this page */
+    notify: (notice) => { void ipcRenderer.invoke("page", "notify", notice); },
     needsYou: () => { void ipcRenderer.invoke("page", "needsYou"); },
     /** @param {boolean} open */
     microphone: (open) => { void ipcRenderer.invoke("page", "microphone", open); },

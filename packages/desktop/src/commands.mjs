@@ -4,9 +4,12 @@
  * terminal and no input, so whatever would ask for a password fails instead of waiting for one.
  */
 import { spawn } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, win32 } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
+import { withoutMount } from "./appimage.mjs";
 
 /** Of a longer output this much of its beginning and of its end is kept, for each of the two streams. */
 export const KEPT_BYTES = 50_000;
@@ -60,19 +63,9 @@ export class Output {
   }
 }
 
-/** Lists of folders an AppImage puts its own in front of: commands would run with this app's libraries. */
-const FOLDERS = new Set(["PATH", "LD_LIBRARY_PATH", "XDG_DATA_DIRS", "GSETTINGS_SCHEMA_DIR"]);
-
 /** What Electron sets for itself, or a developer for it, is not the command's business. @param {NodeJS.ProcessEnv} env */
-export function environment(env) {
-  const mount = env["APPDIR"];
-  return Object.fromEntries(Object.entries(env).flatMap(([name, value]) => {
-    if (/^(ELECTRON_|NODE_OPTIONS$|CHROME_DESKTOP$|APPIMAGE$|APPDIR$|ARGV0$)/i.test(name)) return [];
-    if (!mount || !value || !FOLDERS.has(name)) return [[name, value]];
-    const others = value.split(":").filter((folder) => folder && folder !== mount && !folder.startsWith(`${mount}/`));
-    return others.length > 0 ? [[name, others.join(":")]] : [];
-  }));
-}
+export const environment = (env) => Object.fromEntries(Object.entries(withoutMount(env))
+  .filter(([name]) => !/^(ELECTRON_|NODE_OPTIONS$|CHROME_DESKTOP$|APPIMAGE$|APPDIR$|ARGV0$)/i.test(name)));
 
 /** By its full path: for a bare name, Windows looks into the folder a command runs in before its own.
  *  @param {string} path in System32 */
@@ -92,8 +85,26 @@ export function shellFor(command, platform) {
   return [POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]];
 }
 
+/**
+ * Everybody who belongs to a command on Linux. `timeout`, and what it runs, are in a group of their own, but still in
+ * its session: that one a program leaves only on purpose.
+ * @param {number} leader @param {string} [proc] @returns {number[]} those that still run
+ */
+export function inSession(leader, proc = "/proc") {
+  return readdirSync(proc).filter((name) => /^\d+$/.test(name)).filter((pid) => {
+    try {
+      const about = readFileSync(join(proc, pid, "stat"), "utf8");
+      // Counted from behind the program's name, which can hold spaces and brackets.
+      const [state, , , session] = about.slice(about.lastIndexOf(")") + 2).split(" ");
+      return state !== "Z" && Number(session) === leader;
+    } catch {
+      return false; // it has ended meanwhile
+    }
+  }).map(Number);
+}
+
 /** The command and everything it has started. @param {import("node:child_process").ChildProcess} child @param {NodeJS.Platform} platform */
-function killTree(child, platform) {
+async function killTree(child, platform) {
   if (child.pid === undefined) return;
   if (platform === "win32") {
     spawn(windowsProgram("taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => child.kill());
@@ -104,10 +115,26 @@ function killTree(child, platform) {
   } catch {
     child.kill("SIGKILL");
   }
+  if (platform !== "linux") return;
+  for (const until = Date.now() + ENDED_MS; Date.now() < until; await pause(50)) {
+    const left = inSession(child.pid);
+    // Until a look finds nobody: between one and its signals, somebody may have started another.
+    if (left.length === 0) return;
+    for (const pid of left) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // It has ended meanwhile.
+      }
+    }
+  }
 }
 
 /** So long a folder has to answer. */
 const FOLDER_MS = 10_000;
+/** So long what was started has to be gone, and then the answer is given all the same. */
+const ENDED_MS = 2_500;
+const GIVEN_UP_MS = 3_000;
 
 /**
  * One on a server that is away keeps the system waiting for minutes: it is waited for here, where the stop
@@ -148,10 +175,11 @@ export async function runCommand({ command, cwd, timeoutMs, signal, platform = p
     let stopped = false;
     /** @type {NodeJS.Timeout | undefined} */
     let giveUp;
+    let gone = Promise.resolve();
     const end = () => {
-      killTree(child, platform);
-      // A process that survives this, or one that left the group with our pipes open, does not hold the answer.
-      giveUp = setTimeout(() => finish(null), 3_000);
+      gone = killTree(child, platform).catch((error) => console.error("What a command has started could not be looked for:", error));
+      // A process that survives this, or one that went out of reach with our pipes open, does not hold the answer.
+      giveUp = setTimeout(() => finish(null), GIVEN_UP_MS);
     };
     const timer = setTimeout(() => { timedOut = true; end(); }, timeoutMs);
     const onAbort = () => { stopped = true; end(); };
@@ -159,14 +187,18 @@ export async function runCommand({ command, cwd, timeoutMs, signal, platform = p
 
     let done = false;
     /** @param {number | null} code */
-    const finish = (code) => {
+    const finish = async (code) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       clearTimeout(giveUp);
       signal?.removeEventListener("abort", onAbort);
-      child.stdout.destroy();
-      child.stderr.destroy();
+      await gone;
+      for (const stream of [child.stdout, child.stderr]) {
+        if (stopped || timedOut) stream.destroy();
+        // What the command has left running may still write there, and would end at a closed pipe. It goes on being read, and nobody listens.
+        else stream.removeAllListeners("data");
+      }
       if (stopped) reject(new Error("Stopped."));
       else {
         resolve({

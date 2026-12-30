@@ -1,16 +1,18 @@
 // @ts-check
 /**
  * What was done on this computer, in a file here: whoever sits at it can read it without asking the
- * gateway. Typed text and output are left out, they can hold a password; a command is in it as it ran, the
- * beginning of a very long one.
+ * gateway. Typed text and output are left out, they can hold a password; a command is in it as it ran and where,
+ * the beginning of a very long one.
  */
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_DETAIL = 4_000;
+/** @param {string} text */
+const cut = (text) => (text.length > MAX_DETAIL ? `${text.slice(0, MAX_DETAIL)} [… ${text.length - MAX_DETAIL} more characters]` : text);
 
-/** @typedef {{ at: string, what: string, detail?: string }} Entry */
+/** @typedef {{ at: string, what: string, detail?: string, folder?: string }} Entry folder: where a command ran */
 
 export class ActivityLog {
   /** @param {string} file */
@@ -18,10 +20,9 @@ export class ActivityLog {
     this.file = file;
   }
 
-  /** @param {string} what @param {string} [detail] */
-  add(what, detail) {
-    const shown = detail && detail.length > MAX_DETAIL ? `${detail.slice(0, MAX_DETAIL)} [… ${detail.length - MAX_DETAIL} more characters]` : detail;
-    const entry = { at: new Date().toISOString(), what, ...(shown ? { detail: shown } : {}) };
+  /** @param {string} what @param {string} [detail] @param {string} [folder] */
+  add(what, detail, folder) {
+    const entry = { at: new Date().toISOString(), what, ...(detail ? { detail: cut(detail) } : {}), ...(folder ? { folder: cut(folder) } : {}) };
     try {
       mkdirSync(dirname(this.file), { recursive: true });
       try {

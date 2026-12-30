@@ -17,6 +17,8 @@ let changingAddress = false;
 const CALLED_MS = { called: 4_000, inVain: 12_000 };
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let heardOver;
+/** What stands in the wake word's field is not what it listens for: it is still being asked about, or was refused and waits to be corrected. */
+let wordRefused = false;
 
 /** @param {string} id @param {string | undefined} text */
 function say(id, text) {
@@ -30,7 +32,7 @@ function showWake({ texts, companion, wake }) {
   el("wake-how").hidden = !companion || !wake.on;
   field("wake-word").checked = wake.on;
   // Not under the fingers of who is typing.
-  if (document.activeElement !== el("wake-phrase")) field("wake-phrase").value = wake.word;
+  if (document.activeElement !== el("wake-phrase") && !wordRefused) field("wake-phrase").value = wake.word;
   field("wake-sensitivity").value = wake.sensitivity;
   const last = wake.called?.inVain ? "inVain" : "called";
   const left = (wake.called?.at ?? 0) + CALLED_MS[last] - Date.now();
@@ -54,6 +56,7 @@ function show(state) {
   // What the person has to do something about is a sentence, and has a place of its own.
   const trouble = ["unlinked", "outdated", "keyLost"].includes(state.link);
   el("who").textContent = state.name;
+  say("owner", state.owner && texts.usedBy.replace("%owner%", () => state.owner ?? ""));
   el("state").textContent = state.stopped ? texts.stoppedShort : trouble ? texts.state_off : texts[`state_${state.link}`];
   el("state").className = `pill ${connected ? "pill--good" : trouble || state.stopped ? "pill--bad" : ""}`;
   say("trouble", trouble ? texts[`state_${state.link}`] : undefined);
@@ -94,18 +97,17 @@ function show(state) {
 
   el("log").hidden = !state.linked && state.log.length === 0;
   el("log-empty").hidden = state.log.length > 0;
-  el("entries").replaceChildren(...state.log.map(({ at, what, detail }) => {
+  el("entries").replaceChildren(...state.log.map(({ at, what, detail, folder }) => {
     const item = document.createElement("li");
     const time = document.createElement("time");
     time.dateTime = at;
     time.textContent = new Date(at).toLocaleString(state.language, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
     const text = document.createElement("div");
+    /** @param {string} as */
+    const code = (as) => Object.assign(document.createElement("code"), { textContent: as });
     text.append(/** @type {Record<string, string>} */ (texts)[`log_${what}`] ?? what);
-    if (detail) {
-      const more = document.createElement("code");
-      more.textContent = detail;
-      text.append(" ", more);
-    }
+    if (detail) text.append(" ", code(detail));
+    if (folder) text.append(` ${texts.logFolder} `, code(folder));
     item.append(time, text);
     return item;
   }));
@@ -167,7 +169,13 @@ for (const ability of ["screen", "input", "commands"]) {
 field("display").addEventListener("change", () => own.do("display", Number(field("display").value)));
 for (const each of ["companion", "quiet", "autostart"]) field(each).addEventListener("change", () => own.do(each, field(each).checked));
 field("wake-word").addEventListener("change", () => own.do("wakeWord", field("wake-word").checked));
-field("wake-phrase").addEventListener("change", () => own.do("wakePhrase", field("wake-phrase").value));
+field("wake-phrase").addEventListener("change", async () => {
+  wordRefused = true;
+  const outcome = await own.do("wakePhrase", field("wake-phrase").value);
+  wordRefused = !outcome.ok;
+  if (outcome.ok) field("wake-phrase").value = outcome.word;
+  say("wake-phrase-error", outcome.error);
+});
 field("wake-sensitivity").addEventListener("change", () => own.do("wakeSensitivity", field("wake-sensitivity").value));
 // Closed while they are still in a field: what stands there counts as entered.
 addEventListener("beforeunload", () => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());

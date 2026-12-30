@@ -1,15 +1,20 @@
 // @ts-check
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { Aside } from "../src/aside.mjs";
 import { autostart, execPath } from "../src/autostart.mjs";
 import { Linking } from "../src/linking.mjs";
 import { navigation, opening, permitted } from "../src/navigation.mjs";
+import { Notices } from "../src/notices.mjs";
 import { Settings } from "../src/settings.mjs";
-import { ALL_TEXTS, languageOf, textsIn } from "../src/texts.mjs";
+import { StopKey } from "../src/stopkey.mjs";
+import { ALL_TEXTS, languageOf, settingsTexts, textsIn } from "../src/texts.mjs";
 
 const folder = mkdtempSync(join(tmpdir(), "sai-desktop-shell-"));
 after(() => rmSync(folder, { recursive: true, force: true }));
@@ -68,8 +73,8 @@ describe("where a page may lead", () => {
 describe("linking", () => {
   let count = 0;
   const sealer = { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => "" };
-  /** @param {{ answers?: Record<string, () => Response | Promise<Response>>, yes?: boolean, linked?: boolean, chosen?: string }} [about] */
-  function linking({ answers = {}, yes = true, linked = false, chosen } = {}) {
+  /** @param {{ answers?: Record<string, () => Response | Promise<Response>>, yes?: boolean, linked?: boolean, chosen?: string, stays?: boolean }} [about] stays: something on the page there was is not saved */
+  function linking({ answers = {}, yes = true, linked = false, chosen, stays = false } = {}) {
     const settings = new Settings(join(folder, `settings-${count += 1}.json`), sealer);
     if (chosen) settings.update({ gateway: chosen });
     /** @type {{ url: string, init: RequestInit }[]} */ const asked = [];
@@ -81,7 +86,8 @@ describe("linking", () => {
       return answer();
     });
     const disconnect = () => void asked.push({ url: "disconnected", init: {} });
-    const it = new Linking({ settings, request, platform: "linux", say: textsIn("en"), linked: () => linked, disconnect, confirm: async (question) => { questions.push(question); return yes; } });
+    const leave = async () => { asked.push({ url: "left", init: {} }); return !stays; };
+    const it = new Linking({ settings, request, platform: "linux", say: textsIn("en"), linked: () => linked, disconnect, leave, confirm: async (question) => { questions.push(question); return yes; } });
     return { it, settings, asked, questions };
   }
   /** @param {unknown} body @param {number} [status] */
@@ -97,10 +103,11 @@ describe("linking", () => {
     const answers = { "GET http://192.168.1.20:3001/api/auth/mode": mode };
     const open = linking({ answers });
     assert.deepEqual(await open.it.choose("192.168.1.20:3001"), { ok: true });
-    assert.deepEqual(open.asked.map(({ url }) => url), ["https://192.168.1.20:3001/api/auth/mode", "http://192.168.1.20:3001/api/auth/mode"]);
+    assert.deepEqual(open.asked.map(({ url }) => url), ["https://192.168.1.20:3001/api/auth/mode", "http://192.168.1.20:3001/api/auth/mode", "left"]);
     assert.match(open.questions[0].detail, /not encrypted/);
     const no = linking({ answers, yes: false });
     assert.equal((await no.it.choose("192.168.1.20:3001")).ok, false);
+    assert.ok(no.asked.every(({ url }) => url !== "left"), "nothing is closed for an address that is not taken");
     assert.equal(no.settings.values.gateway, undefined);
     const own = linking({ answers: { "GET http://localhost:3001/api/auth/mode": mode } });
     assert.deepEqual(await own.it.choose("localhost:3001"), { ok: true });
@@ -130,6 +137,12 @@ describe("linking", () => {
     await w.it.choose(gateway);
     const { computer, key, product } = w.settings.values;
     assert.deepEqual([computer, key, product], [undefined, undefined, undefined]);
+  });
+
+  it("keeps the one it has while somebody wants to save something on its pages first", async () => {
+    const w = linking({ chosen: "https://old.example", stays: true, answers: { [`GET ${gateway}/api/auth/mode`]: mode } });
+    assert.deepEqual(await w.it.choose(gateway), { ok: false, error: "Not linked." });
+    assert.equal(w.settings.values.gateway, "https://old.example");
   });
 
   it("learns what this StarlingAI calls itself, and keeps it when it cannot ask", async () => {
@@ -164,6 +177,14 @@ describe("linking", () => {
     assert.equal(w.asked[0].init.redirect, "error", "a code goes nowhere else");
     assert.equal(w.settings.key(), "secret");
     assert.equal(w.questions.length, 0, "typed by the person in the app's own window");
+  });
+
+  it("remembers whose assistant uses this computer, where the gateway says it", async () => {
+    for (const [owner, shown] of [[" Lena\n\tExample\u0007 ", "Lena Example"], ["😀".repeat(90), "😀".repeat(80)], [" ", undefined], [{ name: "x" }, undefined], [undefined, undefined]]) {
+      const w = linking({ chosen: gateway, answers: { [`POST ${gateway}/api/computers/link`]: json({ id: "c1", name: "Laptop", key: "secret", owner }) } });
+      await w.it.link({ code: "ABCD", name: "Laptop" });
+      assert.deepEqual(new Settings(w.settings.file, sealer).values.computer, { id: "c1", name: "Laptop", ...(shown ? { owner: shown } : {}) });
+    }
   });
 
   it("begins with commands switched off, whatever was allowed before", async () => {
@@ -266,19 +287,191 @@ describe("the app's window", () => {
   });
 });
 
+describe("notices of the system", () => {
+  setFlagsFromString("--expose-gc");
+  const collect = async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+    runInNewContext("gc")();
+  };
+  /** As the system does, it keeps none of them itself. */
+  function shown() {
+    /** @type {string[]} */ const done = [];
+    /** @type {WeakRef<EventEmitter>[]} */ const each = [];
+    const notices = new Notices({
+      create: ({ title, body }) => {
+        const notice = Object.assign(new EventEmitter(), { show: () => void done.push(`${title}: ${body}`), close: () => void done.push(`closed: ${body}`) });
+        each.push(new WeakRef(notice));
+        return /** @type {any} */ (notice);
+      },
+      onClick: () => void done.push("clicked"),
+    });
+    return { notices, done, each };
+  }
+
+  it("bring the window when they are clicked, also after they lay there for long, and more than once", async () => {
+    const { notices, done, each } = shown();
+    notices.show({ title: "Report", message: "is ready" });
+    await collect();
+    each[0].deref()?.emit("click");
+    each[0].deref()?.emit("close");
+    await collect();
+    each[0].deref()?.emit("click");
+    assert.deepEqual(done, ["Report: is ready", "clicked", "clicked"]);
+  });
+
+  it("are kept in mind, the last twenty of them", async () => {
+    const { notices, each } = shown();
+    for (let count = 1; count <= 22; count += 1) notices.show({ id: String(count), message: "x" });
+    await collect();
+    assert.deepEqual(each.map((notice) => notice.deref() !== undefined), Array.from({ length: 22 }, (_, index) => index >= 2));
+  });
+
+  it("take the place of the one before about the same", async () => {
+    const { notices, done, each } = shown();
+    for (const [id, message] of [["a", "1"], ["b", "2"], ["a", "3"], [undefined, "4"], ["", "5"]]) notices.show({ id, message });
+    assert.deepEqual(done, ["1", "2", "closed", "3", "4", "5"].map((body) => (body === "closed" ? "closed: 1" : `StarlingAI: ${body}`)));
+    await collect();
+    assert.equal(each[0].deref(), undefined);
+  });
+
+  it("are not as long as somebody else likes, nor anything but text", () => {
+    const { notices, done } = shown();
+    notices.show({ title: "😀".repeat(300), message: "y".repeat(9_000) });
+    notices.show(/** @type {any} */ (undefined));
+    assert.deepEqual(done, [`${"😀".repeat(200)}: ${"y".repeat(2_000)}`, "StarlingAI: "]);
+  });
+});
+
+describe("the key that stops everything", () => {
+  /** @param {{ platform?: string, possible?: boolean, others?: string[] }} [about] others: keys another program has */
+  function stopKey({ platform = "linux", possible = true, others = [] } = {}) {
+    /** @type {Map<string, () => void>} */ const held = new Map();
+    let pressed = 0;
+    const key = new StopKey({
+      platform, possible, onPress: () => { pressed += 1; },
+      keys: {
+        register: (name, press) => !others.includes(name) && !held.has(name) && Boolean(held.set(name, press)),
+        unregister: (name) => void held.delete(name), isRegistered: (name) => held.has(name),
+      },
+    });
+    return { key, held: () => [...held.keys()], press: (/** @type {string} */ name) => { held.get(name)?.(); return pressed; }, others };
+  }
+  const KEY = "CommandOrControl+Shift+F12";
+  const LEFT = ["F12", "CommandOrControl+F12", "Shift+F12"];
+
+  it("is taken while the assistant works here, and another program's at other times", () => {
+    const { key, held, press, others } = stopKey();
+    assert.deepEqual([key.had, held()], [true, []], "tried at the start, for the settings to say so");
+    key.take();
+    key.take();
+    assert.deepEqual([key.had, held(), press(KEY)], [true, [KEY], 1]);
+    key.giveBack();
+    assert.deepEqual([key.had, held()], [true, []]);
+    others.push(KEY);
+    key.take();
+    assert.equal(key.had, false);
+    assert.equal(stopKey({ others: [KEY] }).key.had, false);
+    const wayland = stopKey({ possible: false });
+    wayland.key.take();
+    wayland.key.typing(true);
+    assert.deepEqual([wayland.key.had, wayland.held()], [false, []]);
+  });
+
+  it("is what is left of it as well while a text is typed on X11, whoever else has one of those", () => {
+    for (const other of LEFT) {
+      const { key, held, press } = stopKey({ others: [other] });
+      key.take();
+      key.typing(true);
+      key.typing(true);
+      const ours = LEFT.filter((name) => name !== other);
+      assert.deepEqual([key.had, held(), ours.map(press), press(other)], [true, [KEY, ...ours], [1, 2], 2]);
+      key.typing(false);
+      assert.deepEqual(held(), [KEY], "F12 is the front program's again, and the assistant's to press there");
+    }
+    const windows = stopKey({ platform: "win32" });
+    windows.key.typing(true);
+    assert.deepEqual(windows.held(), []);
+  });
+});
+
 describe("starting with the sign-in", () => {
   const app = { isPackaged: true, getLoginItemSettings: () => /** @type {any} */ ({ openAtLogin: false }), setLoginItemSettings: () => undefined };
+  const mount = join(folder, ".mount_Starling");
+  const program = join(mount, "starlingai-desktop");
+  mkdirSync(mount);
+  writeFileSync(program, "");
+  const file = join(folder, "autostart", "starlingai-desktop.desktop");
+  /** @param {string} APPIMAGE @param {string} [APPDIR] */
+  const startedFrom = (APPIMAGE, APPDIR = mount) => {
+    const starts = autostart(app, { platform: "linux", env: { XDG_CONFIG_HOME: folder, APPIMAGE, APPDIR }, program });
+    assert.ok(starts);
+    return starts;
+  };
+  const written = () => readFileSync(file, "utf8");
 
   it("writes and removes its file on Linux, with the AppImage's own path", () => {
-    const starts = autostart(app, { platform: "linux", env: { XDG_CONFIG_HOME: folder, APPIMAGE: "/home/a b/Starling 100%.AppImage" }, program: "/tmp/.mount/app" });
-    assert.ok(starts);
+    const starts = startedFrom("/home/a b/Starling 100%.AppImage");
     assert.equal(starts.on(), false);
     starts.set(true);
     assert.equal(starts.on(), true);
-    assert.match(readFileSync(join(folder, "autostart", "starlingai-desktop.desktop"), "utf8"), /^Exec="\/home\/a b\/Starling 100%%\.AppImage" --hidden$/m);
+    assert.match(written(), /^Exec="\/home\/a b\/Starling 100%%\.AppImage" --hidden$/m);
     starts.set(false);
     assert.equal(starts.on(), false);
     starts.set(false);
+  });
+
+  it("is on only when it will happen: the desktop's own settings can switch it off, and another version is not this one", () => {
+    const starts = startedFrom("/home/u/StarlingAI-1.AppImage");
+    starts.set(true);
+    const mine = written();
+    for (const [text, on] of /** @type {const} */ ([
+      [mine.replace("enabled=true", "enabled=false"), false], [mine.replace("enabled=true", "enabled = false"), false], [`${mine}Hidden=true\n`, false], [`${mine}Hidden=false\n`, true],
+      [mine.replaceAll("\n", "\r\n"), true], [mine.replace("StarlingAI-1", "StarlingAI-10"), false], [mine.replace(" --hidden", ""), false],
+    ])) {
+      writeFileSync(file, text);
+      assert.equal(starts.on(), on, text);
+    }
+    starts.set(true);
+    startedFrom("/home/u/Editor.AppImage", join(folder, "autostart")).set(true);
+    assert.ok(!written().includes("Editor"), "the AppImage in whose terminal it was started is not this one");
+  });
+
+  it("goes on with the version that is there once the one before is gone", () => {
+    const [before, now] = ["Starling $ 100% 1.AppImage", "StarlingAI-2.AppImage"].map((name) => join(folder, name));
+    writeFileSync(before, "");
+    startedFrom(before).set(true);
+    startedFrom(now).renew();
+    assert.equal(startedFrom(before).on(), true, "both are there: the person chose this one");
+    rmSync(before);
+    const off = written().replace("enabled=true", "enabled=false");
+    startedFrom(now).renew();
+    assert.equal(startedFrom(now).on(), true);
+    writeFileSync(file, off);
+    startedFrom(now).renew();
+    assert.equal(written(), off, "switched off stays off");
+    rmSync(file);
+    startedFrom(now).renew();
+    assert.equal(startedFrom(now).on(), false);
+  });
+
+  it("does not keep the app from starting when it cannot be written anew", (test) => {
+    test.mock.method(console, "error", () => undefined);
+    startedFrom(join(folder, "gone.AppImage")).set(true);
+    chmodSync(file, 0o444);
+    startedFrom("/home/u/StarlingAI-2.AppImage").renew();
+    chmodSync(file, 0o644);
+    rmSync(file);
+  });
+
+  it("is what Windows will do, not what was once written there", () => {
+    /** @type {any[]} */ const asked = [];
+    const windows = autostart({
+      ...app, getLoginItemSettings: (about) => { asked.push(about); return /** @type {any} */ ({ openAtLogin: true, executableWillLaunchAtLogin: false }); }, setLoginItemSettings: (about) => void asked.push(about),
+    }, { platform: "win32" });
+    assert.equal(windows?.on(), false, "switched off in the task manager");
+    windows?.set(true);
+    windows?.renew();
+    assert.deepEqual(asked, [{ args: ["--hidden"] }, { openAtLogin: true, args: ["--hidden"] }]);
   });
 
   it("is not offered where the app is not installed, and quotes what a shell would take apart", () => {
@@ -308,6 +501,15 @@ describe("texts", () => {
   it("follow the system's language, and are filled in", () => {
     assert.deepEqual(["de", "de-AT", "en-US", "fr"].map(languageOf), ["de", "de", "en", "en"]);
     assert.match(textsIn("de")("linkDetail", { gateway }), /^https:\/\/starling\.example\.org\n/);
+  });
+
+  it("say on Linux what holds there: what a click on the icon does, and that it has no number", () => {
+    const [english, german] = [settingsTexts("en", "linux"), settingsTexts("de", "linux")];
+    assert.match(english.callKeyHint, /double click/);
+    assert.match(german.callKeyHint, /Doppelklick/);
+    for (const hint of [english.quietHint, german.quietHint]) assert.doesNotMatch(hint, /count|zähl/);
+    assert.equal(english.quit, ALL_TEXTS.en.quit);
+    assert.deepEqual(settingsTexts("de", "win32"), ALL_TEXTS.de);
   });
 
   it("name every element of the app's own pages and every entry of the log", () => {

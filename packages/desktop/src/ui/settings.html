@@ -13,6 +13,7 @@
         <div class="grow">
           <p class="label" data-text="thisComputer"></p>
           <h1 id="who"></h1>
+          <p id="owner" class="quiet" hidden></p>
         </div>
         <p id="state" class="pill" role="status"></p>
       </header>
@@ -98,6 +99,7 @@
           </label>
           <div class="body" id="wake-how" hidden>
             <label class="field"><span class="label" data-text="wakePhrase"></span><input type="text" id="wake-phrase" autocomplete="off" spellcheck="false" maxlength="40" /></label>
+            <p class="error" id="wake-phrase-error" role="alert" hidden></p>
             <p class="quiet" data-text="wakePhraseHint"></p>
             <label class="field"><span class="label" data-text="wakeSensitivity"></span>
               <select id="wake-sensitivity"><option value="low" data-text="wakeSensitivity_low"></option><option value="middle" data-text="wakeSensitivity_middle"></option><option value="high" data-text="wakeSensitivity_high"></option></select></label>

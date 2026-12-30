@@ -13,6 +13,7 @@ function world() {
   const at = {
     /** @type {any} */ pointer: notes,
     /** @type {any} */ keyboard: notes,
+    lockScreen: false,
     /** @type {any[]} */ windows: [notes],
     /** @type {string | undefined} */ noScreen: undefined,
     /** @type {string | undefined} */ noInput: undefined,
@@ -38,6 +39,7 @@ function world() {
       unavailable: async () => { at.between("ready"); return at.noInput; },
       windowAt: async () => { at.between("look"); return at.pointer; },
       activeWindow: async () => { at.between("look"); return at.keyboard; },
+      lockScreen: async () => at.lockScreen,
       windows: async () => { at.between("look"); return at.windows; },
       focus: async (id) => void did.push(`focus ${id}`),
       move: async ({ x, y }) => void did.push(`move ${x},${y}`),
@@ -49,7 +51,7 @@ function world() {
     },
     clipboard: { readText: () => "copied", writeText: (text) => void did.push(`clipboard ${text}`) },
     runCommand: (request) => at.run(request),
-    log: { add: (what, detail) => log.push([what, detail]) },
+    log: { add: (what, detail, folder) => log.push(folder === undefined ? [what, detail] : [what, detail, folder]) },
     own: () => ({ ownPids: new Set([77]), ownTitles: ["StarlingAI"] }),
     makeRoom: async () => at.between("room"),
   });
@@ -131,6 +133,51 @@ it("the last session that ends lets go of what is held", async () => {
   assert.deepEqual(w.did, []);
   await w.ask("session.stop", { sessionId: "second" });
   assert.deepEqual(w.did, ["release"]);
+});
+
+it("work on the screen is in the log from its beginning to its end, however it ends", async () => {
+  const ends = {
+    "the session": async () => { await w.ask("session.stop"); await w.ask("session.stop", { sessionId: "second" }); },
+    "the connection, or the app": () => w.computer.endAll(),
+    "a stop": () => w.computer.stop(),
+    "its switch": () => { w.values.abilities.screen = false; w.computer.abilitiesChanged(); },
+    "another display": () => w.computer.displayChanged(),
+  };
+  for (const [how, end] of Object.entries(ends)) {
+    w = world();
+    await w.ask("session.start");
+    await w.ask("session.start", { sessionId: "second" });
+    await end();
+    w.computer.endAll();
+    assert.deepEqual(w.log.map(([what]) => what).filter((what) => what.startsWith("screen")), ["screen-started", "screen-ended"], how);
+  }
+});
+
+describe("a locked screen", () => {
+  const LOCK = { id: "9", pid: 40, process: "xfce4-screensaver", title: "", className: "xfce4-screensaver, Xfce4-screensaver" };
+  beforeEach(async () => { await w.ask("session.start"); });
+
+  it("gets nothing where only its own window tells of it", async () => {
+    w.at.lockScreen = true;
+    w.at.pointer = LOCK;
+    for (const action of [{ type: "click", x: 1, y: 1 }, { type: "scroll", x: 1, y: 1, direction: "down" }, { type: "type", text: "Dear", pressEnter: true }, { type: "hotkey", keys: "enter" }]) {
+      assert.match((await w.act(action)).error, /computer is locked/, action.type);
+    }
+    assert.deepEqual(w.did.filter((each) => !/^move/.test(each)), []);
+  });
+
+  it("gets nothing more of a text that was being typed, nor its enter", async () => {
+    w.at.onType = () => { w.at.lockScreen = true; };
+    assert.match((await w.act({ type: "type", text: "a".repeat(100), pressEnter: true })).error, /computer is locked/);
+    assert.deepEqual(w.did.filter((each) => /type|keys/.test(each)), [`type ${"a".repeat(20)}`]);
+  });
+
+  it("ends what is under way and says why, and the session stays: it can be a dark one", async () => {
+    w.at.onType = () => { w.at.onType = () => {}; w.computer.screenLocked(); };
+    await assert.rejects(w.act({ type: "type", text: "a".repeat(100), pressEnter: true }), /computer is locked/);
+    assert.deepEqual(w.did.filter((each) => /type|keys|release/.test(each)), [`type ${"a".repeat(20)}`, "release"]);
+    assert.equal((await w.act({ type: "type", text: "x" })).success, true);
+  });
 });
 
 describe("stop at this computer", () => {
@@ -272,6 +319,18 @@ describe("mouse and keyboard", () => {
     assert.equal(JSON.stringify(w.log).includes("end\""), false);
   });
 
+  it("say while a text is typed: the stop key takes more keys then", async () => {
+    /** @type {boolean[]} */ const told = [];
+    w.computer.on("activity", () => told.push(w.computer.activity.typing));
+    w.at.onType = () => assert.equal(w.computer.activity.typing, true);
+    await w.act({ type: "type", text: "a".repeat(50), pressEnter: true });
+    await w.act({ type: "hotkey", keys: "f12" });
+    assert.deepEqual(told, [true, false]);
+    w.at.keyboard = undefined;
+    await w.act({ type: "type", text: "x" });
+    assert.deepEqual(told, [true, false, true, false], "also when nothing came of it");
+  });
+
   it("let go of the button when a drag is stopped half-way", async () => {
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 40);
@@ -327,8 +386,9 @@ describe("commands", () => {
     assert.equal((await w.ask("command.run", { command: " df -h ", cwd: "/tmp", timeoutMs: 5_000 })).exitCode, 3);
     assert.deepEqual([request.command, request.cwd, request.timeoutMs], ["df -h", "/tmp", 5_000]);
     assert.deepEqual(w.computer.activity.commands, []);
-    assert.deepEqual(w.log, [["command", "df -h"], ["command-ended", "exit 3"]]);
+    assert.deepEqual(w.log, [["command", "df -h", "/tmp"], ["command-ended", "exit 3"]]);
     await w.ask("command.run", { command: "x", timeoutMs: 1e12 });
+    assert.deepEqual(w.log[2], ["command", "x", "~"], "without a folder it runs at home");
     assert.equal(request.timeoutMs, 15 * 60_000);
     await assert.rejects(w.ask("command.run", { command: "  " }), /no command/);
   });

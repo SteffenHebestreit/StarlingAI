@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import tls from "node:tls";
 import { isOpenOnTheNetwork } from "./address.mjs";
+import { startAgain } from "./again.mjs";
 import { Aside } from "./aside.mjs";
 import { autostart, IN_BACKGROUND } from "./autostart.mjs";
 import { withDot } from "./badge.mjs";
@@ -28,11 +29,13 @@ import { LockedScreen } from "./locked.mjs";
 import { ActivityLog } from "./log.mjs";
 import { Microphones } from "./microphones.mjs";
 import { originOf } from "./navigation.mjs";
+import { Notices } from "./notices.mjs";
 import { DisplayScreen } from "./screen.mjs";
 import { Settings } from "./settings.mjs";
 import { SignInNotice } from "./signin.mjs";
-import { ALL_TEXTS, languageOf, textsIn } from "./texts.mjs";
-import { SENSITIVITY, WakeWord, wordOf } from "./wakeword.mjs";
+import { StopKey } from "./stopkey.mjs";
+import { ALL_TEXTS, languageOf, settingsTexts, textsIn } from "./texts.mjs";
+import { refusalOf, SENSITIVITY, WakeWord, wordOf } from "./wakeword.mjs";
 import { figureHere, onWayland, unusedFor, X11_ARGUMENT } from "./wayland.mjs";
 import { Bar, CompanionWindow, guardSession, MainWindow, SettingsWindow } from "./windows.mjs";
 
@@ -46,6 +49,7 @@ import { Bar, CompanionWindow, guardSession, MainWindow, SettingsWindow } from "
  * @property {string} [gateway]
  * @property {boolean} openNetwork
  * @property {boolean} linked
+ * @property {string} [owner] whose assistant uses this computer, where the gateway says it
  * @property {import("./link.mjs").LinkState | "keyLost"} link
  * @property {boolean} stopped
  * @property {import("./settings.mjs").Abilities} abilities
@@ -64,10 +68,9 @@ import { Bar, CompanionWindow, guardSession, MainWindow, SettingsWindow } from "
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PARTITION = "persist:gateway";
-const STOP_KEY = "CommandOrControl+Shift+F12";
 const CALL_KEY = "CommandOrControl+Shift+F11";
 const INSECURE_ORIGIN_SWITCH = "unsafely-treat-insecure-origin-as-secure";
-/** Commands get this long to end before the app does. */
+/** Commands get this long to end before the app does, and a page to say whether something on it is not saved. */
 const QUIT_MS = 3_000;
 
 app.setName("StarlingAI");
@@ -75,37 +78,32 @@ app.setAppUserModelId("starlingai.desktop");
 // One folder for good: whoever signs in or links here does so once.
 app.setPath("userData", process.env["SAI_DESKTOP_DATA"] || join(app.getPath("appData"), "StarlingAI"));
 
-if (app.requestSingleInstanceLock()) run();
-else app.quit();
+const starts = autostart(app);
+// Also by one that ends at once: the version before this one may still be running, and its file be gone.
+starts?.renew();
 
-/** @param {unknown} error */
+if (app.requestSingleInstanceLock()) {
+  try {
+    run();
+  } catch (error) {
+    fail(error);
+  }
+} else app.quit();
+
+/** Before the app is ready, Linux shows no box, and nobody would learn why nothing comes. @param {unknown} error */
 function fail(error) {
   console.error(error);
-  dialog.showErrorBox("StarlingAI", String(error instanceof Error ? error.stack : error));
-  app.exit(1);
-}
-
-/** Start once more: the browser part reads some settings only at its start. @param {string[]} args */
-function startAgain(args) {
-  app.relaunch({
-    args,
-    // An AppImage is mounted somewhere else at every start.
-    ...(process.env["APPIMAGE"] ? { execPath: process.env["APPIMAGE"] } : {}),
+  void app.whenReady().then(() => {
+    dialog.showErrorBox("StarlingAI", String(error instanceof Error ? error.stack : error));
+    app.exit(1);
   });
 }
 
 function run() {
   const folder = app.getPath("userData");
-  /** @type {Settings} */
-  let settings;
-  try {
-    settings = new Settings(join(folder, "settings.json"), safeStorage);
-  } catch (error) {
-    fail(error);
-    return;
-  }
+  const settings = new Settings(join(folder, "settings.json"), safeStorage);
   if (settings.values.companion !== false && figureHere(process.argv) === "startAgain") {
-    startAgain([...process.argv.slice(1), X11_ARGUMENT]);
+    startAgain(app, [...process.argv.slice(1), X11_ARGUMENT]);
     app.exit(0);
     return;
   }
@@ -134,6 +132,8 @@ function start({ settings, log, treatedAsSecure }) {
 
   /** @type {Link | null} */ let link = null;
   let quitting = false;
+  /** The app closes its windows. What that means otherwise does not count: nobody is told that it goes on, and the figure does not take their place. */ let leaving = false;
+  /** With what it starts once more after its end. @type {string[] | undefined} */ let next;
   /** The system does not open the stored key: another account's folder, a new key store. */ let keyLost = false;
 
   const linkState = () => (keyLost ? "keyLost" : link?.state ?? "off");
@@ -141,11 +141,9 @@ function start({ settings, log, treatedAsSecure }) {
     if (!settings.saved) new Notification({ title: "StarlingAI", body: say("unsaved") }).show();
     refresh();
   };
-  // Another program can hold it, and it is needed only while the assistant works here. A Wayland desktop says yes to
-  // it and may still ask the person first, or not deliver it.
+  // A Wayland desktop says yes to a key and may still ask the person first, or not deliver it.
   const mayHaveKeys = !onWayland();
-  let stopKey = mayHaveKeys && globalShortcut.register(STOP_KEY, stopAll);
-  globalShortcut.unregister(STOP_KEY);
+  const stopKey = new StopKey({ keys: globalShortcut, onPress: stopAll, possible: mayHaveKeys });
   const isLinked = () => Boolean(settings.values.computer) && !["unlinked", "keyLost"].includes(linkState());
   const computerName = () => settings.values.computer?.name ?? hostname();
 
@@ -165,14 +163,12 @@ function start({ settings, log, treatedAsSecure }) {
   const mainWindow = new MainWindow({
     partition: PARTITION, language, say,
     gateway: () => settings.values.gateway,
-    onFocus: () => {
-      companion.update();
-      signInNotice.update(companion.signedIn);
-    },
-    onAsking: () => companion.update(),
+    onFocus: windowChanged,
+    // Once they have said that they leave, the figure does not come back for the last moments.
+    onAsking: () => { if (mainWindow.asks || !leaving) companion.update(); },
     // Closed is closed: neither the link to the gateway nor the figure needs this window.
     onClosed: () => {
-      if (quitting) return;
+      if (quitting || leaving) return;
       companion.update();
       if (!goesOn()) {
         if (!settingsWindow.isOpen()) app.quit();
@@ -220,6 +216,7 @@ function start({ settings, log, treatedAsSecure }) {
       companion.update();
       wakeWord.update();
       mainWindow.tellLocked(lockedScreen.now);
+      if (lockedScreen.now) computer.screenLocked();
       refresh();
     },
   });
@@ -233,14 +230,18 @@ function start({ settings, log, treatedAsSecure }) {
     possible: figureOn, signedIn: () => companion.signedIn, inSight: () => companion.inSight, talking: () => microphones.inUse, locked: () => lockedScreen.now,
     call: (word) => companion.call({ word }), onState: refresh,
   });
+  const notices = new Notices({ create: (what) => new Notification(what), onClick: () => openMain() });
   const signInNotice = new SignInNotice({
     notNow: () => mainWindow.inFront() || settings.values.quiet === true,
-    tell: () => {
-      const notice = new Notification({ title: "StarlingAI", body: say("signedOut") });
-      notice.on("click", openMain);
-      notice.show();
-    },
+    tell: () => notices.show({ message: say("signedOut") }),
   });
+
+  /** The app's window came to the front, or is there no longer. */
+  function windowChanged() {
+    if (leaving) return;
+    companion.update();
+    signInNotice.update(companion.signedIn);
+  }
 
   /** Without a window the app has something to do all the same. */
   const goesOn = () => isLinked() || figureOn();
@@ -283,7 +284,7 @@ function start({ settings, log, treatedAsSecure }) {
     bar.show({
       language, what: done.command === undefined ? say("barScreen") : `${say("barCommand")}: ${done.command}`,
       listens: companion.listensUnseen ? say("barListens") : "",
-      stop: stopKey ? say("barStopKey") : say("barStop"),
+      stop: stopKey.had ? say("barStopKey") : say("barStop"),
     });
   }
   computer.on("activity", () => {
@@ -291,10 +292,11 @@ function start({ settings, log, treatedAsSecure }) {
       aside.done();
       companion.done();
     }
+    stopKey.typing(computer.activity.typing);
     if (doneHere()) {
-      stopKey = mayHaveKeys && (globalShortcut.isRegistered(STOP_KEY) || globalShortcut.register(STOP_KEY, stopAll));
+      stopKey.take();
       tellBar();
-    } else bar.hide(() => globalShortcut.unregister(STOP_KEY), { now: settings.values.stopped });
+    } else bar.hide(() => stopKey.giveBack(), { now: settings.values.stopped });
     refresh();
   });
   computer.on("changed", () => {
@@ -334,24 +336,20 @@ function start({ settings, log, treatedAsSecure }) {
   const linking = new Linking({
     settings, request: fetch, say, linked: isLinked,
     platform: process.platform === "win32" ? "windows" : process.platform === "darwin" ? "mac" : "linux",
-    confirm: async ({ message, detail, yes, about }) => {
-      // On top of the window it is about: behind it, nobody would find it.
-      const parent = (about === "page" ? mainWindow : settingsWindow).window;
-      const question = { type: /** @type {const} */ ("question"), message, detail, buttons: [yes, say("cancel")], defaultId: 1, cancelId: 1, noLink: true, title: "StarlingAI" };
-      const { response } = await mainWindow.undisturbed(() => (parent ? dialog.showMessageBox(parent, question) : dialog.showMessageBox(question)));
-      return response === 0;
-    },
+    confirm: ({ about, ...what }) => mainWindow.confirm(what, (about === "page" ? mainWindow : settingsWindow).window),
     disconnect: () => {
       link?.stop();
       computer.endAll();
     },
+    leave,
   });
 
   /** @param {{ code: unknown, name: string, asked?: boolean }} request */
   async function linkWith(request) {
     const outcome = await linking.link(request);
     if (outcome.ok) {
-      log.add("linked", settings.values.gateway);
+      const { gateway, computer: linked } = settings.values;
+      log.add("linked", linked?.owner ? `${gateway} (${linked.owner})` : gateway);
       connect();
     }
     return outcome;
@@ -375,6 +373,7 @@ function start({ settings, log, treatedAsSecure }) {
     },
     openSettings: () => settingsWindow.open(),
     needsYou: () => aside.needed(),
+    notify: (what) => notices.show(what),
   };
   /** The page itself, and one of the gateway's. @param {Electron.IpcMainInvokeEvent} event */
   const ofGateway = ({ senderFrame }) => Boolean(senderFrame) && senderFrame?.parent === null && settings.values.gateway !== undefined && originOf(senderFrame.url) === settings.values.gateway;
@@ -393,7 +392,6 @@ function start({ settings, log, treatedAsSecure }) {
     return companion.forPage[action](value);
   });
 
-  const starts = autostart(app);
   /** @type {Record<string, (value: any) => unknown>} */
   const forOwnWindow = {
     state,
@@ -406,7 +404,7 @@ function start({ settings, log, treatedAsSecure }) {
         again();
         return outcome;
       }
-      mainWindow.open({ reload: true });
+      mainWindow.open();
       companionChanged();
       return outcome;
     },
@@ -437,7 +435,13 @@ function start({ settings, log, treatedAsSecure }) {
     },
     quiet: setQuiet,
     wakeWord: (on) => setWake({ wakeWord: on === true }),
-    wakePhrase: (typed) => setWake({ wakePhrase: wordOf(typed) }),
+    wakePhrase: (typed) => {
+      const refused = refusalOf(typed);
+      if (refused) return { ok: false, error: say(refused) };
+      const word = wordOf(typed);
+      setWake({ wakePhrase: word });
+      return { ok: true, word };
+    },
     wakeSensitivity: (how) => { if (Object.hasOwn(SENSITIVITY, how)) setWake({ wakeSensitivity: how }); },
     autostart: (on) => {
       starts?.set(on === true);
@@ -463,10 +467,11 @@ function start({ settings, log, treatedAsSecure }) {
     const reason = display.reason();
     const problem = settings.saved ? linked && values.abilities.screen && reason : "unsaved";
     return {
-      language, texts: ALL_TEXTS[language], version: app.getVersion(), name: computerName(), gateway: values.gateway,
+      language, texts: settingsTexts(language), version: app.getVersion(), name: computerName(), gateway: values.gateway,
       openNetwork: values.gateway !== undefined && isOpenOnTheNetwork(values.gateway),
       linked, link: linkState(), stopped: values.stopped && linked, abilities: values.abilities,
-      ...(problem ? { problem: say(problem) } : {}), stopKey,
+      ...(linked && values.computer?.owner ? { owner: values.computer.owner } : {}),
+      ...(problem ? { problem: say(problem) } : {}), stopKey: stopKey.had,
       displays: [
         ...screen.getAllDisplays().map((each, index) => ({
           id: each.id,
@@ -546,7 +551,7 @@ function start({ settings, log, treatedAsSecure }) {
       { label: say(/** @type {import("./texts.mjs").TextName} */ (stopped && linked ? "stoppedShort" : `state_${linkState()}`)), enabled: false },
       ...(linked ? [stopped ? { label: say("allowAgain"), click: () => computer.allow() } : { label: say("stopAll"), click: stopAll }] : []),
       { type: "separator" },
-      { label: say("quit"), click: () => app.quit() },
+      { label: say("quit"), click: () => { void quit(); } },
     ]));
     if (settingsWindow.isOpen()) void state().then((now) => settingsWindow.tell(now));
   }
@@ -559,7 +564,7 @@ function start({ settings, log, treatedAsSecure }) {
         { label: say("open"), click: openMain },
         { label: say("settings"), accelerator: "CommandOrControl+,", click: () => settingsWindow.open() },
         { type: "separator" },
-        { label: say("quit"), accelerator: "CommandOrControl+Q", click: () => app.quit() },
+        { label: say("quit"), accelerator: "CommandOrControl+Q", click: () => { void quit(); } },
       ],
     },
     {
@@ -588,24 +593,42 @@ function start({ settings, log, treatedAsSecure }) {
   screen.on("display-added", displaysChanged);
   screen.on("display-metrics-changed", displaysChanged);
 
+  /** The pages of the gateway go. @returns {Promise<boolean>} false: the person wants to save something on them first */
+  async function leave() {
+    if (leaving) return false;
+    leaving = true;
+    const left = await mainWindow.close(QUIT_MS);
+    leaving = false;
+    if (!left) windowChanged();
+    return left;
+  }
+
+  /** The person ends the app. Where they stay, nothing has ended yet. @param {string[]} [args] with these it starts once more */
+  async function quit(args) {
+    if (quitting || !(await leave())) return;
+    next = args;
+    app.quit();
+  }
+
+  // The system comes in here as well, at the end of a session: it is not kept waiting by a question.
   app.on("before-quit", (event) => {
     if (quitting) return;
     quitting = true;
     event.preventDefault();
+    // Otherwise it would come once more: the window that told the same is gone, and no work holds it back.
+    companionWindow.close();
     link?.stop();
     computer.endAll();
     settings.save();
     void Promise.all([computer.idle(QUIT_MS), settingsWindow.close(QUIT_MS)]).then(() => {
       input.close();
       globalShortcut.unregisterAll();
+      if (next) startAgain(app, next);
       app.exit(0);
     });
   });
 
-  function again() {
-    startAgain([...process.argv.slice(1).filter((argument) => argument !== IN_BACKGROUND), "--settings"]);
-    app.quit();
-  }
+  const again = () => quit([...process.argv.slice(1).filter((argument) => argument !== IN_BACKGROUND), "--settings"]);
 
   connect();
   companionChanged();

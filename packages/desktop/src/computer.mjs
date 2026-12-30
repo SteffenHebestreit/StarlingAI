@@ -7,7 +7,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { refusal } from "./guard.mjs";
+import { LOCKED, refusal } from "./guard.mjs";
 import { parseKeys } from "./keys.mjs";
 
 /** How long a window takes to show what a click did. */
@@ -38,6 +38,7 @@ const MAX_COMMAND_MS = 15 * 60_000;
  * @property {() => Promise<string | undefined>} unavailable why mouse and keyboard cannot be used here now
  * @property {(point: Point) => Promise<Window | undefined>} windowAt asked when the pointer is there
  * @property {() => Promise<Window | undefined>} activeWindow
+ * @property {() => Promise<boolean>} lockScreen whether one is shown that `unavailable` does not know of
  * @property {() => Promise<Window[]>} windows
  * @property {(id: string) => Promise<void>} focus
  * @property {(point: Point) => Promise<void>} move
@@ -49,12 +50,12 @@ const MAX_COMMAND_MS = 15 * 60_000;
  *
  * @typedef {{ readText: () => string | Promise<string>, writeText: (text: string) => void | Promise<void> }} Clipboard
  * @typedef {(request: { command: string, cwd?: unknown, timeoutMs: number, signal?: AbortSignal }) => Promise<import("./commands.mjs").CommandResult>} RunCommand
- * @typedef {{ add: (what: string, detail?: string) => void }} Log
+ * @typedef {{ add: (what: string, detail?: string, folder?: string) => void }} Log
  */
 
-/** @param {AbortSignal} signal */
+/** @param {AbortSignal} signal its reason is what the assistant is told, where there is more to say than that it was stopped */
 function unlessStopped(signal) {
-  if (signal.aborted) throw new Error("Stopped.");
+  if (signal.aborted) throw new Error(typeof signal.reason === "string" ? signal.reason : "Stopped.");
 }
 
 /** @param {number} ms @param {AbortSignal} [signal] */
@@ -84,6 +85,7 @@ export class Computer extends EventEmitter {
   /** @type {Map<AbortController, string>} */ #commands = new Map();
   /** Ends what is being done on the screen. */
   #screenWork = new AbortController();
+  #typing = false;
   /** @type {Promise<unknown>} One thing at a time happens on the screen. */
   #turn = Promise.resolve();
 
@@ -112,9 +114,9 @@ export class Computer extends EventEmitter {
     this.settleMs = settleMs;
   }
 
-  /** What is going on here now, for the bar on the screen. */
+  /** What is going on here now, for the bar on the screen and the stop key. */
   get activity() {
-    return { onScreen: this.#sessions.size > 0, commands: [...this.#commands.values()] };
+    return { onScreen: this.#sessions.size > 0, typing: this.#typing, commands: [...this.#commands.values()] };
   }
 
   /**
@@ -167,6 +169,11 @@ export class Computer extends EventEmitter {
     this.emit("activity");
   }
 
+  /** The screen is locked now, or dark, which is not always to be told apart: what is under way ends, and the session stays. */
+  screenLocked() {
+    this.#interruptScreen(LOCKED);
+  }
+
   /** Another display is shown now: coordinates of the pictures so far mean nothing there. */
   displayChanged() {
     this.#endScreen();
@@ -180,12 +187,14 @@ export class Computer extends EventEmitter {
   }
 
   #endScreen() {
+    if (this.#sessions.size > 0) this.log.add("screen-ended");
     this.#sessions.clear();
     this.#interruptScreen();
   }
 
-  #interruptScreen() {
-    this.#screenWork.abort();
+  /** @param {string} [reason] what the assistant is told, instead of that it was stopped */
+  #interruptScreen(reason) {
+    this.#screenWork.abort(reason);
     this.#screenWork = new AbortController();
     this.input.release().catch(() => { /* there is nothing to hold down any more */ });
   }
@@ -197,8 +206,8 @@ export class Computer extends EventEmitter {
     if (!this.settings.values.abilities.screen) throw new Error("The screen is switched off in the app on this computer. Only the person there can switch it on.");
     const reason = await this.screen.unavailable();
     if (reason) throw new Error(reason);
+    if (this.#sessions.size === 0) this.log.add("screen-started");
     this.#sessions.add(sessionId);
-    this.log.add("screen-started");
     this.emit("activity");
     const { width, height } = this.screen.size();
     return { topology: { monitors: [{ id: 0, x: 0, y: 0, width, height, dpiScale: 1 }], primary: 0 } };
@@ -206,9 +215,9 @@ export class Computer extends EventEmitter {
 
   /** @param {string} sessionId */
   #endSession(sessionId) {
-    if (this.#sessions.delete(sessionId)) {
-      this.log.add("screen-ended");
-      if (this.#sessions.size === 0) this.#interruptScreen();
+    if (this.#sessions.has(sessionId)) {
+      if (this.#sessions.size === 1) this.#endScreen();
+      else this.#sessions.delete(sessionId);
       this.emit("activity");
     }
     return {};
@@ -325,7 +334,7 @@ export class Computer extends EventEmitter {
       case "type": return this.#type(String(action["text"] ?? ""), action["pressEnter"] === true, signal);
       case "hotkey": {
         const keys = parseKeys(action["keys"]);
-        this.#allowed(await this.input.activeWindow(), { keyboard: true }, signal);
+        await this.#withKeyboard(signal);
         await this.input.keys(keys);
         this.log.add("keys", keys.join("+"));
         return `Pressed ${keys.join("+")}.`;
@@ -361,6 +370,18 @@ export class Computer extends EventEmitter {
     unlessStopped(signal);
   }
 
+  /**
+   * The window that has the keyboard, where something may be typed into it. A lock screen takes the keyboard for itself,
+   * and the window manager goes on naming the window below it.
+   * @param {AbortSignal} signal
+   */
+  async #withKeyboard(signal) {
+    const [window, locked] = await Promise.all([this.input.activeWindow(), this.input.lockScreen()]);
+    if (locked) throw new Error(LOCKED);
+    this.#allowed(window, { keyboard: true }, signal);
+    return window;
+  }
+
   /** The pointer goes there, then the window it is over is looked at: nothing has been pressed yet.
    *  @param {Point} point @param {boolean} pastes @param {AbortSignal} signal */
   async #pointAt(point, pastes, signal) {
@@ -377,11 +398,12 @@ export class Computer extends EventEmitter {
     // By characters, not by halves of one: an emoji is two units of a string.
     const characters = [...text.replace(/\r\n?/g, "\n")];
     const look = async () => {
-      const now = await this.input.activeWindow();
-      this.#allowed(now, { keyboard: true }, signal);
+      const now = await this.#withKeyboard(signal);
       if (now?.id !== first?.id) throw new Error(`Another window took the keyboard after ${typed} of ${characters.length} characters; the rest was not typed. Look at the screen first.`);
     };
     let entered = false;
+    this.#typing = true;
+    this.emit("activity");
     try {
       while (typed < characters.length) {
         await look();
@@ -395,6 +417,8 @@ export class Computer extends EventEmitter {
         entered = true;
       }
     } finally {
+      this.#typing = false;
+      this.emit("activity");
       // Also what was typed before something ended it.
       if (typed > 0 || entered) this.log.add("typed", `${typed}${typed < characters.length ? ` / ${characters.length}` : ""}${entered ? " + enter" : ""}`);
     }
@@ -428,7 +452,8 @@ export class Computer extends EventEmitter {
     const timeoutMs = Math.min(MAX_COMMAND_MS, asked > 0 ? asked : 60_000);
     const controller = new AbortController();
     this.#commands.set(controller, command);
-    this.log.add("command", command);
+    // Without one it runs at home.
+    this.log.add("command", command, String(params["cwd"] ?? "").trim() || "~");
     this.emit("activity");
     try {
       const result = await this.runCommand({ command, cwd: params["cwd"], timeoutMs, signal: AbortSignal.any([signal, controller.signal]) });

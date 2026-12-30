@@ -5,6 +5,8 @@ import { addressesOf, isOpenOnTheNetwork } from "./address.mjs";
 const ANSWER_MS = 10_000;
 /** What a request can carry in a header. */
 const AS_A_HEADER = /^[\x21-\x7e]{1,500}$/;
+/** A name from the gateway, on one line. @param {unknown} name */
+const plain = (name) => (typeof name === "string" && [...name.replace(/[\s\p{Cc}]+/gu, " ").trim()].slice(0, 80).join("")) || undefined;
 
 /**
  * @typedef {{ ok: true } | { ok: false, error: string }} Outcome
@@ -21,8 +23,9 @@ export class Linking {
    * @param {"windows" | "linux" | "mac"} parts.platform
    * @param {() => boolean} parts.linked with a key the gateway takes
    * @param {() => void} parts.disconnect ends the connection and everything that runs for it
+   * @param {() => Promise<boolean>} parts.leave closes the pages of the gateway there was; false: something on them is to be saved first
    */
-  constructor({ settings, request, confirm, say, platform, linked, disconnect }) {
+  constructor({ settings, request, confirm, say, platform, linked, disconnect, leave }) {
     this.settings = settings;
     this.request = request;
     this.confirm = confirm;
@@ -30,6 +33,7 @@ export class Linking {
     this.platform = platform;
     this.linked = linked;
     this.disconnect = disconnect;
+    this.leave = leave;
   }
 
   /** Look for the gateway at what was typed, and remember it. @param {unknown} typed @returns {Promise<Outcome>} */
@@ -48,6 +52,7 @@ export class Linking {
         if (isOpenOnTheNetwork(gateway) && !(await this.confirm({ message: this.say("openNetworkQuestion"), detail: `${gateway}\n\n${this.say("openNetwork")}`, yes: this.say("openNetworkYes"), about: "settings" }))) {
           return this.#no("cancelled");
         }
+        if (!(await this.leave())) return this.#no("cancelled");
         // Another gateway knows neither this computer nor its key.
         this.settings.update({ gateway, computer: undefined, key: undefined, product: undefined });
         return { ok: true };
@@ -90,7 +95,8 @@ export class Linking {
           void this.#removeAt(gateway, body.key);
           return this.#no("cancelled");
         }
-        this.settings.link({ gateway, id: body.id, name: typeof body.name === "string" ? body.name : name, key: body.key });
+        // Whose code it was: not always of the person who is asked here. An older gateway does not say it.
+        this.settings.link({ gateway, id: body.id, name: typeof body.name === "string" ? body.name : name, key: body.key, owner: plain(body.owner) });
         return { ok: true };
       }
       if (response.status === 404) return this.#no("wrongCode");

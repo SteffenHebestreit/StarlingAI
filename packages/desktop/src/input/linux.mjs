@@ -2,11 +2,13 @@
 /** Mouse, keyboard and windows on X11, through xdotool, xprop and xwininfo. */
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { isLockScreen, LOCKED } from "../guard.mjs";
 import { xKey } from "../keys.mjs";
 
-/** @typedef {import("../computer.mjs").Input} Input @typedef {import("../computer.mjs").Window} Window */
+/** @typedef {import("../computer.mjs").Input} Input @typedef {import("../computer.mjs").Window} Window @typedef {import("../computer.mjs").Point} Point */
 
 const BUTTONS = { left: "1", middle: "2", right: "3" };
+const LET_GO = ["keyup", "--delay", "0", "ctrl", "shift", "alt", "super", "Control_R", "Shift_R"];
 const MAX_WINDOWS = 60;
 
 /** @param {string} program @param {string[]} args @param {string} [stdin] @returns {Promise<string>} */
@@ -29,8 +31,13 @@ const valuesIn = (text, form) => new Map(text.split("\n").flatMap((line) => {
 const PROPERTY = /^(\w+)(?:\(\w+\))?(?:: window id #| =) ?(.*)$/;
 /** What xwininfo says: "Name: value". */
 const FACT = /^([\w -]+): +(.*)$/;
+/** What xwininfo says of each window that lies right on the screen: "0x1 "its title": ("its program" "its class")  640x480+1+2  +1+2". */
+const ON_SCREEN = /^ +(0x[0-9a-f]+) .*: \((?:"(.*)" "(.*)")?.*\) +(\d+)x(\d+)\S* +\+(-?\d+)\+(-?\d+)$/;
 /** On every desktop. */
 const EVERYWHERE = 0xffffffff;
+
+/** @param {import("../computer.mjs").Area} area @param {Point} point */
+const covers = ({ x, y, width, height }, point) => point.x >= x && point.y >= y && point.x < x + width && point.y < y + height;
 
 /** xprop writes a string in quotation marks, with a backslash before those inside. @param {string | undefined} value */
 const text = (value) => (value ?? "").replace(/^"|"$/g, "").replace(/\\(["\\])/g, "$1");
@@ -61,14 +68,18 @@ export class LinuxInput {
     }
     // The desktop's own lock screen is in no list of windows. Not every system says whether it is there.
     const session = await this.run("loginctl", ["show-session", this.env["XDG_SESSION_ID"] || "auto", "-p", "LockedHint"]).catch(() => "");
-    return session.includes("LockedHint=yes") ? "The computer is locked. Tell the person; do not try again by yourself." : undefined;
+    return session.includes("LockedHint=yes") ? LOCKED : undefined;
   }
 
-  /** @param {string} id @param {{ active?: string, desktop?: number }} now @returns {Promise<Window & { unmanaged: boolean } | undefined>} */
+  /**
+   * managed: a window manager looks after it. unmanaged: it asked to be left alone by them.
+   * @param {string} id @param {{ active?: string, desktop?: number }} now
+   * @returns {Promise<Window & { managed: boolean, unmanaged: boolean } | undefined>}
+   */
   async #window(id, { active, desktop }) {
     try {
       const [properties, geometry] = await Promise.all([
-        this.run("xprop", ["-id", id, "WM_CLASS", "_NET_WM_PID", "_NET_WM_NAME", "WM_NAME", "_NET_WM_STATE", "_NET_WM_DESKTOP"]),
+        this.run("xprop", ["-id", id, "WM_CLASS", "_NET_WM_PID", "_NET_WM_NAME", "WM_NAME", "_NET_WM_STATE", "_NET_WM_DESKTOP", "WM_STATE"]),
         // xdotool's own answer is off by the window's frame.
         this.run("xwininfo", ["-id", id]),
       ]);
@@ -83,7 +94,7 @@ export class LinuxInput {
         // Some desktops keep a minimised window mapped, somewhere below the others.
         away: place.get("Map State") !== "IsViewable" || (about.get("_NET_WM_STATE") ?? "").includes("_NET_WM_STATE_HIDDEN") || (desktop !== undefined && on !== desktop && on !== EVERYWHERE),
         focused: active !== undefined && Number(active) === Number(id),
-        unmanaged: place.get("Override Redirect State") === "yes",
+        managed: /^\s*window state:/m.test(properties), unmanaged: place.get("Override Redirect State") === "yes",
       };
     } catch (error) {
       // The window was closed meanwhile. A program that is missing or hangs, or a display that takes no more of
@@ -118,13 +129,47 @@ export class LinuxInput {
     return found.filter((window) => window !== undefined).reverse();
   }
 
-  /** The window the pointer is over, which is at this point. @param {import("../computer.mjs").Point} point */
-  async windowAt({ x, y }) {
-    // Menus, lock screens and this app's own bar lie on top of everything, and are in no window manager's list.
-    const under = /^WINDOW=(\d+)$/m.exec(await this.run("xdotool", ["getmouselocation", "--shell"]))?.[1];
-    const over = under && await this.#window(under, {});
-    if (over && over.unmanaged) return over;
-    return (await this.windows()).find(({ away, bounds: b }) => !away && x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height);
+  /** What lies right on the screen, from top to bottom, whether it is shown or not: frames, menus, lock screens. */
+  async #pile() {
+    const listing = await this.run("xwininfo", ["-root", "-children"]);
+    return {
+      root: Number(/Root window id: (0x[0-9a-f]+)/.exec(listing)?.[1]),
+      pile: listing.split("\n").flatMap((line) => {
+        const [hit, id, name = "", group = "", ...numbers] = ON_SCREEN.exec(line) ?? [];
+        const [width, height, x, y] = numbers.map(Number);
+        return hit ? [{ id, className: `${name}, ${group}`, bounds: { x, y, width, height } }] : [];
+      }),
+    };
+  }
+
+  /** Those of simple desktops: each is an ordinary program, and nobody else says that the screen is locked. */
+  async lockScreen() {
+    const { pile } = await this.#pile();
+    const locks = await Promise.all(pile.filter(isLockScreen).map(({ id }) => this.#window(id, {})));
+    // They keep a window at hand that is not shown before there is something to lock.
+    return locks.some((lock) => lock && !lock.away);
+  }
+
+  /** Menus, lock screens and this app's own bar lie on top of everything, and are in no window manager's list. @param {Point} point */
+  async #onTop(point) {
+    // xdotool names the window a window manager knows, inside of its frame. Where none does it names the one it sees
+    // when there is nothing inside of it, and otherwise something inside, or nothing at all.
+    const under = Number(/^WINDOW=(\d+)$/m.exec(await this.run("xdotool", ["getmouselocation", "--shell"]))?.[1]);
+    const named = under ? await this.#window(String(under), {}) : undefined;
+    if (named?.managed) return undefined;
+    const { root, pile } = await this.#pile();
+    if (under === root) return undefined;
+    const itself = pile.filter(({ id }) => Number(id) === under);
+    for (const { id } of itself.length > 0 ? itself : pile.filter(({ bounds }) => covers(bounds, point))) {
+      const window = await this.#window(id, {});
+      if (window && !window.away) return window.unmanaged ? window : undefined;
+    }
+    return undefined;
+  }
+
+  /** The window the pointer is over, which is at this point. @param {Point} point */
+  async windowAt(point) {
+    return await this.#onTop(point) ?? (await this.windows()).find(({ away, bounds }) => !away && covers(bounds, point));
   }
 
   /** @param {string} id */
@@ -132,7 +177,7 @@ export class LinuxInput {
     await this.run("xdotool", ["windowactivate", "--sync", String(Number(id))]);
   }
 
-  /** @param {import("../computer.mjs").Point} point */
+  /** @param {Point} point */
   async move({ x, y }) {
     await this.run("xdotool", ["mousemove", String(Math.round(x)), String(Math.round(y))]);
   }
@@ -150,9 +195,13 @@ export class LinuxInput {
     await this.run("xdotool", ["click", "--repeat", String(Math.abs(steps)), "--delay", "30", button]);
   }
 
-  /** @param {string[]} args @param {string} [stdin] */
+  /**
+   * The person may hold keys, for the stop key: with them, letters would be shortcuts. They are let go of first. xdotool
+   * would do that as well, and press them again at its end, when they may long have been let go of.
+   * @param {string[]} args @param {string} [stdin]
+   */
   async #press(args, stdin) {
-    const done = this.run("xdotool", args, stdin);
+    const done = this.run("xdotool", [...LET_GO, ...args], stdin);
     this.#pressing = done.catch(() => undefined);
     await done;
   }
@@ -177,11 +226,10 @@ export class LinuxInput {
     this.#held.clear();
     for (const button of held) await this.run("xdotool", ["mouseup", BUTTONS[/** @type {keyof typeof BUTTONS} */ (button)]]);
     if (!this.#pressing) return;
-    // Not ended half-way: a letter would stay down and repeat itself without end. At its own end xdotool presses
-    // what the person held when it began, the stop key's Ctrl and Shift, and they may have let go of it since.
+    // Not ended half-way: a letter would stay down and repeat itself without end.
     await this.#pressing;
     this.#pressing = undefined;
-    await this.run("xdotool", ["keyup", "ctrl", "shift", "alt", "super"]);
+    await this.run("xdotool", LET_GO);
   }
 
   close() {

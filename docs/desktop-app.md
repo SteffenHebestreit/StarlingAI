@@ -18,7 +18,7 @@ pnpm run dist:win      # on Windows: dist/StarlingAI-Setup-<version>.exe
 pnpm run dist:linux    # on Linux:   dist/StarlingAI-<version>-amd64.deb and StarlingAI-<version>-x86_64.AppImage
 ```
 
-On Linux the `.deb` needs `binutils` and `xz-utils` to be built. `pnpm start` runs the app without an installer.
+On Linux the `.deb` needs `binutils` and `xz-utils` to be built. `pnpm start` runs the app without an installer. On Ubuntu 24.04 and newer the browser's sandbox has to be allowed for that once: `sudo chown root:root node_modules/electron/dist/chrome-sandbox && sudo chmod 4755 node_modules/electron/dist/chrome-sandbox`.
 
 **Windows** (10 or 11). The installer is not signed, so Windows says "Windows protected your PC" when you start it: choose *More info*, then *Run anyway*. It installs for you alone and needs no administrator rights.
 
@@ -39,13 +39,13 @@ Once you have signed in, close the window. The app stays as an icon next to the 
 - **News**, such as a finished job or a question from another conversation. It does not take the keyboard from you. After a while it goes again; if you were away from the computer, or had locked it, it waits until you are back. While you have the app's window before you, the window tells the news, and the figure brings only what you do not notice there.
 - **An answer** you asked it for, also when you have sent it away meanwhile. A table, a draft, an approval or a question comes as a card of its own.
 
-Everything beside the figure and its cards stays visible, and a click there goes to the program behind. What you have not seen yet is counted on the icon next to the clock. It is kept when the app or the computer starts anew.
+Everything beside the figure and its cards stays visible, and a click there goes to the program behind. The icon next to the clock says when there is something you have not seen yet: on Windows it tells how much when the mouse rests on it, on Ubuntu it has a dot. That is kept when the app or the computer starts anew. An answer that comes while the app is not running stands in the conversation, and the figure does not bring it.
 
-You call it with **Ctrl+Shift+F11**, with a click on the icon next to the clock, by starting the app once more, or [by voice](#call-it-by-voice). Then you type, or talk to it if your StarlingAI has a speech service. Esc or the cross sends it away. You can drag the figure to where it is not in the way, on another display as well; it stays there. The arrows open the conversation in the window, where tables and long answers have more room.
+You call it with **Ctrl+Shift+F11**, with the icon next to the clock (on Windows a click, on Ubuntu a double click or the first entry of its menu), by starting the app once more, or [by voice](#call-it-by-voice). Then you type, or talk to it if your StarlingAI has a speech service. Esc or the cross sends it away. You can drag the figure to where it is not in the way, on another display as well; it stays there. The arrows open the conversation in the window, where tables and long answers have more room. If a message does not get through, the figure comes back and says why, and your words are in the field again.
 
 It answers in the way you asked: silently when you typed, aloud when you spoke. The stage in the window does the same.
 
-In a talk it listens and speaks only while you see it, or while it has made room for the assistant's work on the screen: then the bar at the top says that the microphone is on. A talk ends, and the microphone closes, when you send the figure away or say nothing for 40 seconds; while you wait for an answer, after three minutes.
+In a talk it listens and speaks only while you see it, or while it has made room for the assistant's work on the screen: then the bar at the top says that the microphone is on. A talk with the figure ends, and the microphone closes, when you send it away or say nothing for 40 seconds; while you wait for an answer, after three minutes. In the window a talk goes on until you end it or lock the screen.
 
 After half an hour in which you neither wrote anything nor had the conversation before you, the next call begins a new one.
 
@@ -54,11 +54,12 @@ A sign-in lasts for a day. When it has ended, nothing new reaches the figure, an
 In the app's settings you can
 
 - switch on **Do not disturb**: then it comes only when you call it, and a dot on the icon says that there is something new, or an answer you asked for,
-- switch the figure off. Then the app consists of the window, and news come as notifications of the system for as long as the window is open.
+- switch the figure off. Then the app consists of the window. For as long as that is open, news you would not see in it come as notifications of the system, and a click on one brings the window,
+- let the app **start with this computer**, in the background, so that news and the work on this computer go on after a restart.
 
 While the assistant looks at the screen the figure stands on, or uses it, the figure is gone from there. It comes back with a question or when the work is done.
 
-**On Wayland**, the usual desktop of Ubuntu, a program may not say where its window stands. With the figure on, the app therefore runs as a program for X11, which such a desktop runs as well. On a display with a scale such as 125 % it can look a little blurred; without the figure it does not. No program may take a key for itself there either: call it with the icon next to the clock, or start the app once more.
+**On Wayland**, the usual desktop of Ubuntu, a program may not say where its window stands. With the figure on, the app therefore runs as a program for X11, which such a desktop runs as well. On a display with a scale such as 125 % it can look a little blurred; without the figure it does not. No program may take a key for itself there either: call it with the icon next to the clock, or start the app once more. Nor does such a desktop say whether you are at the computer. Unless the screen is locked or blank, news goes again after its time there, and the dot on the icon stays.
 
 ## Call it by voice
 
@@ -66,7 +67,9 @@ Switch on **Call it by voice** in the app's settings, or **Listen for "Hey Starl
 
 **Until then no sound leaves the computer.** The app recognises the word itself, without a server and without the network. It keeps the last twelve seconds in memory, never on the disk. What you say after the word goes to the speech service of your StarlingAI, as in every spoken conversation, and with it the second and a half before the word was recognised.
 
-**It can be mistaken**, when a television says something that sounds like it, for example. Your StarlingAI therefore looks at the first words after a call. What is clearly meant for somebody else starts nothing.
+**It can be mistaken**, when a television says something that sounds like it, for example. When the word was not to be heard beyond doubt, your StarlingAI therefore looks at what was said after it. What is clearly meant for somebody else starts nothing.
+
+**It does not know your voice.** As long as the screen is not locked, anybody in the room can call it, and so can a loudspeaker. It then answers aloud what you could have asked. Lock the screen when you go, and leave this off where others listen.
 
 **How readily it answers** is up to you. This is how "Hey Starling" did with artificial voices it had not been trained with, and with 163 hours of people who talk or read:
 
@@ -78,7 +81,7 @@ Switch on **Call it by voice** in the app's settings, or **Listen for "Hey Starl
 
 Your own voice, your microphone and your room may do better or worse.
 
-**Another word** is typed in and works at once, in German or English. Nobody has practised it, so it is missed more often. At *In between*, German words were heard 86 times out of 100 and English ones 76 times, and they called the figure by mistake about once in two hours of talk. Some do much better and some much worse, so try yours. Three to five syllables work best.
+**Another word** is typed in and works at once, in German or English. It can have up to four words, and numbers are written as words: "Computer two". Nobody has practised it, so it is missed more often. At *In between*, German words were heard 86 times out of 100 and English ones 76 times, and they called the figure by mistake about once in two hours of talk. Some do much better and some much worse, so try yours. Three to five syllables work best.
 
 **It pauses** until you have signed in, while you talk with the assistant, and while the screen is locked; on Ubuntu's usual desktop a blank screen counts as locked. Locking the screen also ends a talk, in the figure and in the app's window, and the recording of a voice in the settings: whoever sits there next need not be you, so the assistant neither listens nor speaks until it is unlocked. *Do not disturb* does not switch it off: whoever calls it wants it to come.
 
@@ -90,7 +93,7 @@ Your own voice, your microphone and your room may do better or worse.
 2. Sign in there.
 3. Open **Computers** in the app and choose **Link this computer**. The app asks whether you want that.
 
-Or with a code: open **Computers** in any browser, get a code there and enter it in the app's settings. It works once and for ten minutes.
+Or with a code: open **Computers** in any browser, get a code there and enter it in the app's settings. It works once and for ten minutes. The computer then belongs to the account the code comes from, and the app's settings say whose that is.
 
 From then on the computer is on the page **Computers**. Ask for something on it by its name: "Open the calculator on the laptop."
 
@@ -98,31 +101,41 @@ A linked computer is yours alone. No other account's assistant sees or uses it, 
 
 ### An address without encryption
 
-The app warns when the address starts with `http://` and is not on the same machine. Whoever controls the network in between can read along there, and could control the computer in StarlingAI's name. Use such an address only in a network you trust, and put a reverse proxy with a certificate in front of StarlingAI for everything else. A certificate of your own authority works when the system trusts it.
+The app warns when the address starts with `http://` and is not on the same machine. Whoever controls the network in between can read along there, and could control the computer in StarlingAI's name. Use such an address only in a network you trust, and put a reverse proxy with a certificate in front of StarlingAI for everything else.
+
+A certificate of your own authority works when the system trusts it. On Ubuntu the part of the app that shows the pages has a list of its own beside the system's, so the authority has to be in both. Start the app once, add it, and start the app again:
+
+```bash
+sudo cp ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates
+sudo apt install libnss3-tools
+certutil -d sql:$HOME/.local/share/pki/nssdb -A -t "C,," -n starling -i ca.crt
+```
+
+Where the folder `~/.pki/nssdb` exists, it is that one. For a server certificate that signed itself, write `P,,` in place of `C,,`.
 
 ## What the assistant may do
 
-You decide that in the app's settings, on the computer itself. StarlingAI cannot change it.
+You decide that in the app's settings, on the computer itself. StarlingAI cannot change it. When you link the computer anew, everything is as at first again.
 
 | Switch | At first | What it allows |
 |--------|----------|----------------|
-| See the screen | on | Pictures of one display, while it works there |
+| See the screen | on | Pictures of one display, and the titles and programs of all open windows, while it works there |
 | Use mouse and keyboard | on | Clicks, typing, keys, bringing a window to the front, the clipboard |
 | Run commands | off | Commands with your own rights on that computer |
 
 You are asked in the chat as well:
 
 - **Screen, mouse and keyboard**: once, before it connects. That holds until it is done, for 30 minutes at the latest (`computerUse.sessionTimeoutMs`). After 15 minutes without a click or a key, or when somebody else writes into the running chat, it asks before every further click.
-- **The clipboard, and typing a stored password**: each time.
+- **Reading or setting the clipboard, and typing a stored password**: each time. Copying and pasting by keys belongs to the keyboard, though, and what was pasted can stand in the next picture.
 - **A command**: each time, and you see the whole command.
 
 Only your own answer counts, on the card in the chat you wrote in. No job, no schedule, no approval channel and no administrator gives it in your place.
 
-What the assistant sees goes to the model you have set up for pictures, and the last picture is shown to you in the dashboard. Nobody else gets to see it, and no recording is made of it, also where computer sessions are recorded otherwise.
+**Where it goes.** Each picture goes to the model you have set up for pictures, and the last one is shown to you in the dashboard. Nobody else gets to see a picture, and none is recorded, also where computer sessions are recorded otherwise. The words go further: what that model reads on the screen, the titles of the windows, the clipboard and what a command prints go to the models your assistant works with. They stay in the chat and in the audit log, where an administrator of your StarlingAI can read them.
 
 While it works, a bar at the top of the screen says so. **Ctrl+Shift+F12** or the bar's button stops everything at once, a running command as well. Where another program holds that key, and on Wayland, use the button or the icon next to the clock; the bar says which it is. On Wayland other windows can cover the bar. After that the assistant does nothing there until you allow it again, in the settings or with the icon next to the clock. The settings also show what was done last, and the log file holds the rest.
 
-Stopping ends a command and whatever it is waiting for. What a command has left running after its own end goes on: a program it opened, something started in the background with `&` or `Start-Process`, a service.
+Stopping ends a command and whatever it is waiting for. What a command has left running after its own end goes on: a program it opened, something started in the background with `&` or `Start-Process`, a service. On Ubuntu that also holds for what ran as somebody else or on its own from the beginning: with `sudo`, `setsid` or `systemd-run`, or in a container.
 
 If the app cannot save its settings, a full disk for example, it says so, and at its next start everything is switched off until you switch it on again.
 
@@ -130,11 +143,11 @@ If the app cannot save its settings, a full disk for example, it says so, and at
 
 Whatever you approved, the app does not click or type in
 
-- StarlingAI's own windows, where you give your approval, in the app or in a browser,
-- windows that ask for a password, and password managers,
+- StarlingAI's own windows, where you give your approval, in the app or in one of the usual browsers,
+- windows that ask for a password, and the usual password managers,
 - windows with administrator rights on Windows,
 
-and it does not type into terminals: commands go the way on which you see them first.
+and it does not type into the usual terminals: commands go the way on which you see them first. It knows such programs by their names. One it does not know is operated like any other.
 
 On Ubuntu the desktop draws its own password questions itself, not as windows, so the app does not recognise them.
 
@@ -147,14 +160,17 @@ A command runs with your rights, and there is no place to type a password. `sudo
 ## What does not work yet
 
 - **Wayland.** On Ubuntu the app sees and operates only an X11 session. Choose "Ubuntu on Xorg" on the sign-in screen, where the system still has it. Commands work on Wayland too.
-- **A locked screen**, and the sign-in screen: there is nobody signed in to work for.
+- **A locked screen.** The assistant sees and operates nothing there, and locking it ends what it is doing on the screen. Commands work for as long as you are signed in, and on the sign-in screen nothing does. On Ubuntu the app knows the lock screens of the usual desktops. One that has no name, such as `slock`, it takes for any other window.
+- **A network that lets you out only through a proxy.** The app does not use the system's proxy, so it does not reach a StarlingAI on the other side of one.
 - **More than one display at a time.** Choose in the settings which one the assistant sees. When that one is not connected, it sees none.
 - **macOS.** There is no installer for it.
 - **Updates of the app.** It does not update itself. When it is too old for your StarlingAI, it says so.
 
 ## Remove it
 
-**Remove** on the page **Computers**, or **Remove this computer** in the app's settings, ends the connection and its key at once. Do that before you give a computer away. Uninstalling the app alone leaves the computer on the list, where it stands as not connected.
+**Remove** on the page **Computers**, or **Remove this computer** in the app's settings, ends the connection and its key at once. Uninstalling the app alone leaves the computer on the list, where it stands as not connected.
+
+Before you give a computer away, sign out in the app's window as well (**Sign out** in the account menu): removing the computer does not do that. Then uninstall the app and delete its folder, which stays with the log of what was done there: `%APPDATA%\StarlingAI` on Windows, `~/.config/StarlingAI` on Ubuntu.
 
 ## For developers
 

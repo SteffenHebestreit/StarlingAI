@@ -4,6 +4,7 @@
  * would come and nobody talks with it already. What is said before the word stays here. What is said from the
  * word on goes to the assistant's page, which has yet to open a microphone of its own.
  */
+import { problemWith } from "wake-word-detection";
 
 /** @typedef {import("./settings.mjs").Values} Values @typedef {import("wake-word-detection").Heard} Heard */
 
@@ -34,10 +35,19 @@ export const SENSITIVITY = { low: 0.35, middle: 0.5, high: 0.65 };
 /** By then the page that was called has opened its microphone, or has given up. */
 const FETCHED_MS = 10_000;
 
-/** What somebody typed for a word. Nothing is the usual one. @param {unknown} typed */
+/** @param {unknown} typed */
+const tidy = (typed) => (typeof typed === "string" ? typed.replace(/\s+/g, " ").trim().slice(0, MOST_LETTERS).trim() : "");
+
+/** What somebody typed for a word. Nothing is the usual one, and so is what would never be heard. @param {unknown} typed */
 export function wordOf(typed) {
-  const word = typeof typed === "string" ? typed.replace(/\s+/g, " ").trim().slice(0, MOST_LETTERS).trim() : "";
-  return /\p{L}/u.test(word) ? word : WAKE_WORD;
+  const word = tidy(typed);
+  return problemWith(word) ? WAKE_WORD : word;
+}
+
+/** What is wrong with a word, for who has just typed it. @param {unknown} typed @returns {"wakePhraseDigits" | "wakePhraseWords" | undefined} */
+export function refusalOf(typed) {
+  const problem = problemWith(tidy(typed));
+  return problem === "digits" ? "wakePhraseDigits" : problem === "too many words" ? "wakePhraseWords" : undefined;
 }
 
 export class WakeWord {

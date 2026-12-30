@@ -9,7 +9,7 @@ import { fileOf, isOfEar, PAGE } from "../src/ear-files.mjs";
 import { LockedScreen, onBus, signalsIn } from "../src/locked.mjs";
 import { Microphones } from "../src/microphones.mjs";
 import { ALL_TEXTS } from "../src/texts.mjs";
-import { SENSITIVITY, WAKE_WORD, WakeWord, wordOf } from "../src/wakeword.mjs";
+import { refusalOf, SENSITIVITY, WAKE_WORD, WakeWord, wordOf } from "../src/wakeword.mjs";
 
 /** @typedef {import("../src/wakeword.mjs").Order} Order @typedef {import("../src/settings.mjs").Values} Values */
 
@@ -36,8 +36,17 @@ describe("the word that calls the assistant", () => {
   it("is what somebody typed, as long as one could say it", () => {
     assert.equal(wordOf("  Guten\n  Morgen  Lena "), "Guten Morgen Lena");
     for (const nothing of [undefined, null, true, 7, "", "   ", "12", "!?"]) assert.equal(wordOf(nothing), WAKE_WORD, String(nothing));
-    assert.equal(wordOf("Юля 7"), "Юля 7");
+    for (const word of ["Юля", "Computer zwei", "Guten Morgen, lieber Computer!"]) assert.equal(wordOf(word), word);
     assert.equal(wordOf(`${"a".repeat(39)} bc`), "a".repeat(39));
+  });
+
+  it("is the usual one instead of what would never be heard, and who types that is told why", () => {
+    for (const [typed, why] of /** @type {const} */ ([
+      ["Computer 2", "wakePhraseDigits"], ["Юля 7", "wakePhraseDigits"], ["Hey you up there, listen", "wakePhraseWords"], [" Computer \n", undefined], ["Hey you up there", undefined], ["", undefined], ["!?", undefined], [undefined, undefined],
+    ])) {
+      assert.equal(refusalOf(typed), why, typed);
+      if (why) assert.equal(wordOf(typed), WAKE_WORD, typed);
+    }
   });
 
   it("listens only once it is switched on, and gives the microphone back when it is switched off", async () => {
@@ -311,6 +320,20 @@ describe("a locked screen", () => {
     started[1].emit("exit", 1);
     assert.deepEqual([started.length, told], [2, [false]]);
     assert.equal(process.listenerCount("exit"), atExit - 1);
+  });
+
+  it("is listened for by nobody any more once the app has ended, though it is still there for a moment", (t) => {
+    t.mock.timers.enable({ apis: ["Date"] });
+    let started = 0, ended = 0;
+    onBus(() => assert.fail("nobody asks any more"), /** @type {any} */ (() => {
+      started += 1;
+      const bus = Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill: () => { ended += 1; bus.emit("exit", null); } });
+      return bus;
+    }));
+    t.mock.timers.tick(3_600_000);
+    // Electron tells its end this way.
+    process.listeners("exit").at(-1)?.(0);
+    assert.deepEqual([started, ended], [1, 1]);
   });
 
   it("is asked for as well: it was locked before the app began, or nobody tells", async (t) => {

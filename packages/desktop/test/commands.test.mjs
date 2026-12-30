@@ -1,10 +1,10 @@
 // @ts-check
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { environment, Output, runCommand } from "../src/commands.mjs";
+import { environment, inSession, Output, runCommand } from "../src/commands.mjs";
 
 const windows = process.platform === "win32";
 /** @param {string} onWindows @param {string} elsewhere */
@@ -89,6 +89,55 @@ describe("a command on this computer", () => {
     await assert.rejects(runCommand({ command: "echo x", timeoutMs, signal: AbortSignal.abort() }), /before it began/);
   });
 
+  it("may leave something running, which goes on writing to where nobody reads any more", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "starling-behind-"));
+    const mark = join(dir, "went-on");
+    const script = join(dir, "goes on.mjs");
+    const steps = () => (existsSync(mark) ? readFileSync(mark, "utf8").length : 0);
+    try {
+      // It ends at the first word it cannot get rid of, as most programs do. They are more than a pipe holds.
+      writeFileSync(script, `import { appendFileSync } from "node:fs";
+        for (let n = 0; n < 3; n += 1) { await new Promise((go) => setTimeout(go, 1_000)); await new Promise((go) => process.stdout.write("on\\n".repeat(50_000), go)); appendFileSync(process.argv[2], "x"); }`);
+      const command = either(
+        `Start-Process -NoNewWindow -FilePath '${process.execPath}' -ArgumentList '"${script}" "${mark}"'; 'started'`,
+        `'${process.execPath}' '${script}' '${mark}' & echo started`,
+      );
+      const result = await runCommand({ command, timeoutMs });
+      assert.deepEqual([result.stdout.trim(), result.exitCode, steps()], ["started", 0, 0]);
+      for (const until = Date.now() + 15_000; steps() < 3 && Date.now() < until;) await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(steps(), 3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+  });
+
+  it("is ended on Linux with what is in a group of its own, as timeout and what it runs", { skip: process.platform !== "linux" }, async () => {
+    /** @param {string} mark */
+    const running = (mark) => readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid).filter((pid) => {
+      try {
+        return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(mark);
+      } catch {
+        return false;
+      }
+    });
+    await Promise.all(["stop", "limit"].flatMap((how, way) => [
+      (/** @type {string} */ mark) => `cd /tmp && timeout 25 sleep ${mark} 2>&1 | tail -5`, (/** @type {string} */ mark) => `cd /tmp; timeout 25 sleep ${mark}; echo done`,
+      (/** @type {string} */ mark) => `x=$(timeout 25 sleep ${mark}); echo "$x"`, (/** @type {string} */ mark) => `while true; do timeout 25 sleep ${mark}; done`,
+      // As soon as one ends, another one starts something, of which nobody here has heard yet and which holds nothing of the command's.
+      (/** @type {string} */ mark) => `for each in $(seq 8); do sleep ${mark} | timeout 25 sh -c 'read x; sleep ${mark} & sleep ${mark}' >/dev/null 2>&1 & done; sleep ${mark}`,
+    ].map(async (command, shape) => {
+      const mark = `20.${way + 1}${shape + 1}`;
+      const controller = new AbortController();
+      const run = runCommand({ command: command(mark), timeoutMs: how === "limit" ? 1_500 : timeoutMs, signal: controller.signal }).catch((error) => error);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      assert.notDeepEqual(running(mark), [], command(mark));
+      if (how === "stop") controller.abort();
+      const outcome = await run;
+      assert.ok(how === "stop" ? outcome instanceof Error : outcome.timedOut);
+      assert.deepEqual(running(mark), [], `${how}: ${command(mark)}`);
+    })));
+  });
+
   it("does not get what Electron set for itself", async () => {
     process.env["ELECTRON_RUN_AS_NODE"] = "1";
     try {
@@ -110,6 +159,24 @@ it("a command on Windows is run by the system's PowerShell, not by one that lies
   } finally {
     if (before !== undefined) process.env["NoDefaultCurrentDirectoryInExePath"] = before;
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("who belongs to a command on Linux is found by its session, whatever they call themselves", () => {
+  const proc = mkdtempSync(join(tmpdir(), "starling-proc-"));
+  try {
+    for (const [pid, about] of Object.entries({
+      100: "100 (bash) S 1 100 100 0 -1 4194304", 101: "101 (timeout) S 100 101 100 0 -1 4194304", 102: "102 (x) R 7 (7 7 7) D 101 101 100 0 -1 4194304",
+      103: "103 (sleep) Z 101 101 100 0 -1 4194304", 104: "104 (other) S 1 100 104 0 -1 4194304", 105: undefined,
+    })) {
+      mkdirSync(join(proc, pid));
+      if (about) writeFileSync(join(proc, pid, "stat"), about);
+    }
+    mkdirSync(join(proc, "self"));
+    writeFileSync(join(proc, "self", "stat"), "100 (bash) S 1 100 100 0 -1 4194304");
+    assert.deepEqual(inSession(100, proc).sort(), [100, 101, 102]);
+  } finally {
+    rmSync(proc, { recursive: true, force: true });
   }
 });
 

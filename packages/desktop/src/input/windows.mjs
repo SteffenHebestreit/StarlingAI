@@ -124,6 +124,11 @@ export class WindowsInput {
     return readWindow(await this.#ask("active"));
   }
 
+  /** It is a desktop of its own here (unavailable). */
+  async lockScreen() {
+    return false;
+  }
+
   async windows() {
     return (await this.#ask("windows")).split(" ").flatMap((line) => readWindow(line) ?? []);
   }

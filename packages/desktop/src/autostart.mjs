@@ -1,39 +1,69 @@
 // @ts-check
 /** Starting with the person's sign-in, in the background: otherwise the computer is gone after a restart. */
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { ownFile } from "./appimage.mjs";
 
 export const IN_BACKGROUND = "--hidden";
 
 /** A path as the Exec line of a .desktop file wants it: quoted, with % doubled. @param {string} path */
 export const execPath = (path) => `"${path.replace(/[\\"$`]/g, "\\$&").replaceAll("%", "%%")}"`;
+/** The path in such a line. @param {string} line */
+const pathIn = (line) => /^Exec="((?:[^"\\]|\\.)*)"/.exec(line)?.[1].replace(/\\(.)/g, "$1").replaceAll("%%", "%");
+
+/** Written there by the desktop's own settings, which leave the file where it is: GNOME's, and KDE's. */
+const SWITCHED_OFF = /^(X-GNOME-Autostart-enabled *= *false|Hidden *= *true)$/;
 
 /**
  * @param {Pick<Electron.App, "isPackaged" | "getLoginItemSettings" | "setLoginItemSettings">} app
  * @param {{ platform?: string, env?: NodeJS.ProcessEnv, program?: string }} [options]
- * @returns {{ on: () => boolean, set: (on: boolean) => void } | undefined} undefined where it cannot be set
+ * @returns {{ on: () => boolean, set: (on: boolean) => void, renew: () => void } | undefined} undefined where it cannot be set.
+ *   on: whether this program really starts. renew: at every start of the app, whoever started it
  */
 export function autostart(app, { platform = process.platform, env = process.env, program = process.execPath } = {}) {
   if (!app.isPackaged) return undefined;
   if (platform === "win32") {
     return {
-      on: () => app.getLoginItemSettings({ args: [IN_BACKGROUND] }).openAtLogin,
+      // Its entry alone says nothing: the person can switch it off in the system's settings as well.
+      on: () => app.getLoginItemSettings({ args: [IN_BACKGROUND] }).executableWillLaunchAtLogin,
       set: (on) => app.setLoginItemSettings({ openAtLogin: on, args: [IN_BACKGROUND] }),
+      renew: () => undefined,
     };
   }
   if (platform !== "linux") return undefined;
   const file = join(env["XDG_CONFIG_HOME"] || join(homedir(), ".config"), "autostart", "starlingai-desktop.desktop");
+  const exec = `Exec=${execPath(ownFile({ env, program }))} ${IN_BACKGROUND}`;
+  /** What the desktop goes by; nothing where it is switched off. @returns {string[]} */
+  const lines = () => {
+    try {
+      const all = readFileSync(file, "utf8").split("\n").map((line) => line.trim());
+      return all.some((line) => SWITCHED_OFF.test(line)) ? [] : all;
+    } catch {
+      return [];
+    }
+  };
+  /** @param {boolean} on */
+  const set = (on) => {
+    if (!on) {
+      rmSync(file, { force: true });
+      return;
+    }
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `[Desktop Entry]\nType=Application\nName=StarlingAI\n${exec}\nX-GNOME-Autostart-enabled=true\n`);
+  };
   return {
-    on: () => existsSync(file),
-    set: (on) => {
-      if (!on) {
-        rmSync(file, { force: true });
-        return;
+    on: () => lines().includes(exec),
+    set,
+    // An AppImage has its version in its name. Where the person has put a newer one in its place, nothing would start any more.
+    renew: () => {
+      const named = lines().map(pathIn).find(Boolean);
+      if (!named || existsSync(named)) return;
+      try {
+        set(true);
+      } catch (error) {
+        console.error("The start with the computer could not be renewed:", error);
       }
-      mkdirSync(dirname(file), { recursive: true });
-      // An AppImage is mounted somewhere else at every start: its own file is what starts it.
-      writeFileSync(file, `[Desktop Entry]\nType=Application\nName=StarlingAI\nExec=${execPath(env["APPIMAGE"] || program)} ${IN_BACKGROUND}\nX-GNOME-Autostart-enabled=true\n`);
     },
   };
 }

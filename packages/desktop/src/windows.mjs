@@ -8,7 +8,12 @@ import { navigation, opening, originOf, pageOf, permitted } from "./navigation.m
 import { beside, overlap } from "./place.mjs";
 import { Undisturbed } from "./undisturbed.mjs";
 
-/** @typedef {ReturnType<typeof import("./texts.mjs").textsIn>} Say @typedef {import("./companion.mjs").Face} Face */
+/**
+ * @typedef {ReturnType<typeof import("./texts.mjs").textsIn>} Say @typedef {import("./companion.mjs").Face} Face
+ * @typedef {{ message: string, detail: string, yes: string }} Question one of the app's own, and what says yes to it
+ * @typedef {{ asked: boolean, left: Promise<boolean>, over: (left: boolean) => void, late?: NodeJS.Timeout }} Closing
+ *   a window that is to be closed. asked: the person is. left: false when they stay
+ */
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** The stage's ground, and the bar's: no flash of white before the page is there. */
@@ -95,6 +100,16 @@ function guardPage(contents, about) {
   });
 }
 
+/**
+ * What there is to say about an error beyond its name. On Linux the pages go by a list of authorities of their own, and
+ * what links this computer by the system's: then the address was found, and no page comes.
+ * @param {string} detail @param {string} [platform] @returns {import("./texts.mjs").TextName | undefined}
+ */
+export function hintFor(detail, platform = process.platform) {
+  if (!detail.startsWith("ERR_CERT_")) return undefined;
+  return detail === "ERR_CERT_AUTHORITY_INVALID" && platform === "linux" ? "awayUnknownAuthority" : "awayCertificate";
+}
+
 /** One of the app's own pages leads nowhere. @param {Electron.WebContents} contents */
 function guardOwnPage(contents) {
   contents.on("will-navigate", (event) => event.preventDefault());
@@ -105,6 +120,7 @@ export class MainWindow {
   /** @type {BrowserWindow | null} */ #window = null;
   /** @type {NodeJS.Timeout | undefined} */ #retry;
   /** The windows its pages opened. @type {Set<BrowserWindow>} */ #opened = new Set();
+  /** Those that are to be closed, by the person or by the app. @type {Map<BrowserWindow, Closing>} */ #closing = new Map();
   #questions = new Undisturbed({ windows: () => this.#opened, onAsking: () => this.parts.onAsking() });
 
   /**
@@ -148,33 +164,103 @@ export class MainWindow {
     return this.#questions.asks;
   }
 
-  /** A question of the app's own, with nothing of a page's over it. @template T @param {() => Promise<T>} question @returns {Promise<T>} */
-  async undisturbed(question) {
-    const answered = this.#questions.begin();
+  /**
+   * Ask the person, with nothing of a page's over the question.
+   * @param {Question} what @param {BrowserWindow | null} about on top of this one: behind it, nobody would find the question
+   */
+  async confirm(what, about) {
+    const answered = this.#questions.begin(about);
     try {
-      return await question();
+      const question = this.#question(what);
+      const { response } = await (about?.isVisible() ? dialog.showMessageBox(about, question) : dialog.showMessageBox(question));
+      return response === 0;
     } finally {
       answered();
     }
   }
 
+  /** @param {Question} what */
+  #question({ message, detail, yes }) {
+    return { type: /** @type {const} */ ("question"), message, detail, buttons: [yes, this.parts.say("cancel")], defaultId: 1, cancelId: 1, noLink: true, title: "StarlingAI" };
+  }
+
   /** A page of this window, or one it opened, is to go, and something on it is not saved. @param {BrowserWindow | null} window */
   #mayLeave(window) {
     const { say } = this.parts;
-    const question = { type: /** @type {const} */ ("question"), message: say("leaveQuestion"), detail: say("leaveDetail"), buttons: [say("leaveYes"), say("cancel")], defaultId: 1, cancelId: 1, noLink: true, title: "StarlingAI" };
-    // The answer is needed at once, and until it is there nothing else is done in the app: room is made before.
+    const what = { message: say("leaveQuestion"), detail: say("leaveDetail"), yes: say("leaveYes") };
+    // With a window nobody sees, the question would not be seen either.
+    if (window?.isMinimized()) window.restore();
+    const closing = window && this.#closing.get(window);
+    if (closing) {
+      // It can be closed later as well. Until then the app lives: the system may want it to end.
+      void this.#askToClose(window, closing, what);
+      return false;
+    }
+    // For another page the answer is needed at once, and until it is there nothing else is done in the app: room is made before.
     const answered = this.#questions.begin(window);
     try {
-      // With a window nobody sees, the question would not be seen either.
+      const question = this.#question(what);
       return (window?.isVisible() ? dialog.showMessageBoxSync(window, question) : dialog.showMessageBoxSync(question)) === 0;
     } finally {
       answered();
     }
   }
 
-  /** @param {{ reload?: boolean, at?: { session?: string, path?: string } }} [how] reload: the address has changed. at: what is to be seen */
-  open({ reload = false, at } = {}) {
-    if (this.#window && !reload) {
+  /** @param {BrowserWindow} window @param {Closing} closing @param {Question} what */
+  async #askToClose(window, closing, what) {
+    // Closed once more meanwhile, it is the same question.
+    if (closing.asked) return;
+    closing.asked = true;
+    // Whoever reads it may take their time.
+    clearTimeout(closing.late);
+    if (await this.confirm(what, window)) window.destroy();
+    else closing.over(false);
+  }
+
+  /** @param {BrowserWindow} window that is to be closed @returns {Closing} */
+  #closes(window) {
+    const already = this.#closing.get(window);
+    if (already) return already;
+    const { promise: left, resolve } = Promise.withResolvers();
+    /** @type {Closing} */
+    const closing = {
+      asked: false, left,
+      over: (gone) => {
+        this.#closing.delete(window);
+        resolve(gone);
+      },
+    };
+    this.#closing.set(window, closing);
+    return closing;
+  }
+
+  /** @param {BrowserWindow} window its own, or one that a page opened */
+  #watch(window) {
+    window.on("close", () => { this.#closes(window); });
+    window.on("closed", () => this.#closing.get(window)?.over(true));
+  }
+
+  /**
+   * Close it, and the windows its pages opened. The person is asked where something is not saved; a page that does not
+   * answer for so long is not asked.
+   * @param {number} ms @returns {Promise<boolean>} false: they stay
+   */
+  async close(ms) {
+    for (const window of [...this.#opened, this.#window]) {
+      if (!window || window.isDestroyed()) continue;
+      const closing = this.#closes(window);
+      if (!closing.asked) {
+        closing.late = setTimeout(() => window.destroy(), ms);
+        window.close();
+      }
+      if (!(await closing.left)) return false;
+    }
+    return true;
+  }
+
+  /** @param {{ at?: { session?: string, path?: string } }} [how] at: what is to be seen */
+  open({ at } = {}) {
+    if (this.#window) {
       if (this.#window.isMinimized()) this.#window.restore();
       this.#window.show();
       this.#window.focus();
@@ -182,19 +268,18 @@ export class MainWindow {
       if ((at?.session || at?.path || originOf(this.#window.webContents.getURL()) !== this.parts.gateway()) && !this.#retry) this.#load(this.#window, at);
       return;
     }
-    const old = this.#window;
-    this.#window = null;
-    old?.destroy();
     const window = new BrowserWindow({
       name: "main", windowStatePersistence: true, width: 1280, height: 860, minWidth: 380, minHeight: 480,
       title: "StarlingAI", icon: ICON, backgroundColor: GROUND, autoHideMenuBar: true, show: false,
       webPreferences: { ...ISOLATED, partition: this.parts.partition, preload: join(here, "preload-page.cjs"), additionalArguments: [`--gateway=${this.parts.gateway()}`] },
     });
     this.#window = window;
+    this.#watch(window);
     const { webContents: contents } = window;
     guardPage(contents, {
       gateway: this.parts.gateway, signsIn: true, say: this.parts.say, mayOpen: () => !this.asks, mayLeave: (each) => this.#mayLeave(each),
       opened: (each) => {
+        this.#watch(each);
         this.#opened.add(each);
         each.once("closed", () => this.#opened.delete(each));
       },
@@ -228,6 +313,10 @@ export class MainWindow {
     contents.on("did-navigate", (_event, url, status) => {
       if (status >= 500 && originOf(url) === this.parts.gateway()) this.#away(window, url, `HTTP ${status}`);
     });
+    // Without memory, for example. The window would stay empty.
+    contents.on("render-process-gone", (_event, { reason }) => {
+      if (reason !== "clean-exit" && this.#window === window && !window.isDestroyed()) this.#away(window, contents.getURL(), reason, "brokenTitle");
+    });
     this.#load(window, at);
   }
 
@@ -239,11 +328,14 @@ export class MainWindow {
     window.loadURL(url).catch(() => undefined);
   }
 
-  /** Say that it is away, and look for it until it is back. @param {BrowserWindow} window @param {string} url @param {string} detail */
-  #away(window, url, detail) {
+  /** Say that it is away, and look for it until it is back. @param {BrowserWindow} window @param {string} url @param {string} detail @param {"awayTitle" | "brokenTitle"} [title] */
+  #away(window, url, detail, title = "awayTitle") {
     const { language, say, partition, gateway } = this.parts;
     const address = gateway() ?? "";
-    window.loadFile(join(here, "ui", "away.html"), { hash: new URLSearchParams({ language, title: say("awayTitle"), address, detail: say("awayDetail", { detail }) }).toString() }).catch(() => undefined);
+    const hint = hintFor(detail);
+    const hash = new URLSearchParams({ language, title: say(title), address, detail: say("awayDetail", { detail }), hint: hint ? say(hint) : "" }).toString();
+    // The page that says so can break down as well: it is not loaded again at once, over and over.
+    if (originOf(url)) window.loadFile(join(here, "ui", "away.html"), { hash }).catch(() => undefined);
     const look = async () => {
       const back = await session.fromPartition(partition).fetch(address, { method: "HEAD", signal: AbortSignal.timeout(RETRY_MS) }).then(({ status }) => status < 500, () => false);
       if (window.isDestroyed() || this.#window !== window) return;
