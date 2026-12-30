@@ -163,7 +163,7 @@
       <!-- Main content -->
       <div
         :class="['message-content-wrapper', { 'message-content-wrapper--collapsed': contentCollapsed && isLongContent && !isStreaming }]"
-        @click="onMessageContentClick"
+        @click="onAnswerClick"
       >
         <div
           v-if="isStreaming"
@@ -373,7 +373,7 @@
             <div class="artifact-preview-mermaid__canvas" v-html="artifactPreview.svg" />
             <pre v-if="artifactPreview.text">{{ artifactPreview.text }}</pre>
           </div>
-          <div v-else-if="artifactPreview.kind === 'markdown'" class="artifact-preview-markdown prose-content" v-html="artifactPreview.html" />
+          <div v-else-if="artifactPreview.kind === 'markdown'" class="artifact-preview-markdown prose-content" @click="onAnswerClick" v-html="artifactPreview.html" />
           <pre v-else-if="artifactPreview.kind === 'text'">{{ artifactPreview.text }}</pre>
           <audio v-else-if="artifactPreview.kind === 'audio'" :src="artifactPreview.url" controls class="artifact-preview-audio" />
           <video v-else-if="artifactPreview.kind === 'video'" :src="artifactPreview.url" controls playsinline class="artifact-preview-video" />
@@ -404,6 +404,7 @@ async function loadMermaid(): Promise<MermaidModule> {
 
 <script setup lang="ts">
 import { chatText } from "@/composables/chatText";
+import { onAnswerClick } from "@/composables/answerClicks";
 import { writeClipboard } from "@/composables/clipboard";
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import DOMPurify from "dompurify";
@@ -415,7 +416,7 @@ import { displayStatus, stepsFor } from "@/composables/turnSteps";
 import { turnLanguage, turnText, type TurnLanguage } from "@/composables/turnText";
 import { detectLanguage } from "@/speech/speechText";
 import { localExpiresAt, placementKey } from "@/composables/userInputs";
-import { escapeHtml, memoizedRenderMarkdown, renderMarkdown, renderStreamingMarkdown } from "@/composables/markdown";
+import { escapeHtml, memoizedRenderMarkdown, onPaper, renderMarkdown, renderStreamingMarkdown } from "@/composables/markdown";
 import { useEscapeToClose } from "@/composables/useEscapeToClose";
 import { useFocusTrap } from "@/composables/useFocusTrap";
 import { finishReasonNeedsAttention as needsAttention } from "@/composables/finishReasons";
@@ -1136,13 +1137,6 @@ async function onArtifactLinkClick(attachment: ChatAttachment): Promise<void> {
   await downloadAttachment(attachment, Boolean(attachment.isDirectory));
 }
 
-/**
- * Single delegated click handler on the message-content-wrapper that catches
- * clicks on any [data-copy-code] button injected by the marked code renderer
- * and copies the matching <code> block's text to the clipboard. Falls back to
- * a temporary <textarea> selectAll-and-copy when navigator.clipboard is
- * unavailable (older browsers, insecure context, etc.).
- */
 /** The whole message as it was written (its Markdown), with a word of confirmation on the button. */
 const copyState = ref<"idle" | "copied" | "failed">("idle");
 let copyStateTimer: number | null = null;
@@ -1153,58 +1147,6 @@ function copyMessageText(): void {
     copyStateTimer = window.setTimeout(() => { copyState.value = "idle"; copyStateTimer = null; }, 1800);
   };
   writeClipboard(mainContent.value).then(() => flash("copied"), () => flash("failed"));
-}
-
-function onMessageContentClick(event: MouseEvent): void {
-  const target = event.target as HTMLElement | null;
-  if (!target) return;
-  // A link in an answer leaves by a new tab. The sanitiser strips `target`, so a click used to
-  // navigate the dashboard's own tab away — out of the chat, and out of a running turn's view.
-  // A link to a place on this page (#…) stays a jump.
-  const link = target.closest("a[href]") as HTMLAnchorElement | null;
-  if (link && !target.closest("[data-copy-code], [data-svg-mode-button]")) {
-    const href = link.getAttribute("href") ?? "";
-    if (href && !href.startsWith("#") && !/^javascript:/i.test(href)) {
-      event.preventDefault();
-      window.open(link.href, "_blank", "noopener,noreferrer");
-    }
-    return;
-  }
-  const toggleButton = target.closest("[data-svg-mode-button]") as HTMLButtonElement | null;
-  if (toggleButton) {
-    const wrapper = toggleButton.closest(".code-block--svg") as HTMLElement | null;
-    const mode = toggleButton.dataset.svgModeButton;
-    if (!wrapper || (mode !== "preview" && mode !== "code")) return;
-    event.preventDefault();
-    event.stopPropagation();
-    wrapper.dataset.svgMode = mode;
-    wrapper.querySelectorAll<HTMLButtonElement>("[data-svg-mode-button]").forEach((button) => {
-      const active = button.dataset.svgModeButton === mode;
-      button.setAttribute("aria-pressed", active ? "true" : "false");
-      button.classList.toggle("code-block__toggle--active", active);
-    });
-    return;
-  }
-  const button = target.closest("[data-copy-code]") as HTMLButtonElement | null;
-  if (!button) return;
-  const wrapper = button.closest(".code-block");
-  const codeEl = wrapper?.querySelector("pre code") as HTMLElement | null;
-  if (!codeEl) return;
-  event.preventDefault();
-  event.stopPropagation();
-  const text = codeEl.textContent ?? "";
-  const flash = (label: string, modifier: string) => {
-    button.textContent = label;
-    button.classList.add(modifier);
-    setTimeout(() => {
-      button.textContent = "Copy";
-      button.classList.remove(modifier);
-    }, 1800);
-  };
-  writeClipboard(text).then(
-    () => flash("Copied", "code-block__copy--copied"),
-    () => flash("Failed", "code-block__copy--failed"),
-  );
 }
 
 async function downloadAttachment(attachment: ChatAttachment, archive = false): Promise<void> {
@@ -1270,7 +1212,7 @@ function exportMessageMarkdown(): void {
 function exportMessagePDF(): void {
   const role = props.message.role === "user" ? "You" : props.message.role === "system" ? "System" : product.name;
   const time = formatTime(props.message.timestamp);
-  const bodyHtml = renderedContent.value;
+  const bodyHtml = onPaper(renderedContent.value);
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1881,7 +1823,7 @@ onBeforeUnmount(() => {
    made the chat scroll sideways. */
 .message-content { overflow-wrap: anywhere; }
 .message-bubble { min-width: 0; }
-/* A link in an answer opens in a new tab (onMessageContentClick): it says so. */
+/* A link in an answer opens in a new tab (onAnswerClick): it says so. */
 .prose-content :deep(a[href^="http"])::after {
   content: "↗";
   display: inline-block;
@@ -2012,12 +1954,6 @@ onBeforeUnmount(() => {
   height: auto;
   max-height: 24rem;
   border-radius: 0;
-}
-.prose-content :deep(.code-block--svg[data-svg-mode='preview'] pre[data-svg-panel='code']) {
-  display: none;
-}
-.prose-content :deep(.code-block--svg[data-svg-mode='code'] .code-block__svg-preview[data-svg-panel='preview']) {
-  display: none;
 }
 .prose-content :deep(.code-block pre) {
   margin: 0;

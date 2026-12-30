@@ -676,6 +676,9 @@
 .prose-invert a {
   @apply text-purple-400 hover:text-purple-300;
 }
+/* A block with a drawing in it shows one of the two: the drawing or its code (composables/answerClicks.ts). */
+.code-block--svg[data-svg-mode="preview"] > [data-svg-panel="code"],
+.code-block--svg[data-svg-mode="code"] > [data-svg-panel="preview"] { display: none; }
 
 /* ── Scrollbar ────────────────────────────────────────────────────────────── */
 ::-webkit-scrollbar { width: 6px; height: 6px; }

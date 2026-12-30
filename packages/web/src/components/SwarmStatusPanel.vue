@@ -93,7 +93,7 @@
               <span>{{ outputLabel(task) }}</span>
               <span class="swarm-result__chevron" aria-hidden="true">{{ outputOpen[task.id] ? '▲' : '▼' }}</span>
             </button>
-            <div v-if="outputOpen[task.id]" class="swarm-result__body prose-output" v-html="renderOutput(task.output)" />
+            <div v-if="outputOpen[task.id]" class="swarm-result__body prose-output" @click="onAnswerClick" v-html="renderOutput(task.output)" />
           </div>
 
           <!-- Attempts toggle — only show when there were fallbacks -->
@@ -122,8 +122,8 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
-import { marked } from "marked";
-import { cleanMarkup } from "@/composables/cleanMarkup";
+import { onAnswerClick } from "@/composables/answerClicks";
+import { renderMarkdown } from "@/composables/markdown";
 import type { SwarmRunRecord, SwarmState, SwarmTaskState } from "@/stores/gateway";
 
 const props = defineProps<{
@@ -202,7 +202,7 @@ function outputLabel(task: SwarmTaskState): string {
 }
 
 function renderOutput(text: string): string {
-  return cleanMarkup(marked.parse(text, { async: false }) as string);
+  return renderMarkdown(text, false);
 }
 
 function taskDuration(task: SwarmTaskState): string | null {

@@ -32,7 +32,7 @@ import sql from "highlight.js/lib/languages/sql";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
-import { cleanMarkup } from "./cleanMarkup";
+import { cleanDrawing, cleanMarkup } from "./cleanMarkup";
 import { renderInlineImage } from "./inlineImages";
 
 // ── highlight.js: register only the languages we expect to see in chat to keep
@@ -81,35 +81,79 @@ function highlightCode(code: string, lang: string): string {
     .replace(/>/g, "&gt;");
 }
 
-/** A picture that brings a `<style>`: inside an image of its own that counts for the picture alone. */
-function svgAsImage(svg: string): string | null {
-  const picture = new DOMParser().parseFromString(svg, "text/html").querySelector("svg");
-  return picture && `<img alt="SVG preview" src="data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(picture))}">`;
+/** The drawing that begins where `src` does, up to its own end: another one may stand inside it. Between two names in a sentence is none. */
+function drawingAt(src: string): string | undefined {
+  if (!/^<svg[\s>]/i.test(src)) return undefined;
+  let open = 0;
+  for (const tag of src.matchAll(/<(\/?)svg(?=[\s/>])[^>]*?(\/?)>/gi)) {
+    open += tag[1] ? -1 : tag[2] ? 0 : 1;
+    if (open === 0) return /<[a-z]/i.test(src.slice(1, tag.index)) ? src.slice(0, tag.index + tag[0].length) : undefined;
+  }
+  return undefined;
 }
 
-function sanitizeSvgMarkup(raw: string): string | null {
-  const normalized = raw.replace(/^\uFEFF/, "").replace(/^<\?xml[^>]*>\s*/i, "").trim();
-  const match = normalized.match(/<svg[\s\S]*?<\/svg>/i);
-  if (!match) return null;
-  if (/<style[\s>]/i.test(match[0])) return svgAsImage(match[0]);
-  const sanitized = cleanMarkup(match[0]).trim();
-  return /<svg[\s\S]*?<\/svg>/i.test(sanitized) ? sanitized : null;
+/** What a drawing takes for "the colour of the text around it" inside an image, which has no text around it. */
+const INK = { screen: ' color="#e2e8f0"', paper: ' color="#111111"' };
+
+/**
+ * A drawing as the page can show it. One that brings a `<style>` becomes an image, where that counts for the drawing alone. As an
+ * attribute the colour gives way to every other one the drawing sets.
+ */
+function drawn(svg: string): string | null {
+  const drawing = cleanDrawing(svg);
+  if (!drawing?.querySelector("style")) return drawing?.outerHTML ?? null;
+  const markup = new XMLSerializer().serializeToString(drawing);
+  return `<img alt="SVG preview" src="data:image/svg+xml,${encodeURIComponent(drawing.hasAttribute("color") ? markup : markup.replace("<svg", `<svg${INK.screen}`))}">`;
 }
+
+/** Markup for a page to print, which is black on white. */
+export const onPaper = (html: string): string => html.replaceAll(encodeURIComponent(INK.screen), encodeURIComponent(INK.paper));
 
 function renderSvgPreviewBlock(code: string, lang: string): string | null {
   const normalizedLang = (lang ?? "").trim().toLowerCase();
   if (normalizedLang && !["svg", "xml", "html"].includes(normalizedLang)) {
     return null;
   }
-  const svg = sanitizeSvgMarkup(code);
-  if (!svg) return null;
-  return svg;
+  const svg = drawingAt(code.slice(Math.max(0, code.search(/<svg[\s>]/i))));
+  return svg === undefined ? null : drawn(svg);
 }
 
+/**
+ * Tags whose content no browser shows as text. Where an answer only names one, in a sentence or a list, all that follows would be
+ * its content, and gone. So these are the text they are; the second kind unless it is closed again.
+ */
+const HIDES = /^ {0,3}<(?:\/?(?:title|textarea|style|xmp|iframe|noembed|noframes|noscript|script|plaintext|select|template|datalist|math|rp)\b|\/?svg>)/i;
+const HIDES_OPEN = /^ {0,3}<(audio|video|canvas|dialog|meter|progress)\b(?!(?:(?!<\1\b)[^])*<\/\1)/i;
+const isNamed = (src: string): boolean => HIDES.test(src) || HIDES_OPEN.test(src);
+
+/** The blocks this renderer makes, told from those an answer brings as markup: an answer cannot know it. */
+export const OWN_BLOCK = `data-own="${Math.random().toString(36).slice(2)}"`;
+
 // Every <pre><code> in the chat gets a header bar with an optional language label and a copy
-// button. The button has data-copy-code so a single click handler on the message wrapper can
-// find the matching <code> and copy its text.
+// button. The button has data-copy-code so a single click handler around the markup
+// (composables/answerClicks.ts) can find the matching <code> and copy its text.
 marked.use({
+  extensions: [
+    {
+      // A drawing without a fence, whole: neither its empty lines nor what looks like Markdown in it takes it apart.
+      name: "drawing",
+      level: "block",
+      start(src: string) { const at = src.search(/\n<svg[\s>]/i); return at < 0 ? undefined : at + 1; },
+      tokenizer(src: string) { const raw = drawingAt(src); return raw !== undefined && /^[^\S\n]*(?:\n|$)/.test(src.slice(raw.length)) ? { type: "drawing", raw } : undefined; },
+      renderer: ({ raw }) => drawn(raw) ?? "",
+    },
+    {
+      name: "drawingInText",
+      level: "inline",
+      start(src: string) { const at = src.search(/<svg[\s>]/i); return at < 0 ? undefined : at; },
+      tokenizer(src: string) { const raw = drawingAt(src); return raw === undefined ? undefined : { type: "drawingInText", raw }; },
+      renderer: ({ raw }) => drawn(raw) ?? "",
+    },
+  ],
+  tokenizer: {
+    html: (src) => (isNamed(src) ? undefined : false),
+    tag: (src) => (isNamed(src) ? { type: "html", raw: "<", text: "&lt;", block: false, inLink: false, inRawBlock: false } : false),
+  },
   renderer: {
     code({ text, lang }: Tokens.Code): string {
       const language = (lang ?? "").trim();
@@ -132,7 +176,7 @@ marked.use({
     <button class="code-block__copy" data-copy-code="1" type="button" aria-label="Copy code to clipboard">Copy</button>
   </div>`
         : `<button class="code-block__copy" data-copy-code="1" type="button" aria-label="Copy code to clipboard">Copy</button>`;
-      return `<div class="code-block${svgPreview ? " code-block--svg" : ""}"${svgPreview ? ' data-svg-mode="preview"' : ""}>
+      return `<div class="code-block${svgPreview ? " code-block--svg" : ""}" ${OWN_BLOCK}${svgPreview ? ' data-svg-mode="preview"' : ""}>
   <div class="code-block__header">
     ${langLabel}
     ${actions}
@@ -150,12 +194,19 @@ marked.use({
   },
 });
 
+/**
+ * Quotes or lists dozens of times in one another, by a model that repeats itself. From some 150 on a browser's layout can give up
+ * on them, and the tab with it; from some 2,000 on the parser does. Such an answer is shown as the text it is.
+ */
+const TOO_DEEP = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))){50}/m;
+export const unlessTooDeep = (raw: string, parse: (raw: string) => string): string => (TOO_DEEP.test(raw) ? escapeHtml(raw).replaceAll("\n", "<br>") : parse(raw));
+
 // breaks=true: single \n in source becomes <br> so multi-line user messages
 //   don't get collapsed into one wrapped paragraph by CommonMark rules.
 // gfm=true:    GitHub-flavored extras (tables, autolinks, ~~strikethrough~~)
 //   that match the conventions assistant messages already use.
-export function renderMarkdown(raw: string): string {
-  return cleanMarkup(marked.parse(raw, { async: false, breaks: true, gfm: true }) as string);
+export function renderMarkdown(raw: string, breaks = true): string {
+  return cleanMarkup(unlessTooDeep(raw, () => marked.parse(raw, { async: false, breaks, gfm: true }) as string));
 }
 
 /**
@@ -201,7 +252,7 @@ function textHash(value: string): string {
 }
 
 /** `render`: another way to draw it, under ids of its own (stage/answerMarkup.ts). */
-export function memoizedRenderMarkdown(id: string, raw: string, render = renderMarkdown): string {
+export function memoizedRenderMarkdown(id: string, raw: string, render: (raw: string) => string = renderMarkdown): string {
   if (id === "streaming") return render(raw);
   const key = `${id}:${raw.length}:${textHash(raw)}`;
   const cached = renderedMarkdownCache.get(key);

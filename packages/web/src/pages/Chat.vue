@@ -1446,7 +1446,6 @@ import { useComputerStore } from "@/stores/computer";
 import { useShellStore } from "@/stores/shell";
 import { useNotificationStore } from "@/stores/notifications";
 import type { GatewaySessionTranscriptMessage, InterventionAction, EffortTier } from "@/stores/gateway";
-import { marked } from "marked";
 import { useVoice, type RecordingOutcome } from "@/speech/useVoice";
 import MessageBubble from "@/components/MessageBubble.vue";
 import StepDetailPanel from "@/components/StepDetailPanel.vue";
@@ -1459,7 +1458,7 @@ import {
   type ControlId,
 } from "@/composables/orbControls";
 import { turnLanguage } from "@/composables/turnText";
-import { cleanMarkup } from "@/composables/cleanMarkup";
+import { onPaper, renderMarkdown } from "@/composables/markdown";
 import { detectLanguage } from "@/speech/speechText";
 import UserInputCard from "@/components/input/UserInputCard.vue";
 import ImageSettingsModal from "@/components/input/ImageSettingsModal.vue";
@@ -3871,7 +3870,7 @@ async function exportPDF(): Promise<void> {
       const roleClass = msg.role === "user" ? "role-user" : msg.role === "system" ? "role-system" : "role-ai";
       const time = new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       const bodyHtml = msg.content
-        ? cleanMarkup(marked.parse(msg.content, { async: false }) as string)
+        ? onPaper(renderMarkdown(msg.content, false))
         : "<em>(no content)</em>";
       return `
         <div class="message ${roleClass}">

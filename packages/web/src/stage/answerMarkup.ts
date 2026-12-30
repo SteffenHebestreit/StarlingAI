@@ -7,7 +7,7 @@
  */
 import DOMPurify from "dompurify";
 import { Marked, type Tokens } from "marked";
-import { escapeHtml, memoizedRenderMarkdown } from "@/composables/markdown";
+import { escapeHtml, memoizedRenderMarkdown, unlessTooDeep } from "@/composables/markdown";
 
 /** A parser of its own: the chat's renderers sit on marked's global instance. */
 const answer = new Marked({
@@ -36,7 +36,7 @@ const answer = new Marked({
 
 /** The markup before the sanitizer, which needs a browser. */
 export function answerMarkup(raw: string): string {
-  return answer.parse(raw, { async: false }) as string;
+  return unlessTooDeep(raw, () => answer.parse(raw, { async: false }) as string);
 }
 
 const ALLOWED_TAGS = [
