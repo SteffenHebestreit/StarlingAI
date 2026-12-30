@@ -64,6 +64,7 @@ import { ANY_CHAT, HUMAN_WAIT_RECHECK_MS, trackHumanWaits, userInputBroker, type
 import { clampUserInputTimeoutMs } from "../agent/user-input.js";
 import { typedUserWords } from "../agent/delegation-user-words.js";
 import { readSpokenTurn } from "../agent/spoken-turn.js";
+import { markStageOpen } from "../agent/cache-warmer.js";
 import { Stage, surfacesOf } from "../agent/stage.js";
 import { startsTurn } from "../agent/turn-boundary.js";
 import { isKnownAgentName } from "../agent/directive-agent.js";
@@ -229,6 +230,7 @@ export type RpcMethod =
   | "gateway.status"
   | "scenes.list"
   | "jobs.list"
+  | "stage.open"
   | "approval.respond"
   | "input.respond"
   | "userInput.respond"
@@ -949,6 +951,11 @@ export class RpcConnection implements AccountConnection {
 
       case "jobs.list":
         return listAllJobs().map((job) => ({ name: job.name, description: job.description, source: job.source }));
+
+      // A page that shows a stage says so with every connection: its first turn's prompt is read ahead (agent/cache-warmer.ts).
+      case "stage.open":
+        markStageOpen();
+        return { ok: true };
 
       // Neither is scoped to the connection that started the turn: any page of the chat answers
       // (gateway/turn-prompts.ts).

@@ -10,14 +10,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
  * and tool array. This proves what that is worth: the request BODY the real provider (LMStudioProvider)
  * puts on the wire for the re-warm carries the same head as the body of the run's first loop call — the
  * folded system message, the tool block, tool_choice and cache_prompt — although the loop streams
- * (completeViaStream) with the agent's own thinking controls and the re-warm completes with the
- * warm-up's. A head that differs anywhere keeps 0% of the cache on this model (probe E2).
+ * (completeViaStream) and the re-warm completes. A head that differs anywhere keeps 0% of the cache on
+ * this model (probe E2).
  *
- * The case that needs the wire: on gpt-oss the reasoning level is head text (a `Reasoning: <level>`
- * system line the provider folds into the system message), so the re-warm must send the AGENT's level,
- * not the warm-up's thinking-off — and must judge that by the agent's model, not the orchestrator's
- * (warmCallOptions(modelPrimary)). Only the OpenAI SDK client is replaced here; the runner and the
- * provider are the real ones.
+ * The case that needs the wire: the thinking level is head text on some models, as a `Reasoning: <level>`
+ * system line (gpt-oss) or written by the chat template in front of everything (Qwen4), so the re-warm must
+ * send the AGENT's level, which need not be the orchestrator's. Only the OpenAI SDK client is replaced here;
+ * the runner and the provider are the real ones.
  */
 
 type Body = Record<string, unknown> & { messages: Array<{ role: string; content: unknown }>; tools?: unknown[]; stream?: boolean };
@@ -38,6 +37,7 @@ vi.mock("openai", () => {
 });
 
 const QWEN_AGENT = "writer_agent";
+const QWEN4_AGENT = "deep_writer_agent";
 const GPT_OSS_AGENT = "oss_writer_agent";
 
 let dir = "";
@@ -83,13 +83,14 @@ beforeAll(async () => {
   });
   writeFileSync(configPath, JSON.stringify({
     agents: {
-      // The orchestrator's model: a family whose thinking switch is NOT head text.
+      // The orchestrator's model: a family whose thinking switch is NOT head text, with no level of its own.
       defaults: { model: { primary: "lmstudio/qwen", promptCache: true } },
       performance: { subAgentHeadRewarm: true },
     },
     subAgents: {
       [QWEN_AGENT]: agentConfig("Writes long pages from the sources it fetches."),
-      // An agent on a family whose reasoning level IS head text.
+      // Agents on families whose reasoning level IS head text.
+      [QWEN4_AGENT]: agentConfig("Writes long pages from the sources it fetches, on Qwen4.", { primary: "lmstudio/qwen4-35b-a3b", reasoningEffort: "xhigh" }),
       [GPT_OSS_AGENT]: agentConfig("Writes long pages from the sources it fetches, on gpt-oss.", { primary: "lmstudio/gpt-oss-20b", reasoningEffort: "high" }),
     },
     workspacePath: dir,
@@ -174,8 +175,15 @@ describe("the re-warm's request carries the loop's head byte for byte", () => {
     expect(warm["cache_prompt"]).toBe(true);
     expect(first["cache_prompt"]).toBe(true);
     expect(warm["model"]).toBe(first["model"]);
-    // Thinking off for the one token, as the warm-keeper sends it: after the user turn, not in the head.
-    expect(warm["reasoning_effort"]).toBe("none");
+    expect(warm["max_tokens"]).toBe(1);
+  }, 60_000);
+
+  it("on Qwen4, whose prompt opens with the level: the agent's own", async () => {
+    const { first, warm } = await runAndCompare(QWEN4_AGENT, "conv-wire-qwen4");
+    expect([first["reasoning_effort"], warm["reasoning_effort"]]).toEqual(["xhigh", "xhigh"]);
+    expect(warm["chat_template_kwargs"]).toEqual(first["chat_template_kwargs"]);
+    expect(JSON.stringify(headOf(warm))).toBe(JSON.stringify(headOf(first)));
+    expect(JSON.stringify(warm.tools)).toBe(JSON.stringify(first.tools));
   }, 60_000);
 
   it("on gpt-oss, whose level is head text, it keeps the AGENT's `Reasoning:` line although the orchestrator's model is qwen", async () => {

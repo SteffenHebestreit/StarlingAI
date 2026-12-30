@@ -339,8 +339,8 @@ export async function main() {
   void import("./storage/object-store.js").then(({ ensureUploadBucket }) => ensureUploadBucket()).catch(() => undefined);
 
   // Prompt-cache warm-keeper (agents.performance.promptCacheWarmKeeper, default off):
-  // keep the orchestrator's base-prompt KV prefix warm during idle so the first turn
-  // after boot / a delegating turn doesn't pay the cold prefill. No-op when disabled.
+  // read ahead what every orchestrator turn begins with, so the first turn after a start
+  // doesn't pay the cold prefill. No-op when disabled.
   startCacheWarmer();
 
   // Start the Skill Library self-improvement driver — periodically retires low

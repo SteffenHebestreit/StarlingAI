@@ -31,7 +31,7 @@
  *    of an Anthropic model (a Claude preset): no grammar, no logprobs, and a paid call.
  *  - Its provider rows carry callSite "intent_shadow", which latency:report keeps off the turn.
  *  - It starts right after the reply, and the warm-keeper re-warms the orchestrator's head only after
- *    its idle window (4 s default): the shadow's two ~1k-token prefixes (one per option order), if
+ *    its idle window (promptCacheWarmIdleMs): the shadow's two ~1k-token prefixes (one per option order), if
  *    they displace that head on a one-slot server, displace it before the re-warm rather than after
  *    — when the shadow ends inside that window. It is capped at INTENT_SHADOW_TIMEOUT_MS, not at the
  *    window, so a slow one (a cold prefill of its prefixes) can still be on the wire when the

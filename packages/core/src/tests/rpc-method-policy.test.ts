@@ -189,7 +189,7 @@ const VIEWER_METHODS = [
 const OPERATOR_METHODS = [
   "session.create", "session.end", "session.archive", "session.delete", "session.reset", "session.rewind", "session.updateSettings",
   "chat.send", "chat.cancel", "approval.respond", "input.respond", "userInput.respond", "userInput.hold", "userInput.preview",
-  "computer.emergency_stop", "computer.heartbeat", "computer.request_screenshot",
+  "computer.emergency_stop", "computer.heartbeat", "computer.request_screenshot", "stage.open",
 ];
 
 describe("the default minimum role of every RPC method", () => {

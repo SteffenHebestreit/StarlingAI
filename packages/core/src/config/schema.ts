@@ -2222,17 +2222,25 @@ export const ConfigSchema = z.object({
        */
       splitOrchestrationPrompt: z.boolean().default(false),
       /**
-       * Prompt-cache warm-keeper. When true, a background warm-up prefills the
-       * orchestrator's stable base system prompt into the model server's KV cache
-       * (cache_prompt) on boot and a short idle window after each turn, so the next
-       * real turn reuses the prefix instead of paying the cold prefill. Aborts the
+       * Prompt-cache warm-keeper. When true, a background warm-up prefills what every
+       * orchestrator turn begins with (tool block, base prompt, thinking level) into the
+       * model server's KV cache (cache_prompt): on boot, when a stage first opens, and
+       * promptCacheWarmIdleMs after the last turn, so the next real turn reuses the
+       * prefix instead of paying the cold prefill. Aborts the
        * instant a real turn starts; best-effort, but an abort is not free: the server
        * drops the aborted prompt and the next call ran ~1 s slower (live probe E5).
        * Default off (A/B the first-token latency). See agent/cache-warmer.ts.
        */
       promptCacheWarmKeeper: z.boolean().default(false),
-      /** Idle window (ms) after a turn before the warm-keeper re-warms the prefix. */
-      promptCacheWarmIdleMs: z.number().int().min(1_000).max(120_000).default(4_000),
+      /**
+       * How long after the last turn the warm-keeper re-warms the prefix (ms). Half an hour, which
+       * is when the figure on the desktop begins a new conversation: llama-server gives a warm-up
+       * the state of the conversation that has just ended and drops what follows the head, so a
+       * short window makes the next turn of a short conversation read all of it again. A few
+       * seconds suit only a server that keeps one prompt at a time, where the specialists' prompts
+       * have pushed the conversation out by then anyway.
+       */
+      promptCacheWarmIdleMs: z.number().int().min(1_000).max(86_400_000).default(1_800_000),
       /**
        * Warm the heads a FORCED orchestration iteration sends, too (needs
        * promptCacheWarmKeeper). A turn that must orchestrate before answering sends a
@@ -2244,7 +2252,7 @@ export const ConfigSchema = z.object({
        * derived through the same filterForcedOrchestrationTools the turn uses. That covers
        * artifact turns (they carry the module); a plain question the upfront source judge
        * forces carries none and stays cold until its variant is warmed too. Default off:
-       * each head costs 8-12 s of GPU cold and 2-5 s to re-warm after every turn, may push
+       * each head costs 8-12 s of GPU cold and 2-5 s to re-warm, may push
        * sub-agent prefixes out of the host cache, and widens the window in which a user's
        * message meets an in-flight warm-up. Turn on only after latency-probe E9 passes.
        */

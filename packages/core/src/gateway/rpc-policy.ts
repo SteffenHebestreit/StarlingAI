@@ -49,6 +49,7 @@ export const RPC_METHOD_MIN_ROLE: Readonly<Record<RpcMethod, RpcMinRole>> = {
   "computer.list_sessions": "viewer",
   // Changing something: a session, a turn, an answer a turn waits for, a computer-use session.
   "session.create": "operator",
+  "stage.open": "operator",
   "session.end": "operator",
   "session.archive": "operator",
   "session.delete": "operator",

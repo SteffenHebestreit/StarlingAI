@@ -286,6 +286,29 @@ it("asks for the notices it has missed on a page that is to miss none, and on th
   gateway.disconnect();
 });
 
+it("tells the gateway of a stage on screen, with each connection, and of none in a chat or where it may not", async () => {
+  const told = () => sent.filter(({ method }) => method === "stage.open").length;
+  const gateway = await reloadedAt([]);
+  await nextTick();
+  expect(told()).toBe(0);
+  // From the chat to the stage, on the same connection.
+  gateway.stageOnScreen = true;
+  await nextTick();
+  expect(told()).toBe(1);
+  gateway.disconnect();
+  await nextTick();
+  gateway.connect();
+  await vi.waitFor(() => expect(told()).toBe(2));
+  gateway.stageOnScreen = false;
+  await nextTick();
+  expect(told()).toBe(2);
+  gateway.allowedMethods = ["session.get"];
+  gateway.stageOnScreen = true;
+  await nextTick();
+  expect(told()).toBe(2);
+  gateway.disconnect();
+});
+
 it("shows the dashboard where the browser is told to keep nothing for the site", () => {
   const refuse = () => { throw new DOMException("Access is denied for this document.", "SecurityError"); };
   const kept = Object.getOwnPropertyDescriptors(browser.window);

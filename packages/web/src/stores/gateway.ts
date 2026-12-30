@@ -1035,6 +1035,11 @@ export const useGatewayStore = defineStore("gateway", () => {
   const chatOnScreen = ref(false);
   /** The page with a stage is on screen (pages/Stage.vue sets it): what is sent asks for an answer made for one. */
   const stageOnScreen = ref(false);
+  // The gateway reads the prompt of a stage's turn ahead, once it knows that one is in use: said with every
+  // connection, since a gateway that has just started knows nothing (core agent/cache-warmer.ts).
+  watch(() => connected.value && stageOnScreen.value && mayCall("stage.open"), (open) => {
+    if (open) void rpc("stage.open").catch(() => undefined);
+  });
   const pendingApprovals = computed(() => promptsHere.value.filter((prompt) => prompt.kind === "approval"));
   /** What waits in this chat for the person at this page, by its id: not what is asked of somebody else, for whom
    *  an admin may answer. */

@@ -1263,7 +1263,7 @@ export function buildTemporalContextPrompt(now: Date = new Date()): string {
 export async function runTurn(opts: RunTurnOptions): Promise<TurnOutput> {
   // Tell the prompt-cache warm-keeper the orchestrator model is busy (abort any
   // in-flight warm-up so it never queues ahead of this turn); re-arm on completion.
-  markOrchestratorActivity();
+  markOrchestratorActivity({ stage: opts.stage !== undefined });
   // The intent readout's post-turn shadow (orchestration.intentReadout, agent/intent-shadow.ts):
   // every turn start aborts a shadow in flight, and a shadowed turn's reply is out before its
   // shadow is asked. `delivered` stays undefined for a turn that threw.

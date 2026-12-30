@@ -526,26 +526,17 @@ describe("the warm queue yields to a turn", () => {
     warmer.stopCacheWarmer();
   }, 30_000);
 
-  it("sends one output token, thinking off, and only the full head with the flag off", async () => {
+  it("sends one output token, nothing about thinking, and only the full head with the flag off", async () => {
     writeConfig({});
     const { warm, warmer } = await bootWarmer();
     expect(warm).toHaveLength(1);
-    expect(completeMock.mock.calls[0]![3]).toEqual({ maxTokens: 1, controls: { enableThinking: false, reasoningEffort: "none" } });
+    // The level is part of the prompt on some models: what that is worth on the wire, cache-warmer-wire.test.ts shows.
+    expect(completeMock.mock.calls[0]![3]).toEqual({ maxTokens: 1 });
     // The latency probe (E9) builds the forced heads with the flag off: that is what decides the flag.
     expect(warmer.collectWarmHeads().map((h) => h.label)).toEqual(["full"]);
     expect(warmer.collectWarmHeads({ forcedHeads: true }).map((h) => h.label)).toEqual(["full", "forced_plan", "forced_dispatch"]);
+    // A stage's tool is in neither subset, so a forced call from one sends the chat's: only its full head is another.
+    warmer.markStageOpen();
+    expect(warmer.collectWarmHeads({ forcedHeads: true }).map((h) => h.label)).toEqual(["full", "forced_plan", "forced_dispatch", "stage"]);
   }, 30_000);
-
-  it("leaves thinking controls out where the off-switch is head text (gpt-oss), keeping the one-token ceiling", async () => {
-    dir = mkdtempSync(join(tmpdir(), "sai-warm-forced-"));
-    writeFileSync(join(dir, "starlingai.json"), JSON.stringify({
-      agents: { defaults: { model: { primary: "lmstudio/openai/gpt-oss-20b" } }, mainAssistant: { toolMode: "orchestration_only" }, performance: { promptCacheWarmKeeper: true } },
-      subAgents: {},
-      workspacePath: dir,
-    }), "utf8");
-    process.env["SAI_CONFIG_PATH"] = join(dir, "starlingai.json");
-    vi.resetModules();
-    const warmer = await import("../agent/cache-warmer.js");
-    expect(warmer.warmCallOptions()).toEqual({ maxTokens: 1 });
-  });
 });

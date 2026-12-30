@@ -11,7 +11,7 @@
  *
  * WHAT. When an in-process run ends whose last loop call was more than SUB_AGENT_HEAD_REWARM_RATIO
  * times its head, ONE request goes out with the run's head and a one-character user turn,
- * max_tokens 1, thinking off. It leaves an entry that is nearly all head, and the next dispatch
+ * max_tokens 1, thinking as the run's calls have it (WARM_CALL_OPTIONS). It leaves an entry that is nearly all head, and the next dispatch
  * loads it. E8, after a 6x run: one finished head-only request made the next new conversation warm
  * in 3 of 3 and the one after it in 3 of 3 (loading the entry does not use it up), for ~0.76 s of
  * prompt (prompt_n 13, cache_n 8,031) but up to ~3.6 s of wall behind the server's queue. Other
@@ -60,7 +60,7 @@ import {
   type LLMToolDef,
 } from "../providers/lmstudio.js";
 import { runWithCallAttribution, type RequestCallSite } from "../runtime/request-context.js";
-import { warmCallOptions } from "./cache-warmer.js";
+import { WARM_CALL_OPTIONS } from "./cache-warmer.js";
 
 const log = childLogger("agent:sub-agent-head-rewarm");
 
@@ -202,8 +202,6 @@ export interface SubAgentHeadRewarmParams {
   providerId: string;
   /** The run's ModelConfig.promptCache. */
   promptCache: boolean | undefined;
-  /** The run's ModelConfig.primary: whether thinking-off is head text depends on its family. */
-  modelPrimary: string;
 }
 
 /**
@@ -314,7 +312,7 @@ export class SubAgentHeadRewarm {
             [headSystem, { role: "user", content: SUB_AGENT_HEAD_REWARM_USER_MESSAGE }],
             tools,
             ac.signal,
-            warmCallOptions(this.params.modelPrimary),
+            WARM_CALL_OPTIONS,
           ));
         ok = !ac.signal.aborted;
       } catch {

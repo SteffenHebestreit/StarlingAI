@@ -4265,7 +4265,6 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       provider,
       providerId: providerEndpoint.providerId,
       promptCache: modelConfig.promptCache,
-      modelPrimary: modelConfig.primary,
     });
     if (headRewarm) await headRewarm.joinInFlight(signal);
 

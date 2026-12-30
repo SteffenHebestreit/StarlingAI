@@ -66,7 +66,6 @@ vi.mock("../audit/logger.js", async (importActual) => ({
 
 const AGENT = "writer_agent";
 const OTHER_AGENT = "notes_agent";
-const WARM_THINKING_OFF = { enableThinking: false, reasoningEffort: "none" };
 
 let dir = "";
 let configPath = "";
@@ -264,7 +263,7 @@ afterAll(async () => {
 });
 
 describe("a run that outgrew its head re-warms it as it ends", () => {
-  it("(a) sends exactly one re-warm with the first loop call's system text and tool array, max_tokens 1, thinking off", async () => {
+  it("(a) sends exactly one re-warm with the first loop call's system text and tool array, max_tokens 1, thinking as it is", async () => {
     writeConfig({ rewarm: true });
     await runAgent({ parent: "conv-grow", multiple: 5 });
     await rewarm.settleSubAgentHeadRewarms();
@@ -281,7 +280,7 @@ describe("a run that outgrew its head re-warms it as it ends", () => {
     expect(warm.tools).toBe(first.tools);
     expect(JSON.stringify(warm.tools)).toBe(JSON.stringify(first.tools));
     expect(warm.tools.map((t) => t.name)).toContain("read_file");
-    expect(warm.options).toEqual({ maxTokens: 1, controls: WARM_THINKING_OFF });
+    expect(warm.options).toEqual({ maxTokens: 1 });
     // Attributed as a warm-up, to the run it follows.
     expect(warm.callSite).toBe("cache_warm");
     expect(warm.agentName).toBe(`${AGENT}_head_rewarm`);
@@ -583,7 +582,6 @@ describe("the re-warm rule", () => {
       provider: hung as unknown as import("../providers/lmstudio.js").ChatProvider,
       providerId: "lmstudio",
       promptCache: true,
-      modelPrimary: "lmstudio/qwen",
     };
     const run = rewarm.createSubAgentHeadRewarm(params)!;
     run.noteLoopCall([system, { role: "user", content: "x".repeat(estimate([system], tools) * 3 * 5) }], tools, 1);

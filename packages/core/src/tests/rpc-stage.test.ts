@@ -5,11 +5,16 @@ import { join } from "node:path";
 import type { RunTurnOptions, TurnOutput } from "../agent/turn-types.js";
 
 const runTurnMock = vi.hoisted(() => vi.fn<(opts: RunTurnOptions) => Promise<TurnOutput>>());
+const stageOpened = vi.hoisted(() => vi.fn());
 
 // The turn is stubbed: what these pin is what the gateway hands it.
 vi.mock("../agent/runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agent/runtime.js")>()),
   runTurn: runTurnMock,
+}));
+vi.mock("../agent/cache-warmer.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent/cache-warmer.js")>()),
+  markStageOpen: stageOpened,
 }));
 
 /** chat.send's `stage` reaches the turn as RunTurnOptions.stage, with what the conversation has shown (agent/stage.ts). */
@@ -62,5 +67,15 @@ describe("chat.send stage", () => {
 
   it("gives a chat none, whatever else its client sends", async () => {
     expect(await send({ stage: "true" })).not.toHaveProperty("stage");
+  });
+
+  it("is told by a page that one is open, and has its prompt read ahead", async () => {
+    stageOpened.mockReset();
+    const { RpcConnection } = await import("../gateway/rpc.js");
+    const answers: unknown[] = [];
+    const connection = new RpcConnection({ readyState: 1, send: (raw: string) => { answers.push(JSON.parse(raw)); } } as never, "mira", "operator");
+    await connection.handleMessage(JSON.stringify({ id: "open-1", method: "stage.open" }));
+    expect(answers).toContainEqual(expect.objectContaining({ id: "open-1", ok: true }));
+    expect(stageOpened).toHaveBeenCalledTimes(1);
   });
 });
