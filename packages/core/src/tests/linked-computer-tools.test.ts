@@ -702,8 +702,11 @@ describe("computer_run_command", () => {
     const ctx = chat(ALICE, "chat-a");
     app.answers["command.run"] = () => ({ exitCode: 2, stdout: "", stderr: "no such drive", truncated: false, timedOut: false });
     expect(await run(ctx)).toMatchObject({ success: false, error: expect.stringMatching(/exit code 2 on 'Office PC'[\s\S]*no such drive/), metadata: { unreachable: false } });
-    app.answers["command.run"] = () => ({ stdout: "half", stderr: "", truncated: true, timedOut: true });
-    expect(await run(ctx)).toMatchObject({ success: false, output: expect.stringMatching(/half[\s\S]*was longer/), error: expect.stringMatching(/not ended after 60 seconds/) });
+    // Of a failed call the model reads the error alone: with what there was until then, and what the app says goes on.
+    app.answers["command.run"] = () => ({ stdout: "half", stderr: "Not all of it could be ended", truncated: true, timedOut: true });
+    expect(await run(ctx)).toMatchObject({ success: false, output: expect.stringMatching(/half[\s\S]*was longer/), error: expect.stringMatching(/not ended after 60 seconds[\s\S]*\nhalf\n\[stderr\]\nNot all of it could be ended\n[\s\S]*was longer/) });
+    app.answers["command.run"] = () => ({ stdout: "", stderr: "", truncated: false, timedOut: true });
+    expect((await run(ctx)).error).toMatch(/stopped on 'Office PC'\.$/);
     app.answers["command.run"] = () => { app.close(1006); return "silence"; };
     expect(await run(ctx)).toMatchObject({ success: false, dispatchUncertain: true, metadata: { unreachable: true } });
   });

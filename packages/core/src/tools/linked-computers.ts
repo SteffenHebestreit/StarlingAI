@@ -178,10 +178,10 @@ function commandAnswer(result: CommandResult, name: string, seconds: number): To
     result.truncated ? "[The output was longer. Its beginning and end are shown.]" : "",
   ].filter(Boolean).join("\n");
   const metadata = { machine: name, unreachable: false, ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}) };
-  if (result.timedOut) {
-    return { success: false, output, error: `The command had not ended after ${seconds} seconds and was stopped on '${name}'.`, metadata };
-  }
-  if (result.exitCode !== 0) return { success: false, output, error: `The command ended with exit code ${result.exitCode ?? "unknown"} on '${name}'.${output ? `\n${output}` : ""}`, metadata };
+  const failed = result.timedOut ? `The command had not ended after ${seconds} seconds and was stopped on '${name}'.`
+    : result.exitCode !== 0 ? `The command ended with exit code ${result.exitCode ?? "unknown"} on '${name}'.` : undefined;
+  // Of a call that failed the model reads the error alone.
+  if (failed) return { success: false, output, error: output ? `${failed}\n${output}` : failed, metadata };
   return { success: true, output: output || `Done on '${name}' (no output).`, metadata };
 }
 
