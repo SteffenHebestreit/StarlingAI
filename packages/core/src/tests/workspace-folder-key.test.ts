@@ -41,14 +41,16 @@ fill(ws, "everybody's");
 fill(join(ws, "users", alice.id), "alice's");
 fill(join(ws, "users", bob.id), "bob's");
 
+const keyOf = (address: string): string => address.split("/~")[1]!.split("/")[0]!;
+/** What a browser makes of a reference in the page at this address, or of the redirect it was answered with. */
+const beside = (address: string, reference: string): string => { const { pathname, search } = new URL(reference, `http://x${address}`); return pathname + search; };
 /** Shown to somebody, as the dashboard's frame does it: the address that is left when the redirect was followed. */
 async function show(token: string, file = "index.html", more = ""): Promise<string> {
-  const answer = await app.request(`/api/workspace/site/${enc}/${file}?token=${encodeURIComponent(token)}${more}`);
+  const asked = `/api/workspace/site/${enc}/${file}?token=${encodeURIComponent(token)}${more}`;
+  const answer = await app.request(asked);
   expect([answer.status, answer.headers.get("set-cookie")]).toEqual([302, null]);
-  return answer.headers.get("location")!;
+  return beside(asked, answer.headers.get("location")!);
 }
-const keyOf = (address: string): string => address.split("/~")[1]!.split("/")[0]!;
-const beside = (address: string, reference: string): string => { const { pathname, search } = new URL(reference, `http://x${address}`); return pathname + search; };
 
 beforeEach(() => {
   config = { auth: { enabled: false, provider: "builtin", users: [] }, workspacePath: ws, gateway: { jwtSecret: SECRET } };
@@ -144,13 +146,32 @@ describe("a page the assistant made", () => {
     expect(await asked(`/api/workspace/site/~/index.html?token=${token}`), "a sign-in does not help a key that is none").toEqual([401, "Unauthorized"]);
   });
 
-  it("opens the same way by its older address", async () => {
-    const answer = await app.request(`/api/workspace/preview?root=${FOLDER}&file=${encodeURIComponent("/ä b.txt")}&token=${await createToken("operator")}`);
-    expect([answer.status, answer.headers.get("location")!.includes("//")]).toEqual([302, false]);
-    const file = await app.request(answer.headers.get("location")!);
-    expect([file.status, await file.text()]).toEqual([200, FILES["ä b.txt"]]);
-    const folder = await app.request(`/api/workspace/site/${enc}?token=${await createToken("operator")}`);
-    expect(folder.headers.get("location"), "a folder without a file").toMatch(new RegExp(`^/api/workspace/site/${enc}/index\\.html\\?token=`));
+  // Below a path of its host (web/src/composables/gatewayUrl.ts) the proxy in front takes that path off, and leaves a redirect as it is.
+  it.each(["", "/starling"])("opens from every address that leads to it, with the gateway at '%s'", async (below) => {
+    const token = await createToken("operator");
+    for (const [asked, file] of [
+      [`/api/workspace/site/${enc}/index.html?token=${token}`, "index.html"],
+      [`/api/workspace/site/${enc}/teil/zweite.html?token=${token}`, "teil/zweite.html"],
+      [`/api/workspace/site/${enc}/teil%2Fzweite.html?token=${token}`, "teil/zweite.html"],
+      [`/api/workspace/site/${enc}//index.html?token=${token}`, "index.html"],
+      [`/api/workspace/site/${enc}/?token=${token}`, "index.html"],
+      [`/api/workspace/site/${enc}?token=${token}`, "index.html"],
+      [`/api/workspace/preview?root=${FOLDER}&file=${encodeURIComponent("/ä b.txt")}&token=${token}`, "ä b.txt"],
+    ] as const) {
+      let at = below + asked, answer = await app.request(asked);
+      for (let hops = 0; answer.status === 302 && hops < 3; hops += 1) {
+        at = beside(at, answer.headers.get("location")!);
+        expect(at.startsWith(`${below}/api/workspace/site/`), at).toBe(true);
+        answer = await app.request(at.slice(below.length));
+      }
+      expect([answer.status, await answer.text(), at.includes(token), at.includes("//")], asked).toEqual([200, FILES[file], false, asked.includes("//")]);
+    }
+  });
+
+  it("is led nowhere else by the name of its folder", async () => {
+    const asked = "/api/workspace/site/%2F%2Fother.example?token=a-sign-in";
+    const answer = await app.request(asked);
+    expect(new URL(answer.headers.get("location")!, `http://gateway.example${asked}`).origin).toBe("http://gateway.example");
   });
 });
 

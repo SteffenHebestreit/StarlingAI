@@ -713,12 +713,17 @@ export function registerWorkspaceRoutes(app: Hono): void {
     return path;
   }
 
-  /** On to the address that holds the key. `query` is what else stood in the address, without the sign-in. */
+  /**
+   * On to the address that holds the key. `query` is what else stood in the address, without the sign-in. It is told from
+   * the address that was asked for: where the gateway is reached below a path of its host, the proxy in front takes that
+   * path off, and only the browser still knows it.
+   */
   async function toItsKey(c: Context, signedIn: string, folder: string, file: string, query = new URLSearchParams()): Promise<Response> {
     const key = await folderKey(signedIn, folder);
     if (!key) return c.text("Unauthorized", 401);
     const path = file.split("/").map(encodeURIComponent).join("/");
-    return c.redirect(`${SITE_PREVIEW_PREFIX}~${key}/${path}${query.size > 0 ? `?${query}` : ""}`);
+    const up = c.req.path.startsWith(SITE_PREVIEW_PREFIX) ? "../".repeat(c.req.path.slice(SITE_PREVIEW_PREFIX.length).split("/").length - 1) : "site/";
+    return c.redirect(`${up}~${key}/${path}${query.size > 0 ? `?${query}` : ""}`);
   }
 
   app.get("/api/workspace/preview", async (c) => {
@@ -741,7 +746,7 @@ export function registerWorkspaceRoutes(app: Hono): void {
   app.get("/api/workspace/site/:enc", (c) => {
     const enc = c.req.param("enc");
     const tok = c.req.query("token");
-    return c.redirect(`${SITE_PREVIEW_PREFIX}${enc}/index.html${tok ? `?token=${encodeURIComponent(tok)}` : ""}`);
+    return c.redirect(`./${encodeURIComponent(enc)}/index.html${tok ? `?token=${encodeURIComponent(tok)}` : ""}`);
   });
   app.get("/api/workspace/site/:enc/*", async (c) => {
     const enc = c.req.param("enc");
