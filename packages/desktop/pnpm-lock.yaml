@@ -196,6 +196,9 @@ importers:
       '@fontsource/jetbrains-mono':
         specifier: 6.0.1
         version: 6.0.1
+      wake-word-detection:
+        specifier: github:SteffenHebestreit/wake-word-detection#bf61027f09cdc2d6443409201a23c9668d52b1fa
+        version: https://codeload.github.com/SteffenHebestreit/wake-word-detection/tar.gz/bf61027f09cdc2d6443409201a23c9668d52b1fa
       ws:
         specifier: 8.23.4
         version: 8.23.4
@@ -1198,6 +1201,11 @@ packages:
 
   util-deprecate@1.0.2:
     resolution: {integrity: sha512-EPD5q1uXyFxJpCrLnCc1nHnq3gOa6DZBocAIiI2TaSCA7VCJ1UJDMagCzIkXNsUYfD1daK//LTEQ8xiIbrHtcw==}
+
+  wake-word-detection@https://codeload.github.com/SteffenHebestreit/wake-word-detection/tar.gz/bf61027f09cdc2d6443409201a23c9668d52b1fa:
+    resolution: {gitHosted: true, integrity: sha512-G7PAO5yjzVAmuBKDm8vM2E2NfzFiGYAK1Bhm4yoqtxQ+o91V0RI+SlJMzeDU1cOkMcqkmpwkRoJvfUepKwXrjA==, tarball: https://codeload.github.com/SteffenHebestreit/wake-word-detection/tar.gz/bf61027f09cdc2d6443409201a23c9668d52b1fa}
+    version: 2.0.0
+    engines: {node: '>=22.12'}
 
   webcrypto-core@1.9.2:
     resolution: {integrity: sha512-gsXecm82UQNlTBURJGuqOWy1Ww08S3kZUcr3aOJS02Pk0xLtkfeUAVC0u0xhgdonFme80edSJUIJyuvL/7250Q==}
@@ -2383,6 +2391,8 @@ snapshots:
   utf8-byte-length@1.0.5: {}
 
   util-deprecate@1.0.2: {}
+
+  wake-word-detection@https://codeload.github.com/SteffenHebestreit/wake-word-detection/tar.gz/bf61027f09cdc2d6443409201a23c9668d52b1fa: {}
 
   webcrypto-core@1.9.2:
     dependencies:

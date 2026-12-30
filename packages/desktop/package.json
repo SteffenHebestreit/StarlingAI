@@ -20,6 +20,7 @@
   "dependencies": {
     "@fontsource/inter": "6.0.1",
     "@fontsource/jetbrains-mono": "6.0.1",
+    "wake-word-detection": "github:SteffenHebestreit/wake-word-detection#bf61027f09cdc2d6443409201a23c9668d52b1fa",
     "ws": "8.23.4"
   },
   "devDependencies": {
