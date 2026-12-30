@@ -28,7 +28,9 @@ On Linux the `.deb` needs `binutils` and `xz-utils` to be built. `pnpm start` ru
 sudo apt install ./StarlingAI-<version>-amd64.deb
 ```
 
-It brings along what the app needs for mouse, keyboard and windows (`xdotool`, `x11-utils`), and the permission that Ubuntu 24.04 wants for the browser's sandbox. The AppImage brings neither.
+It brings along what the app needs for mouse, keyboard and windows (`xdotool`, `x11-utils`), and the permission that Ubuntu 24.04 wants for the browser's sandbox.
+
+The AppImage needs no installation: make it executable (`chmod +x`) and start it. But it brings neither. Install `xdotool` and `x11-utils` yourself, and know that on Ubuntu 24.04 the app then shows its pages without the browser's sandbox. The `.deb` is the better choice.
 
 ## Day to day: the figure on the desktop
 

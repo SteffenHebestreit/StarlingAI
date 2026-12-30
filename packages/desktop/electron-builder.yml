@@ -59,6 +59,9 @@ linux:
   artifactName: StarlingAI-${version}-${arch}.${ext}
   # The window belongs to the entry in the menu (desktopName in package.json).
   syncDesktopName: true
+toolsets:
+  # The usual AppImage starts only where libfuse2 is installed, which Ubuntu no longer brings since 22.04.
+  appimage: 1.0.3
 deb:
   packageName: starlingai-desktop
   # xdotool and x11-utils: mouse, keyboard and windows.
