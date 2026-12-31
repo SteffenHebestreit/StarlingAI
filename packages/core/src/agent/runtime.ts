@@ -6919,14 +6919,15 @@ async function _runTurn(
   // (applyTerminalResponseGuards → finalizeSuccessfulTurn) instead of a hand-rolled
   // finalization that had drifted from it. `presentableFinalMsg` was CONSTRUCTED from
   // gathered evidence above (corrective build / evidence-gathered fallback), so
-  // skipDraftRecovery=true suppresses only the two draft-recovery stages inside the
-  // guards (they would re-synthesize what we already built) — while every downstream
-  // check the old tail SKIPPED now runs: citation honesty, the QA delivery gate + its
-  // family, deliverable consistency, output redaction, the honesty banner.
+  // skipDraftRecovery=true suppresses only the synthesis from the shared facts inside the
+  // guards (it would write anew what we already built) — while every other
+  // check the old tail SKIPPED now runs: whether the answer is honest about failed work,
+  // citation honesty, the QA delivery gate + its family, deliverable consistency, output
+  // redaction, the honesty banner.
   // finalizeSuccessfulTurn then restores the turn_scorecard + learning signals the
   // hand-rolled emit also dropped. The three loop-scoped guard inputs that are not in
-  // scope here are supplied safely: currentTurnHasExecutableOrchestration is recomputed
-  // (it only feeds the skipped stages); autoResearchAnswer is null (the constructed
+  // scope here are supplied safely: currentTurnHasExecutableOrchestration is recomputed;
+  // autoResearchAnswer is null (the constructed
   // message must not be overridden); releasedWithoutResearchEvidence is false (the
   // backstop already carries its own honesty via the fallbacks above).
   const backstopOutputScan = scanOutput(presentableFinalMsg);
@@ -6939,6 +6940,7 @@ async function _runTurn(
     toolContext,
     deliverableIntent,
     initialDynamicGuidance,
+    upfrontSourceSensitive,
     rawResponse: presentableFinalMsg,
     iterationCount,
     effectiveToolIterations: iterationCount,

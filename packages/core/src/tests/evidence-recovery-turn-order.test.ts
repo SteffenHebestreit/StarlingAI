@@ -40,4 +40,21 @@ describe("shared-facts recovery — this turn's findings come first", () => {
     expect((await sharedFindingsByTurn(own, 20)).thisTurn).toEqual(["- rate_again: 3,9..."]);
     expect(await sharedFindingsByTurn(`${sid}-none`)).toEqual({ thisTurn: [], earlier: [] });
   });
+
+  // By the alphabet a dozen pages read ("auto_…") filled the list, and the prices found in them were left out.
+  it("lists what an agent found before the pages a tool shared by itself, in each turn", async () => {
+    const own = `${sid}-pages`;
+    const pages = async (turn: string) => {
+      for (let n = 1; n <= 12; n += 1) await writeSharedFact(own, `auto_researcher_web_fetch_${turn}${n}`, `Page ${n}. ${"Some text of the shop about batteries. ".repeat(13)}`);
+    };
+    await pages("old");
+    await writeSharedFact(own, "price_old", "412 €");
+    beginFactTurn(own);
+    await pages("new");
+    await writeSharedFact(own, "price_new", "389 €");
+
+    const { thisTurn, earlier } = await sharedFindingsByTurn(own, 14_000);
+    expect([thisTurn[0], thisTurn.length, earlier[0]]).toEqual(["- price_new: 389 €", 13, "- price_old: 412 €"]);
+    expect((await getSharedFactsEvidenceForFinalSynthesis(own))?.evidence).toMatch(/^- price_new: 389 €\n- auto_/);
+  });
 });

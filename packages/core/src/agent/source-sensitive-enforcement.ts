@@ -27,6 +27,7 @@ import { chooseConfiguredAgent } from "./research-fallback-routing.js";
 import { stripUntrustedDelegationContext } from "./delegation-response-collapse.js";
 import { agentIsAuthoritativeSource } from "./authoritative-source.js";
 import { CALCULATOR_AGENT } from "./calculator.js";
+import { currentTurnStartIndex } from "./turn-boundary.js";
 
 function defaultResearchFallbackAgentsFor(agentName: string | undefined, guidance: DynamicTurnGuidance | null | undefined): string[] {
   // A fresh fact goes to the researcher first, as in research-fallback-routing.ts.
@@ -67,7 +68,8 @@ function withDefaultResearchFallbackAgents(
 export function hasRecentSourceSensitivePartialDelegation(
   history: readonly { role: string; content?: string | null; metadata?: Record<string, unknown> }[],
 ): boolean {
-  const recent = [...history].reverse().slice(0, 12);
+  // A failure of the turn before had the next one's answer written anew as well.
+  const recent = history.slice(currentTurnStartIndex(history) + 1).slice(-12);
 
   for (const message of recent) {
     if (message.role !== "tool") continue;
@@ -91,6 +93,8 @@ export function hasRecentSourceSensitivePartialDelegation(
     // verified finding (audit 1ba15cb5: shared finding = IM73A135V01 is analog; the
     // answer said "digital PDM").
     if (delegationOutcome === "partial") return true;
+    // A fan-out counts its tasks and has no outcome of its own.
+    if (typeof meta["failed"] === "number" && meta["failed"] > 0) return true;
   }
 
   return false;

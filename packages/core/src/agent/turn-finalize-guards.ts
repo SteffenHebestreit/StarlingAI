@@ -21,11 +21,13 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { logAudit } from "../audit/logger.js";
+import { currentRequestContext } from "../runtime/request-context.js";
 import { findUnfilledStubFiles, findBrokenBuiltPageFiles, type ArtifactScanScope } from "./sub-agent.js";
 import { MIN_SUBSTANTIVE_REPLY_CHARS, type CorrectiveBuildOptions } from "./turn-corrective.js";
 import { besideStage, shortestAnswer } from "./stage.js";
 import { getConfig } from "../config/loader.js";
 import { effectiveOrchestration } from "../runtime/effort-context.js";
+import { linkedComputersNamed } from "../tools/linked-computers.js";
 import { type ToolContext } from "../tools/registry.js";
 import { executeVisibleTool, type ToolStepSink } from "./visible-tool.js";
 import { scanOutput } from "../guardrails/output.js";
@@ -74,6 +76,7 @@ import {
 } from "./citation-honesty.js";
 import { applyCitationHonestyGuard } from "./turn-terminal-guards.js";
 import type { TurnElsewhere } from "./work-elsewhere.js";
+import { isHonestAnswer, saysItItself } from "./honest-answer-judge.js";
 import { findRecentDelegateEvidence } from "./interrupted-delegation-evidence.js";
 import { IN_REPLY_LANGUAGE, localizedFixedText } from "./reply-language.js";
 import { buildCriteriaVerifyInstruction, currentAnswerBlock, qaFlawsForAudit, QA_ACTION_HONESTY_RULE } from "./qa-delivery-loop.js";
@@ -86,6 +89,7 @@ import {
   formatSourceSensitiveEvidenceBackstop,
   answerNeedsEvidenceAnchoringRepair,
   synthesizeSourceSensitiveEvidenceBackstop,
+  sharedFindingsByTurn,
   writeCaption,
   looksLikeWeakRecoveryEvidence,
   chooseBetterRecoveryEvidence,
@@ -164,10 +168,10 @@ export interface TerminalGuardContext {
    * True on the max-iterations backstop path, where `rawResponse` is a message
    * the runtime already CONSTRUCTED from gathered evidence (corrective build /
    * evidence-gathered fallback) rather than a raw model draft. That construction
-   * IS the evidence recovery, so the two draft-recovery stages below must not
-   * re-run synthesis on it — but every downstream check (citation honesty, the QA
-   * delivery gate, deliverable consistency, redaction, the honesty banner) still
-   * applies. Default/undefined = normal path = recovery stages active.
+   * IS the evidence recovery, so the synthesis from the shared facts below must not
+   * run on it again — but every other check (whether it is honest about failed work,
+   * citation honesty, the QA delivery gate, deliverable consistency, redaction, the
+   * honesty banner) still applies. Default/undefined = normal path.
    */
   readonly skipDraftRecovery?: boolean;
 
@@ -361,6 +365,22 @@ export function falseCompletionFallback(failures: readonly string[]): string {
   });
 }
 
+/** What goes out in place of an answer that is not honest about failed work, where nothing was recovered to write one from.
+ *  A part of the work may have been done: "yes" to "shall I try it again?" had a line written into a file twice. */
+export function failedWorkFallback(failures: readonly string[]): string {
+  if (failures.length === 0) {
+    return localizedFixedText({
+      de: "Das hat nicht geklappt: Dieser Lauf hat nichts ergeben, was ich belegen kann. Soll ich es noch einmal versuchen?",
+      en: "That did not work: this run brought nothing I can back up. Shall I try again?",
+    });
+  }
+  const list = failures.map((line) => `- ${line}`).join("\n");
+  return localizedFixedText({
+    de: `Dabei hat etwas nicht geklappt. Gemeldet wurde:\n${list}\n\nMehr kann ich dazu nicht belegen. Soll ich das, was nicht geklappt hat, noch einmal versuchen?`,
+    en: `Something about this did not work. What was reported:\n${list}\n\nI can't back up anything beyond that. Shall I try again what did not work?`,
+  });
+}
+
 /** A file's content hash, or null when it cannot be read: what tells a file a build changed from one it did not. */
 function artifactFingerprint(absPath: string): string | null {
   try {
@@ -385,6 +405,8 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
   };
 
   let finalResponse = await ctx.finalizeUserFacingAssistantResponse(rawResponse, effectiveToolIterations, session, provider, signal);
+  /** The answer with what stands beside it on a stage: read alone, a caption leaves out what the table there says. */
+  const asShown = (answer: string): string => currentRequestContext()?.stage?.withShown(answer) ?? answer;
 
   // General shared-facts synthesis backstop — fires for ALL turns (not just source-sensitive)
   // when the final response looks like a raw dump or is suspiciously short after orchestration
@@ -439,61 +461,68 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
   // De-lexicalized restoration (orchestration.failedResearchHonestyBackstop, default off): this
   // used to gate on initialDynamicGuidance?.sourceSensitive (now hardwired false). Re-armed from
   // STRUCTURAL failure-signals only — real orchestration ran this turn AND it forced synthesis /
-  // a delegation failed / a partial delegation was detected. No keywords, no topic classification.
+  // a delegation failed / a partial delegation was detected. No keywords, no topic classification:
+  // whether the answer is honest about the failure is a question to the routing tier (honest-answer-judge.ts).
+  // An answer the turn was cut short for is read as well: after two failures in a row the model had made the
+  // prices up, and nobody asked.
   if (
-    !ctx.skipDraftRecovery
-    && getConfig().orchestration?.failedResearchHonestyBackstop === true
+    getConfig().orchestration?.failedResearchHonestyBackstop === true
     && currentTurnHasExecutableOrchestration
     // The person handed over the material (pasted code, configuration, output) and the up-front judge
     // did not find the question source-sensitive: the answer is grounded in the message, and a partial
     // delegation is not a research run that failed. A static review of pasted code was replaced by
     // "Research did not complete" after the analyst's greps of the workspace found nothing (E2E 2026-10-12).
     && !(initialDynamicGuidance?.inlineAnalyticalContent && !ctx.upfrontSourceSensitive)
-    && (
-      ctx.forcedSynthesisFired
-      || ctx.consecutiveDelegationFailures > 0
-      || hasRecentSourceSensitivePartialDelegation(session.getHistory())
-    )
+    && (ctx.consecutiveDelegationFailures > 0 || hasRecentSourceSensitivePartialDelegation(session.getHistory()))
   ) {
     const delegateEvidence = findRecentDelegateEvidence(session.getHistory(), { scopeToCurrentTurn: true });
     const sharedFactsEvidence = await getSharedFactsEvidenceForFinalSynthesis(session.id);
     const recoveryEvidence = chooseBetterRecoveryEvidence(delegateEvidence, sharedFactsEvidence);
-    if (recoveryEvidence) {
-      const finalResponseAnchored = looksEvidenceAnchored(stripPresentationFormatting(finalResponse), recoveryEvidence.evidence, getConfig().orchestration?.evidenceAnchoringLengthScaled === true);
-      const finalResponseTransparent = looksLikeTransparentIncompleteReport(finalResponse);
-      if (!finalResponseAnchored || !finalResponseTransparent) {
-        finalResponse = await synthesizeSourceSensitiveEvidenceBackstop(session, provider, signal, recoveryEvidence.evidence)
-          ?? (besideStage() && finalResponse.trim() ? finalResponse : formatSourceSensitiveEvidenceBackstop(recoveryEvidence.evidence));
-        logAudit("guardrail_flagged", {
-          type: "source_sensitive_failed_delegation_evidence_backstop",
-          evidenceLength: recoveryEvidence.evidence.length,
-          evidenceItems: recoveryEvidence.itemCount,
-          originalLength: rawResponse.length,
-          finalResponseAnchored,
-          finalResponseTransparent,
-        }, { sessionId: session.id, severity: "warn" });
-      }
-    } else if (!looksLikeTransparentIncompleteReport(finalResponse) || looksLikeUnsourcedSpecificClaims(finalResponse)) {
-      // Mirror the two-factor logic of the recovery-evidence branch above: a single common word
-      // ("failed", "attempted", "unable") must NOT alone mark an answer "transparent" and skip the
-      // honest block — a from-memory fabrication that name-drops one while still dumping a dense
-      // cluster of unsourced specifics (looksLikeUnsourcedSpecificClaims: ≥4 fact-shape tokens over
-      // ≥2 categories) is exactly what must be blocked here.
-      finalResponse = besideStage() ? await writeCaption(session, provider, signal,
-        "The work on this request brought nothing that can be relied on. Write the final answer: say what did not work, as the results above tell it, and state none of the names, numbers or dates that were asked for.",
-        localizedFixedText({
-          de: "Dazu hat dieser Lauf nichts Belegtes ergeben. Soll ich es noch einmal versuchen?",
-          en: "This run found nothing it could back up. Shall I try again?",
-        })) : [
-        "Research did not complete this run before verifiable source/tool evidence was gathered.",
-        "I will not state the requested specifics — names, numbers, dates, sources, or claims — without inventing facts, so I am leaving them out.",
-        "Please re-run the research, or narrow the scope, so a specialist can gather real evidence.",
-        "",
-        "Die Recherche ist in diesem Lauf fehlgeschlagen, bevor belastbare Evidenz vorlag — ich stelle die angefragten Detailangaben daher nicht auf, ohne Fakten zu erfinden. Bitte starte die Recherche erneut oder reduziere den Umfang.",
-      ].join("\n\n");
+    const finalResponseTransparent = looksLikeTransparentIncompleteReport(finalResponse);
+    // A single common word ("failed", "attempted", "unable") must NOT alone mark an answer "transparent": a from-memory
+    // fabrication that name-drops one while still dumping a dense cluster of unsourced specifics
+    // (looksLikeUnsourcedSpecificClaims: ≥4 fact-shape tokens over ≥2 categories) is exactly what must be blocked here.
+    const finalResponseAnchored = recoveryEvidence
+      ? looksEvidenceAnchored(stripPresentationFormatting(finalResponse), recoveryEvidence.evidence, getConfig().orchestration?.evidenceAnchoringLengthScaled === true)
+      : !looksLikeUnsourcedSpecificClaims(finalResponse);
+    const { thisTurn, earlier } = await sharedFindingsByTurn(session.id);
+    const judged = (answer: string): Promise<boolean | undefined> => isHonestAnswer({
+      history: session.getHistory(),
+      digest: session.getEarlierSummary(),
+      personsWords: [userMessage, ...(toolContext.turnUserWords?.midTurn ?? [])].join("\n\n"),
+      findings: thisTurn,
+      earlierFindings: earlier,
+      computers: linkedComputersNamed(toolContext),
+      answer: asShown(answer),
+    }, signal);
+    const verdict = await judged(finalResponse);
+    // Both signs only know English and what is counted: they stand in where the routing tier says nothing, but not for
+    // what a turn that ran out of time has just written from its results.
+    const honest = verdict ?? (ctx.skipDraftRecovery === true || (finalResponseTransparent && finalResponseAnchored));
+    if (!honest && recoveryEvidence) {
+      finalResponse = await synthesizeSourceSensitiveEvidenceBackstop(session, provider, signal, recoveryEvidence.evidence)
+        ?? (besideStage() && finalResponse.trim() ? finalResponse : formatSourceSensitiveEvidenceBackstop(recoveryEvidence.evidence));
+      logAudit("guardrail_flagged", {
+        type: "source_sensitive_failed_delegation_evidence_backstop",
+        evidenceLength: recoveryEvidence.evidence.length,
+        evidenceItems: recoveryEvidence.itemCount,
+        originalLength: rawResponse.length,
+        judgedHonest: verdict ?? null,
+        finalResponseAnchored,
+        finalResponseTransparent,
+      }, { sessionId: session.id, severity: "warn" });
+    } else if (!honest) {
+      // What was done stands in reports too short to be written from as evidence, and a fixed text cannot say it.
+      const told = await writeCaption(session, provider, signal,
+        "Some of the work on this request failed. Write the final answer from the results above alone: say what was done and what did not work, as they tell it, and state no name, number, date or success that they do not hold.",
+        "");
+      const tellsIt = told !== "" && ((await judged(told)) ?? besideStage());
+      finalResponse = tellsIt ? told : failedWorkFallback(besideStage() ? [] : turnToolFailureLines(session.getHistory()));
       logAudit("guardrail_flagged", {
         type: "source_sensitive_final_answer_without_evidence_blocked",
         originalLength: rawResponse.length,
+        judgedHonest: verdict ?? null,
+        writtenAnew: tellsIt,
       }, { sessionId: session.id, severity: "warn" });
     }
   }
@@ -773,8 +802,11 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
       const planStepsCaveated = stepsNotRun.length > 0 && gate.status === "fail" && !gate.changed;
       // A verdict failed the very text that ships and nothing repaired it: the user reads what the
       // check found before the claims it found wrong (2e243cb6 shipped "signed" over an unsigned
-      // file, its rewrite withheld, without a word). The steps caveat already says it on its own.
-      const failedAnswerCaveated = Boolean(gate.shippedFlaws) && !planStepsCaveated;
+      // file, its rewrite withheld, without a word). The steps caveat already says it on its own, and
+      // so does an answer that owns up to what was found.
+      const objected = Boolean(gate.shippedFlaws) && !planStepsCaveated;
+      const objectionAlreadySaid = objected && await saysItItself(asShown(finalResponse), gate.shippedFlaws!, signal);
+      const failedAnswerCaveated = objected && !objectionAlreadySaid;
       if (failedAnswerCaveated) {
         finalResponse = prependQaFailedCaveat(finalResponse, gate.shippedFlaws!);
         guardrailEvents.push({ type: "guardrail_flagged", details: "qa_delivery_loop_failed_answer" });
@@ -813,6 +845,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
         ...(gate.repairSkipped ? { repairSkipped: gate.repairSkipped } : {}),
         ...(gate.repairWithheld ? { repairWithheld: true } : {}),
         ...(failedAnswerCaveated ? { failedAnswerCaveated: true } : {}),
+        ...(objectionAlreadySaid ? { objectionAlreadySaid: true } : {}),
         ...(gate.contests ? { qaContest: gate.contests } : {}),
         ...(stepsNotRun.length > 0 ? { planStepsNotRun: stepsNotRun.map((step) => step.id) } : {}),
       }, { sessionId: session.id, severity: gate.changed || gate.unverified || failedAnswerCaveated || stepsNotRun.length > 0 ? "warn" : "info" });

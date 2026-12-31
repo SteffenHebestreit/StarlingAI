@@ -44,9 +44,15 @@ import { besideStage, inPlaceOfAnswer } from "./stage.js";
 
 const log = childLogger("agent:runtime");
 
-/** Negative when `left` is on the current turn and `right` is not; positive the other way; 0 when alike. */
-function rankCurrentTurnFirst(thisTurn: ReadonlySet<string>, left: string, right: string): number {
-  return (thisTurn.has(left) ? 0 : 1) - (thisTurn.has(right) ? 0 : 1);
+/**
+ * THIS TURN'S FINDINGS FIRST. The list is the evidence for the answer to THIS question, and a prior turn's facts sorted ahead of
+ * it by key alone are the facts-side twin of audit 2f4f5fe6, where an old deliverable became the answer to an unrelated later
+ * question. In each turn what an agent found worth sharing (share_finding) comes before the raw results a tool shared by itself
+ * (auto_<agent>_<tool>_<hash>): by the alphabet a dozen pages read filled the list, and the prices found in them were left out.
+ */
+function bestFirst(thisTurn: ReadonlySet<string>): (left: [string, string], right: [string, string]) => number {
+  const rank = (key: string): number => (thisTurn.has(key) ? 0 : 2) + (key.startsWith("auto_") ? 1 : 0);
+  return ([left], [right]) => rank(left) - rank(right) || left.localeCompare(right);
 }
 
 export async function formatSharedFactsForFinalSynthesis(sessionId: string, maxChars = 4_000): Promise<string> {
@@ -80,10 +86,7 @@ export async function sharedFindingsByTurn(sessionId: string, maxChars = 4_000):
     const thisTurn = currentTurnFactKeys(sessionId);
     const entries = Object.entries(facts)
       .filter(([, value]) => value.trim().length > 0)
-      // THIS TURN'S FINDINGS FIRST. The list is the evidence for the answer to THIS question, and
-      // a prior turn's facts sorted ahead of it by key alone — the facts-side twin of audit
-      // 2f4f5fe6, where an old deliverable became the answer to an unrelated later question.
-      .sort(([left], [right]) => rankCurrentTurnFirst(thisTurn, left, right) || left.localeCompare(right));
+      .sort(bestFirst(thisTurn));
 
     const findings: SharedFindingsByTurn = { thisTurn: [], earlier: [] };
     let count = 0;
@@ -124,18 +127,7 @@ export async function getSharedFactsEvidenceForFinalSynthesis(
       // Raw tool dumps (PDF bytes, bare HTTP probes) are not user-facing evidence
       // and would otherwise fill the budget ahead of curated findings.
       .filter(([, value]) => !isJunkEvidenceValue(value))
-      // Curated share_finding entries (claims/specs, e.g. im73a135v01_verified_specs)
-      // first; auto_<agent>_<tool>_<hash> raw shares last. The old plain
-      // alphabetical sort let auto_* junk crowd out the verified findings.
-      .sort(([left], [right]) => {
-        // This turn's findings before any prior turn's (see formatSharedFactsForFinalSynthesis).
-        const turn = rankCurrentTurnFirst(thisTurn, left, right);
-        if (turn !== 0) return turn;
-        const lj = left.startsWith("auto_") ? 1 : 0;
-        const rj = right.startsWith("auto_") ? 1 : 0;
-        if (lj !== rj) return lj - rj;
-        return left.localeCompare(right);
-      });
+      .sort(bestFirst(thisTurn));
     if (entries.length === 0) return null;
 
     const lines: string[] = [];

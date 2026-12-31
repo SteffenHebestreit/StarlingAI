@@ -146,10 +146,11 @@ export const OrchestrationSchema = z.object({
   urlFetchEnforcement: z.boolean().default(false),
   /** Answer-side honesty backstop for a turn where real research RAN but failed/returned partial
    *  (forced-synthesis fired, a delegation failed, or a partial-delegation was detected) and the
-   *  draft is NOT anchored to the recovered evidence: re-synthesize from that evidence, or — if no
-   *  evidence exists — replace the training-data draft with an honest "research did not complete"
-   *  message instead of shipping unverified specifics. The de-lex hardwired sourceSensitive off,
-   *  which killed this backstop; restored here from STRUCTURAL failure-signals only (no keywords).
+   *  draft is not honest about that: re-synthesize from the recovered evidence, or — if there is
+   *  none — say what was reported to have failed, instead of shipping unverified specifics. Whether
+   *  it is honest the routing tier reads (agent/honest-answer-judge.ts); without a verdict the draft
+   *  must be anchored to the evidence. The de-lex hardwired sourceSensitive off, which killed this
+   *  backstop; it is armed by STRUCTURAL failure-signals only (no keywords).
    *  Default OFF (it can replace an answer) — pass^k-gated. */
   failedResearchHonestyBackstop: z.boolean().default(false),
   /** The GENERAL sibling of urlFetchEnforcement (the de-lex hardwired sourceSensitive/freshnessSensitive
@@ -274,7 +275,7 @@ export const OrchestrationSchema = z.object({
    *  checks only identifier-shaped segments (letters AND digits, e.g. "i2s", "usb4")
    *  and accepts date-shaped tokens whose parts all appear in the evidence. That fix
    *  also benefits failedResearchHonestyBackstop, which is ENABLED and calls the same
-   *  detector to decide whether an answer may stand.
+   *  detector where its judge gives no verdict.
    *
    *  STILL DEFAULT OFF pending a live pass^k. The residual 11% FP means roughly one in
    *  nine good answers is still re-synthesized, and the corpus is 30 pairs of written
@@ -320,7 +321,7 @@ export const OrchestrationSchema = z.object({
    *  mostly fabricated prose reusing a few evidence nouns. When true, scale the required shared-token
    *  count with draft length (3 + floor(len/1500)) so "demonstrably used the evidence" is proportional
    *  to answer size. Purely structural (no keyword table). Feeds the enabled failedResearchHonestyBackstop
-   *  (can trigger more re-synthesis), so default OFF / pass^k-gated. */
+   *  where its judge gives no verdict (can trigger more re-synthesis), so default OFF / pass^k-gated. */
   evidenceAnchoringLengthScaled: z.boolean().default(false),
   /** S1 of staged orchestration (docs/staged-orchestration.md): when true, the
    *  TERMINAL forced-synthesis call (forceSynthesis — invoked with no tools, so it

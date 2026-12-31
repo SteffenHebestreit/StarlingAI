@@ -468,7 +468,7 @@ describe("runtime delegated-loop regressions", () => {
   describe("the failed-research honesty block on a review of pasted code (E2E 2026-10-12)", () => {
     // The analyst grepped the workspace for the code the person had pasted, found nothing, and came
     // back partial; the orchestrator then answered from the pasted code, and the honesty block
-    // replaced that answer with "Research did not complete".
+    // replaced that answer with "Research did not complete", as its text began then.
     const PASTED_CODE = [
       "```python",
       "def invoice_total(line_items):",
@@ -515,7 +515,7 @@ describe("runtime delegated-loop regressions", () => {
       );
 
       expect(result.response).toContain("receipts.py");
-      expect(result.response).not.toContain("Research did not complete");
+      expect(result.response).not.toContain("nichts ergeben, was ich belegen kann");
     });
 
     it("control: still blocks the same answer to a question that pasted nothing", async () => {
@@ -523,7 +523,7 @@ describe("runtime delegated-loop regressions", () => {
         "Die Summen von invoice_total in unserem Repository fallen um bis zu einen Cent zu niedrig aus. Benenne den Fehler und jede weitere Stelle mit demselben Fehler.",
       );
 
-      expect(result.response).toContain("Research did not complete");
+      expect(result.response).toBe("Das hat nicht geklappt: Dieser Lauf hat nichts ergeben, was ich belegen kann. Soll ich es noch einmal versuchen?");
     });
   });
 

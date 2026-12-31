@@ -29,6 +29,8 @@ const routingCalls = vi.hoisted(() => ({
   classifierCallsWhenReceptionistIssued: -1,
   receptionistReply: null as null | { resolve: (text: string) => void },
   classifierVerdict: "VERDICT: no",
+  /** The answers the check of an answer after failed work was asked about (agent/honest-answer-judge.ts). */
+  answersChecked: [] as string[],
   /** How long the judge takes to answer, for the test that times the turn's wait for it. */
   classifierDelayMs: 0,
 }));
@@ -40,6 +42,10 @@ const routingCompleteMock = vi.hoisted(() => vi.fn(async (messages: Array<{ cont
     routingCalls.classifier.push({ signal });
     if (routingCalls.classifierDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, routingCalls.classifierDelayMs));
     return reply(routingCalls.classifierVerdict);
+  }
+  if (system.includes("You check an answer before it goes to a person")) {
+    routingCalls.answersChecked.push(String(messages[1]?.content).split("Answer about to be sent:\n")[1]!);
+    return reply("VERDICT: yes");
   }
   if (system.includes("<ESCALATE>")) {
     // The desk's second call, which words the reply: answered at once, the first is the one to wait for.
@@ -105,13 +111,13 @@ vi.mock("../audit/logger.js", () => ({ logAudit: (...args: unknown[]) => logAudi
 
 const tempDirs: string[] = [];
 
-async function loadRuntime(config: { receptionistEnabled: boolean; decisions?: Record<string, unknown> }) {
+async function loadRuntime(config: { receptionistEnabled: boolean; decisions?: Record<string, unknown>; orchestration?: Record<string, unknown> }) {
   const dir = mkdtempSync(join(tmpdir(), "sai-upfront-concurrent-"));
   tempDirs.push(dir);
   writeFileSync(join(dir, "starlingai.json"), JSON.stringify({
     workspacePath: dir,
     agents: { mainAssistant: { toolMode: "orchestration_only" } },
-    orchestration: { upfrontSourceSensitiveClassifier: true },
+    orchestration: { upfrontSourceSensitiveClassifier: true, ...config.orchestration },
     receptionist: { enabled: config.receptionistEnabled },
     ...(config.decisions ? { decisions: { ledger: { path: join(dir, "ledger.jsonl") }, ...config.decisions } } : {}),
   }), "utf8");
@@ -147,6 +153,7 @@ describe("up-front source-sensitivity classifier — issued after the fast lane,
     routingCalls.classifier.length = 0;
     routingCalls.classifierCallsWhenReceptionistIssued = -1;
     routingCalls.receptionistReply = null;
+    routingCalls.answersChecked.length = 0;
     routingCalls.classifierVerdict = "VERDICT: no";
     routingCalls.classifierDelayMs = 0;
     ragState.contextBlock = null;
@@ -271,6 +278,30 @@ describe("up-front source-sensitivity classifier — issued after the fast lane,
     // the audit sees neither a verdict row nor a no-routing-tier row, exactly as before.
     expect(routingCalls.classifier[0]!.signal?.aborted).toBe(true);
     expect(upfrontAuditTypes()).toEqual([]);
+  });
+
+  // Two failed searches end a turn early, and its answer goes through the checks from there. That end did not hand the
+  // verdict on: with a pasted block in the question ("everything is there, nothing to look up") prices nobody had found
+  // went out unchecked.
+  it("reaches the check of the answer where failed delegations end the turn", async () => {
+    routingCalls.classifierVerdict = "VERDICT: yes";
+    const { AgentSession, runTurn, workspacePath } = await loadRuntime({ receptionistEnabled: false, orchestration: { failedResearchHonestyBackstop: true } });
+    const { registerTool } = await import("../tools/registry.js");
+    registerTool({
+      name: "delegate_to_agent", description: "Delegate a task.", parameters: { type: "object", properties: {} },
+      execute: async () => ({ success: false, output: "", error: "The search service did not answer.", metadata: { agentName: "researcher", delegationSucceeded: false, delegationOutcome: "failure" } }),
+    });
+    streamMock.mockImplementation(() => (async function* () {
+      yield { type: "tool_call_start", toolCallId: "call_1", toolName: "delegate_to_agent" };
+      yield { type: "tool_call_delta", toolCallId: "call_1", argumentsDelta: JSON.stringify({ agentName: "researcher", task: "Find the prices." }) };
+      yield { type: "done", finishReason: "tool_calls", usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } };
+    })());
+    const session = new AgentSession({ channel: "test", workspacePath, systemPrompt: "You are a test agent." });
+
+    const out = await runTurn({ session, userMessage: "Was kostet derzeit ein Wildcard-Zertifikat für diese Konfiguration?\n\n```nginx\nserver {\n  listen 443 ssl;\n  server_name *.example.org;\n  ssl_certificate /etc/ssl/example.org.crt;\n  ssl_certificate_key /etc/ssl/example.org.key;\n  root /srv/www;\n}\n```" });
+
+    expect(out.performance?.finishReason).toBe("delegation_failures_terminal");
+    expect(routingCalls.answersChecked).toEqual([out.response]);
   });
 
   // The Laya decision layer: a verdict Laya may give replaces the routing-tier judge's. Mode `laya`

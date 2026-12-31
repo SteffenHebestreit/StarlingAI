@@ -92,6 +92,35 @@ export const QA_RECOMPUTED_FIGURES_LABEL = "[recomputed: only these figures of t
  */
 export const QA_LISTS_FOOTER = "(end of source — a figure of the ANSWER that stands nowhere in it is invented, in a comparison too)";
 
+/** A result of this turn as the orchestrator read it. `label`: who returned it, "" for a plan, whose steps say it. */
+export interface TurnResult {
+  name: string;
+  label: string;
+  content: string;
+  metadata: Record<string, unknown>;
+}
+
+/** This turn's results that can state a fact, in their order. */
+export function factualResults(history: readonly SourceHistoryMessage[]): TurnResult[] {
+  const turn = history.slice(currentTurnStartIndex(history) + 1);
+  const toolNames = new Map<string, string>();
+  for (const message of turn) {
+    for (const call of message.tool_calls ?? []) toolNames.set(call.id, call.function?.name ?? "");
+  }
+  // A plan that handed a step back reports again once it is resumed, and the later report carries
+  // every result the earlier one did: shown both, the reviewer read the same results twice, and in
+  // session 71e3a090 three such reports put the block over its budget, so it was left out whole.
+  const superseded = supersededPlanReportCalls(turn);
+  return turn.flatMap((message): TurnResult[] => {
+    if (message.role !== "tool" || (message.tool_call_id && superseded.has(message.tool_call_id))) return [];
+    const name = message.tool_call_id ? toolNames.get(message.tool_call_id) ?? "" : "";
+    if (ROUTING_TOOLS.has(name)) return [];
+    const metadata = message.metadata ?? {};
+    const agent = typeof metadata["agentName"] === "string" ? metadata["agentName"] : "";
+    return [{ name, label: metadata["planExecution"] === true ? "" : agent || name, content: String(message.content ?? ""), metadata }];
+  });
+}
+
 /**
  * The SOURCE block for the verdict, or "" when the turn's tools returned nothing that fits.
  *
@@ -112,27 +141,11 @@ export function formatQaSourceBlock(
     earlierFindings?: readonly string[]; recomputedFigures?: ReadonlyArray<{ before: string; figure: string; after: string }>;
   } = {},
 ): string {
-  const turn = history.slice(currentTurnStartIndex(history) + 1);
-  const toolNames = new Map<string, string>();
-  for (const message of turn) {
-    for (const call of message.tool_calls ?? []) toolNames.set(call.id, call.function?.name ?? "");
-  }
-  // A plan that handed a step back reports again once it is resumed, and the later report carries
-  // every result the earlier one did: shown both, the reviewer read the same results twice, and in
-  // session 71e3a090 three such reports put the block over its budget, so it was left out whole.
-  const superseded = supersededPlanReportCalls(turn);
   const pieces: string[] = [];
   let own = false;
-  for (const message of turn) {
-    if (message.role !== "tool") continue;
-    if (message.tool_call_id && superseded.has(message.tool_call_id)) continue;
-    const name = message.tool_call_id ? toolNames.get(message.tool_call_id) ?? "" : "";
-    if (ROUTING_TOOLS.has(name)) continue;
-    const metadata = message.metadata ?? {};
-    const text = sourceText(String(message.content ?? ""), metadata, name, true);
+  for (const { name, label, content, metadata } of factualResults(history)) {
+    const text = sourceText(content, metadata, name, true);
     if (!text) continue;
-    const agent = typeof metadata["agentName"] === "string" ? metadata["agentName"] : "";
-    const label = metadata["planExecution"] === true ? "" : agent || name;
     pieces.push(label ? `[${label}]\n${text}` : text);
     own ||= !READ_BACK_TOOLS.has(name);
   }

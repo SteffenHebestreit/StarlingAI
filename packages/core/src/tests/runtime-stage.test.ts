@@ -358,7 +358,7 @@ describe("a turn with a stage", () => {
 
     it.each([
       ["the assistant's own words", "The timetable does not answer at the moment.", "The timetable does not answer at the moment."],
-      ["one fixed sentence without them", "", "Dazu hat dieser Lauf nichts Belegtes ergeben. Soll ich es noch einmal versuchen?"],
+      ["one fixed sentence without them", "", "Das hat nicht geklappt: Dieser Lauf hat nichts ergeben, was ich belegen kann. Soll ich es noch einmal versuchen?"],
     ])("says in %s that nothing came of it", async (_name, caption, expected) => {
       const { session, runTurn, stage } = await loadRuntime({ ...orchestration, failedResearchHonestyBackstop: true });
       await stillAtIt({}, { success: false, output: "", error: "The timetable service is down." });

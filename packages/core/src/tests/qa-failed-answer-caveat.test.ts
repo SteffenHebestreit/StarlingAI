@@ -13,6 +13,17 @@ vi.mock("../audit/logger.js", () => ({
   logAudit: (type: string, data: Record<string, unknown>) => { audit.push({ type, data }); },
   subscribeToAudit: () => () => {},
 }));
+/** Whether the answer says the objection itself (agent/honest-answer-judge.ts saysItItself), and what it was asked with. */
+const judge = vi.hoisted(() => ({ says: "VERDICT: no" as string | Error, asked: [] as string[] }));
+vi.mock("../agent/routing-tier-provider.js", () => ({
+  resolveRoutingTierProvider: () => ({
+    complete: async (messages: Array<{ content?: unknown }>) => {
+      judge.asked.push(String(messages[1]!.content));
+      if (judge.says instanceof Error) throw judge.says;
+      return { content: judge.says };
+    },
+  }),
+}));
 
 const { runQaDeliveryLoop } = await import("../agent/qa-delivery-loop.js");
 const { prependQaFailedCaveat } = await import("../agent/citation-honesty.js");
@@ -22,6 +33,8 @@ const { AgentSession, resetSessionsForTests } = await import("../agent/session.j
 const { getConfig, resetConfigForTests } = await import("../config/loader.js");
 const { persistTurnPlan } = await import("../agent/turn-plan.js");
 const { warmTextLanguageDetector } = await import("../agent/text-language.js");
+const { runWithRequestContext } = await import("../runtime/request-context.js");
+const { Stage } = await import("../agent/stage.js");
 
 beforeAll(async () => { await warmTextLanguageDetector(); });
 
@@ -235,6 +248,7 @@ function turn(gate: Gate, options: { answer?: string; delegations?: number; cons
     finalizeUserFacingAssistantResponse: async (raw: string) => raw,
     forceSynthesis: async () => null,
     collectTurnArtifactAttachments: () => [],
+    elsewhere: { fileIsMissing: async (_answer: string, wantsFile: boolean) => wantsFile, nothingToBuildHere: async () => false },
     runQaDeliveryGate: async (_session: unknown, _provider: unknown, _signal: unknown, shipped: string) => ({
       answer: shipped, changed: false, rounds: 1, passed: gate.status === "pass", artifactProbeStatus: "not_requested" as const,
       artifactProbeCount: 0, escalated: false, unverified: false, ...gate,
@@ -271,7 +285,8 @@ const qaRow = () => audit.find((row) => row.type === "flow_verification_passed" 
 
 describe("the delivery gate on an answer its verdict failed", () => {
   afterEach(() => {
-    audit.length = 0;
+    audit.length = judge.asked.length = 0;
+    judge.says = "VERDICT: no";
     resetConfigForTests();
     resetSessionsForTests();
   });
@@ -297,6 +312,47 @@ describe("the delivery gate on an answer its verdict failed", () => {
     expect(audit.find((row) => row.type === "flow_verification_passed")).toBeDefined();
   });
 
+  // "Commands are switched off on that computer, so I could not look" went out under "check the affected statements before
+  // you rely on them": the verdict fails an answer whose work was not done, and this one had said so.
+  it("ships it as it is when the answer says itself what the check found", async () => {
+    enable();
+    judge.says = "VERDICT: yes";
+    const { session, ctx, guardrailEvents } = turn({ status: "fail", shippedFlaws: FLAWS });
+    await recordPlan(session.id, true);
+
+    expect(await applyTerminalResponseGuards(ctx as never)).toBe(ANSWER);
+
+    expect(judge.asked).toEqual([`Answer about to be sent:\n${ANSWER}\n\nThe reviewer's objection:\n${FLAWS}`]);
+    expect(guardrailEvents).toEqual([]);
+    expect(qaRow()).toMatchObject({ status: "fail", objectionAlreadySaid: true });
+    expect(qaRow()?.["failedAnswerCaveated"]).toBeUndefined();
+  });
+
+  it("reads what stands beside the answer on a stage as well", async () => {
+    enable();
+    const stage = new Stage();
+    stage.put({ kind: "table", title: "Offen geblieben", columns: ["Punkt", "Grund"], rows: [["Lieferzeit", "steht nicht im Angebot"]] } as never);
+    const { session, ctx } = turn({ status: "fail", shippedFlaws: FLAWS });
+    await recordPlan(session.id, true);
+
+    await runWithRequestContext({ agentName: "main", stage }, () => applyTerminalResponseGuards(ctx as never));
+
+    expect(judge.asked).toHaveLength(1);
+    expect(judge.asked[0]).toMatch(/Offen geblieben[\s\S]*steht nicht im Angebot[\s\S]*The reviewer's objection:/);
+  });
+
+  it.each([["says neither", "Hard to say."], ["does not answer", new Error("no connection")]])("says what the check found when the model %s", async (_, says) => {
+    enable();
+    judge.says = says;
+    const { session, ctx } = turn({ status: "fail", shippedFlaws: FLAWS });
+    await recordPlan(session.id, true);
+
+    expect(await applyTerminalResponseGuards(ctx as never)).toContain("**Prüfung nicht bestanden**");
+
+    expect(qaRow()).toMatchObject({ failedAnswerCaveated: true });
+    expect(qaRow()?.["objectionAlreadySaid"]).toBeUndefined();
+  });
+
   it("gives one caveat, not two, when the last check gave no verdict", async () => {
     enable();
     const { session, ctx } = turn({ status: "unverified", unverified: true, noVerdict: true, repairWithheld: true, shippedFlaws: FLAWS });
@@ -317,6 +373,9 @@ describe("the delivery gate on an answer its verdict failed", () => {
 
     expect(response).toContain("**Nicht alles geprüft**");
     expect(response).not.toContain("Prüfung nicht bestanden");
+    // Which says it: nothing is left to ask about.
+    expect(judge.asked).toEqual([]);
+    expect(judge.asked).toEqual([]);
     expect(qaRow()?.["failedAnswerCaveated"]).toBeUndefined();
   });
 
@@ -328,6 +387,7 @@ describe("the delivery gate on an answer its verdict failed", () => {
     const response = await applyTerminalResponseGuards(ctx as never);
 
     expect(response).not.toContain("Prüfung nicht bestanden");
+    expect(judge.asked).toEqual([]);
     expect(qaRow()).toMatchObject({ status: "pass" });
     expect(qaRow()?.["failedAnswerCaveated"]).toBeUndefined();
   });
