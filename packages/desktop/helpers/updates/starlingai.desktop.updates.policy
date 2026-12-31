@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Who may start the programs in /opt/StarlingAI/resources/updates as root. One action for each, by its path: polkit
+     on Ubuntu 22.04 does not tell one task of a program from another. "Active" is who sits at the computer. -->
+<policyconfig>
+  <vendor>StarlingAI</vendor>
+  <vendor_url>https://github.com/SteffenHebestreit/StarlingAI</vendor_url>
+  <icon_name>starlingai-desktop</icon_name>
+
+  <action id="starlingai.desktop.updates.refresh">
+    <description>Look for updates of the system</description>
+    <description xml:lang="de">Nach Updates des Systems suchen</description>
+    <message>StarlingAI wants to look for updates of the system</message>
+    <message xml:lang="de">StarlingAI möchte nach Updates des Systems suchen</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/StarlingAI/resources/updates/refresh</annotate>
+  </action>
+
+  <action id="starlingai.desktop.updates.install">
+    <description>Install updates of the system</description>
+    <description xml:lang="de">Updates des Systems einspielen</description>
+    <message>StarlingAI wants to install the updates of the system</message>
+    <message xml:lang="de">StarlingAI möchte die Updates des Systems einspielen</message>
+    <defaults><allow_any>auth_admin</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/StarlingAI/resources/updates/install</annotate>
+  </action>
+
+  <action id="starlingai.desktop.updates.install-allowed">
+    <description>Install updates of the system without the password, where it was allowed</description>
+    <description xml:lang="de">Updates des Systems ohne Passwort einspielen, wo es erlaubt wurde</description>
+    <message>StarlingAI wants to install the updates of the system</message>
+    <message xml:lang="de">StarlingAI möchte die Updates des Systems einspielen</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/StarlingAI/resources/updates/install-allowed</annotate>
+  </action>
+
+  <action id="starlingai.desktop.updates.allow">
+    <description>Let StarlingAI install updates of the system without the password</description>
+    <description xml:lang="de">StarlingAI erlauben, Updates des Systems ohne Passwort einzuspielen</description>
+    <message>StarlingAI wants to install updates of the system without the password from now on. You can take that back in its settings</message>
+    <message xml:lang="de">StarlingAI möchte Updates des Systems künftig ohne Passwort einspielen. Das lässt sich in seinen Einstellungen zurücknehmen</message>
+    <defaults><allow_any>auth_admin</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/StarlingAI/resources/updates/allow</annotate>
+  </action>
+
+  <action id="starlingai.desktop.updates.disallow">
+    <description>Have StarlingAI ask for the password again before it installs updates</description>
+    <description xml:lang="de">StarlingAI vor Updates wieder nach dem Passwort fragen lassen</description>
+    <message>StarlingAI will ask for the password again before it installs updates of the system</message>
+    <message xml:lang="de">StarlingAI fragt vor Updates des Systems wieder nach dem Passwort</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/StarlingAI/resources/updates/disallow</annotate>
+  </action>
+</policyconfig>

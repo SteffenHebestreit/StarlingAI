@@ -1,7 +1,7 @@
 // @ts-check
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import { WebSocketServer } from "ws";
 import { Link } from "../src/link.mjs";
 
@@ -45,7 +45,7 @@ describe("the connection to the gateway", () => {
     const { port } = /** @type {import("node:net").AddressInfo} */ (http.address());
     link = new Link({
       address: `http://127.0.0.1:${port}`, key: "the-key", wait: (attempt) => { waits.push(attempt); return 30; },
-      introduce: () => ({ appVersion: "1.0.0", abilities: { screen: true, input: false, commands: false }, stopped }),
+      introduce: () => ({ appVersion: "1.0.0", abilities: { screen: true, input: false, commands: false, updates: "ask" }, stopped }),
       handle: (method, params, signal) => handle(method, params, signal),
     });
     link.on("state", (state) => states.push(state));
@@ -53,7 +53,6 @@ describe("the connection to the gateway", () => {
   });
 
   afterEach(() => {
-    mock.timers.reset();
     link.stop();
     for (const ws of connections) ws.terminate();
     http.close();
@@ -67,7 +66,7 @@ describe("the connection to the gateway", () => {
   it("shows its key, introduces itself, answers, and says why not", async () => {
     await online();
     assert.deepEqual(keys, ["/ws/computer Bearer the-key"]);
-    assert.deepEqual(heard, [{ type: "hello", protocol: 1, appVersion: "1.0.0", abilities: { screen: true, input: false, commands: false }, stopped: false }]);
+    assert.deepEqual(heard, [{ type: "hello", protocol: 1, appVersion: "1.0.0", abilities: { screen: true, input: false, commands: false, updates: "ask" }, stopped: false }]);
     say({ type: "request", id: "1", method: "computer.windows", params: { sessionId: "s" } });
     assert.deepEqual(await answer(), { type: "response", id: "1", ok: true, result: { method: "computer.windows", params: { sessionId: "s" } } });
     heard.length = 0;
@@ -167,15 +166,13 @@ describe("the connection to the gateway", () => {
   });
 
   it("gives up a connection that has gone silent", async () => {
+    link.silenceMs = 300;
     await online();
-    mock.timers.enable({ apis: ["setTimeout"] });
-    connections[0].ping();
-    for (let n = 0; n < 200; n += 1) await new Promise((resolve) => setImmediate(resolve));
-    mock.timers.tick(64_000);
-    assert.equal(link.state, "online");
-    mock.timers.tick(2_000);
-    mock.timers.reset();
-    // Its next attempt waits on a clock that was only for this test.
+    for (let n = 0; n < 10; n += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      connections[0].ping();
+    }
+    assert.equal(lost, 0, "a ping is enough to stay");
     await until(() => lost === 1, "the end");
   });
 

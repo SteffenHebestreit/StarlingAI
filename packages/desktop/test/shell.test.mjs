@@ -73,8 +73,8 @@ describe("where a page may lead", () => {
 describe("linking", () => {
   let count = 0;
   const sealer = { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => "" };
-  /** @param {{ answers?: Record<string, () => Response | Promise<Response>>, yes?: boolean, linked?: boolean, chosen?: string, stays?: boolean }} [about] stays: something on the page there was is not saved */
-  function linking({ answers = {}, yes = true, linked = false, chosen, stays = false } = {}) {
+  /** @param {{ answers?: Record<string, () => Response | Promise<Response>>, yes?: boolean, linked?: boolean, chosen?: string, stays?: boolean, updates?: boolean }} [about] stays: something on the page there was is not saved */
+  function linking({ answers = {}, yes = true, linked = false, chosen, stays = false, updates = false } = {}) {
     const settings = new Settings(join(folder, `settings-${count += 1}.json`), sealer);
     if (chosen) settings.update({ gateway: chosen });
     /** @type {{ url: string, init: RequestInit }[]} */ const asked = [];
@@ -87,7 +87,7 @@ describe("linking", () => {
     });
     const disconnect = () => void asked.push({ url: "disconnected", init: {} });
     const leave = async () => { asked.push({ url: "left", init: {} }); return !stays; };
-    const it = new Linking({ settings, request, platform: "linux", say: textsIn("en"), linked: () => linked, disconnect, leave, confirm: async (question) => { questions.push(question); return yes; } });
+    const it = new Linking({ settings, request, platform: "linux", updates, say: textsIn("en"), linked: () => linked, disconnect, leave, confirm: async (question) => { questions.push(question); return yes; } });
     return { it, settings, asked, questions };
   }
   /** @param {unknown} body @param {number} [status] */
@@ -216,11 +216,11 @@ describe("linking", () => {
     }
   });
 
-  it("begins with commands switched off, whatever was allowed before", async () => {
+  it("begins with commands switched off and updates asked about, whatever was allowed before", async () => {
     const w = linking({ chosen: gateway, answers: { [`POST ${gateway}/api/computers/link`]: json({ id: "c1", name: "Laptop", key: "secret" }) } });
-    w.settings.update({ abilities: { screen: false, input: true, commands: true }, stopped: true });
+    w.settings.update({ abilities: { screen: false, input: true, commands: true, updates: true, updatesUnasked: true }, stopped: true });
     await w.it.link({ code: "ABCD", name: "Laptop" });
-    assert.deepEqual(w.settings.values.abilities, { screen: true, input: true, commands: false });
+    assert.deepEqual(w.settings.values.abilities, { screen: true, input: true, commands: false, updates: true, updatesUnasked: false });
     assert.equal(w.settings.values.stopped, false);
   });
 
@@ -240,6 +240,10 @@ describe("linking", () => {
     assert.equal((await w.it.link({ code: "ABCD", name: "Laptop", asked: true })).ok, false);
     assert.equal(w.asked.length, 0, "nothing was sent before the yes");
     assert.match(w.questions[0].detail, /starling\.example\.org/);
+    assert.doesNotMatch(w.questions[0].detail, /updates/);
+    const withUpdates = linking({ chosen: gateway, yes: false, updates: true });
+    await withUpdates.it.link({ code: "ABCD", name: "Laptop", asked: true });
+    assert.match(withUpdates.questions[0].detail, /updates of the system.*password/s);
   });
 
   it("says why not", async () => {

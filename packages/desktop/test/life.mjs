@@ -20,7 +20,8 @@ export const GATEWAY = "https://starling.example.org";
  * @property {(question: { message: string }, over: string) => boolean | Promise<boolean>} answers the person, to a question of the app's own on top of that window
  * @property {{ signedIn: boolean, unread?: number }} figure what the figure's page says once it is there
  * @property {(contents: any, url: string) => void} page
- * @property {(program: string, args: string[]) => string | Promise<string>} program
+ * @property {(program: string, args: string[]) => string | Promise<string>} program what one prints. It throws where one fails, with its exit code as `code`
+ * @property {Record<string, string>} files of the system, as src/updates.mjs finds them
  * @property {string[]} did what happened, in this order
  * @property {Window[]} windows
  * @property {Window} [focused]
@@ -45,7 +46,8 @@ const SOURCE = new URL("../src/", import.meta.url).href;
 registerHooks({
   resolve(specifier, context, next) {
     const life = context.parentURL?.startsWith(SOURCE) ? new URL(context.parentURL).search : "";
-    if (life && ["electron", "node:child_process"].includes(specifier)) return { url: STANDIN + life, format: "module", shortCircuit: true };
+    const ofTheSystem = ["electron", "node:child_process"].includes(specifier) || (specifier === "node:fs" && context.parentURL?.includes("/updates.mjs"));
+    if (life && ofTheSystem) return { url: STANDIN + life, format: "module", shortCircuit: true };
     const found = next(specifier, context);
     return life && found.url.startsWith(SOURCE) ? { ...found, url: found.url + life } : found;
   },
@@ -76,7 +78,7 @@ export async function start({ settings = { gateway: GATEWAY }, args = [], platfo
   writeFileSync(join(folder, "settings.json"), typeof settings === "string" ? settings : JSON.stringify(settings));
   /** @type {World} */
   const world = {
-    folder, packaged: true, first: true, ready: Promise.resolve(), network: () => ({ status: 200 }), answers: () => false, figure: { signedIn: true }, program: () => "",
+    folder, packaged: true, first: true, ready: Promise.resolve(), network: () => ({ status: 200 }), answers: () => false, figure: { signedIn: true }, program: () => "", files: {},
     did: [], windows: [], notices: [], started: [], handlers: new Map(), keys: new Map(),
     page: (contents, url) => { if (contents.window.kind === "figure" && url.endsWith("/companion")) void says(contents, "companion", "tell", world.figure); },
     ...more,
@@ -107,6 +109,12 @@ export async function start({ settings = { gateway: GATEWAY }, args = [], platfo
       await settled();
     },
   });
+}
+
+/** The apps of a test end with it: one that lives on clears its clocks among those of the next test, where another one is in their place. */
+export async function end() {
+  for (const { app, ended } of worlds.values()) if (ended === undefined) app?.emit("before-quit", { preventDefault() {} });
+  await settled();
 }
 
 /** As it was before the app. */

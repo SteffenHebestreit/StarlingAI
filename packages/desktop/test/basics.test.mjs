@@ -125,11 +125,12 @@ describe("what the app remembers", () => {
 
   it("starts with commands off, and with nothing on that is not plainly on in the file", () => {
     const file = join(dir, "settings.json");
-    assert.deepEqual(new Settings(file, sealer()).values, { abilities: { screen: true, input: true, commands: false }, stopped: false });
+    assert.deepEqual(new Settings(file, sealer()).values, { abilities: { screen: true, input: true, commands: false, updates: true, updatesUnasked: false }, stopped: false });
+    // Nor what a version before this one did not know of.
     writeFileSync(file, JSON.stringify({ abilities: { screen: "yes", input: 1, commands: "true" } }));
-    assert.deepEqual(new Settings(file, sealer()).values.abilities, { screen: false, input: false, commands: false });
+    assert.deepEqual(new Settings(file, sealer()).values.abilities, { screen: false, input: false, commands: false, updates: false, updatesUnasked: false });
     writeFileSync(file, "{ cut off");
-    assert.deepEqual(new Settings(file, sealer()).values.abilities, { screen: true, input: true, commands: false });
+    assert.deepEqual(new Settings(file, sealer()).values.abilities, { screen: true, input: true, commands: false, updates: true, updatesUnasked: false });
   });
 
   it("asks for the gateway anew when what the file has for it is no address", () => {
@@ -187,7 +188,7 @@ describe("what the app remembers", () => {
     const file = join(dir, "settings.json");
     const settings = new Settings(file, sealer());
     settings.link({ gateway: "https://example.org", id: "pc-1", name: "Laptop", key: "k" });
-    settings.update({ abilities: { screen: true, input: true, commands: true }, wakeWord: true });
+    settings.update({ abilities: { screen: true, input: true, commands: true, updates: true, updatesUnasked: true }, wakeWord: true });
     /** @type {boolean[]} */ const told = [];
     settings.onSaved = () => told.push(settings.saved);
     mock.method(console, "error", () => undefined);
@@ -197,7 +198,7 @@ describe("what the app remembers", () => {
     assert.deepEqual(told, [false]);
     const next = new Settings(file, sealer());
     assert.equal(next.values.stopped, true);
-    assert.deepEqual(next.values.abilities, { screen: false, input: false, commands: false });
+    assert.deepEqual(next.values.abilities, { screen: false, input: false, commands: false, updates: false, updatesUnasked: false });
     assert.equal(next.values.wakeWord, false, "nor is the microphone open");
     assert.equal(next.key(), "k");
     rmdirSync(`${file}.tmp`);

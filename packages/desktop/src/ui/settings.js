@@ -77,6 +77,12 @@ function show(state) {
   field("input").checked = state.abilities.input && state.abilities.screen;
   field("input").disabled = !state.abilities.screen;
   field("commands").checked = state.abilities.commands;
+  const { updateMode } = state;
+  el("updates-row").hidden = updateMode === "unsupported";
+  field("updates").checked = state.abilities.updates;
+  el("updatesUnasked-row").hidden = updateMode !== "ask" && updateMode !== "unasked";
+  field("updatesUnasked").checked = updateMode === "unasked";
+  el("updates-look-only").hidden = updateMode !== "look";
   say("problem", state.problem);
   el("stop-key").hidden = !state.stopKey;
   el("no-stop-key").hidden = state.stopKey;
@@ -170,9 +176,17 @@ el("unlink").addEventListener("click", async () => {
   const outcome = await own.do("unlink");
   if (outcome.done) say("notice", outcome.told ? undefined : shown?.texts.unlinkedOnlyHere);
 });
-for (const ability of ["screen", "input", "commands"]) {
+for (const ability of ["screen", "input", "commands", "updates"]) {
   field(ability).addEventListener("change", () => own.do("ability", { ability, on: field(ability).checked }));
 }
+field("updatesUnasked").addEventListener("change", async () => {
+  // The system asks for the password now, which takes as long as it takes.
+  field("updatesUnasked").disabled = true;
+  const outcome = await own.do("updatesUnasked", field("updatesUnasked").checked);
+  field("updatesUnasked").disabled = false;
+  say("updates-error", outcome.error);
+  if (shown) show(shown);
+});
 field("display").addEventListener("change", () => own.do("display", Number(field("display").value)));
 for (const each of ["companion", "quiet", "autostart"]) field(each).addEventListener("change", () => own.do(each, field(each).checked));
 field("wake-word").addEventListener("change", () => own.do("wakeWord", field("wake-word").checked));

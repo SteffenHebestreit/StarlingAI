@@ -1,0 +1,9 @@
+#!/usr/bin/python3 -IB
+"""Installs the plan it is given, if it is still the one. polkit asks for the password every time."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import updates
+
+updates.main("install", *sys.argv[1:2])

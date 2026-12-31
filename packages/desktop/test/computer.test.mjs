@@ -1,6 +1,6 @@
 // @ts-check
 import assert from "node:assert/strict";
-import { beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { GOES_ON } from "../src/commands.mjs";
 import { Computer } from "../src/computer.mjs";
 
@@ -23,7 +23,13 @@ function world() {
     /** Between two steps of one action, by their names: room, picture, ready, look, up. @type {(when: string) => void} */ between: () => {},
     /** @type {(request: any) => Promise<any>} */ run: async () => ({ exitCode: 0, stdout: "42", stderr: "", truncated: false, timedOut: false }),
   };
-  const values = { abilities: { screen: true, input: true, commands: true }, stopped: false };
+  const values = { abilities: { screen: true, input: true, commands: true, updates: true, updatesUnasked: false }, stopped: false };
+  const system = {
+    possible: true, installs: true, allowed: false,
+    /** @type {any} */ last: undefined,
+    look: async () => ({ plan: "p1", packages: [] }),
+    /** @type {(plan: string, how: { unasked: boolean, signal?: AbortSignal }) => Promise<any>} */ install: async () => ({ started: true, total: 2 }),
+  };
   const settings = /** @type {any} */ ({ values, update: (/** @type {any} */ change) => Object.assign(values, change) });
   const computer = new Computer({
     settings,
@@ -52,6 +58,7 @@ function world() {
     },
     clipboard: { readText: () => "copied", writeText: (text) => void did.push(`clipboard ${text}`) },
     runCommand: (request) => at.run(request),
+    updates: /** @type {any} */ (system),
     log: { add: (what, detail, folder) => log.push(folder === undefined ? [what, detail] : [what, detail, folder]) },
     own: () => ({ ownPids: new Set([77]), ownTitles: ["StarlingAI"] }),
     makeRoom: async () => at.between("room"),
@@ -59,7 +66,7 @@ function world() {
   const never = new AbortController().signal;
   const ask = (/** @type {string} */ method, /** @type {any} */ params = {}, signal = never) => /** @type {Promise<any>} */ (computer.handle(method, { sessionId: "s", ...params }, signal));
   const act = (/** @type {any} */ action, signal = never) => ask("computer.action", { action }, signal);
-  return { computer, values, at, did, log, ask, act };
+  return { computer, values, system, at, did, log, ask, act };
 }
 
 /** @type {ReturnType<typeof world>} */
@@ -67,8 +74,9 @@ let w;
 beforeEach(() => { w = world(); });
 
 describe("the switches of the person at this computer", () => {
-  it("off means no, for each of the three, and says who can change it", async () => {
-    w.values.abilities = { screen: false, input: false, commands: false };
+  it("off means no, for each of them, and says who can change it", async () => {
+    w.values.abilities = { screen: false, input: false, commands: false, updates: false, updatesUnasked: true };
+    for (const each of ["updates.check", "updates.install", "computer.restart"]) await assert.rejects(w.ask(each), /Updates are switched off.*Only the person there/);
     await assert.rejects(w.ask("session.start"), /screen is switched off.*Only the person there/);
     await assert.rejects(w.ask("command.run", { command: "ls" }), /Commands are switched off.*Only the person there/);
     w.values.abilities.screen = true;
@@ -452,5 +460,129 @@ describe("commands", () => {
 
   it("an unknown request says that the app is too old", async () => {
     await assert.rejects(w.ask("system.update"), /has to be updated/);
+  });
+});
+
+describe("updates of the system", () => {
+  const run = { state: "running", plan: "p1", startedAt: "2026-01-01T00:00:00Z", total: 2, percent: 40 };
+
+  it("tells the gateway what may be done about them", () => {
+    const told = () => w.computer.abilities.updates;
+    assert.deepEqual(w.computer.abilities, { screen: true, input: true, commands: true, updates: "ask" });
+    // Both have to say yes: the switch here, and the system.
+    w.values.abilities.updatesUnasked = true;
+    assert.equal(told(), "ask");
+    w.system.allowed = true;
+    assert.equal(told(), "unasked");
+    w.values.abilities.updatesUnasked = false;
+    assert.equal(told(), "ask");
+    w.system.installs = false;
+    assert.equal(told(), "look");
+    w.values.abilities.updates = false;
+    assert.equal(told(), "off");
+    w.system.possible = false;
+    assert.equal(told(), "unsupported");
+  });
+
+  it("are looked for, and while some are being installed it says that instead", async () => {
+    assert.deepEqual(await w.ask("updates.check"), { found: { plan: "p1", packages: [] } });
+    const before = { ...run, state: "done" };
+    w.system.last = before;
+    assert.deepEqual(await w.ask("updates.check"), { found: { plan: "p1", packages: [] }, last: before });
+    w.system.last = run;
+    w.system.look = async () => assert.fail("what is there to install changes by the second");
+    assert.deepEqual(await w.ask("updates.check"), { last: run });
+    assert.deepEqual(w.log, [["updates-looked", undefined], ["updates-looked", undefined]]);
+  });
+
+  it("are installed with the password, or without where both allow it", async () => {
+    /** @type {any[]} */ const asked = [];
+    w.system.install = async (plan, { unasked }) => { asked.push([plan, unasked]); return { started: true, total: 2 }; };
+    assert.deepEqual(await w.ask("updates.install", { plan: "p1" }), { started: true, total: 2 });
+    w.values.abilities.updatesUnasked = true;
+    w.system.allowed = true;
+    await w.ask("updates.install", { plan: "p2" });
+    assert.deepEqual(asked, [["p1", false], ["p2", true]]);
+    assert.deepEqual(w.log.slice(0, 2), [["updates-asked", undefined], ["updates-started", "2"]]);
+    w.system.installs = false;
+    await assert.rejects(w.ask("updates.install", { plan: "p1" }), /only look.*\.deb/);
+  });
+
+  it("whose list has changed, or that got no password, are not said to have begun", async () => {
+    w.system.install = async () => ({ started: false, changed: true });
+    assert.deepEqual(await w.ask("updates.install", { plan: "old" }), { started: false, changed: true });
+    assert.deepEqual(w.log, [["updates-asked", undefined]]);
+    w.system.install = async () => ({ started: false, password: "closed" });
+    assert.deepEqual(await w.ask("updates.install", { plan: "p1" }), { started: false, password: "closed" });
+    assert.deepEqual(w.log.at(-1), ["updates-without-password", undefined]);
+  });
+
+  it("wait for the password once at a time, and no longer than the gateway, the connection and the switch say", async () => {
+    w.system.install = (_, { signal }) => new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("Given up."))));
+    const ends = {
+      "the request": (/** @type {AbortController} */ request) => request.abort(),
+      "the connection": () => w.computer.endAll(),
+      "stop": () => w.computer.stop(),
+      "the switch": () => { w.values.abilities.updates = false; w.computer.abilitiesChanged(); },
+    };
+    for (const [name, end] of Object.entries(ends)) {
+      w.values.stopped = false;
+      w.values.abilities.updates = true;
+      const request = new AbortController();
+      const waiting = assert.rejects(w.ask("updates.install", { plan: "p1" }, request.signal), /Given up/, name);
+      await assert.rejects(w.ask("updates.install", { plan: "p1" }), /asking for the password already/);
+      end(request);
+      await waiting;
+    }
+    assert.deepEqual(w.log.at(-1), ["updates-not-started", "Given up."]);
+  });
+
+  it("go on after a stop, and how they went is told all the same", async () => {
+    w.system.last = run;
+    assert.deepEqual(w.computer.activity.updating, run);
+    w.computer.stop();
+    assert.deepEqual(await w.ask("updates.state"), { last: run });
+    await assert.rejects(w.ask("updates.check"), /pressed stop/);
+    await assert.rejects(w.ask("updates.install", { plan: "p1" }), /pressed stop/);
+  });
+});
+
+describe("a restart", () => {
+  /** @type {string[]} */ let restarted;
+  beforeEach(() => {
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000 });
+    restarted = [];
+    w.computer.on("restart", () => restarted.push("now"));
+  });
+  afterEach(() => mock.timers.reset());
+
+  it("comes after a minute that is on the bar, however often it is asked for", async () => {
+    assert.deepEqual(await w.ask("computer.restart"), { inSeconds: 60 });
+    mock.timers.tick(20_000);
+    assert.deepEqual(await w.ask("computer.restart"), { inSeconds: 40 });
+    assert.equal(w.computer.activity.restartsAt, 61_000);
+    mock.timers.tick(39_999);
+    assert.deepEqual(restarted, []);
+    mock.timers.tick(1);
+    assert.deepEqual(restarted, ["now"]);
+    assert.equal(w.computer.activity.restartsAt, undefined);
+    assert.deepEqual(w.log.map(([what]) => what), ["restart-asked", "restart"]);
+  });
+
+  it("does not come when somebody says stop, nor when the connection is gone", async () => {
+    for (const end of [() => w.computer.stop(), () => w.computer.endAll()]) {
+      w.values.stopped = false;
+      await w.ask("computer.restart");
+      end();
+      assert.equal(w.computer.activity.restartsAt, undefined);
+      mock.timers.tick(120_000);
+    }
+    assert.deepEqual(restarted, []);
+    assert.deepEqual(w.log.at(-1), ["restart-stopped", undefined]);
+  });
+
+  it("waits for updates that are being installed", async () => {
+    w.system.last = { state: "running" };
+    await assert.rejects(w.ask("computer.restart"), /being installed/);
   });
 });

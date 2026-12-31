@@ -22,6 +22,7 @@ extraResources:
     to: licenses/wake-word-detection
     filter: [LICENSE, LICENSE-APACHE, NOTICE]
 electronLanguages: [de, en-US, en-GB]
+afterPack: build/after-pack.mjs
 # The program is this app and nothing else: no Node to run scripts with, no debugger to attach at the start.
 electronFuses:
   runAsNode: false
@@ -39,6 +40,7 @@ win:
   extraResources:
     - from: helpers
       to: helpers
+      filter: ["*.ps1"]
 nsis:
   # For the person who installs it, without administrator rights.
   oneClick: true
@@ -59,11 +61,18 @@ linux:
   artifactName: StarlingAI-${version}-${arch}.${ext}
   # The window belongs to the entry in the menu (desktopName in package.json).
   syncDesktopName: true
+  extraResources:
+    - from: helpers/updates
+      to: updates
 toolsets:
   # The usual AppImage starts only where libfuse2 is installed, which Ubuntu no longer brings since 22.04.
   appimage: 1.0.3
 deb:
   packageName: starlingai-desktop
-  # xdotool and x11-utils: mouse, keyboard and windows.
+  # xdotool and x11-utils: mouse, keyboard and windows. pkexec and python3: updates of the system.
   # The sound library with a version: from 24.04 on another package calls itself libasound2 as well, and with that one the app does not start.
-  depends: [libgtk-3-0, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0, libuuid1, libsecret-1-0, libasound2 (>= 1.0.17), xdotool, x11-utils]
+  depends: [libgtk-3-0, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0, libuuid1, libsecret-1-0, libasound2 (>= 1.0.17), xdotool, x11-utils, pkexec, python3]
+  fpm:
+    - --before-remove=build/before-remove.sh
+    # What tells polkit who may start the programs in resources/updates as root.
+    - dist/linux-unpacked/resources/updates/starlingai.desktop.updates.policy=/usr/share/polkit-1/actions/starlingai.desktop.updates.policy

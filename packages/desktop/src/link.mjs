@@ -43,12 +43,13 @@ export class Link extends EventEmitter {
    * @param {object} options
    * @param {string} options.address the gateway's origin
    * @param {string} options.key
-   * @param {() => { appVersion: string, abilities: import("./settings.mjs").Abilities, stopped: boolean, stoppedAt?: number }} options.introduce
+   * @param {() => { appVersion: string, system?: string, abilities: import("./computer.mjs").Computer["abilities"], stopped: boolean, stoppedAt?: number }} options.introduce
    * @param {Handler} options.handle
    * @param {string[]} [options.ca] certificates to trust, the system's own among them
    * @param {(attempt: number) => number} [options.wait] how long before the next attempt
+   * @param {number} [options.silenceMs]
    */
-  constructor({ address, key, introduce, handle, ca, wait = defaultWait }) {
+  constructor({ address, key, introduce, handle, ca, wait = defaultWait, silenceMs = SILENCE_MS }) {
     super();
     this.address = address;
     this.key = key;
@@ -56,6 +57,7 @@ export class Link extends EventEmitter {
     this.handle = handle;
     this.ca = ca;
     this.wait = wait;
+    this.silenceMs = silenceMs;
     /** @type {LinkState} */
     this.state = "off";
   }
@@ -93,6 +95,11 @@ export class Link extends EventEmitter {
 
   sayStopped() {
     this.#send({ type: "stopped" });
+  }
+
+  /** Updates that were being installed are through. How it went the gateway asks for itself, also when it was away meanwhile. */
+  sayUpdated() {
+    this.#send({ type: "updated" });
   }
 
   #connect() {
@@ -163,7 +170,7 @@ export class Link extends EventEmitter {
   /** @param {WebSocket} socket */
   #heard(socket) {
     clearTimeout(this.#silence);
-    this.#silence = setTimeout(() => socket.terminate(), SILENCE_MS);
+    this.#silence = setTimeout(() => socket.terminate(), this.silenceMs);
   }
 
   /** @param {WebSocket} socket @param {string} raw */

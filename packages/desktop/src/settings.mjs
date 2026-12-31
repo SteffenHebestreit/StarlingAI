@@ -8,7 +8,7 @@ import { dirname } from "node:path";
 import { originOf } from "./navigation.mjs";
 
 /**
- * @typedef {{ screen: boolean, input: boolean, commands: boolean }} Abilities
+ * @typedef {{ screen: boolean, input: boolean, commands: boolean, updates: boolean, updatesUnasked: boolean }} Abilities updates: of the system, with its password. updatesUnasked: without
  * @typedef {object} Values
  * @property {string} [gateway] the gateway's address, an origin
  * @property {{ id: string, name: string, owner?: string }} [computer] this computer as it is linked there. owner: whose assistant uses it
@@ -32,9 +32,12 @@ import { originOf } from "./navigation.mjs";
  * @property {(sealed: Buffer) => string} decryptString
  */
 
-/** Commands are off until somebody here switches them on: they can do more than one sees on the screen.
+/** Commands are off until somebody here switches them on: they can do more than one sees on the screen. Updates are
+ *  on: nothing is installed before the list was seen in the chat and the password typed here.
  *  @type {Readonly<Abilities>} */
-export const FIRST_ABILITIES = Object.freeze({ screen: true, input: true, commands: false });
+export const FIRST_ABILITIES = Object.freeze({ screen: true, input: true, commands: false, updates: true, updatesUnasked: false });
+/** @type {Readonly<Abilities>} */
+const NO_ABILITIES = Object.freeze({ screen: false, input: false, commands: false, updates: false, updatesUnasked: false });
 
 /** A virus scanner or a backup may hold the file for a moment. */
 const READ_AGAIN_MS = 100;
@@ -89,14 +92,12 @@ export class Settings {
     const gateway = originOf(stored.gateway);
     if (gateway) stored.gateway = gateway;
     else for (const each of /** @type {const} */ (["gateway", "computer", "key"])) delete stored[each];
-    if (existsSync(this.behind)) return { ...stored, abilities: { screen: false, input: false, commands: false }, stopped: true, wakeWord: false };
+    if (existsSync(this.behind)) return { ...stored, abilities: { ...NO_ABILITIES }, stopped: true, wakeWord: false };
     const { abilities } = stored;
     return {
       ...stored,
-      // Only a plain true switches something on.
-      abilities: abilities
-        ? { screen: abilities.screen === true, input: abilities.input === true, commands: abilities.commands === true }
-        : { ...FIRST_ABILITIES },
+      // Only a plain true switches something on: what an older version did not know of yet is off as well.
+      abilities: abilities ? /** @type {Abilities} */ (Object.fromEntries(Object.keys(NO_ABILITIES).map((each) => [each, abilities[/** @type {keyof Abilities} */ (each)] === true]))) : { ...FIRST_ABILITIES },
       stopped: stored.stopped === true,
     };
   }

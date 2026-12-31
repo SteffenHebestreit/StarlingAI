@@ -8,6 +8,7 @@
  * window. A page of the gateway can ask for something through preload-page.cjs, and gets no further.
  */
 import { app, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, screen, session, shell, Tray } from "electron";
+import { execFile } from "node:child_process";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,7 +35,9 @@ import { DisplayScreen } from "./screen.mjs";
 import { Settings } from "./settings.mjs";
 import { SignInNotice } from "./signin.mjs";
 import { StopKey } from "./stopkey.mjs";
+import { systemName } from "./system.mjs";
 import { ALL_TEXTS, languageOf, settingsTexts, textsIn } from "./texts.mjs";
+import { Updates } from "./updates.mjs";
 import { refusalOf, SENSITIVITY, WakeWord, wordOf } from "./wakeword.mjs";
 import { figureHere, onWayland, unusedFor, X11_ARGUMENT } from "./wayland.mjs";
 import { Bar, CompanionWindow, guardSession, MainWindow, SettingsWindow } from "./windows.mjs";
@@ -53,6 +56,7 @@ import { Bar, CompanionWindow, guardSession, MainWindow, SettingsWindow } from "
  * @property {import("./link.mjs").LinkState | "keyLost"} link
  * @property {boolean} stopped
  * @property {import("./settings.mjs").Abilities} abilities
+ * @property {Computer["updateMode"]} updateMode
  * @property {string} [problem] what does not work here: the screen, or saving
  * @property {boolean} stopKey whether the stop key can be had here
  * @property {{ id: number, label: string }[]} displays
@@ -129,6 +133,7 @@ function start({ settings, log, treatedAsSecure }) {
     ? new WindowsInput(join(app.isPackaged ? process.resourcesPath : join(here, ".."), "helpers", "input-windows.ps1"))
     : new LinuxInput();
   const display = new DisplayScreen(() => settings.values.displayId);
+  const updates = new Updates({ own: app.isPackaged ? join(process.resourcesPath, "updates") : join(here, "..", "helpers", "updates") });
 
   /** @type {Link | null} */ let link = null;
   let quitting = false;
@@ -154,9 +159,11 @@ function start({ settings, log, treatedAsSecure }) {
   const companionOn = () => settings.values.companion !== false && figure === "possible";
   /** And there is a gateway it comes from. */
   const figureOn = () => companionOn() && settings.values.gateway !== undefined;
+  /** What is new at the gateway is brought by the figure. */
+  const figureTells = () => companionOn() && companion.signedIn === true;
   guardSession(gatewaySession, {
     gateway: () => settings.values.gateway,
-    figureTells: () => companionOn() && companion.signedIn === true,
+    figureTells,
     inSight: (contents) => !lockedScreen.now && (!companionWindow.shows(contents) || companion.inSight),
   });
 
@@ -269,23 +276,26 @@ function start({ settings, log, treatedAsSecure }) {
   // ── This computer ──────────────────────────────────────────────────────────
 
   const computer = new Computer({
-    settings, screen: display, input, runCommand, log, clipboard: { readText: () => clipboard.readText(), writeText: (text) => clipboard.writeText(text) },
+    settings, screen: display, input, runCommand, updates, log, clipboard: { readText: () => clipboard.readText(), writeText: (text) => clipboard.writeText(text) },
     makeRoom: async () => { await Promise.all([companion.makeRoom(), aside.makeRoom()]); },
     own: () => ({ ownPids: new Set([process.pid, ...app.getAppMetrics().map(({ pid }) => pid)]), ownTitles: ["StarlingAI", settings.values.product ?? ""] }),
   });
-  /** What is done here just now; nothing, after a stop. */
+  /** What is done here just now, in words; nothing, after a stop. */
   const doneHere = () => {
-    const { onScreen, commands } = computer.activity;
-    return settings.values.stopped || (!onScreen && commands.length === 0) ? undefined : { command: commands.at(-1)?.split("\n")[0] };
+    const { onScreen, commands, updating, restartsAt } = computer.activity;
+    if (settings.values.stopped) return undefined;
+    if (restartsAt !== undefined) return say("barRestart", { seconds: String(Math.max(0, Math.ceil((restartsAt - Date.now()) / 1000))) });
+    if (commands.length > 0) return `${say("barCommand")}: ${commands.at(-1)?.split("\n")[0]}`;
+    if (onScreen) return say("barScreen");
+    return updating && `${say("barUpdates")}${updating.percent ? ` (${updating.percent} %)` : ""}`;
   };
+  /** @type {NodeJS.Timeout | undefined} */ let counting;
   function tellBar() {
-    const done = doneHere();
-    if (!done) return;
-    bar.show({
-      language, what: done.command === undefined ? say("barScreen") : `${say("barCommand")}: ${done.command}`,
-      listens: companion.listensUnseen ? say("barListens") : "",
-      stop: stopKey.had ? say("barStopKey") : say("barStop"),
-    });
+    const what = doneHere();
+    clearTimeout(counting);
+    if (!what) return;
+    bar.show({ language, what, listens: companion.listensUnseen ? say("barListens") : "", stop: stopKey.had ? say("barStopKey") : say("barStop") });
+    if (computer.activity.restartsAt !== undefined) counting = setTimeout(tellBar, 1_000);
   }
   computer.on("activity", () => {
     if (!computer.activity.onScreen) {
@@ -305,7 +315,27 @@ function start({ settings, log, treatedAsSecure }) {
     refresh();
   });
 
+  computer.on("restart", () => {
+    const [program, args] = /** @type {[string, string[]]} */ (process.platform === "win32" ? ["shutdown", ["/r", "/t", "0"]] : ["systemctl", ["reboot"]]);
+    execFile(program, args, (error, _, told) => {
+      if (error) notices.show({ message: say("restartFailed", { detail: told.trim() || error.message }) });
+    });
+    computer.emit("activity");
+  });
+
+  updates.on("progress", tellBar);
+  updates.on("ended", (run) => {
+    const { state, total, failed = [], restart, detail } = /** @type {import("./updates.mjs").Run} */ (run);
+    log.add("updates-ended", [state, failed.join(" "), detail].filter(Boolean).join(": "));
+    const how = state === "done" ? say("updatesDone", { count: String(total) }) : say(state === "interrupted" ? "updatesCutOff" : "updatesFailed");
+    // The gateway writes it into the chat, and the figure brings that. Once is enough.
+    if (link?.state !== "online" || !figureTells()) notices.show({ id: "updates", message: restart?.needed ? `${how} ${say("updatesRestart")}` : how });
+    link?.sayUpdated();
+    computer.emit("activity");
+  });
+
   function stopAll() {
+    if (updates.last?.state === "running") notices.show({ id: "updates", message: say("updatesGoOn") });
     computer.stop();
     // How to go on is in there.
     settingsWindow.open({ inactive: true });
@@ -320,7 +350,7 @@ function start({ settings, log, treatedAsSecure }) {
     if (gateway && linked && key) {
       link = new Link({
         address: gateway, key,
-        introduce: () => ({ appVersion: app.getVersion(), abilities: settings.values.abilities, stopped: settings.values.stopped, stoppedAt: settings.values.stoppedAt }),
+        introduce: () => ({ appVersion: app.getVersion(), system: systemName(), abilities: computer.abilities, stopped: settings.values.stopped, stoppedAt: settings.values.stoppedAt }),
         handle: (method, params, signal) => computer.handle(method, params, signal),
       });
       link.on("state", (now) => {
@@ -335,7 +365,7 @@ function start({ settings, log, treatedAsSecure }) {
 
   const linking = new Linking({
     settings, request: fetch, say, linked: isLinked,
-    platform: process.platform === "win32" ? "windows" : process.platform === "darwin" ? "mac" : "linux",
+    platform: process.platform === "win32" ? "windows" : process.platform === "darwin" ? "mac" : "linux", updates: updates.possible,
     confirm: ({ about, ...what }) => mainWindow.confirm(what, (about === "page" ? mainWindow : settingsWindow).window),
     disconnect: () => {
       link?.stop();
@@ -348,6 +378,8 @@ function start({ settings, log, treatedAsSecure }) {
   async function linkWith(request) {
     const outcome = await linking.link(request);
     if (outcome.ok) {
+      // What the system was told to allow for the gateway there was does not hold for this one.
+      void updates.disallow();
       const { gateway, computer: linked } = settings.values;
       log.add("linked", linked?.owner ? `${gateway} (${linked.owner})` : gateway);
       connect();
@@ -392,6 +424,15 @@ function start({ settings, log, treatedAsSecure }) {
     return companion.forPage[action](value);
   });
 
+  /** @param {keyof import("./settings.mjs").Abilities} ability @param {boolean} on */
+  function setAbility(ability, on) {
+    settings.update({ abilities: { ...settings.values.abilities, [ability]: on } });
+    log.add("ability", `${say(/** @type {import("./texts.mjs").TextName} */ (`ability_${ability}`))}: ${on ? "✓" : "✗"}`);
+    computer.abilitiesChanged();
+    link?.sayHello();
+    refresh();
+  }
+
   let wantsFigure = false;
   /** @type {Record<string, (value: any) => unknown>} */
   const forOwnWindow = {
@@ -417,17 +458,22 @@ function start({ settings, log, treatedAsSecure }) {
     unlink: async () => {
       if (!(await linking.confirm({ message: say("unlinkQuestion"), detail: say("unlinkHint"), yes: say("unlinkYes"), about: "settings" }))) return { done: false };
       const told = await linking.unlink();
+      void updates.disallow();
       log.add("unlinked");
       connect();
       return { done: true, told };
     },
     ability: ({ ability, on }) => {
-      if (!["screen", "input", "commands"].includes(ability)) return;
-      settings.update({ abilities: { ...settings.values.abilities, [ability]: on === true } });
-      log.add("ability", `${say(/** @type {import("./texts.mjs").TextName} */ (`ability_${ability}`))}: ${on === true ? "✓" : "✗"}`);
-      computer.abilitiesChanged();
-      link?.sayHello();
-      refresh();
+      if (["screen", "input", "commands", "updates"].includes(ability)) setAbility(ability, on === true);
+    },
+    updatesUnasked: async (on) => {
+      if (on !== true) void updates.disallow();
+      else {
+        const outcome = await updates.allow();
+        if (outcome !== "allowed") return outcome === "refused" ? { error: say("updatesNotAllowed") } : {};
+      }
+      setAbility("updatesUnasked", on === true);
+      return {};
     },
     display: (id) => {
       settings.update({ displayId: Number(id) });
@@ -483,7 +529,7 @@ function start({ settings, log, treatedAsSecure }) {
     return {
       language, texts: settingsTexts(language), version: app.getVersion(), name: computerName(), gateway: values.gateway,
       openNetwork: values.gateway !== undefined && isOpenOnTheNetwork(values.gateway),
-      linked, link: linkState(), stopped: values.stopped && linked, abilities: values.abilities,
+      linked, link: linkState(), stopped: values.stopped && linked, abilities: values.abilities, updateMode: computer.updateMode,
       ...(linked && values.computer?.owner ? { owner: values.computer.owner } : {}),
       ...(problem ? { problem: say(problem) } : {}), stopKey: stopKey.had,
       displays: [
@@ -645,6 +691,8 @@ function start({ settings, log, treatedAsSecure }) {
   const again = () => quit([...process.argv.slice(1).filter((argument) => argument !== IN_BACKGROUND), "--settings"]);
 
   connect();
+  updates.follow();
+  if (updates.last?.state === "running") computer.emit("activity");
   companionChanged();
   if (!settings.values.gateway) settingsWindow.open();
   else if (!process.argv.includes(IN_BACKGROUND)) void comeHere();

@@ -8,10 +8,11 @@ import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { WebSocketServer } from "ws";
-import { back, GATEWAY, settled, start, tick } from "./life.mjs";
+import { back, end, GATEWAY, settled, start, tick } from "./life.mjs";
 
 beforeEach(() => mock.timers.enable({ apis: ["setTimeout", "setInterval"] }));
-afterEach(() => {
+afterEach(async () => {
+  await end();
   back();
   mock.timers.reset();
   mock.restoreAll();
@@ -38,8 +39,11 @@ async function gatewayHere(test) {
     http.close();
   });
   const connected = new Promise((resolve) => sockets.once("connection", resolve));
+  /** What the app says by itself. @type {{ type: string }[]} */ const heard = [];
+  sockets.on("connection", (socket) => socket.on("message", (data) => heard.push(JSON.parse(String(data)))));
   let count = 0;
   return {
+    heard, connected,
     address: `http://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (http.address()).port}`,
     /** @param {string} method @param {object} params @returns {Promise<{ ok: boolean, error?: string }>} */
     ask: async (method, params) => {
@@ -501,6 +505,132 @@ describe("a lock", () => {
   });
 });
 
+describe("updates of the system", () => {
+  const RIGHT = `/var/lib/starlingai-desktop/updates-allowed/${process.getuid?.()}`;
+
+  /** A linked computer, and what the programs that polkit knows do on it. @param {import("node:test").TestContext} test @param {Parameters<typeof start>[0]} [about] */
+  async function updatable(test, about = {}) {
+    const gateway = await gatewayHere(test);
+    /** @type {Record<string, string>} */
+    const files = { "/usr/bin/apt-get": "", "/usr/bin/python3": "", "/opt/StarlingAI/resources/updates/install": "", "/proc/7/cmdline": "python3 updates.py run" };
+    const write = (/** @type {object} */ run) => { files["/var/lib/starlingai-desktop/updates.json"] = JSON.stringify({ plan: "p", startedAt: "2026-01-01T00:00:00Z", total: 2, pid: 7, ...run }); };
+    /** @type {Record<string, () => string | void>} */
+    const programs = {
+      install: () => { write({ state: "running", percent: 10 }); return '{"started": true, "total": 2}'; },
+      allow: () => { files[RIGHT] = ""; },
+      disallow: () => { delete files[RIGHT]; },
+    };
+    /** @type {string[]} */ const ran = [];
+    const app = await start({
+      platform: "linux", args: ["--hidden"], files,
+      settings: { gateway: gateway.address, computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "key" } },
+      program: (program, args) => {
+        const name = program === "pkexec" ? String(args[1].split(/[\\/]/).at(-1)) : [program, ...args].join(" ");
+        ran.push(name);
+        return programs[name]?.() || "{}";
+      },
+      ...about,
+    });
+    await gateway.connected;
+    await app.choose("Settings");
+    return {
+      app, gateway, files, write, programs, ran,
+      bar: () => app.window("bar")?.webContents.sent.at(-1)[1].what,
+      notices: () => app.notices.map(({ body }) => body),
+      /** @param {(state: any) => boolean} so the app sees what the gateway did a moment later */
+      until: async (so) => { for (const end = Date.now() + 5_000; !so(await app.own("state")); await settled()) assert.ok(Date.now() < end); },
+    };
+  }
+
+  it("are followed to their end, which the app tells itself only where the figure does not bring what the chat says", async (test) => {
+    for (const [signedIn, connected, told] of /** @type {const} */ ([
+      [true, true, []],
+      [false, true, ["The updates are installed, 2 in all. The computer has to be restarted for them."]],
+      [true, false, ["The updates are installed, 2 in all. The computer has to be restarted for them."]],
+    ])) {
+      const { app, gateway, write, bar, notices, until } = await updatable(test, { figure: { signedIn } });
+      assert.equal((await gateway.ask("updates.install", { plan: "p" })).ok, true);
+      assert.equal(bar(), "Updates are being installed (10 %)");
+      write({ state: "running", percent: 40 });
+      await tick(2_000);
+      assert.equal(bar(), "Updates are being installed (40 %)");
+      if (!connected) {
+        /** @type {import("ws").WebSocket} */ (await gateway.connected).close();
+        await until(({ link }) => link !== "online");
+      }
+      write({ state: "done", failed: [], restart: { needed: true, for: ["libc6"] } });
+      await tick(2_000);
+      assert.deepEqual(notices(), told);
+      assert.equal((await app.own("state")).log[0].detail, "done");
+      if (connected) for (const end = Date.now() + 5_000; !gateway.heard.some(({ type }) => type === "updated"); await settled()) assert.ok(Date.now() < end);
+    }
+  });
+
+  it("that were begun before the app was started are followed as well", async (test) => {
+    const files = { "/usr/bin/apt-get": "", "/usr/bin/python3": "", "/proc/7/cmdline": "python3 updates.py run", "/var/lib/starlingai-desktop/updates.json": JSON.stringify({ state: "running", plan: "p", pid: 7, total: 2, percent: 70 }) };
+    const { bar, notices } = await updatable(test, { files, figure: { signedIn: false } });
+    assert.equal(bar(), "Updates are being installed (70 %)");
+    delete (/** @type {Record<string, string>} */ (files))["/proc/7/cmdline"];
+    await tick(2_000);
+    assert.deepEqual(notices(), ["The installation of the updates was cut off. The next one finishes it."]);
+  });
+
+  it("go on after a stop, and the person is told why", async (test) => {
+    const { app, gateway, bar, notices } = await updatable(test);
+    await gateway.ask("updates.install", { plan: "p" });
+    const { sent } = app.window("bar").webContents;
+    const before = sent.length;
+    app.keys.get("CommandOrControl+Shift+F12")?.();
+    await tick(2_000);
+    assert.match(String(notices().at(-1)), /go on to their end/);
+    assert.deepEqual([sent.length, bar()], [before, undefined], "and the bar is gone, as after every stop");
+  });
+
+  it("end in a restart after a minute, unless somebody there says stop", async (test) => {
+    for (const stop of [false, true]) {
+      const { app, gateway, ran, bar } = await updatable(test);
+      assert.deepEqual((await gateway.ask("computer.restart", {})).ok, true);
+      assert.match(bar(), /^This computer restarts in (60|59) seconds$/);
+      if (stop) app.keys.get("CommandOrControl+Shift+F12")?.();
+      await tick(60_000);
+      assert.equal(ran.includes("systemctl reboot"), !stop);
+    }
+  });
+
+  it("say why there was no restart", async (test) => {
+    const { gateway, programs, notices } = await updatable(test);
+    programs["systemctl reboot"] = () => { throw new Error("Access denied"); };
+    await gateway.ask("computer.restart", {});
+    await tick(60_000);
+    assert.match(String(notices().at(-1)), /could not be restarted \(Access denied\)/);
+  });
+
+  it("are allowed without the password by the password, for this gateway alone", async (test) => {
+    const { app, files, programs, ran } = await updatable(test);
+    const mode = async () => (await app.own("state")).updateMode;
+    const allow = programs["allow"];
+    for (const [code, error] of /** @type {const} */ ([[126, undefined], [127, /did not allow it/]])) {
+      programs["allow"] = () => { throw Object.assign(new Error("pkexec"), { code }); };
+      const outcome = await app.own("updatesUnasked", true);
+      if (error) assert.match(outcome.error, error);
+      else assert.deepEqual(outcome, {});
+      assert.equal(await mode(), "ask");
+    }
+    programs["allow"] = allow;
+    assert.deepEqual([await app.own("updatesUnasked", true), await mode()], [{}, "unasked"]);
+    await app.own("updatesUnasked", false);
+    assert.deepEqual([RIGHT in files, await mode()], [false, "ask"]);
+    // Whoever removes this computer, or links it anew, does not take the right along.
+    await app.own("updatesUnasked", true);
+    app.answers = () => true;
+    await app.own("unlink");
+    assert.deepEqual([RIGHT in files, ran.at(-1)], [false, "disallow"]);
+    files[RIGHT] = "";
+    assert.deepEqual(await app.own("link", { code: "ABCD", name: "Laptop" }), { ok: true });
+    assert.equal(RIGHT in files, false);
+  });
+});
+
 describe("a question of the app's own", () => {
   it("lies on top of the window it is about, and on none that nobody sees", async () => {
     const asked = /** @type {string[]} */ ([]);
@@ -622,6 +752,16 @@ describe("the settings", () => {
     const lost = await start({ settings: { gateway: address, computer: { id: "pc-1", name: "Laptop", owner: "Lena Example" } } });
     await lost.choose("Settings");
     assert.equal((await lost.own("state")).owner, undefined);
+  });
+
+  it("tell the gateway which system this is: nobody has to allow a command for that", async (test) => {
+    const { platform } = process; // the one this runs on: a name is read here, not made up
+    const { address, heard, connected } = await gatewayHere(test);
+    await start({ platform, settings: { gateway: address, computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "key" } } });
+    await connected;
+    for (const end = Date.now() + 5_000; heard.length === 0; await settled()) assert.ok(Date.now() < end);
+    const { system } = /** @type {{ system?: string }} */ (heard[0]);
+    assert.match(String(system), platform === "win32" ? /^Windows \d+/ : /^[A-Z][a-z]+ .*\d/);
   });
 
   it("do not take a wake word that would be missed too often, and say why", async () => {

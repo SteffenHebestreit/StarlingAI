@@ -20,6 +20,8 @@ const SCROLLED_AT_ONCE = 5;
 const MAX_TEXT = 20_000;
 const MAX_COMMANDS_AT_ONCE = 3;
 const MAX_COMMAND_MS = 15 * 60_000;
+/** Whoever sits here gets this long to save their work, or to say stop. */
+export const RESTART_MS = 60_000;
 
 /**
  * @typedef {{ x: number, y: number }} Point on the desktop, in the system's own pixels
@@ -52,6 +54,7 @@ const MAX_COMMAND_MS = 15 * 60_000;
  * @typedef {{ readText: () => string | Promise<string>, writeText: (text: string) => void | Promise<void> }} Clipboard
  * @typedef {(request: { command: string, cwd?: unknown, timeoutMs: number, signal?: AbortSignal }) => Promise<import("./commands.mjs").CommandResult>} RunCommand
  * @typedef {{ add: (what: string, detail?: string, folder?: string) => void }} Log
+ * @typedef {Pick<import("./updates.mjs").Updates, "possible" | "installs" | "allowed" | "last" | "look" | "install">} SystemUpdates
  */
 
 /** @param {AbortSignal} signal its reason is what the assistant is told, where there is more to say than that it was stopped */
@@ -81,8 +84,8 @@ const hasTheWordsOf = (pattern, title) => pattern.replace(/\\[a-z]/g, " ").split
 });
 
 /**
- * Emits `activity` when something begins or ends here, `changed` when stop or allow was pressed, and `keys` before the
- * assistant presses some, with their names, and once it has.
+ * Emits `activity` when something begins or ends here, `changed` when stop or allow was pressed, `keys` before the
+ * assistant presses some, with their names, and once it has, and `restart` when the computer is to start anew now.
  */
 export class Computer extends EventEmitter {
   /** @type {Set<string>} */ #sessions = new Set();
@@ -91,6 +94,8 @@ export class Computer extends EventEmitter {
   #screenWork = new AbortController();
   /** @type {Promise<unknown>} One thing at a time happens on the screen. */
   #turn = Promise.resolve();
+  /** Ends the wait for the password. @type {AbortController | undefined} */ #installing;
+  /** @type {{ at: number, timer: NodeJS.Timeout } | undefined} */ #restart;
 
   /**
    * @param {object} parts
@@ -99,18 +104,20 @@ export class Computer extends EventEmitter {
    * @param {Input} parts.input
    * @param {Clipboard} parts.clipboard
    * @param {RunCommand} parts.runCommand
+   * @param {SystemUpdates} parts.updates
    * @param {Log} parts.log
    * @param {() => { ownPids: ReadonlySet<number>, ownTitles: readonly string[] }} parts.own this app's own windows
    * @param {() => Promise<void>} [parts.makeRoom] called before every look at the screen: this app's window steps aside
    * @param {number} [parts.settleMs]
    */
-  constructor({ settings, screen, input, clipboard, runCommand, log, own, makeRoom = async () => undefined, settleMs = SETTLE_MS }) {
+  constructor({ settings, screen, input, clipboard, runCommand, updates, log, own, makeRoom = async () => undefined, settleMs = SETTLE_MS }) {
     super();
     this.settings = settings;
     this.screen = screen;
     this.input = input;
     this.clipboard = clipboard;
     this.runCommand = runCommand;
+    this.updates = updates;
     this.log = log;
     this.own = own;
     this.makeRoom = makeRoom;
@@ -119,7 +126,29 @@ export class Computer extends EventEmitter {
 
   /** What is going on here now, for the bar on the screen and the stop key. */
   get activity() {
-    return { onScreen: this.#sessions.size > 0, commands: [...this.#commands.values()] };
+    const { last } = this.updates;
+    return {
+      onScreen: this.#sessions.size > 0, commands: [...this.#commands.values()],
+      ...(last?.state === "running" ? { updating: last } : {}), ...(this.#restart ? { restartsAt: this.#restart.at } : {}),
+    };
+  }
+
+  /** What the gateway is told it may ask for (protocol.ts). */
+  get abilities() {
+    const { screen, input, commands } = this.settings.values.abilities;
+    return { screen, input, commands, updates: this.updateMode };
+  }
+
+  /**
+   * What may be done about updates of the system.
+   * @returns {"unsupported" | "off" | "look" | "ask" | "unasked"} look: this copy of the app cannot install them. ask: with the password
+   */
+  get updateMode() {
+    const { updates, updatesUnasked } = this.settings.values.abilities;
+    if (!this.updates.possible) return "unsupported";
+    if (!updates) return "off";
+    if (!this.updates.installs) return "look";
+    return updatesUnasked && this.updates.allowed ? "unasked" : "ask";
   }
 
   /**
@@ -128,7 +157,8 @@ export class Computer extends EventEmitter {
    * @returns {Promise<unknown>}
    */
   async handle(method, params, signal) {
-    if (this.settings.values.stopped && method !== "session.stop") {
+    // How an installation went that somebody asked for is told all the same: it goes on to its end after a stop, too.
+    if (this.settings.values.stopped && method !== "session.stop" && method !== "updates.state") {
       throw new Error("The person at this computer pressed stop. Nothing is done here until they allow the assistant again in the app. Tell them so.");
     }
     switch (method) {
@@ -138,6 +168,10 @@ export class Computer extends EventEmitter {
       case "computer.windows": return this.#onScreen(params, signal, async () => ({ windows: await this.#windows() }));
       case "computer.action": return this.#onScreen(params, signal, (both) => this.#act(/** @type {any} */ (params["action"] ?? {}), both));
       case "command.run": return this.#command(params, signal);
+      case "updates.check": return this.#lookForUpdates(signal);
+      case "updates.install": return this.#installUpdates(String(params["plan"]), signal);
+      case "updates.state": return { last: this.updates.last };
+      case "computer.restart": return this.#startAnew();
       default: throw new Error(`This version of the app does not know "${method}". It has to be updated on that computer.`);
     }
   }
@@ -162,14 +196,26 @@ export class Computer extends EventEmitter {
     if (!abilities.screen) this.#endScreen();
     else if (!abilities.input) this.#interruptScreen();
     if (!abilities.commands) for (const controller of this.#commands.keys()) controller.abort();
+    if (!abilities.updates) this.#endUpdates();
     this.emit("activity");
   }
 
-  /** Everything the gateway began here ends: stop was pressed, or the connection is gone. */
+  /** Everything the gateway began here ends: stop was pressed, or the connection is gone. Except for updates that are
+   *  being installed: cut off half-way, they would leave the system damaged. */
   endAll() {
     this.#endScreen();
     for (const controller of this.#commands.keys()) controller.abort();
+    this.#endUpdates();
     this.emit("activity");
+  }
+
+  /** What has not begun yet of an installation, and of a restart. */
+  #endUpdates() {
+    this.#installing?.abort();
+    if (!this.#restart) return;
+    clearTimeout(this.#restart.timer);
+    this.#restart = undefined;
+    this.log.add("restart-stopped");
   }
 
   /** The screen is locked now, or dark, which is not always to be told apart: what is under way ends, and the session stays. */
@@ -486,5 +532,61 @@ export class Computer extends EventEmitter {
       this.#commands.delete(controller);
       this.emit("activity");
     }
+  }
+
+  // ── Updates of the system ──────────────────────────────────────────────────
+
+  #updatesAllowed() {
+    const mode = this.updateMode;
+    if (mode === "unsupported") throw new Error("On this system the app cannot look for updates or install them yet. The person does that with the system's own program.");
+    if (mode === "off") throw new Error("Updates are switched off in the app on this computer. Only the person there can switch them on.");
+    return mode;
+  }
+
+  /** @param {AbortSignal} signal */
+  async #lookForUpdates(signal) {
+    this.#updatesAllowed();
+    const { last } = this.updates;
+    if (last?.state === "running") return { last };
+    this.log.add("updates-looked");
+    const found = await this.updates.look(signal);
+    return { found, ...(last ? { last } : {}) };
+  }
+
+  /** @param {string} plan @param {AbortSignal} signal */
+  async #installUpdates(plan, signal) {
+    const mode = this.#updatesAllowed();
+    if (mode === "look") throw new Error("This copy of the app can only look for updates. The one that is installed from the .deb can install them, too. Until then the person does that with the system's own program.");
+    if (this.#installing) throw new Error("The system there is asking for the password already. The person has to answer that first.");
+    const installing = (this.#installing = new AbortController());
+    this.log.add("updates-asked");
+    try {
+      const begun = await this.updates.install(plan, { unasked: mode === "unasked", signal: AbortSignal.any([signal, installing.signal]) });
+      if (begun.started) this.log.add("updates-started", String(begun.total));
+      else if ("password" in begun) this.log.add("updates-without-password");
+      return begun;
+    } catch (error) {
+      this.log.add("updates-not-started", error instanceof Error ? error.message : String(error));
+      throw error;
+    } finally {
+      this.#installing = undefined;
+      this.emit("activity");
+    }
+  }
+
+  #startAnew() {
+    this.#updatesAllowed();
+    if (this.updates.last?.state === "running") throw new Error("Updates are being installed there. It can start anew once they are through.");
+    if (!this.#restart) {
+      this.log.add("restart-asked");
+      const timer = setTimeout(() => {
+        this.#restart = undefined;
+        this.log.add("restart");
+        this.emit("restart");
+      }, RESTART_MS);
+      this.#restart = { at: Date.now() + RESTART_MS, timer };
+      this.emit("activity");
+    }
+    return { inSeconds: Math.round((this.#restart.at - Date.now()) / 1000) };
   }
 }

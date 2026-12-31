@@ -228,7 +228,17 @@ export function spawn(program, args, options) {
   return child;
 }
 /** What it writes is what world.program answers. */
-export function execFile(program, args, _options, done) {
-  void Promise.resolve(world.program(program, args)).then((output) => done(null, output, ""));
+export function execFile(program, args, ...more) {
+  const done = more.at(-1);
+  void Promise.resolve().then(() => world.program(program, args)).then((output) => done(null, output, ""), (error) => done(error, "", ""));
   return { stdin: { end: nothing } };
+}
+
+// ── The system's files (node:fs, for src/updates.mjs) ────────────────────────
+
+const file = (path) => world.files[path.replaceAll("\\", "/")];
+export const existsSync = (path) => file(path) !== undefined;
+export function readFileSync(path) {
+  if (!existsSync(path)) throw new Error(`ENOENT: ${path}`);
+  return file(path);
 }

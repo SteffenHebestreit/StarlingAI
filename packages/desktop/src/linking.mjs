@@ -23,16 +23,18 @@ export class Linking {
    * @param {(question: Question) => Promise<boolean>} parts.confirm asks the person at this computer
    * @param {ReturnType<typeof import("./texts.mjs").textsIn>} parts.say
    * @param {"windows" | "linux" | "mac"} parts.platform
+   * @param {boolean} [parts.updates] whether the app knows the updates of this system
    * @param {() => boolean} parts.linked with a key the gateway takes
    * @param {() => void} parts.disconnect ends the connection and everything that runs for it
    * @param {() => Promise<boolean>} parts.leave closes the pages of the gateway there was; false: something on them is to be saved first
    */
-  constructor({ settings, request, confirm, say, platform, linked, disconnect, leave }) {
+  constructor({ settings, request, confirm, say, platform, updates = false, linked, disconnect, leave }) {
     this.settings = settings;
     this.request = request;
     this.confirm = confirm;
     this.say = say;
     this.platform = platform;
+    this.updates = updates;
     this.linked = linked;
     this.disconnect = disconnect;
     this.leave = leave;
@@ -96,7 +98,7 @@ export class Linking {
     if (this.linked()) return this.#no("alreadyLinked");
     const given = String(code ?? "").trim();
     if (!given || given.length > 40) return this.#no("noCode");
-    if (asked && !(await this.confirm({ message: this.say("linkQuestion"), detail: this.say("linkDetail", { gateway }), yes: this.say("linkYes"), about: "page" }))) return this.#no("cancelled");
+    if (asked && !(await this.confirm({ message: this.say("linkQuestion"), detail: this.say(this.updates ? "linkDetailUpdates" : "linkDetail", { gateway }), yes: this.say("linkYes"), about: "page" }))) return this.#no("cancelled");
     try {
       const response = await this.request(`${gateway}/api/computers/link`, {
         method: "POST", headers: { "Content-Type": "application/json" }, redirect: "error", signal: AbortSignal.timeout(ANSWER_MS),
