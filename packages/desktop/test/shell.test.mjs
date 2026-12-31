@@ -87,7 +87,7 @@ describe("linking", () => {
     });
     const disconnect = () => void asked.push({ url: "disconnected", init: {} });
     const leave = async () => { asked.push({ url: "left", init: {} }); return !stays; };
-    const it = new Linking({ settings, request, platform: "linux", updates, say: textsIn("en"), linked: () => linked, disconnect, leave, confirm: async (question) => { questions.push(question); return yes; } });
+    const it = new Linking({ settings, request, platform: "linux", updates, say: textsIn("en", "linux"), linked: () => linked, disconnect, leave, confirm: async (question) => { questions.push(question); return yes; } });
     return { it, settings, asked, questions };
   }
   /** @param {unknown} body @param {number} [status] */
@@ -597,7 +597,29 @@ describe("texts", () => {
     assert.match(german.callKeyHint, /Doppelklick/);
     for (const hint of [english.quietHint, german.quietHint]) assert.doesNotMatch(hint, /count|zähl/);
     assert.equal(english.quit, ALL_TEXTS.en.quit);
-    assert.deepEqual(settingsTexts("de", "win32"), ALL_TEXTS.de);
+    assert.deepEqual(settingsTexts("de", "darwin"), ALL_TEXTS.de);
+  });
+
+  it("say on Windows what holds there: that it asks for a yes, and for no password", () => {
+    // There is no copy there that can only look, and nothing that can be allowed for good.
+    const never = /LookOnly|Unasked|NotAllowed/;
+    for (const language of /** @type {const} */ (["en", "de"])) {
+      const about = (/** @type {string} */ platform) => Object.entries(settingsTexts(language, platform)).filter(([name]) => /updates/i.test(name) && !never.test(name)).map(([, text]) => text).join("\n");
+      assert.match(about("linux"), /password|Passwort/);
+      assert.doesNotMatch(about("win32"), /password|Passwort|finishes it|zu Ende gebracht/);
+      assert.match(about("win32"), /Windows/);
+    }
+  });
+
+  it("are something else on one system in both languages, or in none, with the same values to fill in", () => {
+    for (const platform of ["linux", "win32"]) {
+      const [english, german] = [settingsTexts("en", platform), settingsTexts("de", platform)];
+      for (const name of /** @type {(keyof typeof ALL_TEXTS.en)[]} */ (Object.keys(ALL_TEXTS.en))) {
+        assert.equal(english[name] !== ALL_TEXTS.en[name], german[name] !== ALL_TEXTS.de[name], name);
+        assert.deepEqual(english[name].match(/%\w+%/g), ALL_TEXTS.en[name].match(/%\w+%/g), name);
+        assert.deepEqual(german[name].match(/%\w+%/g), ALL_TEXTS.en[name].match(/%\w+%/g), name);
+      }
+    }
   });
 
   it("name every element of the app's own pages and every entry of the log", () => {

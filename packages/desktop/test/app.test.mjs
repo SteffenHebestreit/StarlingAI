@@ -45,7 +45,7 @@ async function gatewayHere(test) {
   return {
     heard, connected,
     address: `http://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (http.address()).port}`,
-    /** @param {string} method @param {object} params @returns {Promise<{ ok: boolean, error?: string }>} */
+    /** @param {string} method @param {object} params @returns {Promise<{ ok: boolean, error?: string, result?: any }>} */
     ask: async (method, params) => {
       const socket = /** @type {import("ws").WebSocket} */ (await connected);
       const id = String(count += 1);
@@ -628,6 +628,108 @@ describe("updates of the system", () => {
     files[RIGHT] = "";
     assert.deepEqual(await app.own("link", { code: "ABCD", name: "Laptop" }), { ok: true });
     assert.equal(RIGHT in files, false);
+  });
+
+  describe("on Windows", () => {
+    /** The same, with what the helper there answers. @param {import("node:test").TestContext} test @param {object} [answer] */
+    async function laptop(test, answer = { started: true, total: 2 }) {
+      const gateway = await gatewayHere(test);
+      /** @type {{ task: string, about: string[], given: string }[]} */ const asked = [];
+      /** @type {string[]} */ const ran = [];
+      const app = await start({
+        platform: "win32", args: ["--hidden"], figure: { signedIn: false },
+        settings: { gateway: gateway.address, computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "key" } },
+        program: (program, args, given) => {
+          if (program === "shutdown") { ran.push([program, ...args].join(" ")); return ""; }
+          const [, task, ...about] = args.slice(args.indexOf("-File") + 1);
+          asked.push({ task, about, given });
+          return JSON.stringify(answer);
+        },
+      });
+      await gateway.connected;
+      await app.choose("Settings");
+      const kept = `${app.folder.replaceAll("\\", "/")}/updates`;
+      return {
+        app, gateway, asked, ran, kept,
+        /** @param {object} run @param {boolean} goesOn whether the helper still runs */
+        write: (run, goesOn) => {
+          app.files[`${kept}/updates.json`] = JSON.stringify({ plan: "p", startedAt: "2026-01-01T00:00:00Z", total: 2, ...run });
+          app.files[`${kept}/updates.lock`] = goesOn ? "held" : "";
+        },
+      };
+    }
+
+    it("are left to the helper with what was chosen, and followed where it writes to", async (test) => {
+      const { app, gateway, asked, kept, write } = await laptop(test);
+      write({ state: "running", percent: 0, step: "install" }, true);
+      const { ok, result } = await gateway.ask("updates.install", { plan: "p", only: ["7zip.7zip", "Mozilla.Firefox"] });
+      assert.deepEqual([ok, result], [true, { started: true, total: 2 }]);
+      assert.deepEqual(asked.map(({ task, about: [folder, ...rest], given }) => [task, folder.replaceAll("\\", "/"), rest, JSON.parse(given)]), [["install", kept, ["p"], ["7zip.7zip", "Mozilla.Firefox"]]]);
+      write({ state: "running", percent: 50, step: "install" }, true);
+      await tick(2_000);
+      assert.equal(app.window("bar")?.webContents.sent.at(-1)[1].what, "Updates are being installed (50 %)");
+      write({ state: "failed", failed: ["7-Zip"], detail: "7-Zip: exit code 5", restart: { needed: false, for: [] } }, false);
+      await tick(2_000);
+      assert.equal(app.notices.length, 1);
+      assert.equal((await app.own("state")).log[0].detail, "failed: 7-Zip: 7-Zip: exit code 5");
+    });
+
+    // This app has ended by then: with a program that holds it up, nobody would reach the computer any more.
+    it("end in a restart that nothing open there holds up", async (test) => {
+      const { gateway, ran } = await laptop(test);
+      await gateway.ask("computer.restart", {});
+      await tick(60_000);
+      assert.deepEqual(ran, ["shutdown /r /f /t 0"]);
+    });
+
+    // Windows asks each time.
+    it("cannot be allowed for good, and the settings do not offer it", async (test) => {
+      const { app } = await laptop(test);
+      assert.match((await app.own("updatesUnasked", true)).error, /did not allow it/);
+      const { updateMode, updatesAllowable } = await app.own("state");
+      assert.deepEqual([updateMode, updatesAllowable], ["ask", false]);
+    });
+
+    it("of Windows itself are for its own page, which is opened only while updates are switched on", async (test) => {
+      const { app, gateway } = await laptop(test);
+      assert.equal((await gateway.ask("updates.open", {})).ok, true);
+      await app.own("ability", { ability: "updates", on: false });
+      assert.equal((await gateway.ask("updates.open", {})).ok, false);
+      assert.deepEqual(app.did.filter((each) => each.startsWith("open ")), ["open ms-settings:windowsupdate"]);
+    });
+  });
+});
+
+describe("a command", () => {
+  // Seen on a real one: winget's own question stays in the taskbar while another window is in front.
+  it("on Windows has the bar say where its question lies, for as long as Windows asks", async (test) => {
+    const gateway = await gatewayHere(test);
+    let asks = false;
+    const app = await start({
+      platform: "win32", args: ["--hidden"], figure: { signedIn: false },
+      settings: {
+        gateway: gateway.address, computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "key" },
+        abilities: { screen: true, input: true, commands: true, updates: true, updatesUnasked: false },
+      },
+      program: (program, args) => {
+        assert.match(`${program} ${args.join(" ")}`, /System32.tasklist\.exe .*consent\.exe/);
+        return asks ? "\r\nconsent.exe                   4644 Console                    1     30.112 K\r\n" : "INFORMATION: Es werden keine Aufgaben ausgeführt.\r\n";
+      },
+    });
+    await gateway.connected;
+    const bar = () => app.window("bar")?.webContents.sent.at(-1)[1].what;
+    const answered = gateway.ask("command.run", { command: "winget install VLC" });
+    const command = () => app.started.find(({ args }) => args.some((each) => each.includes("winget")));
+    for (const end = Date.now() + 5_000; !command(); await settled()) assert.ok(Date.now() < end);
+    const said = [];
+    for (const now of [false, true, false]) {
+      asks = now;
+      await tick(5_000);
+      said.push(bar());
+    }
+    assert.deepEqual(said, ["The AI assistant is running a command: winget install VLC", "Windows asks for your permission: shield in the taskbar", "The AI assistant is running a command: winget install VLC"]);
+    command()?.child.emit("close", 0);
+    assert.equal((await answered).result.exitCode, 0);
   });
 });
 

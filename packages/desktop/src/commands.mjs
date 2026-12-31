@@ -3,7 +3,7 @@
  * A command, run as the person who is signed in here: PowerShell on Windows, bash elsewhere. It has no
  * terminal and no input, so whatever would ask for a password fails instead of waiting for one.
  */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -106,6 +106,25 @@ export function inSession(leader, proc = "/proc") {
 /** For the assistant, which would otherwise start it a second time. Behind what the command wrote, when its time was over. */
 export const GOES_ON = "Not all of it could be ended: what runs as another user, with sudo for example, goes on. Check whether it has finished before you start it again.";
 
+/** So often it is looked whether Windows asks the person something while a command runs. */
+const ASKED_MS = 5_000;
+
+/** Whether Windows asks the person here just now if a program may change the computer. What asks is a program of its own,
+ *  which runs until it is answered. @returns {Promise<boolean>} */
+const windowsAsks = () => new Promise((resolve) => {
+  execFile(windowsProgram("tasklist.exe"), ["/FI", "IMAGENAME eq consent.exe", "/NH"], { windowsHide: true, timeout: ASKED_MS },
+    (_, found) => resolve(found.includes("consent.exe")));
+});
+
+/**
+ * For the assistant, too: what winget says then is a number, and it recommended a setting of this app that there is not.
+ * With winget, that question stays in the taskbar while the person works in another window. One that lies in front is taken
+ * back after two minutes. A yes to a command that has been ended does nothing.
+ */
+export const NOT_ALLOWED = "While it ran, Windows asked the person there whether a program may change the computer. If they said no, or nobody answered in time, "
+  + "that is why it ended like this. The question does not always come to the front: then a shield blinks in the taskbar, and a click on it opens the question. "
+  + "Tell them so and STOP: it can be started again once they are there to answer. No setting spares them that question.";
+
 /**
  * Ends the command and everything it has started.
  * @param {import("node:child_process").ChildProcess} child @param {NodeJS.Platform} platform
@@ -182,10 +201,14 @@ async function folderOf(asked, given, look) {
 }
 
 /**
- * @param {{ command: string, cwd?: unknown, timeoutMs: number, signal?: AbortSignal, platform?: NodeJS.Platform, look?: typeof stat }} request
+ * @param {{ command: string, cwd?: unknown, timeoutMs: number, signal?: AbortSignal, platform?: NodeJS.Platform, look?: typeof stat,
+ *   onAsked?: (asked: boolean) => void, asks?: () => Promise<boolean>, askedMs?: number }} request
+ *   onAsked: called when Windows begins to ask the person something, and when it no longer does
  * @returns {Promise<CommandResult>}
  */
-export async function runCommand({ command, cwd, timeoutMs, signal, platform = process.platform, look = stat }) {
+export async function runCommand({
+  command, cwd, timeoutMs, signal, platform = process.platform, look = stat, onAsked, asks = platform === "win32" ? windowsAsks : undefined, askedMs = ASKED_MS,
+}) {
   const folder = await folderOf(cwd, signal ?? new AbortController().signal, look);
   const [program, args] = shellFor(command, platform);
   const stdout = new Output();
@@ -213,14 +236,31 @@ export async function runCommand({ command, cwd, timeoutMs, signal, platform = p
     signal?.addEventListener("abort", onAbort, { once: true });
 
     let done = false;
+    let asked = false;
+    let wasAsked = false;
+    /** @type {NodeJS.Timeout | undefined} */
+    let nextLook;
+    const lookLater = () => {
+      nextLook = asks && setTimeout(async () => {
+        const now = await asks();
+        if (done || stopped || timedOut) return;
+        if (now !== asked) onAsked?.(asked = now);
+        wasAsked ||= now;
+        lookLater();
+      }, askedMs);
+    };
+    lookLater();
     /** @param {number | null} code */
     const finish = async (code) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       clearTimeout(giveUp);
+      clearTimeout(nextLook);
       signal?.removeEventListener("abort", onAbort);
-      const more = (await goesOn) ? GOES_ON : "";
+      // One that goes on after its answer can also run out of time, and that is not for a no.
+      const notAllowed = !stopped && (timedOut ? asked : code !== 0 && wasAsked);
+      const more = (await goesOn) ? GOES_ON : notAllowed ? NOT_ALLOWED : "";
       if (stopped || timedOut) hearOut(child);
       if (stopped) reject(new Error(`Stopped. ${more}`.trim()));
       else {
@@ -237,6 +277,7 @@ export async function runCommand({ command, cwd, timeoutMs, signal, platform = p
       if (done || child.pid !== undefined) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(nextLook);
       signal?.removeEventListener("abort", onAbort);
       reject(new Error(`${program} could not be started: ${error.message}`));
     });

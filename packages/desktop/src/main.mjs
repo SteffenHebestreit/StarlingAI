@@ -37,7 +37,8 @@ import { SignInNotice } from "./signin.mjs";
 import { StopKey } from "./stopkey.mjs";
 import { systemName } from "./system.mjs";
 import { ALL_TEXTS, languageOf, settingsTexts, textsIn } from "./texts.mjs";
-import { Updates } from "./updates.mjs";
+import { LinuxUpdates } from "./updates/linux.mjs";
+import { WindowsUpdates } from "./updates/windows.mjs";
 import { refusalOf, SENSITIVITY, WakeWord, wordOf } from "./wakeword.mjs";
 import { figureHere, onWayland, unusedFor, X11_ARGUMENT } from "./wayland.mjs";
 import { Bar, CompanionWindow, guardSession, MainWindow, SettingsWindow } from "./windows.mjs";
@@ -57,6 +58,7 @@ import { Bar, CompanionWindow, guardSession, MainWindow, SettingsWindow } from "
  * @property {boolean} stopped
  * @property {import("./settings.mjs").Abilities} abilities
  * @property {Computer["updateMode"]} updateMode
+ * @property {boolean} updatesAllowable whether they can be allowed here without the system asking each time
  * @property {string} [problem] what does not work here: the screen, or saving
  * @property {boolean} stopKey whether the stop key can be had here
  * @property {{ id: number, label: string }[]} displays
@@ -129,11 +131,15 @@ function start({ settings, log, treatedAsSecure }) {
   const say = textsIn(language);
   trustTheSystemsCertificates();
 
-  const input = process.platform === "win32"
-    ? new WindowsInput(join(app.isPackaged ? process.resourcesPath : join(here, ".."), "helpers", "input-windows.ps1"))
-    : new LinuxInput();
+  const helpers = join(app.isPackaged ? process.resourcesPath : join(here, ".."), "helpers");
+  const input = process.platform === "win32" ? new WindowsInput(join(helpers, "input-windows.ps1")) : new LinuxInput();
   const display = new DisplayScreen(() => settings.values.displayId);
-  const updates = new Updates({ own: app.isPackaged ? join(process.resourcesPath, "updates") : join(here, "..", "helpers", "updates") });
+  const updates = process.platform === "win32"
+    ? new WindowsUpdates({
+      script: join(helpers, "updates-windows.ps1"), kept: join(app.getPath("userData"), "updates"),
+      openSettings: () => shell.openExternal("ms-settings:windowsupdate"),
+    })
+    : new LinuxUpdates({ own: app.isPackaged ? join(process.resourcesPath, "updates") : join(helpers, "updates") });
 
   /** @type {Link | null} */ let link = null;
   let quitting = false;
@@ -282,9 +288,10 @@ function start({ settings, log, treatedAsSecure }) {
   });
   /** What is done here just now, in words; nothing, after a stop. */
   const doneHere = () => {
-    const { onScreen, commands, updating, restartsAt } = computer.activity;
+    const { onScreen, commands, asked, updating, restartsAt } = computer.activity;
     if (settings.values.stopped) return undefined;
     if (restartsAt !== undefined) return say("barRestart", { seconds: String(Math.max(0, Math.ceil((restartsAt - Date.now()) / 1000))) });
+    if (asked) return say("barAsked");
     if (commands.length > 0) return `${say("barCommand")}: ${commands.at(-1)?.split("\n")[0]}`;
     if (onScreen) return say("barScreen");
     return updating && `${say("barUpdates")}${updating.percent ? ` (${updating.percent} %)` : ""}`;
@@ -316,7 +323,8 @@ function start({ settings, log, treatedAsSecure }) {
   });
 
   computer.on("restart", () => {
-    const [program, args] = /** @type {[string, string[]]} */ (process.platform === "win32" ? ["shutdown", ["/r", "/t", "0"]] : ["systemctl", ["reboot"]]);
+    // With /f, as the person approved it: a program with something unsaved would hold it up on Windows, once this app has ended already.
+    const [program, args] = /** @type {[string, string[]]} */ (process.platform === "win32" ? ["shutdown", ["/r", "/f", "/t", "0"]] : ["systemctl", ["reboot"]]);
     execFile(program, args, (error, _, told) => {
       if (error) notices.show({ message: say("restartFailed", { detail: told.trim() || error.message }) });
     });
@@ -325,7 +333,7 @@ function start({ settings, log, treatedAsSecure }) {
 
   updates.on("progress", tellBar);
   updates.on("ended", (run) => {
-    const { state, total, failed = [], restart, detail } = /** @type {import("./updates.mjs").Run} */ (run);
+    const { state, total, failed = [], restart, detail } = /** @type {import("./updates/following.mjs").Run} */ (run);
     log.add("updates-ended", [state, failed.join(" "), detail].filter(Boolean).join(": "));
     const how = state === "done" ? say("updatesDone", { count: String(total) }) : say(state === "interrupted" ? "updatesCutOff" : "updatesFailed");
     // The gateway writes it into the chat, and the figure brings that. Once is enough.
@@ -529,7 +537,7 @@ function start({ settings, log, treatedAsSecure }) {
     return {
       language, texts: settingsTexts(language), version: app.getVersion(), name: computerName(), gateway: values.gateway,
       openNetwork: values.gateway !== undefined && isOpenOnTheNetwork(values.gateway),
-      linked, link: linkState(), stopped: values.stopped && linked, abilities: values.abilities, updateMode: computer.updateMode,
+      linked, link: linkState(), stopped: values.stopped && linked, abilities: values.abilities, updateMode: computer.updateMode, updatesAllowable: updates.allows,
       ...(linked && values.computer?.owner ? { owner: values.computer.owner } : {}),
       ...(problem ? { problem: say(problem) } : {}), stopKey: stopKey.had,
       displays: [

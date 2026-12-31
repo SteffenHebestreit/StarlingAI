@@ -52,9 +52,9 @@ export const RESTART_MS = 60_000;
  * @property {() => Promise<void>} release every key and button this app holds down
  *
  * @typedef {{ readText: () => string | Promise<string>, writeText: (text: string) => void | Promise<void> }} Clipboard
- * @typedef {(request: { command: string, cwd?: unknown, timeoutMs: number, signal?: AbortSignal }) => Promise<import("./commands.mjs").CommandResult>} RunCommand
+ * @typedef {(request: { command: string, cwd?: unknown, timeoutMs: number, signal?: AbortSignal, onAsked?: (asked: boolean) => void }) => Promise<import("./commands.mjs").CommandResult>} RunCommand
  * @typedef {{ add: (what: string, detail?: string, folder?: string) => void }} Log
- * @typedef {Pick<import("./updates.mjs").Updates, "possible" | "installs" | "allowed" | "last" | "look" | "install">} SystemUpdates
+ * @typedef {Pick<import("./updates/linux.mjs").LinuxUpdates, "possible" | "installs" | "allowed" | "last" | "look" | "install"> & { openSettings?: () => unknown }} SystemUpdates
  */
 
 /** @param {AbortSignal} signal its reason is what the assistant is told, where there is more to say than that it was stopped */
@@ -89,7 +89,7 @@ const hasTheWordsOf = (pattern, title) => pattern.replace(/\\[a-z]/g, " ").split
  */
 export class Computer extends EventEmitter {
   /** @type {Set<string>} */ #sessions = new Set();
-  /** @type {Map<AbortController, string>} */ #commands = new Map();
+  /** @type {Map<AbortController, { command: string, asked: boolean }>} asked: Windows waits for the person to allow something */ #commands = new Map();
   /** Ends what is being done on the screen. */
   #screenWork = new AbortController();
   /** @type {Promise<unknown>} One thing at a time happens on the screen. */
@@ -128,7 +128,7 @@ export class Computer extends EventEmitter {
   get activity() {
     const { last } = this.updates;
     return {
-      onScreen: this.#sessions.size > 0, commands: [...this.#commands.values()],
+      onScreen: this.#sessions.size > 0, commands: [...this.#commands.values()].map(({ command }) => command), asked: [...this.#commands.values()].some(({ asked }) => asked),
       ...(last?.state === "running" ? { updating: last } : {}), ...(this.#restart ? { restartsAt: this.#restart.at } : {}),
     };
   }
@@ -169,7 +169,8 @@ export class Computer extends EventEmitter {
       case "computer.action": return this.#onScreen(params, signal, (both) => this.#act(/** @type {any} */ (params["action"] ?? {}), both));
       case "command.run": return this.#command(params, signal);
       case "updates.check": return this.#lookForUpdates(signal);
-      case "updates.install": return this.#installUpdates(String(params["plan"]), signal);
+      case "updates.install": return this.#installUpdates(String(params["plan"]), params["only"], signal);
+      case "updates.open": return this.#openUpdates();
       case "updates.state": return { last: this.updates.last };
       case "computer.restart": return this.#startAnew();
       default: throw new Error(`This version of the app does not know "${method}". It has to be updated on that computer.`);
@@ -515,13 +516,17 @@ export class Computer extends EventEmitter {
     const asked = Number(params["timeoutMs"]);
     const timeoutMs = Math.min(MAX_COMMAND_MS, asked > 0 ? asked : 60_000);
     const controller = new AbortController();
-    this.#commands.set(controller, command);
+    const running = { command, asked: false };
+    this.#commands.set(controller, running);
     // Without one it runs at home. What is no folder's name is none, here and there.
     const cwd = typeof params["cwd"] === "string" ? params["cwd"].trim() : "";
     this.log.add("command", command, cwd || "~");
     this.emit("activity");
     try {
-      const result = await this.runCommand({ command, cwd, timeoutMs, signal: AbortSignal.any([signal, controller.signal]) });
+      const result = await this.runCommand({
+        command, cwd, timeoutMs, signal: AbortSignal.any([signal, controller.signal]),
+        onAsked: (asked) => { running.asked = asked; this.emit("activity"); },
+      });
       const ended = result.timedOut ? "timeout" : `exit ${result.exitCode ?? "?"}`;
       this.log.add("command-ended", result.stderr?.endsWith(GOES_ON) ? `${ended}. ${GOES_ON}` : ended);
       return result;
@@ -553,15 +558,17 @@ export class Computer extends EventEmitter {
     return { found, ...(last ? { last } : {}) };
   }
 
-  /** @param {string} plan @param {AbortSignal} signal */
-  async #installUpdates(plan, signal) {
+  /** @param {string} plan @param {unknown} only the programs of it that are wanted; missing: all @param {AbortSignal} signal */
+  async #installUpdates(plan, only, signal) {
     const mode = this.#updatesAllowed();
     if (mode === "look") throw new Error("This copy of the app can only look for updates. The one that is installed from the .deb can install them, too. Until then the person does that with the system's own program.");
-    if (this.#installing) throw new Error("The system there is asking for the password already. The person has to answer that first.");
+    if (this.#installing) throw new Error("The system there is asking the person already whether it may. They have to answer that first.");
     const installing = (this.#installing = new AbortController());
     this.log.add("updates-asked");
     try {
-      const begun = await this.updates.install(plan, { unasked: mode === "unasked", signal: AbortSignal.any([signal, installing.signal]) });
+      const begun = await this.updates.install(plan, {
+        unasked: mode === "unasked", signal: AbortSignal.any([signal, installing.signal]), ...(Array.isArray(only) ? { only: only.map(String) } : {}),
+      });
       if (begun.started) this.log.add("updates-started", String(begun.total));
       else if ("password" in begun) this.log.add("updates-without-password");
       return begun;
@@ -572,6 +579,14 @@ export class Computer extends EventEmitter {
       this.#installing = undefined;
       this.emit("activity");
     }
+  }
+
+  /** The page of the system for updates of its own, where somebody here has them installed. */
+  #openUpdates() {
+    this.#updatesAllowed();
+    if (!this.updates.openSettings) throw new Error("There is no such page on that computer.");
+    this.updates.openSettings();
+    return {};
   }
 
   #startAnew() {

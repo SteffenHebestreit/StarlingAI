@@ -28,6 +28,7 @@ const TEXTS = {
     // The bar while something is done here.
     barScreen: "The AI assistant is working on this screen",
     barCommand: "The AI assistant is running a command",
+    barAsked: "Windows asks for your permission: shield in the taskbar",
     barUpdates: "Updates are being installed",
     barRestart: "This computer restarts in %seconds% seconds",
     barListens: "Microphone on",
@@ -208,6 +209,7 @@ const TEXTS = {
     settingsTitle: "StarlingAI – dieser Rechner",
     barScreen: "Die KI-Assistenz arbeitet an diesem Bildschirm",
     barCommand: "Die KI-Assistenz führt einen Befehl aus",
+    barAsked: "Windows fragt dich um Erlaubnis: Schild in der Taskleiste",
     barUpdates: "Updates werden eingespielt",
     barRestart: "Dieser Rechner startet in %seconds% Sekunden neu",
     barListens: "Mikrofon an",
@@ -361,15 +363,39 @@ const TEXTS = {
   },
 };
 
-/** What is something else on Linux: on Ubuntu, a click on the icon opens its menu, and the icon has no text of its own. */
-const ON_LINUX = {
-  en: {
-    callKeyHint: "calls the assistant, as a double click on the icon next to the clock does, or the first entry of its menu.",
-    quietHint: "It comes only when you call it. A dot at the icon next to the clock says that there is something new.",
+/**
+ * What is something else on one system. On Ubuntu, a click on the icon opens its menu, and the icon has no text of its own.
+ * On Windows it is programs that are renewed, and it asks for a yes and not for the password.
+ * @type {Record<string, Record<"en" | "de", Partial<typeof TEXTS.en>>>}
+ */
+const ON = {
+  linux: {
+    en: {
+      callKeyHint: "calls the assistant, as a double click on the icon next to the clock does, or the first entry of its menu.",
+      quietHint: "It comes only when you call it. A dot at the icon next to the clock says that there is something new.",
+    },
+    de: {
+      callKeyHint: "ruft die KI-Assistenz, genau wie ein Doppelklick auf das Symbol neben der Uhr oder der erste Eintrag in seinem Menü.",
+      quietHint: "Sie kommt nur, wenn du sie rufst. Ein Punkt am Symbol neben der Uhr sagt, dass es etwas Neues gibt.",
+    },
   },
-  de: {
-    callKeyHint: "ruft die KI-Assistenz, genau wie ein Doppelklick auf das Symbol neben der Uhr oder der erste Eintrag in seinem Menü.",
-    quietHint: "Sie kommt nur, wenn du sie rufst. Ein Punkt am Symbol neben der Uhr sagt, dass es etwas Neues gibt.",
+  win32: {
+    en: {
+      linkDetailUpdates: "%gateway%\n\nYour assistant there can then use this computer: see the screen, use mouse and keyboard, install updates of programs. You are asked in the chat before, and Windows asks here before a program is renewed that all users have. Commands stay off until you switch them on here.",
+      ability_updates: "Install updates of programs",
+      ability_updatesHint: "You see the list in the chat before, and Windows asks here where a program is one that all users have. What Windows itself has to install is only shown.",
+      updatesCutOff: "The installation of the updates was cut off. What is missing comes with the next one.",
+      updatesGoOn: "The updates go on to their end: cut off half-way they would leave a program damaged.",
+      "log_updates-without-password": "No updates installed: nobody said yes to the question of Windows",
+    },
+    de: {
+      linkDetailUpdates: "%gateway%\n\nDeine KI-Assistenz dort kann diesen Rechner dann benutzen: den Bildschirm sehen, Maus und Tastatur bedienen, Updates von Programmen einspielen. Vorher wirst du im Chat gefragt, und bei Programmen für alle Benutzer fragt außerdem Windows hier nach. Befehle bleiben aus, bis du sie hier einschaltest.",
+      ability_updates: "Updates von Programmen einspielen",
+      ability_updatesHint: "Die Liste siehst du vorher im Chat. Bei Programmen für alle Benutzer fragt außerdem Windows hier nach. Was Windows selbst zu installieren hat, wird nur angezeigt.",
+      updatesCutOff: "Das Einspielen der Updates wurde unterbrochen. Was fehlt, kommt beim nächsten Mal mit.",
+      updatesGoOn: "Die Updates laufen zu Ende: Mittendrin abgebrochen, wäre ein Programm danach beschädigt.",
+      "log_updates-without-password": "Keine Updates eingespielt: Niemand hat die Nachfrage von Windows bestätigt",
+    },
   },
 };
 
@@ -378,13 +404,14 @@ const ON_LINUX = {
 /** @param {string} locale */
 export const languageOf = (locale) => (locale.toLowerCase().startsWith("de") ? "de" : "en");
 
-/** @param {"de" | "en"} language */
-export function textsIn(language) {
-  /** @param {TextName} name @param {Record<string, string>} [values] */
-  return (name, values = {}) => TEXTS[language][name].replace(/%(\w+)%/g, (_, key) => values[key] ?? "");
-}
+/** All of them, for the settings window too. @param {"de" | "en"} language @param {string} [platform] @returns {typeof TEXTS.en} */
+export const settingsTexts = (language, platform = process.platform) => ({ ...TEXTS[language], ...ON[platform]?.[language] });
 
-/** For the settings window. @param {"de" | "en"} language @param {string} [platform] @returns {typeof TEXTS.en} */
-export const settingsTexts = (language, platform = process.platform) => ({ ...TEXTS[language], ...(platform === "linux" ? ON_LINUX[language] : {}) });
+/** @param {"de" | "en"} language @param {string} [platform] */
+export function textsIn(language, platform) {
+  const texts = settingsTexts(language, platform);
+  /** @param {TextName} name @param {Record<string, string>} [values] */
+  return (name, values = {}) => texts[name].replace(/%(\w+)%/g, (_, key) => values[key] ?? "");
+}
 
 export const ALL_TEXTS = TEXTS;

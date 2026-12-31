@@ -214,7 +214,7 @@ export const session = {
     },
   }),
 };
-export const shell = { openExternal: nothing, showItemInFolder: nothing };
+export const shell = { openExternal: (url) => void world.did.push(`open ${url}`), showItemInFolder: nothing };
 export const clipboard = { readText: () => "", writeText: nothing };
 export const protocol = { registerSchemesAsPrivileged: () => { if (world.broken) throw new Error(world.broken); } };
 export const desktopCapturer = { getSources: async () => [] };
@@ -230,15 +230,23 @@ export function spawn(program, args, options) {
 /** What it writes is what world.program answers. */
 export function execFile(program, args, ...more) {
   const done = more.at(-1);
-  void Promise.resolve().then(() => world.program(program, args)).then((output) => done(null, output, ""), (error) => done(error, "", ""));
-  return { stdin: { end: nothing } };
+  let given = "";
+  void Promise.resolve().then(() => world.program(program, args, given)).then((output) => done(null, output, ""), (error) => done(error, "", ""));
+  const stdin = { on: () => stdin, end: (text = "") => { given = text; } };
+  return { stdin };
 }
 
-// ── The system's files (node:fs, for src/updates.mjs) ────────────────────────
+// ── The system's files (node:fs, for src/updates) ────────────────────────────
 
 const file = (path) => world.files[path.replaceAll("\\", "/")];
 export const existsSync = (path) => file(path) !== undefined;
 export function readFileSync(path) {
-  if (!existsSync(path)) throw new Error(`ENOENT: ${path}`);
+  if (!existsSync(path)) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
   return file(path);
 }
+/** One that holds "held" is open in another program, which lets nobody else open it. */
+export function openSync(path) {
+  if (readFileSync(path) === "held") throw Object.assign(new Error(`EBUSY: ${path}`), { code: "EBUSY" });
+  return 3;
+}
+export const closeSync = nothing;

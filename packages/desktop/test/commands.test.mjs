@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { environment, inSession, Output, runCommand } from "../src/commands.mjs";
+import { environment, inSession, NOT_ALLOWED, Output, runCommand } from "../src/commands.mjs";
 
 const windows = process.platform === "win32";
 /** @param {string} onWindows @param {string} elsewhere */
@@ -88,6 +88,32 @@ describe("a command on this computer", () => {
     await assert.rejects(runCommand({ command: either("Start-Sleep 20", "sleep 20"), timeoutMs, signal: controller.signal }), /Stopped/);
     assert.ok(Date.now() - began < 6_000);
     await assert.rejects(runCommand({ command: "echo x", timeoutMs, signal: AbortSignal.abort() }), /before it began/);
+  });
+
+  it("says when the system asks the person whether it may, and that this may be why it did not end well", async () => {
+    const long = either("Write-Output first; Start-Sleep 20", "echo first; sleep 20");
+    const ends = (/** @type {number} */ code) => either(`Write-Output first; Start-Sleep 1; cmd /c exit ${code}`, `echo first; sleep 1; exit ${code}`);
+    const answered = [false, true, true, false], open = [true];
+    const outcomes = await Promise.all(/** @type {const} */ ([
+      [long, answered, 2_500], [long, open, 2_500], [ends(7), answered], [ends(0), answered], [ends(7), [false]], [long, open, timeoutMs, "stopped"],
+    ]).map(async ([command, seen, limit = timeoutMs, stop]) => {
+      const looks = [...seen];
+      /** @type {boolean[]} */ const told = [];
+      const controller = new AbortController();
+      const result = await runCommand({
+        command, timeoutMs: limit, signal: controller.signal, askedMs: 100,
+        asks: async () => (looks.length > 1 ? looks.shift() === true : looks[0]), onAsked: (asked) => { told.push(asked); if (stop) controller.abort(); },
+      }).catch((error) => error.message);
+      return [told, result.stdout?.trim(), result.stderr ?? result];
+    }));
+    assert.deepEqual(outcomes, [
+      [[true, false], "first", ""], // answered: then its time was simply too short
+      [[true], "first", NOT_ALLOWED],
+      [[true, false], "first", NOT_ALLOWED],
+      [[true, false], "first", ""],
+      [[], "first", ""],
+      [[true], undefined, "Stopped."], // whoever stops it knows
+    ]);
   });
 
   it("is ended on Linux with what is in a group of its own, as timeout and what it runs", { skip: process.platform !== "linux" }, async () => {

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Updates } from "../src/updates.mjs";
+import { LinuxUpdates } from "../src/updates/linux.mjs";
 
 const HELPERS = fileURLToPath(new URL("../helpers/updates/", import.meta.url));
 const FOUND = { plan: "p1", packages: [{ name: "libc6", from: "2.39-1", to: "2.39-2", security: true }], keptBack: [] };
@@ -15,7 +15,7 @@ const FOUND = { plan: "p1", packages: [{ name: "libc6", from: "2.39-1", to: "2.3
 /** @type {{ program: string, args: string[] }[]} */ let ran;
 /** What the programs answer, by their name. @type {Record<string, { code?: number, stdout?: string, stderr?: string }>} */ let answers;
 /** @type {boolean} */ let alive;
-/** @type {Updates[]} */ let made;
+/** @type {LinuxUpdates[]} */ let made;
 
 beforeEach(() => {
   folder = mkdtempSync(join(tmpdir(), "sai-updates-"));
@@ -29,9 +29,9 @@ afterEach(() => {
   rmSync(folder, { recursive: true, force: true });
 });
 
-/** @param {Partial<ConstructorParameters<typeof Updates>[0]>} [parts] */
+/** @param {Partial<ConstructorParameters<typeof LinuxUpdates>[0]>} [parts] */
 function updates(parts = {}) {
-  const it = new Updates({
+  const it = new LinuxUpdates({
     own: "/own", programs: join(folder, "programs"), kept: folder, possible: true, alive: () => alive, followMs: 5,
     execute: async (program, args) => {
       ran.push({ program, args });

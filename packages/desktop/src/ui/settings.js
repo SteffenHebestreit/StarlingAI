@@ -80,7 +80,7 @@ function show(state) {
   const { updateMode } = state;
   el("updates-row").hidden = updateMode === "unsupported";
   field("updates").checked = state.abilities.updates;
-  el("updatesUnasked-row").hidden = updateMode !== "ask" && updateMode !== "unasked";
+  el("updatesUnasked-row").hidden = !state.updatesAllowable || (updateMode !== "ask" && updateMode !== "unasked");
   field("updatesUnasked").checked = updateMode === "unasked";
   el("updates-look-only").hidden = updateMode !== "look";
   say("problem", state.problem);
