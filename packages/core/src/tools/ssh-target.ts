@@ -13,8 +13,9 @@
  * - A key that is not known yet stands on the approval card, and the yes to the card is the yes to that
  *   key (tools/ssh-known-hosts.ts keeps it). Without one, or with another key than the known one, ssh
  *   itself ends the connection before anything is sent.
- * - The name of a computer the caller linked with the desktop app is no SSH machine
- *   (tools/linked-computers.ts). A configured one of that name comes first.
+ * - The bare name of a computer the caller linked with the desktop app is no SSH machine
+ *   (tools/linked-computers.ts). A configured one of that name comes first, and a host with a login other
+ *   than root, a port or a key of its own means a server somebody knows.
  */
 
 import { execFile } from "node:child_process";
@@ -55,6 +56,8 @@ export interface SshTarget {
 }
 
 type SshNode = {
+  /** What a call names it by. The default of the SSH adapter has none. */
+  name?: string;
   adapter?: string;
   host?: string;
   username?: string;
@@ -104,7 +107,7 @@ async function configuredAddresses(host: string): Promise<string[]> {
 /** Every configured SSH machine: the named ones and the default of the SSH adapter. */
 function configuredSshMachines(): SshNode[] {
   const computerUse = getConfig().computerUse as Partial<ComputerUseConfig> | undefined;
-  const named = (Object.values(computerUse?.nodes ?? {}) as SshNode[]).filter((node) => node?.adapter === "remote_ssh");
+  const named = Object.entries(computerUse?.nodes ?? {}).map(([name, node]): SshNode => ({ ...(node as SshNode), name })).filter(({ adapter }) => adapter === "remote_ssh");
   const fallback = computerUse?.adapters?.remote_ssh as SshNode | undefined;
   return fallback?.host ? [...named, fallback] : named;
 }
@@ -114,8 +117,10 @@ export async function resolveSshTarget(args: Record<string, unknown>, ctx: ToolC
   const who = resourceGuardIdentity(ctx);
   const nodeName = String(args["nodeName"] ?? "").trim();
   const called = nodeName || String(args["host"] ?? "").trim();
-  const configured = configuredSshMachines().some(({ host }) => host?.trim().toLowerCase() === called.toLowerCase());
-  const linked = configured ? undefined : linkedInsteadOfSsh(called, ctx);
+  const configured = configuredSshMachines().some((node) => canAccessResource(who, node)
+    && [node.name, node.host].some((name) => name?.trim().toLowerCase() === called.toLowerCase()));
+  const knownServer = !nodeName && Object.keys(givenLogin(args)).length > 0;
+  const linked = configured || knownServer ? undefined : linkedInsteadOfSsh(called, ctx, { file: "sourcePath" in args, asNode: nodeName !== "" });
   if (linked) return { error: linked };
   const target = nodeName ? namedMachine(nodeName, args, who) : givenMachine(args);
   if ("error" in target) return target;
@@ -164,6 +169,17 @@ async function notOfOthers(host: string, port: number, who: Caller): Promise<Pic
   return address ? { address } : {};
 }
 
+/** The login a call gives. The parameters' own defaults (root, 22) are what a model fills in without meaning them. */
+function givenLogin(args: Record<string, unknown>): { username?: string; port?: number; privateKeyPath?: true } {
+  const username = String(args["username"] ?? "").trim();
+  const port = normalizeSshPort(args["port"]);
+  return {
+    ...(username && username !== "root" ? { username } : {}),
+    ...(port !== 22 ? { port } : {}),
+    ...(args["privateKeyPath"] ? { privateKeyPath: true } : {}),
+  };
+}
+
 function namedMachine(nodeName: string, args: Record<string, unknown>, who: Caller): SshTarget | { error: string } {
   const nodes = (getConfig().computerUse as Partial<ComputerUseConfig> | undefined)?.nodes as Record<string, SshNode> | undefined;
   const node = nodes && Object.hasOwn(nodes, nodeName) ? nodes[nodeName] : undefined;
@@ -175,15 +191,13 @@ function namedMachine(nodeName: string, args: Record<string, unknown>, who: Call
   const username = typeof node.username === "string" ? node.username.trim() : "root";
   const port = normalizeSshPort(node.port);
 
-  // The parameters' own defaults (root, 22) are what a model fills in without meaning them.
   const givenHost = String(args["host"] ?? "").trim();
-  const givenUser = String(args["username"] ?? "").trim();
-  const givenPort = normalizeSshPort(args["port"]);
+  const given = givenLogin(args);
   const replaced = [
     ...(givenHost && withoutDot(oneHost(givenHost) ?? givenHost) !== withoutDot(oneHost(host) ?? host) ? ["host"] : []),
-    ...(givenUser && givenUser !== "root" && givenUser !== username ? ["username"] : []),
-    ...(givenPort !== 22 && givenPort !== port ? ["port"] : []),
-    ...(args["privateKeyPath"] ? ["privateKeyPath"] : []),
+    ...(given.username && given.username !== username ? ["username"] : []),
+    ...(given.port && given.port !== port ? ["port"] : []),
+    ...(given.privateKeyPath ? ["privateKeyPath"] : []),
   ];
   if (replaced.length > 0) {
     return { error: `Node '${nodeName}' is reached as it is configured: leave out ${replaced.join(", ")}. To reach another machine, leave out nodeName.` };
@@ -330,7 +344,7 @@ function failedOnMachine(error: ExecError, target: SshTarget, binary: "ssh" | "s
   const { host } = target;
   const machine = knownHostName(host, target.port);
   log.error({ host, code: error.code, signal: error.signal, stderr: error.stderr?.slice(0, 500) }, "SSH call failed");
-  const output = `${error.stdout ?? ""}\n${error.stderr ?? ""}`.trim() || error.message;
+  const printed = `${error.stdout ?? ""}\n${error.stderr ?? ""}`.trim();
   // Without ssh's own words: they name the command that forgets the known key.
   const refusedKey = refusedHostKey(error.stderr ?? "", host);
   if (refusedKey) return { success: false, output: "", error: refusedKey, metadata: { machine, unreachable: false } };
@@ -342,20 +356,24 @@ function failedOnMachine(error: ExecError, target: SshTarget, binary: "ssh" | "s
   if (cutOff) {
     return {
       success: false,
-      output,
+      output: printed,
       error: `${cutOff}. The connection to ${host} was closed, but what was started there may still be running: look before starting it again.`,
       dispatchUncertain: true,
     };
   }
   if (typeof error.code === "number") {
+    // The command's own exit code says that it ran there. These are not: ssh's when it sent none, and sshpass's for a password
+    // that was refused and for a key it does not know or that has changed.
+    const nothingSent = binary === "scp" || error.code === 255 || (file === "sshpass" && error.code >= 5 && error.code <= 7);
     return {
       success: false,
-      output,
+      // Node's own message is the whole command line, with the paths of the key and of the known hosts.
+      output: printed || "(no output)",
       error: `${file} ended with exit code ${error.code}. Check output for details.`,
-      metadata: { machine, unreachable: sshNotConnected(error, binary) },
+      metadata: { machine, unreachable: sshNotConnected(error, binary), ...(nothingSent ? {} : { exitCode: error.code }) },
     };
   }
-  return { success: false, output, error: formatCliExecutionError(error as { code?: string }, file) };
+  return { success: false, output: printed || error.message, error: formatCliExecutionError(error as { code?: string }, file) };
 }
 
 /** ssh's refusal of a key, in words that say what to do about it. */

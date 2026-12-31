@@ -157,9 +157,10 @@ import { isRunInternalWithdrawalReason } from "./run-blocked-tool-reasons.js";
 import { claimAgentMessages, readAllFacts, type AgentMessageClaim } from "../swarm/memory.js";
 import { recordRunFile } from "../swarm/run-writes.js";
 import { sanitizeTranscriptContent } from "./sanitize-response.js";
-import { truncateToolResult, extractKeyFacts, extractedFindingIsLowValue, readableBrowserAnswer, stripEditorialNotes } from "../tools/result-shaping.js";
+import { failedCallText, truncateToolResult, extractKeyFacts, extractedFindingIsLowValue, readableBrowserAnswer, stripEditorialNotes } from "../tools/result-shaping.js";
 import { inferCompletedRunOutcome, OTHER_MACHINE_WRITING_TOOLS, parseFinalAnswerTag, type DelegationDeliverable } from "../tools/delegation-artifact-classification.js";
 import { coerceJsonArrayArg } from "../tools/json-arg-coercion.js";
+import { linkedInsteadOfSsh } from "../tools/linked-computers.js";
 import { clearWebTableSessionState } from "../tools/web-table-budget.js";
 import { describeChain, findArithmeticMismatches, type ArithmeticMismatch } from "./arithmetic-check.js";
 import { buildDynamicTurnGuidance } from "./intent-classifier.js";
@@ -198,7 +199,7 @@ import {
   UNFINISHED_STUB_MARKER,
 } from "./sub-agent-prompt-guidance.js";
 import { answerStaleAfterFileChange, toolOfCacheKey, UNREPORTED_FILE_CHANGE_TOOLS } from "./unreported-file-changes.js";
-import { countedByAnswer, LIVE_SERVICE_READS, newLookAfter, RETRIED_SERVICE_CALLS } from "./live-service-reads.js";
+import { askedFor, countedByAnswer, LIVE_SERVICE_READS, newLookAfter, RETRIED_SERVICE_CALLS, whateverTheLimit } from "./live-service-reads.js";
 import { containedWorkspaceRealPath, generatedZoneRel, resolveWorkspaceWritePath } from "../tools/workspace-path.js";
 import { buildArtifactTextPreview } from "../tools/artifact-preview.js";
 import { checkBuiltPage } from "../tools/page-check.js";
@@ -8505,7 +8506,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // because slot A was overwritten by B. Restricted to read-only /
         // pure-query tools so we never short-circuit a deliberate re-poll of
         // mutating state (browser session, swarm state, mail send, etc).
-        const argsSig = JSON.stringify(tc.arguments);
+        const argsSig = JSON.stringify(askedFor(tc.name, tc.arguments));
         const idemKey = `${tc.name}::${argsSig}`;
         const byAnswer = countedByAnswer(tc.name);
         // DETECT for every tool; RETURN a cached result only for idempotent ones. The
@@ -8535,7 +8536,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         const refuseRepeat = (answered: number, repeats: number, page: boolean): void => {
           const until = byAnswer ? "another call changes something or brings back something new" : "a file changes";
           const span = byAnswer ? "with nothing new in between" : "since the last file change";
-          const refusal = `Refused: '${tc.name}' with these exact arguments is withdrawn until ${until}. `
+          const refusal = `Refused: '${tc.name}' with these exact arguments${whateverTheLimit(tc.name)} is withdrawn until ${until}. `
             + `It returned the same result ${answered} times ${span}, and that answer is still above, `
             + "unchanged. Calling it again with the same arguments will be refused again. Work from that answer: change "
             + "the arguments or the approach, or write your final answer.";
@@ -8875,11 +8876,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           const delegatedAgent = tc.arguments?.["agentName"];
           addExecutionRecord(executionRecord, delegatedRuns.add(result.metadata, typeof delegatedAgent === "string" ? delegatedAgent : undefined));
         }
-        let resultContent = result.success
-          ? result.output
-          : (result.error?.trim()
-              ? `Error: ${result.error}`
-              : (result.output.trim() || "Error: unknown"));
+        let resultContent = result.success ? result.output : failedCallText(result);
 
         const salvagedWriteTail = salvagedTruncatedWriteTails.get(tc.id);
         if (salvagedWriteTail !== undefined && result.success) {
@@ -9047,6 +9044,10 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           response.tool_calls.length === 1
           && tc.name === "ssh_exec"
           && isDirectRemoteCliTask(opts.agentName, sanitizedTask)
+          // What the machine printed is not the file yet that somebody is to make of it.
+          && opts.deliverable !== "file"
+          // Refused for a computer the user linked: the refusal names the way that works, so the run goes on.
+          && (result.success || !linkedInsteadOfSsh(tc.arguments["nodeName"] || tc.arguments["host"], toolContext))
         ) {
           decisiveDirectRemoteToolResult = result;
           decisiveDirectRemoteToolName = tc.name;
@@ -9548,7 +9549,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       if (decisiveDirectRemoteToolResult) {
         let directResult = decisiveDirectRemoteToolResult.success
           ? decisiveDirectRemoteToolResult.output
-          : `Error: ${decisiveDirectRemoteToolResult.error ?? (decisiveDirectRemoteToolResult.output || "unknown")}`;
+          : failedCallText(decisiveDirectRemoteToolResult);
 
         const outputScan = scanOutput(directResult);
         if (!outputScan.safe && outputScan.redacted) {

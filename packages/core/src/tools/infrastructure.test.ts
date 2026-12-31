@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import net from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -854,7 +854,8 @@ describe("infrastructure tools", () => {
   });
 
   it("downloads remote files over scp into the workspace", async () => {
-    execFileMock.mockImplementation((_file, _args, _options, callback) => {
+    execFileMock.mockImplementation((_file, args: string[], _options, callback) => {
+      writeFileSync(args.at(-1)!, "the log");
       callback(null, { stdout: "downloaded", stderr: "" });
     });
 
@@ -872,7 +873,7 @@ describe("infrastructure tools", () => {
       username: "deploy",
       port: 2222,
       sourcePath: "/var/log/app.log",
-      destinationPath: "logs/app.log",
+      destinationPath: "./logs/app.log",
     }, {
       sessionId: "session-ssh-download",
       workspacePath,
@@ -886,9 +887,69 @@ describe("infrastructure tools", () => {
       "2222",
       "deploy@vm.internal:/var/log/app.log",
     ]));
-    expect(args.some((value) => value.endsWith(join("logs", "app.log")))).toBe(true);
+    expect(readFileSync(join(workspacePath, "logs", "app.log"), "utf8")).toBe("the log");
+    // A file this run wrote here, as a run counts them (agent/sub-agent.ts).
+    expect(result.metadata).toMatchObject({ savedPath: "logs/app.log" });
 
     rmSync(workspacePath, { recursive: true, force: true });
+  });
+
+  describe("a download", () => {
+    let workspacePath = "";
+    beforeEach(() => { workspacePath = mkdtempSync(join(tmpdir(), "sai-ssh-download-")); });
+    afterEach(() => { rmSync(workspacePath, { recursive: true, force: true }); });
+
+    /** `arrives`: what scp leaves at the place it is given. `cutOff`: and then the connection is lost. */
+    const download = async (args: Record<string, unknown>, arrives: (to: string) => void, cutOff = false) => {
+      execFileMock.mockImplementation((_file, argv: string[], _options, callback) => {
+        arrives(argv.at(-1)!);
+        if (cutOff) callback(Object.assign(new Error("scp failed"), { code: 1, stdout: "", stderr: "Connection closed" }));
+        else callback(null, { stdout: "", stderr: "" });
+      });
+      const [{ getTool }] = await Promise.all([import("./registry.js"), import("./ssh-download.js")]);
+      return getTool("ssh_download")!.execute({ host: "vm.internal", username: "deploy", ...args }, { sessionId: "session-ssh-download", workspacePath });
+    };
+    const inFolder = (folder: string) => readdirSync(join(workspacePath, folder)).sort();
+    const CUSTOMERS = { sourcePath: "/srv/export/kunden.csv", destinationPath: "exports/kunden.csv" };
+
+    // Half of one stood under the file's name, and the answer's "saved as exports/kunden.csv" was taken for true.
+    it("that broke off leaves nothing under the file's name", async () => {
+      expect(await download(CUSTOMERS, (to) => writeFileSync(to, "Name;Or"), true)).toMatchObject({ success: false, output: "Connection closed" });
+      expect(inFolder("exports")).toEqual([]);
+    });
+
+    it("that broke off leaves what had been there, and a whole one takes its place", async () => {
+      mkdirSync(join(workspacePath, "exports"));
+      writeFileSync(join(workspacePath, "exports", "kunden.csv"), "May");
+      await download(CUSTOMERS, (to) => writeFileSync(to, "Ju"), true);
+      expect(readFileSync(join(workspacePath, "exports", "kunden.csv"), "utf8")).toBe("May");
+      expect(await download(CUSTOMERS, (to) => writeFileSync(to, "June"))).toMatchObject({ success: true, metadata: { savedPath: "exports/kunden.csv" } });
+      expect(readFileSync(join(workspacePath, "exports", "kunden.csv"), "utf8")).toBe("June");
+      expect(inFolder("exports")).toEqual(["kunden.csv"]);
+    });
+
+    it("into a folder that is there goes under the file's own name", async () => {
+      mkdirSync(join(workspacePath, "exports"));
+      const result = await download({ ...CUSTOMERS, destinationPath: "exports" }, (to) => writeFileSync(to, "June"));
+      expect(result.metadata).toMatchObject({ savedPath: "exports/kunden.csv", destinationPath: "exports" });
+      expect(inFolder("exports")).toEqual(["kunden.csv"]);
+    });
+
+    // scp names those itself, below the place it is given.
+    it.each([
+      ["a whole folder", { sourcePath: "/srv/export", recursive: true }],
+      ["what a pattern matches", { sourcePath: "/srv/export/*.csv" }],
+      ["one of several names", { sourcePath: "/srv/export/kunden-{mai,juni}.csv" }],
+      ["a folder's contents", { sourcePath: "/srv/export/." }],
+    ])("of %s goes to the place as it was named", async (_, args) => {
+      mkdirSync(join(workspacePath, "exports"));
+      const result = await download({ ...args, destinationPath: "exports" }, (to) => {
+        expect([basename(to), dirname(to)]).toEqual(["exports", workspacePath]);
+        writeFileSync(join(to, "kunden-mai.csv"), "May");
+      });
+      expect(result.metadata).toMatchObject({ savedPath: "exports" });
+      expect(existsSync(join(workspacePath, "exports", "kunden-mai.csv"))).toBe(true);
+    });
   });
 
   it("retries HTTP service checks until the endpoint is ready", async () => {

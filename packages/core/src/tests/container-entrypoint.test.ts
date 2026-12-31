@@ -71,10 +71,9 @@ describe("container entrypoint applies the sub-agent history bound", () => {
     vi.resetModules();
 
     const { registerTool, unregisterTool } = await import("../tools/registry.js");
-    const readSpy = vi.fn((path: string) => ({
-      success: true,
-      output: path === "src/big.ts" ? bigResult(bigTool === "web_fetch" ? BIG_PAGE_CHARS : BIG_READ_CHARS) : `contents of ${path}`,
-    }));
+    const readSpy = vi.fn((path: string) => path === "src/small_b.ts"
+      ? { success: false, output: "It holds bytes, not text.", error: `Cannot read ${path}.` }
+      : { success: true, output: path === "src/big.ts" ? bigResult(bigTool === "web_fetch" ? BIG_PAGE_CHARS : BIG_READ_CHARS) : `contents of ${path}` });
     for (const name of ["read_file", "web_fetch"]) {
       registerTool({
         name,
@@ -151,8 +150,8 @@ describe("container entrypoint applies the sub-agent history bound", () => {
         call.messages.find((m) => m.role === "tool" && String(m.content).startsWith("// line of a big source file"));
 
       // The fresh window is what the agent is working from and is never rewritten.
-      const freshResults = recordedCalls[3]!.messages.filter((m) => m.role === "tool" && String(m.content).startsWith("contents of"));
-      expect(freshResults.map((m) => String(m.content))).toEqual(["contents of src/small_a.ts", "contents of src/small_b.ts"]);
+      const freshResults = recordedCalls[3]!.messages.filter((m) => m.role === "tool" && String(m.content).includes("src/small_"));
+      expect(freshResults.map((m) => String(m.content))).toEqual(["contents of src/small_a.ts", "Error: Cannot read src/small_b.ts.\nIt holds bytes, not text."]);
       // The head is still the system prompt, and the task statement is still pinned at history[0].
       expect(recordedCalls[3]!.messages[0]).toEqual({ role: "system", content: expect.stringContaining("Read what you need, then answer.") });
       expect(String(recordedCalls[3]!.messages[1]!.content)).toContain("Read the sources and answer.");

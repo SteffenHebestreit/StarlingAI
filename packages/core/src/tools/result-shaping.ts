@@ -40,6 +40,29 @@ export function truncateToolResult(content: string, toolName: string): string {
 }
 
 /**
+ * What the model reads of a call that failed: the tool's error, and under it what the tool had to show besides.
+ *
+ * The error alone was handed on, while some sixty places put the useful half into `output`. A red test run said
+ * "Output below." and nothing followed, a command over SSH "Check output for details.": an agent that could not see
+ * "Permission denied" tried the same thing in three to six other ways, each with an approval of its own, and now and
+ * then told the person that the server could not be reached (live models, 2026-12-31).
+ */
+export function failedCallText(result: { output?: string; error?: string }): string {
+  const error = result.error?.trim() ?? "";
+  const shown = result.output?.trim() ?? "";
+  if (!error) return shown || "Error: unknown";
+  // By whole lines: the 0 that grep counted also stands in "exit code 1 on 'PC-2020'".
+  if (!shown || `\n${error}\n`.includes(`\n${shown}\n`)) return `Error: ${error}`;
+  if (shown.includes(error)) return `Error: ${shown}`;
+  // Node ends the error of a command with all the command wrote to stderr, and so does its output.
+  const said = error.split("\n");
+  const printed = shown.split("\n");
+  let same = 0;
+  while (same < printed.length && said.at(-1 - same) === printed.at(-1 - same)) same += 1;
+  return `Error: ${said.slice(0, said.length - same).join("\n")}\n${shown}`;
+}
+
+/**
  * ARIA landmarks of page chrome: the site header, menus, a sidebar, the footer. Roles the browser
  * assigns from the markup (<header>, <nav>, <aside>, <footer>), the same on a page in any language.
  */

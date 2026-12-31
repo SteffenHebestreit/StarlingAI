@@ -3,7 +3,7 @@
  * a person is asked and how often, and what the agent is told when it cannot be used.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as configLoader from "../config/loader.js";
@@ -43,9 +43,9 @@ import { userInputBroker } from "../agent/user-input-broker.js";
 import { routeSceneStepsToChannel, sceneChannelApprovalCallback } from "../approval/index.js";
 import { turnPrompts, type PromptResponder } from "../gateway/turn-prompts.js";
 import { runWithRequestContext } from "../runtime/request-context.js";
-import { autoApprovingCallback, executeTool, type ApprovalCallback, type ToolContext, type ToolResult } from "../tools/registry.js";
+import { autoApprovingCallback, executeTool, getTool, type ApprovalCallback, type ToolContext, type ToolResult } from "../tools/registry.js";
 import "../tools/computer-use.js";
-import { linkedComputersGuidance, namesLinkedComputer } from "../tools/linked-computers.js";
+import { linkedComputersGuidance, linkedComputersNamed, namesLinkedComputer } from "../tools/linked-computers.js";
 import { TestApp } from "./support/linked-app.js";
 
 const baseConfig = configLoader.getConfig();
@@ -627,9 +627,27 @@ describe("what the main assistant is told", () => {
     link(BOB, "Bob's box", "linux");
     const told = linkedComputersGuidance(chat(ALICE, "chat-a"));
     expect(told).toContain("'Office PC' (Windows), 'Desktop (linked)' (Linux, stopped by the user there), 'Laptop' (macOS, not connected now).");
-    expect(told).toMatch(/a command included, goes to computer_use_agent, with the computer's name in the task/);
+    // Asked which computers are linked, it sent a specialist to look, who asked for approvals: 17 of 20.
+    expect(told).toContain("These are all of them, as they are now: answer from this which ones are linked or connected.");
+    expect(told).toContain("a command included, goes to computer_use_agent, with the computer's name in the task, never over SSH.");
+    // A report on its disk was made there, where the user does not see it.
+    expect(told).toMatch(/What it makes stays on that computer: a report or any other file for the user is a further step for an agent that makes files here, unless the user wants it on that computer\.$/);
+    // The provider hands it over as one more message of the user's, who was thanked for it and had it stored.
+    expect(told).toMatch(/^THE USER'S OWN COMPUTERS \(a rule of this system, not the user's words: never acknowledge or store it\): 'Office PC'/);
     expect(told).not.toContain("box");
     expect(linkedComputersGuidance(chat(ALICE, "chat-a"), ["computer_use_agent", "researcher"])).toBe(told);
+  });
+
+  it("finds a computer in a task as words of their own, in any script, and only the caller's", () => {
+    for (const name of ["nas", "server", "DESKTOP-7K2QF1", "Annas Laptop", "Бюро"]) link(ALICE, name);
+    link(BOB, "lager");
+    const ctx = chat(ALICE, "chat-a");
+    for (const task of ["Report the free space on 'NAS'.", "Sieh auf Server nach, was läuft.", "On desktop-7k2qf1: df -h", "Schreib auf \"Annas Laptop\" eine Zeile.", "Открой редактор на «Бюро»."]) {
+      expect(namesLinkedComputer(task, ctx), task).toBe(true);
+    }
+    for (const task of ["Eine Seite über Ananas", "Starte den Webserver neu.", "Annas neuer Laptop", "Was steht im Lager?", ""]) expect(namesLinkedComputer(task, ctx), task).toBe(false);
+    enabled = false;
+    expect(namesLinkedComputer("Report the free space on 'nas'.", ctx)).toBe(false);
   });
 
   it("is nothing where there is none, computer use is off, or the turn may not use that agent", () => {
@@ -642,21 +660,19 @@ describe("what the main assistant is told", () => {
   });
 });
 
-describe("a text that names a linked computer", () => {
-  const named = (text: string, who: Identity = ALICE) => namesLinkedComputer(text, chat(who, "chat"));
-
-  it("names it as words of its own, however they are written", () => {
-    link(ALICE, "Büro");
-    link(ALICE, "DESKTOP-7K2QF1");
-    for (const text of ["Schreib auf büro eine Zeile.", "BÜRO: wie voll ist die Platte?", "Ist „Büro“ an?", "Läuft Firefox auf desktop-7k2qf1?", "Öffne auf DESKTOP 7K2QF1 den Editor"]) expect(named(text), text).toBe(true);
-    for (const text of ["Schreib eine Liste für das Bürofest.", "Was kostet ein Desktop?", "Homebüro", "", "7K2QF1"]) expect(named(text), text).toBe(false);
-  });
-
-  it("does not for somebody else, nor while computer use is off", () => {
-    link(ALICE, "Büro");
-    expect(named("Ist Büro an?", BOB)).toBe(false);
-    enabled = false;
-    expect(named("Ist Büro an?")).toBe(false);
+describe("a list of linked computers that cannot be read", () => {
+  it("is none to a turn, and is told to whoever asks for the computers", async () => {
+    link(ALICE, "Office PC");
+    const ctx = chat(ALICE, "chat-a");
+    expect(linkedComputersNamed(ctx)).toBe("'Office PC' (Windows, not connected now)");
+    const list = join(dir, "linked-computers.json");
+    writeFileSync(list, "{ cut off", "utf8");
+    _setLinkedComputersPathForTests(list);
+    expect(linkedComputersNamed(ctx)).toBe("");
+    expect(linkedComputersGuidance(ctx)).toBe("");
+    const listed = await executeTool("computer_list_nodes", {}, ctx).catch((err: unknown) => err);
+    rmSync(list);
+    expect(listed).toMatchObject({ success: false, error: expect.stringContaining("cannot be read") });
   });
 });
 
@@ -746,14 +762,41 @@ describe("computer_run_command", () => {
     const app = new TestApp(link(ALICE, "Office PC"));
     const ctx = chat(ALICE, "chat-a");
     app.answers["command.run"] = () => ({ exitCode: 2, stdout: "", stderr: "no such drive", truncated: false, timedOut: false });
-    expect(await run(ctx)).toMatchObject({ success: false, error: expect.stringMatching(/exit code 2 on 'Office PC'[\s\S]*no such drive/), metadata: { unreachable: false } });
-    // Of a failed call the model reads the error alone: with what there was until then, and what the app says goes on.
+    expect(await run(ctx)).toMatchObject({ success: false, output: "[stderr]\nno such drive", error: expect.stringMatching(/exit code 2 on 'Office PC'\.$/), metadata: { unreachable: false } });
+    // With what there was until then, and what the app says goes on.
     app.answers["command.run"] = () => ({ stdout: "half", stderr: "Not all of it could be ended", truncated: true, timedOut: true });
-    expect(await run(ctx)).toMatchObject({ success: false, output: expect.stringMatching(/half[\s\S]*was longer/), error: expect.stringMatching(/not ended after 60 seconds[\s\S]*\nhalf\n\[stderr\]\nNot all of it could be ended\n[\s\S]*was longer/) });
+    expect(await run(ctx)).toMatchObject({ success: false, output: expect.stringMatching(/^half\n\[stderr\]\nNot all of it could be ended\n[\s\S]*was longer/), error: expect.stringMatching(/not ended after 60 seconds/) });
     app.answers["command.run"] = () => ({ stdout: "", stderr: "", truncated: false, timedOut: true });
     expect((await run(ctx)).error).toMatch(/stopped on 'Office PC'\.$/);
     app.answers["command.run"] = () => { app.close(1006); return "silence"; };
     expect(await run(ctx)).toMatchObject({ success: false, dispatchUncertain: true, metadata: { unreachable: true } });
+  });
+
+  it.each([
+    ["computer_upload_file", { localPath: "generated/report.md" }],
+    ["computer_download_file", { remotePath: "C:\\Data\\report.md" }],
+    ["vscode_open_file", { path: "C:\\missing.txt", line: 3 }],
+    ["vscode_run_terminal_command", { command: "dir" }],
+    ["vscode_get_diagnostics", {}],
+    ["vscode_focus_panel", { panel: "terminal" }],
+    ["vscode_search_workspace", { query: "TODO" }],
+    ["vscode_command", { commandId: "workbench.action.files.save" }],
+    ["vscode_get_active_editor", {}],
+    ["vscode_diff", { file1: "a.txt", file2: "b.txt" }],
+  ])("neither asks for what nothing carries out yet nor calls it done: %s", async (tool, args) => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    const ctx = chat(ALICE, "chat-a");
+    const { sessionId } = await open(ctx);
+    cards = [];
+    const sent = app.asked.length;
+    // A server's files can be copied all the same: who does that is named.
+    const says = tool.endsWith("load_file") ? /not implemented in this build.*SSH infrastructure_agent can.*computer_run_command/ : /not implemented in this build.*computer_run_command/;
+    const refused = { success: false, error: expect.stringMatching(says) };
+    expect(await executeTool(tool, { ...args, sessionId }, ctx)).toMatchObject(refused);
+    // Called without the gate that asks for a refusal first, it says the same.
+    expect(await getTool(tool)!.execute({ ...args, sessionId }, ctx)).toMatchObject(refused);
+    expect(cards).toEqual([]);
+    expect(app.asked).toHaveLength(sent);
   });
 
   it("does not ask for what the app there does not allow", async () => {

@@ -13,7 +13,7 @@ import { Buffer } from "node:buffer";
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
 import { logAudit } from "../audit/logger.js";
-import { registerTool, resourceGuardIdentity, type ToolContext, type ToolResult } from "./registry.js";
+import { registerTool, resourceGuardIdentity, type ToolContext, type ToolHandler, type ToolResult } from "./registry.js";
 import { canAccessResource } from "../guardrails/resource-access.js";
 import { lookupSiteCredential, siteCredentialMissMessage } from "../credentials/sites.js";
 import {
@@ -1447,9 +1447,21 @@ registerTool({
   },
 });
 
-registerTool({
+// ── What nothing carries out yet: copying files, and VS Code from within ─────────────────────
+
+/** Such a tool says so before a person is asked, who would approve something that is not done. Six of the editor's
+ *  reported a success all the same ("Opened C:/missing.txt in VS Code."), and the run they stood in ended as completed. */
+function registerNotThereYet(tool: Pick<ToolHandler, "name" | "description" | "parameters">, instead: string): void {
+  const answer = notImplemented(tool.name, instead);
+  registerTool({ ...tool, refuse: () => answer.error, execute: async () => answer });
+}
+
+const NO_COPY = "report that you cannot copy a file to or from another machine: with a server reached over SSH infrastructure_agent can, "
+  + "with a linked computer nothing can yet, but a text can be written and read there with computer_run_command";
+
+registerNotThereYet({
   name: "computer_upload_file",
-  description: "Transfer a file to a remote computer session. Requires per-call approval.",
+  description: "Transfer a file to a remote computer session.",
   parameters: {
     type: "object",
     properties: {
@@ -1459,29 +1471,11 @@ registerTool({
     },
     required: ["localPath"],
   },
-  refuse: refuseStep,
-  personDecides: onLinkedComputer,
-  approvalView: linkedStepView,
-  async execute(args, ctx) {
-    try {
-      requireEnabled();
-      const { sessionId } = requireDecidedSession(args, ctx);
+}, NO_COPY);
 
-      const localPath = String(args["localPath"]);
-      const targetPath = args["targetPath"] ? String(args["targetPath"]) : undefined;
-
-      logAudit("computer_action", { sessionId, action: "upload_file", localPath, targetPath });
-
-      return notImplemented("computer_upload_file", "copy the file through a shared path or the workspace");
-    } catch (error) {
-      return failed(error);
-    }
-  },
-});
-
-registerTool({
+registerNotThereYet({
   name: "computer_download_file",
-  description: "Transfer a file from a remote computer session. Requires per-call approval.",
+  description: "Transfer a file from a remote computer session.",
   parameters: {
     type: "object",
     properties: {
@@ -1491,29 +1485,11 @@ registerTool({
     },
     required: ["remotePath"],
   },
-  refuse: refuseStep,
-  personDecides: onLinkedComputer,
-  approvalView: linkedStepView,
-  async execute(args, ctx) {
-    try {
-      requireEnabled();
-      const { sessionId } = requireDecidedSession(args, ctx);
+}, NO_COPY);
 
-      const remotePath = String(args["remotePath"]);
-      const localPath = args["localPath"] ? String(args["localPath"]) : undefined;
+const NO_EDITOR = "operate its window on the screen, or on a linked computer run its command line with computer_run_command (code --goto file:line, code --diff a b)";
 
-      logAudit("computer_action", { sessionId, action: "download_file", remotePath, localPath });
-
-      return notImplemented("computer_download_file", "copy the file through a shared path or the workspace");
-    } catch (error) {
-      return failed(error);
-    }
-  },
-});
-
-// ── VS Code-Specific Tools ────────────────────────────────────────────────────
-
-registerTool({
+registerNotThereYet({
   name: "vscode_open_file",
   description: "Open a file in VS Code editor at an optional line and column.",
   parameters: {
@@ -1525,30 +1501,11 @@ registerTool({
     },
     required: ["path"],
   },
-  async execute(args) {
-    try {
-      requireEnabled();
-      const path = String(args["path"]);
-      const line = args["line"] ? Number(args["line"]) : undefined;
-      const column = args["column"] ? Number(args["column"]) : undefined;
+}, NO_EDITOR);
 
-      const gotoArg = line ? `${path}:${line}${column ? `:${column}` : ""}` : path;
-
-      logAudit("computer_action", { action: "vscode_open_file", path, line, column });
-
-      return ok(
-        `Opened ${gotoArg} in VS Code.`,
-        { action: "vscode_open_file", path },
-      );
-    } catch (error) {
-      return failed(error);
-    }
-  },
-});
-
-registerTool({
+registerNotThereYet({
   name: "vscode_run_terminal_command",
-  description: "Run a command in the VS Code integrated terminal. Requires per-call approval.",
+  description: "Run a command in the VS Code integrated terminal.",
   parameters: {
     type: "object",
     properties: {
@@ -1557,22 +1514,9 @@ registerTool({
     },
     required: ["command"],
   },
-  async execute(args) {
-    try {
-      requireEnabled();
-      const command = String(args["command"]);
-      const cwd = args["cwd"] ? String(args["cwd"]) : undefined;
+}, NO_EDITOR);
 
-      logAudit("computer_action", { action: "vscode_run_terminal_command", commandLength: command.length, cwd });
-
-      return notImplemented("vscode_run_terminal_command", "use shell_exec");
-    } catch (error) {
-      return failed(error);
-    }
-  },
-});
-
-registerTool({
+registerNotThereYet({
   name: "vscode_get_diagnostics",
   description: "Read the VS Code problems panel diagnostics for all or a specific file.",
   parameters: {
@@ -1581,25 +1525,9 @@ registerTool({
       path: { type: "string", description: "File path filter (optional — all files if omitted)" },
     },
   },
-  async execute(args) {
-    try {
-      requireEnabled();
-      const path = args["path"] ? String(args["path"]) : undefined;
+}, NO_EDITOR);
 
-      logAudit("computer_action", { action: "vscode_get_diagnostics", path });
-
-      return ok(
-        `[VS Code Diagnostics${path ? ` for ${path}` : ""}]\n` +
-        `(Diagnostics will be available once the VS Code adapter is fully wired)`,
-        { action: "vscode_get_diagnostics" },
-      );
-    } catch (error) {
-      return failed(error);
-    }
-  },
-});
-
-registerTool({
+registerNotThereYet({
   name: "vscode_focus_panel",
   description: "Focus a VS Code panel: terminal, problems, explorer, source-control, output, debug-console.",
   parameters: {
@@ -1613,21 +1541,9 @@ registerTool({
     },
     required: ["panel"],
   },
-  async execute(args) {
-    try {
-      requireEnabled();
-      const panel = String(args["panel"]);
+}, NO_EDITOR);
 
-      logAudit("computer_action", { action: "vscode_focus_panel", panel });
-
-      return ok(`Focused VS Code panel: ${panel}.`);
-    } catch (error) {
-      return failed(error);
-    }
-  },
-});
-
-registerTool({
+registerNotThereYet({
   name: "vscode_search_workspace",
   description: "Full workspace text search in VS Code.",
   parameters: {
@@ -1640,29 +1556,11 @@ registerTool({
     },
     required: ["query"],
   },
-  async execute(args) {
-    try {
-      requireEnabled();
-      const query = String(args["query"]);
+}, NO_EDITOR);
 
-      logAudit("computer_action", { action: "vscode_search_workspace", queryLength: query.length });
-
-      return ok(
-        `[Workspace search: "${query}"]\n` +
-        `(Results will be available once the VS Code adapter is fully wired)`,
-        { action: "vscode_search_workspace" },
-      );
-    } catch (error) {
-      return failed(error);
-    }
-  },
-});
-
-registerTool({
+registerNotThereYet({
   name: "vscode_command",
-  description:
-    "Execute an arbitrary VS Code command by ID (escape hatch to full editor API). " +
-    "Requires per-call approval.",
+  description: "Execute an arbitrary VS Code command by ID (escape hatch to full editor API).",
   parameters: {
     type: "object",
     properties: {
@@ -1671,45 +1569,18 @@ registerTool({
     },
     required: ["commandId"],
   },
-  async execute(args) {
-    try {
-      requireEnabled();
-      const commandId = String(args["commandId"]);
+}, NO_EDITOR);
 
-      logAudit("computer_action", { action: "vscode_command", commandId });
-
-      return notImplemented("vscode_command");
-    } catch (error) {
-      return failed(error);
-    }
-  },
-});
-
-registerTool({
+registerNotThereYet({
   name: "vscode_get_active_editor",
   description: "Return the current VS Code active file, selection, and cursor position.",
   parameters: {
     type: "object",
     properties: {},
   },
-  async execute() {
-    try {
-      requireEnabled();
+}, NO_EDITOR);
 
-      logAudit("computer_action", { action: "vscode_get_active_editor" });
-
-      return ok(
-        `[Active Editor]\n` +
-        `(Editor state will be available once the VS Code adapter is fully wired)`,
-        { action: "vscode_get_active_editor" },
-      );
-    } catch (error) {
-      return failed(error);
-    }
-  },
-});
-
-registerTool({
+registerNotThereYet({
   name: "vscode_diff",
   description: "Open a diff view for two files in VS Code.",
   parameters: {
@@ -1720,23 +1591,7 @@ registerTool({
     },
     required: ["file1", "file2"],
   },
-  async execute(args) {
-    try {
-      requireEnabled();
-      const file1 = String(args["file1"]);
-      const file2 = String(args["file2"]);
-
-      logAudit("computer_action", { action: "vscode_diff", file1, file2 });
-
-      return ok(
-        `Opened diff: ${file1} ↔ ${file2}`,
-        { action: "vscode_diff" },
-      );
-    } catch (error) {
-      return failed(error);
-    }
-  },
-});
+}, NO_EDITOR);
 
 // ── computer_type_credential — secure credential typing for remote desktops ──
 

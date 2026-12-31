@@ -21,7 +21,7 @@ Every public schema field, where it is declared, and how many production files r
 | `after` | packages/core/src/config/schema.ts:1805 | 427 |
 | `agents` | packages/core/src/config/schema.ts:1793 | 229 |
 | `alertmanager` | packages/core/src/config/schema.ts:1393 | 2 |
-| `all` | packages/core/src/config/schema.ts:1564 | 440 |
+| `all` | packages/core/src/config/schema.ts:1564 | 442 |
 | `allowedAgents` | packages/core/src/config/schema.ts:1584 | 33 |
 | `allowedPrivateHosts` | packages/core/src/config/schema.ts:1527 | 5 |
 | `allowedUserIds` | packages/core/src/config/schemas/channels.ts:11 | 6 |
@@ -41,7 +41,7 @@ Every public schema field, where it is declared, and how many production files r
 | `appSecret` | packages/core/src/config/schemas/channels.ts:49 | 5 |
 | `appToken` | packages/core/src/config/schemas/channels.ts:33 | 2 |
 | `architectAgentName` | packages/core/src/config/schema.ts:457 | 1 |
-| `args` | packages/core/src/config/schema.ts:911 | 201 |
+| `args` | packages/core/src/config/schema.ts:911 | 203 |
 | `attachedTurnMaxContextChars` | packages/core/src/config/schemas/retrieval.ts:122 | 1 |
 | `audience` | packages/core/src/config/schema.ts:616 | 10 |
 | `auditRate` | packages/core/src/config/schemas/decisions.ts:82 | 5 |
@@ -95,7 +95,7 @@ Every public schema field, where it is declared, and how many production files r
 | `clientId` | packages/core/src/config/schema.ts:594 | 6 |
 | `clientSecret` | packages/core/src/config/schema.ts:596 | 7 |
 | `cloudFallback` | packages/core/src/config/schema.ts:137 | 7 |
-| `command` | packages/core/src/config/schema.ts:910 | 97 |
+| `command` | packages/core/src/config/schema.ts:910 | 98 |
 | `completes` | packages/core/src/config/schema.ts:1131 | 13 |
 | `completionPer1m` | packages/core/src/config/schema.ts:721 | 1 |
 | `composer` | packages/core/src/config/schema.ts:1760 | 25 |
@@ -278,8 +278,8 @@ Every public schema field, where it is declared, and how many production files r
 | `loginUrl` | packages/core/src/config/schema.ts:1028 | 7 |
 | `loopAwareDelegation` | packages/core/src/config/schemas/orchestration.ts:587 | 8 |
 | `loopBrake` | packages/core/src/config/schema.ts:2323 | 6 |
-| `match` | packages/core/src/config/schemas/models.ts:85 | 231 |
-| `matches` | packages/core/src/config/schema.ts:719 | 136 |
+| `match` | packages/core/src/config/schemas/models.ts:85 | 232 |
+| `matches` | packages/core/src/config/schema.ts:719 | 137 |
 | `maxActiveTimeMs` | packages/core/src/config/schema.ts:2036 | 2 |
 | `maxBaseCandidates` | packages/core/src/config/schemas/multimodal.ts:271 | 1 |
 | `maxBodyBytes` | packages/core/src/config/schema.ts:488 | 3 |
@@ -348,7 +348,7 @@ Every public schema field, where it is declared, and how many production files r
 | `modelModeration` | packages/core/src/config/schema.ts:1506 | 4 |
 | `modelPresets` | packages/core/src/config/schema.ts:2102 | 3 |
 | `modelPresetScope` | packages/core/src/config/schema.ts:2117 | 5 |
-| `models` | packages/core/src/config/schema.ts:728 | 108 |
+| `models` | packages/core/src/config/schema.ts:728 | 109 |
 | `moderateInputs` | packages/core/src/config/schema.ts:1512 | 1 |
 | `moderateToolOutputs` | packages/core/src/config/schema.ts:1513 | 1 |
 | `monthlyUsd` | packages/core/src/config/schema.ts:731 | 2 |
@@ -380,7 +380,7 @@ Every public schema field, where it is declared, and how many production files r
 | `passwordHash` | packages/core/src/config/schema.ts:537 | 5 |
 | `passwordSelector` | packages/core/src/config/schema.ts:1031 | 5 |
 | `path` | packages/core/src/config/schemas/decisions.ts:130 | 399 |
-| `pattern` | packages/core/src/config/schema.ts:1657 | 85 |
+| `pattern` | packages/core/src/config/schema.ts:1657 | 86 |
 | `patterns` | packages/core/src/config/schema.ts:1567 | 37 |
 | `pdf` | packages/core/src/config/schemas/render.ts:18 | 39 |
 | `peers` | packages/core/src/config/schema.ts:795 | 16 |
@@ -602,7 +602,7 @@ Every public schema field, where it is declared, and how many production files r
 | `urls` | packages/core/src/config/schema.ts:1029 | 14 |
 | `userAgent` | packages/core/src/config/schema.ts:1407 | 4 |
 | `userCorrectionSignal` | packages/core/src/config/schema.ts:1891 | 3 |
-| `username` | packages/core/src/config/schema.ts:535 | 89 |
+| `username` | packages/core/src/config/schema.ts:535 | 90 |
 | `usernameClaim` | packages/core/src/config/schema.ts:602 | 1 |
 | `usernameSelector` | packages/core/src/config/schema.ts:1030 | 5 |
 | `userProfilePrefetch` | packages/core/src/config/schemas/orchestration.ts:682 | 4 |

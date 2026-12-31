@@ -19,6 +19,19 @@ export const LIVE_SERVICE_READS: ReadonlySet<string> = new Set([
  */
 const LINKED_COMMAND = "computer_run_command";
 
+/**
+ * What a call asks for, as the brake compares two of them. How long to wait is no part of it: in a measurement of 2026-12-31
+ * an agent had one command shown for approval 14 times, each time with another time limit and with the same answer.
+ */
+export function askedFor(tool: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (tool !== LINKED_COMMAND) return args;
+  const { timeoutSeconds: _howLong, ...asked } = args;
+  return asked;
+}
+
+/** The refusal's words for that. Told only of "exact arguments", an agent sends the command once more with another limit. */
+export const whateverTheLimit = (tool: string): string => (tool === LINKED_COMMAND ? ", whatever the time limit," : "");
+
 /** Whether the loop brake counts a tool's identical calls by their whole answer: a call no cache may answer. */
 export function countedByAnswer(tool: string): boolean {
   return LIVE_SERVICE_READS.has(tool) || tool === LINKED_COMMAND;

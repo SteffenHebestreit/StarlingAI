@@ -825,7 +825,8 @@ export function buildSubAgentAgentDiscoveryGuidance(agentName: string, allowedAg
 
 export function sanitizeSubAgentTask(configuredTools: string[] | undefined, task: string): string {
   let sanitizedTask = task;
-  if (configuredTools?.some((toolName: string) => toolName.startsWith("computer_"))) {
+  // Only for an agent that works with a mouse: in a command (shell_agent holds computer_run_command) these are its words.
+  if (configuredTools?.includes("computer_click")) {
     sanitizedTask = sanitizedTask
       .replace(/(?:using|use|press|hit|with|via)\s+(?:keyboard\s+shortcut\s+)?(?:Ctrl|Alt|Shift|Cmd|Meta|Win)\+[A-Za-z+]+/gi, "using mouse clicks on visible UI elements")
       .replace(/(?:Ctrl|Alt|Cmd|Meta)\+(?:Shift|Alt)\+[A-Za-z]/gi, "(blocked shortcut — use mouse click)")

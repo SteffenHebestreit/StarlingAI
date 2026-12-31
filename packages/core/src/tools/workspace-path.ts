@@ -29,6 +29,19 @@ export {
   type WorkspaceRealPath,
 } from "./workspace-containment.js";
 
+/** A folder, and all that a pattern matches: scp puts them under the destination by their own names. */
+const SEVERAL_FILES_RE = /[*?[{]|(?:^|\/)\.{0,2}$/;
+
+/**
+ * The path a call of ssh_download gives the one file it fetches; undefined where it fetches several. Into a folder the file goes under
+ * its own name, as scp has it: one that is there (`isFolder`), or that is named as one ("exports/").
+ */
+export function downloadedFile(args: Record<string, unknown>, isFolder: (path: string) => boolean): string | undefined {
+  const source = String(args["sourcePath"] ?? "").trim(), destination = String(args["destinationPath"] ?? "").trim();
+  if (args["recursive"] === true || SEVERAL_FILES_RE.test(source)) return undefined;
+  return /(?:^|\/)\.{0,2}$/.test(destination) || isFolder(destination) ? posix.join(destination, posix.basename(source)) : destination;
+}
+
 /** True when a filesystem path exists (stat succeeds), false otherwise. */
 export async function pathExists(target: string): Promise<boolean> {
   try {

@@ -29,6 +29,7 @@ import { delegationHasUserFile } from "../agent/delegation-file-input.js";
 import { collectArtifactRecords } from "../agent/artifact-metadata.js";
 import { formatDelegatedOutput } from "../agent/runtime-evidence-dump.js";
 import { isBlankBrowserPage } from "./browser-page-report.js";
+import { COMPUTER_AGENT, linkedComputersNamed, namesLinkedComputer } from "./linked-computers.js";
 // Leaf module shared with agent/sub-agent.ts so the soft deadline and the hard deadline
 // are derived from ONE precedence rule; deriving them separately is how they drifted.
 import {
@@ -453,6 +454,14 @@ export function batchEvidenceGatherPoint(ctx: ToolContext, agentNames: ReadonlyA
  * in core-build-site-company-facts held five agents within 0.007.
  */
 const ROUTED_GATHERER_LEAD_MARGIN = 0.05;
+
+/**
+ * How far an agent that works on a linked computer the task names has to lead every agent that can research to be sent on a
+ * look-up. On the live router it led look-ups on such a computer by 0.03 to 0.12, and searches of the web that only spoke of a
+ * laptop or a server mostly by 0.01 or not at all. Where the two overlap the look-up goes first: a search gets this far only
+ * where somebody's computer is called "Laptop".
+ */
+const LINKED_COMPUTER_LEAD_MARGIN = 0.03;
 
 /** Whether the session a delegation belongs to holds shared facts yet. A read that fails counts as none, which keeps the research gate armed. */
 async function sessionHoldsSharedFacts(ctx: ToolContext): Promise<boolean> {
@@ -1464,6 +1473,8 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
   // skillMatchThreshold, so nothing was queued: an ephemeral agent is to take the task. When none can
   // be made, this agent runs instead (see where the queue runs dry below).
   let underThresholdPick: AgentRoutingCandidate | undefined;
+  // Step 1's first pick, still under the threshold, where it stood clearly ahead: Step 1b's shorter question hears it first.
+  let clearPick: string | undefined;
   let architectTried = false;
   let lastFailureWasInfrastructure = false;
   let bestPartialResult:
@@ -1571,6 +1582,23 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
   // agents the call named, so a call whose agentName is unknown and whose fallbacks lead with a tab
   // reader is judged the same.
   const queuedCfg = (name: string) => renderCfgConfig.subAgents[name] ?? renderCfgPromoted[name];
+  /** The task is about a computer the person linked, and this agent can reach it. */
+  const worksOnNamedComputer = (name: string): boolean =>
+    (queuedCfg(name)?.tools ?? []).includes("computer_run_command") && namesLinkedComputer(request.task, ctx);
+  /** The last score of every agent that can research, as this delegation has ranked them. */
+  const researchScores = new Map<string, number>();
+  /** Whom a step that reads as research can go to, as ranked: the agents that can research, and one that works on the linked
+   *  computer the task names, where it leads them all by LINKED_COMPUTER_LEAD_MARGIN. A computer can be called "Laptop", and "the
+   *  best laptop under 1000 euros" then names it too. One that was tried or has had its share of the turn is not ranked any more
+   *  and is still led or not: without it, that search went to the person's laptop as soon as the researcher had failed. */
+  const fitForResearch = <Ranked extends { score: number }>(ranked: Ranked[], nameOf: (one: Ranked) => string): Ranked[] => {
+    const canResearch = ranked.filter((one) => agentIsResearchCapable(nameOf(one)));
+    for (const one of canResearch) researchScores.set(nameOf(one), one.score);
+    const compared = [...canResearch.map(nameOf), ...attemptedAgents, ...cappedCandidates];
+    const best = Math.max(...compared.map((name) => researchScores.get(name) ?? -Infinity));
+    return ranked.filter((one) => canResearch.includes(one)
+      || (worksOnNamedComputer(nameOf(one)) && one.score - best >= LINKED_COMPUTER_LEAD_MARGIN));
+  };
   const tabReaderLeads = ctx.turnEvidence?.required === true
     && candidateQueue.length > 0
     && agentCfgOnlyReadsOpenBrowserTab(queuedCfg(candidateQueue[0]!))
@@ -1630,7 +1658,12 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
   // a researcher in its place can look one up and then does the sum in its head. "Find the total price
   // of 3 x 19.99 and 2 x 7.49" reads as research by its words.
   const explicitCalculation = explicitAgentRequested && candidateQueue[0] === CALCULATOR_AGENT;
-  if (!isArtifactRenderDelegation && !explicitCoversExecution && !explicitCalculation && requiresExternalResearch && candidateQueue.length > 0) {
+  // Nor one that names whom the main assistant is told to send to a computer the person linked. What is installed or
+  // running there is not on the web: "look up which software is installed on werkstatt" reads as research by its words.
+  // The agent for these computers is meant for one of them also where the task only says "the user's own computer".
+  const explicitLinkedComputer = worksOnNamedComputer(candidateQueue[0] ?? "")
+    || (candidateQueue[0] === COMPUTER_AGENT && linkedComputersNamed(ctx) !== "");
+  if (!isArtifactRenderDelegation && !explicitCoversExecution && !explicitCalculation && !explicitLinkedComputer && requiresExternalResearch && candidateQueue.length > 0) {
     // An agent the operator marked as answering from an authoritative source of its own
     // (agent/authoritative-source.ts) is the source for what it is asked: a researcher cannot read a
     // deployment's own documents, and would answer from what the web says about such rules instead.
@@ -1751,7 +1784,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
     // (Regression: session 64b90fcc, 2026-05-29.)
     const researchGateArmed = routedResearchGate ?? textRequiresResearch;
     if (researchGateArmed && routingCandidates.length > 0) {
-      const researchCapable = routingCandidates.filter((cand) => agentIsResearchCapable(cand.name));
+      const researchCapable = fitForResearch(routingCandidates, ({ name }) => name);
       if (researchCapable.length === 0) {
         logAudit("delegation_routing_filtered_research_incapable", {
           taskTitle: title,
@@ -2088,14 +2121,14 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
               }, { sessionId: ctx.sessionId, severity: "warn" });
             }
           }
-          // A research task whose candidates were already filtered to research-capable agents
-          // (above) must route to the REAL researcher even when the match score is weak — e.g.
+          // A research task whose candidates were already filtered to the agents fit for it
+          // (gateRoutedCandidates) must route to the REAL researcher even when the match score is weak — e.g.
           // a domain-specific routing query ("iSAQB CPSA-F curriculum exam format topics") or a
           // DOWN/unloaded embedding model scores every catalog agent ~0.25, which would
           // otherwise fall through to an architect-designed ephemeral that lacks share_finding
           // and loses its facts to the parent (audit 9b5196ad: embeddings unavailable →
           // bestAutoMatchScore 0.25 → ephemeral → starved build). A real research agent is
-          // strictly better here than a fabricated one.
+          // strictly better here than a fabricated one, and so is the agent that reaches the person's computer.
           // The task's words match English only, so the same holds by structure: a step that names
           // a web address, or that the turn trigger holds to outside facts, keeps the router's top
           // pick when that agent opens pages itself (agentGathersDirectly). In the E2E case
@@ -2118,7 +2151,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
           const runnerUp = routingCandidates[1];
           const gathererLeads = !runnerUp || topCandidate.score - runnerUp.score >= ROUTED_GATHERER_LEAD_MARGIN;
           const researchTaskHasCapableCandidate =
-            (routedResearchGate && agentIsResearchCapable(topCandidate.name))
+            routedResearchGate === true
             || ((routedTurnTriggered || taskNamesWebAddress(request.task))
               && agentGathersDirectly(topCandidate.name)
               && !delegationAsksForFile(request.task, request.deliverable)
@@ -2136,6 +2169,9 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
             candidateQueue.push(topCandidate.name);
           } else {
             underThresholdPick ??= topCandidate;
+            // Only a ranking this clear says anything beside Step 1b's, and a page reader is no more the one for a step
+            // that asks for a file there than it is here.
+            if (gathererLeads && !(agentGathersDirectly(topCandidate.name) && delegationAsksForFile(request.task, request.deliverable))) clearPick ??= topCandidate.name;
           }
         }
       }
@@ -2160,9 +2196,10 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       // here as it does there. The turn trigger is read again after this routing call, as Step 1
       // reads it after its own: a sibling that engaged the turn's outside source meanwhile has taken
       // the one redirect, and two routed builder slices sent to research leave the build unbuilt.
-      // For the same reason the whole task's own first pick keeps the step once it clears the floor here
-      // too. In the live check of 2026-12-30 "write a line in the editor open on 4f32…" gave
-      // computer_use_agent alone, at 0.7489, and the shortened query put tool_developer before it.
+      // For the same reason the whole task's own first pick, where it stood clearly ahead, is heard first
+      // once it clears the floor here too; the gates still have the last word on it. In the live check of
+      // 2026-12-30 "write a line in the editor open on 4f32…" gave computer_use_agent alone, at 0.7489,
+      // and the shortened query put tool_developer before it.
       if (candidateQueue.length === 0 && !request.routingQuery && !explicitAgentRequested) {
         // Of the task as the router read it: in English (agent/routing-english.ts, answered from
         // what Step 1 asked for). Shortened as written, a German task kept "Ermittle Wetter
@@ -2172,18 +2209,19 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
           const engagedBeforeRoute = ctx.turnEvidence?.outsideEngaged;
           const shortRanked = await routeAgentCandidates(shortened, ctx, excludedFromRouting());
           await settleUserFile(shortRanked);
+          const clears = (candidate: AgentRoutingCandidate): boolean =>
+            shouldPreferCatalogAgent(candidate.score, candidate.confidence, skillMatchThreshold);
+          const kept = shortRanked.find((candidate) => candidate.name === clearPick && clears(candidate));
           const shortlisted = gateRoutedCandidates(
-            shortRanked,
+            kept ? [kept, ...shortRanked.filter((candidate) => candidate !== kept)] : shortRanked,
             routedTurnTriggered === true && ctx.turnEvidence?.outsideEngaged === engagedBeforeRoute,
             shortened,
           );
-          const clears = (candidate: AgentRoutingCandidate): boolean =>
-            shouldPreferCatalogAgent(candidate.score, candidate.confidence, skillMatchThreshold);
-          const top = shortlisted.find((candidate) => candidate.name === underThresholdPick?.name && clears(candidate)) ?? shortlisted[0];
-          // Held to Step 1's research rule: on a research step the gates left only agents that can
-          // reach the web, and the top one takes the step under the floor too, rather than an
+          const top = shortlisted[0];
+          // Held to Step 1's research rule: on a research step the gates left only agents that are fit
+          // for one, and the top one takes the step under the floor too, rather than an
           // architect-built agent (Step 1's researchTaskHasCapableCandidate, see there).
-          const researchTop = top !== undefined && routedResearchGate === true && agentIsResearchCapable(top.name);
+          const researchTop = top !== undefined && routedResearchGate === true;
           if (top && (researchTop || clears(top))) {
             bestAutoMatchScore = top.score;
             bestAutoMatchConfidence = top.confidence;
@@ -2271,7 +2309,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
         // Same research-capability gate as semantic routing (Step 1): never let
         // bidding hand a source-sensitive task to a web-incapable generator.
         if ((routedResearchGate ?? textRequiresResearch) && bids.length > 0) {
-          const researchCapableBids = bids.filter((bid) => agentIsResearchCapable(bid.agentName));
+          const researchCapableBids = fitForResearch(bids, ({ agentName }) => agentName);
           if (researchCapableBids.length === 0) {
             logAudit("delegation_bidding_filtered_research_incapable", {
               taskTitle: title,
@@ -3190,7 +3228,9 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
           // as a substantive partial, the delegation came back a success and the plan counted
           // the step done. A run something cut short (timeout, iteration cap, a stop) keeps its
           // text as before: what it gathered before the cut is real.
-          && !(narrativeOnly && stats?.terminalState === "completed")
+          // Nor is the error of the run's one call (isDirectRemoteCliTask) evidence of anything done, however much the machine
+          // printed under it: taken for a partial, a restart that had failed let the mail go out that the server runs again.
+          && !(stats?.terminalState === "completed" && (narrativeOnly || (stats.outcome !== "success" && /^Error:/.test(output.trim()))))
         ) {
           bestPartialResult = {
             agentName: candidate,

@@ -1,6 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { extractHtmlLinks, formatLinkSection } from "../tools/page-links.js";
-import { extractedFindingIsLowValue, extractKeyFacts, stripEditorialNotes } from "../tools/result-shaping.js";
+import { extractedFindingIsLowValue, extractKeyFacts, failedCallText, stripEditorialNotes } from "../tools/result-shaping.js";
+
+describe("what the model reads of a call that failed (failedCallText)", () => {
+  it.each([
+    ["the error alone, where there is nothing else", { output: "", error: "File not found: a.md" }, "Error: File not found: a.md"],
+    ["what the tool points at under the error", { output: "245.64000000000001 !== 245.64\n", error: "Test suite failed (exit 1). Output below." },
+      "Error: Test suite failed (exit 1). Output below.\n245.64000000000001 !== 245.64"],
+    ["what a tool without an error said", { output: "HTTP 404 Not Found" }, "HTTP 404 Not Found"],
+    ["that nothing is known, where nothing was said", { output: " " }, "Error: unknown"],
+    ["once what stands in both", { output: "worker run error: boom", error: "worker run error: boom" }, "Error: worker run error: boom"],
+    ["once an error that opens the output", { output: "Pipeline: 1 of 2 steps.\n\n### b\nno such file", error: "Pipeline: 1 of 2 steps." }, "Error: Pipeline: 1 of 2 steps.\n\n### b\nno such file"],
+    ["once what a command wrote to stderr", { output: "building\nld: symbol missing\nmake: *** [all] Error 1", error: "Exit code 2: Command failed: docker run sandbox sh -lc make\nld: symbol missing\nmake: *** [all] Error 1\n" },
+      "Error: Exit code 2: Command failed: docker run sandbox sh -lc make\nbuilding\nld: symbol missing\nmake: *** [all] Error 1"],
+    ["an error of several lines that the output does not repeat", { output: "started", error: "It ended early.\nLook at the port." }, "Error: It ended early.\nLook at the port.\nstarted"],
+  ])("is %s", (_what, result, read) => {
+    expect(failedCallText(result)).toBe(read);
+  });
+});
 
 /**
  * Auto-share quality gate (May 2026). Shared facts kept filling up with raw

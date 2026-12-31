@@ -12,6 +12,7 @@ import type { LLMMessage } from "../providers/lmstudio.js";
 import { trimSubAgentHistory } from "./sub-agent-history.js";
 import { isWebReachingToolName } from "../tools/agent-routing.js";
 import { getToolsAsLLMDefs, executeTool, normalizeToolCall, type ToolContext } from "../tools/registry.js";
+import { failedCallText } from "../tools/result-shaping.js";
 import { isToolAllowed } from "../guardrails/tool-tiers.js";
 import { scanOutput } from "../guardrails/output.js";
 import type { ContainerTaskPayload, ContainerTaskResult } from "./container-runner.js";
@@ -194,7 +195,7 @@ async function main(): Promise<void> {
         }
 
         const result = await executeTool(tc.name, tc.arguments, toolContext);
-        let resultContent = result.success ? result.output : `Error: ${result.error ?? "unknown"}`;
+        let resultContent = result.success ? result.output : failedCallText(result);
         // Redact any secrets the tool surfaced before they reach the LLM history.
         const secretScan = scanOutput(resultContent, { surface: "tool_output" });
         if (!secretScan.safe && secretScan.redacted) {

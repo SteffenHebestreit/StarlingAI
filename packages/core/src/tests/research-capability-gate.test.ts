@@ -279,6 +279,12 @@ describe("explicit-delegation execution guard (research-redirect false positive)
     expect(explicitAgentsCoverTaskExecution(["vision_browser_analyst"], loginTask, withTabReader)).toBe(false);
     expect(filterCandidatesByExecutionCapability(["vision_browser_analyst", "browser_agent"], loginTask, withTabReader).kept).toEqual(["browser_agent"]);
   });
+
+  it("nor a command on a linked computer: whoever holds that and no mouse cannot log in there", () => {
+    const held = (...names: string[]) => (name: string) => (name === "somebody" ? { tools: names } : lookup(name));
+    expect(explicitAgentsCoverTaskExecution(["somebody"], loginTask, held("ssh_exec", "computer_run_command"))).toBe(false);
+    expect(explicitAgentsCoverTaskExecution(["somebody"], loginTask, held("computer_run_command", "computer_click"))).toBe(true);
+  });
 });
 
 /**

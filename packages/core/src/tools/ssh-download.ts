@@ -1,16 +1,33 @@
-import { mkdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { registerTool, type ToolContext, type ToolResult } from "./registry.js";
 import { childLogger } from "../logger.js";
-import {
-  isSafeRemotePath,
-  normalizeExecutionTimeout,
-  resolveWorkspaceRelativePath,
-} from "./infrastructure-shared.js";
+import { isSafeRemotePath, normalizeExecutionTimeout } from "./infrastructure-shared.js";
+import { downloadedFile, resolvePathWithinWorkspace } from "./workspace-path.js";
 import { refuseSshTarget, remotePath, resolveSshTarget, runOnMachine, sshApprovalView } from "./ssh-target.js";
 
 const log = childLogger("tool:ssh-download");
 const DEFAULT_TIMEOUT_MS = 120_000;
+
+/**
+ * Has `fetch` write a file under another name and gives it its own once it is whole. Half of a download that broke off stood under
+ * the file's name before, in place of what had been there, and proved the sentence "saved as customers.csv".
+ */
+async function whole(destination: string, fetch: (to: string) => Promise<ToolResult>): Promise<ToolResult> {
+  const arriving = `${destination}.${randomUUID().slice(0, 8)}.part`;
+  try {
+    const result = await fetch(arriving);
+    if (result.success) renameSync(arriving, destination);
+    return result;
+  } finally {
+    try {
+      rmSync(arriving, { force: true });
+    } catch (err) {
+      log.warn({ err, arriving }, "The rest of a broken-off download could not be removed");
+    }
+  }
+}
 
 registerTool({
   name: "ssh_download",
@@ -53,15 +70,19 @@ registerTool({
       return { success: false, output: "", error: "sourcePath must not contain line breaks or shell separators." };
     }
 
-    const destinationPath = resolveWorkspaceRelativePath(destinationPathInput, ctx.workspacePath);
+    const oneFile = downloadedFile(args, (path) =>
+      statSync(resolvePathWithinWorkspace(path, ctx.workspacePath).resolved, { throwIfNoEntry: false })?.isDirectory() === true);
+    const { resolved: destinationPath, relativePath } = resolvePathWithinWorkspace(oneFile ?? destinationPathInput, ctx.workspacePath);
     mkdirSync(dirname(destinationPath), { recursive: true });
 
     log.debug({ host, username, sourcePath, destinationPathInput, recursive }, "Downloading file over SCP");
-    return runOnMachine("scp", args, target, [...(recursive ? ["-r"] : []), remotePath(target, sourcePath), destinationPath], {
+    const fetch = (to: string) => runOnMachine("scp", args, target, [...(recursive ? ["-r"] : []), remotePath(target, sourcePath), to], {
       timeoutMs,
       ...(ctx.signal ? { signal: ctx.signal } : {}),
       done: `Downloaded ${username}@${host}:${sourcePath} to ${destinationPathInput}`,
-      metadata: { host, username, port, sourcePath, destinationPath: destinationPathInput, recursive },
+      // savedPath: the run counts it as a file it wrote here.
+      metadata: { host, username, port, sourcePath, destinationPath: destinationPathInput, savedPath: relativePath, recursive },
     });
+    return oneFile === undefined ? fetch(destinationPath) : whole(destinationPath, fetch);
   },
 });

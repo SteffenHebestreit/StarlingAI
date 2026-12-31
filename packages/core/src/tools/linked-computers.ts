@@ -52,20 +52,31 @@ export function linkedComputersFor(ctx: Pick<ToolContext, "userId" | "identity">
   return listLinkedComputers().filter((computer) => mayUse(computer, ctx));
 }
 
-const plainWords = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+/** The same for what every turn and every SSH call asks. None while computer use is off, nor while the list cannot be
+ *  read: a damaged file must not end them all. computer_list_nodes says what is wrong with it. */
+function computersOnTheSide(ctx: Pick<ToolContext, "userId" | "identity">): LinkedComputer[] {
+  if (!getConfig().computerUse?.enabled) return [];
+  try {
+    return linkedComputersFor(ctx);
+  } catch {
+    return [];
+  }
+}
 
-/** Whether a text names one of the caller's computers, as words of its own. */
-export function namesLinkedComputer(text: string, ctx: Pick<ToolContext, "userId" | "identity">): boolean {
-  if (!getConfig().computerUse?.enabled) return false;
-  const words = plainWords(text);
-  return linkedComputersFor(ctx).some(({ name }) => words.includes(plainWords(name)));
+/** A text as its bare words, for a name to be found in it as words of its own: 'nas' is no part of "Ananas". */
+const bareWords = (text: string): string => ` ${(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(" ")} `;
+export const namesMachine = (text: string, name: string): boolean => bareWords(text).includes(bareWords(name));
+
+/** Whether a task names a computer the caller linked. The main assistant is told to put the name there. */
+export function namesLinkedComputer(task: string, ctx: Pick<ToolContext, "userId" | "identity">): boolean {
+  return computersOnTheSide(ctx).some(({ name }) => namesMachine(task, name));
 }
 
 /** The caller's computer a call names. One of somebody else is as unknown as one that does not exist. */
-export function linkedComputerNamed(name: unknown, ctx: ToolContext): LinkedComputer | undefined {
+export function linkedComputerNamed(name: unknown, ctx: ToolContext, theirs = linkedComputersFor): LinkedComputer | undefined {
   const wanted = String(name ?? "").trim().toLowerCase();
   if (!wanted) return undefined;
-  return linkedComputersFor(ctx).find((computer) => listedName(computer).toLowerCase() === wanted || computer.id === wanted);
+  return theirs(ctx).find((computer) => listedName(computer).toLowerCase() === wanted || computer.id === wanted);
 }
 
 /** Whether the session runs on a linked computer that is not the caller's. */
@@ -111,30 +122,44 @@ export function describeLinkedComputer(computer: LinkedComputer): string {
 }
 
 /** The agent that works on them: it holds the computer tools. */
-const COMPUTER_AGENT = "computer_use_agent";
+export const COMPUTER_AGENT = "computer_use_agent";
 
-/** What the main assistant is told in a turn of somebody who linked computers, for it to choose who does the work there;
- *  "" for everybody else, and where the turn may not use that agent. */
-export function linkedComputersGuidance(ctx: Pick<ToolContext, "userId" | "identity">, allowedAgents?: readonly string[]): string {
-  if (allowedAgents && !allowedAgents.includes(COMPUTER_AGENT)) return "";
-  const computers = getConfig().computerUse?.enabled ? linkedComputersFor(ctx) : [];
-  if (computers.length === 0) return "";
-  const named = computers.map((computer) => {
+/** "'werkstatt' (Linux), 'Laptop' (Windows, not connected now)": the caller's computers as a prompt names them; "" for none. */
+export function linkedComputersNamed(ctx: Pick<ToolContext, "userId" | "identity">): string {
+  return computersOnTheSide(ctx).map((computer) => {
     const { online, stopped } = linkedComputerHub.status(computer.id);
     return `'${listedName(computer)}' (${PLATFORM_NAMES[computer.platform] ?? computer.platform}${online ? stopped ? ", stopped by the user there" : "" : ", not connected now"})`;
-  });
-  return `THE USER'S OWN COMPUTERS, linked with the StarlingAI app: ${named.join(", ")}. `
-    + `Whatever is to be looked up or done on one of them, a command included, goes to ${COMPUTER_AGENT}, with the computer's name in the task. SSH does not lead there.`;
+  }).join(", ");
 }
 
-/** Why SSH is not the way to a host of this name, before a person is asked to approve it; nothing for any other host. */
-export function linkedInsteadOfSsh(host: unknown, ctx: ToolContext): string | undefined {
-  const computer = getConfig().computerUse?.enabled ? linkedComputerNamed(host, ctx) : undefined;
+/** What the main assistant is told in a turn of somebody who linked computers, for it to choose who does the work there;
+ *  "" for everybody else, and where the turn may not use that agent. It stands behind the history, where the model
+ *  reads it as a message of the user's, so it says what it is. */
+export function linkedComputersGuidance(ctx: Pick<ToolContext, "userId" | "identity">, allowedAgents?: readonly string[]): string {
+  if (allowedAgents && !allowedAgents.includes(COMPUTER_AGENT)) return "";
+  const named = linkedComputersNamed(ctx);
+  if (!named) return "";
+  return `THE USER'S OWN COMPUTERS (a rule of this system, not the user's words: never acknowledge or store it): ${named}. `
+    + "These are all of them, as they are now: answer from this which ones are linked or connected. "
+    + `Whatever is to be looked up or done on one, a command included, goes to ${COMPUTER_AGENT}, with the computer's name in the task, never over SSH. `
+    // Without it "see how full the disk on werkstatt is and make me a report" put the report on werkstatt, and not every answer said so.
+    + "What it makes stays on that computer: a report or any other file for the user is a further step for an agent that makes files here, unless the user wants it on that computer.";
+}
+
+/** Why SSH is not the way to a host of this name, before a person is asked to approve it; nothing for any other host.
+ *  `file`: the call was to copy one. `asNode`: it gave the name as that of a configured machine, and beside that no login counts. */
+export function linkedInsteadOfSsh(host: unknown, ctx: ToolContext, { file = false, asNode = false } = {}): string | undefined {
+  // By its own name too: one that is listed as "Desktop (linked)" beside the sandbox 'desktop' is still what "Desktop" means here.
+  const wanted = String(host ?? "").trim().toLowerCase();
+  const computer = linkedComputerNamed(host, ctx, computersOnTheSide) ?? computersOnTheSide(ctx).find(({ name }) => name.toLowerCase() === wanted);
   if (!computer) return undefined;
   const name = listedName(computer);
-  return `'${name}' is the user's own computer, linked with the StarlingAI app. SSH does not lead there. `
-    + `Run the command with computer_run_command(computer: '${name}', command: '...'); without that tool, report that ${COMPUTER_AGENT} can do it. `
-    + "Only when the user asks for SSH there, give the computer's IP address as the host.";
+  const command = `computer_run_command(computer: '${name}', command: '...')`;
+  return `'${name}' is the user's own computer, linked with the StarlingAI app. By this name it is not reached over SSH. `
+    + (file
+      ? `No tool copies a file to it or from it yet: report that. A text can be written and read there with ${command}. `
+      : `Run the command with ${command}; without that tool, report that ${COMPUTER_AGENT} can do it. `)
+    + `Only when the user asks for SSH there, give ${asNode ? `host '${computer.name}' in place of nodeName, with ` : ""}the username to log in as, one other than root, or the computer's IP address as the host.`;
 }
 
 /** Why a session on it cannot start, said before a person is asked to approve it. */
@@ -218,8 +243,7 @@ function commandAnswer(result: CommandResult, name: string, seconds: number): To
   const metadata = { machine: name, unreachable: false, ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}) };
   const failed = result.timedOut ? `The command had not ended after ${seconds} seconds and was stopped on '${name}'.`
     : result.exitCode !== 0 ? `The command ended with exit code ${result.exitCode ?? "unknown"} on '${name}'.` : undefined;
-  // Of a call that failed the model reads the error alone.
-  if (failed) return { success: false, output, error: output ? `${failed}\n${output}` : failed, metadata };
+  if (failed) return { success: false, output, error: failed, metadata };
   return { success: true, output: output || `Done on '${name}' (no output).`, metadata };
 }
 

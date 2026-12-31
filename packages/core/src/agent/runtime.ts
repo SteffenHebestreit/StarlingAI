@@ -26,6 +26,7 @@ import { turnRole } from "./turn-role.js";
 import { intentShadowTurnEnded, intentShadowTurnStarted, type IntentShadowHandle } from "./intent-shadow.js";
 import { filterForcedOrchestrationTools } from "./forced-orchestration-tools.js";
 import { getToolsAsLLMDefs, executeTool, normalizeToolCall, autoApprovingCallback, type ApprovalCallback, type SwarmState, type ToolContext } from "../tools/registry.js";
+import { failedCallText } from "../tools/result-shaping.js";
 import { isToolAllowed, requiresApproval } from "../guardrails/tool-tiers.js";
 import { loadTurnPlan, clearTurnPlanForSession, decidePlanContinuation, renderPlanContinuationDirective } from "./turn-plan.js";
 import { runQaDeliveryLoop, parseQaVerdict, resolveQaVerdictStatus, qaRequiresEvidence, buildQaImproveInstruction, buildQaVerdictInstruction, QA_VERDICT_SYSTEM_PROMPT, buildQaContestBlock, buildQaContestInstruction, parseQaContestReply, locateQaContestQuotes, QA_CONTEST_SYSTEM_PROMPT, type QaContestOutcome, type QaContestResult, type QaVerdict, type QaVerdictStatus } from "./qa-delivery-loop.js";
@@ -5639,11 +5640,7 @@ async function _runTurn(
       // away as over the limit, so the turn answered without running anything (E2E, 2026-10-07).
       giveBackRejectedCall(_turnToolCallCounts, _rejectedCallsGivenBack, tc.name, result);
 
-      let resultText = result.success
-        ? result.output
-        : (result.error?.trim()
-            ? `Error: ${result.error}`
-            : (result.output.trim() || "Error: Unknown error"));
+      let resultText = result.success ? result.output : failedCallText(result);
 
       const workflowMatchesFromResult = extractWorkflowCatalogMatchesFromMetadata(result.metadata);
 

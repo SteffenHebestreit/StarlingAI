@@ -54,7 +54,7 @@ import {
 } from "./progress-verifier.js";
 import { truncateToolAuditText } from "./sub-agent-interruption.js";
 import { answerStaleAfterFileChange, UNREPORTED_FILE_CHANGE_TOOLS } from "./unreported-file-changes.js";
-import { countedByAnswer, LIVE_SERVICE_READS, newLookAfter, RETRIED_SERVICE_CALLS } from "./live-service-reads.js";
+import { askedFor, countedByAnswer, LIVE_SERVICE_READS, newLookAfter, RETRIED_SERVICE_CALLS } from "./live-service-reads.js";
 import { getToolTier, ToolTier } from "../guardrails/tool-tiers.js";
 
 /** Tools no cache ever answers, as in agent/sub-agent.ts (isLiveStateTool, NEVER_REPLAYED_TOOLS). */
@@ -302,7 +302,7 @@ function replayRefusals(run: RunRows, startMs: number): ReplayedRun["refusal"] {
         continue;
       }
       const args = row.data["args"];
-      const argsJson = JSON.stringify(args ?? {});
+      const argsJson = JSON.stringify(askedFor(tool, (args ?? {}) as Record<string, unknown>));
       const key = `${tool}\u0000${argsJson}\u0000${String(row.data["success"])}\u0000${preview(row)}`;
       const sentAgain = row.data["success"] !== true && RETRIED_SERVICE_CALLS.has(tool);
       const entry = neverReplayed(tool) || sentAgain ? undefined : counts.get(key);

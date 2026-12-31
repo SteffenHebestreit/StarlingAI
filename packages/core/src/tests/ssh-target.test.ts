@@ -214,25 +214,87 @@ describe("the name of a computer linked with the desktop app", () => {
   it.each([
     ["a command", "ssh_exec", { host: "werkstatt", command: "df -h" }],
     ["a command, as an entry of the configuration", "ssh_exec", { nodeName: "Werkstatt", command: "df -h" }],
+    ["one with a login beside such an entry's name, which has its own", "ssh_exec", { nodeName: "Werkstatt", username: "deploy", port: 2222, command: "df -h" }],
+    ["a check", "service_check", { protocol: "ssh", host: "werkstatt", command: "uptime" }],
     ["an upload", "ssh_upload", { host: "WERKSTATT", sourcePath: "starlingai.json", destinationPath: "/tmp/x" }],
     ["a download", "ssh_download", { host: "werkstatt", sourcePath: "/etc/hosts", destinationPath: "hosts" }],
-    ["a check", "service_check", { protocol: "ssh", host: "werkstatt", command: "uptime" }],
   ])("leads to the way that works, before a person is asked: %s", async (_what, name, args) => {
     await link("Werkstatt");
     const asked = vi.fn(yes);
     const result = await call(name, args, { ...as("alice"), approvalCallback: asked });
     expect(result.success).toBe(false);
     expect(result.error).toContain("computer_run_command(computer: 'Werkstatt'");
+    // No tool takes a file there: sent after a command for it, the agent looked for one that does.
+    expect(/No tool copies a file to it or from it yet: report that\./.test(result.error!)).toBe("sourcePath" in args);
     expect(asked).not.toHaveBeenCalled();
     expect(runs).toEqual([]);
   });
 
-  it("is a machine of the configuration where one is called so", async () => {
+  it("keeps no call to another machine from running when the list of them cannot be read", async () => {
+    await link("werkstatt");
+    writeFileSync(join(dir, "linked-computers.json"), "{ cut off", "utf8");
+    (await import("../agent/linked-computers/store.js"))._setLinkedComputersPathForTests(join(dir, "linked-computers.json"));
+    expect(await call("ssh_exec", { host: "other.example", command: "uptime" }, as("alice"))).toMatchObject({ success: true });
+  });
+
+  it("is a machine of the configuration where one is called so, unless that one is for other people", async () => {
     await link("shop");
     await link("attic.example");
     expect(await call("ssh_exec", { nodeName: "shop", command: "uptime" }, as("alice"))).toMatchObject({ success: true });
     expect(await call("ssh_exec", { host: "attic.example", command: "uptime" }, as("alice"))).toMatchObject({ success: true });
     expect(connections()).toHaveLength(2);
+
+    vi.resetModules();
+    const path = join(dir, "starlingai.json");
+    const config = JSON.parse(readFileSync(path, "utf8")) as { computerUse: { nodes: Record<string, { allowedUsers?: string[] }> } };
+    config.computerUse.nodes["attic"]!.allowedUsers = ["bob"];
+    writeFileSync(path, JSON.stringify(config), "utf8");
+    await link("attic.example");
+    expect((await call("ssh_exec", { host: "attic.example", command: "uptime" }, as("alice"))).error).toContain("computer_run_command(computer: 'attic.example'");
+    expect(connections()).toHaveLength(2);
+  });
+
+  it("comes before what cannot be meant: a sandbox desktop called so, and somebody else's SSH machine", async () => {
+    const path = join(dir, "starlingai.json");
+    const config = JSON.parse(readFileSync(path, "utf8")) as { computerUse: { nodes: Record<string, unknown> } };
+    config.computerUse.nodes["desktop"] = { adapter: "remote_vnc", host: "sandbox", port: 5901, protocol: "vnc", sandbox: true };
+    writeFileSync(path, JSON.stringify(config), "utf8");
+    const asked = vi.fn(yes);
+    // Listed as "Desktop (linked)" and "twin (linked)", and called by their bare names all the same.
+    for (const name of ["Desktop", "twin"]) {
+      await link(name);
+      for (const by of ["host", "nodeName"]) {
+        const result = await call("ssh_exec", { [by]: name.toLowerCase(), command: "df -h" }, { ...as("alice"), approvalCallback: asked });
+        expect(result.error).toContain(`computer_run_command(computer: '${name} (linked)'`);
+        // By the name it has: "Desktop (linked)" is no host anywhere.
+        expect(result.error!.includes(`give host '${name}' in place of nodeName, with the username`), by).toBe(by === "nodeName");
+      }
+    }
+    expect(asked).not.toHaveBeenCalled();
+    expect(runs).toEqual([]);
+    // Whose machine it is reaches it.
+    expect(await call("ssh_exec", { nodeName: "twin", command: "uptime" }, as("bob"))).toMatchObject({ success: true });
+  });
+
+  it.each([
+    ["a login", { username: "deploy" }],
+    ["a port", { port: 2222 }],
+    ["a key", { privateKeyPath: "/tmp/key" }],
+  ])("leaves a call with %s of its own to the person who approves it: that is a server somebody knows", async (_what, own) => {
+    await link("other.example");
+    const asked = vi.fn(yes);
+    expect(await call("ssh_exec", { host: "other.example", command: "uptime", ...own }, { ...as("alice"), approvalCallback: asked })).toMatchObject({ success: true });
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(connections()).toHaveLength(1);
+    // What a model fills in without meaning it is no login of its own.
+    const filledIn = await call("ssh_exec", { host: "other.example", username: "root", port: 22, command: "uptime" }, { ...as("alice"), approvalCallback: asked });
+    expect(filledIn.error).toContain("computer_run_command(computer: 'other.example'");
+    // So it is not told to try the same again: with "root" given, the call came back with these very words.
+    expect(filledIn.error).toContain("Only when the user asks for SSH there, give the username to log in as, one other than root, or the computer's IP address as the host.");
+    // Nor to give a login it has given: beside the name of a configured machine one does not count.
+    const byNode = await call("ssh_exec", { nodeName: "other.example", username: "ops", command: "uptime" }, { ...as("alice"), approvalCallback: asked });
+    expect(byNode.error).toContain("give host 'other.example' in place of nodeName, with the username to log in as, one other than root, or the computer's IP address as the host.");
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 
   it("is no name to anybody else, who learns nothing of it, nor while computer use is off", async () => {
@@ -453,6 +515,19 @@ describe("a command that was cut off", () => {
     expect(result.error).toMatch(/^No end after 5 seconds\..*may still be running/);
     expect(result.dispatchUncertain).toBe(true);
   });
+});
+
+it("says by the exit code that a command ran there, and not where none was sent", async () => {
+  const ended = async (code: number, nodeName: string, tool = "ssh_exec") => {
+    answer = (run) => (run.file === "ssh" || run.file === "scp" || run.file === "sshpass" ? { fails: { code } } : reachable(run));
+    const { success, metadata } = await call(tool, { nodeName, command: "systemctl status nginx", sourcePath: "/etc/hosts", destinationPath: "hosts" });
+    expect(success).toBe(false);
+    return metadata?.["exitCode"];
+  };
+  // 255: ssh could not connect or sign in.
+  expect([await ended(3, "lab"), await ended(5, "lab"), await ended(255, "lab"), await ended(1, "lab", "ssh_download")]).toEqual([3, 5, undefined, undefined]);
+  // With a password sshpass stands before it: 5 to 7 are its own, for the password and for the key.
+  expect([await ended(3, "shop"), await ended(5, "shop"), await ended(6, "shop"), await ended(7, "shop"), await ended(255, "shop")]).toEqual([3, undefined, undefined, undefined, undefined]);
 });
 
 describe("the computer session's SSH adapter", () => {

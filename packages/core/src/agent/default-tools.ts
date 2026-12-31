@@ -133,7 +133,7 @@ export const DIRECT_MAIN_TOOL_NAMES = [
   "get_crypto_price",
   "wikipedia_lookup",
   "list_data_feeds",
-  // computer_* and vscode_* tools are delegated to the computer_use_agent
+  // computer_* tools are delegated to the computer_use_agent
   // sub-agent to prevent hallucinated tool-call patterns in the orchestrator.
   // Pentest tools — available to main assistant; active tools require PENTEST_SCOPE
   "searchsploit_query",

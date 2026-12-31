@@ -93,9 +93,11 @@ Your own voice, your microphone and your room may do better or worse.
 2. Sign in there.
 3. Open **Computers** in the app and choose **Link this computer**. The app asks whether you want that.
 
+**From another computer** nothing answers at that address at first: StarlingAI listens only on its own machine. Either put a [reverse proxy](../README.md) in front of it. Or, in a network you trust, set `SAI_BIND_HOST=0.0.0.0` in `.env` and start StarlingAI again. Do that only with accounts switched on (`auth.enabled`), because without them whoever reaches the port may do everything. The sandbox desktop then starts only with a password of your own, in `VNC_PASSWORD` and in `computerUse.nodes.desktop.credentials`. The machine's firewall has to let port 3001 in.
+
 Or with a code: open **Computers** in any browser, get a code there and enter it in the app's settings. It works once and for ten minutes. The computer then belongs to the account the code comes from, and the app's settings say whose that is.
 
-From then on the computer is on the page **Computers**. Ask for something on it by its name: "Open the calculator on the laptop", "How full is the disk of the laptop?" The assistant knows the names of your computers and does not look for a server called so.
+From then on the computer is on the page **Computers**. Ask for something on it by its name: "Open the calculator on the laptop", "How full is the disk of the laptop?" The assistant knows the names of your computers and does not look for a server called so. What it makes there stays there. A report or a table for you comes as a file in the chat, unless you want it on that computer.
 
 A linked computer is yours alone. No other account's assistant sees or uses it, an administrator's included, and an administrator who writes in one of your chats does not reach it either.
 

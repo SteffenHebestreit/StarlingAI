@@ -332,6 +332,23 @@ describe("the failed calls a run hands back", () => {
   });
 });
 
+describe("what the agent reads of a call that failed", () => {
+  const red = (output: string): Stub => ({ name: "run_test_suite", run: () => ({ success: false, output, error: "Test suite failed (exit 1). Output below." }) });
+
+  it("is the error, and under it what the tool points at", async () => {
+    const { answers, toolFailures } = await runAgent([red("30 x 8 %: expected 245.64, got 245.64000000000001")], [[call("run_test_suite", {})]]);
+    expect(answers).toEqual(["Error: Test suite failed (exit 1). Output below.\n30 x 8 %: expected 245.64, got 245.64000000000001"]);
+    // Whoever sent the agent out is told the first line, as before.
+    expect(toolFailures).toMatchObject([{ tool: "run_test_suite", error: "Test suite failed (exit 1). Output below." }]);
+  });
+
+  it("keeps the end of a long output, where a test run counts what failed", async () => {
+    const { answers } = await runAgent([red(`${"ok\n".repeat(30_000)}1 of 30000 failed`)], [[call("run_test_suite", {})]]);
+    expect(answers[0]).toMatch(/^Error: Test suite failed[\s\S]*output truncated[\s\S]*1 of 30000 failed$/);
+    expect(answers[0]!.length).toBeLessThan(40_000);
+  });
+});
+
 describe("a failed call to the mail service, sent again", () => {
   afterEach(cleanUp);
 

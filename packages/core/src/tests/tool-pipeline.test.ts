@@ -1,4 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { resetConfigForTests } from "../config/loader.js";
 import {
   parseSteps,
   runPipeline,
@@ -6,7 +10,7 @@ import {
   type PipelineStep,
   type StepRecord,
 } from "../tools/tool-pipeline.js";
-import type { ToolResult } from "../tools/registry.js";
+import { getTool, registerTool, unregisterTool, type ToolResult } from "../tools/registry.js";
 
 function ok(output: string): ToolResult { return { success: true, output }; }
 function fail(error: string): ToolResult { return { success: false, output: "", error }; }
@@ -109,6 +113,26 @@ describe("tool pipeline — execution", () => {
     expect(called).toBe(false);
     expect(records[0]?.success).toBe(false);
     expect(records[0]?.error).toContain("not allowed inside a pipeline");
+  });
+
+  it("hands on what a failed step printed, not only that it failed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sai-tool-pipeline-"));
+    writeFileSync(join(dir, "starlingai.json"), JSON.stringify({ workspacePath: dir, toolPipeline: { enabled: true } }), "utf8");
+    process.env["SAI_CONFIG_PATH"] = join(dir, "starlingai.json");
+    resetConfigForTests();
+    registerTool({
+      name: "run_test_suite", description: "Stub.", parameters: { type: "object", properties: {} },
+      execute: async () => ({ success: false, output: "expected 245.64, got 245.64000000000001", error: "Test suite failed (exit 1). Output below." }),
+    });
+    try {
+      const result = await getTool("run_tool_pipeline")!.execute({ steps: [{ id: "a", tool: "run_test_suite" }] }, { sessionId: "pipeline", workspacePath: dir, approvalCallback: async () => true });
+      expect(result).toMatchObject({ success: false, output: expect.stringContaining("Output below.\nexpected 245.64, got 245.64000000000001") });
+    } finally {
+      unregisterTool("run_test_suite");
+      delete process.env["SAI_CONFIG_PATH"];
+      resetConfigForTests();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("aborts when the signal is already aborted", async () => {

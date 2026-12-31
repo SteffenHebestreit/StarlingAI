@@ -94,12 +94,14 @@ describe("the bids for an undirected delegation", () => {
         ephemeralGeneration: { enabled: false, skillMatchThreshold: 0.75 },
       },
       orchestration,
+      computerUse: { enabled: true },
       subAgents: {
         web_task_coordinator: { description: "Coordinates live lookups.", systemPrompt: "Test.", tools: ["search_agents", "delegate_to_agent", "parallel_delegate"], maxIterations: 4 },
         researcher: { description: "Finds sources on the web.", systemPrompt: "Test.", tools: ["web_search", "web_fetch"], maxIterations: 4 },
         browser_agent: { description: "Opens pages in a browser.", systemPrompt: "Test.", tools: ["web_fetch", "mcp__playwright__browser_navigate"], maxIterations: 4 },
         mail_agent: { description: "Reads and writes mail.", systemPrompt: "Test.", tools: ["mail_search", "mail_read"], maxIterations: 4 },
         calendar_agent: { description: "Reads the calendar.", systemPrompt: "Test.", tools: ["calendar_list"], maxIterations: 4 },
+        computer_use_agent: { description: "Works on the user's own computers.", systemPrompt: "Test.", tools: ["computer_run_command"], maxIterations: 4 },
       },
     }), "utf8");
     process.env["SAI_CONFIG_PATH"] = join(tempDir, "starlingai.json");
@@ -204,6 +206,28 @@ describe("the bids for an undirected delegation", () => {
     expect(ranAgents()).toEqual(["browser_agent"]);
     expect(result.success).toBe(true);
     expect(rows("delegation_bidding_filtered_unqualified")).toEqual([]);
+  }, 30_000);
+
+  it("takes the bid of an agent that is no researcher for a look-up on a computer the person linked", async () => {
+    // Research by its words, which is nothing the web can answer.
+    const task = "Look up which software is installed on the user's computer 'werkstatt'.";
+    state.bids = [{ agentName: "computer_use_agent", score: 0.81, confidence: "high" }];
+    await writeConfig();
+    const store = await import("../agent/linked-computers/store.js");
+    store._setLinkedComputersPathForTests(join(tempDir, "linked-computers.json"));
+    await delegate({ task }, coordinatorCtx("bids-no-computer"));
+    expect(ranAgents()).toEqual([]);
+    expect(rows("delegation_bidding_filtered_research_incapable")).toEqual([expect.objectContaining({ droppedAgents: ["computer_use_agent"] })]);
+
+    store.redeemLinkCode({ code: (store.issueLinkCode(undefined) as { code: string }).code, name: "werkstatt", platform: "linux" });
+    await delegate({ task }, coordinatorCtx("bids-linked-computer"));
+    expect(ranAgents()).toEqual(["computer_use_agent"]);
+    // Beside an agent that can research only where it stands clearly ahead: a web search can hold a computer's name.
+    state.bids.push({ agentName: "researcher", score: 0.79, confidence: "high" });
+    await delegate({ task }, coordinatorCtx("bids-linked-computer-near"));
+    state.bids[1]!.score = 0.76;
+    await delegate({ task }, coordinatorCtx("bids-linked-computer-ahead"));
+    expect(ranAgents()).toEqual(["computer_use_agent", "researcher", "computer_use_agent"]);
   }, 30_000);
 
   it("names the router's nearest agents when nobody was tried, where near misses are surfaced", async () => {

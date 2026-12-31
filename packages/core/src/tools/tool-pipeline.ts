@@ -16,6 +16,7 @@
  */
 
 import { registerTool, executeTool, type ToolContext, type ToolResult } from "./registry.js";
+import { failedCallText } from "./result-shaping.js";
 import { getConfig } from "../config/loader.js";
 import { logAudit } from "../audit/logger.js";
 import { childLogger } from "../logger.js";
@@ -166,7 +167,7 @@ registerTool({
     log.info({ requested: steps.length, executed: records.length, succeeded }, "run_tool_pipeline");
 
     const blocks = records.map((r) =>
-      `### ${r.id} — ${r.tool} ${r.success ? "✓" : "✗"}\n${r.success ? r.output : `ERROR: ${r.error ?? "failed"}`}`,
+      `### ${r.id} — ${r.tool} ${r.success ? "✓" : "✗"}\n${r.success ? r.output : failedCallText(r)}`,
     );
     const summary = `Pipeline executed ${records.length}/${steps.length} step(s), ${succeeded} succeeded${aborted ? " (aborted: signal)" : ""}.`;
     const allOk = records.length === steps.length && succeeded === records.length && !aborted;
