@@ -556,7 +556,9 @@ export function everyWorkToolCallFailed(
   return workCalls > 0 && run.toolFailureCount >= workCalls;
 }
 
-const FINAL_ANSWER_TAG_RE = /<final_answer\s+status="([^"]+)">([\s\S]*?)<\/final_answer>/i;
+/** The last character of an answer that ends in its closing tag is now and then missing: of the two times in 474 turns that a run
+ *  handed its task back, its failure was both times read as a result (2026-12-31). */
+const FINAL_ANSWER_TAG_RE = /<final_answer\s+status="([^"]+)">([\s\S]*?)<\/final_answer(?:>|\s*$)/i;
 
 /**
  * The sub-agent's own closing verdict, `<final_answer status="…">…</final_answer>` — the ONE

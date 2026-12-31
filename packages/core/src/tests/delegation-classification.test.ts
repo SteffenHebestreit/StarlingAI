@@ -816,6 +816,8 @@ describe("inferCompletedRunOutcome — a normally-ended run's outcome (2026-10-0
   it("the final_answer tag needs its closing tag — one parser for every reader", () => {
     expect(parseFinalAnswerTag('<final_answer status="Success"> done </final_answer>')).toEqual({ status: "success", data: "done" });
     expect(parseFinalAnswerTag('<final_answer status="success">The answer, never closed')).toBeNull();
+    expect(parseFinalAnswerTag('<final_answer status="failure">Needs the web.</final_answer')).toEqual({ status: "failure", data: "Needs the web." });
+    expect(parseFinalAnswerTag('<final_answer status="success">It says </final_answer in the middle of it')).toBeNull();
     expect(inferCompletedRunOutcome('<final_answer status="failure">Nothing found but the run went on', { ...run, artifactCount: 1 })).toBe("success");
   });
 
