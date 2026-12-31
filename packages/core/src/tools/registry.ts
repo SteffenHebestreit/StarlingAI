@@ -1381,7 +1381,7 @@ export async function executeTool(
   const personApproves = requiresApproval && (def.approval !== undefined
     || (context.approvalCallback !== undefined && !isAutoApprovingCallback(context.approvalCallback)));
   // The call as the person and the consent check see it (ToolHandler.approvalView).
-  const shownArgs = requiresApproval || isExternalMutation ? await approvalShownArgs(handler, args, context) : args;
+  let shownArgs = requiresApproval || isExternalMutation ? await approvalShownArgs(handler, args, context) : args;
   const consent = requiresApproval && !def.approval && !context.approvalCallback
     ? { kind: "proceed" as const } // refused below: nobody could be asked anyway
     : await consentGate(name, shownArgs, {
@@ -1392,6 +1392,8 @@ export async function executeTool(
       ...(context.turnUserWords ? { turnWords: context.turnUserWords } : {}),
     });
   const consentAsks = consent.kind === "ask_person";
+  // A step that is asked about only now gets the same card.
+  if (consentAsks && shownArgs === args) shownArgs = await approvalShownArgs(handler, args, context);
 
   // What the handler runs with: the call's own context, or for a tool with an approval policy a
   // copy that says how this call was approved (ToolContext.approval). Such a call asks the approval

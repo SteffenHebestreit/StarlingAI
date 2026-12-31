@@ -23,6 +23,7 @@
  * for it, and a step no message covers goes to a person — as a humanInLoopStep, so --auto cannot
  * answer it — or is refused where nobody can be asked.
  */
+import { localizedFixedText } from "../agent/reply-language.js";
 import { logAudit } from "../audit/logger.js";
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
@@ -346,11 +347,13 @@ function safeHost(url: string): string {
   }
 }
 
-/** What the person is asked when a step needs their go-ahead. */
+/** What the person is asked when a step needs their go-ahead, in the language they write in. */
 export function consentQuestion(step: ConsentStep): string {
-  const where = step.control?.page ? ` on ${safeHost(step.control.page)}` : "";
-  const what = step.control?.label ? `"${step.control.label}"` : step.tool;
-  return `This step was not clearly asked for in your messages: ${what}${where}. Allow it once?`;
+  const { label, page } = step.control ?? {};
+  return localizedFixedText({
+    de: `Dieser Schritt geht aus deinen Nachrichten nicht klar hervor: ${label ? `„${label}“` : step.tool}${page ? ` auf ${safeHost(page)}` : ""}. Einmal erlauben?`,
+    en: `This step was not clearly asked for in your messages: ${label ? `"${label}"` : step.tool}${page ? ` on ${safeHost(page)}` : ""}. Allow it once?`,
+  });
 }
 
 export type ConsentGateOutcome =

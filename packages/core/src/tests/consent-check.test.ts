@@ -217,8 +217,16 @@ describe("executeTool with the consent check", () => {
 
     expect(result.error).toBeUndefined();
     expect(askPerson).toHaveBeenCalledTimes(1);
-    expect(askPerson.mock.calls[0]![2]).toMatchObject({ humanInLoopStep: true, reason: expect.stringMatching(/"Pay now" on shop\.example\.com/) });
+    expect(askPerson.mock.calls[0]![2]).toMatchObject({ humanInLoopStep: true, reason: expect.stringMatching(/Pay now.*shop\.example\.com/) });
     expect(result.success).toBe(true);
+  });
+
+  it("asks them in the language they write in", () => {
+    const step = { tool: "browser_click", args: click, control: page.control };
+    const asked = (userMessageLanguage: string, what: Parameters<typeof consent.consentQuestion>[0] = step) => runWithRequestContext({ userMessageLanguage }, () => consent.consentQuestion(what));
+    expect(asked("English")).toBe("This step was not clearly asked for in your messages: \"Pay now\" on shop.example.com. Allow it once?");
+    expect(asked("German")).toBe("Dieser Schritt geht aus deinen Nachrichten nicht klar hervor: „Pay now“ auf shop.example.com. Einmal erlauben?");
+    expect(asked("French", { tool: "schedule_task", args: {} })).toBe("This step was not clearly asked for in your messages: schedule_task. Allow it once?");
   });
 
   it("refuses a step no message covers where nobody can be asked", async () => {
