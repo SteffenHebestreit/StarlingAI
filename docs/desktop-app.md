@@ -3,7 +3,7 @@
 The StarlingAI app for Windows and Ubuntu does two things:
 
 - It brings the assistant to your desktop: no window, but its figure or orb, which comes when you call it or when there is something new, with single cards beside it. For more room it has [the stage](architecture.md) in a window.
-- It links the computer it runs on with your StarlingAI. Your assistant can then see its screen, use mouse and keyboard, and run commands on it, also when you talk to it from somewhere else, in a browser for example.
+- It links the computer it runs on with your StarlingAI. Your assistant can then see its screen, use mouse and keyboard, run commands on it and install its updates, also when you talk to it from somewhere else, in a browser for example.
 
 The computer needs neither a gateway of its own nor an open port, nor remote desktop. The app opens the connection to your StarlingAI and keeps it open.
 
@@ -28,9 +28,9 @@ On Linux the `.deb` needs `binutils` and `xz-utils` to be built. `pnpm start` ru
 sudo apt install ./StarlingAI-<version>-amd64.deb
 ```
 
-It brings along what the app needs for mouse, keyboard and windows (`xdotool`, `x11-utils`), and the permission that Ubuntu 24.04 wants for the browser's sandbox.
+It brings along what the app needs for mouse, keyboard and windows (`xdotool`, `x11-utils`) and for [updates](#updates) (`pkexec`, `python3`, and what tells the system who may start them), and the permission that Ubuntu 24.04 wants for the browser's sandbox.
 
-The AppImage needs no installation: make it executable (`chmod +x`) and start it. But it brings neither. Install `xdotool` and `x11-utils` yourself, and know that on Ubuntu 24.04 the app then shows its pages without the browser's sandbox. The `.deb` is the better choice.
+The AppImage needs no installation: make it executable (`chmod +x`) and start it. But it brings none of that. Install `xdotool` and `x11-utils` yourself, and know that on Ubuntu 24.04 the app then shows its pages without the browser's sandbox, and that it can look for updates but not install them. The `.deb` is the better choice.
 
 ## Day to day: the figure on the desktop
 
@@ -124,12 +124,15 @@ You decide that in the app's settings, on the computer itself. StarlingAI cannot
 | See the screen | on | Pictures of one display, and the titles and programs of all open windows, while it works there |
 | Use mouse and keyboard | on | Clicks, typing, keys, bringing a window to the front, the clipboard |
 | Run commands | off | Commands with your own rights on that computer |
+| Install updates | on | Looking for them, installing what you confirm at that computer as well, and restarting it: see [below](#updates) |
+| Without asking | off | Only on Ubuntu: installing them without your password, and without the list you otherwise approve |
 
 You are asked in the chat as well:
 
 - **Screen, mouse and keyboard**: once, before it connects. That holds until it is done, for 30 minutes at the latest (`computerUse.sessionTimeoutMs`). After 15 minutes without a click or a key, or when somebody else writes into the running chat, it asks before every further click.
 - **Reading or setting the clipboard, and typing a stored password**: each time. Copying and pasting by keys belongs to the keyboard, though, and what was pasted can stand in the next picture.
 - **A command**: each time, and you see the whole command. One that keeps bringing the same answer is not asked for a fourth time in a row.
+- **Updates**: each time, with the whole list, unless you have allowed them without asking. **A restart**: each time.
 
 Only your own answer counts, on the card in the chat you wrote in. No job, no schedule, no approval channel and no administrator gives it in your place.
 
@@ -157,9 +160,34 @@ On Ubuntu the desktop draws its own password questions itself, not as windows, s
 
 This keeps the assistant on that way. It is not a wall. Somebody who may use mouse and keyboard can start programs by other means, and the app knows a password field on a web page no better than any other field. Allow a computer only what you would let a colleague do while you watch, and remember that what stands on the screen can hold instructions that are not yours.
 
-### Updates and other things that need administrator rights
+### Updates
 
-A command runs with your rights, and there is no place to type a password. `sudo apt upgrade` therefore works only where `sudo` asks for none, and on Windows nothing that needs administrator rights does.
+You can have them done from the chat: "Are there updates for the laptop?", "Install the updates on the laptop." The assistant has the computer look, and tells you what there is. Only newer versions of what is there already are installed, never a new program.
+
+1. When you want them installed, a card in the chat shows the list: every package or program with the version it has and the one it gets. Exactly that is installed. When there is something else to install by then, you are asked once more.
+2. You approve it, and then confirm it at that computer as well: on Ubuntu with your password, on Windows in the question Windows asks. So somebody has to be there for it.
+3. The installation goes on by itself, also when you quit the app or lose the connection, and on Ubuntu when you sign out as well. The bar at the top of the screen says how far it is. When it is through, how it went is written into the chat you asked in, as soon as the app is connected. When something cannot be installed, the chat says what, and what the system said.
+4. Nothing restarts by itself. The chat says whether the updates need a restart, and the assistant can do that as well. You approve it each time. It begins a minute later, the bar counts down to it, and stop calls it off. No message says when the computer is back.
+
+**On Ubuntu** all packages of the system are installed together. The app has to be installed from the `.deb` for that. The system asks for your password in a window of its own, for ten minutes at the most, and neither the app nor StarlingAI gets to see it. The packages come from the sources the system is set up with, and none is taken away for them. What would need that is left out, and so is what Ubuntu hands out in steps and not to this computer yet. A file of settings you have changed stays as it is.
+
+The card also says which packages are for security, how much there is to download, and whether there is a way back. The app makes no snapshot of the system itself. Where a tool is set up that makes one before every installation, it does so here as well: `timeshift-autosnap-apt`, `snapper` or `apt-btrfs-snapshot`.
+
+Not among them are a new release of Ubuntu, programs installed as snaps, which renew themselves, and this app. What the system printed during the last installation stands in `/var/lib/starlingai-desktop/updates.log`, which only `sudo` can read.
+
+**On Windows** the programs that `winget` knows are renewed, all of them or only those you name: "Update Firefox on the laptop", "Install everything but Docker." For programs that are installed for all users, Windows asks there once whether "Windows PowerShell" may make changes. It takes its question back after two minutes. For programs that only you have it asks nothing. A program that is open can be closed for its update, and with it what you have not saved there. Others cannot be updated until you close them, and the message in the chat then says which ones that may be.
+
+On a new Windows 11 the `winget` that comes with it is too old to say which programs for all users have updates. The Microsoft Store renews it by itself, under the name *App Installer*. Until then only your own programs are found, and the assistant says that there may be more.
+
+What Windows itself has to install, its monthly updates and drivers for example, the assistant only tells you. It opens their page in the settings of Windows, and you start them there. Programs from the Microsoft Store are not looked for, nor is this app. A program can only be set back by hand.
+
+**Without asking** is for a computer nobody sits at, and only on Ubuntu. Switched on, what you want installed is installed at once, without the list and without the password. The system asks for the password once, to allow that. It holds for your account on that computer, until you switch it off, remove the computer or link it anew. The assistant still installs updates only when you ask for it yourself: no job and no schedule does, nor anybody else who writes in your chat.
+
+**Stop** ends the wait for your confirmation, and a restart that is about to begin. It does not end an installation: cut off half-way, that would leave the system or a program damaged. If the computer goes off in the middle of one, the next installation finishes it first.
+
+### Other things that need administrator rights
+
+A command runs with your rights, and there is no place to type a password. `sudo apt install` therefore works only where `sudo` asks for none. For anything of that kind the assistant is to give you the command, for you to run it there. On Windows an installer can ask for administrator rights itself, also one that `winget install` starts. Then Windows puts its question to whoever sits at the computer, and the command waits for the answer. While you work in another window, that question can stay in the taskbar, as a blinking shield. The bar at the top of the screen says so, and a click on the shield opens it. What does not ask fails there. A command that hands `sudo` a password is refused before you are asked about it.
 
 ## What does not work yet
 
@@ -168,16 +196,17 @@ A command runs with your rights, and there is no place to type a password. `sudo
 - **A network that lets you out only through a proxy.** The app does not use the system's proxy, so it does not reach a StarlingAI on the other side of one.
 - **More than one display at a time.** Choose in the settings which one the assistant sees. When that one is not connected, it sees none.
 - **macOS.** There is no installer for it.
+- **Updates of Windows itself.** The app shows them and opens their page. You start them there.
 - **Updates of the app.** It does not update itself. When it is too old for your StarlingAI, it says so.
 
 ## Remove it
 
-**Remove** on the page **Computers**, or **Remove this computer** in the app's settings, ends the connection and its key at once. Uninstalling the app alone leaves the computer on the list, where it stands as not connected.
+**Remove** on the page **Computers**, or **Remove this computer** in the app's settings, ends the connection and its key at once. Uninstalling the app alone leaves the computer on the list, where it stands as not connected. On Ubuntu that also takes back that updates may be installed without the password.
 
 Before you give a computer away, sign out in the app's window as well (**Sign out** in the account menu): removing the computer does not do that. Then uninstall the app and delete its folder, which stays with the log of what was done there: `%APPDATA%\StarlingAI` on Windows, `~/.config/StarlingAI` on Ubuntu.
 
 ## For developers
 
-The app is `packages/desktop`: Electron, plain JavaScript with types in comments, a workspace and lockfile of its own, so that Electron stays out of the images. The figure on the desktop is the gateway's page `/companion` ([architecture.md](architecture.md#the-stage-an-interface-that-is-no-chat)); a gateway without that page has the window only. `pnpm test` and `pnpm run check` test it. The rules on both sides are in [security.md](security.md) under "Linked computers", the messages in `packages/core/src/agent/linked-computers/protocol.ts`. The wake word is recognised by [wake-word-detection](https://github.com/SteffenHebestreit/wake-word-detection), which also says how "Hey Starling" was practised and measured.
+The app is `packages/desktop`: Electron, plain JavaScript with types in comments, a workspace and lockfile of its own, so that Electron stays out of the images. The figure on the desktop is the gateway's page `/companion` ([architecture.md](architecture.md#the-stage-an-interface-that-is-no-chat)); a gateway without that page has the window only. `pnpm test` and `pnpm run check` test it. The rules on both sides are in [security.md](security.md) under "Linked computers", the messages in `packages/core/src/agent/linked-computers/protocol.ts`. What needs root for updates on Ubuntu is in `packages/desktop/helpers/updates`: a small program for each thing the system may be asked to allow. On Windows it is all in `helpers/updates-windows.ps1`. The wake word is recognised by [wake-word-detection](https://github.com/SteffenHebestreit/wake-word-detection), which also says how "Hey Starling" was practised and measured.
 
 The first start asks for an address; `SAI_DESKTOP_DATA` names another folder for the app's data, for trying things out beside an installed one.
