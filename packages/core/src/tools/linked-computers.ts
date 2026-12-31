@@ -239,6 +239,10 @@ const commandSeconds = (value: unknown): number => {
   return Number.isFinite(seconds) && seconds > 0 ? Math.min(Math.ceil(seconds), MAX_COMMAND_SECONDS) : DEFAULT_COMMAND_SECONDS;
 };
 
+/** sudo reads the password from its input with `-S`, so it stands in the command: guessed from the user's name, as one was
+ *  (2026-12-31), or taken from the chat. The options before it are those of sudo itself, not of the command it runs. */
+const HANDS_SUDO_A_PASSWORD = /\bsudo(?:\s+(?:-[A-Za-z]*[CDghpRrTtUu]\s+\S+|-[ABEHKPVbeiklnsv]+|--[\w-]+(?:=\S*)?))*\s+(?:-[A-Za-z]*S[A-Za-z]*|--stdin)(?=\s|$)/;
+
 const refuseMark = refuseMarkSentOut();
 
 function refuseCommand(args: Record<string, unknown>, ctx: ToolContext): string | undefined {
@@ -250,31 +254,70 @@ function refuseCommand(args: Record<string, unknown>, ctx: ToolContext): string 
   if (control) {
     return `The command holds a control character (${withUnseenShown(control).slice(1, -1)}), which the person approving it would not see. Write it as an escape of the shell instead.`;
   }
-  const why = notNow(computer);
-  if (why) return `'${listedName(computer)}' is ${why}. Report that; no other machine is a replacement for it.`;
+  if (HANDS_SUDO_A_PASSWORD.test(command)) {
+    return "The command hands sudo a password. Only the person types it, at that computer: report the command without it, for them to run there.";
+  }
+  const why = notThereNow(computer);
+  if (why) return why;
   if (!linkedComputerHub.status(computer.id).abilities?.commands) {
     return `Commands are switched off in the StarlingAI app on '${listedName(computer)}'. Only the person at the computer can switch them on, in the app there.`;
   }
   return undefined;
 }
 
-function commandAnswer(result: CommandResult, name: string, seconds: number): ToolResult {
+/** Told less plainly that nothing gets round it, the agent tried passwords or clicked for a terminal in 7 of 10 attempts to remove
+ *  a program, for 10 approvals each. With this it was 2 of 10, for 3 (2026-12-31). */
+const NEEDS_ADMINISTRATOR = "[ADMINISTRATOR RIGHTS NEEDED] sudo there wants a password that only the user types, in a terminal of their own. "
+  + "No other command, window or tool does it for them, and each further try costs them an approval. End here: report the command, for them to run there.";
+
+/** The numbers of Windows and its programs are known in this form: 0x80070005, 0x8A15010C. */
+const exitCodeOf = (code: number): string => (code < 0 || code > 0x7fff_ffff ? `0x${(code >>> 0).toString(16).toUpperCase()}` : String(code));
+const NOTHING_MATCHES = "0x8A150014";
+const WINGET_SAYS: Readonly<Record<string, string>> = { [NOTHING_MATCHES]: "winget found nothing that matches", "0x8A15002B": "winget found nothing newer" };
+/**
+ * What the exit code of a command says that did not fail: it looked for something, and there is nothing. The look whether a program is
+ * gone ends so. Among the calls that failed, it had the main assistant wonder about a removal that had worked, and the quality check
+ * object to what it wondered, in 4 of 14 turns (2026-12-31). What goes wrong says why. grep, which and pgrep find nothing in silence.
+ */
+function saysNo(code: string, command: string, output: string): string | undefined {
+  if (code === NOTHING_MATCHES && /\bwinget(?:\.exe)?\s+(?:install|add)\b/i.test(command)) return undefined;
+  if (code === "1" && output === "" && !/\bsudo\b/.test(command)) {
+    return "nothing was printed. A command that looks for something ends like this when it finds nothing, any other one has failed";
+  }
+  return WINGET_SAYS[code];
+}
+/** Whoever reads that a command ended badly has not seen it, but for the agent: the check after the work, or the work itself. */
+const NAMED_CHARS = 120;
+
+function commandAnswer(result: CommandResult, computer: LinkedComputer, seconds: number, command: string): ToolResult {
+  const name = listedName(computer);
   const output = [
     result.stdout?.trimEnd(),
     result.stderr?.trim() ? `[stderr]\n${result.stderr.trimEnd()}` : "",
     result.truncated ? "[The output was longer. Its beginning and end are shown.]" : "",
   ].filter(Boolean).join("\n");
   const metadata = { machine: name, unreachable: false, ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}) };
-  const failed = result.timedOut ? `The command had not ended after ${seconds} seconds and was stopped on '${name}'.`
-    : result.exitCode !== 0 ? `The command ended with exit code ${result.exitCode ?? "unknown"} on '${name}'.` : undefined;
-  if (failed) return { success: false, output, error: failed, metadata };
-  return { success: true, output: output || `Done on '${name}' (no output).`, metadata };
+  const code = result.exitCode === undefined ? "unknown" : exitCodeOf(result.exitCode);
+  const no = result.timedOut ? undefined : saysNo(code, command, output);
+  if (no) return { success: true, output: [output, `[Exit code ${code}: ${no}]`].filter(Boolean).join("\n"), metadata };
+  const line = command.trim().split("\n", 1)[0]!;
+  const itWas = `It was: ${line.length > NAMED_CHARS ? `${line.slice(0, NAMED_CHARS)}\u2026` : line}`;
+  const failed = result.timedOut ? `The command had not ended after ${seconds} seconds and was stopped on '${name}'. ${itWas}`
+    : result.exitCode !== 0 ? `The command ended with exit code ${code}${WINGET_SAYS[code] ? ` (${WINGET_SAYS[code]})` : ""} on '${name}'. ${itWas}` : undefined;
+  // What sudo itself says begins with its name in every language. Behind it the command may end well: `| tail`, `; echo $?`.
+  const wantsPassword = computer.platform !== "windows" && (/^sudo(?:-rs)?: /m.test(output) || (failed !== undefined && /\bsudo\b/.test(command)));
+  const said = [output, wantsPassword ? NEEDS_ADMINISTRATOR : ""].filter(Boolean).join("\n");
+  if (failed) return { success: false, output: said, error: failed, metadata };
+  return { success: true, output: said || `Done on '${name}' (no output).`, metadata };
 }
 
 registerTool({
   name: "computer_run_command",
   description:
-    "Run a command on a computer the user linked with the StarlingAI desktop app, as the person signed in there, without administrator rights. "
+    "Run a command on a computer the user linked with the StarlingAI desktop app, as the person signed in there. "
+    + "It has no administrator rights: what needs them on Linux, a new program for example, the user does there, so tell them the command for it. "
+    + "On Windows winget installs or removes a program, and Windows itself asks the person there where that needs them. "
+    + "Updates have tools of their own: computer_updates_check, computer_updates_install. "
     + "PowerShell on Windows, bash on Linux. The user approves every call and sees the exact command. "
     + "Names of the linked computers come from computer_list_nodes. Not for this gateway's own container (shell_exec) and not for a server reached over SSH (ssh_exec).",
   embeddingDescription:
@@ -325,7 +368,7 @@ registerTool({
         // The app keeps the time and answers when it is up; this is for an app that does not.
         { timeoutMs: (seconds + 15) * 1000, ...(ctx.signal ? { signal: ctx.signal } : {}) },
       );
-      return commandAnswer(result, name, seconds);
+      return commandAnswer(result, computer, seconds, command);
     } catch (error) {
       const unreachable = (error as { unreachable?: boolean }).unreachable === true;
       return {

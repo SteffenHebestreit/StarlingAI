@@ -784,6 +784,42 @@ describe("computer_run_command", () => {
       expect(app.asked).toEqual([]);
     });
 
+  it.each([
+    'echo "geheim" | sudo -S apt-get install -y htop', "sudo -kS true <<< geheim", "printf x|sudo -p '' -S id", "sudo -u root -E -S id", "cd /tmp && sudo --stdin id",
+  ])("lets no password for sudo stand in a command, and asks nobody about it: %s", async (command) => {
+    const app = new TestApp(link(ALICE, "werkstatt", "linux"));
+    expect(await run(chat(ALICE, "chat-a"), { computer: "werkstatt", command })).toMatchObject({ success: false, error: expect.stringMatching(/hands sudo a password.*for them to run there\.$/) });
+    expect(cards).toEqual([]);
+    expect(app.asked).toEqual([]);
+  });
+
+  it.each(["sudo apt-get update", "sudo -n tar -S -cf a.tar b", "sudo -u root tar -S -cf a.tar b", "echo sudo; sort -S 1G a"])("runs what only looks like it: %s", async (command) => {
+    const app = new TestApp(link(ALICE, "werkstatt", "linux"));
+    await run(chat(ALICE, "chat-a"), { computer: "werkstatt", command });
+    expect(app.asked.map(({ params }) => (params as { command: string }).command)).toEqual([command]);
+  });
+
+  it("says that nothing gets round the password of sudo, also where the command ends well behind it", async () => {
+    // A password was guessed, a terminal opened on the screen, and all updates installed for one program.
+    const HINT = /\n?\[ADMINISTRATOR RIGHTS NEEDED\] sudo there wants a password.*End here: report the command, for them to run there\.$/;
+    const app = new TestApp(link(ALICE, "werkstatt", "linux"));
+    const answers = async (command: string, result: object) => {
+      app.answers["command.run"] = () => ({ exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false, ...result });
+      return await run(chat(ALICE, "chat-a"), { computer: "werkstatt", command });
+    };
+    expect(await answers("sudo apt-get install -y htop 2>/dev/null", { exitCode: 1 })).toMatchObject({ success: false, output: expect.stringMatching(HINT), error: expect.stringMatching(/^The command ended with exit code 1 on 'werkstatt'\./) });
+    expect((await answers("sudo systemctl restart cups 2>&1; echo $?", { stdout: "sudo: Zum Lesen des Passworts ist ein Terminal erforderlich\n1" })).output).toMatch(HINT);
+    expect((await answers("./install.sh", { stderr: "sudo-rs: interactive authentication is required" })).output).toMatch(HINT);
+    expect((await answers("sudo -n true; echo $?", { stdout: "0" })).output).toBe("0");
+    expect((await answers("grep -r sudo: notes", { stdout: "notes/a:sudo: a word" })).output).not.toMatch(HINT);
+  });
+
+  it("says nothing of a password on Windows, where sudo is no such thing", async () => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    app.answers["command.run"] = () => ({ exitCode: 1, stdout: "", stderr: "sudo: The term 'sudo' is not recognized", truncated: false, timedOut: false });
+    expect(await run(chat(ALICE, "chat-a"), { command: "sudo winget install GIMP.GIMP.3" })).toMatchObject({ success: false, output: "[stderr]\nsudo: The term 'sudo' is not recognized" });
+  });
+
   it("writes down that a long command is longer than what stands there", async () => {
     new TestApp(link(ALICE, "Office PC"));
     await run(chat(ALICE, "chat-a"), { command: "x".repeat(2_000) });
@@ -796,14 +832,49 @@ describe("computer_run_command", () => {
     const app = new TestApp(link(ALICE, "Office PC"));
     const ctx = chat(ALICE, "chat-a");
     app.answers["command.run"] = () => ({ exitCode: 2, stdout: "", stderr: "no such drive", truncated: false, timedOut: false });
-    expect(await run(ctx)).toMatchObject({ success: false, output: "[stderr]\nno such drive", error: expect.stringMatching(/exit code 2 on 'Office PC'\.$/), metadata: { unreachable: false } });
+    expect(await run(ctx)).toMatchObject({ success: false, output: "[stderr]\nno such drive", error: "The command ended with exit code 2 on 'Office PC'. It was: Get-PSDrive C", metadata: { unreachable: false } });
     // With what there was until then, and what the app says goes on.
     app.answers["command.run"] = () => ({ stdout: "half", stderr: "Not all of it could be ended", truncated: true, timedOut: true });
     expect(await run(ctx)).toMatchObject({ success: false, output: expect.stringMatching(/^half\n\[stderr\]\nNot all of it could be ended\n[\s\S]*was longer/), error: expect.stringMatching(/not ended after 60 seconds/) });
     app.answers["command.run"] = () => ({ stdout: "", stderr: "", truncated: false, timedOut: true });
-    expect((await run(ctx)).error).toMatch(/stopped on 'Office PC'\.$/);
+    expect((await run(ctx)).error).toMatch(/stopped on 'Office PC'\. It was: Get-PSDrive C$/);
     app.answers["command.run"] = () => { app.close(1006); return "silence"; };
     expect(await run(ctx)).toMatchObject({ success: false, dispatchUncertain: true, metadata: { unreachable: true } });
+  });
+
+  describe("the number a command ends with", () => {
+    let app: TestApp;
+    beforeEach(() => { app = new TestApp(link(ALICE, "Office PC")); });
+    const ended = async (command: string, result: object) => {
+      app.answers["command.run"] = () => ({ stdout: "", stderr: "", truncated: false, timedOut: false, ...result });
+      return await run(chat(ALICE, "chat-a"), { command });
+    };
+    // Node hands those of Windows over without their sign.
+    const NOTHING_MATCHES = [-1978335212, 2316632084];
+
+    it("is told as Windows writes it, with the command it was", async () => {
+      expect((await ended("\n./setup.exe\necho done", { exitCode: 2147942405 })).error).toBe("The command ended with exit code 0x80070005 on 'Office PC'. It was: ./setup.exe");
+      expect((await ended("x".repeat(121), { exitCode: 2 })).error).toBe(`The command ended with exit code 2 on 'Office PC'. It was: ${"x".repeat(120)}\u2026`);
+    });
+
+    // The look whether a program was gone, after it had been removed, stood among the calls that failed, and the answer was doubted over it.
+    it("is an answer where the command looked for something and found nothing", async () => {
+      for (const exitCode of NOTHING_MATCHES) {
+        expect(await ended("winget list --id VideoLAN.VLC", { exitCode, stdout: "No installed package found." }))
+          .toMatchObject({ success: true, output: "No installed package found.\n[Exit code 0x8A150014: winget found nothing that matches]" });
+      }
+      expect(await ended("winget install Git.Git", { exitCode: 2316632107 })).toMatchObject({ success: true, output: "[Exit code 0x8A15002B: winget found nothing newer]" });
+      expect(await ended("pgrep -a firefox", { exitCode: 1 })).toMatchObject({ success: true, output: expect.stringMatching(/^\[Exit code 1: nothing was printed\..*any other one has failed\]$/) });
+    });
+
+    it.each([
+      ["there is no such program to install", "winget install --id Gimp", { exitCode: NOTHING_MATCHES[0] }],
+      ["it says what is wrong", "cp a b", { exitCode: 1, stderr: "cp: a: No such file or directory" }],
+      ["it is another number", "pgrep", { exitCode: 2 }],
+      ["it was stopped", "pgrep -a firefox", { exitCode: 1, timedOut: true }],
+    ])("is a failure where %s", async (_, command, result) => {
+      expect(await ended(command, result)).toMatchObject({ success: false, error: expect.stringContaining(`It was: ${command}`) });
+    });
   });
 
   it.each([
