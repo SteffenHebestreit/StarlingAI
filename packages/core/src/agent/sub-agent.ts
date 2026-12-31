@@ -161,11 +161,11 @@ import { recordRunFile } from "../swarm/run-writes.js";
 import { sanitizeTranscriptContent } from "./sanitize-response.js";
 import { failedCallText, truncateToolResult, extractKeyFacts, extractedFindingIsLowValue, readableBrowserAnswer, stripEditorialNotes } from "../tools/result-shaping.js";
 import { ARTIFACT_PRODUCING_TOOLS, claimsWrittenFile, inferCompletedRunOutcome, OTHER_MACHINE_WRITING_TOOLS, parseFinalAnswerTag, type DelegationDeliverable } from "../tools/delegation-artifact-classification.js";
-import { afterQuestion, fileName, fileQuestion, keepsDraft, picturesHandedOver, type AskedAbout } from "./answer-question.js";
+import { afterQuestion, callQuestion, fileName, fileQuestion, keepsDraft, picturesHandedOver, toolsNamedIn, type AskedAbout } from "./answer-question.js";
 import { isScreenshot } from "./artifact-metadata.js";
 import { namesFileWrittenSince } from "./artifact-path-repair.js";
 import { coerceJsonArrayArg } from "../tools/json-arg-coercion.js";
-import { linkedInsteadOfSsh } from "../tools/linked-computers.js";
+import { linkedInsteadOfSsh, namesLinkedComputer } from "../tools/linked-computers.js";
 import { clearWebTableSessionState } from "../tools/web-table-budget.js";
 import { describeChain, findArithmeticMismatches, type ArithmeticMismatch } from "./arithmetic-check.js";
 import { buildDynamicTurnGuidance } from "./intent-classifier.js";
@@ -4887,6 +4887,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // The pages a web_table call read (its urls and finalUrls, comparablePageUrl form).
     const tablePagesComputed = new Set<string>();
     let tableComputeAsked = false;
+    let callAsked = false;
     // The question the run was asked about its answer last, until it answers again (agent/answer-question.ts).
     let askedAbout: AskedAbout | null = null;
     // It was asked about a file, and what it said: the file stands elsewhere, or is the picture it took.
@@ -4924,7 +4925,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
      */
     const draftLeftBehind = (): string =>
       // Once the table is computed, the number the run had counted by eye does not come back: the computed one stands in its history.
-      (askedAbout === null || opts.signal?.aborted || (askedAbout.about === "table" && askedAbout.done()) ? "" : finalAnswerText(askedAbout.draft));
+      // Nor does "could not be done" once something has been.
+      (askedAbout === null || opts.signal?.aborted || (askedAbout.about !== "file" && askedAbout.done()) ? "" : finalAnswerText(askedAbout.draft));
     /** What a run that was cut off counts as. An answer it had finished is something to show, also when every command of it failed. */
     const cutOffOutcome = (): SubAgentOutcome => (draftLeftBehind()
       ? "partial"
@@ -7499,7 +7501,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           }, { sessionId: opts.parentSessionId, severity: continued.end === "complete" ? "info" : "warn" });
         }
 
-        // THE REPLY TO ONE OF THE TWO QUESTIONS BELOW (agent/answer-question.ts). Read before anything else looks at the
+        // THE REPLY TO ONE OF THE THREE QUESTIONS BELOW (agent/answer-question.ts). Read before anything else looks at the
         // answer: the word that keeps a draft would become the draft of the next question.
         if (askedAbout !== null) response = { ...response, content: answerAfterQuestion(response) };
         // A question is worth its call only where the run can still act on it: with a pass left in which it may call a tool (the
@@ -7629,6 +7631,34 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           }, { sessionId: opts.parentSessionId, severity: "warn" });
           iterations++;
           continue;
+        }
+
+        // NOTHING WAS CALLED, AND THE ANSWER SAYS WHY OR WHAT WAS DONE. A restart the person had asked for did not come: the agent
+        // answered that computer_restart "is not available in this session", which it held, and tried nothing (2026-12-31). What
+        // is on somebody's computer, or done there, nobody knows without a call, and a run that names its own tools speaks of
+        // what they would do. So it is asked once, whichever tool the task needs, and an answer that needs none goes out as it is.
+        // Not one that hands the task back for facts it cannot reach (OUT_OF_REACH_GUIDANCE) and names no tool: asked, the run
+        // went looking for a train's departure with 18 commands on that computer, each of them a question to the person.
+        if (toolCount === 0 && !callAsked && fileDeliverableNudges === 0 && canBeAsked) {
+          const held = tools.map((tool) => tool.name), draft = normalizeSubAgentOutput(response.content).trim();
+          const named = toolsNamedIn(draft, held);
+          const onTheirComputer = parseFinalAnswerTag(draft)?.status !== "failure" && held.includes("computer_run_command") && namesLinkedComputer(opts.task, toolContext);
+          if (named.length > 0 || onTheirComputer) {
+            callAsked = true;
+            askedAbout = { draft, about: "call", done: () => toolCount > 0 };
+            history.push({ role: "assistant", content: draft }, { role: "user", content: callQuestion(named) });
+            logAudit("progress_verifier_intervened", {
+              agentName: opts.agentName,
+              runSessionId: subSessionId,
+              trigger: "iteration",
+              verdict: "nothing_called",
+              action: "corrected",
+              reason: `the run answered without a single call, ${named.length > 0 ? "speaking of its own tools" : "on a linked computer"}`,
+              iterations,
+            }, { sessionId: opts.parentSessionId, severity: "warn" });
+            iterations++;
+            continue;
+          }
         }
 
         // A TABLE READ ACROSS PAGES IS COMPUTED, NOT COUNTED BY EYE. In the E2E run of 2026-10-22

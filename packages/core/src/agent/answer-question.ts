@@ -1,12 +1,12 @@
 /**
  * What an agent's run is asked once about the answer it is about to hand back, and how it says that the answer stands.
  *
- * Two things cannot be read off a run: whether its answer states a figure over the rows of a table it read
- * (agent/sub-agent.ts asks that), and, where it worked on another machine or took a picture of its browser, whether the
- * file it was asked for or speaks of is there or still missing. Tool names do not tell: "write the line in the editor on
- * werkstatt" and "write me a report on the disk of werkstatt" both begin on that computer and both leave no file here.
- * Only the run has read its task, in whatever language it came, so it says which it is: it makes the file, or it keeps
- * its answer as it was written.
+ * Three things cannot be read off a run: whether its answer states a figure over the rows of a table it read
+ * (agent/sub-agent.ts asks that), whether an answer that came without a single call needed none, and, where it worked on
+ * another machine or took a picture of its browser, whether the file it was asked for or speaks of is there or still
+ * missing. Tool names do not tell: "write the line in the editor on werkstatt" and "write me a report on the disk of
+ * werkstatt" both begin on that computer and both leave no file here. Only the run has read its task, in whatever language
+ * it came, so it says which it is: it does what is missing, or it keeps its answer as it was written.
  */
 import { parseFinalAnswerTag } from "../tools/delegation-artifact-classification.js";
 import { speaksOfAnotherFile } from "./deliverable-intent.js";
@@ -16,8 +16,8 @@ const KEEP = "KEEP";
 export interface AskedAbout {
   /** The answer in question. It was finished, so it goes out unchanged unless the run says something else. */
   readonly draft: string;
-  readonly about: "file" | "table";
-  /** What the run was asked for has been done since: the file made, the rows computed. */
+  readonly about: "file" | "table" | "call";
+  /** What the run was asked for has been done since: the file made, the rows computed, something called. */
   readonly done: () => boolean;
   /** It has worked on since, here or on another machine: the answer in question tells of the time before that. */
   workedOn?: true;
@@ -59,6 +59,25 @@ export function afterQuestion({ draft, done }: AskedAbout, reply: string): { ans
   if (done()) return { answer: withoutTheWord(reply) || draft, kept: false };
   const kept = reply !== "" && keepsDraft(reply, draft);
   return { answer: kept || reply === "" ? draft : reply, kept };
+}
+
+/** The run's own tools an answer speaks of by their names. One without an underscore can be a word of any language. */
+export function toolsNamedIn(answer: string, tools: readonly string[]): string[] {
+  const words = new Set(answer.match(/[\w-]+/g));
+  return tools.filter((tool) => tool.includes("_") && words.has(tool));
+}
+
+/**
+ * The run called nothing, and its answer speaks of its own tools (`named`) or is about a computer the person linked. All ten such
+ * answers of the agent for these computers in 1,340 runs were untrue (2026-12-31): a tool it holds "is not available in this
+ * session", the page with the updates "is open", and the computers there are, all six of them made up.
+ */
+export function callQuestion(named: readonly string[]): string {
+  return [
+    "YOU HAVE CALLED NO TOOL IN THIS RUN: whatever your answer says, nothing has been looked up, opened, begun or changed yet.",
+    `Your next message must be the tool call that begins it, no preamble. All your tools are there and can be called now${named.length > 0 ? `, ${named.join(", ")} too` : ""}.`,
+    `Only if the task needs nothing looked up or done, or wants facts that none of your tools is made for, reply with just ${KEEP}: your answer goes out as you wrote it.`,
+  ].join("\n");
 }
 
 /** A picture's name, without the folders in front. */
