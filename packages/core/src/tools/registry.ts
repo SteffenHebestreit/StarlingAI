@@ -41,9 +41,10 @@ export interface ToolHandler {
   /**
    * Checked before the approval prompt: the reason this call cannot work, or nothing. A tool that
    * needs approval on every call would otherwise ask the person to approve a call it then rejects
-   * for its arguments, and ask again for the corrected one.
+   * for its arguments, and ask again for the corrected one. A whole result, where the call is answered
+   * already and there is nothing to approve: no updates to install, a computer that does not answer.
    */
-  refuse?: (args: Record<string, unknown>, context: ToolContext) => string | undefined | Promise<string | undefined>;
+  refuse?: (args: Record<string, unknown>, context: ToolContext) => string | ToolResult | undefined | Promise<string | ToolResult | undefined>;
   /**
    * What a person deciding this call is shown beside its arguments, read when they are asked: what
    * the arguments only point to. mail_send_draft's one argument is a draft id, and the approval card
@@ -1106,7 +1107,7 @@ async function toolCallAuthorizerRefusal(
  * declined switch_model 3 asked again (a second approval card, then the loop brake) and 7 told the
  * user "I cannot switch models"; with it 0 and 0 (2026-11-08).
  */
-const USER_DECLINED = "It was not done. Do not ask for it again in this turn or look for another way to do it: tell the user it was not done.";
+export const USER_DECLINED = "It was not done. Do not ask for it again in this turn or look for another way to do it: tell the user it was not done.";
 /** The same after a no that came with what is to be different: those words are on their way to the turn. */
 const USER_WANTS_IT_DIFFERENT = "It was not done. What is to be different they have said in a message that follows this result: do it the way they say there.";
 /**
@@ -1312,7 +1313,7 @@ export async function executeTool(
 
   if (handler.refuse) {
     const refusal = await handler.refuse(args, context);
-    if (refusal) return { success: false, output: "", error: refusal };
+    if (refusal) return typeof refusal === "string" ? { success: false, output: "", error: refusal } : refusal;
   }
 
   // Per-call approval:

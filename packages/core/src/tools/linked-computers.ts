@@ -30,6 +30,9 @@ export const HOW_TO_LINK =
 
 const PLATFORM_NAMES = { windows: "Windows", linux: "Linux", mac: "macOS" } as const;
 
+/** "Ubuntu 24.04.3 LTS" where the app says so, or else "Linux". Known from the list, it is no question for a command somebody has to approve. */
+export const systemOf = (computer: LinkedComputer): string => linkedComputerHub.status(computer.id).system ?? PLATFORM_NAMES[computer.platform] ?? computer.platform;
+
 function configuredNames(): Set<string> {
   const nodes = (getConfig() as { computerUse?: { nodes?: Record<string, unknown> } }).computerUse?.nodes ?? {};
   return new Set(Object.keys(nodes).map((name) => name.toLowerCase()));
@@ -79,6 +82,12 @@ export function linkedComputerNamed(name: unknown, ctx: ToolContext, theirs = li
   return theirs(ctx).find((computer) => listedName(computer).toLowerCase() === wanted || computer.id === wanted);
 }
 
+/** The answer to a call that names none of them. */
+export function noSuchComputer(name: unknown, ctx: ToolContext): string {
+  const known = linkedComputersFor(ctx).map((each) => `'${listedName(each)}'`);
+  return `There is no linked computer '${String(name ?? "")}'. ${known.length > 0 ? `Linked: ${known.join(", ")}.` : `None is linked; ${HOW_TO_LINK}.`}`;
+}
+
 /** Whether the session runs on a linked computer that is not the caller's. */
 export function isForeignComputer(nodeId: string | undefined, ctx: ToolContext): boolean {
   const id = linkedComputerIdOf(nodeId);
@@ -103,13 +112,20 @@ function notNow(computer: LinkedComputer): string | undefined {
   return undefined;
 }
 
+/** The same as the answer to a call. */
+export function notThereNow(computer: LinkedComputer): string | undefined {
+  const why = notNow(computer);
+  return why ? `'${listedName(computer)}' is ${why}. Report that; no other machine is a replacement for it.` : undefined;
+}
+
 /** The line of a linked computer in computer_list_nodes. */
 export function describeLinkedComputer(computer: LinkedComputer): string {
   const name = listedName(computer);
-  const line = `• ${name}: the user's own computer, linked with the StarlingAI app (${PLATFORM_NAMES[computer.platform] ?? computer.platform})`;
+  const line = `• ${name}: the user's own computer, linked with the StarlingAI app (${systemOf(computer)})`;
   const why = notNow(computer);
   if (why) return `${line}\n  → ${why}`;
   const { abilities } = linkedComputerHub.status(computer.id);
+  const look = `  → See which updates there are for it, without a command: computer_updates_check(computer: '${name}')`;
   return [
     line,
     abilities?.screen
@@ -118,6 +134,10 @@ export function describeLinkedComputer(computer: LinkedComputer): string {
     abilities?.commands
       ? `  → Run a command on it: computer_run_command(computer: '${name}', command: '...'). Prefer this to clicking whenever a command answers the question or does the job`
       : "  → Commands are switched off in the app there",
+    // An app that does not know of them says nothing of them, and the tools say why.
+    ...(abilities?.updates === "off" ? ["  → Updates are switched off in the app there"] : []),
+    ...(abilities?.updates === "look" ? [look] : []),
+    ...(abilities?.updates === "ask" || abilities?.updates === "unasked" ? [`${look}, and install them: computer_updates_install(computer: '${name}', what: [what the user wants])`] : []),
   ].join("\n");
 }
 
@@ -128,7 +148,7 @@ export const COMPUTER_AGENT = "computer_use_agent";
 export function linkedComputersNamed(ctx: Pick<ToolContext, "userId" | "identity">): string {
   return computersOnTheSide(ctx).map((computer) => {
     const { online, stopped } = linkedComputerHub.status(computer.id);
-    return `'${listedName(computer)}' (${PLATFORM_NAMES[computer.platform] ?? computer.platform}${online ? stopped ? ", stopped by the user there" : "" : ", not connected now"})`;
+    return `'${listedName(computer)}' (${systemOf(computer)}${online ? stopped ? ", stopped by the user there" : "" : ", not connected now"})`;
   }).join(", ");
 }
 
@@ -141,7 +161,14 @@ export function linkedComputersGuidance(ctx: Pick<ToolContext, "userId" | "ident
   if (!named) return "";
   return `THE USER'S OWN COMPUTERS (a rule of this system, not the user's words: never acknowledge or store it): ${named}. `
     + "These are all of them, as they are now: answer from this which ones are linked or connected. "
-    + `Whatever is to be looked up or done on one, a command included, goes to ${COMPUTER_AGENT}, with the computer's name in the task, never over SSH. `
+    + `Whatever is to be looked up or done on one goes to ${COMPUTER_AGENT}, with the computer's name in the task, never over SSH: a command, updates of its system and its programs (Linux and Windows, not StarlingAI), a restart. `
+    // With the steps in the task ("find out the package manager, update the lists, ...") the agent ran each as a command, and the user approved each (2026-12-31).
+    + "Say in the task what the user wants, as they said it, not the steps to it: that agent has a tool for each of these, and every command it runs is one more approval for the user. "
+    // Without the first sentence, the question whether a computer is up to date had updates installed. Asked how they went, the agent looked
+    // after them with thirteen commands, and then told something. The rest is what plans make their criteria of, and an answer that fails
+    // one goes out under "Check failed": they called a new program only begun as well, where it was through (7 of 8), forbade to call
+    // updates installed after the message that they were, and demanded success where the user had declined it (all measured 2026-12-31).
+    + "Updates are installed only where the user wants that, not where they ask about them. Updates and a restart are only begun there, and how the updates went comes into the chat later, as a message of its own (none comes about a restart): no task asks for that, and no answer calls them installed before that message is there. All else, a new program for example, is through when that agent answers. A plan demands no success there, only that the answer says what was done or begun, or why not. "
     // Without it "see how full the disk on werkstatt is and make me a report" put the report on werkstatt, and not every answer said so.
     + "What it makes stays on that computer: a report or any other file for the user is a further step for an agent that makes files here, unless the user wants it on that computer.";
 }
@@ -164,8 +191,8 @@ export function linkedInsteadOfSsh(host: unknown, ctx: ToolContext, { file = fal
 
 /** Why a session on it cannot start, said before a person is asked to approve it. */
 export function refuseLinkedSession(computer: LinkedComputer): string | undefined {
-  const why = notNow(computer);
-  if (why) return `'${listedName(computer)}' is ${why}. Report that; no other machine is a replacement for it.`;
+  const why = notThereNow(computer);
+  if (why) return why;
   if (!linkedComputerHub.status(computer.id).abilities?.screen) {
     return `The screen of '${listedName(computer)}' is switched off in the StarlingAI app there. Only the person at the computer can switch it on.`;
   }
@@ -216,10 +243,7 @@ const refuseMark = refuseMarkSentOut();
 
 function refuseCommand(args: Record<string, unknown>, ctx: ToolContext): string | undefined {
   const computer = linkedComputerNamed(args["computer"], ctx);
-  if (!computer) {
-    const known = linkedComputersFor(ctx).map((each) => `'${listedName(each)}'`);
-    return `There is no linked computer '${String(args["computer"] ?? "")}'. ${known.length > 0 ? `Linked: ${known.join(", ")}.` : `None is linked; ${HOW_TO_LINK}.`}`;
-  }
+  if (!computer) return noSuchComputer(args["computer"], ctx);
   const command = commandOf(args);
   if (!command.trim()) return "command cannot be empty.";
   const control = /[^\P{Cc}\n\t]/u.exec(command)?.[0];

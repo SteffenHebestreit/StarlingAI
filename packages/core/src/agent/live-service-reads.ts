@@ -1,15 +1,17 @@
 /**
- * Reads of a mailbox, a calendar or an address book. What they answer is no function of their arguments: another
- * call changes it (a mail moved, an event made, a draft edited), and so does the world outside, where a mail
- * arrives. So neither tool loop answers a repeat of one from memory. Answered from there, a search after a move
- * showed the mail where it had been, a calendar lacked the event just made, and a search that had failed with
- * "Try again" was not sent again. A sub-agent that asks over and over and gets the same answer every time is stopped
- * by the loop brake, like one that keeps loading the same page (pageRepeatsSinceWrite in agent/sub-agent.ts).
+ * Reads of a mailbox, a calendar or an address book, and which updates a linked computer has. What they answer is no
+ * function of their arguments: another call changes it (a mail moved, an event made, a draft edited, updates installed),
+ * and so does the world outside, where a mail arrives. So neither tool loop answers a repeat of one from memory.
+ * Answered from there, a search after a move showed the mail where it had been, a calendar lacked the event just made,
+ * and a search that had failed with "Try again" was not sent again. A sub-agent that asks over and over and gets the
+ * same answer every time is stopped by the loop brake, like one that keeps loading the same page
+ * (pageRepeatsSinceWrite in agent/sub-agent.ts).
  *
  * Dependency-free, the whole module: agent/loop-replay.ts takes it, which must not load the sub-agent runner.
  */
 export const LIVE_SERVICE_READS: ReadonlySet<string> = new Set([
   "mail_list_mailboxes", "mail_search", "mail_list_unread", "mail_get_draft", "calendar_list_events", "contacts_search",
+  "computer_updates_check",
 ]);
 
 /**

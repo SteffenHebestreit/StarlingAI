@@ -250,9 +250,9 @@
         "surface": [
           "desktop_host"
         ],
-        "oneLiner": "Works on the user's own computer linked with the desktop app (screen, input, commands) and on desktops via VNC/RDP. Mechanism tags lm-studio/vscode/vnc/rdp/ip-address (lint). Unreachable by any scene.",
-        "sourceHash": "180609ccd2f276b1",
-        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated); re-labelled 2026-11-30 for the sentence that the user's open Blender is image_creator's (\"open the mask in my Blender and show me a screenshot\" went here at 0.97 and failed on a desktop that is not the user's), verdict unchanged; re-labelled 2026-12-29 for the computers linked with the desktop app and the commands on them, verdict unchanged; re-labelled 2026-12-31 without the vscode_* tools, none of which does anything yet, verdict unchanged",
+        "oneLiner": "Works on the user's own computer linked with the desktop app (screen, input, commands, updates, restart) and desktops via VNC/RDP. Mechanism tags lm-studio/vscode/vnc/rdp/ip-address. In no scene.",
+        "sourceHash": "cb52f7d47374c108",
+        "labeledBy": "idcm-merge (two independent taxonomies, adjudicated); re-labelled 2026-11-30 for the sentence that the user's open Blender is image_creator's (\"open the mask in my Blender and show me a screenshot\" went here at 0.97 and failed on a desktop that is not the user's), verdict unchanged; re-labelled 2026-12-29 for the computers linked with the desktop app and the commands on them, verdict unchanged; re-labelled 2026-12-31 without the vscode_* tools, none of which does anything yet, and with the updates and the restart of a linked computer, verdict unchanged",
         "labeledAt": "2026-12-31"
       }
     },

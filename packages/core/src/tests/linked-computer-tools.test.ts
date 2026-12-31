@@ -612,6 +612,28 @@ describe("computer_list_nodes", () => {
     expect((await open(ctx, "Desktop (linked)")).result.success).toBe(true);
   });
 
+  it("names the tools for a computer's updates where the app there lets them work", async () => {
+    const app = new TestApp(link(ALICE, "werkstatt", "linux"));
+    const about = async (updates?: string) => {
+      app.say({ type: "hello", protocol: 1, appVersion: "1.2.3", abilities: { screen: true, input: true, commands: true, updates }, stopped: false });
+      return /[^\n]*[Uu]pdates[^\n]*/.exec((await executeTool("computer_list_nodes", {}, chat(ALICE, "chat-a"))).output)?.[0].trim();
+    };
+    const looks = "→ See which updates there are for it, without a command: computer_updates_check(computer: 'werkstatt')";
+    expect(await about("look")).toBe(looks);
+    for (const mode of ["ask", "unasked"]) expect(await about(mode)).toBe(`${looks}, and install them: computer_updates_install(computer: 'werkstatt', what: [what the user wants])`);
+    expect(await about("off")).toBe("→ Updates are switched off in the app there");
+    for (const mode of ["unsupported", undefined, "something newer"]) expect(await about(mode)).toBeUndefined();
+  });
+
+  it("names the system there as it names itself: nobody has to approve a command for that", async () => {
+    const ctx = chat(ALICE, "chat-a");
+    const app = new TestApp(link(ALICE, "werkstatt", "linux"), {}, { system: "Ubuntu 24.04.5 LTS" });
+    expect((await executeTool("computer_list_nodes", {}, ctx)).output).toContain("• werkstatt: the user's own computer, linked with the StarlingAI app (Ubuntu 24.04.5 LTS)\n");
+    expect(linkedComputersNamed(ctx)).toBe("'werkstatt' (Ubuntu 24.04.5 LTS)");
+    app.close();
+    expect(linkedComputersNamed(ctx)).toBe("'werkstatt' (Linux, not connected now)");
+  });
+
   it("says how to link a computer when none is set up", async () => {
     const { output } = await executeTool("computer_list_nodes", {}, chat(ALICE, "chat-a"));
     expect(output).toMatch(/No computer is set up.*StarlingAI desktop app.*\/computers.*computerUse\.nodes/);
@@ -629,7 +651,19 @@ describe("what the main assistant is told", () => {
     expect(told).toContain("'Office PC' (Windows), 'Desktop (linked)' (Linux, stopped by the user there), 'Laptop' (macOS, not connected now).");
     // Asked which computers are linked, it sent a specialist to look, who asked for approvals: 17 of 20.
     expect(told).toContain("These are all of them, as they are now: answer from this which ones are linked or connected.");
-    expect(told).toContain("a command included, goes to computer_use_agent, with the computer's name in the task, never over SSH.");
+    expect(told).toContain("goes to computer_use_agent, with the computer's name in the task, never over SSH: a command, updates of its system and its programs (Linux and Windows, not StarlingAI), a restart.");
+    // The steps to it in the task became one command after the other, and one approval after the other.
+    expect(told).toContain("Say in the task what the user wants, as they said it, not the steps to it:");
+    // The question whether it is up to date had them installed.
+    expect(told).toContain("Updates are installed only where the user wants that, not where they ask about them.");
+    // Asked for the result, the agent looked after the installation with command after command, and told one that nobody knew.
+    expect(told).toContain("Updates and a restart are only begun there, and how the updates went comes into the chat later, as a message of its own (none comes about a restart): no task asks for that,");
+    // Without "before", the answer to the message that they were installed was not to say so.
+    expect(told).toContain("no answer calls them installed before that message is there.");
+    // A program that a command installs was planned as only begun as well.
+    expect(told).toContain("All else, a new program for example, is through when that agent answers.");
+    // What a plan demands, the answer is judged by: "you declined it" failed where it had to have begun.
+    expect(told).toContain("A plan demands no success there, only that the answer says what was done or begun, or why not.");
     // A report on its disk was made there, where the user does not see it.
     expect(told).toMatch(/What it makes stays on that computer: a report or any other file for the user is a further step for an agent that makes files here, unless the user wants it on that computer\.$/);
     // The provider hands it over as one more message of the user's, who was thanked for it and had it stored.

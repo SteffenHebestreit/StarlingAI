@@ -11,6 +11,9 @@ export type FollowUpEnded = "once" | "condition_met" | "max_runs" | "failed";
 const ENDED: readonly FollowUpEnded[] = ["once", "condition_met", "max_runs", "failed"];
 
 export interface FollowUpMark {
+  /** What was posted is no scheduled run: it says how updates went on the linked computer `label`, whose id is
+   *  `scheduleId` (agent/linked-computers/updates.ts). */
+  about?: "updates";
   scheduleId: string;
   label: string;
   jobId: string;
@@ -30,6 +33,7 @@ export function followUpMarkOf(metadata: Record<string, unknown> | undefined): F
   if (typeof mark["scheduleId"] !== "string" || typeof mark["label"] !== "string" || typeof mark["jobId"] !== "string") return undefined;
   const ended = ENDED.find((value) => value === mark["ended"]);
   return {
+    ...(mark["about"] === "updates" ? { about: "updates" as const } : {}),
     scheduleId: mark["scheduleId"],
     label: mark["label"],
     jobId: mark["jobId"],

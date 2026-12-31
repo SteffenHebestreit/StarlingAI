@@ -260,16 +260,17 @@ export const ARTIFACT_PRODUCING_TOOLS = new Set([
 ]);
 
 /**
- * Tools whose call can make or change a file ELSEWHERE: on a desktop an agent operates, on a computer the person linked,
- * on a host it reaches over SSH or Ansible, or a dashboard in Grafana. None of it becomes an artifact here, so this
- * workspace does not show whether the report of one is true. Judged by the workspace alone, "the line is in notiz.txt
- * and the file is saved" was a failed delegation, whose error tells the orchestrator to hand the task out again: the
- * line would have been typed twice (found on the live check of 2026-12-30). That a run called one says no more than
- * that it may have: the loop notes the calls that went through (agent/sub-agent.ts SubAgentRunResult.workedElsewhere)
- * and asks the run.
+ * Tools whose call can make or change a file ELSEWHERE: on a desktop an agent operates, on a computer the person linked
+ * (its updates among them), on a host it reaches over SSH or Ansible, or a dashboard in Grafana. None of it becomes an
+ * artifact here, so this workspace does not show whether the report of one is true. Judged by the workspace alone, "the
+ * line is in notiz.txt and the file is saved" was a failed delegation, whose error tells the orchestrator to hand the
+ * task out again: the line would have been typed twice (found on the live check of 2026-12-30). That a run called one
+ * says no more than that it may have: the loop notes the calls that went through (agent/sub-agent.ts
+ * SubAgentRunResult.workedElsewhere) and asks the run.
  */
 export const OTHER_MACHINE_WRITING_TOOLS: ReadonlySet<string> = new Set([
   "computer_click", "computer_type", "computer_hotkey", "computer_drag", "computer_upload_file", "computer_run_command",
+  "computer_updates_install",
   "vscode_command", "vscode_run_terminal_command",
   "ssh_exec", "ssh_upload", "ansible_task", "ansible_playbook",
   "grafana_dashboard_apply",

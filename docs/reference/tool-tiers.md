@@ -31,6 +31,7 @@ Always allowed; no side effects.
 | `computer_list_sessions` | — | — | List currently open computer sessions for reuse or attach |
 | `computer_list_windows` | — | — | List open windows with titles, process names, and bounds |
 | `computer_snapshot` | — | — | Capture screenshot + accessibility tree, analyze via vision model |
+| `computer_updates_check` | — | — | Look which updates a computer linked with the desktop app has, of its system and its programs |
 | `computer_wait_for` | — | — | Wait for a visual condition on screen (poll screenshots + vision) |
 | `contacts_list_address_books` | — | — | List available CardDAV address books for a configured account |
 | `contacts_search` | — | — | Search contacts in a CardDAV address book |
@@ -316,7 +317,9 @@ Privileged operations; admin approval plus audit entry.
 | --- | --- | --- | --- |
 | `ansible_playbook` | per-call | — | Run an Ansible playbook for infrastructure automation |
 | `ansible_task` | per-call | — | Run a single Ansible ad-hoc task against a remote inventory |
+| `computer_restart` | per-call | — | Restart a computer linked with the desktop app |
 | `computer_run_command` | per-call | — | Run a command on a computer linked with the desktop app, as the person signed in there |
+| `computer_updates_install` | per-call | — | Install updates on a computer linked with the desktop app, which the person confirms there as well |
 | `cron_create` | per-call | — | Create scheduled cron task |
 | `cron_remove` | per-call | — | Stop and remove a cron job |
 | `git_clone` | per-call | required | Clone a remote repository (HTTPS only, network access required) |

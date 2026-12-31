@@ -1963,6 +1963,24 @@ const TOOL_TIER_MAP: Readonly<Record<string, ToolTierDef>> = Object.freeze({
     requiresPerCallApproval: true,
     requiresSandbox: false,
   },
+  computer_updates_check: {
+    tier: ToolTier.ZERO_READ_ONLY,
+    description: "Look which updates a computer linked with the desktop app has, of its system and its programs",
+    requiresPerCallApproval: false,
+    requiresSandbox: false,
+  },
+  computer_updates_install: {
+    tier: ToolTier.THREE_PRIVILEGED,
+    description: "Install updates on a computer linked with the desktop app, which the person confirms there as well",
+    requiresPerCallApproval: true,
+    requiresSandbox: false,
+  },
+  computer_restart: {
+    tier: ToolTier.THREE_PRIVILEGED,
+    description: "Restart a computer linked with the desktop app",
+    requiresPerCallApproval: true,
+    requiresSandbox: false,
+  },
   computer_upload_file: {
     tier: ToolTier.TWO_EXECUTE,
     description: "Transfer a file to a remote computer session",

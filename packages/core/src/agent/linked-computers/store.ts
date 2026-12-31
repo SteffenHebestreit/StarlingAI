@@ -29,6 +29,17 @@ export interface StopState {
   stoppedAt?: number;
 }
 
+/** Updates that were begun there (linked-computers/updates.ts): the chat that is to be told how they went. */
+export interface AwaitedUpdate {
+  sessionId: string;
+  /** The list that was approved. */
+  plan: string;
+  /** When the installation before it began, by the computer's clock. */
+  before?: string;
+  /** They asked in German. */
+  german: boolean;
+}
+
 export interface LinkedComputer {
   id: string;
   /** What the person calls it. No two computers of one owner share a name, whatever the case. */
@@ -41,6 +52,7 @@ export interface LinkedComputer {
   lastSeenAt?: string;
   /** As the gateway heard it last. Missing until then: a stop from before is none it has to tell. */
   lastStop?: StopState;
+  awaitedUpdate?: AwaitedUpdate | undefined;
 }
 
 /** How long a code can be typed in. */
@@ -223,6 +235,11 @@ export function markComputerSeen(id: string): void {
 export function rememberStop(id: string, lastStop: StopState): void {
   const known = getLinkedComputer(id)?.lastStop;
   if (known?.stopped !== lastStop.stopped || known.stoppedAt !== lastStop.stoppedAt) change(id, { lastStop });
+}
+
+/** Keep which updates a chat waits to hear of, or that none does. */
+export function awaitUpdate(id: string, awaitedUpdate: AwaitedUpdate | undefined): void {
+  change(id, { awaitedUpdate });
 }
 
 /** Take the computer off the list: its key opens nothing any more. */

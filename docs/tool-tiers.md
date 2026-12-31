@@ -87,6 +87,7 @@ This tier model is also the hard boundary for self-improvement. The swarm may re
 | `github_check_runs_list` | List CI check runs for a commit / PR head SHA |
 | `github_actions_runs_list` | List GitHub Actions workflow runs (across all workflows or one) |
 | `browser_navigate` / `browser_snapshot` / `browser_screenshot` / `browser_wait_for` | Navigate / inspect / capture the shared browser session |
+| `computer_updates_check` | Look which updates a computer linked with the desktop app has, of its system and its programs |
 
 ### Tier 1 — Write (Workspace-Scoped)
 
@@ -227,6 +228,8 @@ The tier says that a call needs approval, not who gives it. Without an [approval
 | `service_check` | Check remote infrastructure readiness from the host | Per-call + audit |
 | `ssh_exec` | Run a remote SSH command on a target host, optionally via a configured `remote_ssh` `nodeName` | Per-call + audit |
 | `computer_run_command` | Run a command on a computer linked with the desktop app, as the person signed in there | Per-call, always by the person + audit |
+| `computer_updates_install` | Install updates on such a computer, which the person confirms there as well | Per-call, always by the person, with the list of what is updated; none where they allowed it without asking in the app, and where it only opens the page of Windows for its own updates + audit |
+| `computer_restart` | Restart such a computer | Per-call, always by the person + audit |
 | `ssh_upload` | Upload files or directories to a remote host | Per-call + audit |
 | `ssh_download` | Download files or directories from a remote host | Per-call + audit |
 | `mcp__<server>__<tool>` (unlisted) | Any MCP tool not explicitly listed in Tier 0 | Per-call + audit |

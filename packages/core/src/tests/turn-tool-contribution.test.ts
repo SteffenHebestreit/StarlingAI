@@ -162,8 +162,8 @@ describe("tools whose result is not a function of their arguments", () => {
     expect(STATE_DEPENDENT_TOOL_NAMES.has("delegate_to_agent")).toBe(true);
   });
 
-  it("exempts the reads of a mailbox, a calendar and an address book, which another call or a new mail changes", async () => {
-    await Promise.all([import("../tools/mail.js"), import("../tools/calendar.js"), import("../tools/contacts.js")]);
+  it("exempts the reads of a mailbox, a calendar, an address book and a computer's updates, which another call or a new mail changes", async () => {
+    await Promise.all([import("../tools/mail.js"), import("../tools/calendar.js"), import("../tools/contacts.js"), import("../tools/computer-use.js")]);
     const { getTool } = await import("../tools/registry.js");
     for (const name of LIVE_SERVICE_READS) {
       expect(getTool(name)?.name).toBe(name);

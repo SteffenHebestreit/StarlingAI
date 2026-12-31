@@ -84,8 +84,9 @@ export function consentMode(): ConsentMode {
 
 /** Browser steps that can send, submit or change something. Opening, reading and typing without Enter cannot. */
 const BROWSER_ACTING_TOOLS = new Set(["browser_click", "browser_press_key", "browser_type", "browser_file_upload", "browser_handle_dialog", "browser_drag"]);
-/** Tools that act outside without a per-call approval and are not browser steps. */
-const OUTSIDE_ACTING_TOOLS = new Set(["schedule_task"]);
+/** Tools that act outside without a per-call approval and are not browser steps. Updates of a linked computer are
+ *  among them where the person allowed them without a card (tools/computer-updates.ts). */
+const OUTSIDE_ACTING_TOOLS = new Set(["schedule_task", "computer_updates_install"]);
 
 /**
  * Whether the check covers this call at all. A step a person approves on its own card needs no

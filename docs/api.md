@@ -406,7 +406,7 @@ The computers linked with the desktop app (see [security.md](security.md), "Link
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| `GET` | `/api/computers` | `{ computers, enabled }`: the caller's, an admin's list with everybody's (`mine`, `owner`). Each with `online` and `inUse`, and while it is connected with the app's switches (`abilities`) and `stopped` |
+| `GET` | `/api/computers` | `{ computers, enabled }`: the caller's, an admin's list with everybody's (`mine`, `owner`). Each with `online` and `inUse`, and while it is connected with the app's switches (`abilities`), `stopped`, and which system it runs (`system`, such as `Ubuntu 24.04.3 LTS`) where the app says so |
 | `POST` | `/api/computers/codes` | `{ code, expiresAt }`; `403` for a viewer, `409` when computer use is off or the caller has 20 computers |
 | `POST` | `/api/computers/link` | the app's: `{ code, name, platform }` (`windows`, `linux` or `mac`) for `{ id, name, key, owner? }`; `owner` names the account it belongs to from then on, where there are accounts. No token: the code is the permission. `404` for a wrong code, `429` after too many |
 | `DELETE` | `/api/computers/:id` | removes one; `404` when it is not the caller's (an admin may remove any) |
@@ -900,7 +900,7 @@ During `chat.send`, the gateway emits streamed events:
 | `agent.user_input_pending` | such a question waits: the same data without `payload`, also for pages that show another chat (see [What a turn waits for](#what-a-turn-waits-for)) |
 | `agent.user_input_resolved` | that question was answered, expired or settled |
 | `agent.unread_steering` | a finished turn's unread steering messages, pushed to the session's open pages |
-| `session.follow_up` | a scheduled task posted what it found into the session (see [Follow-ups](#follow-ups)); not tied to a turn |
+| `session.follow_up` | a scheduled task posted what it found into the session, or the updates of a linked computer are through (see [Follow-ups](#follow-ups)); not tied to a turn |
 | `audit.event` | only after `audit.subscribe` |
 
 Final `status` payloads can include:
@@ -1008,6 +1008,7 @@ A scheduled task (see [Scheduled tasks](#scheduled-tasks)) runs in a session of 
 - The message is only ever written between turns. While a turn runs in the session the post waits for it to end, for at most half an hour.
 - Every post also raises a `notification.event` with `category: "follow_up"`, the session as `sessionId` and `targetPath: "/"`. It goes to the schedule's owner only. When the conversation is gone, was archived by hand or stayed busy, nothing is written and the notification points at `/jobs`, where the run's answer is kept.
 - Nothing is pushed to a client that is not connected: the message is in the session when it is opened next.
+- How updates went that somebody had installed on a [linked computer](desktop-app.md#updates) comes the same way. Its mark holds `"about": "updates"`, with the computer's id and name as `scheduleId` and `label`; its notification has the `category: "computer_updates"` and points at `/computers` when the conversation is gone.
 
 ### Structured user input
 

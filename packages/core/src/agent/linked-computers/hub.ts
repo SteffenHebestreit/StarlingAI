@@ -14,6 +14,7 @@ import { childLogger } from "../../logger.js";
 import { getLinkedComputer, markComputerSeen, rememberStop, type StopState } from "./store.js";
 import {
   LINK_PROTOCOL_VERSION,
+  UPDATE_MODES,
   type AppHello,
   type AppMessage,
   type AppMethod,
@@ -69,25 +70,31 @@ export interface LinkedComputerStatus {
   abilities?: ComputerAbilities;
   stopped?: boolean;
   appVersion?: string;
+  system?: string;
 }
 
 const reached = (message: string): Error => Object.assign(new Error(message), { unreachable: false });
 const notReached = (message: string): Error => Object.assign(new Error(message), { unreachable: true });
+/** A system's name as it may stand in a prompt: nothing but a name. */
+const SYSTEM_NAME = /^[\p{L}\p{N}][\p{L}\p{N} .()+/_-]{0,59}$/u;
 
 function parseHello(message: AppHello): AppHello {
   const abilities = (message.abilities ?? {}) as Partial<ComputerAbilities>;
+  const updates = UPDATE_MODES.find((mode) => mode === abilities.updates);
   return {
     type: "hello",
     protocol: Number(message.protocol),
     appVersion: String(message.appVersion ?? "").slice(0, 40),
+    ...(typeof message.system === "string" && SYSTEM_NAME.test(message.system) ? { system: message.system } : {}),
     // Only a plain true switches something on.
-    abilities: { screen: abilities.screen === true, input: abilities.input === true, commands: abilities.commands === true },
+    abilities: { screen: abilities.screen === true, input: abilities.input === true, commands: abilities.commands === true, ...(updates ? { updates } : {}) },
     stopped: message.stopped === true,
     ...(typeof message.stoppedAt === "number" ? { stoppedAt: message.stoppedAt } : {}),
   };
 }
 
-/** `stopped` when the person at the computer pressed Stop, `offline` when its connection ended; both with the computer's id. */
+/** `online` when a computer is there, `offline` when its connection ended, `stopped` when the person at it pressed Stop,
+ *  `updated` when its updates are through; all with the computer's id. */
 class LinkedComputerHub extends EventEmitter {
   private readonly _connections = new Map<string, Connection>();
 
@@ -129,7 +136,7 @@ class LinkedComputerHub extends EventEmitter {
   status(computerId: string): LinkedComputerStatus {
     const hello = this._connections.get(computerId)?.hello;
     return hello
-      ? { online: true, abilities: { ...hello.abilities }, stopped: hello.stopped, appVersion: hello.appVersion }
+      ? { online: true, abilities: { ...hello.abilities }, stopped: hello.stopped, appVersion: hello.appVersion, ...(hello.system ? { system: hello.system } : {}) }
       : { online: false };
   }
 
@@ -217,7 +224,7 @@ class LinkedComputerHub extends EventEmitter {
     else if (message?.type === "stopped") {
       connection.hello.stopped = true;
       this._noteStop(connection.computerId, { stopped: true });
-    }
+    } else if (message?.type === "updated") this.emit("updated", connection.computerId);
   }
 
   private _hello(connection: Connection, hello: AppHello): void {

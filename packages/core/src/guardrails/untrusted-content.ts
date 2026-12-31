@@ -43,7 +43,8 @@ export function untrustedSource(toolName: string): string | undefined {
   if (toolName === "calendar_list_events") return "calendar events";
   if (toolName === "contacts_search") return "the address book";
   if (/^github_(pr_list|pr_get|check_runs_list|actions_runs_list)$/.test(toolName)) return "GitHub";
-  if (["ssh_exec", "ansible_task", "ansible_playbook", "computer_run_command"].includes(toolName)) return "another machine";
+  if (["ssh_exec", "ansible_task", "ansible_playbook"].includes(toolName)) return "another machine";
+  if (["computer_run_command", "computer_updates_check", "computer_updates_install", "computer_restart"].includes(toolName)) return "another machine";
   if (/^computer_/.test(toolName) && !COMPUTER_SESSION_TOOLS.has(toolName)) return "a computer's screen";
   if (["log_stream", "kubectl_logs", "kubectl_describe"].includes(toolName)) return "logs";
   if (toolName === "sql_query") return "a database";

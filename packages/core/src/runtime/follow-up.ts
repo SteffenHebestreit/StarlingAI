@@ -123,6 +123,9 @@ export async function askConditionMet(until: string, result: string): Promise<bo
   }
 }
 
+/** What a post needs to know of whatever it is about: the conversation it goes to, and whose that has to be. */
+export type PostSource = Pick<ScheduledTaskRecord, "id" | "sessionId" | "userId" | "account" | "principal">;
+
 /** Who a stored schedule belongs to, whole (as tools/schedule.ts wrote it). */
 export function scheduleOwnerIdentity(rec: Pick<ScheduledTaskRecord, "userId" | "account" | "principal">): Identity | undefined {
   if (rec.userId === undefined) return undefined;
@@ -147,7 +150,7 @@ export type PostResult = "posted" | "no_conversation";
  * was archived by hand, it is another owner's by now, or it stayed busy for half an hour.
  */
 export async function postToConversation(
-  rec: ScheduledTaskRecord,
+  rec: PostSource,
   content: string,
   mark: FollowUpMark,
   wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref?.(); }),

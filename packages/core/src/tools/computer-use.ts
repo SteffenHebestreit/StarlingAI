@@ -44,6 +44,7 @@ import {
   nodeName,
   refuseLinkedSession,
 } from "./linked-computers.js";
+import "./computer-updates.js";
 import {
   captureComputerSessionSnapshot,
   executeComputerSessionAction,

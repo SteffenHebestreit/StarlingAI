@@ -28,6 +28,7 @@ import {
   removeLinkedComputer,
   type LinkedComputer,
 } from "../agent/linked-computers/store.js";
+import { tellOfUpdates } from "../agent/linked-computers/updates.js";
 import { logAudit } from "../audit/logger.js";
 import { getConfig } from "../config/loader.js";
 import type { Identity } from "../runtime/accounts.js";
@@ -87,6 +88,9 @@ linkedComputerHub.on("stopped", (computerId: string) => {
   logAudit("computer_stopped_locally", { computerId });
   stopSessionsOn(computerId, { via: "system" }, "stopped at the computer");
 });
+
+// Both: the computer may have been off, or this gateway, when they were through.
+for (const event of ["online", "updated"]) linkedComputerHub.on(event, (computerId: string) => { void tellOfUpdates(computerId); });
 
 registerAccountBindingTeardown("linkedComputers", (account, reason) => {
   const theirs = removeAccountComputers(account);

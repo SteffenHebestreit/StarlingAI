@@ -149,6 +149,7 @@ describe("a file on another machine", () => {
       "ssh_download", "computer_type_credential", "computer_clipboard_write", "computer_clipboard_read", "computer_download_file",
       "computer_list_nodes", "computer_list_sessions", "computer_session_start", "computer_session_attach", "computer_session_stop",
       "computer_snapshot", "computer_capture_region", "computer_list_windows", "computer_focus_window", "computer_scroll", "computer_wait_for",
+      "computer_updates_check", "computer_restart",
       "vscode_open_file", "vscode_get_diagnostics", "vscode_focus_panel", "vscode_search_workspace", "vscode_get_active_editor", "vscode_diff",
       // An alert is nothing anybody would look for among the files.
       "grafana_dashboard_search", "grafana_alerts_list", "grafana_alert_apply",
