@@ -46,6 +46,7 @@ function writeConfig(orchestration: Record<string, unknown> = {}, performance: R
   writeFileSync(configPath, JSON.stringify({
     agents: { performance: { leanContextInjection: true, ...performance } },
     orchestration: { discoveryPrefetch: false, ...orchestration },
+    computerUse: { enabled: true },
   }), "utf8");
 }
 
@@ -61,7 +62,9 @@ async function loadModules() {
   const prompt = await import("../agent/turn-system-prompt.js");
   const { measurePrompt } = await import("../agent/turn-metrics.js");
   const { resetConfigForTests } = await import("../config/loader.js");
-  return { plan, AgentSession, prompt, measurePrompt, resetConfigForTests };
+  const computers = await import("../agent/linked-computers/store.js");
+  computers._setLinkedComputersPathForTests(join(configDir, "linked-computers.json"));
+  return { plan, AgentSession, prompt, measurePrompt, resetConfigForTests, computers };
 }
 
 let mod: Awaited<ReturnType<typeof loadModules>>;
@@ -111,10 +114,10 @@ const CORRECTIONS = [
 
 type Params = Parameters<typeof import("../agent/turn-system-prompt.js")["assembleTurnSystemMessages"]>[0];
 
-function setUp(orchestration: Record<string, unknown> = {}, userMessage = USER_MESSAGE, performance: Record<string, unknown> = {}) {
+function setUp(orchestration: Record<string, unknown> = {}, userMessage = USER_MESSAGE, performance: Record<string, unknown> = {}, systemPrompt = "You are a test agent.") {
   writeConfig(orchestration, performance);
   mod.resetConfigForTests();
-  const session = new mod.AgentSession({ channel: "test", workspacePath: configDir, systemPrompt: "You are a test agent." });
+  const session = new mod.AgentSession({ channel: "test", workspacePath: configDir, systemPrompt });
   session.addMessage({ role: "user", content: userMessage });
   const assembleResult = async (iterationCount: number, extra: Partial<Params> = {}) => mod.prompt.assembleTurnSystemMessages({
     session,
@@ -371,5 +374,50 @@ describe("assembleTurnSystemMessages — planFirstPending, for the routing point
     const trimmed = await setUp({}, USER_MESSAGE, { promptBudgetChars: 1000 }).assembleResult(0);
     expect(planNudge(trimmed.messages)).toBeUndefined();
     expect(trimmed.planFirstPending).toBe(false);
+  });
+});
+
+/**
+ * Last of all the trimmer shortens the base prompt. It stands before the history, and the model server knows it word for
+ * word or not at all: 500 characters saved cost 16,000 tokens read again. So only where the head alone is over the budget.
+ */
+describe("assembleTurnSystemMessages — the line that names a person's computers", () => {
+  it("takes nothing from the budget of the others: what stays without it stays with it", async () => {
+    const line = (messages: readonly LLMMessage[]) => messages.find(({ content }) => typeof content === "string" && content.startsWith("THE USER'S OWN COMPUTERS"));
+    const free = (await setUp().assembleResult(0)).messages;
+    const size = mod.measurePrompt(free.filter(({ role }) => role === "system"), []).systemPromptChars;
+    // Just enough without a computer: one character less, and the nudge goes.
+    const under = async (promptBudgetChars: number) => (await setUp({}, USER_MESSAGE, { promptBudgetChars }).assembleResult(0)).messages;
+    expect(planNudge(await under(size))).toBeDefined();
+    expect(planNudge(await under(size - 1))).toBeUndefined();
+
+    const { code } = mod.computers.issueLinkCode(undefined) as { code: string };
+    mod.computers.redeemLinkCode({ code, name: "werkstatt", platform: "linux" });
+    const withComputer = await under(size);
+    mod.computers.removeLinkedComputer(mod.computers.listLinkedComputers()[0]!.id);
+    expect(line(withComputer)).toBeDefined();
+    expect(planNudge(withComputer)).toBeDefined();
+  });
+});
+
+describe("assembleTurnSystemMessages — the base prompt under a budget", () => {
+  const BASE = `You are a test agent.\n\n${"Rules. ".repeat(100)}\n\n## Response Format\n\n${"Tables where they help. ".repeat(20)}\n\n## Security\n\nNever print a key.`;
+  const headUnder = async (promptBudgetChars: number, extra: Partial<Params> = {}) => {
+    const { assembleResult } = setUp({ planFirst: false }, USER_MESSAGE, { promptBudgetChars }, BASE);
+    const { messages } = await assembleResult(0, extra);
+    return mod.prompt.foldedSystemText(messages);
+  };
+
+  it("stays whole when it is what stands behind the history that is too long", async () => {
+    // Nothing the trimmer may drop: a rule every turn needs.
+    const long = { delegatedResearchEnforcementPrompt: `COMPLIANCE CORRECTION: ${"x".repeat(3_000)}` };
+    expect(await headUnder(BASE.length + 1_000, long)).toContain("## Response Format");
+    expect(await headUnder(BASE.length + 1_000, long)).toBe(await headUnder(100_000));
+  });
+
+  it("loses its section on formatting when it is too long by itself", async () => {
+    const head = await headUnder(BASE.length - 100);
+    expect(head).not.toContain("## Response Format");
+    expect(head).toContain("Never print a key.");
   });
 });

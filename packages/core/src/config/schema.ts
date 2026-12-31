@@ -2252,7 +2252,7 @@ export const ConfigSchema = z.object({
        * derived through the same filterForcedOrchestrationTools the turn uses. That covers
        * artifact turns (they carry the module); a plain question the upfront source judge
        * forces carries none and stays cold until its variant is warmed too. Default off:
-       * each head costs 8-12 s of GPU cold and 2-5 s to re-warm, may push
+       * each head costs up to 21 s of GPU cold and 1-3 s to re-warm, may push
        * sub-agent prefixes out of the host cache, and widens the window in which a user's
        * message meets an in-flight warm-up. Turn on only after latency-probe E9 passes.
        */

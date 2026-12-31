@@ -78,6 +78,11 @@ async function* write() {
   yield { type: "tool_call_delta", toolCallId: "write_1", argumentsDelta: JSON.stringify({ path: "stops.txt", content: "A stop." }) };
   yield { type: "done", finishReason: "tool_calls", usage };
 }
+async function* load(name: string) {
+  yield { type: "tool_call_start", toolCallId: "load_1", toolName: "load_tool" };
+  yield { type: "tool_call_delta", toolCallId: "load_1", argumentsDelta: JSON.stringify({ name }) };
+  yield { type: "done", finishReason: "tool_calls", usage };
+}
 async function* show(title: string, args: Record<string, unknown>) {
   yield { type: "tool_call_start", toolCallId: `show_${title}`, toolName: "show_on_stage" };
   yield { type: "tool_call_delta", toolCallId: `show_${title}`, argumentsDelta: JSON.stringify({ title, ...args }) };
@@ -87,11 +92,11 @@ async function* show(title: string, args: Record<string, unknown>) {
 /** What this repository ships, where some of the rules on answers are on that are off by default. */
 const SHIPPED = (JSON5.parse(readFileSync(new URL("../../../../config/gateway/40-orchestration.jsonc", import.meta.url), "utf8")) as { orchestration: Record<string, unknown> }).orchestration;
 
-async function loadRuntime(orchestration: Record<string, unknown> = {}) {
+async function loadRuntime(orchestration: Record<string, unknown> = {}, agents: Record<string, unknown> = { mainAssistant: { toolMode: "orchestration_only" } }) {
   const dir = mkdtempSync(join(tmpdir(), "sai-stage-turn-"));
   writeFileSync(join(dir, "starlingai.json"), JSON.stringify({
     workspacePath: dir,
-    agents: { mainAssistant: { toolMode: "orchestration_only" } },
+    agents,
     subAgents: { timetable_reader: { description: "Reads timetables.", systemPrompt: "You read timetables.", tools: [], maxIterations: 2 } },
     orchestration,
   }), "utf8");
@@ -146,7 +151,9 @@ describe("a turn with a stage", () => {
     for (const call of main) {
       const { guidance, lastHistory } = placeOf(call);
       expect(guidance).toBeGreaterThan(lastHistory);
-      expect(call.tools.at(-1)).toBe("show_on_stage");
+      // First: a prompt that begins like a chat's would push the chat's out of the model server's memory.
+      expect(call.tools.indexOf("show_on_stage")).toBe(0);
+      expect(call.tools.length).toBeGreaterThan(1);
     }
     expect(text(main[0]!.messages[placeOf(main[0]!).guidance]!)).not.toContain("Results you can show");
     expect(text(main[1]!.messages[placeOf(main[1]!).guidance]!)).toMatch(/instead of writing them out:\nr1 delegate_to_agent/);
@@ -158,6 +165,15 @@ describe("a turn with a stage", () => {
       expect(call.tools).not.toContain("show_on_stage");
       expect(call.messages.map(text).join("\n")).not.toContain(STAGE);
     }
+  });
+
+  it("stays the first tool when another one is loaded into the running turn", async () => {
+    const { session, runTurn, stage } = await loadRuntime({}, { mainAssistant: { toolMode: "hybrid" }, performance: { leanToolCatalog: true } });
+    await import("../tools/filesystem.js");
+    script.stream = (call) => (call === 1 ? load("read_file") : answer("At nine."));
+    await runTurn({ session, userMessage: MESSAGE, userWords: MESSAGE, stage });
+    expect(mainCalls().map(({ tools }) => tools.includes("read_file"))).toEqual([false, true]);
+    expect(mainCalls().map(({ tools }) => tools[0])).toEqual(["show_on_stage", "show_on_stage"]);
   });
 
   it.each([

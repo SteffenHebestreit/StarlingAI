@@ -749,7 +749,9 @@ export async function assembleTurnSystemMessages(
     // signal. We never touch the main systemPrompt or active enforcement
     // prompts — those were set this turn for a reason.
     if (iterationCount === 0) {
-      const promptBudget = getConfig().agents.performance.promptBudgetChars;
+      // Beside the budget, so that a person with many linked computers loses nothing by it: their line had the
+      // plan-first nudge dropped from large build requests.
+      const promptBudget = getConfig().agents.performance.promptBudgetChars + linkedComputers.length;
       if (lastPromptMetrics.systemPromptChars > promptBudget) {
         const initialChars = lastPromptMetrics.systemPromptChars;
         const droppedSections: Array<{ name: string; chars: number }> = [];
@@ -811,8 +813,12 @@ export async function assembleTurnSystemMessages(
         // audit signal was effectively dead. This strips clearly non-load-bearing
         // verbose sections (response-format/formatting guidance) while preserving
         // Core Principles, Swarm Rules, Tool Use Discipline, and Security. It
-        // fires only when everything else has been dropped and we are still over.
-        if (lastPromptMetrics.systemPromptChars > promptBudget) {
+        // fires only when everything else has been dropped and we are still over, and only
+        // where the head alone is: for what stands behind the history it saved 500 characters
+        // and had the model server read 16,000 tokens again, because it knows the head word
+        // for word or not at all (agent/cache-warmer.ts).
+        if (lastPromptMetrics.systemPromptChars > promptBudget
+          && measurePrompt(buildStableHead(), [], 0).systemPromptChars > promptBudget) {
           const compacted = compactBasePromptUnderPressure(systemPrompt);
           if (compacted.length < systemPrompt.length) {
             droppedSections.push({ name: "basePromptCompaction", chars: systemPrompt.length - compacted.length });

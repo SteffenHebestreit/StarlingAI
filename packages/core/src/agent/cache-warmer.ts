@@ -10,7 +10,8 @@
  * Qwen4's chat template opens the prompt with "Reasoning effort is set to high.", as gpt-oss does
  * with its `Reasoning:` line, so the warm-ups, sent with thinking off, warmed each other and never
  * a turn: from 24 to 30 December 2026, 55 of them went out and 11 of 19 first turns were cold
- * (17-18k tokens read again). They carry the turn's level now, and stop after one token.
+ * (17-18k tokens read again). They carry the turn's level now, and stop after one token. The base
+ * prompt is the person's, too: it holds the name and the tone they gave their assistant.
  *
  * WHEN. As the gateway starts; when a page with a stage opens for the first time (markStageOpen);
  * and once promptCacheWarmIdleMs has passed since the last turn. Not right after it: the server
@@ -34,14 +35,16 @@
  * started since the queue began.
  */
 import { getConfig } from "../config/loader.js";
-import { applyActiveModelPreset, getChatProvider } from "../providers/index.js";
+import { applyActiveModelPreset, getChatProvider, getChatProviderWithOverride } from "../providers/index.js";
 import type { ChatProvider, CompletionCallOptions, LLMMessage, LLMToolDef } from "../providers/lmstudio.js";
 import { defaultSystemPrompt, splitOrchestrationModule } from "./session.js";
 import { getToolsAsLLMDefs } from "../tools/registry.js";
 import { getMainAssistantToolNames } from "./default-tools.js";
 import { filterForcedOrchestrationTools } from "./forced-orchestration-tools.js";
-import { STAGE_TOOL } from "./stage.js";
-import { runWithCallAttribution, type RequestCallSite } from "../runtime/request-context.js";
+import { STAGE_TOOL, stageToolFirst } from "./stage.js";
+import type { Identity } from "../runtime/accounts.js";
+import { resolveEffortProfile } from "../runtime/effort-context.js";
+import { runWithCallAttribution, runWithRequestContext, type RequestCallSite } from "../runtime/request-context.js";
 import { childLogger } from "../logger.js";
 
 const log = childLogger("agent:cache-warmer");
@@ -70,6 +73,8 @@ let warmGeneration = 0;
 let queueRunning = false;
 /** A page with a stage has been open since this process started, or a turn came from one. */
 let stageInUse = false;
+/** Whose prompt is read ahead: whoever wrote last, or opened the first stage. At the start nobody is known. */
+let person: Identity | undefined;
 
 function enabled(): boolean {
   return getConfig().agents?.performance?.promptCacheWarmKeeper === true;
@@ -94,11 +99,13 @@ export interface WarmHead {
   /**
    * "full": the head of every turn that is not forced (lean base + the whole tool block).
    * "full_module": lean base + orchestration module + the whole tool block — under
-   *   orchestration.stableToolBlock "freeze", what a forced iteration of a module turn sends.
+   *   orchestration.stableToolBlock "freeze", what a forced iteration of a module turn sends
+   *   until its plan is recorded. The one after that goes out with thinking off
+   *   (runtime.ts FORCED_TOOL_CALL_CONTROLS): no warm-up is for it on Qwen4 or gpt-oss.
    * "forced_plan": the first forced iteration of a turn with no plan yet (record_plan offered).
    * "forced_dispatch": a forced iteration once the plan exists (execute_plan offered).
    * "stage", "stage_module": "full" and "full_module" of a turn with a stage beside the answer
-   *   (agent/stage.ts), which offers one tool more, the last.
+   *   (agent/stage.ts), which offers one tool more, the first.
    */
   label: "full" | "full_module" | "forced_plan" | "forced_dispatch" | "stage" | "stage_module";
   /** The system messages in the order turn-system-prompt.ts buildStableHead emits them; the
@@ -131,8 +138,9 @@ export interface WarmHead {
  * "yes" builds no intent guidance; cache-warmer-forced-heads.test.ts shows both). Which
  * variants real turns send is what the head hashes on the provider rows count (toolsHash,
  * prompt_section_sizes.baseModuleHash); a variant earns a slot here from those counts, not
- * from a guess. Each extra head costs 8-12 s of GPU cold and 2-5 s to re-warm after every
- * turn, and widens the window in which a user's message meets an in-flight warm-up.
+ * from a guess. Each extra head costs up to 21 s of GPU when nothing of it is left and 1-3 s when
+ * it is, once after every pause, and widens the window in which a user's message meets an
+ * in-flight warm-up.
  *
  * UNDER orchestration.stableToolBlock "freeze" THERE ARE NO SUBSET HEADS (2026-10-05). A forced
  * iteration then sends the turn's whole tool block and enforces the subset at the call site
@@ -143,9 +151,9 @@ export interface WarmHead {
  *
  * THE STAGE'S HEADS (once a stage is in use). A turn from the page /stage or the figure on the
  * desktop offers show_on_stage as well, and the tools stand before the base prompt: with one tool
- * more, everything behind them is another prompt. Not before one is in use, or each start would
- * read 16k tokens for a page nobody has. After the chat's heads, so that a server which keeps one
- * prompt only has the one of the page that is open.
+ * more it is another prompt, from the first tool on (stageToolFirst). Not before one is in use, or
+ * each start would read 16k tokens for a page nobody has. After the chat's heads, so that a server
+ * which keeps one prompt only has the one of the page that is open.
  */
 export function collectWarmHeads(opts: {
   /** Override the flag: the latency probe (E9) measures these heads before anyone turns it on. */
@@ -189,7 +197,7 @@ export function collectWarmHeads(opts: {
   let stageTools: typeof tools = [];
   try {
     tools = getToolsAsLLMDefs(getMainAssistantToolNames());
-    if (stageInUse) stageTools = getToolsAsLLMDefs([...getMainAssistantToolNames(), STAGE_TOOL]);
+    if (stageInUse) stageTools = stageToolFirst(getToolsAsLLMDefs([...getMainAssistantToolNames(), STAGE_TOOL]));
   } catch {
     // A registry not yet populated at boot: warm what we can rather than not at all.
   }
@@ -231,8 +239,8 @@ export function collectWarmHeads(opts: {
  *
  * The prefill is the whole point, and the warm-ups used to decode 59-68 thinking tokens after it
  * for nobody. Thinking stays as the provider has it, which is how the calls it is for go out: where
- * the level is part of the head (gpt-oss, Qwen4) any other warms a prompt no call sends, and
- * where it is not, it costs nothing behind a ceiling of one token.
+ * the level is part of the head (gpt-oss, Qwen4) any other warms a prompt that next to no call sends,
+ * and where it is not, it costs nothing behind a ceiling of one token.
  */
 export const WARM_CALL_OPTIONS: Readonly<CompletionCallOptions> = Object.freeze({ maxTokens: 1 });
 
@@ -275,9 +283,18 @@ async function warmQueue({ stageOnly = false } = {}): Promise<void> {
   queueRunning = true;
   try {
     if (onClaude()) return;
-    const provider = getChatProvider();
+    // As a turn without an effort of its own is sent (agent/runtime.ts).
+    const { enableThinking, reasoningEffort } = resolveEffortProfile();
+    const provider = enableThinking === undefined && reasoningEffort === undefined
+      ? getChatProvider()
+      : getChatProviderWithOverride({
+        ...(enableThinking !== undefined ? { enableThinking } : {}),
+        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      });
     for (;;) {
-      const head = collectWarmHeads().find(({ label }) => !done.has(label) && (!stageOnly || label.startsWith("stage")));
+      // Only what they read is the person's: the call itself is nobody's (CACHE_WARM_ATTRIBUTION).
+      const head = runWithRequestContext(person ? { identity: person } : {}, () => collectWarmHeads())
+        .find(({ label }) => !done.has(label) && (!stageOnly || label.startsWith("stage")));
       if (!head || !(await warmHead(provider, head))) return;
       if (!running || generation !== warmGeneration || activeTurns > 0) return;
       done.add(head.label);
@@ -310,16 +327,19 @@ export function markOrchestratorActivity({ stage = false }: { stage?: boolean } 
  * A page with a stage is open (the RPC method stage.open): the page /stage or the figure on the
  * desktop. The first one gets its heads warmed there and then, each later one with the rest.
  */
-export function markStageOpen(): void {
+export function markStageOpen(identity?: Identity): void {
   if (stageInUse) return;
   stageInUse = true;
+  person = identity ?? person;
   void warmQueue({ stageOnly: true });
 }
 
 /** An orchestrator turn finished — once ALL turns are idle, schedule a re-warm
- *  after the idle window so the next user turn reuses the (possibly evicted) prefix. */
-export function markOrchestratorIdle(): void {
+ *  after the idle window so the next user turn reuses the (possibly evicted) prefix. The next
+ *  turn is its person's, most likely; a job or a scene (`synthetic`) that ran meanwhile has none. */
+export function markOrchestratorIdle(identity?: Identity): void {
   if (activeTurns > 0) activeTurns -= 1;
+  if (identity && identity.principal !== "synthetic") person = identity;
   if (!enabled() || !running || activeTurns > 0) return;
   if (rewarmTimer) clearTimeout(rewarmTimer);
   rewarmTimer = setTimeout(() => {

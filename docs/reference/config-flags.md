@@ -184,7 +184,7 @@ Every public schema field, where it is declared, and how many production files r
 | `embeddingBaseUrl` | packages/core/src/config/schema.ts:199 | 6 |
 | `embeddingModel` | packages/core/src/config/schema.ts:197 | 29 |
 | `enabled` | packages/core/src/config/schema.ts:449 | 165 |
-| `enableThinking` | packages/core/src/config/schema.ts:221 | 28 |
+| `enableThinking` | packages/core/src/config/schema.ts:221 | 29 |
 | `endpoint` | packages/core/src/config/schema.ts:666 | 126 |
 | `endpointUnits` | packages/core/src/config/schema.ts:2070 | 1 |
 | `enforce` | packages/core/src/config/schema.ts:741 | 27 |
@@ -353,7 +353,7 @@ Every public schema field, where it is declared, and how many production files r
 | `moderateToolOutputs` | packages/core/src/config/schema.ts:1513 | 1 |
 | `monthlyUsd` | packages/core/src/config/schema.ts:731 | 2 |
 | `mounts` | packages/core/src/config/schema.ts:922 | 19 |
-| `name` | packages/core/src/config/schema.ts:2403 | 577 |
+| `name` | packages/core/src/config/schema.ts:2403 | 578 |
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:119 | 8 |
 | `network` | packages/core/src/config/schema.ts:923 | 69 |
@@ -449,7 +449,7 @@ Every public schema field, where it is declared, and how many production files r
 | `quorumStragglerGraceMs` | packages/core/src/config/schemas/orchestration.ts:696 | 1 |
 | `readOnly` | packages/core/src/config/schema.ts:1288 | 3 |
 | `readout` | packages/core/src/config/schemas/decisions.ts:158 | 29 |
-| `reasoningEffort` | packages/core/src/config/schema.ts:235 | 29 |
+| `reasoningEffort` | packages/core/src/config/schema.ts:235 | 30 |
 | `referenceEditModels` | packages/core/src/config/schemas/multimodal.ts:127 | 1 |
 | `reflector` | packages/core/src/config/schema.ts:1762 | 4 |
 | `refreshIntervalMs` | packages/core/src/config/schema.ts:864 | 1 |
@@ -484,7 +484,7 @@ Every public schema field, where it is declared, and how many production files r
 | `sampleRate` | packages/core/src/config/schema.ts:761 | 9 |
 | `sampling` | packages/core/src/config/schemas/models.ts:94 | 24 |
 | `sandboxShellExec` | packages/core/src/config/schema.ts:1488 | 2 |
-| `scene` | packages/core/src/config/schema.ts:1618 | 131 |
+| `scene` | packages/core/src/config/schema.ts:1618 | 132 |
 | `scopes` | packages/core/src/config/schema.ts:600 | 24 |
 | `searchTimeoutMs` | packages/core/src/config/schemas/retrieval.ts:97 | 2 |
 | `searxngBaseUrl` | packages/core/src/config/schemas/retrieval.ts:77 | 1 |

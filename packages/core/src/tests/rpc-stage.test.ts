@@ -76,6 +76,7 @@ describe("chat.send stage", () => {
     const connection = new RpcConnection({ readyState: 1, send: (raw: string) => { answers.push(JSON.parse(raw)); } } as never, "mira", "operator");
     await connection.handleMessage(JSON.stringify({ id: "open-1", method: "stage.open" }));
     expect(answers).toContainEqual(expect.objectContaining({ id: "open-1", ok: true }));
-    expect(stageOpened).toHaveBeenCalledTimes(1);
+    // For whom: the prompt holds this person's own settings.
+    expect(stageOpened.mock.calls).toEqual([[{ userId: "mira" }]]);
   });
 });

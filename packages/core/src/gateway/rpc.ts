@@ -954,7 +954,7 @@ export class RpcConnection implements AccountConnection {
 
       // A page that shows a stage says so with every connection: its first turn's prompt is read ahead (agent/cache-warmer.ts).
       case "stage.open":
-        markStageOpen();
+        markStageOpen(this.connIdentity());
         return { ok: true };
 
       // Neither is scoped to the connection that started the turn: any page of the chat answers

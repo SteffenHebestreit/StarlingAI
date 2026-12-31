@@ -6704,7 +6704,8 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       // The wire list is the run's list on EVERY call. "No more tools" is tool_choice "none"
       // for this call, not an empty list: the server renders the same tool block and applies
       // no tool grammar, so the prefix survives (9,938-token prompt: 4 tokens processed /
-      // 0.41 s under "none" vs 7,027 processed / 7.28 s with the list removed). A tool_call
+      // 0.41 s under "none" vs 7,027 processed / 7.28 s with the list removed), as long as the
+      // thinking level stays what it was (SYNTHESIS_CALL_CONTROLS below). A tool_call
       // that still comes back is discarded below (discardToolCallsUnderToolChoiceNone).
       const effectiveTools = tools;
       // No run-scoped "tools are off" latch feeds this: the loop-stop below sets nothing and
@@ -6980,6 +6981,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           // (thinking off, past a graded pin) rather than the worker's own controls, which
           // put 824 s across five prose-only calls with ~20 % of it answer. A tool-using
           // iteration is untouched: no `controls` key at all means "no opinion".
+          // Where the level stands in the prompt (Qwen4's first line, gpt-oss), a thinking run
+          // has its whole conversation read again for this one call. Whether that or thinking on
+          // costs more there has not been measured.
           ...(callToolChoice === "none" ? { controls: SYNTHESIS_CALL_CONTROLS } : {}),
           // Cheap observation so the loop threshold can be fitted from real runs
           // instead of guessed. A number per chunk, never the reasoning text.

@@ -202,14 +202,18 @@ interface Captured {
 }
 
 /** Fresh modules on a temp config, with the providers replaced by recorders. */
-async function boot(performance: Record<string, unknown>, extra: Record<string, unknown> = {}): Promise<{ captured: Captured; S: typeof S }> {
+async function boot(
+  performance: Record<string, unknown>,
+  extra: Record<string, unknown> = {},
+  model: Record<string, unknown> = { primary: "lmstudio/qwen" },
+): Promise<{ captured: Captured; S: typeof S }> {
   vi.resetModules();
   tempDir = mkdtempSync(join(tmpdir(), "starlingai-latency-probe-"));
   const configPath = join(tempDir, "starlingai.json");
   const manyTools = ["read_file", "write_file", "list_files", "edit_file", "memory_search", "memory_store", "web_search", "web_fetch", "recall_context", "record_plan", "get_swarm_state", "search_agents", "list_agents", "delegate_to_agent"];
   writeFileSync(configPath, JSON.stringify({
     agents: {
-      defaults: { model: { primary: "lmstudio/qwen" } },
+      defaults: { model },
       mainAssistant: { toolMode: "orchestration_only" },
       performance: { promptCacheWarmKeeper: true, ...performance },
     },
@@ -382,6 +386,16 @@ describe("the request body", () => {
     const uncapped = S.buildWireBody(request, { model: "qwen", contextWindow: 32_768 });
     expect(uncapped["max_tokens"]).toBe(computeOutputTokenBudget({ contextWindow: 32_768, estimatedPromptTokens: estimatePromptTokensForRequest(messages, []) }));
     expect(uncapped["max_tokens"]).toBeGreaterThan(20_000);
+  });
+
+  it("sends the live head at the assistant's own level, which can open the prompt, and every probe without thinking", async () => {
+    const { S: fresh } = await boot({}, {}, { primary: "lmstudio/qwen4-35b-a3b", enableThinking: true, reasoningEffort: "xhigh" });
+    const qwen4: S.WireOptions = { ...wire, model: "qwen4-35b-a3b" };
+    const live = fresh.buildWireBody(fresh.productionHeadRequest(HEAD, fresh.PRODUCTION_HEAD_BEFORE), qwen4);
+    const probe = fresh.buildWireBody({ step: "cold", shape: "orchestrator_head", messages: S.headMessages(HEAD, "."), tools: HEAD.tools, maxTokens: 1 }, qwen4);
+    expect(live["messages"]).toEqual(probe["messages"]);
+    expect(live["tools"]).toEqual(probe["tools"]);
+    expect([live["reasoning_effort"], probe["reasoning_effort"]]).toEqual(["xhigh", "none"]);
   });
 });
 

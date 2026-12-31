@@ -176,7 +176,7 @@ export { buildModelVisibleToolResult } from "./tool-result-format.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { executionRecordLine, noExecutionCompleted, readExecutionRecord, readMaskedRuns, stripDelegatedRunRecord, unbackedFiguresMasked } from "./delegated-run-record.js";
 import { spokenTurnGuidance } from "./spoken-turn.js";
-import { auditedMetadata, besideStage, shortestAnswer, stageAnswerGuidance, STAGE_TOOL, withoutWritten } from "./stage.js";
+import { auditedMetadata, besideStage, shortestAnswer, stageAnswerGuidance, STAGE_TOOL, stageToolFirst, withoutWritten } from "./stage.js";
 import { IN_REPLY_LANGUAGE, buildReplyLanguageRule, buildTurnReplyLanguageInstruction, defaultReplyLanguage, detectTurnUserLanguage, isFirstUserTurn, localizedFixedText } from "./reply-language.js";
 import { createTurnProgressReporter, followPersonWaits, modelPhraser, progressBridgeTargets, type TurnProgressFacts, type TurnProgressReporter } from "./turn-progress.js";
 import { agentNameIsCoordinator } from "./coordinator-agents.js";
@@ -469,15 +469,13 @@ const MAX_LENGTH_CONTINUATION_ATTEMPTS = 2;
  * controls are applied only once `forcedPlanState.planRecorded` is true; the token ceiling
  * applies to both (it was sized to clear a record_plan in the first place).
  *
- * FAMILY CAVEAT — where "thinking off" is a prompt line, not a flag. The off-switch was measured
- * on qwen over llama.cpp, where enable_thinking is a request field and costs nothing structural.
- * On the gpt-oss family this provider implements effort as a `Reasoning: <effort>` system message
- * PREPENDED at position 0 (lmstudio.ts withReasoningSystemLine, with "none" folded up to "low"),
- * so a per-call override would rewrite the first line of the prompt for one iteration and back
- * again for the next — two full re-prefills of the whole conversation on a block-granular prefix
- * cache. No gpt-oss model is configured in this deployment (every station is qwen), so this is a
- * caveat for whoever configures one, not a live cost: the fix then is a per-family decision, not
- * dropping the control.
+ * WHERE "THINKING OFF" IS A PROMPT LINE, NOT A FLAG, it has a price. The off-switch was measured
+ * on a qwen whose template takes enable_thinking and changes only the prompt's end. Qwen4, in use
+ * here since 2026-12-04, writes the level into the prompt's first line, and for gpt-oss this
+ * provider prepends a `Reasoning: <effort>` system message (lmstudio.ts withReasoningSystemLine,
+ * with "none" folded up to "low"). There this one call finds nothing of the prompt it already
+ * sent, nor of what was read ahead (agent/cache-warmer.ts): 16-20 s of reading for the 17,000 to
+ * 18,000 tokens of a fresh turn. Still less than the burn it prevents.
  */
 const FORCED_TOOL_CALL_CONTROLS = { enableThinking: false, reasoningEffort: "none" } as const;
 const FORCED_TOOL_CALL_MAX_TOKENS = 4000;
@@ -1367,7 +1365,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnOutput> {
     );
     return delivered;
   } finally {
-    markOrchestratorIdle();
+    markOrchestratorIdle(opts.session.identity());
     intentShadowTurnEnded(intentShadow, delivered);
   }
 }
@@ -2443,7 +2441,6 @@ async function _runTurn(
   if (opts._workflowStepPipeline?.length) {
     allowedToolNames = allowedToolNames.filter((toolName) => !WORKFLOW_STEP_DISCOVERY_TOOL_NAMES.has(toolName));
   }
-  // Last, so the tools before it stay the prefix every chat shares.
   if (opts.stage) allowedToolNames = [...allowedToolNames, STAGE_TOOL];
   const allowedToolNameSet = new Set(allowedToolNames);
   const recentWorkflowAuthoringMaintenanceContext = hasRecentWorkflowAuthoringMaintenanceContext(session.getHistory());
@@ -2452,7 +2449,7 @@ async function _runTurn(
   // `let`, not const: load_tool (lean tool catalog) widens the live turn mid-loop
   // by reassigning this. `activeTools` is re-derived from it on every iteration,
   // so a reassignment is picked up by the next model call with no other plumbing.
-  let tools = getToolsAsLLMDefs(allowedToolNames);
+  let tools = stageToolFirst(getToolsAsLLMDefs(allowedToolNames));
   // Register tool schema size on the session so the history trimmer accounts
   // for the full actual prompt cost (system + tool schemas + history), and the
   // context window of the model actually running this turn so the trimmer
@@ -5771,7 +5768,7 @@ async function _runTurn(
           // stay inside the caller's grant, so leaving it stale means a just-loaded tool is refused
           // to the very turn that loaded it.
           toolContext.allowedTools = allowedToolNames;
-          tools = getToolsAsLLMDefs(allowedToolNames);
+          tools = stageToolFirst(getToolsAsLLMDefs(allowedToolNames));
           session.setToolSchemasChars(JSON.stringify(tools).length, tools.length);
           logAudit("tool_loaded_into_turn", {
             tool: loaded,

@@ -22,6 +22,15 @@ import { stripDelegateRelayFrame } from "./runtime-evidence-dump.js";
 import { cellText, tableOfRows, tableOfText, withColumns, type StageTable } from "./stage-table.js";
 
 export const STAGE_TOOL = "show_on_stage";
+
+/**
+ * The stage's tool before all others. The tools open the prompt, and of two prompts that begin alike the model server
+ * keeps one state: with this tool behind the forty a chat has, three quarters were shared, so the chat's prompt and the
+ * stage's pushed each other out, and with the figure open on the desktop every new chat read 16,000 tokens again. Now
+ * they differ from the first tool on, and both are kept.
+ */
+export const stageToolFirst = <T extends { name: string }>(tools: T[]): T[] =>
+  [...tools.filter(({ name }) => name === STAGE_TOOL), ...tools.filter(({ name }) => name !== STAGE_TOOL)];
 export const STAGE_KINDS = ["statement", "table", "output", "draft"] as const;
 export type StageKind = (typeof STAGE_KINDS)[number];
 

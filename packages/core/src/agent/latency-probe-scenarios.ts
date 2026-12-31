@@ -775,6 +775,8 @@ export interface ProbeRequest {
   tools: LLMToolDef[];
   /** A probe-chosen output ceiling; absent, the call sends the production call site's own budget. */
   maxTokens?: number;
+  /** The model settings whose thinking level the call goes out with; absent, thinking is off. */
+  controls?: Parameters<typeof resolveThinkingControls>[1];
   /** Abort the request this long after it was sent (E5). */
   abortAfterMs?: number;
   /** Facts the verdicts need, e.g. { k: 2 } or { appendedTokens: 18 }. */
@@ -804,11 +806,11 @@ export function resolveProbeMaxTokens(request: ProbeRequest, options: WireOption
 
 /**
  * The request body, in the shape LMStudioProvider.complete() puts on the wire: folded system
- * messages, the same tool mapping, the family's thinking-off controls and cache_prompt. Sampling is
+ * messages, the same tool mapping, the family's thinking controls and cache_prompt. Sampling is
  * pinned to temperature 0 so repetitions decode alike.
  */
 export function buildWireBody(request: ProbeRequest, options: WireOptions): Record<string, unknown> {
-  const controls = resolveThinkingControls(options.model, THINKING_OFF);
+  const controls = resolveThinkingControls(options.model, request.controls ?? THINKING_OFF);
   const tools = request.tools.map((tool) => ({
     type: "function",
     function: { name: tool.name, description: tool.description, parameters: tool.parameters },
@@ -851,12 +853,14 @@ export const PRODUCTION_HEAD_BEFORE = "production_head_before";
 export const PRODUCTION_HEAD_AFTER = "production_head_after";
 
 /**
- * The warm-keeper's own request, without a nonce: [lean base, "."] and the full tool block. Sent
+ * The warm-keeper's own request, without a nonce: [lean base, "."] and the full tool block, at the
+ * level the assistant thinks at (it can open the prompt, agent/cache-warmer.ts). Sent
  * before the run it shows whether the live head was cached; sent after, it puts the head back into
  * the cache the probe's own heads have been crowding, so the next real turn does not pay for them.
  */
 export function productionHeadRequest(head: HeadShape, step: typeof PRODUCTION_HEAD_BEFORE | typeof PRODUCTION_HEAD_AFTER): ProbeRequest {
-  return { step, shape: "orchestrator_head", messages: headMessages(head, "."), tools: head.tools, maxTokens: HEAD_PROBE_MAX_TOKENS };
+  const controls = getConfig().agents.defaults.model;
+  return { step, shape: "orchestrator_head", messages: headMessages(head, "."), tools: head.tools, maxTokens: HEAD_PROBE_MAX_TOKENS, controls };
 }
 
 export interface PlanContext {
