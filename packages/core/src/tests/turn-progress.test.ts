@@ -122,6 +122,14 @@ describe("what the model writes is taken only when it can be", () => {
     expect(acceptPhrasing(STEP_DONE, "The chart is ready: sales_chart.html.")).toBe("The chart is ready: sales_chart.html.");
   });
 
+  // "e.g. reading a web page" stood there, and was told of one that installed updates.
+  it("gives it no example of what a specialist does, and says what is known of it", () => {
+    const asked = (doing?: string) => phrasingMessages({ kind: "working", working: [{ agent: "computer_use_agent", ...(doing ? { doing } : {}) }], elapsedSeconds: 65 }, "German")[1]!.content;
+    expect(asked()).not.toMatch(/web|e\.g\./i);
+    expect(asked("computer_updates_install")).toContain("computer use agent is still working; right now it is working on the computer.");
+    expect(asked("web_fetch")).toContain("right now it is reading a web page.");
+  });
+
   it("asks in the person's language, with only the facts", () => {
     const [system, user] = phrasingMessages(STEP_DONE, "German");
     expect(system!.content).toContain("Write in German.");

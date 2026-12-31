@@ -372,8 +372,9 @@ const ASK: Record<TurnProgressKind, string> = {
     + "its report gives one for that step, and what happens now or next — after the last step, that you are putting the answer together.",
   milestone: "Write one or two short sentences: which specialist finished (by the name given) and its key result if its report gives "
     + "one, and who is still working (only those named as still working; if none, say no one else is). Do not say what comes after that.",
-  working: "Write ONE short sentence that you are still on it and what is being done right now (say what the latest action does, "
-    + "e.g. reading a web page, in plain words). Do not mention the seconds and do not claim any result.",
+  // "e.g. reading a web page" stood here, and was written where no action is named: in 9 of 20, for one that was installing updates (2026-12-31).
+  working: "Write ONE short sentence that you are still on it and, where it is said above what is being done right now, that in plain words. "
+    + "Where it is not said, do not say what it is. Do not mention the seconds and do not claim any result.",
   reading: "Write ONE short sentence (at most 20 words) that you are reading in the attached file (by its name) and that this takes a "
     + "moment. Say nothing about what it contains.",
 };
