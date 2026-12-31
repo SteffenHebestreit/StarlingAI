@@ -673,7 +673,7 @@ describe("a queued job runs with its owner's role as it stands when the run star
     sessionRoles = [];
     contextRoles = [];
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: vi.fn(async (opts: { session: { userRole?: string } }) => {
         const { currentRequestContext } = await import("../runtime/request-context.js");
         sessionRoles.push(opts.session.userRole);
@@ -805,7 +805,7 @@ describe("a queued job runs with its owner's role as it stands when the run star
     sessionRoles = [];
     contextRoles = [];
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: vi.fn(async (opts: { session: { userRole?: string } }) => {
         const { currentRequestContext } = await import("../runtime/request-context.js");
         sessionRoles.push(opts.session.userRole);

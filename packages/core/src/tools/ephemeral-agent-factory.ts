@@ -30,6 +30,7 @@ import { buildAgentIndex } from "../providers/embeddings.js";
 import { applyActiveModelPreset, createChatProvider, getEmbeddingProvider } from "../providers/index.js";
 import { runWithCallAttribution } from "../runtime/request-context.js";
 import { formatSharedContextForPrompt } from "../swarm/memory.js";
+import { isScreenshot } from "../agent/artifact-metadata.js";
 import { turnStartMs } from "./turn-start.js";
 import { isWebReachingToolName, looksLikeFailureResult, looksLikeArtifactDeliverableMiss } from "./sub-agent.js";
 import {
@@ -697,12 +698,13 @@ export async function runArchitectFallback(task: string, ctx: ToolContext): Prom
 
 /** The produced files, failed calls and executed code of an ephemeral run, as delegation metadata,
  *  with each run under it that masked figures when it delegated (agent/delegated-run-record.ts). */
-function runRecordMetadata(run: { artifacts?: unknown[]; toolFailures?: unknown[]; executions?: unknown; maskedRuns?: unknown[] }): Record<string, unknown> {
+function runRecordMetadata(run: { artifacts?: unknown[]; toolFailures?: unknown[]; executions?: unknown; maskedRuns?: unknown[]; workedElsewhere?: true }): Record<string, unknown> {
   return {
     ...(run.artifacts?.length ? { artifacts: run.artifacts } : {}),
     ...(run.toolFailures?.length ? { specialistToolFailures: run.toolFailures } : {}),
     ...(run.executions ? { specialistExecutions: run.executions } : {}),
     ...(run.maskedRuns?.length ? { maskedRuns: run.maskedRuns } : {}),
+    ...(run.workedElsewhere ? { workedElsewhere: true } : {}),
   };
 }
 
@@ -979,8 +981,10 @@ registerTool({
     const ephemeralFailedTools = (runResult.toolFailures ?? [])
       .filter((failure) => !failure.declinedByUser && (failure.agent ?? ephemeralName) === ephemeralName)
       .map((failure) => failure.tool);
-    const narrativeOnly = looksLikeArtifactDeliverableMiss(task, ephemeralStats, ephemeralCfg as never, ephemeralDeliverable, runResult.savedFiles)
-      || looksLikeClaimedWriteMiss(result, ephemeralStats, runResult.artifacts ?? [], ephemeralFailedTools, runResult.savedFiles);
+    const ephemeralArtifacts = runResult.artifacts ?? [];
+    const narrativeOnly = (ephemeralArtifacts.every(isScreenshot)
+      && looksLikeArtifactDeliverableMiss(task, ephemeralStats, ephemeralCfg as never, ephemeralDeliverable, runResult.savedFiles, runResult.workedElsewhere))
+      || looksLikeClaimedWriteMiss(result, ephemeralStats, ephemeralArtifacts, ephemeralFailedTools, runResult.savedFiles, runResult.workedElsewhere);
     if (narrativeOnly) {
       const expectedTools = tools.filter((name) =>
         /^(?:write_file|edit_file|generate_|bundle_artifact|shell_exec|send_|post_|browser_)/.test(name)

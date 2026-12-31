@@ -122,6 +122,35 @@ describe("delegation-boundary inline-app harvest", () => {
     expect(result.output).toContain("[INLINE DOCUMENT HARVESTED]");
   }, 30_000);
 
+  it("writes it beside a picture the agent took of its browser, and not beside a file it made", async () => {
+    const [{ getTool }] = await Promise.all([
+      import("../tools/registry.js"),
+      import("../tools/sub-agent.js"),
+      import("../tools/filesystem.js"),
+    ]);
+    const harvested = () => existsSync(join(tempDir, "generated", "app", "index.html"));
+    const runWith = async (artifact: Record<string, unknown>) => {
+      runSubAgentWithStatsMock.mockImplementationOnce(async (args: SubAgentRunOptions): Promise<SubAgentRunResult> => ({
+        output: `Hier ist die App:\n\n\`\`\`html\n${INLINE_APP}\n\`\`\``,
+        stats: buildStats(args, ["browser_screenshot"]),
+        artifacts: [artifact],
+      }));
+      return getTool("delegate_to_agent")!.execute(
+        { agentName: "browser_agent", task: "Die Lern-WebApp als einzelne HTML-Datei mit Quiz.", deliverable: "file" },
+        { sessionId: `session-harvest-${artifact["filename"]}`, workspacePath: tempDir, swarmState: freshSwarmState() },
+      );
+    };
+
+    await runWith({ filename: "quiz.html", outputPath: "generated/quiz.html" });
+    expect(harvested()).toBe(false);
+
+    const picture = { filename: "shot.png", outputPath: "generated/mcp/shot.png", screenshot: true };
+    const result = await runWith(picture);
+    expect(harvested()).toBe(true);
+    // The chat still shows the picture.
+    expect(result.metadata?.["artifacts"]).toEqual([picture, expect.objectContaining({ outputPath: "generated/app/index.html" })]);
+  }, 30_000);
+
   it("does not harvest from a prose result without an inline document", async () => {
     runSubAgentWithStatsMock.mockImplementationOnce(
       async (args: SubAgentRunOptions): Promise<SubAgentRunResult> => ({

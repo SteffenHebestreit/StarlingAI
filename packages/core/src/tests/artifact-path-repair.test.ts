@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -54,6 +54,8 @@ vi.mock("../audit/logger.js", () => ({
 
 import {
   collectSessionArtifactPaths,
+  filesNamedAndWrittenSince,
+  namesFileWrittenSince,
   repairArtifactPathReferences,
   workspaceFileExists,
 } from "../agent/artifact-path-repair.js";
@@ -97,6 +99,98 @@ afterEach(() => {
   completeMock.mockClear();
   vi.mocked(logAudit).mockClear();
   resetSessionsForTests();
+});
+
+describe("namesFileWrittenSince", () => {
+  it.each([
+    ["as it lies there", "Saved as kunden.csv.", true],
+    ["under generated/, where the write tools put it", "Der Bericht ist bericht.md.", true],
+    ["in a folder, with umlauts and quotes", "Sie steht in „exports/Übersicht-März.txt“.", true],
+    ["from the workspace on", "See ./kunden.csv.", true],
+    ["behind another one", "Die Datei alt.csv wurde geholt und als kunden.csv gespeichert.", true],
+    ["stamped by a clock that runs behind", "Saved as knapp.csv.", true],
+    ["with a space in it, in quotes", "Er liegt als „Bericht März.md“ bereit.", true],
+    ["with a space in it, as code", "Saved as `generated/Bericht März.md`.", true],
+    ["as the sandbox has it", "Saved as /workspace/kunden.csv.", true],
+    ["as the sandbox has it, under generated/", "Saved as `/workspace/generated/Bericht März.md`.", true],
+    ["in a folder of that name elsewhere", "Saved as /srv/workspace/kunden.csv.", false],
+    ["in one of an account's own", "Saved as ~/workspace/kunden.csv.", false],
+    ["written before", "Saved as alt.csv.", false],
+    ["that is not there", "Saved as kunden.csv.bak.", false],
+    ["at an absolute path", "Saved as /srv/kunden.csv.", false],
+    ["on a drive", "Saved as C:\\kunden.csv.", false],
+    ["at an address", "See https://web01/kunden.csv or web01:kunden.csv.", false],
+    ["outside the workspace", "Saved as ../aussen.csv.", false],
+    ["not at all", "The list is saved.", false],
+  ])("knows a file named %s", (_, text, written) => {
+    const around = mkdtempSync(join(tmpdir(), "sai-written-since-"));
+    tempDirs.push(around);
+    const workspace = join(around, "workspace"), now = Date.now();
+    for (const folder of ["generated", "exports"]) mkdirSync(join(workspace, folder), { recursive: true });
+    for (const [file, msAgo] of [["kunden.csv", 0], ["generated/bericht.md", 0], ["generated/Bericht März.md", 0], ["exports/Übersicht-März.txt", 0], ["knapp.csv", 1_500], ["alt.csv", 60_000], ["../aussen.csv", 0]] as const) {
+      writeFileSync(join(workspace, file), "x", "utf8");
+      utimesSync(join(workspace, file), (now - msAgo) / 1000, (now - msAgo) / 1000);
+    }
+    expect(namesFileWrittenSince(workspace, now)(text)).toBe(written);
+    // Without a workspace there is none to look in, not even where the gateway runs.
+    for (const nowhere of [undefined, ""]) expect(namesFileWrittenSince(nowhere, 0)(`${text} package.json`)).toBe(false);
+  });
+
+  it("leaves out the pictures it is given, by their names", () => {
+    const workspace = mkdtempSync(join(tmpdir(), "sai-written-since-"));
+    tempDirs.push(workspace);
+    mkdirSync(join(workspace, "generated", "mcp"), { recursive: true });
+    for (const file of ["generated/mcp/page.png", "bericht.md"]) writeFileSync(join(workspace, file), "x", "utf8");
+    const written = namesFileWrittenSince(workspace, Date.now(), ["generated/mcp/page.png"]);
+    expect(written("The picture is generated/mcp/page.png.")).toBe(false);
+    expect(written("The picture is generated/mcp/page.png, the report is bericht.md.")).toBe(true);
+    expect(namesFileWrittenSince(workspace, Date.now())("The picture is generated/mcp/page.png.")).toBe(true);
+  });
+
+  it("tells which ones they are, each once", () => {
+    const workspace = mkdtempSync(join(tmpdir(), "sai-written-since-"));
+    tempDirs.push(workspace);
+    for (const file of ["bericht.md", "Preise Mai.csv"]) writeFileSync(join(workspace, file), "x", "utf8");
+    expect(filesNamedAndWrittenSince(workspace, Date.now())("`bericht.md` and „Preise Mai.csv“, as in bericht.md, but not alt.md.")).toEqual(["bericht.md", "Preise Mai.csv"]);
+  });
+
+  it("keeps two apart whose names end alike, and takes one in other letters for the same", () => {
+    const workspace = mkdtempSync(join(tmpdir(), "sai-written-since-"));
+    tempDirs.push(workspace);
+    mkdirSync(join(workspace, "exports"));
+    for (const file of ["juni.csv", "exports/alt-juni.csv", "exports/Mai.csv"]) writeFileSync(join(workspace, file), "x", "utf8");
+    const files = filesNamedAndWrittenSince(workspace, Date.now(), [], ["exports/alt-juni.csv", "exports/mai.csv"]);
+    expect(files("Saved as juni.csv and alt-juni.csv.")).toEqual(["juni.csv", "exports/alt-juni.csv"]);
+    expect(files("Saved as exports/Mai.csv.")).toEqual(["exports/Mai.csv"]);
+  });
+
+  // "Saved as june.csv in the folder exports" was denied, and the assistant wrote that the file does not exist yet.
+  it.each([
+    ["by its name alone", "Saved as juni.csv.", ["exports/juni.csv"]],
+    ["with its folder behind it", "juni.csv is saved (folder: exports/).", ["exports/juni.csv"]],
+    ["in other letters", "Saved as Juni.CSV.", ["exports/juni.csv"]],
+    ["with a space in it", "Saved as exports/Juni Liste.csv.", ["exports/Juni Liste.csv"]],
+    ["with a space in it, by its name alone", "Juni Liste.csv is here now.", ["exports/Juni Liste.csv"]],
+    ["from one of its folders on", "Saved as listen/Mai Liste.csv.", ["generated/listen/Mai Liste.csv"]],
+    ["once, however often", "juni.csv holds 12 rows. I saved it as exports/juni.csv.", ["exports/juni.csv"]],
+    ["under another folder", "Saved as archiv/juni.csv, archiv/Juni Liste.csv and /srv/juni.csv.", []],
+    ["only as a part of a longer name", "See alte-juni.csv, juni.csv.bak, juni.csv-1 and web01:juni.csv.", []],
+    ["behind such a one", "Not alte-juni.csv, but juni.csv.", ["exports/juni.csv"]],
+    ["that was written before", "Saved as alt.csv.", []],
+    ["that is a folder", "Everything is in exports.", []],
+  ])("finds one that is on record %s", (_, text, files) => {
+    const workspace = mkdtempSync(join(tmpdir(), "sai-written-since-"));
+    tempDirs.push(workspace);
+    mkdirSync(join(workspace, "exports"));
+    mkdirSync(join(workspace, "generated", "listen"), { recursive: true });
+    const known = ["exports", "exports/juni.csv", "exports/Juni Liste.csv", "generated/listen/Mai Liste.csv", "exports/alt.csv", "exports/weg.csv"];
+    for (const file of known.slice(1, 5)) writeFileSync(join(workspace, file), "x", "utf8");
+    utimesSync(join(workspace, "exports/alt.csv"), 1_700_000_000, 1_700_000_000);
+    expect(filesNamedAndWrittenSince(workspace, Date.now(), [], known)(text)).toEqual(files);
+    expect(namesFileWrittenSince(workspace, Date.now(), [], known)(text)).toBe(files.length > 0);
+    // Not one that is no longer there, and none of the pictures.
+    expect(filesNamedAndWrittenSince(workspace, Date.now(), ["juni.csv", "Juni Liste.csv", "Mai Liste.csv"], known)(`${text} weg.csv`)).toEqual([]);
+  });
 });
 
 describe("repairArtifactPathReferences", () => {

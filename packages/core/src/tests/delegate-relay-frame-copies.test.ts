@@ -95,6 +95,7 @@ describe("the QA delivery loop's escalation to mission_coordinator", () => {
       finalizeUserFacingAssistantResponse: async (raw: string) => raw,
       forceSynthesis: async () => null,
       collectTurnArtifactAttachments: () => [],
+      elsewhere: { fileIsMissing: async (_answer: string, wantsFile: boolean) => wantsFile, nothingToBuildHere: async () => false },
       // A rewrite round has failed the re-check; the loop hands the flaws to the coordinator.
       runQaDeliveryGate: async (
         _session: unknown, _provider: unknown, _signal: unknown, answer: string, criteria: string[], _rounds: number,

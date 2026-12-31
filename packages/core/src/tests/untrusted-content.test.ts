@@ -66,6 +66,7 @@ describe("which results are framed", () => {
   });
 
   it.each([
+    ["analyze_image", "a picture"],
     ["ssh_exec", "another machine"],
     ["ansible_task", "another machine"],
     ["ansible_playbook", "another machine"],

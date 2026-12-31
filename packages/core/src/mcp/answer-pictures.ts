@@ -37,6 +37,13 @@ export async function isFlatPicture(bytes: Buffer): Promise<boolean | undefined>
   return true;
 }
 
+/** The Playwright server's name, here as in mcp/registry.ts. */
+const BROWSER = "playwright";
+/** What a picture of one colour can mean. The browser has no window that anybody could bring up, and a page with a word or
+ *  two on it passes for one colour as well. */
+const FLAT = " It is one flat colour, so it shows nothing: a screenshot of a minimized window looks like this. Ask the user to bring the window up, then take it again.";
+const FLAT_PAGE = " It looks like one flat colour: the page may be blank or not painted yet. Open it or wait for it, then take the screenshot again.";
+
 /** An MCP answer as the agent reads it, each picture in it kept as a file and named. */
 export async function readMcpAnswer(
   parts: McpContentPart[],
@@ -63,7 +70,7 @@ export async function readMcpAnswer(
       const flat = await isFlatPicture(bytes);
       lines.push(
         `Picture saved as ${relativePath}${size ? ` (${size.width}x${size.height})` : ""}. Pass it to analyze_image to see what it shows.`
-        + (flat ? " It is one flat colour, so it shows nothing: a screenshot of a minimized window looks like this. Ask the user to bring the window up, then take it again." : ""),
+        + (flat ? serverName === BROWSER ? FLAT_PAGE : FLAT : ""),
       );
       artifacts.push({
         outputPath: relativePath,
@@ -97,13 +104,13 @@ export function browserAnswer(parts: readonly McpContentPart[]): { output: strin
   return { output: pictures.length > 0 ? output.replace(FILE_IN_THE_BROWSER, "").trim() : output, pictures };
 }
 
-/** The browser's answer whose page may be shown, with its pictures kept. */
+/** The browser's answer whose page may be shown, with its pictures kept: marked as what the agent saw (isScreenshot). */
 export async function withKeptPictures(result: ToolResult, pictures: McpContentPart[], toolName: string, ctx: ToolContext | undefined): Promise<ToolResult> {
   if (pictures.length === 0) return result;
-  const { output, artifacts } = await readMcpAnswer(pictures, "playwright", toolName, ctx);
+  const { output, artifacts } = await readMcpAnswer(pictures, BROWSER, toolName, ctx);
   return {
     ...result,
     output: [result.output, output].filter(Boolean).join("\n"),
-    metadata: { ...result.metadata, ...(artifacts.length > 0 ? { artifacts } : {}) },
+    metadata: { ...result.metadata, ...(artifacts.length > 0 ? { artifacts: artifacts.map((artifact) => ({ ...artifact, screenshot: true })) } : {}) },
   };
 }

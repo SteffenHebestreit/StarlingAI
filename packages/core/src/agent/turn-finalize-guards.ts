@@ -33,7 +33,7 @@ import { requiresApproval } from "../guardrails/tool-tiers.js";
 import type { ChatProvider } from "../providers/lmstudio.js";
 import type { AgentSession } from "./session.js";
 import type { DeliverableIntent } from "./deliverable-intent.js";
-import { filesSaid, namedUnwrittenFiles, turnToolFailureLines, turnUnwrittenTargets, unwrittenFilesBanner, unwrittenFilesBeside } from "./unwritten-file-claims.js";
+import { filesSaid, turnToolFailureLines, unwrittenFilesBanner, unwrittenFilesBeside, unwrittenFilesClaimed } from "./unwritten-file-claims.js";
 import type { DynamicTurnGuidance } from "./intent-classifier.js";
 import { timedPhase } from "./turn-metrics.js";
 import {
@@ -53,7 +53,8 @@ import {
   looksLikeFabricatedToolDeliveryLink,
   looksLikeInlinedAppDocument,
 } from "./deliverable-intent.js";
-import { collectSessionArtifactPaths, workspaceFileExists } from "./artifact-path-repair.js";
+import { collectSessionArtifactPaths, namesFileWrittenSince, workspaceFileExists } from "./artifact-path-repair.js";
+import { filesWrittenIn } from "./artifact-writers.js";
 import {
   looksLikeRegurgitatedPriorAnswer,
   looksLikeOrchestrationOnlyEvidence,
@@ -72,7 +73,7 @@ import {
   prependQaFailedCaveat,
 } from "./citation-honesty.js";
 import { applyCitationHonestyGuard } from "./turn-terminal-guards.js";
-import { belongsElsewhere, wroteElsewhere } from "./work-elsewhere.js";
+import type { TurnElsewhere } from "./work-elsewhere.js";
 import { findRecentDelegateEvidence } from "./interrupted-delegation-evidence.js";
 import { IN_REPLY_LANGUAGE, localizedFixedText } from "./reply-language.js";
 import { buildCriteriaVerifyInstruction, currentAnswerBlock, qaFlawsForAudit, QA_ACTION_HONESTY_RULE } from "./qa-delivery-loop.js";
@@ -221,6 +222,8 @@ export interface TerminalGuardContext {
   ) => Promise<string>;
   forceSynthesis: (session: AgentSession, provider: ChatProvider, signal: AbortSignal, instruction: string) => Promise<string | null>;
   collectTurnArtifactAttachments: (session: AgentSession) => Array<Record<string, unknown>>;
+  /** Whether the file that did not come up here is one to make here at all (agent/work-elsewhere.ts). */
+  elsewhere: TurnElsewhere;
   runQaDeliveryGate: (
     session: AgentSession,
     provider: ChatProvider,
@@ -372,13 +375,16 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
   const { rawResponse, iterationCount, effectiveToolIterations, terminalFinishReason, toolCallsRequested } = ctx;
   const { currentTurnHasExecutableOrchestration, turnStartedAtMs } = ctx;
   // Every completion-claim check below reads the same workspace (2026-10-05: a claim now needs
-  // claim grammar, and a pointer at a file that exists is not one).
-  const artifactClaimOptions = { fileExists: answerReferencedFileExists(session) };
+  // claim grammar, and a pointer at a file that exists is not one). A file that was fetched from a server or
+  // edited here leaves no attachment: its true "saved as exports/customers.csv" was taken for a false one.
+  const artifactClaimOptions = {
+    fileExists: answerReferencedFileExists(session),
+    ...(turnStartedAtMs === undefined ? {} : {
+      namesNewFile: namesFileWrittenSince(session.getWorkspacePath(), turnStartedAtMs, [], filesWrittenIn(session.id, session.getWorkspacePath())),
+    }),
+  };
 
   let finalResponse = await ctx.finalizeUserFacingAssistantResponse(rawResponse, effectiveToolIterations, session, provider, signal);
-  // Asked at each check: one before it may have started one more agent, or worded the answer anew.
-  const mayHaveWrittenElsewhere = () => wroteElsewhere(toolContext);
-  const nothingToBuildHere = () => belongsElsewhere([userMessage, finalResponse], toolContext);
 
   // General shared-facts synthesis backstop — fires for ALL turns (not just source-sensitive)
   // when the final response looks like a raw dump or is suspiciously short after orchestration
@@ -537,15 +543,14 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
   // eingefügt … URLs überprüft"). The three AND-conditions keep real builds (an artifact
   // was produced → skipped) and report-only turns (no claim → skipped) untouched;
   // topic-agnostic. Runs for ALL backends, not only source-sensitive ones. A file saved on
-  // another machine is no file here: such a turn is left alone.
+  // another machine is no file here: a turn that worked on one is asked about first.
   const artifactClaimUnbacked = claimsArtifactWrittenButUnproduced(finalResponse, artifactClaimOptions);
   const staleArtifactReplay = !artifactClaimUnbacked
     && looksLikeRegurgitatedPriorAnswer(finalResponse, session.getHistory());
   if (
-    deliverableIntent.wantsArtifactMutation
+    (artifactClaimUnbacked || (staleArtifactReplay && deliverableIntent.wantsArtifactMutation))
     && ctx.collectTurnArtifactAttachments(session).length === 0
-    && (artifactClaimUnbacked || staleArtifactReplay)
-    && !mayHaveWrittenElsewhere()
+    && await ctx.elsewhere.fileIsMissing(finalResponse, deliverableIntent.wantsArtifactMutation)
   ) {
     logAudit("guardrail_flagged", {
       type: "artifact_completion_claim_unbacked_suppressed",
@@ -916,7 +921,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
   const describedInsteadOfBuilding = qaGateEligible
     && deliverableIntent.isAppBuild
     && ctx.collectTurnArtifactAttachments(session).length === 0
-    && !nothingToBuildHere();
+    && !(await ctx.elsewhere.nothingToBuildHere(finalResponse));
   // AN ARTIFACT THAT EXISTS BUT DOES NOT WORK NEEDS THE BUILD JUST AS MUCH.
   //
   // This gate asked only "was an artifact produced", because it was written for the
@@ -1082,7 +1087,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     // fabricated "…erstellt" with 0 tools — the user wants the app, not a denial).
     // Keys off the model's own fabrication, so no brittle need-verb routing keyword is
     // required. When the request is NOT artifact-shaped (only the fabricated-link
-    // signal can get here then), or is about a computer the person linked, a build would
+    // signal can get here then), or is about another machine, a build would
     // be nonsense — re-route the original request to a specialist instead. Gated behind
     // finalResponseQaGate + the qaCorrectiveBuildUsed latch (runCorrectiveBuild self-guards re-entry); a
     // source-sensitive turn still needs gathered facts. Falls back to the honest
@@ -1096,7 +1101,7 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
       && !ctx.getQaCorrectiveBuildUsed()
       && !signal.aborted
     ) {
-      if (requestIsArtifactShaped && !nothingToBuildHere()) {
+      if (requestIsArtifactShaped && !(await ctx.elsewhere.nothingToBuildHere(finalResponse))) {
         const factsCtx = initialDynamicGuidance?.sourceSensitive
           ? ((await getSharedFactsEvidenceForFinalSynthesis(session.id))?.evidence ?? "")
           : "";
@@ -1140,16 +1145,16 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
   // guard above tries to rewrite via forceSynthesis, but on the slow local model that
   // re-synthesis can itself re-emit a claiming draft AND the corrected answer was
   // observed getting bypassed before send. This final, deterministic check runs AFTER
-  // every synthesis + redaction pass and makes NO model call (the model is already
-  // timing out), so it always lands: if the answer STILL asserts it created/updated an
-  // artifact for an artifact-mutation request that produced NO file this turn, prepend
-  // an honest banner so the user is never told a file was built when none was. Content
-  // is preserved (the inline draft is usually correct) — only the false framing is corrected.
+  // every synthesis + redaction pass and has nothing written (the model is already
+  // timing out; the turn's one question about work elsewhere is all it can ask), so it
+  // always lands: if the answer STILL asserts it created/updated an artifact for an
+  // artifact-mutation request that produced NO file this turn, prepend an honest banner so
+  // the user is never told a file was built when none was. Content is preserved (the inline
+  // draft is usually correct) — only the false framing is corrected.
   if (
-    deliverableIntent.wantsArtifactMutation
+    claimsArtifactWrittenButUnproduced(finalResponse, artifactClaimOptions)
     && ctx.collectTurnArtifactAttachments(session).length === 0
-    && claimsArtifactWrittenButUnproduced(finalResponse, artifactClaimOptions)
-    && !mayHaveWrittenElsewhere()
+    && await ctx.elsewhere.fileIsMissing(finalResponse, deliverableIntent.wantsArtifactMutation)
   ) {
     finalResponse = notedBeside(finalResponse, {
       de: "⚠️ **Die angeforderte Datei wurde NICHT erstellt.** Der Bau wurde nicht abgeschlossen. Bestätige, dann lasse ich sie jetzt bauen.",
@@ -1166,8 +1171,8 @@ export async function applyTerminalResponseGuards(ctx: TerminalGuardContext): Pr
     // own writes failed to produce (agent/unwritten-file-claims.ts). The guard above needs the
     // request to ask for a file; "visualise this as a diagram" does not, and diagram_designer's
     // "saved under diagramme/abhaengigkeiten.md" after its write had failed went out unflagged.
-    const unwritten = namedUnwrittenFiles(finalResponse, turnUnwrittenTargets(session.getHistory()), artifactClaimOptions.fileExists);
-    if (unwritten.length > 0 && claimsArtifactWrittenButUnproduced(finalResponse, artifactClaimOptions)) {
+    const unwritten = unwrittenFilesClaimed(finalResponse, session.getHistory(), artifactClaimOptions.fileExists);
+    if (unwritten.length > 0) {
       finalResponse = notedBeside(finalResponse, unwrittenFilesBeside(unwritten), userMessage) ?? unwrittenFilesBanner(unwritten) + finalResponse;
       guardrailEvents.push({ type: "guardrail_flagged", details: "unwritten_file_claimed_bannered" });
       logAudit("guardrail_flagged", {

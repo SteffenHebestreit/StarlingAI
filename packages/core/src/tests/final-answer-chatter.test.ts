@@ -4,6 +4,7 @@ import {
   shouldResynthesizeUserFacingResponse,
 } from "../agent/response-finalization.js";
 import { sanitizeAssistantContent } from "../agent/sanitize-response.js";
+import { withNoFileNote } from "../agent/delegated-run-record.js";
 
 /**
  * Execution-chatter stripping belongs to text that ACCOMPANIED tool calls or narrated tool markup,
@@ -20,6 +21,8 @@ describe("final-answer chatter filter (2026-10-05)", () => {
 
   it("keeps every paragraph of a tool-using turn's final answer", () => {
     expect(sanitizeUserFacingAssistantResponse(ANSWER, 3)).toBe(ANSWER);
+    // What a run says to whoever sent it out is nothing for the person.
+    expect(sanitizeUserFacingAssistantResponse(withNoFileNote(ANSWER), 3)).toBe(ANSWER);
   });
 
   it("still strips the narration around narrated tool markup", () => {

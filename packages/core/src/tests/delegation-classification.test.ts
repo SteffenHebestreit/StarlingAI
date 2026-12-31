@@ -229,6 +229,22 @@ describe("classifyDelegationResult — D14", () => {
     expect(r).toBe<DelegationClassification>("partial");
   });
 
+  // The answer a run had finished before its last steps (agent/sub-agent-interruption.ts).
+  it.each([
+    ["nothing else", []],
+    ["a search that found nothing", ["Recovered evidence snippets from completed tools:", "- search_agents: No agents matched \"backup\""]],
+  ])("keeps partial when a whole answer was recovered, and %s", (_, snippets) => {
+    const interruptedOutput = [
+      "Sub-agent 'shell_agent' timed out after 240000ms",
+      "Partial progress before interruption:",
+      "Recovered delegated specialist body (full):",
+      "The disks of web01: /dev/sda1 is two thirds full, /dev/sdb1 is nearly full. The backups take most of it.",
+      ...snippets,
+    ].join("\n");
+    const stats = { toolCount: 2, toolNames: ["ssh_exec", "ssh_exec"], terminalState: "timeout", outcome: "partial" as const };
+    expect(classifyDelegationResult(interruptedOutput, "partial", stats, undefined, "shell_agent", "report on the disks of web01")).toBe<DelegationClassification>("partial");
+  });
+
   it("returns failure for timed-out non-partial result", () => {
     const r = classifyDelegationResult(
       "I was trying to fetch the page but it took too long.",

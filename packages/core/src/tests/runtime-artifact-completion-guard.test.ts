@@ -239,6 +239,19 @@ describe("claimsArtifactWrittenButUnproduced", () => {
   });
 });
 
+describe("a claim beside a file that was just written", () => {
+  it.each([
+    ["names it", "Die Liste wurde als neu.csv gespeichert.", false],
+    ["names what it was made from as well", "Die Datei alt.csv wurde geholt und als neu.csv gespeichert.", false],
+    ["gives its name in a sentence of its own", "Die Datei wurde geholt und gespeichert. Sie heißt neu.csv.", false],
+    ["claims a second file beside it", "Die Liste wurde als neu.csv gespeichert. Der Bericht wurde als bericht.pdf gespeichert.", true],
+    ["names another one", "Die Liste wurde als bericht.pdf gespeichert.", true],
+  ])("is told from an invented one: it %s", (_, claim, invented) => {
+    expect(claimsArtifactWrittenButUnproduced(claim)).toBe(true);
+    expect(claimsArtifactWrittenButUnproduced(claim, { namesNewFile: (clause) => clause.includes("neu.csv") })).toBe(invented);
+  });
+});
+
 describe("answerReferencedFileExists — whole path segments (review 2026-10-05)", () => {
   it("a bare file name does not borrow the existence of a deeper recorded path", async () => {
     const { answerReferencedFileExists } = await import("../agent/turn-finalize-guards.js");

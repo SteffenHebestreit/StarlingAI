@@ -18,6 +18,7 @@ import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import { currentRequestContext } from "../runtime/request-context.js";
 import { isKnownAgentName } from "./directive-agent.js";
 import { localizedFixedText } from "./reply-language.js";
+import { withoutRunNotes } from "./delegated-run-record.js";
 import { stripDelegateRelayFrame } from "./runtime-evidence-dump.js";
 import { cellText, tableOfRows, tableOfText, withColumns, type StageTable } from "./stage-table.js";
 
@@ -121,7 +122,7 @@ export class StageResults {
     const written = AGENTS_AT_WORK.has(tool);
     // "[mail_agent]: …" (formatDelegatedOutput): whose words they are, which the surface says itself.
     const by = written ? writerOf(output) : agent;
-    const text = clean((by && written ? stripDelegateRelayFrame(output) : output).slice(-MAX_RESULT_CHARS));
+    const text = clean(withoutRunNotes(by && written ? stripDelegateRelayFrame(output) : output).slice(-MAX_RESULT_CHARS));
     this.noted += 1;
     this.kept.push({
       id: `r${this.noted}`,

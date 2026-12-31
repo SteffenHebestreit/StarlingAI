@@ -111,6 +111,15 @@ describe("the model-visible frame of a workflow run", () => {
     expect(visible.match(/completed\./g)).toHaveLength(1);
   });
 
+  it("does not name a picture of the browser among the files it saved, nor pivot to them when there is nothing else", () => {
+    const picture = { outputPath: "generated/mcp/shot.png", filename: "shot.png", screenshot: true };
+    const both = buildModelVisibleToolResult("run_workflow", OUTPUT, { ...METADATA, artifacts: [picture, ...METADATA.artifacts] });
+    expect(both).toBe(buildModelVisibleToolResult("run_workflow", OUTPUT, METADATA));
+    const alone = buildModelVisibleToolResult("run_workflow", OUTPUT, { ...METADATA, artifacts: [picture] });
+    expect(alone).toBe(buildModelVisibleToolResult("run_workflow", OUTPUT, { ...METADATA, artifacts: [] }));
+    expect(alone).not.toContain("SAVED AS FILES");
+  });
+
   it("holds a run over budget to it, header included, keeping its beginning and its end and counting what is missing between", () => {
     getConfig().agents.performance.maxDelegatedResultChars = 2_000;
     const visible = buildModelVisibleToolResult("run_workflow", OUTPUT, METADATA);

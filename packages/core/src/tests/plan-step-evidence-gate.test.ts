@@ -987,15 +987,16 @@ describe("the research gate's turn trigger", () => {
       },
     };
 
-    beforeEach(async () => {
-      const subAgents = Object.fromEntries(Object.entries({ ...AGENTS, ...DEPLOYED }).map(([name, cfg]) => [name, {
+    const configure = async (agents: Record<string, object> = {}, more: object = {}) => {
+      const subAgents = Object.fromEntries(Object.entries({ ...AGENTS, ...DEPLOYED, ...agents }).map(([name, cfg]) => [name, {
         description: `${name} test agent`, systemPrompt: "Test.", maxIterations: 4, ...cfg,
       }]));
       writeFileSync(join(tempDir, "starlingai.json"), JSON.stringify({
-        workspacePath: tempDir, subAgents, agents: { ephemeralGeneration: { skillMatchThreshold: 0.75 } },
+        workspacePath: tempDir, subAgents, agents: { ephemeralGeneration: { skillMatchThreshold: 0.75 } }, ...more,
       }), "utf8");
       (await import("../config/loader.js")).resetConfigForTests();
-    });
+    };
+    beforeEach(() => configure());
 
     /** The nested step, verbatim in its opening: German, so the task's words arm nothing. */
     const NESTED_SITE_STEP = "Rufe die Website http://www.nordlicht-werkzeuge.test/ auf und suche nach dem Gründungsjahr und der Mitarbeiterzahl der Nordlicht Werkzeuge GmbH.";
@@ -1032,6 +1033,13 @@ describe("the research gate's turn trigger", () => {
       await import("../tools/sub-agent.js");
       return getTool("delegate_to_agent")!.execute(args, ctx);
     };
+    const REACHES_COMPUTERS = { computer_use_agent: { ...AGENTS.computer_use_agent, tools: ["computer_run_command"] } };
+    /** These computers and no others are linked, in a list of the test's own. */
+    const linked = async (...names: string[]) => {
+      const store = await import("../agent/linked-computers/store.js");
+      store._setLinkedComputersPathForTests(join(tempDir, `linked-${names.join("-")}.json`));
+      for (const name of names) store.redeemLinkCode({ code: (store.issueLinkCode(undefined) as { code: string }).code, name, platform: "linux" });
+    };
 
     it("keeps the router's top pick under the threshold when it opens pages itself and the step names a web address", async () => {
       routeByQuery([NESTED_SITE_STEP], [{ name: "researcher", score: 0.7213 }], SHORTENED_RANKING);
@@ -1059,15 +1067,118 @@ describe("the research gate's turn trigger", () => {
       expect(rows("delegation_routing_shortened_recovered")).toEqual([expect.objectContaining({ agent: "evidence_analyst" })]);
     }, 30_000);
 
-    it("gives the step to the whole task's own first pick once it clears the floor in the shortened ranking too", async () => {
+    it.each(["configured", "linked"])("gives the step to the whole task's own first pick once it clears the floor in the shortened ranking too: a %s computer", async (how) => {
       // Live check of 2026-12-30: computer_use_agent alone, at 0.7489; shortened, another agent stood before it.
       const step = "Auf dem Rechner werkstatt ist ein Editor offen. Schreibe dort unter den Text eine neue Zeile und speichere die Datei mit Strg+S.";
-      const typed = (args: SubAgentRunOptions): SubAgentRunResult => ({ output: "The line stands there, the file is saved.", stats: { ...statsFor(args), toolNames: ["computer_click", "vscode_run_terminal_command"] } });
+      const typed = (args: SubAgentRunOptions): SubAgentRunResult => ({ output: "The line stands there, the file is saved.", stats: { ...statsFor(args), toolNames: ["computer_click", "vscode_run_terminal_command"] }, workedElsewhere: true });
       runner.mockImplementation(async (args: SubAgentRunOptions) => typed(args));
       routeByQuery([step], [{ name: "computer_use_agent", score: 0.7489 }], [{ name: "web_coder", score: 0.8608 }, { name: "computer_use_agent", score: 0.8667 }]);
+      await configure({}, { computerUse: { enabled: true, nodes: how === "configured" ? { Werkstatt: { adapter: "remote_vnc", host: "192.0.2.10", port: 5900, protocol: "vnc" } } : {} } });
+      await linked(...(how === "linked" ? ["werkstatt"] : []));
       await delegate({ task: step }, specialistCtx("s-nested-editor"));
       expect(ran()).toEqual(["computer_use_agent"]);
       expect(rows("delegation_routing_shortened_recovered")).toEqual([expect.objectContaining({ agent: "computer_use_agent", score: 0.867 })]);
+    }, 30_000);
+
+    // "Look up", "installed", "software": research by its words. 6 of 13 such plans went to the web researcher, which
+    // knows nothing of what is on that computer.
+    it.each([
+      // Named for it, it is meant for one of these computers, whatever the task calls it.
+      ["a plan names computer_use_agent for it", { agentName: "computer_use_agent" }, "computer_use_agent"],
+      ["the router ranks that agent first", {}, "researcher"],
+    ])("leaves a look-up on a linked computer to the agent that reaches it, where %s", async (_, named, whereAnotherIsLinked) => {
+      const step = "Look up which software is installed on the user's computer 'werkstatt' and list it.";
+      const ranking = [{ name: "computer_use_agent", score: 0.88 }, { name: "researcher", score: 0.81 }];
+      routeByQuery([step], ranking, ranking);
+      await configure({ ...REACHES_COMPUTERS, shell_agent: { ...AGENTS.web_coder, tools: ["computer_run_command"] } }, { computerUse: { enabled: true } });
+      await linked();
+      await delegate({ task: step, deliverable: "answer", ...named }, specialistCtx("s-look-up-nowhere"));
+      await linked("laptop");
+      await delegate({ task: step, deliverable: "answer", ...named }, specialistCtx("s-look-up-another"));
+      await linked("werkstatt");
+      await delegate({ task: step, deliverable: "answer", ...named }, specialistCtx("s-look-up-there"));
+      // Nor to one that was named for it and cannot reach that computer.
+      await delegate({ task: step, deliverable: "answer", agentName: "web_coder" }, specialistCtx("s-look-up-out-of-reach"));
+      await delegate({ task: step, deliverable: "answer", agentName: "shell_agent" }, specialistCtx("s-look-up-shell"));
+      expect(ran()).toEqual(["researcher", whereAnotherIsLinked, "computer_use_agent", "researcher", "shell_agent"]);
+    }, 30_000);
+
+    // A computer can be called "Laptop", and then a search for one on the web names it. The look-up that means the computer
+    // went to an agent made for it as soon as the ranking stayed under the floor, and that one cannot reach it.
+    const ON_THE_WEB = "Look up current prices and sources for the best laptop under 1000 euros.";
+    const ON_THE_COMPUTER = "Look up which software is installed on the user's computer 'laptop'.";
+    const inOrder = (scores: Record<string, number>) => Object.entries(scores).map(([name, score]) => ({ name, score }));
+    // What each query ranks, in the router's order, which is not that of the scores. The first and the third are scores of the live router.
+    it.each<[string, string, { full: Record<string, number>; shortened?: Record<string, number> }, string]>([
+      ["a web search, the computer's agent a hair ahead", ON_THE_WEB, { full: { computer_use_agent: 0.839, researcher: 0.828 } }, "researcher"],
+      ["a web search, both under the floor", ON_THE_WEB, { full: { computer_use_agent: 0.745, researcher: 0.742 } }, "researcher"],
+      ["a look-up there, clearly ahead", ON_THE_COMPUTER, { full: { computer_use_agent: 0.772, researcher: 0.737 } }, "computer_use_agent"],
+      ["a look-up there, whose agent the router ranks second whatever its score", ON_THE_COMPUTER, { full: { researcher: 0.737, computer_use_agent: 0.772 } }, "researcher"],
+      ["a web search, clearly ahead of the first that can research and not of the second", ON_THE_WEB, { full: { computer_use_agent: 0.8, researcher: 0.74, browser_agent: 0.79 } }, "researcher"],
+      ["a look-up there, clearly ahead under the floor", ON_THE_COMPUTER, { full: { computer_use_agent: 0.7489, researcher: 0.69 } }, "computer_use_agent"],
+      ["a look-up there, alone under the floor", ON_THE_COMPUTER, { full: { computer_use_agent: 0.7489 } }, "computer_use_agent"],
+      ["a look-up there, alone under the floor for the shortened query only", ON_THE_COMPUTER, { full: {}, shortened: { computer_use_agent: 0.7489 } }, "computer_use_agent"],
+    ])("tells what is on a linked computer from what is on the web by a clear lead: %s", async (_, step, { full, shortened = {} }, expected) => {
+      routeByQuery([step], inOrder(full), inOrder(shortened));
+      await configure(REACHES_COMPUTERS, { computerUse: { enabled: true } });
+      await linked("laptop");
+      await delegate({ task: step, deliverable: "answer" }, specialistCtx("s-look-up-lead"));
+      expect(ran()).toEqual([expected]);
+      // Taken at once, not only because no agent could be built in its place.
+      expect(rows("delegation_routing_under_threshold_run")).toEqual([]);
+    }, 30_000);
+
+    // Whoever failed, or has had its two calls of the turn, is ranked no more. Without its score the computer's agent led: the
+    // live router's scores for a search for a graphics driver.
+    it("does not take a web search to the person's computer once the researcher is out", async () => {
+      const ranking = inOrder({ computer_use_agent: 0.839, researcher: 0.828, browser_agent: 0.796 });
+      routeByQuery([ON_THE_WEB], ranking, ranking);
+      await configure(REACHES_COMPUTERS, { computerUse: { enabled: true } });
+      await linked("laptop");
+      runner.mockImplementation(async (args: SubAgentRunOptions): Promise<SubAgentRunResult> => args.agentName === "researcher"
+        ? { output: "", stats: { ...statsFor(args), terminalState: "error", outcome: "failure" } }
+        : { output: `${args.agentName}: done`, stats: statsFor(args) });
+      await delegate({ task: ON_THE_WEB, deliverable: "answer" }, specialistCtx("s-researcher-failed"));
+      expect(ran()).toEqual(["researcher", "browser_agent"]);
+
+      runner.mockReset();
+      runner.mockImplementation(async (args: SubAgentRunOptions): Promise<SubAgentRunResult> => ({ output: `${args.agentName}: done`, stats: statsFor(args) }));
+      const ctx = specialistCtx("s-researcher-had-its-share");
+      for (const which of ["Dell", "Lenovo", "Framework"]) await delegate({ task: `${ON_THE_WEB} Only ${which}.`, deliverable: "answer" }, ctx);
+      expect(ran()).toEqual(["researcher", "researcher", "browser_agent"]);
+    }, 30_000);
+
+    it.each<[string, Record<string, object>, string[]]>([
+      ["no machine is called so", { kasse: { adapter: "remote_vnc", host: "192.0.2.10", port: 5900, protocol: "vnc" } }, []],
+      ["the only one called so is the sandbox", { rechner: { adapter: "remote_vnc", host: "sandbox", port: 5901, protocol: "vnc", sandbox: true } }, []],
+      ["a machine's name is only a part of a word", { nas: { adapter: "remote_vnc", host: "192.0.2.10", port: 5900, protocol: "vnc" } }, []],
+      ["a computer is linked that it does not name", {}, ["werkstatt"]],
+    ])("gives no step that asks for a file to an agent that makes one only on another machine where %s", async (_, nodes, names) => {
+      const step = "Erstelle aus den Angaben eine Seite über Ananas, die auf jedem Rechner gut aussieht, und speichere die Datei.";
+      const ranking = [{ name: "computer_use_agent", score: 0.88 }, { name: "web_coder", score: 0.81 }];
+      routeByQuery([step], ranking, ranking);
+      await configure({}, { computerUse: { enabled: true, nodes } });
+      await linked(...names);
+      await delegate({ task: step, deliverable: "file" }, specialistCtx("s-nested-page"));
+      expect(ran()[0]).toBe("web_coder");
+    }, 30_000);
+
+    // The first pick keeps its place only where it stood clearly ahead, and never against the gates.
+    it.each([
+      ["a deck from a page: the page reader makes none", "Erstelle eine Präsentation über die Nordlicht Werkzeuge GmbH anhand von http://www.nordlicht-werkzeuge.test/.", undefined,
+        [{ name: "researcher", score: 0.7213 }], [{ name: "content_writer", score: 0.7961 }, { name: "researcher", score: 0.7513 }], "content_writer"],
+      ["an event for the calendar: the reader led by a hair", "Add the event announced at https://www.nordlicht-werkzeuge.test/termine.html to my calendar.", "answer",
+        [{ name: "researcher", score: 0.7213 }, { name: "calendar_agent", score: 0.7195 }], [{ name: "calendar_agent", score: 0.7961 }, { name: "researcher", score: 0.7513 }], "calendar_agent"],
+      ["a Word document: the reviewer cannot make one", "Erstelle ein Word-Dokument (.docx) mit der Sicherheitsunterweisung für die Werkstatt der Nordlicht Werkzeuge GmbH.", "file",
+        [{ name: "policy_compliance_reviewer", score: 0.7431 }], [{ name: "policy_compliance_reviewer", score: 0.7607 }, { name: "content_writer", score: 0.7554 }], "content_writer"],
+    ])("does not keep the whole task's first pick for %s", async (_, step, deliverable, full, shortened, expected) => {
+      await configure({
+        policy_compliance_reviewer: { tools: ["read_file", "list_files", "read_shared_facts", "share_finding", "write_file", "edit_file"], routingGenerated: label("VERIFY", "workspace", "text") },
+        content_writer: { ...AGENTS.content_writer, tools: [...AGENTS.content_writer.tools, "generate_docx", "generate_pptx"] },
+      });
+      routeByQuery([step], full, shortened);
+      await delegate({ task: step, ...(deliverable ? { deliverable } : {}) }, specialistCtx("s-nested-first-pick"));
+      expect(ran()[0]).toBe(expected);
     }, 30_000);
 
     it("leaves it to the shortened ranking's first when the pick stays under the floor there as well", async () => {

@@ -514,7 +514,7 @@ describe("the finished draft is not lost to the calculation", () => {
     expect(delegations()).toHaveLength(1);
     expect(output.response).toContain("210.752");
     expect(output.response).toMatch(/ungeprüft|have not been checked/);
-    expect(output.response).not.toContain("Research did not complete");
+    expect(output.response).not.toMatch(/nichts ergeben, was ich belegen kann|nothing I can back up/);
     expect(flagged()).toContain("calculation_failed_draft_released");
     expect(streamMock).toHaveBeenCalledTimes(1);
   }, 90_000);

@@ -128,6 +128,15 @@ describe("when there is no second run", () => {
     expect(kept.output).toBe("Done.");
   });
 
+  it("runs once when the first run worked on another machine: a second would do it there again", async () => {
+    let calls = 0;
+    const run = async (): Promise<SubAgentRunResult> => { calls += 1; return { ...result({}), workedElsewhere: true }; };
+    const kept = await runBestOfTwo({ task: "t", agentName: "shell_agent", workspacePath: ws, run }, { checkPage: pageOk, askSelector: never });
+    expect(calls).toBe(1);
+    expect(kept.workedElsewhere).toBe(true);
+    expect(audit.at(-1)!.data).toMatchObject({ ran: 1, reason: expect.stringMatching(/another machine/) });
+  });
+
   it("stops after the first run when the turn was cancelled", async () => {
     const controller = new AbortController();
     let calls = 0;
@@ -140,6 +149,10 @@ describe("when there is no second run", () => {
 describe("pieces", () => {
   it("reads a run's own workspace paths only", () => {
     expect(runPaths({ output: "", stats: {} as never, artifacts: [{ outputPath: "generated/b.md" }, { relativePath: "generated/a.md" }, { outputPath: "/etc/passwd" }, { outputPath: "../x" }, {}] })).toEqual(["generated/a.md", "generated/b.md"]);
+  });
+
+  it("does not take what a run saw of its browser for a file it made", () => {
+    expect(runPaths({ output: "", stats: {} as never, artifacts: [{ outputPath: "generated/mcp/shop.png", screenshot: true }, { outputPath: "generated/prices.md" }] })).toEqual(["generated/prices.md"]);
   });
 
   it("reads the selector's answer", () => {

@@ -55,7 +55,7 @@ function text(content: string) {
 
 type Fake = (args: Record<string, unknown>, ctx: ToolContext) => ToolResult | Promise<ToolResult>;
 
-async function runProbe(responses: unknown[], options: { maxIterations: number; agentTools: string[]; fakes: Record<string, Fake>; orchestration?: Record<string, unknown> }) {
+async function runProbe(responses: unknown[], options: { maxIterations: number; agentTools: string[]; fakes: Record<string, Fake>; orchestration?: Record<string, unknown>; deliverable?: "file" }) {
   const tempDir = mkdtempSync(join(tmpdir(), "starlingai-sub-agent-web-table-"));
   const configPath = join(tempDir, "starlingai.json");
   writeFileSync(configPath, JSON.stringify({
@@ -73,7 +73,10 @@ async function runProbe(responses: unknown[], options: { maxIterations: number; 
   process.env["SAI_CONFIG_PATH"] = configPath;
   vi.resetModules();
   const queue = [...responses];
-  responseQueue.mockImplementation(() => queue.shift() ?? text("Fallback answer."));
+  responseQueue.mockImplementation(() => {
+    const next = queue.shift() ?? text("Fallback answer.");
+    return typeof next === "function" ? next() : next;
+  });
   const { registerTool, unregisterTool } = await import("../tools/registry.js");
   const spies: Record<string, ReturnType<typeof vi.fn>> = {};
   for (const [name, fake] of Object.entries(options.fakes)) {
@@ -83,7 +86,10 @@ async function runProbe(responses: unknown[], options: { maxIterations: number; 
   }
   try {
     const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
-    const result = await runSubAgentWithStats({ agentName: AGENT, task: "Compute the total from the table.", parentSessionId: "parent-web-table", workspacePath: tempDir });
+    const result = await runSubAgentWithStats({
+      agentName: AGENT, task: "Compute the total from the table.", parentSessionId: "parent-web-table", workspacePath: tempDir,
+      ...(options.deliverable ? { deliverable: options.deliverable } : {}),
+    });
     return { result, spies };
   } finally {
     for (const name of Object.keys(options.fakes)) unregisterTool(name);
@@ -355,16 +361,39 @@ describe("a table read on several pages", () => {
   const nudges = () => auditEvents.filter((e) => e.event === "sub_agent_table_compute_nudged");
   const lastUserMessage = () => String(recordedCalls.at(-1)!.messages.filter((m) => m.role === "user").at(-1)!.content);
 
-  it("asks once to compute over it, and keeps the answer as written on KEEP", async () => {
+  // Asked for the word alone, the real model writes its answer below it more often than not.
+  it.each(["KEEP", "KEEP\n\nThe answer names no figure over the rows."])("asks once to compute over it, and keeps the answer as written on %j", async (reply) => {
     const { result } = await runProbe(
-      [toolCall("n1", "browser_navigate", { url: "http://93.184.215.14/katalog/" }), toolCall("c1", "browser_click", { ref: "e9" }), text(DRAFT), text("KEEP")],
+      [toolCall("n1", "browser_navigate", { url: "http://93.184.215.14/katalog/" }), toolCall("c1", "browser_click", { ref: "e9" }), text(DRAFT), text(reply)],
       { maxIterations: 8, agentTools: ["browser_navigate", "browser_click", "web_table"], fakes: { ...browse(), web_table: () => computed("8") } },
     );
     expect(nudges()).toHaveLength(1);
     expect(nudges()[0]!.payload["pages"]).toBe(2);
     expect(lastUserMessage()).toContain("http://93.184.215.14/katalog/seite-1.html, http://93.184.215.14/katalog/seite-2.html");
     expect(result.output).toContain(DRAFT);
-    expect(result.output).not.toMatch(/KEEP/);
+    expect(result.output).not.toMatch(/KEEP|names no figure/);
+  }, 30_000);
+
+  // The draft was finished before anybody asked about it: a reply that never came takes nothing back.
+  it.each<[string, () => unknown]>([
+    ["says nothing", () => text("")],
+    ["cannot be reached", () => { throw new Error("socket hang up"); }],
+  ])("keeps the answer as written when the model %s", async (_, reply) => {
+    const { result } = await runProbe(
+      [toolCall("n1", "browser_navigate", { url: "http://93.184.215.14/katalog/" }), toolCall("c1", "browser_click", { ref: "e9" }), text(DRAFT), reply, text("Something else.")],
+      { maxIterations: 8, agentTools: ["browser_navigate", "browser_click", "web_table"], fakes: { ...browse(), web_table: () => computed("8") } },
+    );
+    expect(nudges()).toHaveLength(1);
+    expect(recordedCalls).toHaveLength(4);
+    expect(result.output.trim()).toBe(DRAFT);
+  }, 30_000);
+
+  it("does not ask where no pass is left to compute in", async () => {
+    await runProbe(
+      [toolCall("n1", "browser_navigate", { url: "http://93.184.215.14/katalog/" }), toolCall("c1", "browser_click", { ref: "e9" }), text(DRAFT), text("KEEP")],
+      { maxIterations: 4, agentTools: ["browser_navigate", "browser_click", "web_table"], fakes: { ...browse(), web_table: () => computed("8") } },
+    );
+    expect(nudges()).toEqual([]);
   }, 30_000);
 
   it("answers with what web_table computed when the model computes", async () => {
@@ -379,7 +408,8 @@ describe("a table read on several pages", () => {
       { maxIterations: 8, agentTools: ["browser_navigate", "browser_click", "web_table"], fakes: { ...browse(), web_table: () => computed("8") } },
     );
     expect(spies["web_table"]).toHaveBeenCalledTimes(1);
-    expect(result.output).toContain("8 Artikel");
+    // As the run wrote it: nobody asked for a file.
+    expect(result.output.trim()).toBe("Unter 50 € kosten 8 Artikel.");
     expect(nudges()).toHaveLength(1);
   }, 30_000);
 
@@ -392,6 +422,60 @@ describe("a table read on several pages", () => {
   });
   const P1 = "http://93.184.215.14/katalog/seite-1.html";
   const P2 = "http://93.184.215.14/katalog/seite-2.html";
+
+  // What it computed is the answer then, whatever word stands before it: the draft held the number counted by eye.
+  it("answers with what it computed also when it puts the word before it", async () => {
+    const { result } = await runProbe(
+      [
+        toolCall("n1", "browser_navigate", { url: "http://93.184.215.14/katalog/" }), toolCall("c1", "browser_click", { ref: "e9" }), text(DRAFT),
+        toolCall("t1", "web_table", { url: [P1, P2], column: "Preis", aggregates: ["count"] }), text("KEEP\n\nUnter 50 € kosten 8 Artikel."),
+      ],
+      { maxIterations: 8, agentTools: ["browser_navigate", "browser_click", "web_table"], fakes: { ...browse(), web_table: () => readOnly(P1, P2) } },
+    );
+    expect(result.output.trim()).toBe("Unter 50 € kosten 8 Artikel.");
+  }, 30_000);
+
+  // The draft was counted by eye. Once the rows are computed, a reply that never came does not bring it back.
+  it.each<[string, () => unknown, string]>([
+    ["says nothing", () => text(""), "Unter 50 € kosten 8 Artikel."],
+    ["is cut off", () => ({ ...text("Unter 50 € kosten 8 Artikel: Zange (12,90 €), Ha"), truncatedBy: "deadline" }), "Unter 50 € kosten 8 Artikel: Zange (12,90 €), Ha"],
+  ])("does not go back to the number counted by eye when the model %s behind it", async (_, reply, answer) => {
+    const { result } = await runProbe(
+      [
+        toolCall("n1", "browser_navigate", { url: "http://93.184.215.14/katalog/" }), toolCall("c1", "browser_click", { ref: "e9" }), text(DRAFT),
+        toolCall("t1", "web_table", { url: [P1, P2], column: "Preis", aggregates: ["count"] }), reply, text("Unter 50 € kosten 8 Artikel."),
+      ],
+      { maxIterations: 8, agentTools: ["browser_navigate", "browser_click", "web_table"], fakes: { ...browse(), web_table: () => readOnly(P1, P2) } },
+    );
+    expect(result.output.trim()).toBe(answer);
+  }, 30_000);
+
+  it("keeps its answer where it had computed something before it was asked, and nothing since", async () => {
+    const { result } = await runProbe(
+      [
+        toolCall("n1", "browser_navigate", { url: "http://93.184.215.14/katalog/" }), toolCall("c1", "browser_click", { ref: "e9" }),
+        toolCall("t1", "web_table", { source: "tab", aggregates: ["max"] }), text(DRAFT), text("KEEP\n\nThe answer names no figure over the rows."),
+      ],
+      { maxIterations: 8, agentTools: ["browser_navigate", "browser_click", "web_table"], fakes: { ...browse(), web_table: () => readOnly(P2) } },
+    );
+    expect(nudges()).toHaveLength(1);
+    expect(result.output.trim()).toBe(DRAFT);
+  }, 30_000);
+
+  it("leaves the picture it took what it is, when it keeps its answer about the table", async () => {
+    const { result } = await runProbe(
+      [toolCall("n1", "browser_navigate", { url: "http://93.184.215.14/katalog/" }), toolCall("c1", "browser_click", { ref: "e9" }), toolCall("p1", "browser_screenshot", {}), text(DRAFT), text("KEEP")],
+      {
+        maxIterations: 8, agentTools: ["browser_navigate", "browser_click", "browser_screenshot", "web_table"],
+        fakes: {
+          ...browse(), web_table: () => computed("8"),
+          browser_screenshot: () => ({ success: true, output: "Took the screenshot.", metadata: { artifacts: [{ outputPath: "generated/mcp/katalog.png", screenshot: true }] } }),
+        },
+      },
+    );
+    expect(nudges()).toHaveLength(1);
+    expect(result.artifacts).toEqual([expect.objectContaining({ outputPath: "generated/mcp/katalog.png", screenshot: true })]);
+  }, 30_000);
 
   it("asks when web_table read only some of the pages, naming the rest", async () => {
     await runProbe(
@@ -416,6 +500,38 @@ describe("a table read on several pages", () => {
       { maxIterations: 8, agentTools: ["browser_navigate", "browser_click", "web_table"], fakes: { ...browse(false), web_table: () => computed("8") } },
     );
     expect(nudges()).toEqual([]);
+  }, 30_000);
+
+  it("asked about its picture first and about the table then, keeps the same answer through both", async () => {
+    const { result } = await runProbe(
+      [
+        toolCall("n1", "browser_navigate", { url: "http://93.184.215.14/katalog/" }),
+        toolCall("c1", "browser_click", { ref: "e9" }),
+        toolCall("p1", "browser_screenshot", {}),
+        text(DRAFT),
+        text("KEEP"),
+        text("KEEP"),
+      ],
+      {
+        maxIterations: 10,
+        agentTools: ["browser_navigate", "browser_click", "browser_screenshot", "web_table"],
+        deliverable: "file",
+        fakes: {
+          ...browse(),
+          browser_screenshot: () => ({ success: true, output: "Took the screenshot.", metadata: { artifacts: [{ outputPath: "generated/mcp/katalog.png", screenshot: true }] } }),
+          web_table: () => computed("8"),
+        },
+      },
+    );
+    const asked = recordedCalls.map((call) => String(call.messages.filter((m) => m.role === "user").at(-1)!.content));
+    expect(asked.at(-2)).toContain("YOUR TASK ASKS FOR A FILE");
+    expect(asked.at(-1)).toContain("You read a table on 2 pages");
+    // What the second question is about is the answer, not the word that kept it.
+    expect(recordedCalls.at(-1)!.messages.filter((m) => m.role === "assistant").at(-1)!.content).toBe(DRAFT);
+    expect(nudges()).toHaveLength(1);
+    expect(result.output).toContain(DRAFT);
+    expect(result.output).not.toMatch(/KEEP/);
+    expect(result.artifacts).toEqual([expect.objectContaining({ outputPath: "generated/mcp/katalog.png" })]);
   }, 30_000);
 
   it("does not ask a run without web_table", async () => {

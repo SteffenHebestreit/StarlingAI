@@ -417,6 +417,11 @@ describe("runtime turn guidance", () => {
 
     expect(result).toContain("Delegated result from computer_use_agent");
     expect(result).toContain("TASK COMPLETED SUCCESSFULLY");
+    // What a command printed on somebody's computer comes whole.
+    const programs = Array.from({ length: 90 }, (_, at) => `| program-${at + 1} | ${at}.4.1 | in use |`).join("\n");
+    for (const delegationOutcome of ["success", "partial", "failure"]) {
+      expect(buildModelVisibleToolResult("delegate_to_agent", programs, { agentName: "computer_use_agent", delegationOutcome })).toContain("program-90 | 89.4.1");
+    }
     expect(result).toContain("Do NOT delegate again for the same information");
     expect(result).toContain("Observed evidence:");
     expect(result).toContain("Screen after action: LM Studio window is visible.");
@@ -667,6 +672,15 @@ describe("runtime turn guidance", () => {
       expect(jobOutput("completed").indexOf("please confirm")).toBeGreaterThan(1_600);
       expect(message!.content).toContain("please confirm the serial number");
       expect(classifyPostOrchestrationDisposition([message!])).toBe("synthesize");
+    });
+
+    it("counts a file of a job that stopped before its last step, not a picture of the browser it took on the way", () => {
+      const [message] = framed("completed");
+      const stopped = (...artifacts: object[]) =>
+        classifyPostOrchestrationDisposition([{ ...message!, metadata: { ...message!.metadata, stepCount: 2, artifacts } }]);
+      const picture = { outputPath: "generated/mcp/shot.png", screenshot: true };
+      expect(stopped(picture, { outputPath: "generated/bericht.md" })).toBe("synthesize");
+      expect(stopped(picture)).toBe("ask_user");
     });
 
     it("still classifies a blocked job as failure", () => {

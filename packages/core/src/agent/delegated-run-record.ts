@@ -21,7 +21,7 @@ export const PRODUCED_FILES_HEADER =
 export const TOOL_FAILURES_HEADER =
   "Tool calls that failed along the way (for you, not for the reply; the run went on after them, so they are not its outcome):";
 export const TOOL_DECLINES_HEADER =
-  "Tool calls the user declined (their choice, not a failure; nothing was done in them, so do not retry them):";
+  "Tool calls the user declined or nobody approved (no failure; nothing was done in them, so do not say it was, and do not retry them):";
 /**
  * How a partial run was stopped: the loop it was stuck in, the warden, or its iteration limit
  * (orchestration.loopAwareDelegation). Its line carries the looped call's arguments, which are the
@@ -47,6 +47,30 @@ const HEADERS = new Set([
   EXECUTIONS_HEADER,
   TOOL_FAILURES_UNRECOVERED_HEADER,
 ]);
+
+/**
+ * The same kind of fact in the run's own answer (agent/sub-agent.ts): asked for a file, it made none here, and does not say that
+ * the file stands elsewhere. In the text, because nested coordinators, fan-outs and plans read nothing else of a run. The person
+ * is told by whoever sent the run out: every text that goes to them as it stands loses the note first.
+ */
+const NO_FILE_NOTE = "(This run made no file in this workspace.)";
+
+export const carriesNoFileNote = (text: string): boolean => text.includes(NO_FILE_NOTE);
+
+/** The answer with the note at its end, within the answer's own tag: what stands behind that is not read. */
+export function withNoFileNote(answer: string): string {
+  if (carriesNoFileNote(answer)) return answer;
+  return answer.trim().replace(/\s*(<\/final_answer>)?$/i, (_match, close: string | undefined) => `\n\n${NO_FILE_NOTE}${close ?? ""}`);
+}
+
+/** And above an answer the run had given before its last steps, where that is all there is to hand on (sub-agent-interruption.ts). */
+export const ANSWERED_BEFORE = "This is the answer it had given before its last steps. None came after them, so what they found or changed is not in it:";
+
+/** A run's text without what the runtime wrote into it for whoever sent the run out. */
+export function withoutRunNotes(text: string): string {
+  const own = text.replace(/\s*\(This run made no file in this workspace\.\)/g, "").replaceAll(ANSWERED_BEFORE, "");
+  return own === text ? text : own.trim();
+}
 
 /** The frame as it read before the block was added: each header and the "- " lines under it go. */
 export function stripDelegatedRunRecord(text: string): string {
@@ -142,16 +166,20 @@ export function readMaskedRuns(value: unknown): MaskedDelegatedRun[] {
  * specialistExecutions, maskedRuns); a run's own masked runs are passed on as they are. Nothing is
  * handed back when no run carried a record, so a fan-out that ran no code stays as it was. The sum does
  * not say whose code ran, so `calculatorRan` says that a calculation of the calculator is among it.
+ * `workedElsewhere` is handed on beside them: one of the runs did something on another machine that this
+ * workspace does not show (agent/sub-agent.ts SubAgentRunResult.workedElsewhere).
  */
 export function createFanOutExecutionRecords(): {
   add(metadata: Record<string, unknown> | undefined, agentName?: string): DelegatedExecutionRecord | null;
-  metadata(): { specialistExecutions?: DelegatedExecutionRecord; maskedRuns?: MaskedDelegatedRun[]; calculatorRan?: true };
+  metadata(): { specialistExecutions?: DelegatedExecutionRecord; maskedRuns?: MaskedDelegatedRun[]; calculatorRan?: true; workedElsewhere?: true };
 } {
   let total: DelegatedExecutionRecord | null = null;
   const maskedRuns: MaskedDelegatedRun[] = [];
   let calculatorRan = false;
+  let workedElsewhere = false;
   return {
     add(metadata, agentName) {
+      if (metadata?.["workedElsewhere"] === true) workedElsewhere = true;
       const executed = readExecutionRecord(metadata?.["specialistExecutions"]);
       if (!executed) return null;
       const named = metadata?.["agentName"];
@@ -182,6 +210,7 @@ export function createFanOutExecutionRecords(): {
         ...(total ? { specialistExecutions: { ...total } } : {}),
         ...(maskedRuns.length > 0 ? { maskedRuns: [...maskedRuns] } : {}),
         ...(calculatorRan ? { calculatorRan: true as const } : {}),
+        ...(workedElsewhere ? { workedElsewhere: true as const } : {}),
       };
     },
   };

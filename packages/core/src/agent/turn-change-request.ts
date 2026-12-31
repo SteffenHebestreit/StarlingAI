@@ -1,6 +1,6 @@
 /**
- * Whether the orchestrator's current turn asked for a file to be created or changed, and whether
- * one has been produced in it so far.
+ * Whether the orchestrator's current turn asked for a file to be created or changed, whether one has
+ * been produced in it so far, and whether an agent of it worked on another machine, where none shows.
  *
  * Read from the session's history: the message that opened the turn (classifyDeliverableIntent)
  * and the artifacts this turn's tool results recorded (extractArtifactsFromMetadata). Only the
@@ -10,15 +10,26 @@
  */
 import { rootSessionOf } from "./session-ids.js";
 import { getSession } from "./session.js";
-import { currentTurnStartIndex } from "./turn-boundary.js";
+import { currentTurnStartIndex, type TurnBoundaryMessage } from "./turn-boundary.js";
 import { classifyDeliverableIntent } from "./deliverable-intent.js";
-import { extractArtifactsFromMetadata } from "./artifact-metadata.js";
+import { extractArtifactsFromMetadata, isScreenshot } from "./artifact-metadata.js";
 
 export interface TurnChangeState {
   /** The turn's opening message asks for a file to be created or changed. */
   wantsChange: boolean;
   /** A tool result in this turn recorded a produced file. */
   produced: boolean;
+  /** See turnWorkedElsewhere. */
+  workedElsewhere: boolean;
+}
+
+/**
+ * An agent of the current turn did something on another machine that can have made or changed a file there: said by the
+ * tool results that brought its run back (agent/sub-agent.ts SubAgentRunResult.workedElsewhere).
+ */
+export function turnWorkedElsewhere(history: readonly TurnBoundaryMessage[]): boolean {
+  return history.slice(currentTurnStartIndex(history) + 1)
+    .some((message) => message.role === "tool" && message.metadata?.["workedElsewhere"] === true);
 }
 
 export function orchestratorTurnChangeState(sessionId: string): TurnChangeState | null {
@@ -35,5 +46,9 @@ export function orchestratorTurnChangeState(sessionId: string): TurnChangeState 
       extractArtifactsFromMetadata(message.metadata, produced, seen);
     }
   }
-  return { wantsChange: classifyDeliverableIntent(opening).wantsArtifactMutation, produced: produced.length > 0 };
+  return {
+    wantsChange: classifyDeliverableIntent(opening).wantsArtifactMutation,
+    produced: produced.some((artifact) => !isScreenshot(artifact)),
+    workedElsewhere: turnWorkedElsewhere(history),
+  };
 }

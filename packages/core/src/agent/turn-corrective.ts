@@ -11,7 +11,7 @@
 
 import { join } from "node:path";
 import { logAudit } from "../audit/logger.js";
-import { effectiveOrchestration } from "../runtime/effort-context.js";
+import { effectiveMaxDelegatedResultChars, effectiveOrchestration } from "../runtime/effort-context.js";
 import { executeTool, type ToolContext } from "../tools/registry.js";
 import { executeVisibleTool, type ToolStepSink } from "./visible-tool.js";
 import type { ChatProvider, LLMMessage } from "../providers/lmstudio.js";
@@ -28,6 +28,7 @@ import { stripLeadingReasoningPreamble, looksLikeTruncatedCodeDeliverable } from
 import { looksLikeDegenerateRepetition } from "./text-dedup.js";
 import { besideStage, inPlaceOfAnswer, shortestAnswer } from "./stage.js";
 import { EVIDENCE_SECTION_RE } from "./interrupted-delegation-evidence.js";
+import { withoutRunNotes } from "./delegated-run-record.js";
 import { stripDelegateRelayFrame } from "./runtime-evidence-dump.js";
 import { writeCaption } from "./evidence-recovery.js";
 import { IN_REPLY_LANGUAGE, localizedFixedText } from "./reply-language.js";
@@ -401,7 +402,9 @@ export const runCorrectiveReroute = async (
     });
     session.addMessage({
       role: "tool",
-      content: (rerouteResult.success ? rerouteResult.output : (rerouteResult.error?.trim() ? `Error: ${rerouteResult.error}` : rerouteResult.output)).slice(0, 4_000),
+      // As much as of any other delegation: its text can be the answer, which is then checked against this.
+      content: (rerouteResult.success ? rerouteResult.output : (rerouteResult.error?.trim() ? `Error: ${rerouteResult.error}` : rerouteResult.output))
+        .slice(0, effectiveMaxDelegatedResultChars()),
       tool_call_id: rerouteCallId,
       metadata: rerouteResult.metadata,
     });
@@ -410,7 +413,7 @@ export const runCorrectiveReroute = async (
     if (/TASK FAILED|PARTIAL PROGRESS|TASK COMPLETED \(PARTIAL/i.test(rerouteOutput)) return null;
     // The answer, not the frame delegate_to_agent puts around it for the orchestrator: shipped with
     // its "[agent]:" label, the runtime's raw-dump guard replaced the specialist's answer.
-    const answer = stripDelegateRelayFrame(rerouteOutput);
+    const answer = withoutRunNotes(stripDelegateRelayFrame(rerouteOutput));
     const evidenceMatch = EVIDENCE_SECTION_RE.exec(answer);
     const body = stripLeadingReasoningPreamble(
       (evidenceMatch ? answer.slice(evidenceMatch.index + evidenceMatch[0].length) : answer).trim(),

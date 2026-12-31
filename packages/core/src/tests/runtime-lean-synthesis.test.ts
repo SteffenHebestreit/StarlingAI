@@ -75,6 +75,19 @@ describe("buildSynthesisRequiredDirective", () => {
     expect(d.toLowerCase()).not.toContain("copy the exact names");
   });
 
+  // Told only that "the file" does not exist yet, the next agent wrote over one that was fetched, or made the one the person had declined.
+  it("has the file made that the evidence was wanted for, and says which ones stand there or were declined", () => {
+    const plain = buildSynthesisRequiredDirective({});
+    const alone = buildSynthesisRequiredDirective({ fileToBeMade: { there: [], declined: [] } });
+    expect(alone.startsWith(`${plain} One exception: the file the request asks for does not exist yet.`)).toBe(true);
+    expect(alone.endsWith("with ONE delegate_to_agent call to content_writer that carries the content above, and then answer.")).toBe(true);
+    const beside = alone.replace("the file the request asks for", "a file the request asks for");
+    expect(buildSynthesisRequiredDirective({ fileToBeMade: { there: ["exports/june.csv", "plan.md"], declined: [] } }))
+      .toBe(`${beside} exports/june.csv is there already: leave it as it is. plan.md is there already: leave it as it is.`);
+    expect(buildSynthesisRequiredDirective({ fileToBeMade: { there: [], declined: ["exports/june.csv"] } }))
+      .toBe(`${beside} exports/june.csv was not approved: do not have that one made.`);
+  });
+
   it("partial-evidence path: an HONESTY directive that forbids asserting unverified specifics", () => {
     const d = buildSynthesisRequiredDirective({ partialEvidence: true });
     expect(d).toContain("did NOT complete");

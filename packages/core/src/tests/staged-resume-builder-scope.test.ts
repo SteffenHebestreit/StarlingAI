@@ -95,7 +95,8 @@ async function run(params: {
     return { content: "Done.", tool_calls: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, finishReason: "stop" };
   });
   const subAgent = await import("../agent/sub-agent.js");
-  for (const w of params.writers ?? []) subAgent.noteArtifactWriter(params.parentSessionId, join(params.workspace, w.file), w.agent);
+  const { noteArtifactWriter } = await import("../agent/artifact-writers.js");
+  for (const w of params.writers ?? []) noteArtifactWriter(params.parentSessionId, join(params.workspace, w.file), w.agent);
   await subAgent.runSubAgentWithStats({
     agentName: params.agent,
     task: RESEARCH_TASK,
@@ -194,10 +195,11 @@ describe("resume evidence belongs to the runs that build the artifact", () => {
       return { content: "Done.", tool_calls: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, finishReason: "stop" };
     });
     const subAgent = await import("../agent/sub-agent.js");
+    const { artifactLastWriter } = await import("../agent/artifact-writers.js");
     await subAgent.runSubAgentWithStats({ agentName: "content_writer", task: "Build the deck.", parentSessionId: builderParent, workspacePath: workspace });
     const index = join(workspace, "generated", "presentation", "index.html");
     expect(deckCalls, "the builder never called generate_presentation").toBe(1);
-    expect(subAgent.artifactLastWriter(conversation, index)).toBe("content_writer");
+    expect(artifactLastWriter(conversation, index)).toBe("content_writer");
 
     writeFileSync(index, BROKEN_PAGE, "utf8");
     logAuditMock.mockReset();
@@ -284,14 +286,48 @@ describe("resume evidence belongs to the runs that build the artifact", () => {
         : { content: "Done.", tool_calls: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, finishReason: "stop" };
     });
     const subAgent = await import("../agent/sub-agent.js");
+    const { artifactLastWriter } = await import("../agent/artifact-writers.js");
     await subAgent.runSubAgentWithStats({ agentName: "researcher", task: "Write your findings to Findings.md.", parentSessionId: "parent-writes", workspacePath: workspace });
     // write_file roots the file under generated/; the record is keyed by that resolved path,
     // which is the path the resume scanners walk (and, on Windows, case-insensitively).
-    expect(subAgent.artifactLastWriter("parent-writes", join(workspace, "generated", "Findings.md"))).toBe("researcher");
+    expect(artifactLastWriter("parent-writes", join(workspace, "generated", "Findings.md"))).toBe("researcher");
     if (process.platform === "win32") {
-      expect(subAgent.artifactLastWriter("parent-writes", join(workspace, "generated", "findings.md"))).toBe("researcher");
+      expect(artifactLastWriter("parent-writes", join(workspace, "generated", "findings.md"))).toBe("researcher");
     }
-    expect(subAgent.artifactLastWriter("another-conversation", join(workspace, "generated", "Findings.md"))).toBeUndefined();
+    expect(artifactLastWriter("another-conversation", join(workspace, "generated", "Findings.md"))).toBeUndefined();
+  }, 60_000);
+
+  // ssh_download puts a file where it is told and reports that place. On record under generated/, where it never was, the
+  // file was found by nobody who looked for it.
+  it("records a file a call saved where it lies, for the whole conversation", async () => {
+    workspace = mkdtempSync(join(tmpdir(), "sai-resume-scope-"));
+    const configPath = join(workspace, "starlingai.json");
+    writeFileSync(configPath, JSON.stringify({
+      workspacePath: workspace,
+      subAgents: { ops_triage: { description: "o", systemPrompt: "You do your job.", tools: ["ssh_download", "write_file"], maxIterations: 10, turnTimeoutMs: 60_000 } },
+    }), "utf8");
+    process.env["SAI_CONFIG_PATH"] = configPath;
+    vi.resetModules();
+    (await import("../config/loader.js")).resetConfigForTests();
+    await import("../tools/register-builtins.js");
+    const { registerTool } = await import("../tools/registry.js");
+    registerTool({ name: "ssh_download", description: "d", parameters: { type: "object", properties: {} }, execute: async () => ({ success: true, output: "Downloaded", metadata: { savedPath: "exports/June list.csv" } }) });
+    const step = (name: string, args: Record<string, unknown>) => ({ content: "", tool_calls: [{ id: name, name, arguments: args }], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, finishReason: "tool_calls" });
+    const steps = [step("ssh_download", { sourcePath: "/srv/june.csv" }), step("write_file", { path: "notes.md", content: "12 rows" })];
+    completeMock.mockImplementation(() => steps.shift() ?? { content: "Done.", tool_calls: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, finishReason: "stop" });
+    const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
+    const { artifactLastWriter, filesWrittenIn, noteArtifactWriter } = await import("../agent/artifact-writers.js");
+    await runSubAgentWithStats({ agentName: "ops_triage", task: "Fetch the list of June.", parentSessionId: "sub:parent-saves:helper:1", workspacePath: workspace, approvalCallback: async () => true });
+    expect(artifactLastWriter("parent-saves", join(workspace, "exports", "June list.csv"))).toBe("ops_triage");
+
+    noteArtifactWriter("parent-saves", join(workspace, "..", "elsewhere.csv"), "ops_triage");
+    noteArtifactWriter("parent-saves", process.platform === "win32" ? "Q:\\elsewhere.csv" : "/elsewhere.csv", "ops_triage");
+    noteArtifactWriter("parent-saves", workspace, "ops_triage");
+    // On Windows, where a file is the same in any letters, they are on record in small ones.
+    const named = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
+    expect(filesWrittenIn("workflow:parent-saves:scene:1", workspace)).toEqual([named("exports/June list.csv"), "generated/notes.md"]);
+    expect(filesWrittenIn("another-conversation", workspace)).toEqual([]);
+    expect(filesWrittenIn("parent-saves", undefined)).toEqual([]);
   }, 60_000);
 });
 
@@ -331,7 +367,7 @@ describe("M0: sub_agent_head names the head a run sends", () => {
 
 describe("artifactLastWriter — the most recent write that covered the file", () => {
   it("a directory record covers the files under it, and the later of a file and a directory record wins", async () => {
-    const { noteArtifactWriter, artifactLastWriter } = await import("../agent/sub-agent.js");
+    const { noteArtifactWriter, artifactLastWriter } = await import("../agent/artifact-writers.js");
     const ws = join(tmpdir(), "sai-writer-order");
     const dirPath = join(ws, "generated", "presentation");
     const index = join(dirPath, "index.html");

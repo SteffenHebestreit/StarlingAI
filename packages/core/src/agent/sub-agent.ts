@@ -19,7 +19,8 @@ import { FINDING_RELEVANT, GOAL_MET, RUN_DRIFTING } from "../decisions/points.js
 import fs from "node:fs";
 // Named import: two local `path` bindings already exist in this module, and an
 // unqualified `path` default import would shadow-warn against them.
-import { resolve as resolvePath, sep as pathSep } from "node:path";
+import { resolve as resolvePath } from "node:path";
+import { artifactConversationOf, artifactLastWriter, filesWrittenIn, noteArtifactWriter } from "./artifact-writers.js";
 import { createHash } from "node:crypto";
 import type { LLMMessage, LLMResponse, LLMToolDef, ChatProvider, CompletionCallOptions } from "../providers/lmstudio.js";
 import { DeadlineAbort, estimatePromptTokensForRequest } from "../providers/lmstudio.js";
@@ -35,7 +36,7 @@ import { turnSteeringManager } from "./turn-steering.js";
 import { CALLER_NOTE_PREFIX, abandonPausedFanOuts, type CallerNotes } from "./steering-checkpoint.js";
 import { nextRunStamp, rootSessionOf } from "./session-ids.js";
 import { STEERING_PREFIX } from "./turn-boundary.js";
-import { failedWriteTarget } from "./unwritten-file-claims.js";
+import { declinedTheFile, failedWriteTarget } from "./unwritten-file-claims.js";
 import { createConcurrencyGate } from "../runtime/concurrency-gate.js";
 import { currentEffortProfile, effectiveOrchestration, effectiveSubAgentTurnSloMs } from "../runtime/effort-context.js";
 import { getToolsAsLLMDefs, executeTool, isAutoApprovingCallback, normalizeToolCall, toolCallIdentity, type ApprovalCallback, type ToolContext, type SwarmState, type ToolResult } from "../tools/registry.js";
@@ -82,6 +83,7 @@ import {
   unbackedFiguresMasked,
   type DelegatedExecutionRecord,
   type MaskedDelegatedRun,
+  withNoFileNote,
 } from "./delegated-run-record.js";
 import { scanOutput } from "../guardrails/output.js";
 import {
@@ -158,7 +160,10 @@ import { claimAgentMessages, readAllFacts, type AgentMessageClaim } from "../swa
 import { recordRunFile } from "../swarm/run-writes.js";
 import { sanitizeTranscriptContent } from "./sanitize-response.js";
 import { failedCallText, truncateToolResult, extractKeyFacts, extractedFindingIsLowValue, readableBrowserAnswer, stripEditorialNotes } from "../tools/result-shaping.js";
-import { inferCompletedRunOutcome, OTHER_MACHINE_WRITING_TOOLS, parseFinalAnswerTag, type DelegationDeliverable } from "../tools/delegation-artifact-classification.js";
+import { ARTIFACT_PRODUCING_TOOLS, claimsWrittenFile, inferCompletedRunOutcome, OTHER_MACHINE_WRITING_TOOLS, parseFinalAnswerTag, type DelegationDeliverable } from "../tools/delegation-artifact-classification.js";
+import { afterQuestion, fileName, fileQuestion, keepsDraft, picturesHandedOver, type AskedAbout } from "./answer-question.js";
+import { isScreenshot } from "./artifact-metadata.js";
+import { namesFileWrittenSince } from "./artifact-path-repair.js";
 import { coerceJsonArrayArg } from "../tools/json-arg-coercion.js";
 import { linkedInsteadOfSsh } from "../tools/linked-computers.js";
 import { clearWebTableSessionState } from "../tools/web-table-budget.js";
@@ -200,7 +205,7 @@ import {
 } from "./sub-agent-prompt-guidance.js";
 import { answerStaleAfterFileChange, toolOfCacheKey, UNREPORTED_FILE_CHANGE_TOOLS } from "./unreported-file-changes.js";
 import { askedFor, countedByAnswer, LIVE_SERVICE_READS, newLookAfter, RETRIED_SERVICE_CALLS, whateverTheLimit } from "./live-service-reads.js";
-import { containedWorkspaceRealPath, generatedZoneRel, resolveWorkspaceWritePath } from "../tools/workspace-path.js";
+import { containedWorkspaceRealPath, generatedZoneRel, resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "../tools/workspace-path.js";
 import { buildArtifactTextPreview } from "../tools/artifact-preview.js";
 import { checkBuiltPage } from "../tools/page-check.js";
 import { mergeAgentModelOverride, applyEffortModelOverlay, applyStreamCapOverlay } from "./sub-agent-model-config.js";
@@ -2005,78 +2010,6 @@ export interface ArtifactScanScope {
 }
 
 /**
- * WHO WROTE AN ARTIFACT LAST, per conversation: the provenance ownsResumeEvidence reads.
- *
- * Recorded where the sub-agent loop already notices a successful file mutation, keyed by the
- * conversation's ROOT session (a coordinator's specialists, a scene's and the orchestrator's
- * share one zone: artifactConversationOf) and the resolved absolute path the write reported — a file, or for a directory emitter
- * its output directory (artifactLastWriter reads both) — the same paths the resume scanners walk. Bounded
- * like sessionArtifactEpochMs; an evicted or never-recorded file simply has no writer, which
- * ownsResumeEvidence treats as everybody's (the behaviour before this existed).
- */
-const artifactLastWriters = new Map<string, Map<string, string>>();
-const MAX_TRACKED_WRITER_CONVERSATIONS = 512;
-const MAX_TRACKED_WRITERS_PER_CONVERSATION = 256;
-
-/**
- * The conversation a run belongs to, for the writer record: through `sub:` AND `workflow:`
- * nesting (tools/workflow-catalog.ts names a scene's session workflow:<parent>:<scene>:<uuid>),
- * the rule agent/session-ids.ts owningChatSessionId and latency-attribution.ts rootSessionId use.
- * deriveRootSessionId stops at a workflow — right for the shared facts it scopes, wrong here: in
- * c297c5ea the deck was built inside the sourced_presentation scene and the researcher of
- * 1581bae5 ran under mission_coordinator, so their records sat in two maps and it saw no writer.
- */
-function artifactConversationOf(sessionId: string): string {
-  return rootSessionOf(sessionId, ["sub:", "workflow:"]);
-}
-
-function artifactPathKey(absPath: string): string {
-  const resolved = resolvePath(absPath);
-  // NTFS is case-insensitive: the model's "Deck.html" and the scanner's "deck.html" are one file.
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-
-export function noteArtifactWriter(conversationId: string, absPath: string, agentName: string): void {
-  let writers = artifactLastWriters.get(conversationId);
-  if (!writers) {
-    if (artifactLastWriters.size >= MAX_TRACKED_WRITER_CONVERSATIONS) {
-      const oldest = artifactLastWriters.keys().next();
-      if (!oldest.done) artifactLastWriters.delete(oldest.value);
-    }
-    writers = new Map();
-    artifactLastWriters.set(conversationId, writers);
-  }
-  const key = artifactPathKey(absPath);
-  // Re-inserted so the map's order is recency, and the oldest entry is the one evicted.
-  writers.delete(key);
-  if (writers.size >= MAX_TRACKED_WRITERS_PER_CONVERSATION) {
-    const oldest = writers.keys().next();
-    if (!oldest.done) writers.delete(oldest.value);
-  }
-  writers.set(key, agentName);
-}
-
-/**
- * The agent whose write last COVERED this file: a record of the file itself, or of a directory it
- * sits in. The directory case is not an edge: generate_presentation and generate_website report
- * their output DIRECTORY as outputPath, so their pages are only ever recorded that way — and in
- * c297c5ea the page the researcher was sent to fix (the deck's index.html) was generate_presentation's
- * and never edit_file'd by content_writer. Keyed by the exact file alone, it had no writer and
- * stayed everybody's, so the scoping would not have kept the researcher off it. The map is in
- * recency order, so the last covering entry is the most recent write.
- */
-export function artifactLastWriter(conversationId: string, absPath: string): string | undefined {
-  const writers = artifactLastWriters.get(conversationId);
-  if (!writers) return undefined;
-  const key = artifactPathKey(absPath);
-  let writer: string | undefined;
-  for (const [recorded, agentName] of writers) {
-    if (key === recorded || key.startsWith(recorded.endsWith(pathSep) ? recorded : `${recorded}${pathSep}`)) writer = agentName;
-  }
-  return writer;
-}
-
-/**
  * When did this conversation start caring about the artifact zone?
  *
  * Resume is legitimately about an EARLIER TURN — "finish the game you started" is the case the
@@ -2377,6 +2310,9 @@ function drivenStepResponse(step: DrivenStep): LLMResponse {
     finishReason: "tool_calls",
   };
 }
+
+/** In place of a reply that did not come: the call failed, or there was no time left for it. */
+const SAID_NOTHING: LLMResponse = { content: null, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" };
 
 /**
  * Tools that observe or mutate LIVE, changing state — a browser page, a remote desktop, or the
@@ -3048,8 +2984,8 @@ export interface SubAgentToolFailure {
   /** The workspace file the call meant to write (its output_file, or a write tool's path): an
    *  answer that names it as saved names a file that was never written (failedWriteTarget). */
   target?: string;
-  /** The call did nothing because the person said no (a Skip): listed as their choice, not as a
-   *  failure. Set from the result's own flag (isDeclinedByUser), never from its text. */
+  /** The call did nothing because the person said no to it (a Skip, a declined approval) or nobody
+   *  approved it: listed as that, not as a failure of the work. */
   declinedByUser?: true;
   /** The call came back before it did anything (`heldBack` in the result's metadata): the tool asked
    *  the agent, as generate_video does about its tier, or the person wants it differently (then
@@ -3130,6 +3066,11 @@ export interface SubAgentRunResult {
    *  first MAX_SAVED_FILES. Files the run wrote all the same: a delegation's verdict counts them
    *  (tools/delegation-artifact-classification.ts DelegationRunSignals.savedFiles). */
   savedFiles?: string[];
+  /** Present only when a call of the run, or of a run it delegated to, did something elsewhere that can have made or
+   *  changed a file there (OTHER_MACHINE_WRITING_TOOLS; not one that failed or that the person refused). Such a file never
+   *  shows here, so its absence proves nothing: the run itself is asked (agent/answer-question.ts), and the turn asks
+   *  once more before it builds the file or denies that one was saved (agent/work-elsewhere.ts). */
+  workedElsewhere?: true;
   /** QPR-004: the turn's quality scorecard when the transport surfaces one
    *  (gateway-routed eval runs capture the turn_scorecard audit event). */
   qualityScorecard?: import("./turn-scorecard.js").TurnQualityScorecard;
@@ -4506,6 +4447,9 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // re-emitting rather than advancing.
     const assistantOutputSigs = new Set<string>();
     const artifacts: Record<string, unknown>[] = [];
+    // What the run saw of its browser (artifact-metadata.ts isScreenshot): handed back beside its files, and no answer to
+    // whether it made one.
+    const screenshots: Record<string, unknown>[] = [];
     const artifactKeys = new Set<string>();
     // Every tool call that ran and failed, in call order, including ones the run later recovered
     // from: the final text rarely mentions those, and a recovery onto a different path is exactly
@@ -4799,18 +4743,23 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // What the last scaffold built masked: a later one replaces it as the run's account.
     let scaffoldUnobservedFigures = 0;
     /**
-     * The interrupted-run scaffold (buildInterruptedSubAgentOutput), with its evidence lines masked
+     * The interrupted-run scaffold (buildInterruptedSubAgentOutput), with the answer the run had finished
+     * before its last steps, if any, and its evidence lines masked
      * for the run's own claims while none of its executions has completed with output, and the
      * masked figures counted in its record, so the parent's frame and the turn's directive say so.
      * The runtime's own lines (files on disk, byte counts) are never touched.
      */
-    const buildScaffold = (scaffold: Omit<Parameters<typeof buildInterruptedSubAgentOutput>[0], "pageTextTool">): string => {
+    const buildScaffold = (scaffold: Omit<Parameters<typeof buildInterruptedSubAgentOutput>[0], "pageTextTool" | "answeredBefore">): string => {
       const params = { ...scaffold, pageTextTool: isWebReachingToolName };
-      if (!tracksFigures || !noExecutionCompleted(executionRecord)) return buildInterruptedSubAgentOutput(params);
+      const draft = draftLeftBehind();
+      const withDraft = (answer: string) => (answer ? { answeredBefore: draftAsSent(answer) } : {});
+      if (!tracksFigures || !noExecutionCompleted(executionRecord)) return buildInterruptedSubAgentOutput({ ...params, ...withDraft(draft) });
       const unreceived = unreceivedOwnClaims(true);
-      let masked = 0;
+      const checked = maskUnobservedFigures(draft, observedFigureKeys, [...quotedCodeSpans(draft), ...writtenFileNameSpans(draft), ...(ledger?.accountedSpans(draft) ?? [])]);
+      let masked = checked.masked;
       const output = buildInterruptedSubAgentOutput({
         ...params,
+        ...withDraft(checked.text),
         maskEvidence: (line) => {
           const result = maskFiguresByKey(line, unreceived, writtenFileNameSpans(line));
           masked += result.masked;
@@ -4839,6 +4788,18 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     const mutatedWorkspacePaths = new Set<string>();
     // The subset saved by calls that report `savedPath` (SubAgentRunResult.savedFiles).
     const savedFiles = new Set<string>();
+    // See SubAgentRunResult.workedElsewhere.
+    let workedElsewhere = false;
+    /** One of those calls ended well, or nobody knows how it ended. */
+    let wentThroughThere = false;
+    const madeNoFile = (): boolean => artifacts.length === 0 && mutatedWorkspacePaths.size === 0;
+    const canMakeFiles = (): boolean => tools.some((tool) => ARTIFACT_PRODUCING_TOOLS.has(tool.name));
+    /** The person said no to a call of one of these tools, in this run or below it, or nobody approved it. */
+    const wasDeclined = (made: ReadonlySet<string>): boolean => toolFailures.some((failure) => failure.declinedByUser === true && made.has(failure.tool));
+    const fileWasDeclined = (): boolean => toolFailures.some(declinedTheFile);
+    // A call that can write a file here went through. What a command writes is an artifact only by its ending
+    // (tools/sandbox-produced-files.ts): of a .txt nothing is known here.
+    let commandMayHaveWritten = false;
     const toolNames: string[] = [];
     const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     // Track last tool call signature per tool name for consecutive-duplicate detection
@@ -4925,7 +4886,54 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     const tablePagesSeen = new Set<string>();
     // The pages a web_table call read (its urls and finalUrls, comparablePageUrl form).
     const tablePagesComputed = new Set<string>();
-    let tableComputeDraft: string | null = null;
+    let tableComputeAsked = false;
+    // The question the run was asked about its answer last, until it answers again (agent/answer-question.ts).
+    let askedAbout: AskedAbout | null = null;
+    // It was asked about a file, and what it said: the file stands elsewhere, or is the picture it took.
+    let askedForFile = false;
+    let fileStands = false;
+    /** The run was asked about an answer it had finished, and nothing has changed since: any end it comes to is that answer. */
+    const draftStands = (): boolean => askedAbout !== null && !askedAbout.workedOn && !askedAbout.done();
+    /** The run's words as they go out: where it was asked about its answer, that one or its reply. */
+    const answerAfterQuestion = ({ content, truncatedBy }: LLMResponse): string | null => {
+      if (askedAbout === null) return content;
+      const asked: AskedAbout = askedAbout;
+      const said = stripHallucinatedToolTags(content ?? "");
+      // Half an answer, cut by the deadline or a lost connection, does not replace a whole one.
+      const cut = (truncatedBy === "deadline" || truncatedBy === "transport") && !keepsDraft(said, asked.draft);
+      // One that is out of date does not come back: "could not be written" went out behind the call that wrote it. What the run
+      // did since stands in its history, and an answer is written from that as for any run that ends without one. The question
+      // stays open for it: asked once more, the run can give the word as well.
+      if (!draftStands() && (cut || said.trim() === "")) return content;
+      askedAbout = null;
+      const { answer, kept } = afterQuestion(asked, cut ? "" : said);
+      if (asked.about === "file") {
+        fileStands = kept && workedElsewhere;
+        // A picture that was wanted is a file like any other from here on.
+        for (const picture of picturesHandedOver(answer, screenshots, kept)) {
+          const { screenshot: _mark, ...file } = picture;
+          screenshots.splice(screenshots.indexOf(picture), 1);
+          artifacts.push(file);
+        }
+      }
+      return answer;
+    };
+    /**
+     * The answer the run had finished before its last steps, when it ends without another one. Every look at a server counts as a
+     * step, and with the silence behind one a whole report was thrown away. A person who stops the run asks for nothing more.
+     */
+    const draftLeftBehind = (): string =>
+      // Once the table is computed, the number the run had counted by eye does not come back: the computed one stands in its history.
+      (askedAbout === null || opts.signal?.aborted || (askedAbout.about === "table" && askedAbout.done()) ? "" : finalAnswerText(askedAbout.draft));
+    /** What a run that was cut off counts as. An answer it had finished is something to show, also when every command of it failed. */
+    const cutOffOutcome = (): SubAgentOutcome => (draftLeftBehind()
+      ? "partial"
+      : classifyInterruptedOutcome({ successfulToolCount, artifacts, swarmState: toolContext.swarmState }));
+    /** That answer as any other goes out: without a secret, and with the fact about its file. */
+    const draftAsSent = (draft: string): string => {
+      const scan = scanOutput(draft);
+      return withFileFact(!scan.safe && scan.redacted ? scan.redacted : draft);
+    };
     // The figure keys of the values web_table computed in this run (its counts, sums and averages,
     // never a min or a max, at most 32), handed up as computedAggregateKeys: an aggregate over an
     // 18-row listing is short by construction, and the
@@ -5228,13 +5236,31 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       }
       return runs.length > 0 ? runs : undefined;
     };
+    /**
+     * An answer of the run, with the fact that it made no file here where one was asked for and it did not say that the file stands
+     * elsewhere: no tool name shows it, so nobody after the run could tell. Asked or not: the last pass, the deadline and a run
+     * without a step to spare leave no room for the question. Nor is a run asked whose write the person declined; that it says
+     * "saved" all the same is no failure of the delegation, which would send the next specialist to the person with the same
+     * request: the truth stands beside it. What the runtime itself says of a run that gave no answer
+     * ("Sub-agent 'x' timed out …") stays as it is: with the note under it, it would read as something the run had found.
+     * So does an answer that names a file an agent under this one has written: its calls are not on record here. The picture the run
+     * took of its browser is no such file: beside it, "the report has been saved as report.md" went out as true.
+     */
+    const withFileFact = (answer: string): string => {
+      const wasToMakeOne = askedForFile || (opts.deliverable === "file" && workedElsewhere && canMakeFiles())
+        || ((fileWasDeclined() || wasDeclined(ARTIFACT_PRODUCING_TOOLS)) && (opts.deliverable === "file" || claimsWrittenFile(answer)));
+      return wasToMakeOne && !fileStands && madeNoFile() && !commandMayHaveWritten && !answer.startsWith("Sub-agent ")
+        && !namesFileWrittenSince(effectiveWorkspacePath, runStartedAt, screenshots.map(fileName), filesWrittenIn(subSessionId, effectiveWorkspacePath))(answer) ? withNoFileNote(answer) : answer;
+    };
     const withArtifacts = (result: { output: string; stats: SubAgentExecutionStats }): SubAgentRunResult => {
       const executions = executionsToReport();
       const maskedRuns = maskedRunsToReport();
+      const files = [...artifacts, ...screenshots];
       return {
         ...result,
-        ...(artifacts.length > 0
-          ? { artifacts: artifacts.map((artifact) => refreshWorkspaceArtifactSnapshot(artifact, opts.workspacePath)) }
+        output: withFileFact(result.output),
+        ...(files.length > 0
+          ? { artifacts: files.map((artifact) => refreshWorkspaceArtifactSnapshot(artifact, opts.workspacePath)) }
           : {}),
         ...(toolFailures.length > 0 ? { toolFailures: failuresToHandBack(toolFailures) } : {}),
         ...(loopEnforced ? { loopEnforced: { ...loopEnforced } } : {}),
@@ -5244,6 +5270,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         ...(computedAggregateKeys.size > 0 ? { computedAggregateKeys: [...computedAggregateKeys] } : {}),
         ...(viewedTabPages.size > 0 ? { viewedTabPages: [...viewedTabPages] } : {}),
         ...(savedFiles.size > 0 ? { savedFiles: [...savedFiles] } : {}),
+        ...(workedElsewhere ? { workedElsewhere: true as const } : {}),
       };
     };
 
@@ -5498,8 +5525,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // buys nothing here (824 s across five such calls, ~20 % of it answer). With a
         // synthesis TIER configured this moves the rescue onto the tier model too — the
         // trade runSynthesisCompletion's construction already accepts.
-        const rescueResponse = await completeWithoutTools(
-          synthProvider,
+        const rescueResponse = await runSynthesisCompletion(
           forcedAnswerMessages(
             "Your previous final answer contained only invalid tool-call markup and became empty after sanitization. " +
             "Tool calls are disabled for this reply. Produce your COMPLETE final answer now from the evidence already gathered in the conversation. " +
@@ -5536,12 +5562,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         return { result: rawResult, forcedOutcome: null };
       }
 
-      const interruptedOutcome = classifyInterruptedOutcome({
-        successfulToolCount,
-        artifacts,
-        swarmState: opts.swarmState,
-      });
-      if (interruptedOutcome !== "partial") {
+      if (cutOffOutcome() !== "partial") {
         return { result: rawResult, forcedOutcome: null };
       }
 
@@ -5648,9 +5669,12 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     };
     /** Run a forced-synthesis completion, preferring the streaming accumulator so
      *  it gets token-progress + the per-chunk inactivity abort (a hung synthesis
-     *  is exactly the failure we're guarding against). */
-    const runSynthesisCompletion = (msgs: LLMMessage[], sig?: AbortSignal, wireTools: LLMToolDef[] = tools) =>
-      completeWithoutTools(synthProvider, msgs, sig, wireTools);
+     *  is exactly the failure we're guarding against). What it says can be the reply to a question
+     *  that is still open (answerAfterQuestion). */
+    const runSynthesisCompletion = async (msgs: LLMMessage[], sig?: AbortSignal, wireTools: LLMToolDef[] = tools): Promise<LLMResponse> => {
+      const response = await completeWithoutTools(synthProvider, msgs, sig, wireTools);
+      return { ...response, content: answerAfterQuestion(response) };
+    };
     /** The wire list for a synthesis pass: the run's list when the prompt replays this run's
      *  head (warm prefix), `[]` when it is the facts-first 2-message prompt (nothing to warm —
      *  see completeWithoutTools). */
@@ -5889,6 +5913,15 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
     // page snapshots in conversation history but no final synthesis,
     // and the coordinator above sees only "Sub-agent timed out" with
     // none of the actually-collected data.
+    /** What is left of the run's time is needed for that: its next pass ends it, and no tool call goes out any more. */
+    const answerIsDue = (): boolean => {
+      if (!turnTimeoutMs || turnTimeoutMs < 60_000 || toolCount === 0 || longRunningGenerationManager.isUnbounded(subSessionId)) return false;
+      // Reserve the window before the deadline that is REAL, which is the one the liveness
+      // probe has been moving. Measuring against the original budget wraps up a run the
+      // supervisor has explicitly judged to be working.
+      const wallAt = effectiveDeadlineAt ?? (runStartedAt + turnTimeoutMs);
+      return Date.now() >= wallAt - resolveSynthesisReserveMs({ turnTimeoutMs, slowestModelCallMs });
+    };
     const attemptPreDeadlineSynthesis = async (budgetMs: number): Promise<SubAgentRunResult | null> => {
       if (toolCount === 0 || !history.some((message) => message.role === "tool") || opts.signal?.aborted) {
         return null;
@@ -6058,7 +6091,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         ].join("::");
         if (!artifactKeys.has(key)) {
           artifactKeys.add(key);
-          artifacts.push(artifact);
+          (isScreenshot(artifact) ? screenshots : artifacts).push(artifact);
         }
       }
 
@@ -6516,6 +6549,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // Unbounded grant suspends the soft deadline too — the operator asked
         // for the run to finish naturally.
         && !longRunningGenerationManager.isUnbounded(subSessionId)
+        && !draftStands()
       ) {
         const elapsed = Date.now() - runStartedAt;
         // I11.1: Bumped reservation to 33% (min 30s, max 75s). The previous
@@ -6545,11 +6579,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // cannot fit both research and one synthesis call inside its deadline has a deadline
         // problem, not a reserve problem.
         const reservedSynthesisMs = resolveSynthesisReserveMs({ turnTimeoutMs, slowestModelCallMs });
-        // Reserve the window before the deadline that is REAL, which is the one the liveness
-        // probe has been moving. Measuring against the original budget wraps up a run the
-        // supervisor has explicitly judged to be working.
-        const wallAt = effectiveDeadlineAt ?? (runStartedAt + turnTimeoutMs);
-        if (Date.now() >= wallAt - reservedSynthesisMs) {
+        if (answerIsDue()) {
           softDeadlineSynthesisAttempted = true;
           logAudit(
             "sub_agent_soft_deadline",
@@ -6572,7 +6602,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         }
       }
 
-      if (turnTimeoutReached && (turnTimeoutMs || supervisorStop)) {
+      if (turnTimeoutReached && (turnTimeoutMs || supervisorStop) && !draftStands()) {
         const synthesized = await attemptTimeoutSynthesis();
         if (synthesized) {
           return synthesized;
@@ -6586,11 +6616,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           : supervisorStop
             ? "was wound down by the progress supervisor (no forward progress)"
             : `timed out after ${turnTimeoutMs}ms after finishing the current operation`;
-        const interruptedOutcome = classifyInterruptedOutcome({
-          successfulToolCount,
-          artifacts,
-          swarmState: toolContext.swarmState,
-        });
+        const interruptedOutcome = cutOffOutcome();
         recordOutcome({
           ts: new Date().toISOString(),
           agent: opts.agentName,
@@ -6629,11 +6655,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
       }
 
       if (signal?.aborted) {
-        const interruptedOutcome = classifyInterruptedOutcome({
-          successfulToolCount,
-          artifacts,
-          swarmState: toolContext.swarmState,
-        });
+        const interruptedOutcome = cutOffOutcome();
         recordOutcome({
           ts: new Date().toISOString(),
           agent: opts.agentName,
@@ -6929,10 +6951,11 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
 
       // laya-browser's own step, when it is sure of one (decisions.browser mode "drive"): it runs as
       // this iteration's tool call and no model call is made. Never while the loop has something to
-      // tell the model, wants its answer rather than another action, or is being stopped.
+      // tell or to ask the model, wants its answer rather than another action, or is being stopped.
       const drivenStep: DrivenStep | null = browserDecider
         && callToolChoice === "auto"
         && iterationNudges.length === 0
+        && !draftStands()
         && !turnTimeoutReached
         && !lrgOperatorStop
         && !supervisorStop
@@ -7025,11 +7048,20 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           // the same reader this loop's own escape hatches use.
           isUnbounded: () => longRunningGenerationManager.isUnbounded(subSessionId),
         };
+        const callModel = async (): Promise<LLMResponse> => (provider.completeViaStream
+          ? provider.completeViaStream(messages, effectiveTools, llmSignal, callOptions)
+          : provider.complete(messages, effectiveTools, llmSignal, callOptions));
         response = drivenStep
           ? drivenStepResponse(drivenStep)
-          : provider.completeViaStream
-            ? await provider.completeViaStream(messages, effectiveTools, llmSignal, callOptions)
-            : await provider.complete(messages, effectiveTools, llmSignal, callOptions);
+          // Asked about an answer it had finished, the run needs no call to end: out of time, or when the call fails, it
+          // has said nothing, and that answer goes out below like any other. A person's Stop is not such an end.
+          : draftStands() && (turnTimeoutReached || answerIsDue())
+            ? SAID_NOTHING
+            : await callModel().catch((err: unknown) => {
+              if (!draftStands() || opts.signal?.aborted) throw err;
+              log.warn({ err, agentName: opts.agentName }, "The call for the reply to a question about the run's answer failed: the answer goes out as it was");
+              return SAID_NOTHING;
+            });
         // WHAT ONE CALL COSTS HERE, observed rather than assumed. The synthesis reserve
         // below is a deadline promise — "leave enough time to write the answer" — and a
         // promise sized by a constant is only kept on a model as fast as the constant.
@@ -7053,11 +7085,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         liveReasoningChars = 0;
         liveLoopSuspected = false;
         if (opts.signal?.aborted) {
-          const interruptedOutcome = classifyInterruptedOutcome({
-            successfulToolCount,
-            artifacts,
-            swarmState: toolContext.swarmState,
-          });
+          const interruptedOutcome = cutOffOutcome();
           recordOutcome({
             ts: new Date().toISOString(),
             agent: opts.agentName,
@@ -7125,11 +7153,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         if (deadlineAc.signal.aborted && turnTimeoutMs && !opts.signal?.aborted) {
           const synthesized = await attemptTimeoutSynthesis();
           if (synthesized) return synthesized;
-          const interruptedOutcome = classifyInterruptedOutcome({
-            successfulToolCount,
-            artifacts,
-            swarmState: toolContext.swarmState,
-          });
+          const interruptedOutcome = cutOffOutcome();
           recordOutcome({
             ts: new Date().toISOString(),
             agent: opts.agentName,
@@ -7177,11 +7201,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           const deterministicAfterStall = tryDeterministicArtifactCompletion("final_call_timeout");
           if (deterministicAfterStall) return deterministicAfterStall;
         }
-        const interruptedOutcome = classifyInterruptedOutcome({
-          successfulToolCount,
-          artifacts,
-          swarmState: toolContext.swarmState,
-        });
+        const interruptedOutcome = cutOffOutcome();
         if (looksLikeTimeoutLikeError(err) && interruptedOutcome === "partial") {
           log.warn({ err, agentName: opts.agentName }, "Sub-agent LLM call timed out after substantive work — returning partial recovered evidence");
           recordOutcome({
@@ -7392,16 +7412,14 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         continue;
       }
 
+      // What it was about to do is not done any more, so its finished answer goes out.
+      if (turnTimeoutReached && draftStands() && response.tool_calls.length > 0) response = SAID_NOTHING;
       if (turnTimeoutReached && turnTimeoutMs && response.tool_calls.length > 0) {
         const synthesized = await attemptTimeoutSynthesis();
         if (synthesized) {
           return synthesized;
         }
-        const interruptedOutcome = classifyInterruptedOutcome({
-          successfulToolCount,
-          artifacts,
-          swarmState: toolContext.swarmState,
-        });
+        const interruptedOutcome = cutOffOutcome();
         recordOutcome({
           ts: new Date().toISOString(),
           agent: opts.agentName,
@@ -7481,6 +7499,20 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           }, { sessionId: opts.parentSessionId, severity: continued.end === "complete" ? "info" : "warn" });
         }
 
+        // THE REPLY TO ONE OF THE TWO QUESTIONS BELOW (agent/answer-question.ts). Read before anything else looks at the
+        // answer: the word that keeps a draft would become the draft of the next question.
+        if (askedAbout !== null) response = { ...response, content: answerAfterQuestion(response) };
+        // A question is worth its call only where the run can still act on it: with a pass left in which it may call a tool (the
+        // last one may not, once a tool has run) beside the one for its answer, and with the time for both.
+        const canBeAsked = callToolChoice === "auto"
+          && iterations + (toolCount > 0 ? 2 : 1) < maxIterations
+          && !turnTimeoutReached
+          && !answerIsDue()
+          && !lrgOperatorStop
+          && !supervisorStop
+          && !opts.signal?.aborted
+          && !longRunningGenerationManager.isStopRequested(subSessionId);
+
         // AN ANNOUNCEMENT IS NOT A DELIVERABLE WHILE THE ARTIFACT IS STILL UNFINISHED.
         //
         // Run db88fa5b ended here, and it is the clearest failure measured so far. web_coder
@@ -7550,38 +7582,48 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // and stopped — an intention, no call, no file — and the plan counted the step done.
         // The evidence is structural, not the wording: the delegator declared a file, and this
         // run has produced no artifact and written nothing. Handed back once; a run that then
-        // says why it cannot make the file ends with that answer. One that worked on another machine
-        // may have made it there, and asked for the call again it would type the line a second time.
+        // says why it cannot make the file ends with that answer.
+        //
+        // One that worked on another machine may have made it there, and told to make the call it
+        // would type the line a second time: it is asked which it is, and so is one that only took a
+        // picture of its browser (agent/answer-question.ts). Without such a declaration they are
+        // asked when their answer says that a file was made: nobody after them can tell. An agent
+        // that holds no tool to make a file here has nothing to add.
+        // One whose command may have written what its answer speaks of is not asked without a declaration. Nor is one asked
+        // whose file the person did not want, or whose only work on another machine they declined: it would look for a way round
+        // their no.
+        const asksForFile = opts.deliverable === "file";
+        const mayBeElsewhere = workedElsewhere || screenshots.length > 0;
         if (
-          opts.deliverable === "file"
-          && fileDeliverableNudges < FILE_DELIVERABLE_NUDGE_LIMIT
-          && artifacts.length === 0
-          && mutatedWorkspacePaths.size === 0
-          && !toolNames.some((name) => OTHER_MACHINE_WRITING_TOOLS.has(name))
-          && iterations + 1 < maxIterations
-          && !lrgOperatorStop
-          && !supervisorStop
-          && !opts.signal?.aborted
-          && !longRunningGenerationManager.isStopRequested(subSessionId)
+          fileDeliverableNudges < FILE_DELIVERABLE_NUDGE_LIMIT
+          && madeNoFile()
+          && !fileWasDeclined() && (workedElsewhere || !wasDeclined(OTHER_MACHINE_WRITING_TOOLS))
+          && (asksForFile
+            ? canMakeFiles() || !workedElsewhere
+            : canMakeFiles() && mayBeElsewhere && !commandMayHaveWritten && claimsWrittenFile(normalizeSubAgentOutput(response.content)))
+          && canBeAsked
         ) {
           fileDeliverableNudges++;
-          const said = normalizeSubAgentOutput(response.content).trim();
+          const said: string = normalizeSubAgentOutput(response.content).trim();
+          if (mayBeElsewhere) {
+            askedForFile = true;
+            askedAbout = { draft: said, about: "file", done: () => !madeNoFile() };
+          }
           history.push({ role: "assistant", content: said.length > 0 ? said : "(no action taken)" });
-          history.push({
-            role: "user",
-            content: [
-              "YOUR TASK ASKS FOR A FILE, AND THIS RUN HAS NOT MADE ONE.",
-              "Saying what you are about to do is not doing it. Your next message must be the tool call that makes the file —",
-              "no preamble. If it cannot be made, say plainly why and what is missing instead.",
-            ].join(" "),
-          });
+          const failedThere = workedElsewhere && !wentThroughThere;
+          history.push({ role: "user", content: fileQuestion({
+            asksForFile, workedElsewhere, pictures: screenshots.length, commandRan: commandMayHaveWritten, failedThere,
+            declined: toolFailures.some((failure) => failure.declinedByUser === true),
+          }) });
           logAudit("progress_verifier_intervened", {
             agentName: opts.agentName,
             runSessionId: subSessionId,
             trigger: "iteration",
             verdict: "file_deliverable_missing",
             action: "corrected",
-            reason: "the run returned text with no tool call, the delegation declared a file, and no file was made",
+            reason: `the run returned text with no tool call, ${asksForFile ? "the delegation declared a file" : "says that a file was made"}, and no file was made`,
+            ...(workedElsewhere ? { workedElsewhere: true } : {}),
+            ...(screenshots.length > 0 ? { pictures: screenshots.length } : {}),
             nudgeCount: fileDeliverableNudges,
             iterations,
           }, { sessionId: opts.parentSessionId, severity: "warn" });
@@ -7600,20 +7642,18 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // written. Every one: in the next run it called web_table on its own, for the minimum and
         // the maximum of the open tab, which showed page 3 of 3, and counted the rest by eye.
         if (
-          tableComputeDraft === null
+          !tableComputeAsked
           && tablePagesSeen.size >= 2
           && [...tablePagesSeen].some((page) => !tablePagesComputed.has(page))
           && tools.some((tool) => tool.name === "web_table")
           && !blockedToolReasons.has("web_table")
-          && iterations + 1 < maxIterations
-          && !lrgOperatorStop
-          && !supervisorStop
-          && !opts.signal?.aborted
-          && !longRunningGenerationManager.isStopRequested(subSessionId)
+          && canBeAsked
         ) {
           const draft = normalizeSubAgentOutput(response.content).trim();
           if (draft.length > 0) {
-            tableComputeDraft = draft;
+            tableComputeAsked = true;
+            const computed = tablePagesComputed.size;
+            askedAbout = { draft, about: "table", done: () => tablePagesComputed.size > computed };
             const pages = [...tablePagesSeen];
             const uncovered = pages.filter((page) => !tablePagesComputed.has(page));
             history.push({ role: "assistant", content: draft });
@@ -7640,7 +7680,6 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         }
 
         let result = normalizeSubAgentOutput(response.content);
-        if (tableComputeDraft !== null && /^\W*KEEP\W*$/i.test(result.trim())) result = tableComputeDraft;
 
         // THE LAST DELEGATION'S ANSWER, PASSED ON AS IT STANDS (agent/sub-agent-relay.ts). A
         // coordinator whose one specialist already answered the whole task replies with the
@@ -7696,8 +7735,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           try {
             // synthProvider (see rescueSanitizedEmptyResult): forced answer from history,
             // thinking off — the worker's pin is what produced the empty response.
-            const rescueResponse = await completeWithoutTools(
-              synthProvider,
+            const rescueResponse = await runSynthesisCompletion(
               forcedAnswerMessages(
                 "You returned an empty response but you have already gathered content from previous tool calls. " +
                 "Tool calls are disabled for this reply. " +
@@ -8830,18 +8868,20 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // printed there, and nothing about our connection to it or this person's yes.
         const answered = result.metadata?.["unreachable"] === false;
         // Recorded only here, where the call RAN. The branches above answer a call without running
-        // it, and an approval that was not granted is a refusal, not a failure of the work. A call
-        // the person declined (a Skip in the settings step) is recorded as that: listed as a failure,
-        // it told the orchestrator the render had broken.
-        if (!result.success && (answered || !isApprovalGateFailure(result.error ?? result.output))) {
-          const target = failedWriteTarget(tc.name, tc.arguments);
+        // it. What the person declined (a Skip in the settings step) or nobody approved is recorded as
+        // that: listed as a failure, it told the orchestrator the render had broken. Not listed at all,
+        // it left the orchestrator with the specialist's word alone, which was "the line stands in the
+        // file" after two times no (live models, 2026-12-30).
+        const notApproved = !answered && isApprovalGateFailure(result.error ?? result.output);
+        if (!result.success) {
+          const target = failedWriteTarget(tc.name, tc.arguments, effectiveWorkspacePath);
           toolFailures.push({
             agent: opts.agentName,
             tool: tc.name,
             // Its text speaks to this run of a message that follows, which the orchestrator would look for.
             error: isWantedDifferently(result.metadata) ? "Not done: the user wanted it differently." : firstToolErrorLine(result),
             ...(target ? { target } : {}),
-            ...(isDeclinedByUser(result.metadata) ? { declinedByUser: true as const } : {}),
+            ...(notApproved || isDeclinedByUser(result.metadata) ? { declinedByUser: true as const } : {}),
             ...(result.metadata?.["heldBack"] === true ? { heldBack: true as const } : {}),
             ...(isWantedDifferently(result.metadata) ? { wantedDifferently: true as const } : {}),
           });
@@ -8872,10 +8912,19 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
         // And what they executed: a coordinator whose specialist masked figures did not succeed either.
         if (receivesExecutionRecords(tc.name)) {
           delegatedToAnotherAgent = true;
+          if (result.metadata?.["workedElsewhere"] === true) workedElsewhere = wentThroughThere = true;
           if (result.success && delegationRanOnlyAgent(tc.name, result.metadata, CALCULATOR_AGENT)) ledger?.calculated(result.output);
           const delegatedAgent = tc.arguments?.["agentName"];
           addExecutionRecord(executionRecord, delegatedRuns.add(result.metadata, typeof delegatedAgent === "string" ? delegatedAgent : undefined));
         }
+        const mayHaveWrittenHere = ARTIFACT_PRODUCING_TOOLS.has(tc.name) && result.success;
+        // A command that ended with an exit code of its own ran there, whatever the code says of how it went.
+        const mayHaveWrittenThere = OTHER_MACHINE_WRITING_TOOLS.has(tc.name)
+          && (result.success || result.dispatchUncertain === true || typeof result.metadata?.["exitCode"] === "number");
+        if (mayHaveWrittenHere) commandMayHaveWritten = true;
+        if (mayHaveWrittenThere) workedElsewhere = true;
+        if (mayHaveWrittenThere && (result.success || result.dispatchUncertain === true)) wentThroughThere = true;
+        if (askedAbout !== null && (mayHaveWrittenHere || mayHaveWrittenThere || receivesExecutionRecords(tc.name))) askedAbout.workedOn = true;
         let resultContent = result.success ? result.output : failedCallText(result);
 
         const salvagedWriteTail = salvagedTruncatedWriteTails.get(tc.id);
@@ -9384,12 +9433,13 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
           if (mutatedPath) mutatedWorkspacePaths.add(mutatedPath);
           if (reportedSavedPath && savedFiles.size < MAX_SAVED_FILES) savedFiles.add(String(reportedSavedPath));
           // Provenance for resume scoping (ownsResumeEvidence): this agent is now the file's last
-          // writer in this conversation. Resolved the way the write tools resolve their target, so
-          // it is the same absolute path the resume scanners walk; an unresolvable path is simply
-          // not recorded (no writer = everybody's, the old behaviour).
+          // writer in this conversation. Every tool reports where its file lies, so that is the
+          // absolute path the resume scanners walk. Rooted under generated/ once more, a file
+          // ssh_download had put where it was told stood on record where it never was. An unresolvable
+          // path is simply not recorded (no writer = everybody's, the old behaviour).
           if (mutatedPath) {
             try {
-              noteArtifactWriter(artifactConversation, resolveWorkspaceWritePath(mutatedPath, effectiveWorkspacePath).resolved, opts.agentName);
+              noteArtifactWriter(artifactConversation, resolvePathWithinWorkspace(mutatedPath, effectiveWorkspacePath).resolved, opts.agentName);
             } catch { /* outside the workspace: nothing to scope */ }
             // Named if the fan-out piece this run works for is dropped (swarm/run-writes.ts). The
             // write tools report the path workspace-relative, as the report names it.
@@ -10227,8 +10277,7 @@ async function runSubAgentWithStatsInner(opts: SubAgentRunOptions, arithmeticHol
             // synthProvider (see rescueSanitizedEmptyResult): same forced-answer shape as
             // the synthesis pass it is rescuing, so it runs under the same thinking-off
             // controls rather than the worker's pin.
-            const rescueResponse = await completeWithoutTools(
-              synthProvider,
+            const rescueResponse = await runSynthesisCompletion(
               forcedAnswerMessages(
                 "You returned an empty response but you have already gathered content from " +
                 toolCount + " tool calls during this session. " +

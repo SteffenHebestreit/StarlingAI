@@ -130,7 +130,7 @@ describe("run_workflow asks a scene's approvalChannel for its humanInLoopSteps",
       };
     });
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       classifyPostOrchestrationDisposition: () => "synthesize",
       runTurn,
     }));

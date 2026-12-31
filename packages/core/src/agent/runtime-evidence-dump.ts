@@ -170,6 +170,13 @@ export function stripLeadingDelegateLabelEcho(text: string): string {
 export const AUTO_ROUTED_NOTE_LEAD = "\n↳ Auto-routed to ";
 
 /**
+ * How the first line of a failed delegation's error begins: "All candidate agents failed for task '…'."
+ * What the specialist wrote, if anything, follows it. One definition for the tool that writes the line
+ * (tools/sub-agent.ts) and for the look-up that takes it off (interrupted-delegation-evidence.ts).
+ */
+export const ALL_AGENTS_FAILED_LEAD = "All candidate agents failed for task '";
+
+/**
  * A delegated result as the orchestrator reads it: "[<agent>]: <answer>", followed by the routing
  * note when routing picked the agent. The label and the note tell the orchestrator who answered;
  * they are not part of the answer (stripDelegateRelayFrame).

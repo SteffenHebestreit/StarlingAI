@@ -26,10 +26,10 @@ import { capOutcomeForUnbackedFigures, createFanOutExecutionRecords, readExecuti
 import { buildPriorLoopNote } from "../agent/delegation-loop-notes.js";
 import { runAsWriteSibling, SiblingWriteGroup } from "../agent/sibling-write-ownership.js";
 import { delegationHasUserFile } from "../agent/delegation-file-input.js";
-import { collectArtifactRecords } from "../agent/artifact-metadata.js";
-import { formatDelegatedOutput } from "../agent/runtime-evidence-dump.js";
+import { collectArtifactRecords, isScreenshot } from "../agent/artifact-metadata.js";
+import { ALL_AGENTS_FAILED_LEAD, formatDelegatedOutput } from "../agent/runtime-evidence-dump.js";
 import { isBlankBrowserPage } from "./browser-page-report.js";
-import { COMPUTER_AGENT, linkedComputersNamed, namesLinkedComputer } from "./linked-computers.js";
+import { COMPUTER_AGENT, linkedComputersNamed, namesLinkedComputer, namesMachine } from "./linked-computers.js";
 // Leaf module shared with agent/sub-agent.ts so the soft deadline and the hard deadline
 // are derived from ONE precedence rule; deriving them separately is how they drifted.
 import {
@@ -994,16 +994,24 @@ async function findReusableSessionEvidence(
   };
 }
 
+/** Whether a file this task asks for can be meant for another machine: it names a computer the caller linked, or a
+ *  configured one. Not the sandbox: its name, "desktop", is an everyday word. Otherwise an agent that writes only there
+ *  took reports and pages it cannot make from the agents that can. */
+function mayMeanAnotherMachine(task: string, ctx: ToolContext): boolean {
+  return namesLinkedComputer(task, ctx)
+    || Object.entries(getConfig().computerUse?.nodes ?? {}).some(([name, node]) => !node.sandbox && namesMachine(task, name));
+}
+
 function agentCanFulfillArtifactTask(
   agentName: string,
   request: Pick<DelegationRequest, "task" | "deliverable">,
-  _ctx: ToolContext,
+  ctx: ToolContext,
 ): boolean {
   if (!delegationAsksForFile(request.task, request.deliverable)) return true;
   const config = getConfig();
   const promotedAgents = readPromotedAgents(config.workspacePath);
   const cfg = config.subAgents[agentName] ?? promotedAgents[agentName];
-  return agentCfgCanFulfillArtifactTask(request.task, cfg, request.deliverable);
+  return agentCfgCanFulfillArtifactTask(request.task, cfg, request.deliverable, mayMeanAnotherMachine(request.task, ctx));
 }
 
 /**
@@ -1124,7 +1132,7 @@ function maybeEnrichServerDelegationContext(agentName: string, task: string, con
 
 function buildDelegationFailureMessage(title: string, detail: string, opts?: { prefix?: string }): string {
   const trimmedDetail = detail.trim();
-  const prefix = opts?.prefix ?? `All candidate agents failed for task '${title}'.`;
+  const prefix = opts?.prefix ?? `${ALL_AGENTS_FAILED_LEAD}${title}'.`;
   if (!trimmedDetail) {
     return prefix;
   }
@@ -1497,8 +1505,12 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
   // Each return below carries them as specialistToolFailures, which the orchestrator's frame lists
   // beside the specialist's own account of what it did.
   const specialistToolFailures: SubAgentToolFailure[] = [];
-  const withToolFailures = (): Record<string, unknown> =>
-    (specialistToolFailures.length > 0 ? { specialistToolFailures: [...specialistToolFailures] } : {});
+  // One of them did something on another machine (SubAgentRunResult.workedElsewhere): done, whichever result is returned.
+  let workedElsewhere = false;
+  const withRunFacts = (): Record<string, unknown> => ({
+    ...(specialistToolFailures.length > 0 ? { specialistToolFailures: [...specialistToolFailures] } : {}),
+    ...(workedElsewhere ? { workedElsewhere: true } : {}),
+  });
 
   if (!ctx._turnAgentCounts) ctx._turnAgentCounts = new Map();
   // The turn's looped runs (agent/delegation-loop-notes.ts). The runtime creates it per turn; a
@@ -1959,7 +1971,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
     if (Array.isArray(architectFailures)) specialistToolFailures.push(...architectFailures);
     return {
       ...architectResult,
-      metadata: { ...architectResult.metadata, taskId, attemptedAgents, skillMatchThreshold, bestAutoMatchScore, delegationSucceeded: architectResult.success, ...withToolFailures() },
+      metadata: { ...architectResult.metadata, taskId, attemptedAgents, skillMatchThreshold, bestAutoMatchScore, delegationSucceeded: architectResult.success, ...withRunFacts() },
     };
   };
 
@@ -2977,6 +2989,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       let runViewedTabPages: string[] = [];
       // Files the run saved without making them artifacts (agent/sub-agent.ts savedFiles).
       let runSavedFiles: string[] = [];
+      let runWorkedElsewhere = false;
 
       if (typeof runSubAgentWithStats === "function") {
         // Best of two for a deliverable at max effort (agent/best-of-two.ts): the orchestrator's own
@@ -3021,6 +3034,8 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
             ? maybeResult.artifacts.map((artifact) => ({ ...artifact }))
             : [];
           if (Array.isArray(maybeResult.toolFailures)) specialistToolFailures.push(...maybeResult.toolFailures);
+          // Without what the person declined: counted as failed, their no made the run a failed one, and the next
+          // candidate asked them again. A run that says "saved" after it carries the note (withFileFact).
           runOwnFailedToolNames = (maybeResult.toolFailures ?? [])
             .filter((failure) => (failure.agent ?? candidate) === candidate && !failure.declinedByUser)
             .map((failure) => failure.tool);
@@ -3035,6 +3050,8 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
           runSavedFiles = Array.isArray(maybeResult.savedFiles)
             ? maybeResult.savedFiles.filter((path): path is string => typeof path === "string" && path.length > 0)
             : [];
+          runWorkedElsewhere = maybeResult.workedElsewhere === true;
+          workedElsewhere ||= runWorkedElsewhere;
           runLoopEnforced = maybeResult.loopEnforced;
           runWardenStop = maybeResult.wardenStop;
           if (runLoopEnforced || runWardenStop) {
@@ -3045,7 +3062,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
               ...(runLoopEnforced ? { loop: { ...runLoopEnforced } } : {}),
               ...(runWardenStop ? { wardenStop: { ...runWardenStop } } : {}),
               ...(stats.outcome ? { outcome: stats.outcome } : {}),
-              paths: collectArtifactRecords({ artifacts }).map((record) => record.ref),
+              paths: collectArtifactRecords({ artifacts: artifacts.filter((artifact) => !isScreenshot(artifact)) }).map((record) => record.ref),
             });
           }
         } else {
@@ -3101,7 +3118,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
       // EVERY delegated builder. A delegation declared "answer" is never harvested:
       // its HTML is the material it was asked about, and a page quoted back in a
       // diagnosis is not a build (delegationAsksForFile).
-      if (artifacts.length === 0 && delegationAsksForFile(request.task, request.deliverable)) {
+      if (artifacts.every(isScreenshot) && delegationAsksForFile(request.task, request.deliverable)) {
         const inlineDoc = extractInlineHtmlDocument(output);
         if (inlineDoc) {
           try {
@@ -3133,6 +3150,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
           ...(runOwnFailedToolNames !== undefined ? { failedToolNames: runOwnFailedToolNames } : {}),
           ...(request.deliverable ? { deliverable: request.deliverable } : {}),
           ...(runSavedFiles.length > 0 ? { savedFiles: runSavedFiles } : {}),
+          ...(runWorkedElsewhere ? { workedElsewhere: true } : {}),
         },
       );
       // AN AGENT THAT ONLY READS THE OPEN TAB, WHICH SHOWED NO PAGE. In 71d42257 (E2E 2026-10-10)
@@ -3181,6 +3199,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
             artifacts,
             ...(runOwnFailedToolNames ? { failedToolNames: runOwnFailedToolNames } : {}),
             ...(runSavedFiles.length > 0 ? { savedFiles: runSavedFiles } : {}),
+            ...(runWorkedElsewhere ? { workedElsewhere: true } : {}),
           },
         );
         const narrativeOnly = narrativeOnlyWhy !== undefined;
@@ -3374,7 +3393,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
           // INPUT (evidence), never a verbatim-relayable final deliverable.
           ...(isCanonicalResearchSliceTask(request.task) ? { researchSlice: true } : {}),
           ...(artifacts.length > 0 ? { artifacts } : {}),
-          ...withToolFailures(),
+          ...withRunFacts(),
           ...(stats?.terminalState ? { terminalState: stats.terminalState } : {}),
           // The run looped or the warden stopped it: read by the orchestrator's frame
           // (agent/tool-result-format.ts, orchestration.loopAwareDelegation).
@@ -3471,7 +3490,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
         partialFallback: true,
         ...(isCanonicalResearchSliceTask(request.task) ? { researchSlice: true } : {}),
         ...(bestPartialResult.artifacts?.length ? { artifacts: bestPartialResult.artifacts } : {}),
-        ...withToolFailures(),
+        ...withRunFacts(),
         ...(bestPartialResult.terminalState ? { terminalState: bestPartialResult.terminalState } : {}),
         ...(bestPartialResult.loopEnforced ? { loopEnforced: bestPartialResult.loopEnforced } : {}),
         ...(bestPartialResult.wardenStop ? { wardenStop: bestPartialResult.wardenStop } : {}),
@@ -3576,7 +3595,7 @@ async function runDelegationWithFallback(request: DelegationRequest, ctx: ToolCo
           blockedCoordinators: [...skippedCoordinatorCandidates],
         }
         : {}),
-      ...withToolFailures(),
+      ...withRunFacts(),
     },
   };
 }

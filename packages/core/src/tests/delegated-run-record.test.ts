@@ -60,6 +60,25 @@ describe("what a fan-out says of whose code ran", () => {
   });
 });
 
+describe("what a fan-out says of work on another machine", () => {
+  const after = (...runs: Array<Record<string, unknown> | undefined>) => {
+    const records = createFanOutExecutionRecords();
+    for (const run of runs) records.add(run);
+    return records.metadata();
+  };
+
+  it("that one of its runs did some, whether it ran code or not, and also one a nested fan-out made", () => {
+    expect(after({ agentName: "researcher" }, { agentName: "computer_use_agent", workedElsewhere: true })).toEqual({ workedElsewhere: true });
+    expect(after({ agentName: "shell_agent", workedElsewhere: true, specialistExecutions: { attempted: 1, failed: 0, succeededWithOutput: 1 } }))
+      .toEqual({ workedElsewhere: true, specialistExecutions: { attempted: 1, failed: 0, succeededWithOutput: 1 } });
+    expect(after(after({ workedElsewhere: true }))).toEqual({ workedElsewhere: true });
+  });
+
+  it("nothing where none did", () => {
+    expect(after({ agentName: "researcher" }, undefined, { workedElsewhere: undefined }, { workedElsewhere: "yes" })).toEqual({});
+  });
+});
+
 describe("what a record says", () => {
   it("a coordinator adds its specialist's record to its own", () => {
     const own: DelegatedExecutionRecord = { attempted: 1, failed: 0, succeededWithOutput: 1 };

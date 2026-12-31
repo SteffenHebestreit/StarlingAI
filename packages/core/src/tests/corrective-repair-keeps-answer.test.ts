@@ -136,6 +136,7 @@ describe("the completion gate's corrective build, on a turn that answered and le
       finalizeUserFacingAssistantResponse: async (raw: string) => raw,
       forceSynthesis: async () => null,
       collectTurnArtifactAttachments: opts.attachments,
+      elsewhere: { fileIsMissing: async (_answer: string, wantsFile: boolean) => wantsFile, nothingToBuildHere: async () => false },
       runQaDeliveryGate: async () => { throw new Error("no plan, so the QA delivery loop must not run"); },
       runDeliverableConsistencyGate: async () => { throw new Error("deliverableConsistencyQa is off"); },
       runCorrectiveBuild: (_context: string, options?: unknown) => { buildOptions.push(options); return opts.build(); },

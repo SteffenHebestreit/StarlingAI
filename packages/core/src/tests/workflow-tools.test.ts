@@ -117,7 +117,7 @@ describe("workflow catalog tools", () => {
     }));
 
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: runTurnMock,
     }));
 
@@ -193,7 +193,7 @@ describe("workflow catalog tools", () => {
       process.env["SAI_CONFIG_PATH"] = configPath;
       vi.resetModules();
       vi.doMock("../agent/runtime.js", () => ({
-        collectTurnArtifactAttachments: () => [],
+        collectTurnAttachments: () => [],
         runTurn: vi.fn(async () => ({
           response: ANSWER,
           toolCallsExecuted: 1,
@@ -268,7 +268,7 @@ describe("workflow catalog tools", () => {
     }));
 
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: runTurnMock,
     }));
 
@@ -627,7 +627,7 @@ describe("workflow catalog tools", () => {
     }));
 
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: runTurnMock,
     }));
     vi.doMock("../agent/sub-agent.js", () => ({
@@ -736,7 +736,7 @@ describe("workflow catalog tools", () => {
     }));
 
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: runTurnMock,
     }));
     vi.doMock("../agent/sub-agent.js", () => ({
@@ -832,7 +832,7 @@ describe("workflow catalog tools", () => {
       },
     }));
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: runTurnMock,
     }));
     vi.doMock("../agent/sub-agent.js", () => ({
@@ -916,7 +916,7 @@ describe("workflow catalog tools", () => {
     }));
 
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: runTurnMock,
     }));
     vi.doMock("../agent/sub-agent.js", () => ({
@@ -1027,7 +1027,7 @@ describe("workflow catalog tools", () => {
     }));
 
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: vi.fn(),
     }));
     vi.doMock("../agent/sub-agent.js", () => ({
@@ -1117,7 +1117,7 @@ describe("workflow catalog tools", () => {
     });
 
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: runTurnMock,
     }));
     vi.doMock("../agent/sub-agent.js", () => ({
@@ -1219,7 +1219,7 @@ describe("workflow catalog tools", () => {
     }));
 
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: runTurnMock,
     }));
     vi.doMock("../agent/sub-agent.js", () => ({
@@ -1303,7 +1303,7 @@ describe("workflow catalog tools", () => {
     }));
 
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: runTurnMock,
     }));
     vi.doMock("../agent/sub-agent.js", () => ({
@@ -1618,7 +1618,7 @@ describe("workflow catalog tools", () => {
     const runTurnMock = vi.fn();
 
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: runTurnMock,
     }));
 
@@ -1710,7 +1710,7 @@ describe("workflow catalog tools", () => {
     }));
 
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: runTurnMock,
     }));
     vi.doMock("../agent/sub-agent.js", () => ({
@@ -1815,7 +1815,7 @@ describe("run_workflow and the code its runs executed", () => {
     process.env["SAI_CONFIG_PATH"] = configPath;
     vi.resetModules();
     vi.doMock("../agent/runtime.js", () => ({
-      collectTurnArtifactAttachments: () => [],
+      collectTurnAttachments: () => [],
       runTurn: vi.fn(async (opts: { session: { addMessages(messages: unknown[]): void } }) => {
         opts.session.addMessages([{
           role: "tool",
@@ -1854,7 +1854,7 @@ describe("run_workflow and the code its runs executed", () => {
     });
     process.env["SAI_CONFIG_PATH"] = configPath;
     vi.resetModules();
-    vi.doMock("../agent/runtime.js", () => ({ collectTurnArtifactAttachments: () => [], runTurn: vi.fn() }));
+    vi.doMock("../agent/runtime.js", () => ({ collectTurnAttachments: () => [], runTurn: vi.fn() }));
     vi.doMock("../agent/sub-agent.js", () => ({
       runSubAgentWithStats: vi.fn(async () => ({
         output: "Der Coder hat primes.js geschrieben; es gibt [not observed] Primzahlen.",
@@ -1895,7 +1895,7 @@ describe("run_workflow and the code its runs executed", () => {
     });
     process.env["SAI_CONFIG_PATH"] = configPath;
     vi.resetModules();
-    vi.doMock("../agent/runtime.js", () => ({ collectTurnArtifactAttachments: () => [], runTurn: vi.fn() }));
+    vi.doMock("../agent/runtime.js", () => ({ collectTurnAttachments: () => [], runTurn: vi.fn() }));
     vi.doMock("../agent/sub-agent.js", () => ({
       runSubAgentWithStats: vi.fn(async () => ({
         output: "Der Bericht ist fertig; die Zählung lief nicht: es gibt [not observed] Primzahlen.",
@@ -1916,12 +1916,58 @@ describe("run_workflow and the code its runs executed", () => {
     }
   });
 
+  it("a run on another machine and the pictures of its browser go up from a scene and from a job", async () => {
+    const PICTURE = { filename: "shot.png", outputPath: "generated/mcp/shot.png", screenshot: true };
+    const agents = {
+      shell_agent: { description: "Runs commands on servers.", tools: ["ssh_exec"], maxIterations: 4 },
+      mission_coordinator: { description: "Coordinates multi-step work.", tools: ["delegate_to_agent", "parallel_delegate"], maxIterations: 6 },
+    };
+    const { tempDir, configPath } = writeTempConfig({
+      agents: { defaults: { model: { primary: "lmstudio/qwen/qwen3.5-9b" } } },
+      scenes: {
+        restart_service: { description: "Restart the service.", task: "Restart nginx on web01.", allowedAgents: ["shell_agent"] },
+        renew_server: { description: "Renew the server.", task: "Use mission_coordinator first to renew web01.", allowedAgents: ["mission_coordinator", "shell_agent"] },
+        look_after_servers: { description: "Look after the servers.", task: "Look after web01 and web02.", allowedAgents: ["shell_agent", "mission_coordinator"] },
+      },
+      jobs: { nightly_care: { description: "Nightly care of the server.", steps: [{ scene: "restart_service", label: "Restart" }] } },
+      subAgents: agents,
+    });
+    process.env["SAI_CONFIG_PATH"] = configPath;
+    vi.resetModules();
+    const fromTurn = { role: "tool", tool_call_id: "d1", content: "Delegated result from shell_agent.", metadata: { agentName: "shell_agent", workedElsewhere: true, artifacts: [PICTURE] } };
+    vi.doMock("../agent/runtime.js", () => ({
+      collectTurnAttachments: (session: { getHistory(): Array<{ metadata?: { artifacts?: unknown[] } }> }) => session.getHistory().flatMap((message) => message.metadata?.artifacts ?? []),
+      runTurn: vi.fn(async (opts: { session: { addMessages(messages: unknown[]): void } }) => {
+        opts.session.addMessages([fromTurn]);
+        return { response: "Beide Server laufen.", toolCallsExecuted: 1, guardrailEvents: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, blocked: false };
+      }),
+    }));
+    vi.doMock("../agent/sub-agent.js", () => ({
+      runSubAgentWithStats: vi.fn(async () => ({
+        output: "nginx on web01 has been restarted.",
+        stats: { outcome: "success", toolCount: 1, iterations: 2, toolNames: ["parallel_delegate"] },
+        artifacts: [PICTURE],
+        workedElsewhere: true,
+      })),
+    }));
+
+    try {
+      // The one agent of a scene, the coordinator a scene begins with, a scene's own turn, and a step of a job.
+      for (const [name, type] of [["restart_service", "scene"], ["renew_server", "scene"], ["look_after_servers", "scene"], ["nightly_care", "job"]] as const) {
+        const result = await runWorkflow(name, type);
+        expect(result.metadata, name).toMatchObject({ workedElsewhere: true, artifacts: [PICTURE] });
+      }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("a job's step whose run masked figures stops the job, and its record goes up", async () => {
     const { tempDir, configPath } = config();
     process.env["SAI_CONFIG_PATH"] = configPath;
     vi.resetModules();
     const runSubAgentMock = vi.fn(async (opts: { agentName: string }) => subAgentRun(opts.agentName, opts.agentName === "coder" ? MASKED : undefined));
-    vi.doMock("../agent/runtime.js", () => ({ collectTurnArtifactAttachments: () => [], runTurn: vi.fn() }));
+    vi.doMock("../agent/runtime.js", () => ({ collectTurnAttachments: () => [], runTurn: vi.fn() }));
     vi.doMock("../agent/sub-agent.js", () => ({ runSubAgentWithStats: runSubAgentMock }));
 
     try {
@@ -1980,7 +2026,7 @@ describe("run_workflow and the code its runs executed", () => {
         turn += 1;
         return { response: `Schritt ${turn} beantwortet.`, toolCallsExecuted: 1, guardrailEvents: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, blocked: false };
       });
-      vi.doMock("../agent/runtime.js", () => ({ collectTurnArtifactAttachments: () => [], runTurn: runTurnMock }));
+      vi.doMock("../agent/runtime.js", () => ({ collectTurnAttachments: () => [], runTurn: runTurnMock }));
       try {
         return { result: await runWorkflow("prime_packet", "job"), runTurnMock };
       } finally {
@@ -2034,7 +2080,7 @@ describe("run_workflow and the code its runs executed", () => {
       process.env["SAI_CONFIG_PATH"] = configPath;
       vi.resetModules();
       const runSubAgentMock = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second);
-      vi.doMock("../agent/runtime.js", () => ({ collectTurnArtifactAttachments: () => [], runTurn: vi.fn() }));
+      vi.doMock("../agent/runtime.js", () => ({ collectTurnAttachments: () => [], runTurn: vi.fn() }));
       vi.doMock("../agent/sub-agent.js", () => ({ runSubAgentWithStats: runSubAgentMock }));
       try {
         const result = await runWorkflow("prime_file", "job");
@@ -2063,6 +2109,15 @@ describe("run_workflow and the code its runs executed", () => {
       expect(result.metadata?.["maskedRuns"]).toEqual([{ agentName: "coder", executions: MASKED, artifacts: [PRIMES] }]);
     });
 
+    it("is also made after a run that brought only a picture of its browser, and hands on that the first one worked elsewhere", async () => {
+      const looked = { ...attempts.printed, artifacts: [{ outputPath: "generated/mcp/shot.png", screenshot: true }], workedElsewhere: true };
+      const result = await runQaJob(looked, { ...attempts.printed, executions: undefined });
+
+      expect(result.success).toBe(true);
+      expect(result.metadata?.["artifacts"]).toEqual([PRIMES]);
+      expect(result.metadata?.["workedElsewhere"]).toBe(true);
+    });
+
     it("still without its file: the job stops for that as well, so the stop is not the masked figures' alone", async () => {
       const result = await runQaJob(attempts.masked, attempts.masked);
 
@@ -2078,7 +2133,7 @@ describe("run_workflow and the code its runs executed", () => {
     vi.resetModules();
     const printed = { attempted: 1, failed: 0, succeededWithOutput: 1 };
     const runSubAgentMock = vi.fn(async (opts: { agentName: string }) => subAgentRun(opts.agentName, opts.agentName === "coder" ? printed : undefined));
-    vi.doMock("../agent/runtime.js", () => ({ collectTurnArtifactAttachments: () => [], runTurn: vi.fn() }));
+    vi.doMock("../agent/runtime.js", () => ({ collectTurnAttachments: () => [], runTurn: vi.fn() }));
     vi.doMock("../agent/sub-agent.js", () => ({ runSubAgentWithStats: runSubAgentMock }));
 
     try {

@@ -340,7 +340,7 @@ describe("create_ephemeral_agent policy", () => {
   // that renders a document (ARTIFACT_BUILDER_TOOLS), or when the run's own output claims a write it
   // never made. A declared "answer" is taken at its word unless the output claims a write.
   describe("the narrative-only guard: declared, a builder tool granted, or a claimed write", () => {
-    const run = async (args: Record<string, unknown>, output: string, toolNames: string[] = []) => {
+    const run = async (args: Record<string, unknown>, output: string, toolNames: string[] = [], more: Partial<SubAgentRunResult> = {}) => {
       runSubAgentWithStatsMock.mockImplementationOnce(async (opts: SubAgentRunOptions): Promise<SubAgentRunResult> => ({
         output,
         stats: {
@@ -357,6 +357,7 @@ describe("create_ephemeral_agent policy", () => {
           capabilities: [],
           terminalState: "completed",
         },
+        ...more,
       }));
       const [{ getTool }] = await Promise.all([import("../tools/registry.js"), import("../tools/sub-agent.js")]);
       return getTool("create_ephemeral_agent")!.execute({
@@ -386,11 +387,44 @@ describe("create_ephemeral_agent policy", () => {
       expect(result.metadata?.["narrativeOnly"]).toBe(true);
     }, 15000);
 
+    it("does not fail one whose write the person declined: the run says beside it that no file was made", async () => {
+      const declined = { toolFailures: [{ agent: "ephemeral:memo_writer", tool: "write_file", error: "Tool 'write_file' execution denied by user.", declinedByUser: true as const }] };
+      const said = "I saved the memo as memo.md.\n\n(This run made no file in this workspace.)";
+      const result = await run({ tools: ["read_file", "write_file"], task: "Summarize the pitch deck." }, said, ["write_file"], declined);
+      expect(result).toMatchObject({ success: true, output: expect.stringContaining(said) });
+    }, 15000);
+
     it("takes a declaration at its word: \"file\" fails a write_file-only narration, \"answer\" passes a builder's prose", async () => {
       const asked = await run({ tools: ["read_file", "write_file"], task: "The investor memo.", deliverable: "file" }, narration);
       expect(asked.success).toBe(false);
       const answered = await run({ tools: ["read_file", "generate_document"], task: "The investor memo.", deliverable: "answer" }, prose);
       expect(answered.success).toBe(true);
+    }, 15000);
+
+    it("takes work on another machine for the file that was asked for, and hands on that it was done there", async () => {
+      const written = "I saved the packing list as C:\\Lists\\packing.txt on Office PC.";
+      const args = { tools: ["read_file", "write_file", "computer_click", "computer_type"], task: "The packing list, in the editor on Office PC.", deliverable: "file" };
+      const there = await run(args, written, ["computer_type"], { workedElsewhere: true });
+      expect(there.success).toBe(true);
+      expect(there.metadata).toMatchObject({ workedElsewhere: true });
+      // Nor does one that declared nothing make its own words untrue.
+      const { deliverable: _declared, ...undeclared } = args;
+      const said = "The packing list has been saved as packing.md on Office PC.";
+      expect(await run(undeclared, said, ["computer_type"], { workedElsewhere: true })).toMatchObject({ success: true });
+      expect(await run(undeclared, said, ["computer_click"])).toMatchObject({ success: false, metadata: { narrativeOnly: true } });
+      const nowhere = await run(args, written, ["computer_click"]);
+      expect(nowhere).toMatchObject({ success: false, metadata: { narrativeOnly: true } });
+      expect(nowhere.metadata).not.toHaveProperty("workedElsewhere");
+    }, 15000);
+
+    it("does not take a picture of its browser for it, and hands the picture on", async () => {
+      const picture = { filename: "shot.png", outputPath: "generated/mcp/shot.png", screenshot: true };
+      const args = { tools: ["read_file", "write_file", "mcp__playwright__browser_screenshot"], task: "The price list of the shop.", deliverable: "file" };
+      const seen = await run(args, narration, ["mcp__playwright__browser_screenshot"], { artifacts: [picture] });
+      expect(seen).toMatchObject({ success: false, metadata: { narrativeOnly: true } });
+      const made = await run(args, "The list is in prices.md.", ["mcp__playwright__browser_screenshot"], { artifacts: [picture, { filename: "prices.md", outputPath: "generated/prices.md" }] });
+      expect(made.success).toBe(true);
+      expect(made.metadata?.["artifacts"]).toContainEqual(picture);
     }, 15000);
   });
 

@@ -1545,12 +1545,11 @@ registerTool({
       outstanding > 0 ? PLAN_CLOSING_OUTSTANDING : PLAN_CLOSING_ALL_RAN,
     );
 
-    // REPORTED, NOT THROWN. The turn replaces a failed tool's output with "Error: <error>", so
-    // returning success:false for a plan with one failed step discarded the whole report — the
-    // successful steps' results, which step failed, and the retry instruction — leaving the model
-    // with a bare "1 plan step(s) failed" and no way to act on it. The plan RAN; what happened to
-    // each step is in the report, and the turn's disposition classifier reads metadata.failed, so
-    // the failure still classifies as one. run_workflow does the same for a routing miss (audit
+    // REPORTED, NOT THROWN. success:false is counted and shown as a failed call, and for a plan with one
+    // failed step it would call the steps that went through a failure too. While a failed tool's output
+    // did not reach the model, it also cost the whole report: the successful steps' results, which step
+    // failed, and the retry instruction. The plan RAN; what happened to each step is in the report, and
+    // the turn's disposition classifier reads metadata.failed, so the failure still classifies as one. run_workflow does the same for a routing miss (audit
     // bd3d60dc) and for the same reason.
     return {
       success: true,

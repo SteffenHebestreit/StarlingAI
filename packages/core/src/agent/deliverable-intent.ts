@@ -116,6 +116,36 @@ const ARTIFACT_NOUN_RE = new RegExp(String.raw`\b(${ARTIFACT_NOUN_ALTERNATION})\
  * answer told the user to open a named .html file that never existed). */
 const ARTIFACT_FILENAME_RE = /\b[\w-]{2,}\.(?:html?|pdf|docx?|pptx?|xlsx?|zip|csv|md|json|svg|png|jpe?g)\b/i;
 
+const FILE_KIND = "html|pdf|docx?|pptx?|xlsx?|csv|word|excel|powerpoint|markdown";
+const FILE_WORD_RE = new RegExp(
+  String.raw`(?<![\p{L}\d])(?:files?|datei(?:en)?|documents?|dokumente?|presentations?|präsentation(?:en)?|slides?|folien?|foliensatz|decks?|posters?|flyers?|brochures?|broschüren?|(?<!helm[- ])charts?|diagram(?:s|me?)?|infographics?|infografik(?:en)?|${FILE_KIND})(?![\p{L}\d])`, "iu");
+/** Files in the plural are what a request is about ("a report on the log files", "the largest files on web01"), and not the form
+ *  its answer is wanted in, unless it says so or counts them: "as CSV files", "in two files". */
+const FILES_SPOKEN_OF_RE = new RegExp(
+  String.raw`(?<![\p{L}\d])(?<!(?<![\p{L}\d])(?:als|as|zwei|drei|two|three|\d+|einzelne|separate)\s)(?:(?:${FILE_KIND})[- ])?(?:files|dateien|documents|dokumente)(?![\p{L}\d])`, "giu");
+/** A file by its name, in quotes also with spaces in it. */
+const NAMED_AS_FILE = String.raw`(?:["'\x60„“][^"'\x60„“”\r\n]{1,200}|[^\s"'\x60„“”]*)\.\p{L}[\p{L}\d]{0,7}(?![\p{L}\d])`;
+/** What is made of a file and is one again: "a copy of the file nginx.conf". */
+const ANOTHER_ONE = String.raw`(?:\p{L}*kopien?|cop(?:y|ies)|duplikate?|fassung(?:en)?|versions?|versionen|sicherung(?:en)?|backups?|übersetzung(?:en)?|translations?)`;
+/** So is one file behind "of", "from", "about": "a summary of the file report.pdf". "To the file" and "as june.csv" say where the
+ *  answer is to go, and "in the file" where something is to be changed. */
+const FILE_SPOKEN_OF_RE = new RegExp(
+  String.raw`(?<![\p{L}\d])(?<!(?<![\p{L}\d])(?:in|${ANOTHER_ONE}(?:\s+(?:von|of))?)\s)`
+  + String.raw`(?:(?:aus|von|über|of|from|about)\s+(?:(?:de[rsm]|die|das|diese[rsm]?|eine[rmns]?|the|this|an?)\s+(?:[\p{L}\d-]+\s+)?)?`
+  // Not "to one file": "put it all on a slide", "fasse alles zu einer Datei zusammen".
+  + String.raw`|(?:zu|on)\s+(?:(?:de[rsm]|die|das|diese[rsm]?|the|this)\s+(?:[\p{L}\d-]+\s+)?)?|(?:de[rs]|vom|zu[mr])\s+(?:[\p{L}\d-]+\s+)?)`
+  + String.raw`(?:(?:(?:${FILE_KIND})[- ]?)?(?:\p{L}*datei|dokuments?|file|document)(?![\p{L}\d])(?:\s+${NAMED_AS_FILE})?|${NAMED_AS_FILE})`, "giu");
+
+/** The request wants a file or what only a file can be ("as a PDF", "platten.md"). "A report" can just as well stand in the
+ *  answer, and "a page" or "an app" may only be what the report is about. */
+export function namesAFile(request: string): boolean {
+  const wanted = request.replace(FILE_SPOKEN_OF_RE, " ").replace(FILES_SPOKEN_OF_RE, " ");
+  return FILE_WORD_RE.test(wanted) || ARTIFACT_FILENAME_RE.test(wanted);
+}
+
+/** The text calls a document, a page or a picture by its name. */
+export const namesArtifactFile = (text: string): boolean => ARTIFACT_FILENAME_RE.test(text);
+
 /**
  * Broader than {@link looksLikeArtifactCreationRequest}: the turn asks to CREATE *or* CHANGE
  * a concrete artifact (update / edit / insert into / add to / embed in / replace). Used to
@@ -168,6 +198,7 @@ const WORD_END = String.raw`(?![\p{L}\d_/])`;
 const EN_VERB = `${WORD_START}${EN_COMPLETION_VERB}${WORD_END}`;
 const DE_VERB = `${WORD_START}${DE_COMPLETION_PARTICIPLE}${WORD_END}`;
 const ANY_COMPLETION_VERB = `${WORD_START}(?:${EN_COMPLETION_VERB}|${DE_COMPLETION_PARTICIPLE})${WORD_END}`;
+const ANY_COMPLETION_RE = new RegExp(ANY_COMPLETION_VERB, "iu");
 const ARTIFACT_FILE_EXT = "html?|pdf|docx?|pptx?|xlsx?|zip|csv|md|mmd|json|svg|png|jpe?g";
 
 // German perfect: the participle closes the clause, so the window stops at a comma — a
@@ -254,6 +285,16 @@ function withoutArtifactFileNames(clause: string): string {
 }
 const CLAIM_NEGATION_RE =
   /(\bnicht\b|\bkein|\bniemals\b|\bohne\b|\bnot\b|\bnever\b|couldn'?t|could ?not|cannot|can'?t|\bno\b|\bunable\b|konnte)/i;
+/** "You declined the copy to exports/june.csv": the file is named, and nobody hands it over. */
+const DECLINED_RE = /(?<![\p{L}])(?:abgelehnt|ablehn\p{L}*|verweiger\p{L}*|declin(?:e|ed|ing)|refus(?:e|ed|al)|denied|reject(?:ed)?)(?![\p{L}])/iu;
+const NOTHING_RE = /(?<![\p{L}])(?:nichts|nothing)(?![\p{L}])/iu;
+
+/**
+ * The parts of a clause. A "nothing" or a no in one of them says nothing of the next: "nothing was changed on the server and the list
+ * was saved as june.csv", "saved as june.csv (you declined the restart)". A name or an address in brackets stays in its part.
+ */
+const partsOf = (clause: string): string[] =>
+  clause.replace(/\(([^()\s]*)\)/gu, " $1 ").split(/,\s|\s[-–—]\s|[()]|\s(?:und|and|aber|but|doch|sondern|während|while)\s/iu);
 
 /**
  * The answer ASSERTS, as a completed fact, that it created/updated/saved/inserted the
@@ -269,18 +310,28 @@ const CLAIM_NEGATION_RE =
  * delivery. Existence excuses nothing else: a clause with completion grammar or a completion
  * adjective ("the deck was saved as output/deck.html", "open output/deck.html to see the UPDATED
  * presentation") claims work THIS turn, and nothing was written this turn.
+ *
+ * `namesNewFile` tells of a clause that it names a file written since the turn began (artifact-path-repair.ts
+ * namesFileWrittenSince), which no tool had on record. What it says is true ("fetched report.pdf from web01 and saved it as
+ * june.pdf"), and with it what the answer says of "the file" without a name.
  */
 export function claimsArtifactWrittenButUnproduced(
   value: string,
-  opts?: { fileExists?: (ref: string) => boolean },
+  opts?: { fileExists?: (ref: string) => boolean; namesNewFile?: (clause: string) => boolean },
 ): boolean {
   const text = value ?? "";
   if (!text.trim()) return false;
   const fileExists = opts?.fileExists ?? (() => false);
-  for (const clause of claimClauses(text)) {
-    if (!clause.trim() || CLAIM_NEGATION_RE.test(withoutArtifactFileNames(clause))) continue;
+  const clauses = claimClauses(text);
+  const backed = new Set(opts?.namesNewFile ? clauses.filter(opts.namesNewFile) : []);
+  for (const whole of clauses) {
+    if (!whole.trim() || backed.has(whole) || CLAIM_NEGATION_RE.test(withoutArtifactFileNames(whole))) continue;
+    const saysNothing = NOTHING_RE.test(whole);
+    const clause = saysNothing ? partsOf(whole).filter((part) => !NOTHING_RE.test(part)).join(" ") : whole;
     const files = [...clause.matchAll(ARTIFACT_PATH_ALL_RE)].map((match) => match[0]);
-    if (!ARTIFACT_NOUN_RE.test(clause) && files.length === 0) continue;
+    if (files.length === 0 && (backed.size > 0 || !ARTIFACT_NOUN_RE.test(clause))) continue;
+    // Who did it can stand in the part that is left out: "I changed nothing there and saved the list as june.csv".
+    if (saysNothing && ANY_COMPLETION_RE.test(withoutArtifactFileNames(clause))) return true;
 
     // Completion grammar: a claim whether or not the named file exists.
     if (FIRST_PERSON_COMPLETION_RE.test(clause) || CLAUSE_INITIAL_COMPLETION_RE.test(clause)) return true;
@@ -293,12 +344,36 @@ export function claimsArtifactWrittenButUnproduced(
 
     // A pure pointer: hands the user a deliverable file — a claim when that file does not exist.
     if (INSTRUCTION_START_RE.test(clause) || EXEMPLIFY_RE.test(clause)) continue;
-    for (const pointer of clause.matchAll(POINTER_FILE_RE)) {
-      if (USER_OWNED_BEFORE_RE.test(clause.slice(0, pointer.index))) continue;
-      if (!fileExists(pointer[0])) return true;
+    for (const part of partsOf(clause)) {
+      if (DECLINED_RE.test(part)) continue;
+      for (const pointer of part.matchAll(POINTER_FILE_RE)) {
+        if (USER_OWNED_BEFORE_RE.test(part.slice(0, pointer.index))) continue;
+        if (!fileExists(pointer[0])) return true;
+      }
     }
   }
   return false;
+}
+
+// Writing or making a file, for a sentence that says it was not done. "The server cannot find logo.svg" is about something else.
+const MAKING_RE = /(?<![\p{L}])(?:writ(?:e|ing|ten)|wrote|sav(?:e|ed|ing)|creat(?:e|ed|ing)|mak(?:e|ing)|made|generat(?:e|ed|ing)|produc(?:e|ed|ing)|schreiben|geschrieben|(?:ab)?speichern|(?:ab)?gespeichert|erstell\p{L}*|erzeug\p{L}*|an(?:zu)?legen|angelegt)(?![\p{L}])/iu;
+const PICTURE_FILE_RE = /\.(?:png|jpe?g)$/i;
+
+/**
+ * The text says of a file other than `pictures` (their names) that it was made, or that it was not: "saved as prices.md", "I could
+ * not write prices.md". One that only stands beside a picture's name is what the picture shows ("the screenshot of index.html is
+ * saved as page.png"), and one that is only pointed at ("the page index.html loads") was there before. A picture's name the text
+ * made up ("saved as home.png") means the one that was taken, unless the text names that one itself.
+ */
+export function speaksOfAnotherFile(text: string, pictures: readonly string[]): boolean {
+  return claimClauses(text).some((clause) => {
+    const files = [...clause.matchAll(ARTIFACT_PATH_ALL_RE)].map((match) => match[0].split("/").at(-1)!);
+    const others = files.filter((file) => !pictures.includes(file) && !(pictures.length === 0 && PICTURE_FILE_RE.test(file)));
+    if (others.length === 0) return false;
+    const words = withoutArtifactFileNames(clause);
+    return (CLAIM_NEGATION_RE.test(words) && MAKING_RE.test(words))
+      || (others.length === files.length && claimsArtifactWrittenButUnproduced(clause, { fileExists: () => true }));
+  });
 }
 
 // A colon that introduces a file path or link keeps the clause together ("Here is the updated
@@ -335,12 +410,17 @@ function claimClauses(text: string): string[] {
   return clauses;
 }
 
+/** Stands for a file's name, which can hold a comma, an "and" or a "not" of its own. The text around it is in small letters. */
+const THE_FILE = "FILE";
+
 /** Every clause naming `needle` (case-insensitive) is negated ("konnte unter x.mmd nicht gespeichert
- *  werden"): the answer says that file is not done. False when no clause names it. */
+ *  werden", "die Kopie nach x.csv hast du abgelehnt"): the answer says that file is not done. False when no clause names it. */
 export function namesOnlyAsNotDone(text: string, needle: string): boolean {
-  const lower = needle.toLowerCase();
-  const naming = claimClauses(text ?? "").filter((clause) => clause.toLowerCase().includes(lower));
-  return naming.length > 0 && naming.every((clause) => CLAIM_NEGATION_RE.test(withoutArtifactFileNames(clause)));
+  const naming = claimClauses(text ?? "").map((clause) => clause.toLowerCase().replaceAll(needle.toLowerCase(), THE_FILE)).filter((clause) => clause.includes(THE_FILE));
+  return naming.length > 0 && naming.every((clause) => CLAIM_NEGATION_RE.test(withoutArtifactFileNames(clause))
+    || partsOf(clause).filter((part) => part.includes(THE_FILE))
+      // "The 12 rejected orders were saved as june.csv" is no refusal.
+      .every((part) => NOTHING_RE.test(part) || (DECLINED_RE.test(part) && !ANY_COMPLETION_RE.test(withoutArtifactFileNames(part)))));
 }
 
 /**

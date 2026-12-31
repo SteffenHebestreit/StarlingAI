@@ -26,7 +26,7 @@ import {
   extractUsefulInterruptedDelegationEvidence,
   looksLikeInterruptedDelegationWithoutUsableEvidence,
 } from "./interrupted-delegation-evidence.js";
-import { collectArtifactRecords, type ArtifactRecord } from "./artifact-metadata.js";
+import { collectArtifactRecords, isScreenshot, type ArtifactRecord } from "./artifact-metadata.js";
 import {
   EXECUTIONS_HEADER,
   PRODUCED_FILES_HEADER,
@@ -492,8 +492,8 @@ function producedFileLine(record: ArtifactRecord, frameAgent: string | undefined
   return `- ${singleLine(record.ref, 200)}${qualifiers ? ` (${qualifiers})` : ""}`;
 }
 
-/** The recorded calls that failed, or with `declined` those the user declined (a Skip), which are
- *  their choice and read as a broken tool when listed among the failures. */
+/** The recorded calls that failed, or with `declined` those the user declined (a Skip, a no to the
+ *  approval) or nobody approved, which read as a broken tool when listed among the failures. */
 function toolFailureLines(failures: unknown, frameAgent: string | undefined, declined = false): string[] {
   if (!Array.isArray(failures)) return [];
   // A specialist retrying the same call gets one line with a count, not one line per retry.
@@ -704,7 +704,8 @@ function frameToolResult(
       ));
 
     if (agentName === "computer_use_agent") {
-      const evidence = truncatePlainText(cleaned, 1600);
+      // It can be the list a command printed on somebody's computer, and nothing else of the run holds that.
+      const evidence = truncatePlainText(cleaned, effectiveMaxDelegatedResultChars());
       if (delegationFailed) {
         const parts = [
           `Delegated result from ${agentName} — TASK FAILED.`,
@@ -900,6 +901,7 @@ function frameToolResult(
     // real paper/deck/notes sat in the attachments).
     const workflowArtifactPaths = Array.isArray(metadata?.["artifacts"])
       ? (metadata["artifacts"] as Array<Record<string, unknown>>)
+        .filter((artifact) => !isScreenshot(artifact))
         .map((artifact) => typeof artifact["outputPath"] === "string" ? String(artifact["outputPath"]) : (typeof artifact["filename"] === "string" ? String(artifact["filename"]) : ""))
         .filter(Boolean)
       : [];

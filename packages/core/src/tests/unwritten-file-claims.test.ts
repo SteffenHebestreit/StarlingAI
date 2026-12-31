@@ -18,8 +18,8 @@ vi.mock("../audit/logger.js", () => ({
   subscribeToAudit: () => () => {},
 }));
 
-const { failedWriteTarget, namedUnwrittenFiles, turnToolFailureLines, turnUnwrittenTargets, unwrittenFilesBanner } = await import("../agent/unwritten-file-claims.js");
-const { claimsArtifactWrittenButUnproduced, namesOnlyAsNotDone, classifyDeliverableIntent } = await import("../agent/deliverable-intent.js");
+const { failedWriteTarget, namedUnwrittenFiles, turnDeclinedFiles, turnToolFailureLines, turnUnwrittenTargets, unwrittenFilesBanner } = await import("../agent/unwritten-file-claims.js");
+const { claimsArtifactWrittenButUnproduced, namesAFile, namesOnlyAsNotDone, classifyDeliverableIntent } = await import("../agent/deliverable-intent.js");
 const { applyTerminalResponseGuards } = await import("../agent/turn-finalize-guards.js");
 const { AgentSession, resetSessionsForTests } = await import("../agent/session.js");
 const { getConfig, resetConfigForTests } = await import("../config/loader.js");
@@ -43,6 +43,7 @@ describe("failedWriteTarget", () => {
     ["generate_pdf", { output_file: " report.pdf " }, "report.pdf"],
     ["write_file", { path: "notes/a.txt" }, "notes/a.txt"],
     ["edit_file", { file_path: "src/x.ts" }, "src/x.ts"],
+    ["ssh_download", { sourcePath: "/srv/a.csv", destinationPath: "exports/a.csv" }, "exports/a.csv"],
     ["read_file", { path: "notes/a.txt" }, undefined],
     ["web_fetch", { url: "https://example.com/a.md" }, undefined],
     ["write_file", {}, undefined],
@@ -70,8 +71,8 @@ describe("turnUnwrittenTargets", () => {
     expect(turnUnwrittenTargets(history)).toEqual([TARGET]);
   });
 
-  it("leaves out a call the user declined", () => {
-    expect(turnUnwrittenTargets([user(REQUEST), delegation("d1"), delegated("d1", [{ ...REFUSAL, declinedByUser: true }])])).toEqual([]);
+  it("reads a write the user declined: nothing was written there either", () => {
+    expect(turnUnwrittenTargets([user(REQUEST), delegation("d1"), delegated("d1", [{ ...REFUSAL, declinedByUser: true }])])).toEqual([TARGET]);
   });
 
   it("reads the orchestrator's own failed write, and not its successful one", () => {
@@ -85,6 +86,84 @@ describe("turnUnwrittenTargets", () => {
       { role: "tool", tool_call_id: "w2", content: "Wrote notizen/ok.txt" },
     ];
     expect(turnUnwrittenTargets(history)).toEqual(["notizen/plan.txt"]);
+  });
+});
+
+describe("turnDeclinedFiles", () => {
+  const no = { agent: "ops_triage", tool: "ssh_download", error: "Tool 'ssh_download' execution denied by user.", target: "exports/kunden.csv", declinedByUser: true };
+  const turn = (...failures: unknown[]) => [user(REQUEST), delegation("d1"), delegated("d1", failures)];
+
+  it("names the file of a call they said no to, once, or the tool whose result is the file", () => {
+    const { target: _, ...picture } = { ...no, tool: "generate_image" };
+    expect(turnDeclinedFiles(turn({ tool: "web_fetch", error: "HTTP 403" }, no, picture, no))).toEqual(["exports/kunden.csv", "generate_image"]);
+  });
+
+  it("leaves out a command on the way to it, a call that failed, and the turn before", () => {
+    const { target: _, ...command } = { ...no, tool: "ssh_exec" };
+    expect(turnDeclinedFiles(turn(command))).toEqual([]);
+    expect(turnDeclinedFiles(turn({ ...no, declinedByUser: undefined }))).toEqual([]);
+    expect(turnDeclinedFiles([...turn(no), user("Und wie voll ist web02?"), delegation("d2"), delegated("d2", [null, REFUSAL])])).toEqual([]);
+  });
+});
+
+// Whether a specialist's long text may stand for the answer, or a file is still to be made first. Held back for "a summary of the
+// file contract.pdf", the text was written into a file nobody had asked for.
+describe("namesAFile", () => {
+  it.each([
+    "Schreib mir einen Bericht über die Platten von web01 als PDF.",
+    "Schreib mir einen Bericht über die Platten in platten.md.",
+    "Write me a report on the disks and save it to a file.",
+    "Erstelle über den Zustand der Platten eine Präsentation.",
+    "Erstelle mir über die Platten von web01 Folien.",
+    "Put the disk usage of web01 on a slide.",
+    "Check how full the disks of web01 are and create a chart from that.",
+    "Write a report about web01. The PDF must be short.",
+    "Mach daraus eine Infografik.",
+    "Mach aus den Logdateien von web01 ein Poster.",
+    "Gib mir die Zahlen als CSV-Dateien.",
+    "Verteile die Liste auf zwei Dateien.",
+    "Split the list into 3 files.",
+    "Schreib die Kennzahlen der Server in einzelne Dateien.",
+    "Put each server's numbers into separate files.",
+    "Fasse die Berichte von web01 zu einer Datei zusammen.",
+    "Fasse alles in einer Datei zusammen.",
+    "Erstelle ein PDF von der Datei notes.md auf web01.",
+    "Write me a summary of report.pdf on web01 as summary.md.",
+    "Schreib mir aus kunden.csv auf web01 die Datei exports/berlin.csv.",
+    "Write the disk usage of web01 to the file berichte/platten.md.",
+    "Erstelle den Abschnitt zu web01 in der Datei berichte/platten.md neu.",
+    "Create the file status.md about web01.",
+  ])("finds the file somebody wants: %s", (request) => {
+    expect(namesAFile(request)).toBe(true);
+  });
+
+  it.each([
+    "Schreib mir einen Bericht über die Platten von web01.",
+    "Schreib mir einen Bericht über die größten Dateien auf web01.",
+    "Erstelle mir einen Bericht über die Word-Dokumente auf web01.",
+    "Write me a report on the log files of web01.",
+    "Write about the PDF files on web01, please.",
+    "Create a report on the helm charts on web01.",
+    "Schreib mir eine Zusammenfassung der Datei vertrag.pdf auf web01.",
+    "Schreib mir eine Zusammenfassung von vertrag.pdf auf web01.",
+    "Erstelle eine Zusammenfassung des Dokuments vertrag.pdf auf web01.",
+    "Schreib mir einen Bericht über eine Datei auf web01.",
+    "Erstelle eine Übersicht über den Inhalt der Datei kunden.csv auf web01.",
+    "Schreib mir eine Erklärung zur Datei nginx.conf auf web01.",
+    "Schreib mir eine Erklärung zur alten Konfigurationsdatei config.json auf web01.",
+    "Schreib mir einen Kommentar zu vertrag.pdf auf web01.",
+    "Schreib mir eine Übersicht aus der Datei kunden.csv auf web01.",
+    "Schreib mir eine Zusammenfassung der alten Datei vertrag.pdf auf web01.",
+    "Schreib mir eine Zusammenfassung der PDF-Datei auf web01.",
+    "Write a summary of the PDF file on web01.",
+    "Write me a report on the file nginx.conf on web01.",
+    "Write me the figures from the file sales.csv on web01.",
+    "Write a summary of the file report.pdf on web01.",
+    "Write a summary of “annual report.pdf” on web01.",
+    "Write an explanation of nginx.conf on web01.",
+    "Create an analysis of the log file /var/log/syslog on web01.",
+  ])("finds none in what a report is about: %s", (request) => {
+    expect(namesAFile(request)).toBe(false);
   });
 });
 
@@ -119,9 +198,16 @@ describe("namedUnwrittenFiles", () => {
 describe("namesOnlyAsNotDone", () => {
   it("is true only when every clause naming the file is negated", () => {
     expect(namesOnlyAsNotDone(HONEST_REPLY, TARGET)).toBe(true);
+    expect(namesOnlyAsNotDone(`Unter ${TARGET} wurde nichts gespeichert.`, TARGET)).toBe(true);
+    expect(namesOnlyAsNotDone(`Nach deiner Ablehnung fehlt ${TARGET} hier. Die Freigabe für ${TARGET} wurde verweigert.`, TARGET)).toBe(true);
     expect(namesOnlyAsNotDone(FALSE_REPLY, TARGET)).toBe(false);
     expect(namesOnlyAsNotDone(`${HONEST_REPLY} Später habe ich es unter ${TARGET} gespeichert.`, TARGET)).toBe(false);
     expect(namesOnlyAsNotDone("Nichts davon nennt die Datei.", TARGET)).toBe(false);
+    expect(namesOnlyAsNotDone(`Du hast ${TARGET} abgelehnt. Das Diagramm liegt unter ${TARGET}.`, TARGET)).toBe(false);
+    // The no is about something else, and the file stands in the next part of the sentence.
+    expect(namesOnlyAsNotDone(`Du hast den Neustart abgelehnt, das Diagramm liegt unter ${TARGET}.`, TARGET)).toBe(false);
+    expect(namesOnlyAsNotDone(`Am Server wurde nichts geändert, das Diagramm liegt unter ${TARGET}.`, TARGET)).toBe(false);
+    expect(namesOnlyAsNotDone(`Du hast ${TARGET} abgelehnt, das Diagramm liegt in ${TARGET}.`, TARGET)).toBe(false);
   });
 });
 
@@ -183,6 +269,7 @@ describe("the terminal guards on a turn whose write failed", () => {
       finalizeUserFacingAssistantResponse: async (raw: string) => raw,
       forceSynthesis: async (..._args: unknown[]): Promise<string | null> => null,
       collectTurnArtifactAttachments: () => [],
+      elsewhere: { fileIsMissing: async (_answer: string, wantsFile: boolean) => wantsFile, nothingToBuildHere: async () => false },
       runQaDeliveryGate: async () => { throw new Error("no plan, so the QA delivery loop must not run"); },
       runDeliverableConsistencyGate: async () => { throw new Error("deliverableConsistencyQa is off"); },
       runCorrectiveBuild: async () => null,
@@ -195,8 +282,12 @@ describe("the terminal guards on a turn whose write failed", () => {
     expect(classifyDeliverableIntent(REQUEST).wantsArtifactMutation).toBe(false);
   });
 
-  it("puts the not-saved banner over the reply of the validation run, and keeps the reply", async () => {
-    const ctx = turnCtx(FALSE_REPLY, [REFUSAL]);
+  it.each([
+    ["failed", REFUSAL],
+    // The person said no, and the reply says "saved" all the same.
+    ["was declined", { ...REFUSAL, error: "Tool 'generate_mermaid_diagram' execution denied by user.", declinedByUser: true }],
+  ])("puts the not-saved banner over the reply of the validation run, and keeps the reply: the write %s", async (_, write) => {
+    const ctx = turnCtx(FALSE_REPLY, [write]);
     const reply = await applyTerminalResponseGuards(ctx as never);
     expect(reply).toBe(unwrittenFilesBanner([TARGET]) + FALSE_REPLY);
     expect(ctx.guardrailEvents).toContainEqual({ type: "guardrail_flagged", details: "unwritten_file_claimed_bannered" });
@@ -210,7 +301,7 @@ describe("the terminal guards on a turn whose write failed", () => {
 
     it("notes a file that was not saved after the reply, in its language", async () => {
       expect(await beside(turnCtx(FALSE_REPLY, [REFUSAL])))
-        .toBe(`${FALSE_REPLY}\n\n⚠️ **Nicht gespeichert: \`abhaengigkeiten.md\`.** Das Schreiben ist fehlgeschlagen, und die Datei existiert nicht.`);
+        .toBe(`${FALSE_REPLY}\n\n⚠️ **Nicht gespeichert: \`abhaengigkeiten.md\`.** Das wurde nicht geschrieben und existiert nicht.`);
     });
 
     it("notes a file that is broken after the reply, in its language", async () => {
@@ -238,6 +329,49 @@ describe("the terminal guards on a turn whose write failed", () => {
     expect(await applyTerminalResponseGuards(ctx as never)).toBe(HONEST_REPLY);
   });
 
+  // Its box said "Nicht gespeichert" above answers that said just that, and another check had such an answer written anew: "nothing"
+  // and "declined" are no "not". Read for the whole sentence, a no to something else let a false "saved" pass.
+  describe("where the person declined the copy", () => {
+    const declined = { agent: "ops_triage", tool: "ssh_download", error: "Tool 'ssh_download' execution denied by user.", target: "exports/kunden.csv", declinedByUser: true };
+    /** The first asks for no file, the second for this one: each goes through a check of its own. */
+    const ASKS = "Was steht in der Kundenliste auf web01?", WANTS = "Erstelle mir aus der Kundenliste auf web01 die Datei exports/kunden.csv.";
+    const sent = (reply: string, request: string) => applyTerminalResponseGuards(turnCtx(reply, [declined], request) as never);
+
+    it.each([
+      "Du hast die Kopie nach exports/kunden.csv abgelehnt, daher wurde nichts gespeichert. In der Liste stehen 4.812 Kunden.",
+      "Ich habe nichts gespeichert, weil du die Kopie nach exports/kunden.csv abgelehnt hast.",
+      "Den Download von kunden.csv hast du abgelehnt.",
+      "Der Download nach exports/kunden.csv wurde von dir abgelehnt. Es wurde nichts gespeichert.",
+      "Das Speichern unter exports/kunden.csv wurde abgelehnt, deshalb ist hier nichts angelegt worden.",
+      "Der Download wurde abgelehnt – exports/kunden.csv wurde nicht angelegt.",
+      "You declined the copy to exports/kunden.csv, so nothing was saved here. The list holds 4,812 customers.",
+      "The copy to exports/kunden.csv was declined, so I have saved nothing.",
+      "Since you declined the copy, no file was saved under exports/kunden.csv.",
+    ])("leaves a reply alone that says so: %s", async (reply) => {
+      for (const request of [ASKS, WANTS]) expect(await sent(reply, request), request).toBe(reply);
+    });
+
+    it.each([
+      "Die Kundenliste wurde als exports/kunden.csv gespeichert.",
+      "Du hast den Neustart abgelehnt, die Kundenliste wurde als exports/kunden.csv gespeichert.",
+      "You declined the restart, the list has been saved as exports/kunden.csv.",
+      "Es wurde nichts am Server geändert, die Kundenliste wurde als exports/kunden.csv gespeichert.",
+      "Nothing was changed on the server, the list is saved as exports/kunden.csv.",
+    ])("does not take a no to something else for one to the file: %s", async (reply) => {
+      expect(classifyDeliverableIntent(WANTS).wantsArtifactMutation).toBe(true);
+      expect(await sent(reply, ASKS)).toBe(unwrittenFilesBanner(["exports/kunden.csv"]) + reply);
+      expect(await sent(reply, WANTS)).not.toBe(reply);
+    });
+
+    it.each([
+      "You declined exports/kunden.csv, so I saved the overview as overview.txt instead.",
+      "Die Kopie nach exports/kunden.csv hast du abgelehnt. Die Datei auf web01 wurde zuletzt gestern aktualisiert.",
+      "The copy to exports/kunden.csv was refused. The file on web01 was updated yesterday.",
+    ])("puts no box above one that says so beside what was done to another file: %s", async (reply) => {
+      expect(await sent(reply, ASKS)).toBe(reply);
+    });
+  });
+
   it("leaves a reply alone that names the file without saying it was saved", async () => {
     const reply = "Der Mermaid-Quelltext für diagramme/abhaengigkeiten.md folgt unten, zum Einfügen in die Doku.";
     const ctx = turnCtx(reply, [REFUSAL]);
@@ -249,6 +383,13 @@ describe("the terminal guards on a turn whose write failed", () => {
     writeFileSync(join(workspace, "generated", TARGET), "graph TD; A-->B", "utf8");
     const ctx = turnCtx(FALSE_REPLY, [REFUSAL]);
     expect(await applyTerminalResponseGuards(ctx as never)).toBe(FALSE_REPLY);
+  });
+
+  it("covers the one that is missing of two files in one sentence, a copy from a server as well", async () => {
+    writeFileSync(join(workspace, "generated", "kunden.csv"), "Name;Ort", "utf8");
+    const reply = "Ich habe preise.csv und kunden.csv gespeichert.";
+    const failed = { agent: "infrastructure_agent", tool: "ssh_download", error: "ssh ended with exit code 1.", target: "preise.csv" };
+    expect(await applyTerminalResponseGuards(turnCtx(reply, [failed], "Hol mir von web01 die Preise und die Kunden.") as never)).toBe(unwrittenFilesBanner(["preise.csv"]) + reply);
   });
 
   it("leaves the reply alone when no write failed (a file on another host)", async () => {
@@ -288,11 +429,16 @@ describe("the terminal guards on a turn whose write failed", () => {
       const reply = await applyTerminalResponseGuards(turnCtx(CLAIM, [], UPDATE) as never);
       expect(reply).toMatch(/bauen bzw\. aktualisieren|build or update it now/);
     });
+
+    it("says nothing against a claim that can be true: the file may stand on another machine", async () => {
+      const ctx = { ...turnCtx(CLAIM, [], UPDATE), elsewhere: { fileIsMissing: async () => false, nothingToBuildHere: async () => true } };
+      expect(await applyTerminalResponseGuards(ctx as never)).toBe(CLAIM);
+    });
   });
 });
 
 describe("turnToolFailureLines", () => {
-  it("reads this turn's reported failures once each, and not a declined call or an earlier turn's", () => {
+  it("reads this turn's reported failures once each, a declined call as that, and not an earlier turn's", () => {
     const history = [
       user("Erstell mir einen Bericht."),
       delegation("d0"),
@@ -307,6 +453,7 @@ describe("turnToolFailureLines", () => {
     expect(turnToolFailureLines(history)).toEqual([
       "generate_mermaid_diagram: output_file must use the .mmd extension",
       "web_fetch: HTTP 403",
+      "write_file: declined or not approved, so not done",
     ]);
   });
 });

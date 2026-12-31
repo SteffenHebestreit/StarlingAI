@@ -60,6 +60,9 @@ export function buildSynthesisRequiredDirective(opts: {
   /** Delegated runs whose account stated figures no tool returned: each with its run-record line
    *  and the files that run wrote, as its delegation recorded them. */
   unobservedRuns?: readonly UnobservedRun[];
+  /** The evidence is whole, and the file it was wanted for is still to be made from it. `there`: files of this turn that stand here;
+   *  `declined`: those the person said no to, or nobody approved. Told of neither, the next agent wrote over the one and made the other. */
+  fileToBeMade?: { there: readonly string[]; declined: readonly string[] };
 }): string {
   const artifactPaths = (opts.artifactPaths ?? []).filter(Boolean);
   const unobservedRuns = opts.unobservedRuns ?? [];
@@ -88,7 +91,12 @@ export function buildSynthesisRequiredDirective(opts: {
   return "[SYNTHESIS REQUIRED] The orchestration results above contain grounded evidence blocks. "
     + "You MUST now write your final answer using ONLY the details from those Observed evidence blocks. "
     + "Do NOT delegate again for the same information — the evidence is already collected. "
-    + "Copy the exact names, numbers, values, task states, and statuses from the evidence into your answer.";
+    + "Copy the exact names, numbers, values, task states, and statuses from the evidence into your answer."
+    + (opts.fileToBeMade
+      ? ` One exception: ${opts.fileToBeMade.there.length > 0 || opts.fileToBeMade.declined.length > 0 ? "a" : "the"} file the request asks for does not exist yet. Where it is still wanted, first have it made, with ONE delegate_to_agent call to content_writer that carries the content above, and then answer.`
+        + opts.fileToBeMade.there.slice(0, 12).map((file) => ` ${file} is there already: leave it as it is.`).join("")
+        + opts.fileToBeMade.declined.map((file) => ` ${file} was not approved: do not have that one made.`).join("")
+      : "");
 }
 
 /**

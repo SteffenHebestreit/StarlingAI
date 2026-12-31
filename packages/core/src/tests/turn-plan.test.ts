@@ -527,5 +527,12 @@ describe("record_plan — a plan that cannot make the change the turn asked for"
     changed.addMessage({ role: "assistant", content: "", tool_calls: [{ id: "d1", type: "function", function: { name: "delegate_to_agent", arguments: "{}" } }] });
     changed.addMessage({ role: "tool", tool_call_id: "d1", content: "Delegated result from web_coder — TASK COMPLETED.", metadata: { artifacts: [{ outputPath: "generated/aktionen/herbst.html", filename: "herbst.html" }] } });
     expect((await record(changed.id, OWN_STEPS)).error).toBeUndefined();
+
+    // Changed on another machine, which leaves no file here.
+    const elsewhere = await turn("Aktualisiere auf dem Laptop die Datei herbst.html: Die Hauptüberschrift soll „Herbstaktion 2026“ lauten.");
+    expect((await record(elsewhere.id, OWN_STEPS)).error).toMatch(/no step of this plan can do that/);
+    elsewhere.addMessage({ role: "assistant", content: "", tool_calls: [{ id: "d1", type: "function", function: { name: "delegate_to_agent", arguments: "{}" } }] });
+    elsewhere.addMessage({ role: "tool", tool_call_id: "d1", content: "Delegated result from computer_use_agent — TASK COMPLETED.", metadata: { workedElsewhere: true } });
+    expect((await record(elsewhere.id, OWN_STEPS)).error).toBeUndefined();
   });
 });

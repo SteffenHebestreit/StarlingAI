@@ -16,7 +16,7 @@
 import { sanitizeFinalAnswerContent, isExecutionChatterOnly, NARRATED_TOOL_TEXT_RE } from "./sanitize-response.js";
 import { looksLikeDegenerateRepetition, collapseRepeatedMarkdownSections } from "./text-dedup.js";
 import { DELEGATE_TOOL_RESULT_RE, looksLikeDelegateMetadata } from "./runtime-utils.js";
-import { stripDelegatedRunRecord } from "./delegated-run-record.js";
+import { stripDelegatedRunRecord, withoutRunNotes } from "./delegated-run-record.js";
 import { CALCULATION_RETURNED_MARKER, CALCULATOR_AGENT } from "./calculator.js";
 
 /**
@@ -27,7 +27,7 @@ import { CALCULATION_RETURNED_MARKER, CALCULATOR_AGENT } from "./calculator.js";
  * sanitizeFinalAnswerContent.
  */
 export function sanitizeUserFacingAssistantResponse(value: string, toolIterations: number): string {
-  const cleaned = sanitizeFinalAnswerContent(value, { stripLeadingNarration: toolIterations > 0 });
+  const cleaned = withoutRunNotes(sanitizeFinalAnswerContent(value, { stripLeadingNarration: toolIterations > 0 }));
   // Final safety net: a slow local model can collapse into a repetition loop during
   // synthesis and emit the same section many times. Never ship that verbatim — keep
   // the first occurrence of each unique section (audit 9fd16384: 17× repeated block).

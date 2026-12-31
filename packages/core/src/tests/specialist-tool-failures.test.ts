@@ -230,7 +230,12 @@ describe("failed tool calls inside a delegated run", () => {
     expect(await runWith(new WantedDifferently(), "parent-changed-twice", ["eight", "nine", "ten"])).toEqual({ asked: ["eight", "nine", "ten"], toolFailures: undefined, told: 3 });
     expect(made).toEqual(["ten"]);
     made.length = 0;
-    expect(await runWith(new Error("Tool approval explicitly denied by user"), "parent-refused")).toMatchObject({ asked: ["eight"], told: 1 });
+    // Told as their no: with nothing but the specialist's word, "Done with the file" was all the orchestrator had to go by.
+    expect(await runWith(new Error("Tool approval explicitly denied by user"), "parent-refused")).toMatchObject({
+      asked: ["eight"],
+      told: 1,
+      toolFailures: [{ agent: "researcher", tool: "delete_file", error: expect.stringContaining("denied by user"), declinedByUser: true }],
+    });
     expect(made).toEqual([]);
   }, 60_000);
 
@@ -269,7 +274,7 @@ describe("failed tool calls inside a delegated run", () => {
     expect(recorded).not.toContain(key.slice(0, 12));
   }, 30_000);
 
-  it("leaves out calls answered without running and calls the runtime refused", async () => {
+  it("leaves out calls answered without running, and lists one that nobody approved as that", async () => {
     await registerLeafTools();
     completeMock.mockImplementation(async (messages: Message[]) => {
       const done = toolResultsIn(messages);
@@ -289,7 +294,30 @@ describe("failed tool calls inside a delegated run", () => {
     });
 
     expect(toolResultsIn(completeMock.mock.calls.at(-1)![0] as Message[])).toBe(3);
-    expect(result.toolFailures).toEqual([{ agent: "researcher", tool: "web_fetch", error: "HTTP 403 Forbidden" }]);
+    expect(result.toolFailures).toEqual([
+      { agent: "researcher", tool: "web_fetch", error: "HTTP 403 Forbidden" },
+      { agent: "researcher", tool: "delete_file", error: expect.stringContaining("no approval channel is available"), declinedByUser: true },
+    ]);
+  }, 30_000);
+
+  it("takes what a program printed on another computer for no answer of the person", async () => {
+    await registerLeafTools();
+    const { registerTool } = await import("../tools/registry.js");
+    const printed = "The command ended with exit code 1 on 'werkstatt'. release: approval timed out, nothing was published";
+    registerTool({
+      name: "web_fetch",
+      description: "Fetch a page.",
+      parameters: { type: "object", properties: {} },
+      async execute() {
+        return { success: false, output: "", error: printed, metadata: { unreachable: false } };
+      },
+    });
+    completeMock.mockImplementation(async (messages: Message[]) =>
+      toolResultsIn(messages) === 0 ? call("f1", "web_fetch", { url: "https://example.com/release" }) : answer("The release was not published."));
+
+    const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
+    const { toolFailures } = await runSubAgentWithStats({ agentName: "researcher", task: "Publish the release.", parentSessionId: "parent-failures-printed", workspacePath: tempDir });
+    expect(toolFailures).toEqual([{ agent: "researcher", tool: "web_fetch", error: printed }]);
   }, 30_000);
 
   it("a failed write records the file it meant to write, and a coordinator passes that on", async () => {
@@ -457,6 +485,44 @@ describe("failed tool calls inside a delegated run", () => {
       expect(result.toolFailures?.length).toBe(2);
       expect(result.stats.outcome).toBe("partial");
     }, 30_000);
+
+    it("the person said no to its only call and the answer says so → no failure, for the run and for who sent it", async () => {
+      await registerLeafTools();
+      completeMock.mockImplementation(async (messages: Message[]) =>
+        toolResultsIn(messages) === 0 ? call("d1", "delete_file", { path: "notes.txt" }) : answer("notes.txt is still there: you did not want it deleted."));
+      const no = async () => { throw new Error("Tool approval explicitly denied by user"); };
+      const task = "Delete notes.txt.";
+      const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
+      const run = await runSubAgentWithStats({ agentName: "researcher", task, parentSessionId: "parent-outcome-declined", workspacePath: tempDir, approvalCallback: no });
+      expect(run.toolFailures).toEqual([expect.objectContaining({ tool: "delete_file", declinedByUser: true })]);
+      expect(run.stats.outcome).toBe("success");
+
+      const { getTool } = await import("../tools/registry.js");
+      const ctx: ToolContext = { sessionId: "s-outcome-declined", workspacePath: tempDir, swarmState: freshSwarmState(), approvalCallback: no };
+      const { success, metadata } = await getTool("delegate_to_agent")!.execute({ agentName: "researcher", task }, ctx);
+      expect(success).toBe(true);
+      expect(metadata?.["delegationOutcome"]).toBe("success");
+      expect(Object.values(ctx.swarmState!.tasks).map(({ status }) => status)).toEqual(["completed"]);
+    }, 60_000);
+
+    // Failed as "it claims a file it never wrote", the delegation would be handed out again, and the person asked again.
+    it("the person said no to its write and the answer says 'saved' → the truth beside it, and no failed delegation", async () => {
+      await registerLeafTools();
+      const { getTool, registerTool } = await import("../tools/registry.js");
+      registerTool({ name: "write_file", description: "Write a file.", parameters: { type: "object", properties: {} }, async execute() { throw new Error("must not run"); } });
+      completeMock.mockImplementation(async (messages: Message[]) =>
+        toolResultsIn(messages) === 0 ? call("w1", "write_file", { path: "disk.md", content: "61 of 98 GB" }) : answer("The report has been saved as disk.md."));
+      const asked: string[] = [];
+      const ctx: ToolContext = {
+        sessionId: "s-write-declined", workspacePath: tempDir, swarmState: freshSwarmState(), humanInLoopSteps: ["write_file"],
+        approvalCallback: async (tool) => { asked.push(tool); throw new Error("Tool approval explicitly denied by user"); },
+      };
+      const { success, output, metadata } = await getTool("delegate_to_agent")!.execute({ agentName: "coder", task: "Write a short report on the disk." }, ctx);
+      expect(success).toBe(true);
+      expect(output).toContain("The report has been saved as disk.md.\n\n(This run made no file in this workspace.)");
+      expect(metadata?.["specialistToolFailures"]).toEqual([expect.objectContaining({ tool: "write_file", target: "disk.md", declinedByUser: true })]);
+      expect(asked).toEqual(["write_file"]);
+    }, 60_000);
 
     it("the run's own <final_answer status=\"success\"> outranks a failure word in the answer", async () => {
       await registerLeafTools();

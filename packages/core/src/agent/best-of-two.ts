@@ -22,6 +22,7 @@ import { logAudit } from "../audit/logger.js";
 import { currentEffortTier, effectiveOrchestration } from "../runtime/effort-context.js";
 import { writeProblem } from "../tools/enforcement-hooks.js";
 import { containedWorkspaceRealPath } from "../tools/workspace-containment.js";
+import { isScreenshot } from "./artifact-metadata.js";
 import type { SubAgentRunResult } from "./sub-agent.js";
 
 /** Above this, the files are not copied aside and the delegation runs once. */
@@ -73,6 +74,7 @@ export function bestOfTwoApplies(opts: { asksForFile: boolean; nested: boolean }
 export function runPaths(result: SubAgentRunResult): string[] {
   const paths = new Set<string>();
   for (const artifact of result.artifacts ?? []) {
+    if (isScreenshot(artifact)) continue;
     const path = artifact["outputPath"] ?? artifact["relativePath"] ?? artifact["path"];
     if (typeof path === "string" && path.trim() && !path.startsWith("/") && !path.includes("..")) paths.add(path.replace(/\\/g, "/"));
   }
@@ -211,6 +213,10 @@ export async function runBestOfTwo(input: BestOfTwoInput, deps: BestOfTwoDeps): 
     severity: "info",
   });
   if (input.signal?.aborted) return a;
+  if (a.workedElsewhere) {
+    audit({ ran: 1, reason: "the first run worked on another machine: a second would do the same work there again", firstRunMs: durationA });
+    return a;
+  }
   if (input.deadlineMs !== undefined && input.deadlineMs - now() < durationA * 1.1) {
     audit({ ran: 1, reason: "the time left would not cover a second run", firstRunMs: durationA });
     return a;

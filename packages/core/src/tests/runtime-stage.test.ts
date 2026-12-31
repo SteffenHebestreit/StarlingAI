@@ -255,7 +255,7 @@ describe("a turn with a stage", () => {
         workflowRunCompletedThisTurn: false, releasedWithoutResearchEvidence: false, autoResearchAnswer: null, outputScan: { safe: true, redacted: rawResponse },
         getTurnDelegationCount: () => 1, getQaCorrectiveBuildUsed: () => false, incrementDelegationCount: () => undefined, guardrailEvents: [],
         finalizeUserFacingAssistantResponse: async (raw: string) => raw, forceSynthesis: async () => { asked += 1; return "At ten past nine."; },
-        collectTurnArtifactAttachments: () => [], runQaDeliveryGate: async () => ({}), runDeliverableConsistencyGate: async () => ({}),
+        collectTurnArtifactAttachments: () => [], elsewhere: { fileIsMissing: async (_answer: string, wantsFile: boolean) => wantsFile, nothingToBuildHere: async () => false }, runQaDeliveryGate: async () => ({}), runDeliverableConsistencyGate: async () => ({}),
         runCorrectiveBuild: async () => null, runCorrectiveReroute: async () => null, logWarn: () => undefined,
       } as never));
       return { response, asked };

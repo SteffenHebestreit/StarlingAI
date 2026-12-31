@@ -30,7 +30,6 @@ import { getEmbeddingProvider } from "../providers/index.js";
 import { getSession } from "../agent/session.js";
 import { claimsArtifactWrittenButUnproduced } from "../agent/deliverable-intent.js";
 import { orchestratorTurnChangeState } from "../agent/turn-change-request.js";
-import { wroteElsewhere } from "../agent/work-elsewhere.js";
 import {
   compactUserMemoryRecords,
   compactWorkspaceMemoryRecords,
@@ -434,6 +433,10 @@ const SCOPE_DOWNGRADE_NOTE = " (requested scope 'user' was stored to workspace: 
 
 const AGENT_SCOPE_NOT_SEARCHED_NOTE = "Agent lessons are searchable only by the account they were recorded for, and this request has no account: the agent scope was not searched.";
 
+/** "/etc/motd", "~/notes.txt", "C:\Reports\june.html", "\\nas\reports"; not "10 €/month", "https://…" or a page's link "/about",
+ *  nor the long form of a file made here. */
+const ABSOLUTE_PATH_RE = /(?<=^|[\s"'`„“(*[])(?!\S*generated\/)(?:~\/|\/[\w.-]+\/|[A-Za-z]:[\\/]|\\\\)[\w.]/;
+
 const UNMADE_CHANGE_REFUSED =
   "Not stored: this states the change the user asked for as done, but nothing has been created or changed in this turn. "
   + "Make the change first and store it once a result confirms it, or store what actually happened.";
@@ -447,11 +450,14 @@ const UNMADE_CHANGE_REFUSED =
  * its reply was honest, the stored fact was not, and later turns would recall it. Checked for the
  * orchestrator's own writes: a specialist's file reaches the turn's history only when its
  * delegation returns, after the run that wrote it (orchestratorTurnChangeState). One saved on another
- * machine never reaches it.
+ * machine never reaches it, but a text that names a file under this workspace's generated/ speaks of none,
+ * unless it names a place on that machine as well ("/etc/motd was changed, taken from generated/motd.txt").
  */
 function claimsUnmadeChange(content: string, ctx: ToolContext): boolean {
   const change = orchestratorTurnChangeState(ctx.sessionId);
-  return change !== null && change.wantsChange && !change.produced && !wroteElsewhere(ctx) && claimsArtifactWrittenButUnproduced(content);
+  if (!change?.wantsChange || change.produced) return false;
+  const madeElsewhere = change.workedElsewhere && (!/(?<![\w./~-])generated\//.test(content) || ABSOLUTE_PATH_RE.test(content));
+  return !madeElsewhere && claimsArtifactWrittenButUnproduced(content);
 }
 
 registerTool({

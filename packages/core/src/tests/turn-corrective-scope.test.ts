@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CorrectiveContext } from "../agent/turn-corrective.js";
 import type { ToolContext } from "../tools/registry.js";
+import { withNoFileNote } from "../agent/delegated-run-record.js";
 import { formatDelegatedOutput } from "../agent/runtime-evidence-dump.js";
+import { effectiveMaxDelegatedResultChars } from "../runtime/effort-context.js";
 
 // A scene or job step's turn may delegate only to the step's allowedAgents. The final-QA corrective
 // build picked content_writer from the request's wording and delegated to it all the same, and the
@@ -9,6 +11,9 @@ import { formatDelegatedOutput } from "../agent/runtime-evidence-dump.js";
 // source_grounded_paper_packet).
 
 const delegations: Array<Record<string, unknown>> = [];
+/** What the specialist answers. */
+const BRIEF = "The brief, as text.";
+let written = BRIEF;
 const auditRows: Array<Record<string, unknown>> = [];
 /** The tool context each delegate_to_agent call ran with. */
 const delegationContexts: ToolContext[] = [];
@@ -24,7 +29,7 @@ vi.mock("../tools/registry.js", async (importOriginal) => {
       }
       // As delegate_to_agent returns it: the agent's label in front, and the routing note when no
       // agent was named.
-      return { success: true, output: formatDelegatedOutput("content_writer", "The brief, as text.", { confidence: "high", matchedTerms: [] }), metadata: {} };
+      return { success: true, output: formatDelegatedOutput("content_writer", written, { confidence: "high", matchedTerms: [] }), metadata: {} };
     }),
   };
 });
@@ -68,6 +73,7 @@ afterEach(() => {
   delegations.length = 0;
   delegationContexts.length = 0;
   auditRows.length = 0;
+  written = BRIEF;
 });
 
 describe("the final-QA corrective build in a turn scoped to allowedAgents", () => {
@@ -121,6 +127,28 @@ describe("the corrective reroute", () => {
 
     expect(await runCorrectiveReroute(correctiveContext(undefined).ctx, "loop_brake", { brake: "all_tool_calls_blocked" })).toBe("The brief, as text.");
     expect(await runCorrectiveReroute(correctiveContext(undefined).ctx)).toBe("The brief, as text.");
+  });
+
+  // The zero-work guard sends it as it comes from here: nothing behind it cleans the text again.
+  it("nor with the note a run leaves for whoever sent it out", async () => {
+    written = withNoFileNote(BRIEF);
+    expect(written).not.toBe(BRIEF);
+    expect(await runCorrectiveReroute(correctiveContext(undefined).ctx)).toBe(BRIEF);
+  });
+
+  // Its text can be the answer, and the checks behind it hold that against this message: what stood behind the first
+  // 4,000 characters looked invented.
+  it("leaves the specialist's answer in the conversation as long as that of any other delegation", async () => {
+    written = Array.from({ length: 200 }, (_, n) => `- Server ${n + 1}: ${n * 7} GB frei von ${n * 7 + 40} GB`).join("\n");
+    const { ctx } = correctiveContext(undefined);
+    const kept: string[] = [];
+    ctx.session.addMessage = ({ content }) => { kept.push(String(content)); };
+    expect(await runCorrectiveReroute(ctx)).toBe(written);
+    expect(kept.at(-1)).toContain("- Server 200: 1393 GB frei von 1433 GB");
+
+    written = "Server 1: 7 GB frei. ".repeat(1_000);
+    await runCorrectiveReroute({ ...correctiveContext(undefined).ctx, session: ctx.session });
+    expect(kept.at(-1)).toHaveLength(effectiveMaxDelegatedResultChars());
   });
 
   // allowDelegationAfterOperatorStop clears the operator's Stop latch (tools/sub-agent.ts), and the

@@ -5,11 +5,12 @@ import { onlySenderApproves } from "../approval/routed.js";
 import { ApprovalWithdrawn } from "../approval/store.js";
 import { archiveSession, createSession, type AgentSession, type SessionHistoryMessage } from "../agent/session.js";
 import { createFanOutExecutionRecords, readExecutionRecord, unbackedFiguresMasked } from "../agent/delegated-run-record.js";
+import { isScreenshot } from "../agent/artifact-metadata.js";
 import { UNOBSERVED_FIGURE_MARKER } from "../agent/figure-provenance.js";
 import { buildWorkflowExecutionKey } from "../agent/workflow-execution-key.js";
 import { firstMentionOfAgent, workflowStepPipeline } from "../agent/workflow-step-pipeline.js";
 import { runSubAgentWithStats } from "../agent/sub-agent.js";
-import { runTurn, collectTurnArtifactAttachments, classifyPostOrchestrationDisposition } from "../agent/runtime.js";
+import { runTurn, collectTurnAttachments, classifyPostOrchestrationDisposition } from "../agent/runtime.js";
 import type { TurnOutput } from "../agent/turn-types.js";
 import { getConfig } from "../config/loader.js";
 import { getJobDefinition, listAllJobs, resolveJobSteps, type JobSummary, type ResolvedJobStep } from "../credentials/jobs.js";
@@ -1009,9 +1010,9 @@ const MASKED_STEP_NOTE = `_(This step's run stated figures no tool returned; the
  *  go up as they are, each with its own files. */
 function runExecutionMetadata(
   agentName: string,
-  run: { executions?: unknown; artifacts?: unknown[]; maskedRuns?: unknown[] },
+  run: { executions?: unknown; artifacts?: unknown[]; maskedRuns?: unknown[]; workedElsewhere?: true },
 ): Record<string, unknown> {
-  return { agentName, specialistExecutions: run.executions, artifacts: run.artifacts, maskedRuns: run.maskedRuns };
+  return { agentName, specialistExecutions: run.executions, artifacts: run.artifacts, maskedRuns: run.maskedRuns, workedElsewhere: run.workedElsewhere };
 }
 
 /**
@@ -1021,11 +1022,13 @@ function runExecutionMetadata(
  * was adopted, and the job still handed back the discarded attempt as a run that masked figures:
  * the turn was told the values were not computed while its evidence carried the computed ones.
  */
-function discardedAttemptMetadata(agentName: string, run: { executions?: unknown }): Record<string, unknown> {
+function discardedAttemptMetadata(agentName: string, run: { executions?: unknown; workedElsewhere?: true }): Record<string, unknown> {
+  // Done on the other machine all the same.
+  const attempt = { agentName, workedElsewhere: run.workedElsewhere };
   const record = readExecutionRecord(run.executions);
-  if (!record) return { agentName };
+  if (!record) return attempt;
   const { unobservedFigures: _stated, ...executed } = record;
-  return { agentName, specialistExecutions: executed };
+  return { ...attempt, specialistExecutions: executed };
 }
 
 async function runSceneInline(
@@ -1200,7 +1203,7 @@ async function runSceneInline(
     );
 
     // Surface the artifacts the scene built (e.g. the deck + its images) so the
-    // parent turn sees them: collectTurnArtifactAttachments reads tool-role
+    // parent turn sees them: collectTurnAttachments reads tool-role
     // history, but the scene ran in its OWN session that is about to be archived,
     // so the parent's collector would otherwise find nothing — leaving the user
     // without a clickable download AND letting the source-sensitive auto-build
@@ -1210,7 +1213,7 @@ async function runSceneInline(
       response: result.response,
       blocked: resultBlocked,
       toolCallsExecuted: result.toolCallsExecuted,
-      artifacts: collectTurnArtifactAttachments(session),
+      artifacts: collectTurnAttachments(session),
       executions: sceneExecutions.metadata(),
     };
   } finally {
@@ -1327,7 +1330,7 @@ async function runJobInline(
           // Same as the scene bootstrap: the step's task is the job author's, not the person's.
           ...(ctx.turnUserWords ? { turnUserWords: ctx.turnUserWords } : {}),
         };
-        const producedArtifact = (r: { artifacts?: unknown[] }): boolean => Array.isArray(r.artifacts) && r.artifacts.length > 0;
+        const producedArtifact = (r: { artifacts?: object[] }): boolean => (r.artifacts ?? []).some((artifact) => !isScreenshot(artifact));
 
         let run = await runSubAgentWithStats({ ...directOpts, task: `${directIntro}${stepTask}` });
         toolCallsExecuted += run.stats.toolCount;
@@ -1440,7 +1443,7 @@ async function runJobInline(
     // (runTurn) steps leave their delegate artifacts in this shared session, so the
     // collector finds them; directly-run leaf steps ran in their own sub-sessions, so
     // their artifacts are threaded explicitly. De-dup by outputPath across both.
-    const collected = collectTurnArtifactAttachments(session);
+    const collected = collectTurnAttachments(session);
     const seenPaths = new Set<string>();
     const artifacts: Array<Record<string, unknown>> = [];
     for (const artifact of [...directStepArtifacts, ...collected]) {

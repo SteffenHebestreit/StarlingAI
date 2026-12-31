@@ -64,6 +64,7 @@ describe("bridged Playwright MCP tools pass the same SSRF checks as the gateway'
   afterEach(() => {
     callTool.mockClear();
     for (const key of Object.keys(answers)) delete answers[key];
+    rmSync(ctx.workspacePath, { recursive: true, force: true });
   });
 
   afterAll(async () => {
@@ -162,7 +163,7 @@ describe("bridged Playwright MCP tools pass the same SSRF checks as the gateway'
     expect(more).toEqual([]);
     expect(r.output).toBe(`Picture saved as ${file}. Pass it to analyze_image to see what it shows.`);
     expect(readFileSync(join(ctx.workspacePath, file!)).toString("base64")).toBe(IMAGE);
-    expect(r.metadata).toMatchObject({ mcpServer: "playwright", artifacts: [{ outputPath: file }] });
+    expect(r.metadata).toMatchObject({ mcpServer: "playwright", artifacts: [{ outputPath: file, screenshot: true }] });
     expect(calls()).toEqual(["browser_screenshot", "browser_evaluate"]);
   });
 });

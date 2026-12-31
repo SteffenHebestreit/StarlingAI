@@ -66,6 +66,7 @@ import { buildModelVisibleToolResult, deriveDelegationTaskFromArgs, runTurn } fr
 import { getConfig, resetConfigForTests } from "../config/loader.js";
 import { registerTool, unregisterTool, type ToolContext } from "../tools/registry.js";
 import { turnSteeringManager } from "../agent/turn-steering.js";
+import { STILL_TO_BE_MADE_SYSTEM } from "../agent/work-elsewhere.js";
 import { currentChatRequestId } from "../runtime/request-context.js";
 import { writeSharedFact } from "../swarm/memory.js";
 
@@ -1540,7 +1541,10 @@ describe("runtime delegated-loop regressions", () => {
     expect(chunks).toEqual(["I could not create the file directly in this turn, so I am stopping the tool loop and reporting the available result."]);
     expect(chunks.join("")).not.toContain("provisional artifact draft");
     expect(streamMock).toHaveBeenCalledTimes(2);
-    expect(completeMock).toHaveBeenCalledTimes(1);
+    // The synthesis; and, before the runtime builds the missing file itself, whether it belongs here (agent/work-elsewhere.ts).
+    const asked = completeMock.mock.calls.map((args) => String((args as unknown as [Array<{ content: unknown }>])[0][0]!.content));
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toBe(STILL_TO_BE_MADE_SYSTEM);
     expect(result.guardrailEvents).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: "assistant_text_suppressed", details: "tool_call_response" }),
     ]));

@@ -169,16 +169,18 @@ function typedInStoredMessage(message: TurnBoundaryMessage & { content?: unknown
 /**
  * The user's words as lines another prompt can quote: clipped, framing markers defanged, mid-turn
  * additions marked. `isNew` drops a part the reader already has; by default only empty parts go.
+ * `openingMaxChars` is for a reader that has to find something in the request, not only its subject.
  * Shared, so every prompt that quotes the user bounds and defangs the words the same way.
  */
 export function userWordsLines(
   words: TurnUserWords | undefined,
   isNew: (part: string) => boolean = (part) => part.length > 0,
+  openingMaxChars = OPENING_MAX_CHARS,
 ): string[] {
   if (!words) return [];
   const opening = words.opening.trim();
   const lines: string[] = [];
-  if (isNew(opening)) lines.push(defangFramingMarkers(clipMiddle(opening, OPENING_MAX_CHARS)));
+  if (isNew(opening)) lines.push(defangFramingMarkers(clipMiddle(opening, openingMaxChars)));
   for (const entry of words.midTurn.slice(-MID_TURN_MAX_ENTRIES)) {
     const trimmed = entry.trim();
     if (isNew(trimmed)) lines.push(`(added mid-turn) ${defangFramingMarkers(clipMiddle(trimmed, MID_TURN_MAX_CHARS))}`);

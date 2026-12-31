@@ -19,8 +19,10 @@
  * INVARIANT: a leaf module. It imports nothing from runtime.ts, so any stage can call it.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
+import { resolveLiteralWorkspacePath } from "../tools/workspace-path.js";
+import { GENERATED_SUBDIR, UPLOADS_SUBDIR } from "../tools/workspace-zones.js";
 import { collectArtifactRecords } from "./artifact-metadata.js";
 
 export interface ArtifactPathRepair {
@@ -69,19 +71,104 @@ export function collectSessionArtifactPaths(history: ReadonlyArray<HistoryEntry>
   return [...paths];
 }
 
+/** `token` as a path inside the workspace; undefined when it leads out of it. */
+function withinWorkspace(workspacePath: string, token: string): string | undefined {
+  const target = resolve(workspacePath, token);
+  const rel = relative(workspacePath, target);
+  return !rel || rel.startsWith("..") || isAbsolute(rel) ? undefined : target;
+}
+
 /** True when `token`, read as a workspace-relative path, names an existing file inside the workspace. */
 export function workspaceFileExists(workspacePath: string | undefined): (token: string) => boolean {
   return (token) => {
     if (!workspacePath) return false;
     try {
-      const target = resolve(workspacePath, token);
-      const rel = relative(workspacePath, target);
-      if (!rel || rel.startsWith("..") || isAbsolute(rel)) return false;
-      return existsSync(target);
+      const target = withinWorkspace(workspacePath, token);
+      return target !== undefined && existsSync(target);
     } catch {
       return false;
     }
   };
+}
+
+/** A name ends here: "die notes.md-Datei" is notes.md, and "june.csv-1" is another file than june.csv. */
+const NAME_ENDS = String.raw`(?![\p{L}\d_/]|-(?!(?:datei|dokument|file|document)(?![\p{L}\d])))`;
+const NAME_ENDS_RE = new RegExp(String.raw`^${NAME_ENDS}(?!\.[\p{L}\d])`, "iu");
+// A file's name as a sentence gives it. One behind a slash ends an absolute path or an address: no file of this workspace.
+const NAMED_FILE_RE = new RegExp(String.raw`(?<![\p{L}\d_./:\\-])(?:[\p{L}\d_.-]+\/)*[\p{L}\d_-][\p{L}\d_.-]*\.\p{L}[\p{L}\d]{0,7}${NAME_ENDS}`, "giu");
+/** A name in quotes or as code: it can hold spaces. */
+const QUOTED_FILE_RE = /["'`„“”«»‚‘’]([^"'`„“”«»‚‘’\r\n]{1,200}\.\p{L}[\p{L}\d]{0,7})["'`„“”«»‚‘’]/gu;
+/** The workspace as the tools and the sandbox name it, and as it lies on the gateway's own disk, which every specialist is told: the
+ *  path behind it is one of this workspace. "~/workspace/" is a folder on some server. */
+function workspaceRootRe(workspacePath: string): RegExp {
+  const ownRoot = workspacePath.replaceAll("\\", "/").replace(/^[A-Za-z]:|\/+$/g, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const roots = [...(ownRoot ? [`(?:[A-Za-z]:)?${ownRoot}`] : []), "/workspace"];
+  return new RegExp(String.raw`(?<![\p{L}\d_./:\\~-])(?:${roots.join("|")})/`, "giu");
+}
+
+/** The workspace can lie on another machine's disk, which stamps files by its own clock: 0.9 s apart in Docker on Windows. */
+const CLOCK_SLACK_MS = 2_000;
+
+/** The text names this path, whole or from one of its folders on. With another folder in front, it speaks of the file in that one. */
+function namesPath(text: string, path: string): boolean {
+  const said = text.toLowerCase(), parts = path.toLowerCase().split("/");
+  return parts.some((_, from) => {
+    const wanted = parts.slice(from).join("/");
+    for (let at = said.indexOf(wanted); at >= 0; at = said.indexOf(wanted, at + 1)) {
+      const end = at + wanted.length;
+      if (!/[\p{L}\d_./:\\-]$/u.test(said.slice(Math.max(0, at - 2), at)) && NAME_ENDS_RE.test(said.slice(end, end + 12))) return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * The files a text names that were written since `sinceMs`, by their paths in the workspace: as it names them, or under generated/,
+ * where the write tools put them. One that was fetched from another machine, edited, or written by a command is recorded nowhere, and
+ * what an agent under a coordinator did does not reach the coordinator. The disk shows all of them, and also what the person sent
+ * along with the message: under uploads/ only a file that is `known` counts. `notThese`: pictures a run took of its browser, by path
+ * or name: they are there, and are not the file somebody asked for. `known`: what this conversation's agents wrote, by its path
+ * (artifact-writers.ts filesWrittenIn): of exports/june.csv a sentence says "june.csv", or "june.csv in the folder exports", and only
+ * a name that is known can have a space in it and no quotes around it.
+ */
+export function filesNamedAndWrittenSince(
+  workspacePath: string | undefined, sinceMs: number, notThese: readonly string[] = [], known: readonly string[] = [],
+): (text: string) => string[] {
+  if (!workspacePath) return () => [];
+  const left = new Set(notThese.map((path) => splitPath(path).name)), onRecord = new Set(known.map((path) => path.toLowerCase()));
+  const workspaceRoot = workspaceRootRe(workspacePath);
+  const writtenAt = (name: string): string | undefined => {
+    for (const path of [name, `${GENERATED_SUBDIR}/${name}`]) {
+      try {
+        const { resolved, relativePath } = resolveLiteralWorkspacePath(path, workspacePath);
+        if (relativePath.startsWith(`${UPLOADS_SUBDIR}/`) && !onRecord.has(relativePath.toLowerCase())) continue;
+        if (statSync(resolved).mtimeMs >= sinceMs - CLOCK_SLACK_MS) return relativePath;
+      } catch {
+        // It is not there, or leads out of the workspace.
+      }
+    }
+    return undefined;
+  };
+  return (text) => {
+    const said = text.replace(workspaceRoot, "");
+    const names = [
+      ...[...said.matchAll(NAMED_FILE_RE)].map(([name]) => name),
+      ...[...said.matchAll(QUOTED_FILE_RE)].map((quoted) => quoted[1]!),
+      ...known.filter((path) => splitPath(path).name.includes(".") && namesPath(said, path)),
+    ];
+    const files = new Map<string, string>();
+    for (const name of new Set(names)) {
+      const path = writtenAt(name);
+      if (path && !left.has(splitPath(path).name) && !files.has(path.toLowerCase())) files.set(path.toLowerCase(), path);
+    }
+    return [...files.values()];
+  };
+}
+
+/** Whether a text names one. */
+export function namesFileWrittenSince(...where: Parameters<typeof filesNamedAndWrittenSince>): (text: string) => boolean {
+  const written = filesNamedAndWrittenSince(...where);
+  return (text) => written(text).length > 0;
 }
 
 function splitPath(path: string): { folder: string; name: string } {

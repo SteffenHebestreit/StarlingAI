@@ -69,6 +69,7 @@ function turn(gateStatus: "pass" | "fail", history: Array<Record<string, unknown
     finalizeUserFacingAssistantResponse: async (raw: string) => raw,
     forceSynthesis: async () => null,
     collectTurnArtifactAttachments: () => [],
+    elsewhere: { fileIsMissing: async (_answer: string, wantsFile: boolean) => wantsFile, nothingToBuildHere: async () => false },
     runQaDeliveryGate: async (
       _session: unknown, _provider: unknown, _signal: unknown, answer: string, _criteria: string[], _maxRounds: number,
       _escalate?: unknown, _requireEvidence?: boolean, plannedWorkNotRun?: boolean,

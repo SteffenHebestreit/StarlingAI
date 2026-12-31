@@ -81,7 +81,15 @@ describe("laya-browser driving a sub-agent run", () => {
     await (await import("../swarm/memory.js")).resetSharedMemoryForTests();
   });
 
-  it("takes the click it is sure of in place of a model call, and gives the model its iteration back", async () => {
+  const SURE = {
+    operation: "CLICK", operationProbability: 0.97, operationProbabilities: { CLICK: 0.97, DONE: 0.03 },
+    target: { index: "2", actionId: "e2", node: 2, kind: "click", label: "Products", role: "link", probability: 0.96, alternatives: [] },
+    control: null,
+  };
+  const DONE = { operation: "DONE", operationProbability: 0.9, operationProbabilities: { DONE: 0.9, CLICK: 0.1 }, target: null, control: null };
+
+  /** `step`: what laya-browser says to the page it is shown. */
+  async function start(agent: { tools: string[]; maxIterations: number }, step: (url: string) => object) {
     const tempDir = mkdtempSync(join(tmpdir(), "sai-browser-drive-"));
     const configPath = join(tempDir, "starlingai.json");
     writeFileSync(configPath, JSON.stringify({
@@ -90,8 +98,7 @@ describe("laya-browser driving a sub-agent run", () => {
         web_clicker: {
           description: "Clicks through websites",
           systemPrompt: "Use the browser tools.",
-          tools: ["browser_navigate", "browser_click", "browser_snapshot"],
-          maxIterations: 4,
+          ...agent,
         },
       },
       decisions: {
@@ -109,16 +116,17 @@ describe("laya-browser driving a sub-agent run", () => {
     vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       if (!String(url).endsWith("/v1/browser/step")) return new Response("{}", { status: 404 });
       layaAsked.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-      const onHome = String((layaAsked.at(-1)!["observation"] as { url: string }).url).endsWith("/home");
-      const answer = onHome
-        ? {
-          operation: "CLICK", operationProbability: 0.97, operationProbabilities: { CLICK: 0.97, DONE: 0.03 },
-          target: { index: "2", actionId: "e2", node: 2, kind: "click", label: "Products", role: "link", probability: 0.96, alternatives: [] },
-          control: null,
-        }
-        : { operation: "DONE", operationProbability: 0.9, operationProbabilities: { DONE: 0.9, CLICK: 0.1 }, target: null, control: null };
+      const answer = step(String((layaAsked.at(-1)!["observation"] as { url: string }).url));
       return new Response(JSON.stringify(answer), { status: 200, headers: { "Content-Type": "application/json" } });
     }));
+    return { tempDir, layaAsked };
+  }
+
+  it("takes the click it is sure of in place of a model call, and gives the model its iteration back", async () => {
+    const { tempDir, layaAsked } = await start(
+      { tools: ["browser_navigate", "browser_click", "browser_snapshot"], maxIterations: 4 },
+      (url) => (url.endsWith("/home") ? SURE : DONE),
+    );
 
     const modelCalls: Array<Array<{ role: string; content?: string | null; tool_calls?: Array<{ function: { name: string; arguments: string } }> }>> = [];
     completeMock.mockImplementation((messages: never) => {
@@ -170,6 +178,43 @@ describe("laya-browser driving a sub-agent run", () => {
       ]);
       expect(ledger[1]).toMatchObject({ model: { operation: "CLICK", node: 5, found: "name" }, laya: { operation: "DONE" }, agree: { operation: false } });
       expect(ledger[2]).toMatchObject({ agree: { operation: true } });
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  // It reads the page, not the conversation: its click would be the reply to a question it never saw.
+  it("takes no step while the model is asked about its answer", async () => {
+    const { tempDir } = await start(
+      { tools: ["browser_navigate", "browser_click", "browser_snapshot", "computer_type", "write_file"], maxIterations: 8 },
+      () => SURE,
+    );
+    await import("../tools/filesystem.js");
+    const { registerTool } = await import("../tools/registry.js");
+    registerTool({ name: "computer_type", description: "Type", parameters: { type: "object", properties: {} }, execute: async () => ({ success: true, output: "Typed." }) });
+
+    const DRAFT = "The price stands in the list over there.";
+    const replies = [
+      { tool_calls: [{ id: "nav-1", name: "browser_navigate", arguments: { url: "https://93.184.215.14/home" } }, { id: "type-1", name: "computer_type", arguments: {} }] },
+      // Told in this pass to wrap up, it answers before laya-browser has looked at the page.
+      { content: DRAFT },
+      { content: "KEEP" },
+    ];
+    let calls = 0;
+    completeMock.mockImplementation(async () => {
+      const reply = { content: "", tool_calls: [], ...replies[Math.min(calls++, replies.length - 1)] };
+      return { ...reply, usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, finishReason: reply.tool_calls.length ? "tool_calls" : "stop" };
+    });
+
+    try {
+      const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
+      const { output } = await runSubAgentWithStats({
+        agentName: "web_clicker", task: "Write the price of the chair into the list on my computer.",
+        parentSessionId: "parent-browser-asked", workspacePath: tempDir, deliverable: "file", approvalCallback: async () => true, softDeadlineMs: Date.now(),
+      });
+      expect(calls).toBe(3);
+      expect(playwrightCalls.some(({ name }) => name === "browser_click")).toBe(false);
+      expect(output.trim()).toBe(DRAFT);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

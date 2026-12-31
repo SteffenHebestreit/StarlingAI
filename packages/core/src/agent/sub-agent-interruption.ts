@@ -13,6 +13,7 @@ import { unframeUntrusted } from "../guardrails/untrusted-content.js";
 import type { LLMMessage } from "../providers/lmstudio.js";
 import type { SwarmState, SwarmTaskState } from "../tools/registry.js";
 import { looksLikeProviderErrorEcho, looksLikeHallucinatedTruncationClaim } from "./container-failure.js";
+import { ANSWERED_BEFORE } from "./delegated-run-record.js";
 
 // Single-delegation passthrough — when a coordinator's only substantive tool
 // output is one delegation result of this size or larger, return it verbatim
@@ -134,7 +135,7 @@ export function collectInterruptedEvidenceSnippets(text: string): string[] {
 
   const pushSnippet = (candidate: string) => {
     const normalized = stripToolResultLabel(stripInterruptedProgressPrefix(candidate))
-      .replace(/^IMPORTANT:\s.*$/gim, "")
+      .replace(/^IMPORTANT:\s.*$/gm, "")
       .replace(/\s+/g, " ")
       .trim();
     if (!normalized || normalized.length < 80) return;
@@ -228,6 +229,10 @@ export function buildInterruptedSubAgentOutput(params: {
    * its own synthesis. Without this, the parent only saw the 900-char head
    * and the rest of the delegated specialist's work was discarded. */
   primaryDelegationBody?: { content: string; bytes: number } | null;
+  /** An answer the run itself had finished, and then took further steps behind which it said nothing any more. It goes
+   *  where a specialist's body goes, and before it: of this text, the frame the main assistant reads hands on nothing
+   *  else whole (interrupted-delegation-evidence.ts). */
+  answeredBefore?: string;
   /** Pre-formatted "- <path> (<n> bytes on disk)[ — INCOMPLETE: …]" lines for the
    *  workspace files this run actually mutated (sub-agent.ts
    *  describeMutatedWorkspaceFiles). Distinct from `artifacts`: a staged build whose
@@ -270,15 +275,18 @@ export function buildInterruptedSubAgentOutput(params: {
   // Primary delegation body: when a substantial delegated specialist answer
   // exists in history, surface it BEFORE the snippet section so the parent
   // sees the actual content instead of only a 900-char head.
-  if (params.primaryDelegationBody && params.primaryDelegationBody.content.length >= PASSTHROUGH_DELEGATION_MIN_BYTES) {
-    const body = params.primaryDelegationBody.content.length > 16_000
-      ? params.primaryDelegationBody.content.slice(0, 16_000) + "\n\n[... truncated for evidence relay; full content available via the delegation tool result ...]"
-      : params.primaryDelegationBody.content;
+  const delegated = params.answeredBefore ? null : params.primaryDelegationBody;
+  const body = params.answeredBefore
+    ? `${ANSWERED_BEFORE}\n\n${params.answeredBefore}`
+    : delegated && delegated.content.length >= PASSTHROUGH_DELEGATION_MIN_BYTES ? delegated.content : "";
+  if (body) {
     progressLines.push("Recovered delegated specialist body (full):");
-    progressLines.push(body);
+    progressLines.push(body.length > 16_000
+      ? body.slice(0, 16_000) + "\n\n[... truncated for evidence relay; full content available via the delegation tool result ...]"
+      : body);
   }
 
-  const snippetCap = params.primaryDelegationBody ? 2 : 4;
+  const snippetCap = body || delegated ? 2 : 4;
   const isPageText = (snippet: string): boolean => {
     const tool = snippetToolName(snippet);
     return tool !== undefined && params.pageTextTool(tool);
@@ -294,8 +302,8 @@ export function buildInterruptedSubAgentOutput(params: {
     // Drop snippets that are merely a head of the primary delegation body —
     // they would be duplicate information.
     .filter((snippet) => {
-      if (!params.primaryDelegationBody) return true;
-      const head = params.primaryDelegationBody.content.slice(0, 200).replace(/\s+/g, " ").trim();
+      if (!delegated) return true;
+      const head = delegated.content.slice(0, 200).replace(/\s+/g, " ").trim();
       return !snippet.includes(head.slice(0, 80));
     })
     .slice(-snippetCap)

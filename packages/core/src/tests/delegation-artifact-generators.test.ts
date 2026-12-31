@@ -22,9 +22,12 @@ import { describe, expect, it } from "vitest";
 
 import { listToolTierDefs } from "../guardrails/tool-tiers.js";
 import {
+  agentCfgCanFulfillArtifactTask,
   ARTIFACT_PRODUCING_TOOLS,
   classifyDelegationResult,
+  type DelegationRunSignals,
   looksLikeArtifactDeliverableMiss,
+  narrativeOnlyReason,
   OTHER_MACHINE_WRITING_TOOLS,
 } from "../tools/delegation-artifact-classification.js";
 
@@ -122,18 +125,23 @@ describe("generators that write into the workspace", () => {
 /** What a run made on another machine is no artifact here, and its report of it is no empty claim (found live, 2026-12-30). */
 describe("a file on another machine", () => {
   const OPERATOR = agent(["computer_session_start", "computer_snapshot", "computer_type", "computer_hotkey", "computer_run_command", "share_finding"]);
-  const verdict = (task: string, report: string, toolNames: string[], cfg: Cfg, { deliverable, failedToolNames = [] }: { deliverable?: "file"; failedToolNames?: string[] } = {}) => classifyDelegationResult(
-    report, "success", { toolCount: toolNames.length, toolNames, terminalState: "completed", outcome: "success" }, cfg, "specialist", task, [],
-    { failedToolNames, ...(deliverable ? { deliverable } : {}) },
+  const verdict = (task: string, report: string, toolNames: string[], cfg: Cfg, run: DelegationRunSignals = {}) => classifyDelegationResult(
+    report, "success", { toolCount: toolNames.length, toolNames, terminalState: "completed", outcome: "success" }, cfg, "specialist", task, [], run,
   );
 
   it.each([
     ["typed in an editor there", "Schreib unter den Text eine neue Zeile und speichere notiz.txt mit Strg+S.", "Ich habe die Zeile in die Datei notiz.txt eingefügt und sie gespeichert.", ["computer_session_start", "computer_snapshot", "computer_type", "computer_hotkey"], OPERATOR],
     ["written by a command on a linked computer", "Lege auf werkstatt die Datei liste.txt mit einer Zeile Brot an.", "Die Datei liste.txt wurde angelegt.", ["computer_run_command"], OPERATOR],
     ["written over SSH", "Create /etc/app/settings.conf with x=1 on 192.0.2.10.", "I created the file settings.conf on 192.0.2.10.", ["ssh_exec"], agent(["shell_exec", "ssh_exec", "write_file"])],
-  ])("is taken for made: %s", (_, task, report, toolNames, cfg) => {
-    expect(verdict(task, report, toolNames, cfg)).toBe("success");
-    expect(verdict(task, "Done: the text stands there now.", toolNames, cfg, { deliverable: "file" })).toBe("success");
+    ["applied in Grafana", "Create a dashboard with the CPU load in Grafana.", "The dashboard was created and saved: https://grafana.example/d/cpu", ["grafana_dashboard_apply"], agent(["grafana_dashboard_apply", "write_file"])],
+  ])("is taken for made where the run did something there: %s", (_, task, report, toolNames, cfg) => {
+    const there = { workedElsewhere: true };
+    expect(verdict(task, report, toolNames, cfg, there)).toBe("success");
+    expect(verdict(task, "Done: it stands there now.", toolNames, cfg, { ...there, deliverable: "file" })).toBe("success");
+    // The name of a tool says nothing: the call may have failed, or the person refused it.
+    expect(verdict(task, report, toolNames, cfg)).toBe("failure");
+    expect(narrativeOnlyReason("failure", report, task, { toolCount: 1, toolNames }, cfg, undefined, {})).toBe("write_claimed");
+    expect(narrativeOnlyReason("failure", report, task, { toolCount: 1, toolNames }, cfg, undefined, there)).toBeUndefined();
   });
 
   it("may come from each tool that works there, unless it is known to make none", () => {
@@ -142,16 +150,42 @@ describe("a file on another machine", () => {
       "computer_list_nodes", "computer_list_sessions", "computer_session_start", "computer_session_attach", "computer_session_stop",
       "computer_snapshot", "computer_capture_region", "computer_list_windows", "computer_focus_window", "computer_scroll", "computer_wait_for",
       "vscode_open_file", "vscode_get_diagnostics", "vscode_focus_panel", "vscode_search_workspace", "vscode_get_active_editor", "vscode_diff",
+      // An alert is nothing anybody would look for among the files.
+      "grafana_dashboard_search", "grafana_alerts_list", "grafana_alert_apply",
     ];
-    const there = listToolTierDefs().map(({ name }) => name).filter((tool) => /^(?:computer|vscode|ssh|ansible)_/.test(tool));
+    const there = listToolTierDefs().map(({ name }) => name).filter((tool) => /^(?:computer|vscode|ssh|ansible|grafana)_/.test(tool));
     expect(there.filter((tool) => !makesNone.includes(tool)).sort()).toEqual([...OTHER_MACHINE_WRITING_TOOLS].sort());
   });
 
-  it("is not taken for made by a run that only looked there, or whose writing call failed", () => {
-    const task = "Schreib unter den Text eine neue Zeile und speichere notiz.txt mit Strg+S.";
-    const claim = "Ich habe die Zeile in die Datei notiz.txt eingefügt und sie gespeichert.";
-    expect(verdict(task, claim, ["computer_session_start", "computer_snapshot"], OPERATOR)).toBe("failure");
-    expect(verdict(task, claim, ["computer_session_start", "computer_type"], OPERATOR, { failedToolNames: ["computer_type"] })).toBe("failure");
-    expect(verdict(task, claim, ["computer_type", "computer_type"], OPERATOR, { failedToolNames: ["computer_type"] })).toBe("success");
+  it("counts as a file somebody can make only where the task can be about another machine", () => {
+    const task = "Erstelle einen Bericht und speichere ihn als Datei.";
+    expect(agentCfgCanFulfillArtifactTask(task, OPERATOR, "file", true)).toBe(true);
+    expect(agentCfgCanFulfillArtifactTask(task, OPERATOR, "file", false)).toBe(false);
+    expect(agentCfgCanFulfillArtifactTask(task, agent(["write_file"]), "file", false)).toBe(true);
+  });
+});
+
+/** What an agent saw of its browser is no file it made (agent/artifact-metadata.ts isScreenshot). */
+describe("a picture of the browser", () => {
+  const PICTURE = { outputPath: "generated/mcp/playwright_browser_screenshot_1.png", contentType: "image/png", screenshot: true };
+  const BROWSER = agent(["browser_navigate", "browser_screenshot", "write_file"]);
+  const stats = { toolCount: 2, toolNames: ["browser_navigate", "browser_screenshot"], terminalState: "completed", outcome: "success" };
+  const verdict = (task: string, report: string, artifacts: Array<Record<string, unknown>>, run: DelegationRunSignals = {}) =>
+    classifyDelegationResult(report, "success", stats, BROWSER, "browser_agent", task, artifacts, run);
+
+  it("does not make up for the report that was wanted", () => {
+    const task = "Sieh dir die Preise auf example.org an und schreib einen Bericht.";
+    expect(verdict(task, "Die Preise liegen zwischen 9 und 49 Euro.", [PICTURE], { deliverable: "file" })).toBe("failure");
+    const why = (...artifacts: object[]) => narrativeOnlyReason("failure", "Die Preise liegen zwischen 9 und 49 Euro.", task, stats, BROWSER, "file", { artifacts });
+    expect(why(PICTURE)).toBe("file_missed");
+    expect(why(PICTURE, { outputPath: "generated/preise.md" })).toBeUndefined();
+    expect(verdict(task, "Der Bericht liegt unter generated/preise.md.", [PICTURE, { outputPath: "generated/preise.md" }], { deliverable: "file" })).toBe("success");
+  });
+
+  it("backs the words of a run that says it saved one", () => {
+    const task = "Mach einen Screenshot von example.org.";
+    const report = "Der Screenshot wurde als Datei gespeichert.";
+    expect(verdict(task, report, [PICTURE])).toBe("success");
+    expect(verdict(task, report, [])).toBe("failure");
   });
 });

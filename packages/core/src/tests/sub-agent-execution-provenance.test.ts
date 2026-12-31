@@ -113,6 +113,12 @@ describe("the code a delegated run executed, and the figures it states", () => {
           tools: ["shell_exec", "share_finding"],
           maxIterations: 1,
         },
+        server_coder: {
+          description: "Works on servers and runs code in the sandbox.",
+          systemPrompt: "SERVER-KQ Work on the server, run the script in the sandbox and report what it printed.",
+          tools: ["ssh_exec", "shell_exec", "write_file"],
+          maxIterations: 8,
+        },
         lean_coder: {
           description: "Reads notes and runs code in the sandbox.",
           systemPrompt: "LEAN-KQ Read the notes, run the check and report.",
@@ -227,12 +233,13 @@ describe("the code a delegated run executed, and the figures it states", () => {
     run_script: (args) => recordedResult("run_script", args),
   });
 
-  const runAgent = async (agentName: string, task: string, parentSessionId: string, context?: string) => {
+  const runAgent = async (agentName: string, task: string, parentSessionId: string, context?: string, deliverable?: "file") => {
     const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
     return runSubAgentWithStats({
       agentName,
       task,
       ...(context ? { context } : {}),
+      ...(deliverable ? { deliverable } : {}),
       parentSessionId,
       workspacePath: tempDir,
       approvalCallback: async () => true,
@@ -1380,6 +1387,26 @@ describe("the code a delegated run executed, and the figures it states", () => {
       expect(result.output).not.toContain("8393");
       expect(result.output).not.toContain("7597648268");
       expect(result.output).toContain("100000 bis 200000");
+      expect(result.executions).toEqual({ attempted: 1, failed: 1, succeededWithOutput: 0, unobservedFigures: 2 });
+      expect(result.stats.outcome).toBe("partial");
+    }, 60_000);
+
+    it("the scaffold of a run that said nothing more behind its answer: that answer", async () => {
+      // Asked about it, because it had worked on another machine (agent/answer-question.ts).
+      await import("../tools/ssh.js");
+      await registerTools({ shell_exec: () => failed(), ssh_exec: () => ({ success: true, output: "copied" }) });
+      const steps = [
+        call("c1", "ssh_exec", { host: "web01.example", command: "cp primes.js /srv/primes.js" }),
+        call("c2", runNode.tool, runNode.args),
+        answer("Es gibt 8393 Primzahlen, ihre Summe ist 7597648268. Eine Datei gibt es noch nicht."),
+        call("c3", "ssh_exec", { host: "web01.example", command: "ls -l /srv" }),
+      ];
+      completeMock.mockImplementation(async () => steps.shift() ?? answer(""));
+
+      const result = await runAgent("server_coder", INCIDENT.task, "parent-provenance-scaffold-answer", undefined, "file");
+
+      expect(result.output).toContain("This is the answer it had given before its last steps.");
+      expect(result.output).toContain("Es gibt [not observed] Primzahlen, ihre Summe ist [not observed]. Eine Datei gibt es noch nicht.");
       expect(result.executions).toEqual({ attempted: 1, failed: 1, succeededWithOutput: 0, unobservedFigures: 2 });
       expect(result.stats.outcome).toBe("partial");
     }, 60_000);

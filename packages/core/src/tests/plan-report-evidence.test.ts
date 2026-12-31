@@ -47,6 +47,7 @@ const { buildModelVisibleToolResult } = await import("../agent/tool-result-forma
 const { findRecentDelegateEvidence } = await import("../agent/interrupted-delegation-evidence.js");
 const { planReportResultsForDisplay } = await import("../agent/runtime-evidence-dump.js");
 const { runWithRequestContext } = await import("../runtime/request-context.js");
+const { carriesNoFileNote, withNoFileNote } = await import("../agent/delegated-run-record.js");
 
 const SESSION = "plan-report-evidence";
 
@@ -94,6 +95,25 @@ describe("a plan report as backstop evidence", () => {
     expect(evidence).toContain(`**Open preise.html and read the prices**\n${PRICES}`);
     // Every step ran: nothing to disclose.
     expect(evidence).not.toMatch(/Not completed|nicht abgeschlossen|left out|weggelassen/);
+  });
+
+  it("is without the note a run leaves for whoever sent it out, as a specialist's own answer is", async () => {
+    stepAnswer = withNoFileNote(`${STAFF} ${PRICES}`);
+    try {
+      const { result, history } = await historyAfterFoldedPlan();
+      expect(carriesNoFileNote(result.output)).toBe(true);
+      const ofPlan = findRecentDelegateEvidence(history, { scopeToCurrentTurn: true })!.evidence;
+      expect(ofPlan).toContain(STAFF);
+      expect(carriesNoFileNote(ofPlan)).toBe(false);
+
+      const metadata = { delegationOutcome: "success", delegationSucceeded: true, agentName: "ops_triage" };
+      const content = buildModelVisibleToolResult("delegate_to_agent", formatDelegatedOutput("ops_triage", stepAnswer, { confidence: "high", matchedTerms: [] }), metadata);
+      expect(carriesNoFileNote(content)).toBe(true);
+      const ofRun = findRecentDelegateEvidence([{ role: "user", content: "Wie viele Mitarbeiter?" }, { role: "tool", content, metadata }], { scopeToCurrentTurn: true })!.evidence;
+      expect(ofRun).toBe(`${STAFF} ${PRICES}`);
+    } finally {
+      stepAnswer = null;
+    }
   });
 
   // A plan that half ran must not read as finished. The report said which steps failed or did not

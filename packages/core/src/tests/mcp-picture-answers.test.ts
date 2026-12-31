@@ -138,6 +138,25 @@ describe("a picture in a bridged MCP answer is kept as a workspace file", () => 
     expect((r.metadata?.["artifacts"] as Array<Record<string, unknown>>)[0]).toMatchObject({ flat: true });
   });
 
+  it("leaves the pictures of this server the files they are, and marks the browser's as what the agent saw", async () => {
+    const data = await png((x, y) => (x * 4 + y * 2) % 256);
+    answers["get_screenshot_of_window_as_image"] = [{ type: "image", data, mimeType: "image/png" }];
+    const { withKeptPictures } = await import("../mcp/answer-pictures.js");
+    const { isScreenshot } = await import("../agent/artifact-metadata.js");
+    const marks = (metadata: Record<string, unknown> | undefined) => (metadata?.["artifacts"] as object[]).map(isScreenshot);
+
+    expect(marks((await getTool(TOOL)!.execute({}, ctx)).metadata)).toEqual([false]);
+    const seen = await withKeptPictures({ success: true, output: "### Page" }, [{ type: "image", data, mimeType: "image/png" }], "browser_take_screenshot", ctx);
+    expect(marks(seen.metadata)).toEqual([true]);
+  });
+
+  it("says of a flat picture of the browser that the page may be blank: it has no window anybody could bring up", async () => {
+    const { withKeptPictures } = await import("../mcp/answer-pictures.js");
+    const { output } = await withKeptPictures({ success: true, output: "" }, [{ type: "image", data: await png(() => 255), mimeType: "image/png" }], "browser_take_screenshot", ctx);
+    expect(output).toMatch(/It looks like one flat colour: the page may be blank or not painted yet\. Open it or wait for it, then take the screenshot again\.$/);
+    expect(output).not.toMatch(/minimized|window/);
+  });
+
   it("keeps the text parts and names each of several pictures", async () => {
     const first = await png((x) => x * 3);
     const second = await png((_x, y) => y * 5);

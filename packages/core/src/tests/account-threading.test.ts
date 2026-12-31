@@ -35,7 +35,7 @@ vi.mock("pg", () => {
 
 const turns = vi.hoisted(() => [] as Array<{ identity: unknown; root: string }>);
 vi.mock("../agent/runtime.js", () => ({
-  collectTurnArtifactAttachments: () => [],
+  collectTurnAttachments: () => [],
   runTurn: async (opts: { session: { identity(): unknown; getWorkspacePath(): string } }) => {
     turns.push({ identity: opts.session.identity(), root: opts.session.getWorkspacePath() });
     return { response: "done", toolCallsExecuted: 0, guardrailEvents: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, blocked: false };

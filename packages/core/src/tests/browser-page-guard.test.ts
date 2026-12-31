@@ -223,7 +223,7 @@ describe("browser tools refuse to show a page on a host the SSRF guard refuses",
     expect(more).toEqual([]);
     expect(r.output).toBe(`Picture saved as ${file}. Pass it to analyze_image to see what it shows.`);
     expect(readFileSync(join(workspace, file!)).toString("base64")).toBe(IMAGE);
-    expect(r.metadata).toMatchObject({ server: "playwright", tool: "browser_screenshot", artifacts: [{ outputPath: file, contentType: "image/png" }] });
+    expect(r.metadata).toMatchObject({ server: "playwright", tool: "browser_screenshot", artifacts: [{ outputPath: file, contentType: "image/png", screenshot: true }] });
     expect(calls(callTool)).toEqual(["browser_screenshot", "browser_evaluate"]);
   });
 

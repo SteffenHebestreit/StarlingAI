@@ -21,6 +21,7 @@ vi.mock("../runtime/effort-context.js", async (importOriginal) => {
   };
 });
 
+import { buildInterruptedSubAgentOutput } from "../agent/sub-agent-interruption.js";
 import { buildModelVisibleToolResult } from "../agent/tool-result-format.js";
 import { extractSingleRelayableDeliverable } from "../agent/deliverable-relay.js";
 import { findRecentJunkDelegationResult } from "../agent/response-finalization.js";
@@ -132,5 +133,19 @@ describe("the frame of a partial a stop ended", () => {
       const { loopEnforced: _loop, ...withoutLoop } = looped();
       expect(frame(looped(), false)).toBe(frame(withoutLoop, false));
     });
+  });
+});
+
+describe("the frame of a run that had answered and said nothing more behind its last steps", () => {
+  it("holds that answer whole", () => {
+    const answer = Array.from({ length: 60 }, (_, disk) => `Disk ${disk} of web01 holds the backups of one customer and is nearly full.`).join("\n");
+    const output = buildInterruptedSubAgentOutput({
+      agentName: "shell_agent", reason: "produced no final response after substantive work.", toolNames: ["ssh_exec"], toolCount: 2, iterations: 4,
+      artifacts: [], evidenceSnippets: ["ssh_exec: KEEP_DAYS=14, as it stands in the configuration of the nightly job on that server."], answeredBefore: answer, pageTextTool: () => false,
+    });
+    const text = buildModelVisibleToolResult("delegate_to_agent", output, partial({ agentName: "shell_agent", terminalState: "completed" }));
+    expect(text.split("\n")[0]).toBe("Delegated result from shell_agent — PARTIAL PROGRESS.");
+    expect(text).toContain("This is the answer it had given before its last steps.");
+    expect(text).toContain(answer);
   });
 });

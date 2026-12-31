@@ -13,6 +13,7 @@ import { auditedMetadata, readSurface, Stage, StageResults, stageAnswerGuidance,
 import { tableOfText, withColumns } from "../agent/stage-table.js";
 import { shownForTask, userWordsBlockForRun } from "../agent/delegation-user-words.js";
 import { warmTextLanguageDetector } from "../agent/text-language.js";
+import { withNoFileNote } from "../agent/delegated-run-record.js";
 import { startsTurn } from "../agent/turn-boundary.js";
 import { filesSaid, unwrittenFilesBeside } from "../agent/unwritten-file-claims.js";
 import { repairedArtifactsBeside } from "../agent/turn-finalize-guards.js";
@@ -122,6 +123,9 @@ describe("what a turn's tools returned", () => {
       { tool: "delegate_to_agent", agent: "mail_agent", written: true }, { tool: "parallel_delegate", written: true }, { tool: "swarm_delegate", written: true },
     ]);
     expect(all.find("r1")?.text).toMatch(/^Pending updates:/);
+    // What a run says to whoever sent it out is not shown beside an answer.
+    const [plain, noted] = [`[mail_agent]: ${PACKAGES}`, withNoFileNote(`[mail_agent]: ${PACKAGES}`)].map((output) => results(["delegate_to_agent", output]).find("r1")?.text.trim());
+    expect(noted).toBe(plain);
     const stage = new Stage([], all);
     const read = readSurface({ kind: "output", title: "Pakete", source: "r1" }, all);
     if ("surface" in read) stage.put(read.surface);

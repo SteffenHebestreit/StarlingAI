@@ -30,6 +30,16 @@ export interface ArtifactRecord {
   readonly elapsedMs?: number;
 }
 
+/**
+ * A picture an agent took of its browser (mcp/answer-pictures.ts). It is what the agent saw, not a file it made: the
+ * chat shows it, and nothing that asks whether the file somebody wanted was made may take it for that. Counted, one
+ * screenshot on the way kept the report from being built, and "the report has been saved" went out with no report. A
+ * run that confirms that the picture itself was wanted takes the mark off (agent/sub-agent.ts).
+ */
+export function isScreenshot(artifact: object): boolean {
+  return (artifact as { screenshot?: unknown }).screenshot === true;
+}
+
 /** Nested `artifacts` lists are followed this deep; the shapes seen in practice are one or two. */
 const MAX_NESTING = 4;
 
@@ -101,6 +111,7 @@ export function extractArtifactsFromMetadata(
       if (typeof metadata["size"] === "number") entry["size"] = metadata["size"];
       else if (typeof metadata["bytes"] === "number") entry["size"] = metadata["bytes"];
       if (metadata["isDirectory"] === true) entry["isDirectory"] = true;
+      if (isScreenshot(metadata)) entry["screenshot"] = true;
       if (typeof metadata["title"] === "string" && metadata["title"]) entry["title"] = metadata["title"];
       if (typeof metadata["sourceTool"] === "string" && metadata["sourceTool"]) entry["sourceTool"] = metadata["sourceTool"];
       out.push(entry);

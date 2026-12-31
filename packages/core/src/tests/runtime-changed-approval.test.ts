@@ -62,7 +62,7 @@ async function turn(answers: ReadonlyArray<"fails" | "differently" | "yes">) {
     description: "Schedule a task.",
     parameters: { type: "object", properties: { task: { type: "string" }, at: { type: "string" } } },
     async execute({ at }) {
-      if (answers[TIMES.indexOf(String(at))] === "fails") return { success: false, output: "", error: "That time is over." };
+      if (answers[TIMES.indexOf(String(at))] === "fails") return { success: false, output: "The next one is at 08:00.", error: "That time is over." };
       made.push(at);
       return { success: true, output: `Runs once at ${at}` };
     },
@@ -105,7 +105,9 @@ describe("an approval the person wants differently", () => {
   }, 60_000);
 
   it("is asked for again when a call before it had failed", async () => {
-    const { asked, made, finish } = await turn(["fails", "differently", "yes"]);
+    const { asked, made, finish, read } = await turn(["fails", "differently", "yes"]);
+    // Of the failed call the assistant reads the error, and what the tool had to say besides.
+    expect(read[1]).toContain("Error: That time is over. The next one is at 08:00.");
     expect(asked).toEqual(["07:00", "08:00", "09:00"]);
     expect(made).toEqual(["09:00"]);
     expect(finish).toBe("stop");

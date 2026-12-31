@@ -11,7 +11,7 @@ import {
   STEERING_METADATA,
   STEERING_PREFIX,
 } from "./turn-boundary.js";
-import { extractArtifactsFromMetadata } from "./artifact-metadata.js";
+import { extractArtifactsFromMetadata, isScreenshot } from "./artifact-metadata.js";
 // The system's one definition of "substantive output" — shared with the mid-stream burn
 // shape so a salvaged partial and a burn verdict cannot disagree about what counts as prose.
 import { MIN_SUBSTANTIVE_OUTPUT_CHARS } from "./progress-verifier.js";
@@ -32,7 +32,7 @@ import { loadTurnPlan, clearTurnPlanForSession, decidePlanContinuation, renderPl
 import { runQaDeliveryLoop, parseQaVerdict, resolveQaVerdictStatus, qaRequiresEvidence, buildQaImproveInstruction, buildQaVerdictInstruction, QA_VERDICT_SYSTEM_PROMPT, buildQaContestBlock, buildQaContestInstruction, parseQaContestReply, locateQaContestQuotes, QA_CONTEST_SYSTEM_PROMPT, type QaContestOutcome, type QaContestResult, type QaVerdict, type QaVerdictStatus } from "./qa-delivery-loop.js";
 import { formatQaSourceBlock, quotableQaSource } from "./qa-source-block.js";
 import { formatQaTurnRecord } from "./qa-turn-record.js";
-import { addedByPerson, type TurnUserWords, typedByPerson } from "./delegation-user-words.js";
+import { addedByPerson, type TurnUserWords, typedByPerson, userWordsLines } from "./delegation-user-words.js";
 import {
   buildDeliverableConsistencyCheckMessages,
   buildDeliverableConsistencyRepairInstruction,
@@ -81,7 +81,7 @@ import {
   isRetrievalEvidenceResult,
   STATE_DEPENDENT_TOOL_NAMES,
 } from "./turn-tool-contribution.js";
-import { mayDelegateTo } from "../tools/delegation-limits.js";
+import { agentPermitted, mayDelegateTo } from "../tools/delegation-limits.js";
 import { CALCULATION_RETURNED_DIRECTIVE } from "./calculator.js";
 import { buildCalculationDelegation, CALCULATION_CALL_ID_PREFIX, calculationServiceConnected, CALCULATOR_AGENT, calculatorDelivered, judgeCalculatedDraft, ledgerOfTurn, resultsOfTurn, withEstimatedNote, withMissingCalculationNote, withUncalculatedNote } from "./calculation-guard.js";
 import { calculationRunner, recheckFigures, standsIn, type PlacedFigure, type RecheckOutcome } from "./calculation-recheck.js";
@@ -97,7 +97,8 @@ import { consumePendingSessionCancel } from "../swarm/control.js";
 import { artifactFileLooksTruncated, runSubAgent } from "./sub-agent.js";
 import { collectJudgeableArtifactRefs, runQaToolJudgeCheck, type QaJudgeArtifactRef } from "./qa-tool-judge.js";
 import { probeArtifacts } from "./artifact-probes.js";
-import { collectSessionArtifactPaths, repairArtifactPathReferences, workspaceFileExists, type ArtifactPathRepair } from "./artifact-path-repair.js";
+import { collectSessionArtifactPaths, filesNamedAndWrittenSince, repairArtifactPathReferences, workspaceFileExists, type ArtifactPathRepair } from "./artifact-path-repair.js";
+import { filesWrittenIn } from "./artifact-writers.js";
 import { listEvidenceClaims, sweepEvidenceConflicts } from "../swarm/evidence-ledger.js";
 import { deriveSharedSessionId } from "../tools/memory.js";
 import { join } from "node:path";
@@ -111,7 +112,9 @@ import {
 // (god-file seam): secret redaction → prompt-injection screen → moderation → sig
 // cache → callbacks → model-visible framing → append. Carries no loop control.
 import { postProcessToolResult, type ToolResultPostProcessContext } from "./turn-tool-execution.js";
-import { belongsElsewhere } from "./work-elsewhere.js";
+import { turnDeclinedFiles, unwrittenFilesBanner, unwrittenFilesClaimed } from "./unwritten-file-claims.js";
+import { turnElsewhere } from "./work-elsewhere.js";
+import { turnWorkedElsewhere } from "./turn-change-request.js";
 import { beginFactTurn } from "../swarm/memory.js";
 import {
   buildDynamicTurnGuidance,
@@ -122,6 +125,7 @@ import { looksLikeDegenerateRepetition, collapseRepeatedMarkdownSections, looksL
 import {
   classifyDeliverableIntent,
   looksLikeInlinedAppDocument,
+  namesAFile,
 } from "./deliverable-intent.js";
 
 // Re-export the deliverable-intent module so existing imports from runtime.js
@@ -175,7 +179,7 @@ import {
 // from runtime.js (runtime-delegation-loop.test.ts, runtime-guidance.test.ts) keep working.
 export { buildModelVisibleToolResult } from "./tool-result-format.js";
 import { frameOutsideResult } from "../guardrails/untrusted-content.js";
-import { executionRecordLine, noExecutionCompleted, readExecutionRecord, readMaskedRuns, stripDelegatedRunRecord, unbackedFiguresMasked } from "./delegated-run-record.js";
+import { carriesNoFileNote, executionRecordLine, noExecutionCompleted, readExecutionRecord, readMaskedRuns, stripDelegatedRunRecord, unbackedFiguresMasked } from "./delegated-run-record.js";
 import { spokenTurnGuidance } from "./spoken-turn.js";
 import { auditedMetadata, besideStage, shortestAnswer, stageAnswerGuidance, STAGE_TOOL, stageToolFirst, withoutWritten } from "./stage.js";
 import { IN_REPLY_LANGUAGE, buildReplyLanguageRule, buildTurnReplyLanguageInstruction, defaultReplyLanguage, detectTurnUserLanguage, isFirstUserTurn, localizedFixedText } from "./reply-language.js";
@@ -274,7 +278,7 @@ import {
   parseUngroundedClaimVerdict,
   UNGROUNDED_JUDGE_MIN_CHARS,
 } from "./ungrounded-claim-judge.js";
-import { draftSources, givenBefore } from "./draft-sources.js";
+import { conversationBefore, draftSources, givenBefore } from "./draft-sources.js";
 import { repeatWasAskedFor } from "./repeated-answer-judge.js";
 
 // Re-export the originally-exported honesty helpers so existing imports from
@@ -287,7 +291,7 @@ export {
 } from "./citation-honesty.js";
 
 // Terminal honesty/guard blocks that fire on the assembled finalResponse (god-file seam).
-import { applyTerminalResponseGuards, type TerminalGuardContext } from "./turn-finalize-guards.js";
+import { answerReferencedFileExists, applyTerminalResponseGuards, type TerminalGuardContext } from "./turn-finalize-guards.js";
 // Clean-success terminal tail (god-file seam).
 import { earlyReturnTeaches, finalizeSuccessfulTurn, recordTurnLearning } from "./turn-success-finalize.js";
 import { buildTurnQualityScorecard, createTurnQualitySignals, type ArtifactProbeStatus } from "./turn-scorecard.js";
@@ -1176,7 +1180,7 @@ export function classifyPostOrchestrationDisposition(
       }
       const stepCount = typeof metadata["stepCount"] === "number" ? metadata["stepCount"] : undefined;
       const executedSteps = typeof metadata["executedSteps"] === "number" ? metadata["executedSteps"] : undefined;
-      const artifactCount = Array.isArray(metadata["artifacts"]) ? (metadata["artifacts"] as unknown[]).length : 0;
+      const artifactCount = Array.isArray(metadata["artifacts"]) ? (metadata["artifacts"] as object[]).filter((artifact) => !isScreenshot(artifact)).length : 0;
       const fullyExecuted = stepCount !== undefined && stepCount > 0 && executedSteps !== undefined && executedSteps >= stepCount;
       if (fullyExecuted || artifactCount > 0) {
         if (CONTINUATION_CUE_RE.test(answerHead)) {
@@ -2541,6 +2545,29 @@ async function _runTurn(
       tasks: carriedSwarmTasks,
     },
   };
+  /** The request, with what the person wrote while the turn ran. */
+  const personsWords = () => [userMessage, ...(toolContext.turnUserWords?.midTurn ?? [])].join("\n\n");
+  /** As they typed it: in userMessage the description of a picture they sent stands in front, with that picture's name. */
+  const typedWords = () => [catalogSearchText(userMessage, opts.userWords), ...(toolContext.turnUserWords?.midTurn ?? [])].join("\n\n");
+  const declinedFiles = () => turnDeclinedFiles(session.getHistory());
+  /** Of the browser, by this turn's agents. */
+  const picturesTaken = () => collectTurnAttachments(session).filter(isScreenshot).map(({ relativePath }) => String(relativePath));
+  /** The files made, fetched or edited here in this turn: those an agent has on record, and any other that the text names. */
+  const writtenHere = (text: string) => {
+    const workspacePath = session.getWorkspacePath(), onRecord = filesWrittenIn(session.id, workspacePath);
+    return filesNamedAndWrittenSince(workspacePath, turnStartedAt, picturesTaken(), onRecord)([text, ...onRecord].join("\n"));
+  };
+  const elsewhere = turnElsewhere({
+    ctx: toolContext,
+    earlier: () => conversationBefore(session.getHistory(), session.getEarlierSummary()),
+    // The request nearly whole: what they want made can stand in the middle of a long message.
+    personsWords: () => userWordsLines({ opening: catalogSearchText(userMessage, opts.userWords), midTurn: toolContext.turnUserWords?.midTurn ?? [] }, undefined, 12_000).join("\n"),
+    workedElsewhere: () => turnWorkedElsewhere(session.getHistory()),
+    pictures: () => picturesTaken().length,
+    filesWritten: writtenHere,
+    filesDeclined: declinedFiles,
+    signal,
+  });
   // The QA verdict checks the answer against what the user typed this turn, and is told which of its
   // figures a program worked out. The terminal guards are handed the gate as a plain function, so it
   // is bound to this turn's words here, once.
@@ -2559,6 +2586,8 @@ async function _runTurn(
 
   const totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
   let iterationCount = 0;
+  /** A specialist's finished text was not sent as the answer, because the file it was wanted for is still to be made. */
+  let relayWaitsForFile = false;
   // Per-tool output tracking within this turn — detects stuck loops (same result ≥N times).
   const _recentOutputsByTool = new Map<string, string[]>();
   const _turnToolCallCounts = new Map<string, number>();
@@ -4343,7 +4372,7 @@ async function _runTurn(
         return false;
       };
       const builderBuildCall = !synthesisRequiredBuilderBuildUsed
-        && (deliverableIntent.isAppBuild || deliverableIntent.wantsArtifact)
+        && (deliverableIntent.isAppBuild || deliverableIntent.wantsArtifact || relayWaitsForFile)
         && collectTurnArtifactAttachments(session).length === 0
         ? llmResponse.tool_calls.find(isBuilderDelegationCall)
         : undefined;
@@ -4645,8 +4674,6 @@ async function _runTurn(
       // Asked at most once a draft, by the calculation check or by the guard after it, whichever needs
       // the answer first. Undefined when it does not apply to the draft or could not be answered.
       let recitedFactsOutcome: Promise<Awaited<ReturnType<typeof decideWithReadout<boolean>>> | undefined> | undefined;
-      /** The request, with what the person wrote while the turn ran. */
-      const personsWords = () => [userMessage, ...(toolContext.turnUserWords?.midTurn ?? [])].join("\n\n");
       const judgeRecitedFacts = () => recitedFactsOutcome ??= (async () => {
         const judgeProvider = getChatProviderForTier("routing");
         if (
@@ -5036,6 +5063,7 @@ async function _runTurn(
         finalizeUserFacingAssistantResponse,
         forceSynthesis,
         collectTurnArtifactAttachments,
+        elsewhere,
         runQaDeliveryGate: runQaDeliveryGateForTurn,
         runDeliverableConsistencyGate,
         runCorrectiveBuild,
@@ -6210,7 +6238,23 @@ async function _runTurn(
             directiveAgent,
           }, { sessionId: session.id, channel: session.channel, severity: "warn" });
         }
-        const relayDeliverable = relayHeldForDirective ? null : relayCandidate;
+        // Nor a text in place of a file that is still to be made here: a specialist that worked on another machine or took
+        // pictures says that it made none, or the request names one. Only a report was wanted: that is the text itself, and
+        // held back the assistant would write it out a second time. The file it is to have made first (the directive below):
+        // the terminal checks only build apps. The text goes out where nobody may make one any more. Which files stand here from
+        // this turn, and which the person declined, the question is told: the next agent wrote over the one or made the other after all.
+        const relayLacksItsFile = relayCandidate !== null && !relayHeldForDirective
+          && (carriesNoFileNote(relayCandidate) || (deliverableIntent.wantsArtifact && namesAFile(typedWords())))
+          && collectTurnArtifactAttachments(session).length === 0
+          && agentPermitted(opts.allowedAgents, "content_writer") && mayDelegateTo(toolContext, "content_writer")
+          && await elsewhere.fileIsMissing(relayCandidate, false);
+        if (relayLacksItsFile) {
+          relayWaitsForFile = true;
+          logAudit("guardrail_flagged", {
+            type: "single_deliverable_relay_suppressed_missing_file",
+          }, { sessionId: session.id, channel: session.channel, severity: "warn" });
+        }
+        const relayDeliverable = relayHeldForDirective || relayLacksItsFile ? null : relayCandidate;
         if (relayDeliverable) {
           let finalResponse = sanitizeUserFacingAssistantResponse(relayDeliverable, iterationCount);
           // This early return bypasses the terminal guards, and with them the artifact verification
@@ -6238,6 +6282,17 @@ async function _runTurn(
           } else if (relayVerification.status === "unverifiable" && relayVerification.failures) {
             finalResponse += buildUnverifiableCaveat(relayVerification.failures);
             guardrailEvents.push({ type: "guardrail_flagged", details: "artifact_verification_unverifiable" });
+          }
+          // Nor does the check of a "saved" for a file nobody wrote see this text (turn-finalize-guards.ts).
+          const unwritten = unwrittenFilesClaimed(finalResponse, session.getHistory(), answerReferencedFileExists(session));
+          if (unwritten.length > 0) {
+            finalResponse = unwrittenFilesBanner(unwritten) + finalResponse;
+            guardrailEvents.push({ type: "guardrail_flagged", details: "unwritten_file_claimed_bannered" });
+            logAudit("guardrail_flagged", {
+              type: "unwritten_file_claimed_bannered",
+              path: "single_deliverable_relay",
+              files: unwritten.slice(0, 5),
+            }, { sessionId: session.id, channel: session.channel, severity: "warn" });
           }
           persistAssistantTurnState(session, finalResponse, getTurnSwarmState());
           if (opts.onChunk) opts.onChunk(finalResponse);
@@ -6301,6 +6356,7 @@ async function _runTurn(
             artifactPaths: synthesisArtifacts.map((artifact) => String(artifact["relativePath"] ?? artifact["filename"] ?? "artifact")),
             partialEvidence: partialEvidenceSynthesis,
             unobservedRuns: maskedDelegatedRuns,
+            ...(relayLacksItsFile ? { fileToBeMade: { there: writtenHere(`${typedWords()}\n${relayCandidate}`), declined: declinedFiles() } } : {}),
           }),
         });
       } else if (disposition === "continue") {
@@ -6762,10 +6818,10 @@ async function _runTurn(
   // deliverable type). A source-sensitive turn must have gathered ≥3 curated facts first
   // (never build from nothing and risk fabrication); a non-source-sensitive build request
   // can build directly. Degrades to the honest research-gathered fallback below if the build
-  // still produces nothing. What belongs on another machine is not built here.
+  // still produces nothing. What belongs on another machine is not built here, nor is a file where
+  // the picture an agent took is what was wanted (agent/work-elsewhere.ts).
   {
-    const turnWantsArtifact = (deliverableIntent.wantsArtifact || deliverableIntent.wantsComposedGuide)
-      && !belongsElsewhere([userMessage, evidenceBackstopMsg], toolContext);
+    const turnWantsArtifact = deliverableIntent.wantsArtifact || deliverableIntent.wantsComposedGuide;
     const isAppBuild = deliverableIntent.isAppBuild;
     // Best facts to build from: curated shared facts if present, else the assembled research
     // answer this turn produced (the delegated researcher's result, full of sourced facts).
@@ -6793,6 +6849,7 @@ async function _runTurn(
       && turnWantsArtifact
       && collectTurnArtifactAttachments(session).length === 0
       && !signal.aborted
+      && !(await elsewhere.nothingToBuildHere(evidenceBackstopMsg))
     ) {
       autoBuildFinalMsg = await runCorrectiveBuild(buildContext);
     }
@@ -6906,6 +6963,7 @@ async function _runTurn(
     finalizeUserFacingAssistantResponse,
     forceSynthesis,
     collectTurnArtifactAttachments,
+    elsewhere,
     runQaDeliveryGate: runQaDeliveryGateForTurn,
     runDeliverableConsistencyGate,
     runCorrectiveBuild,
@@ -7635,7 +7693,7 @@ function persistAssistantTurnState(session: AgentSession, content: string, swarm
   // long sessions, and (b) the final synthesis message is the durable
   // "here's what I made for you" surface — having attachments live there
   // keeps the artifact list reachable as long as the message itself exists.
-  const attachments = collectTurnArtifactAttachments(session);
+  const attachments = collectTurnAttachments(session);
   const metadata: Record<string, unknown> = {};
   if (swarmState) metadata["swarmState"] = structuredClone(swarmState);
   if (attachments.length > 0) metadata["attachments"] = attachments;
@@ -7765,7 +7823,13 @@ export function selectCorrectiveResumeTarget(
   return null;
 }
 
+/** The files this turn's tools made. What an agent saw of its browser is none (artifact-metadata.ts isScreenshot). */
 export function collectTurnArtifactAttachments(session: AgentSession): Array<Record<string, unknown>> {
+  return collectTurnAttachments(session).filter((attachment) => !isScreenshot(attachment));
+}
+
+/** What the turn's answer shows: the files made and the pictures of the browser. */
+export function collectTurnAttachments(session: AgentSession): Array<Record<string, unknown>> {
   const history = session.getHistory();
   const attachments: Array<Record<string, unknown>> = [];
   const seen = new Set<string>();

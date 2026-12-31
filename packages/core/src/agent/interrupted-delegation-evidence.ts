@@ -14,7 +14,7 @@
  * keep it cycle-free.
  */
 import { currentTurnStartIndex } from "./turn-boundary.js";
-import { stripDelegatedRunRecord } from "./delegated-run-record.js";
+import { stripDelegatedRunRecord, withoutRunNotes } from "./delegated-run-record.js";
 import { looksLikeProviderErrorEcho } from "./container-failure.js";
 import {
   DELEGATE_TOOL_RESULT_RE,
@@ -26,6 +26,7 @@ import {
   stripBudgetCutLines,
 } from "./runtime-utils.js";
 import {
+  ALL_AGENTS_FAILED_LEAD,
   looksLikeRawWorkspaceToolDump,
   planReportResultsForDisplay,
   stripDelegateRelayFrame,
@@ -36,6 +37,12 @@ import {
 
 export const WORKFLOW_TOOL_RESULT_RE = /^Workflow\s+\S+\s+\[[^\]]+\]\s+(?:completed|blocked)\./i;
 export const EVIDENCE_SECTION_RE = /^Observed evidence:\s*/m;
+
+/** Without the line that says a delegation failed: it is no finding, and it reached the user as "the evidence this run could establish". */
+function withoutFailureNotice(evidence: string): string {
+  const said = evidence.replace(/^Error:\s*/, "");
+  return said.startsWith(ALL_AGENTS_FAILED_LEAD) ? said.split("\n").slice(1).join("\n").trim() : evidence;
+}
 
 function stripInterruptedSubAgentBoilerplate(text: string): string {
   return text
@@ -92,7 +99,8 @@ function collectInterruptedDelegationSnippets(text: string): string[] {
 
   const pushSnippet = (candidate: string) => {
     const normalized = stripInterruptedSubAgentBoilerplate(candidate)
-      .replace(/^IMPORTANT:\s.*$/gim, "")
+      // The runtime's own notes are in capitals. "Important: the backup will fail" is what the specialist says.
+      .replace(/^IMPORTANT:\s.*$/gm, "")
       .trim();
     if (!normalized || normalized.length < 80 || looksLikeOrchestrationOnlyEvidence(normalized)) return;
     if (looksLikeProviderErrorEcho(normalized)) return;
@@ -110,7 +118,7 @@ function collectInterruptedDelegationSnippets(text: string): string[] {
     pushSnippet(fullBodyMatch[1].trim());
   }
 
-  const progressMatch = /Partial progress before interruption:\s*([\s\S]*?)(?=\nRecovered (?:delegated specialist body \(full\)|evidence snippets from completed tools):|$)/i.exec(cleaned);
+  const progressMatch = /Partial progress before interruption:[^\S\n]*([\s\S]*?)(?=\nRecovered (?:delegated specialist body \(full\)|evidence snippets from completed tools):|$)/i.exec(cleaned);
   if (progressMatch?.[1]) {
     for (const rawLine of progressMatch[1].split("\n")) {
       const line = rawLine.trim();
@@ -253,10 +261,10 @@ function findRecentDelegateEvidence(
     // the terminal and empty-reply backstops, the delegation-loop reply). A plan's report is its
     // steps' results among the executor's instructions to the orchestrator, and only the results are
     // evidence; a delegated result loses its relay frame, the routing note at its end included; and
-    // neither carries the frame's own budget cut line.
-    const evidence = stripBudgetCutLines(isPlanResult
+    // neither carries the frame's own budget cut line, nor what the runtime noted in the run's text for the orchestrator.
+    const evidence = withoutRunNotes(stripBudgetCutLines(isPlanResult
       ? (planReportResultsForDisplay(content, planReportFacts(meta)) ?? "")
-      : stripLeadingDelegateLabelEcho(stripDelegateRelayFrame(extractUsefulInterruptedDelegationEvidence(rawEvidence) ?? rawEvidence)));
+      : withoutFailureNotice(stripLeadingDelegateLabelEcho(stripDelegateRelayFrame(extractUsefulInterruptedDelegationEvidence(rawEvidence) ?? rawEvidence)))));
     const delegationOutcome = typeof meta["delegationOutcome"] === "string"
       ? String(meta["delegationOutcome"]).toLowerCase()
       : "";

@@ -111,12 +111,12 @@ registerTool({
     }
     // A PLAN THAT CANNOT MAKE THE CHANGE ASKED FOR. Every step is the orchestrator's own reasoning
     // (no tool, agent or workflow), the turn asked for a file to be created or changed, and none has
-    // been produced: nothing this plan runs can make it, and execute_plan takes the orchestrator's
-    // word that such a step is done. In the E2E run of 2026-10-22 an orchestration-only turn
+    // been produced, nor anything done on another machine, which leaves no file here: nothing this
+    // plan runs can make it, and execute_plan takes the orchestrator's word that such a step is done. In the E2E run of 2026-10-22 an orchestration-only turn
     // planned "read the file" and "replace the heading" as its own steps, declared both done
     // without a call, was held to the final answer, and its delegation after that was refused.
     const change = orchestratorTurnChangeState(ctx.sessionId);
-    if (change?.wantsChange && !change.produced && plan.steps.every((step) => step.kind === "direct" && !step.tool)) {
+    if (change?.wantsChange && !change.produced && !change.workedElsewhere && plan.steps.every((step) => step.kind === "direct" && !step.tool)) {
       return {
         success: false,
         output: "",

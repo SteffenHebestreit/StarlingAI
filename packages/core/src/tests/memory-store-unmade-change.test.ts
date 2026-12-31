@@ -33,8 +33,13 @@ describe("memory_store on a turn that asked for a change", () => {
     session.addMessage({ role: "user", content: request });
     return session;
   };
-  const store = (sessionId: string, content: string, swarmState?: ToolContext["swarmState"]) =>
-    getTool("memory_store")!.execute({ key: "herbstaktion_heading", content, kind: "fact" }, { sessionId, workspacePath: workspace, swarmState } as ToolContext);
+  const store = (sessionId: string, content: string) =>
+    getTool("memory_store")!.execute({ key: "herbstaktion_heading", content, kind: "fact" }, { sessionId, workspacePath: workspace } as ToolContext);
+  /** A specialist's run comes back to the turn with what is known of it. */
+  const comesBack = (session: ReturnType<typeof turn>, id: string, metadata: Record<string, unknown>) => {
+    session.addMessage({ role: "assistant", content: "", tool_calls: [{ id, type: "function", function: { name: "delegate_to_agent", arguments: "{}" } }] });
+    session.addMessage({ role: "tool", tool_call_id: id, content: "Delegated result — TASK COMPLETED.", metadata });
+  };
   const stored = () => listWorkspaceMemoryRecords(workspace).map((record) => record.key);
 
   it("refuses to record the change as done before anything was changed", async () => {
@@ -47,20 +52,44 @@ describe("memory_store on a turn that asked for a change", () => {
 
   it("records it once this turn has produced the file", async () => {
     const session = turn(UPDATE);
-    session.addMessage({ role: "assistant", content: "", tool_calls: [{ id: "d1", type: "function", function: { name: "delegate_to_agent", arguments: "{}" } }] });
-    session.addMessage({ role: "tool", tool_call_id: "d1", content: "Delegated result from web_coder — TASK COMPLETED.", metadata: { artifacts: [{ outputPath: "generated/aktionen/herbst.html", filename: "herbst.html" }] } });
+    comesBack(session, "d1", { artifacts: [{ outputPath: "generated/aktionen/herbst.html", filename: "herbst.html" }] });
     expect((await store(session.id, CLAIM)).success).toBe(true);
     expect(stored()).toEqual(["herbstaktion_heading"]);
   });
 
-  it("records a change made on another machine, which leaves no file here, and none that the turn before made there", async () => {
+  it("does not take a picture somebody took of the page for the change", async () => {
     const session = turn(UPDATE);
-    const typedAt = (startedAt: string): ToolContext["swarmState"] => ({
-      objective: UPDATE, startedAt: "2026-12-30T18:00:00.000Z", updatedAt: "2026-12-30T18:01:00.000Z",
-      tasks: { t1: { id: "t1", title: "Change the heading", status: "completed", dependsOn: [], attempts: [{ agentName: "computer_use_agent", status: "completed", startedAt, toolNames: ["computer_type", "computer_hotkey"] }] } },
-    });
-    expect((await store(session.id, CLAIM, typedAt("2026-12-30T17:50:00.000Z"))).success).toBe(false);
-    expect((await store(session.id, CLAIM, typedAt("2026-12-30T18:00:20.000Z"))).success).toBe(true);
+    comesBack(session, "d1", { artifacts: [{ outputPath: "generated/mcp/playwright_browser_screenshot_1.png", contentType: "image/png", screenshot: true }] });
+    expect((await store(session.id, CLAIM)).success).toBe(false);
+  });
+
+  it("records a change made on another machine, which leaves no file here, and none that the turn before made there", async () => {
+    const there = "Die Hauptüberschrift der Datei herbst.html auf dem Laptop wurde auf „Herbstaktion 2026“ aktualisiert.";
+    const session = turn("Schreib auf dem Laptop eine Zeile in den offenen Editor.");
+    comesBack(session, "d1", { agentName: "computer_use_agent", workedElsewhere: true });
+    session.addMessage({ role: "assistant", content: "Die Zeile steht dort." });
+    session.addMessage({ role: "user", content: UPDATE });
+    expect((await store(session.id, there)).success).toBe(false);
+    comesBack(session, "d2", { agentName: "computer_use_agent" });
+    expect((await store(session.id, there)).success).toBe(false);
+    comesBack(session, "d3", { agentName: "computer_use_agent", workedElsewhere: true });
+    expect((await store(session.id, there)).success).toBe(true);
+    // A file of this workspace is none that was changed there, but that computer can have such a folder too.
+    expect((await store(session.id, CLAIM)).success).toBe(false);
+    expect((await store(session.id, CLAIM.replace("generated/", "/srv/generated/"))).success).toBe(true);
+  });
+
+  it("records a change made elsewhere that names a file of this workspace only as where it came from", async () => {
+    const session = turn(UPDATE);
+    comesBack(session, "d1", { agentName: "computer_use_agent", workedElsewhere: true });
+    const from = "aus generated/aktionen/herbst.html";
+    for (const there of ["/etc/motd auf web01", "**/etc/motd** auf web01", "~/aktionen/herbst.html auf werkstatt", '"C:\\Seiten\\herbst.html" auf dem Laptop', "\\\\nas\\seiten\\herbst.html"]) {
+      expect([there, (await store(session.id, `Die Datei ${there} wurde ${from} aktualisiert.`)).success]).toEqual([there, true]);
+    }
+    // Neither an address nor a price "10 €/Monat" nor a page's link is a place on that machine, nor is the file's own long name.
+    for (const beside of ["Preis: 10 €/Monat.", "Siehe https://shop.example/herbst.", "Verweise: /impressum und /kontakt.", "Sie verlinkt auf /impressum.", "(/workspace/generated/aktionen/herbst.html)"]) {
+      expect([beside, (await store(session.id, `${CLAIM} ${beside}`)).success]).toEqual([beside, false]);
+    }
   });
 
   it("records what actually happened", async () => {
