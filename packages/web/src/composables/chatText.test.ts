@@ -8,7 +8,7 @@ describe("chatText", () => {
       enlarge: ["fox.png"], firstCharacters: [500], messagePlaceholder: ["StarlingAI", true],
       launcherTitle: ["StarlingAI", true], restartConfirmMessage: [3], resetConfirmMessage: [4],
       showOlder: [5], hideOlder: [5],
-      followUp: ["Release watch"], followUpEnded: ["max_runs", 3], autoIn: ["0:42"],
+      followUp: [{ label: "Release watch" }], followUpTitle: [{}], followUpEnded: ["max_runs", 3], autoIn: ["0:42"],
       cannotEditPicture: ["Fast"], fixedSizeOnly: [512], baseSource: ["agent"], tooLargeRendersAt: [1024, 768],
       editsByInstruction: ["Quality"], maskOfYours: ["35%"], sizeAxis: ["width"], sizeTooLargeRenders: [1024, 768],
       engineFixedSize: [512], sizeRule: [16, 256, 2048], widthAndHeightErrors: ["too wide", "too tall"],
@@ -33,6 +33,14 @@ describe("chatText", () => {
       expect(de.trim(), key).not.toBe("");
       // The words both languages share.
       if (!["details", "tabLive", "jobs", "engineLegend", "promptLegend", "seedLabel"].includes(key)) expect(de, key).not.toBe(en);
+    }
+  });
+
+  it("does not call the end of a computer's updates a scheduled task", () => {
+    for (const [lang, title] of [["en", /updates on that computer/], ["de", /Updates auf dem Rechner/]] as const) {
+      expect(chatText.followUp(lang, { label: "werkstatt", about: "updates" })).toBe("Updates · werkstatt");
+      expect(chatText.followUpTitle(lang, { about: "updates" })).toMatch(title);
+      expect(chatText.followUpTitle(lang, {})).toMatch(/Jobs/);
     }
   });
 

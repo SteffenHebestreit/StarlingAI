@@ -21,8 +21,9 @@ describe("milestoneOf", () => {
     expect(milestoneOf(tool("1", "browser_axe_audit"))).toBe("checking");
     expect(milestoneOf(tool("1", "delegate_to_agent"))).toBe("delegating");
     expect(milestoneOf(tool("1", "kubectl_get"))).toBe("running");
-    // A command on a linked computer is a command, whatever the family of its name.
-    expect(milestoneOf(tool("1", "computer_run_command"))).toBe("running");
+    // A command on a linked computer is a command, whatever the family of its name, and so are its updates.
+    for (const name of ["computer_run_command", "computer_updates_check", "computer_updates_install", "computer_restart"]) expect(milestoneOf(tool("1", name)), name).toBe("running");
+    expect(milestoneOf(tool("1", "computer_click"))).toBe("browsing");
     expect(milestoneOf(tool("1", "generate_image"))).toBe("creating");
     expect(milestoneOf(note("1", "synthesizing"))).toBe("composing");
     expect(milestoneOf(note("1", "routing"))).toBeUndefined();

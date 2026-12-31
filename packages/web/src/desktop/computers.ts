@@ -6,17 +6,21 @@ export interface LinkedComputerEntry {
   createdAt: string;
   lastSeenAt?: string;
   online: boolean;
-  /** The app's switches; missing while it is not connected. */
-  abilities?: { screen: boolean; input: boolean; commands: boolean };
+  /** The app's switches; missing while it is not connected. `updates` is missing where the app is too old to know of them. */
+  abilities?: { screen: boolean; input: boolean; commands: boolean; updates?: "unsupported" | "off" | "look" | "ask" | "unasked" };
   /** Its stop key was pressed, and nobody there has allowed the assistant again. */
   stopped?: boolean;
   appVersion?: string;
+  /** Which system it runs, such as "Ubuntu 24.04.3 LTS"; missing while it is not connected, and where the app is too old to say it. */
+  system?: string;
   inUse: boolean;
   mine: boolean;
   owner?: string;
 }
 
-export const PLATFORM_NAMES: Readonly<Record<LinkedComputerEntry["platform"], string>> = { windows: "Windows", linux: "Linux", mac: "macOS" };
+const PLATFORM_NAMES: Readonly<Record<LinkedComputerEntry["platform"], string>> = { windows: "Windows", linux: "Linux", mac: "macOS" };
+
+export const systemOf = (computer: LinkedComputerEntry): string => computer.system ?? PLATFORM_NAMES[computer.platform];
 
 export type ComputerState = "offline" | "stopped" | "in-use" | "ready";
 
@@ -42,6 +46,8 @@ export function abilitiesOf(computer: LinkedComputerEntry): Array<{ name: string
     // The app needs the screen for it: it clicks where it sees something.
     { name: "Mouse and keyboard", on: abilities.input && abilities.screen },
     { name: "Commands", on: abilities.commands },
+    ...(abilities.updates === undefined || abilities.updates === "unsupported" ? []
+      : [{ name: abilities.updates === "look" ? "Look for updates" : "Updates", on: abilities.updates !== "off" }]),
   ];
 }
 

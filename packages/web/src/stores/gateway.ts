@@ -140,12 +140,14 @@ export interface ChatMessage {
    * that finished — not its answer. Saved on the server beside the turn; never read by the model.
    */
   progress?: boolean;
-  /** What a scheduled task found, posted into this conversation by the gateway: no turn wrote it. */
+  /** What a scheduled task found, or how a computer's updates went, posted into this conversation by the gateway: no turn wrote it. */
   followUp?: FollowUpMark;
 }
 
 /** The mark of a scheduled task's post (the gateway's runtime/follow-up-mark.ts). */
 export interface FollowUpMark {
+  /** No scheduled task's: how the updates went on the linked computer `label`. */
+  about?: "updates";
   scheduleId: string;
   label: string;
   jobId: string;

@@ -21,14 +21,14 @@
 
       <!-- A message the turn posted while it worked: its plan, a step it finished. Not its answer. -->
       <div v-if="message.progress" class="progress-eyebrow">{{ turnText.progressLabel(bubbleLanguage) }}</div>
-      <!-- What a scheduled task found: written by the gateway between turns, not by a turn. -->
+      <!-- What a scheduled task found, or how a computer's updates went: written by the gateway between turns, not by a turn. -->
       <div
         v-if="message.followUp"
         :class="['follow-up-eyebrow', message.followUp.failed && 'follow-up-eyebrow--failed']"
-        :title="chatText.followUpTitle(bubbleLanguage)"
+        :title="chatText.followUpTitle(bubbleLanguage, message.followUp)"
       >
-        <span aria-hidden="true">◷</span>
-        {{ chatText.followUp(bubbleLanguage, message.followUp.label) }}<template v-if="followUpState"> · {{ followUpState }}</template>
+        <span aria-hidden="true">{{ message.followUp.about === "updates" ? "⟳" : "◷" }}</span>
+        {{ chatText.followUp(bubbleLanguage, message.followUp) }}<template v-if="followUpState"> · {{ followUpState }}</template>
       </div>
       <!-- A turn the user stopped: their choice, not an error. -->
       <div v-if="message.stopped" class="guardrail-badge guardrail-badge--stopped">{{ turnText.stoppedBadge(bubbleLanguage) }}</div>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { abilitiesOf, computerState, newlyLinked, type LinkedComputerEntry } from "./computers";
+import { abilitiesOf, computerState, newlyLinked, systemOf, type LinkedComputerEntry } from "./computers";
 
 const computer = (over: Partial<LinkedComputerEntry> = {}): LinkedComputerEntry => ({
   id: "pc-1", name: "Laptop", platform: "linux", createdAt: "2026-12-29T10:00:00.000Z", online: true, inUse: false, mine: true,
@@ -18,6 +18,20 @@ describe("a linked computer's state", () => {
     expect(abilitiesOf(computer())).toEqual([{ name: "Screen", on: true }, { name: "Mouse and keyboard", on: true }, { name: "Commands", on: false }]);
     expect(abilitiesOf(computer({ abilities: { screen: false, input: true, commands: true } })).map((each) => each.on)).toEqual([false, false, true]);
     expect(abilitiesOf(computer({ abilities: undefined }))).toEqual([]);
+  });
+
+  it("names its system as the app there does, and otherwise the kind of computer it is", () => {
+    expect(systemOf(computer({ system: "Ubuntu 24.04.3 LTS" }))).toBe("Ubuntu 24.04.3 LTS");
+    expect([systemOf(computer()), systemOf(computer({ platform: "mac" }))]).toEqual(["Linux", "macOS"]);
+  });
+
+  it("names updates of its system where the app there knows of them", () => {
+    const updates = (mode?: "unsupported" | "off" | "look" | "ask" | "unasked") =>
+      abilitiesOf(computer({ abilities: { screen: true, input: true, commands: true, ...(mode ? { updates: mode } : {}) } })).slice(3);
+    expect([updates(), updates("unsupported")]).toEqual([[], []]);
+    expect(updates("off")).toEqual([{ name: "Updates", on: false }]);
+    expect(updates("look")).toEqual([{ name: "Look for updates", on: true }]);
+    for (const mode of ["ask", "unasked"] as const) expect(updates(mode)).toEqual([{ name: "Updates", on: true }]);
   });
 });
 

@@ -31,7 +31,7 @@
             <span class="computers-card__state">{{ STATE_NAMES[computerState(computer)] }}</span>
           </div>
           <p class="computers-card__meta">
-            {{ PLATFORM_NAMES[computer.platform] }}<template v-if="computer.appVersion"> · app {{ computer.appVersion }}</template>
+            {{ systemOf(computer) }}<template v-if="computer.appVersion"> · app {{ computer.appVersion }}</template>
             <template v-if="!computer.online && computer.lastSeenAt">
               · last connected <time :datetime="computer.lastSeenAt">{{ formatDateTime(computer.lastSeenAt) }}</time>
             </template>
@@ -95,7 +95,7 @@
           <p v-if="linkError" class="computers-error" role="alert">{{ linkError }}</p>
         </li>
         <li>
-          Choose in the app what is allowed: the screen, mouse and keyboard, commands. Only the app changes that.
+          Choose in the app what is allowed: the screen, mouse and keyboard, commands, updates. Only the app changes that.
         </li>
       </ol>
     </section>
@@ -105,6 +105,7 @@
       <ul class="computers-rules">
         <li>Before it connects to a screen, you are asked once. That holds until the work there is done.</li>
         <li>Every command is shown to you as a whole and waits for your yes.</li>
+        <li>Updates are shown to you as a list and wait for your yes, unless the app there allows them without asking. A restart always asks.</li>
         <li>The stop key of the app ends everything at once, whatever is running here.</li>
       </ul>
     </section>
@@ -122,7 +123,7 @@ import { useNow } from "@/composables/useNow";
 import { useToast, errorText } from "@/composables/useToast";
 import { formatCountdown } from "@/composables/userInputs";
 import { desktopBridge, type ThisComputer } from "@/desktop/bridge";
-import { abilitiesOf, computerState, newlyLinked, PLATFORM_NAMES, STATE_NAMES, type LinkedComputerEntry } from "@/desktop/computers";
+import { abilitiesOf, computerState, newlyLinked, STATE_NAMES, systemOf, type LinkedComputerEntry } from "@/desktop/computers";
 
 const gateway = useGatewayStore();
 const toast = useToast();
