@@ -15,6 +15,17 @@ export const LIVE_SERVICE_READS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * What a linked computer says of itself and its updates, what a command printed there, and that it begins to install or to
+ * restart, holds for the moment. So it is a finding for the turn alone (THIS_TURN_ONLY in swarm/memory.ts). Among those of the
+ * chat the next agent read it as how things are: updates went on beneath the message that they were through, the second
+ * restart somebody asked for was taken to be the first one, so there was none, and "how much is free now?" was answered with
+ * the figure of the look before, as a new one (2026-12-31). To look once more costs the person nothing, or one yes.
+ */
+export const HOLDS_FOR_THE_MOMENT: ReadonlySet<string> = new Set([
+  "computer_list_nodes", "computer_updates_check", "computer_updates_install", "computer_restart", "computer_run_command",
+]);
+
+/**
  * A command on a computer the person linked runs every time as well, for that computer changes without us, and every
  * time the person is asked first. In a measurement of 2026-12-30 an agent that got the same answer each time asked
  * for the same command 20 times in a row, so the brake counts it by its answer too.

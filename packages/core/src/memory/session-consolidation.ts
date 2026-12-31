@@ -16,7 +16,7 @@
 import { childLogger } from "../logger.js";
 import { logAudit } from "../audit/logger.js";
 import { getConfig } from "../config/loader.js";
-import { isAtomicFactValue, readAllFacts } from "../swarm/memory.js";
+import { isAtomicFactValue, readAllFacts, THIS_TURN_ONLY } from "../swarm/memory.js";
 import { storeWorkspaceMemoryRecord, listWorkspaceMemoryRecords } from "./service.js";
 
 const log = childLogger("memory:session-consolidation");
@@ -111,7 +111,7 @@ export async function consolidateSessionMemory(opts: {
       const content = (value ?? "").trim();
 
       if (content.length < cfg.minConsolidatedFactChars || content.length > MAX_FACT_CHARS) { result.skipped++; continue; }
-      if (TRANSIENT_KEY_RE.test(key)) { result.skipped++; continue; }
+      if (TRANSIENT_KEY_RE.test(key) || key.endsWith(THIS_TURN_ONLY)) { result.skipped++; continue; }
       if (SECRET_KEY_RE.test(key)) { result.skipped++; continue; }
       if (CREDENTIAL_RE.test(content)) { result.skipped++; continue; }
 

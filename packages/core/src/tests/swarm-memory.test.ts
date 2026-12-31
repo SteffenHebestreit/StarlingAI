@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { PRODUCT } from "../product/index.js";
 import {
   appendAgentMessage,
+  beginFactTurn,
   consumeAgentMessages,
   writeSharedFact,
   readSharedFact,
@@ -13,6 +14,7 @@ import {
   extractFactsFromOutput,
   searchSharedFacts,
   resetSharedMemoryForTests,
+  THIS_TURN_ONLY,
 } from "../swarm/memory.js";
 import {
   acquireSlot,
@@ -43,6 +45,16 @@ describe("Collective Memory — facts store (in-process)", () => {
     const facts = await readAllFacts("sess-2");
     expect(facts["user_email"]).toBe("alice@example.com");
     expect(facts["resolved_host"]).toBe("192.168.1.10");
+  });
+
+  it("tells what holds for one turn in that turn, and in none after it", async () => {
+    await writeSharedFact("sess-now", `restart${THIS_TURN_ONLY}`, "'werkstatt' restarts in 60 seconds.");
+    await writeSharedFact("sess-now", "host", "192.0.2.4");
+    expect(await formatSharedContextForPrompt("sess-now")).toMatch(/restarts in 60 seconds[\s\S]*192\.0\.2\.4/);
+    beginFactTurn("sess-now");
+    expect(await readAllFacts("sess-now")).toEqual({ host: "192.0.2.4" });
+    await writeSharedFact("sess-now", `restart${THIS_TURN_ONLY}`, "'werkstatt' restarts in 50 seconds.");
+    expect(Object.values(await readAllFacts("sess-now")).sort()).toEqual(["'werkstatt' restarts in 50 seconds.", "192.0.2.4"]);
   });
 
   it("isolates facts between sessions", async () => {

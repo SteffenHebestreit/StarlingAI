@@ -186,6 +186,12 @@ export function currentTurnFactKeys(sessionId: string): ReadonlySet<string> {
   return _factKeysThisTurn.get(sessionId) ?? new Set<string>();
 }
 
+/**
+ * A fact whose key ends so is told in the turn that wrote it and in none after it: what a computer is doing at the moment, say.
+ * An agent that found "restarts in 60 seconds" from before took the restart it was asked for to be under way (2026-12-31).
+ */
+export const THIS_TURN_ONLY = "__this_turn";
+
 function recordFactKeyThisTurn(sessionId: string, key: string): void {
   let set = _factKeysThisTurn.get(sessionId);
   if (!set) {
@@ -322,9 +328,15 @@ export async function readSharedFact(sessionId: string, key: string): Promise<st
 }
 
 /**
- * Read all shared facts for a session.
+ * Read all shared facts for a session, without what held for an earlier turn only.
  */
 export async function readAllFacts(sessionId: string): Promise<Record<string, string>> {
+  const facts = await everyFact(sessionId);
+  const thisTurn = currentTurnFactKeys(sessionId);
+  return Object.fromEntries(Object.entries(facts).filter(([key]) => !key.endsWith(THIS_TURN_ONLY) || thisTurn.has(key)));
+}
+
+async function everyFact(sessionId: string): Promise<Record<string, string>> {
   await settleRollbacks();
   const redis = await getRedis();
   if (redis) {

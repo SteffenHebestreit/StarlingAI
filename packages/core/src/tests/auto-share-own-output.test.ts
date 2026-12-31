@@ -205,4 +205,46 @@ describe("auto-share must not launder a run's own output into shared facts", () 
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  // A second restart in one chat was taken for the first one, which was still among the findings (2026-12-31).
+  it("shares what a computer says of the moment for this turn alone, and that it restarts", async () => {
+    const passing = ["computer_list_nodes", "computer_updates_check", "computer_updates_install", "computer_restart", "computer_run_command"];
+    const tools = [...passing, "read_file"];
+    const { tempDir, configPath } = writeTempConfig({
+      subAgents: { caretaker: { description: "Looks after computers.", systemPrompt: "Do what the task says.", tools, maxIterations: 12 } },
+    });
+    process.env["SAI_CONFIG_PATH"] = configPath;
+    vi.resetModules();
+
+    const responses = [...tools.map((name) => toolCall(name, name, { computer: "werkstatt", path: "prices.md" })), DONE];
+    completeMock.mockImplementation(async () => responses.shift() ?? DONE);
+
+    const { runSubAgentWithStats } = await import("../agent/sub-agent.js");
+    const { registerTool, unregisterTool } = await import("../tools/registry.js");
+    const ran: string[] = [];
+    for (const name of tools) {
+      registerTool({
+        name, description: `Stand-in for ${name}.`, parameters: { type: "object", properties: {} },
+        async execute() { ran.push(name); return { success: true, output: `${name}. ${UPLOADED_SOURCE}` }; },
+      });
+    }
+
+    try {
+      await runSubAgentWithStats({
+        agentName: "caretaker",
+        task: "Look after the computer.",
+        parentSessionId: "parent-auto-share-passing",
+        workspacePath: tempDir,
+        approvalCallback: async () => true,
+      });
+
+      expect(ran).toEqual(tools);
+      const { THIS_TURN_ONLY } = await import("../swarm/memory.js");
+      expect(sharedFindings.map(({ key }) => [key.replace(/^auto_caretaker_|_[^_]+(__this_turn)?$/g, ""), key.endsWith(THIS_TURN_ONLY)]))
+        .toEqual(tools.map((name) => [name, passing.includes(name)]));
+    } finally {
+      for (const name of tools) unregisterTool(name);
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

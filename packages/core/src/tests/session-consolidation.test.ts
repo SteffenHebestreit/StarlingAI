@@ -61,6 +61,7 @@ describe("end-of-session memory consolidation", () => {
     factsRef.value = {
       verified_finding: "The latest stable release of the protocol is v2.4, confirmed on the official spec page.",
       status: "in_progress with several more steps before completion of the long task at hand", // transient key
+      auto_agent_computer_updates_check_1a__this_turn: "Updates for 'werkstatt' (Ubuntu 24.04.5 LTS): 3 packages, 1 of them for security. None of them is installed yet.", // of the last turn only
       api_token: "the bearer token is abc123 and must be kept very secret for the integration", // credential-shaped
       tip: "short", // below minConsolidatedFactChars
     };

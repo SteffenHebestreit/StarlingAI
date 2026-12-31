@@ -156,7 +156,7 @@ import { graphMarkSessionRetrievalsUseful, graphMarkSessionRetrievalsUnhelpful }
 import { isSessionDegraded, registerWardenRunStop } from "./warden.js";
 import { checkSiblingWrite } from "./sibling-write-ownership.js";
 import { isRunInternalWithdrawalReason } from "./run-blocked-tool-reasons.js";
-import { claimAgentMessages, readAllFacts, type AgentMessageClaim } from "../swarm/memory.js";
+import { claimAgentMessages, readAllFacts, THIS_TURN_ONLY, type AgentMessageClaim } from "../swarm/memory.js";
 import { recordRunFile } from "../swarm/run-writes.js";
 import { sanitizeTranscriptContent } from "./sanitize-response.js";
 import { failedCallText, truncateToolResult, extractKeyFacts, extractedFindingIsLowValue, readableBrowserAnswer, stripEditorialNotes } from "../tools/result-shaping.js";
@@ -204,7 +204,7 @@ import {
   UNFINISHED_STUB_MARKER,
 } from "./sub-agent-prompt-guidance.js";
 import { answerStaleAfterFileChange, toolOfCacheKey, UNREPORTED_FILE_CHANGE_TOOLS } from "./unreported-file-changes.js";
-import { askedFor, countedByAnswer, LIVE_SERVICE_READS, newLookAfter, RETRIED_SERVICE_CALLS, whateverTheLimit } from "./live-service-reads.js";
+import { askedFor, countedByAnswer, LIVE_SERVICE_READS, newLookAfter, HOLDS_FOR_THE_MOMENT, RETRIED_SERVICE_CALLS, whateverTheLimit } from "./live-service-reads.js";
 import { containedWorkspaceRealPath, generatedZoneRel, resolvePathWithinWorkspace, resolveWorkspaceWritePath } from "../tools/workspace-path.js";
 import { buildArtifactTextPreview } from "../tools/artifact-preview.js";
 import { checkBuiltPage } from "../tools/page-check.js";
@@ -1335,7 +1335,7 @@ function autoShareUsefulFinding(params: {
   if (params.toolName === "share_finding" || params.toolName === "read_shared_facts") return null;
   if (/^(?:No agents matched|No workflows matched|Tool calls executed:|Iterations completed:)/i.test(normalized)) return null;
 
-  const key = `auto_${params.agentName.replace(/[^a-z0-9_]+/gi, "_").toLowerCase().slice(0, 24)}_${params.toolName.replace(/[^a-z0-9_]+/gi, "_").toLowerCase().slice(0, 24)}_${hashSharedFindingKey(normalized)}`;
+  const key = `auto_${params.agentName.replace(/[^a-z0-9_]+/gi, "_").toLowerCase().slice(0, 24)}_${params.toolName.replace(/[^a-z0-9_]+/gi, "_").toLowerCase().slice(0, 24)}_${hashSharedFindingKey(normalized)}${HOLDS_FOR_THE_MOMENT.has(params.toolName) ? THIS_TURN_ONLY : ""}`;
   if (params.sharedKeys.has(key)) return null;
   params.sharedKeys.add(key);
 
