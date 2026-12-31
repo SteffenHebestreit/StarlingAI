@@ -65,4 +65,5 @@ toolsets:
 deb:
   packageName: starlingai-desktop
   # xdotool and x11-utils: mouse, keyboard and windows.
-  depends: [libgtk-3-0, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0, libuuid1, libsecret-1-0, libasound2, xdotool, x11-utils]
+  # The sound library with a version: from 24.04 on another package calls itself libasound2 as well, and with that one the app does not start.
+  depends: [libgtk-3-0, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0, libuuid1, libsecret-1-0, libasound2 (>= 1.0.17), xdotool, x11-utils]
