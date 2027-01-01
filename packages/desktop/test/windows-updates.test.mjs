@@ -454,22 +454,26 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
     assert.equal(installed().length, 2);
   });
 
-  for (const before of ["the one before", undefined]) it(`installs nothing when it was stopped before somebody confirmed it, ${before ? "and keeps what was written down" : "the first time as well"}`, async () => {
+  // The computer went off in the middle of that one, and what it wrote down last is that it goes on. Nobody has said yes to this one yet.
+  for (const before of ["running", "done", undefined]) it(`installs nothing when it was stopped before somebody confirmed it, and ${before ? `keeps what the one before wrote down (${before})` : "the first time nothing is written down"}`, async () => {
     says({ "list-machine": table([["Git", "Git.Git", "2.55", "2.56"]]), "list-user": NONE, "Git.Git-machine": WELL });
     const late = join(folder, "confirmed");
     const it = real({ late });
-    if (before) write({ state: "done", plan: before, failed: [] });
+    if (before) write({ state: before, plan: "the one before", failed: [] });
+    const was = before === "running" ? "interrupted" : before;
+    assert.equal(it.last?.state, was);
     const { plan } = await it.look();
     const stop = new AbortController();
     const answer = it.install(plan, { signal: stop.signal });
     while (!existsSync(join(folder, "asked.txt"))) await sleep(50);
+    assert.deepEqual([it.goesOn(), it.last?.state], [true, was], "while Windows asks nothing is being installed");
     stop.abort();
     assert.deepEqual(await answer, { started: false, password: "late" });
     // Windows does not take its question back, and somebody says yes to it.
     writeFileSync(late, "");
     while (it.goesOn()) await sleep(50);
     assert.deepEqual(installed(), []);
-    assert.deepEqual([it.last?.plan, it.last?.state], before ? [before, "done"] : [undefined, undefined]);
+    assert.deepEqual([it.last?.plan, it.last?.state], before ? ["the one before", was] : [undefined, undefined]);
   });
 
   it("installs nothing when there is something else by now", async () => {

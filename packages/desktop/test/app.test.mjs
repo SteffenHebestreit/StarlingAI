@@ -591,6 +591,21 @@ describe("updates of the system", () => {
     assert.deepEqual(notices(), ["The installation of the updates was cut off. The next one finishes it."]);
   });
 
+  it("that somebody else began who is signed in here as well are followed from when the bar shows them, and it goes with them", async () => {
+    const { app, gateway, write, bar, notices } = await updatable({ figure: { signedIn: false } });
+    write({ state: "running", step: "install", percent: 40 });
+    await gateway.ask("session.start", {});
+    await gateway.ask("session.stop", {});
+    assert.equal(bar(), "Updates are being installed (40 %)");
+    write({ state: "running", step: "install", percent: 60 });
+    await tick(2_000);
+    assert.deepEqual([bar(), app.keys.has(KEY)], ["Updates are being installed (60 %)", true]);
+    write({ state: "done", failed: [] });
+    await tick(2_000);
+    await tick(10_000);
+    assert.deepEqual([bar(), app.keys.has(KEY), notices()], [undefined, false, ["The updates are installed, 2 in all."]]);
+  });
+
   it("go on after a stop, and the person is told why", async () => {
     const { app, gateway, bar, notices } = await updatable();
     await gateway.ask("updates.install", { plan: PLAN });
@@ -619,6 +634,19 @@ describe("updates of the system", () => {
     await gateway.ask("computer.restart", {});
     await tick(60_000);
     assert.match(String(notices().at(-1)), /could not be restarted \(Access denied\)/);
+  });
+
+  it("that somebody else began in the minute before a restart call it off, which is told, and the bar shows them until they are through", async () => {
+    const { app, gateway, write, ran, bar, notices } = await updatable();
+    await gateway.ask("computer.restart", {});
+    await tick(30_000);
+    write({ state: "running", step: "install", percent: 5 });
+    await tick(30_000);
+    assert.deepEqual([bar(), notices()], ["Updates are being installed (5 %)", ["The computer could not be restarted (updates are being installed)."]]);
+    write({ state: "done", failed: [] });
+    await tick(2_000);
+    await tick(10_000);
+    assert.deepEqual([bar(), app.keys.has(KEY), ran.includes("systemctl reboot")], [undefined, false, false]);
   });
 
   it("are allowed without the password by the password, for this gateway alone", async () => {

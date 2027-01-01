@@ -226,11 +226,23 @@ function Invoke-Run {
   $app = Connect-Caller $Where
   $asked = Read-From $app
   $folder = $asked.folder; $machine = $null
+  $kept = "$folder\updates.json"
+  $write = {
+    param([string]$Text)
+    [IO.File]::WriteAllText("$folder\updates.new", $Text, $utf8)
+    # Somebody may be reading it: the app, or a virus scanner.
+    for ($n = 0; $n -lt 30; $n++) {
+      try { if (Test-Path $kept) { [IO.File]::Replace("$folder\updates.new", $kept, [NullString]::Value) } else { [IO.File]::Move("$folder\updates.new", $kept) }; break } catch { Start-Sleep -Milliseconds 100 }
+    }
+  }
   try {
     $wanted = ConvertFrom-Json $asked.only
     New-Item -ItemType Directory -Force $folder | Out-Null
     # Held for as long as this runs. The app sees by it that this goes on, also when it was started anew in the meantime.
     try { $lock = [IO.File]::Open("$folder\updates.lock", 'OpenOrCreate', 'ReadWrite', 'None') } catch { Send-To $app @{ error = 'running' }; return }
+    $before = if (Test-Path $kept) { [IO.File]::ReadAllText($kept, $utf8) }
+    # One that was cut off says that it still goes on. That would be taken for this one, for as long as Windows asks.
+    if ("$before".Contains('"state":"running"')) { $before = $before.Replace('"state":"running"', '"state":"interrupted"'); & $write $before }
     $found = Find-AllPrograms
     $all = @($found.machine.programs); $own = @($found.user.programs)
     if ($all.Count + $own.Count -eq 0 -and $found.problem) { throw ($found.problem -join ' ') }
@@ -252,17 +264,7 @@ function Invoke-Run {
     state = 'running'; plan = $asked.plan; startedAt = [DateTime]::UtcNow.ToString('o'); total = $programs.Count; percent = 0; step = 'install'
     packages = @($programs | ForEach-Object { @{ id = $_.id; name = $_.name; from = $_.from; to = $_.to } })
   }
-  $kept = "$folder\updates.json"
-  $write = {
-    param([string]$Text)
-    [IO.File]::WriteAllText("$folder\updates.new", $Text, $utf8)
-    # Somebody may be reading it: the app, or a virus scanner.
-    for ($n = 0; $n -lt 30; $n++) {
-      try { if (Test-Path $kept) { [IO.File]::Replace("$folder\updates.new", $kept, [NullString]::Value) } else { [IO.File]::Move("$folder\updates.new", $kept) }; break } catch { Start-Sleep -Milliseconds 100 }
-    }
-  }
   # Written down before the app is answered, which then follows it. It was stopped there when it does not say so: then it stays as it was.
-  $before = if (Test-Path $kept) { [IO.File]::ReadAllText($kept, $utf8) }
   & $write (ConvertTo-Json $run -Compress -Depth 6)
   try { Send-To $app @{ started = $true; total = $programs.Count; startedAt = $run.startedAt } } catch { }
   if ((Read-From $app) -ne 'go') { if ($before) { & $write $before } else { Remove-Item $kept -Force }; return }

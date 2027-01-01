@@ -305,6 +305,8 @@ function start({ settings, log, treatedAsSecure }) {
     if (computer.activity.restartsAt !== undefined) counting = setTimeout(tellBar, 1_000);
   }
   computer.on("activity", () => {
+    // Somebody else who is signed in here can have begun them.
+    updates.follow();
     if (!computer.activity.onScreen) {
       aside.done();
       companion.done();
@@ -712,7 +714,6 @@ function start({ settings, log, treatedAsSecure }) {
   const again = () => quit([...process.argv.slice(1).filter((argument) => argument !== IN_BACKGROUND), "--settings"]);
 
   connect();
-  updates.follow();
   if (updates.last?.state === "running") computer.emit("activity");
   companionChanged();
   if (!settings.values.gateway) settingsWindow.open();
