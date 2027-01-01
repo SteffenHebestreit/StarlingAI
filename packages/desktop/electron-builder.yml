@@ -73,6 +73,8 @@ deb:
   # The sound library with a version: from 24.04 on another package calls itself libasound2 as well, and with that one the app does not start.
   depends: [libgtk-3-0, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0, libuuid1, libsecret-1-0, libasound2 (>= 1.0.17), xdotool, x11-utils, pkexec, python3]
   fpm:
+    # That other one. Where it is there already, apt takes it away for the right one only when it is named here.
+    - --conflicts=liboss4-salsa-asound2
     - --before-remove=build/before-remove.sh
     # What tells polkit who may start the programs in resources/updates as root.
     - dist/linux-unpacked/resources/updates/starlingai.desktop.updates.policy=/usr/share/polkit-1/actions/starlingai.desktop.updates.policy
