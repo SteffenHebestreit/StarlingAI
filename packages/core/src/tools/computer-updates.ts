@@ -128,19 +128,24 @@ function installedBefore(packages: readonly SystemPackage[], last: UpdateRun | u
 function whatThereIs(computer: LinkedComputer, found: SystemUpdates, last: UpdateRun | undefined): string {
   const { packages, keptBack, tooSmall, restart, problem, listsAt, ofWindows = [] } = found;
   const name = listedName(computer), system = systemOf(computer), windows = isWindows(computer);
-  const install = (what: string) => `None of them is installed yet. When the user wants them, computer_updates_install(computer: '${name}', what: ['${what}'])`;
-  const page = "opens the page there on which the user starts those of Windows itself";
+  const call = (what: string) => `computer_updates_install(computer: '${name}', what: ${what})`;
+  const install = (what: string) => `None of them is installed yet. When the user wants them, ${call(`['${what}']`)}`;
+  const page = "opens the page there on which the user starts them";
+  // Both kinds, each under a name of its own, and no call that could be taken as it stands: with the programs first and the call
+  // for everything below them, 21 of 24 who looked because the user wanted the Windows updates had the programs renewed as well (2027-01-01).
+  const both = packages.length > 0 && ofWindows.length > 0;
   return [
-    packages.length > 0 || found.unfinished
+    both ? `Updates for '${name}' (${system}), of two kinds.` : packages.length > 0 || found.unfinished
       ? `Updates for '${name}' (${system}): ${[
         counted(computer, packages.length),
         ...(windows ? [] : [`${forSecurity(packages)} of them for security`]),
         ...(found.downloadBytes === undefined ? [] : [`${size(found.downloadBytes)} to download`]),
       ].join(", ")}${listsAt ? ` (as of ${listsAt})` : ""}.`
-      : `${problem ? "No update was found" : "There is nothing to install"} on '${name}' (${system})${problem ? "" : ofWindows.length > 0 ? " but updates of Windows itself" : ": its system is up to date"}.`,
+      : `${problem ? "No update was found" : "There is nothing to install"} on '${name}' (${system})${problem ? "" : ofWindows.length > 0 ? " but Windows updates" : ": its system is up to date"}.`,
+    ofWindows.length > 0 ? `Windows updates, ${ofWindows.length}, which Windows installs in its own settings only: ${ofWindows.map(titleOf).join("; ")}.` : "",
+    both ? `Newer versions of ${counted(computer, packages.length)}:` : "",
     listed(packages),
     ...installedBefore(packages, last),
-    ofWindows.length > 0 ? `Windows itself has ${ofWindows.length}, which it installs in its own settings only: ${ofWindows.map(titleOf).join("; ")}.` : "",
     found.unfinished ? "An installation was cut off there before. The next one finishes it first." : "",
     keptBack.length > 0 ? `Not among them, because the system there holds them back: ${keptBack.join(", ")}.` : "",
     problem ? `There may be more, for not everything could be looked at: ${problem}` : "",
@@ -153,7 +158,7 @@ function whatThereIs(computer: LinkedComputer, found: SystemUpdates, last: Updat
       : !windows ? `${install("everything")} installs them all.`
       : packages.length === 0 ? `${install("Windows")} ${page}.`
       : ofWindows.length === 0 ? `${install("programs")} installs them, or only some of them by their names.`
-      : `${install("everything")} installs the programs and ${page}. Or only what they want of it: ['programs'], some of them by their names, ['Windows'].`,
+      : `None of them is installed yet. ${call("…")} is for what of it the user asked for: ['Windows'] for the Windows updates ${page}, ['programs'] or single ones by name installs those of the programs, ['everything'] is for both, with an except for what they do not want.`,
   ].filter(Boolean).join("\n");
 }
 
@@ -270,7 +275,7 @@ function beforeVersion(word: string, { from, to }: SystemPackage): string {
  *  left out, and who asked for the updates of Windows had every program renewed with them (10 of 10, 2026-12-31). */
 const isWord = (word: string) => (name: string): boolean => name.toLowerCase() === word;
 const isEverything = isWord("everything"), isPrograms = isWord("programs"), isWindowsItself = isWord("windows");
-const WHAT = "\"everything\", or on Windows also \"programs\" for all of them, \"Windows\" for its own updates, or single programs by name";
+const WHAT = "\"everything\", or on Windows also \"Windows\" for the Windows updates, \"programs\" for all programs, or single ones by name";
 
 /** What of the list a call wants, or why it cannot have it. */
 function wantedOf(args: Record<string, unknown>, { packages, ofWindows = [] }: SystemUpdates, computer: LinkedComputer): Pick<Shown, "packages" | "opensPage"> | { refused: string } {
@@ -327,7 +332,7 @@ registerTool({
     ...PARAMETERS,
     properties: {
       ...COMPUTER,
-      what: { type: "array", items: { type: "string" }, description: `What the user wants updated: ${WHAT}.` },
+      what: { type: "array", items: { type: "string" }, description: `What the user wants updated, and no more: ${WHAT}.` },
       except: { type: "array", items: { type: "string" }, description: "What they do not want updated, by name. Only on Windows." },
     },
     required: ["computer", "what"],

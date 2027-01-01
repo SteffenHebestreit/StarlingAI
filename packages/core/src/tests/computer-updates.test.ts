@@ -208,26 +208,29 @@ describe("computer_updates_check", () => {
     expect(output).toMatch(/computer_updates_install/);
   });
 
-  it("tells of the programs on Windows, and what Windows has for itself", async () => {
+  // The step after it takes what this offers as it stands: with the programs first and the call for everything at the end, who wanted
+  // the Windows updates had the programs renewed as well (21 of 24, 2027-01-01).
+  it("tells of the programs on Windows and of the Windows updates as two kinds, and offers no call for both as it stands", async () => {
     laptop({ found: { ...PROGRAMS, ofWindows: OF_WINDOWS } });
     expect((await call("computer_updates_check", chat(), { computer: "laptop" })).output).toBe([
-      "Updates for 'laptop' (Windows 11 Pro): 3 programs.",
+      "Updates for 'laptop' (Windows 11 Pro), of two kinds.",
+      "Windows updates, 2, which Windows installs in its own settings only: 2026-12 Cumulative Update for Windows 11 (KB5072033); HP Firmware 1.4 (optional).",
+      "Newer versions of 3 programs:",
       "Docker Desktop 4.54.0 → 4.55.0",
       "Mozilla Firefox (x64 de) 145.0 → 146.0.1",
       "Obsidian 1.10.2 → 1.10.6",
-      "Windows itself has 2, which it installs in its own settings only: 2026-12 Cumulative Update for Windows 11 (KB5072033); HP Firmware 1.4 (optional).",
       "It does not have to be restarted now.",
       "All of this was read there just now, the restart as well: no command has to look again.",
-      "None of them is installed yet. When the user wants them, computer_updates_install(computer: 'laptop', what: ['everything']) installs the programs and opens the page there on which the user starts those of Windows itself. Or only what they want of it: ['programs'], some of them by their names, ['Windows'].",
+      "None of them is installed yet. computer_updates_install(computer: 'laptop', what: …) is for what of it the user asked for: ['Windows'] for the Windows updates opens the page there on which the user starts them, ['programs'] or single ones by name installs those of the programs, ['everything'] is for both, with an except for what they do not want.",
     ].join("\n"));
   });
 
   it("does not call a computer up to date where Windows has some, or where not everything could be looked at", async () => {
     const { app } = laptop({ found: { ...PROGRAMS, packages: [], ofWindows: OF_WINDOWS } });
     const first = async () => (await call("computer_updates_check", chat(), { computer: "laptop" })).output.split("\n")[0];
-    expect(await first()).toBe("There is nothing to install on 'laptop' (Windows 11 Pro) but updates of Windows itself.");
+    expect(await first()).toBe("There is nothing to install on 'laptop' (Windows 11 Pro) but Windows updates.");
     const last = async () => (await call("computer_updates_check", chat(), { computer: "laptop" })).output.split("\n").at(-1);
-    expect(await last()).toBe("None of them is installed yet. When the user wants them, computer_updates_install(computer: 'laptop', what: ['Windows']) opens the page there on which the user starts those of Windows itself.");
+    expect(await last()).toBe("None of them is installed yet. When the user wants them, computer_updates_install(computer: 'laptop', what: ['Windows']) opens the page there on which the user starts them.");
     app.answers["updates.check"] = () => ({ found: PROGRAMS });
     expect(await last()).toBe("None of them is installed yet. When the user wants them, computer_updates_install(computer: 'laptop', what: ['programs']) installs them, or only some of them by their names.");
     app.answers["updates.check"] = () => ({ found: { ...PROGRAMS, packages: [], problem: "winget is not installed there." } });
@@ -446,7 +449,7 @@ describe("computer_updates_install", () => {
       expect(cards[0]?.args).toMatchObject({ updates: "2 programs, the other one is left as it is", except: undefined });
       expect(asked(app, "updates.install").map(({ params }) => params)).toEqual([{ plan: "plan-w", only: ["Obsidian.Obsidian", "Mozilla.Firefox.de"] }]);
       expect(asked(app, "updates.open")).toHaveLength(1);
-      expect((await onLaptop({ except: ["o", "Windows"] })).error).toMatch(/^Nothing of what the user wants is there to install\. Updates for 'laptop' \(Windows 11 Pro\): 3 programs\./);
+      expect((await onLaptop({ except: ["o", "Windows"] })).error).toMatch(/^Nothing of what the user wants is there to install\. Updates for 'laptop' \(Windows 11 Pro\), of two kinds\./);
     });
 
     // "Install the Windows updates", while programs have some too, one of them with that word in its name.
