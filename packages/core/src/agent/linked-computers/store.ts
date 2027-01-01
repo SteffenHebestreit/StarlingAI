@@ -36,6 +36,8 @@ export interface AwaitedUpdate {
   plan: string;
   /** When the installation before it began, by the computer's clock. */
   before?: string;
+  /** The computer said that it has begun. Missing: nobody knows, for the connection ended before. */
+  began?: true;
   /** They asked in German. */
   german: boolean;
 }

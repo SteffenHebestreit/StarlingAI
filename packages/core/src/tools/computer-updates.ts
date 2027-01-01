@@ -17,8 +17,8 @@ import { errorText } from "../agent/infra-failure.js";
 import { onlyOwnWords } from "../agent/linked-computers/control.js";
 import { linkedComputerHub } from "../agent/linked-computers/hub.js";
 import type { SystemPackage, SystemUpdates, UpdateRun } from "../agent/linked-computers/protocol.js";
-import { awaitUpdate, type LinkedComputer } from "../agent/linked-computers/store.js";
-import { counted } from "../agent/linked-computers/updates.js";
+import type { LinkedComputer } from "../agent/linked-computers/store.js";
+import { awaitAnswered, counted } from "../agent/linked-computers/updates.js";
 import { owningChatSessionId } from "../agent/session-ids.js";
 import { whilePersonDecides } from "../agent/user-input-broker.js";
 import { logAudit } from "../audit/logger.js";
@@ -372,13 +372,14 @@ registerTool({
     if (!approved) return { success: false, output: "", error: "Nobody has seen what there is to install. Call this again." };
     const { computer } = asked;
     const { found: { plan, packages: all }, packages, opensPage, before } = approved;
-    logAudit("computer_action", { computerId: computer.id, action: "install_updates", packages: packages.length, plan }, { sessionId: ctx.sessionId });
-    // Before it begins: a short one is through before its answer is here.
-    awaitUpdate(computer.id, { sessionId: owningChatSessionId(ctx.sessionId), plan, ...(before ? { before } : {}), german: inGerman() });
     return whilePersonDecides(ctx, async (signal): Promise<ToolResult> => {
+      const answered = awaitAnswered(computer.id, { sessionId: owningChatSessionId(ctx.sessionId), plan, ...(before ? { before } : {}), german: inGerman() });
+      if (!answered) return { success: false, output: "", error: `This has not begun: '${listedName(computer)}' is asking the user right now whether another installation may begin. They have to answer that there first. Report that.` };
+      logAudit("computer_action", { computerId: computer.id, action: "install_updates", packages: packages.length, plan }, { sessionId: ctx.sessionId });
       try {
         const only = packages.length < all.length ? { only: packages.map(({ id, name }) => id ?? name) } : {};
         const answer = await linkedComputerHub.request(computer.id, "updates.install", { plan, ...only }, { timeoutMs: CONFIRMED_MS, signal });
+        answered(answer.started);
         if (answer.started) {
           const things = isWindows(computer) ? "programs" : "packages";
           const what = packages.length === 0 ? "the installation that was cut off is being finished" : `${counted(computer, packages.length)} ${packages.length === 1 ? "is" : "are"} being updated`;
@@ -388,7 +389,6 @@ registerTool({
             + (approved.found.problem ? ` There may be more, for not everything could be looked at: ${approved.found.problem}` : "")
             + (opensPage ? ` ${await openPage(computer, ctx)}` : ""));
         }
-        awaitUpdate(computer.id, undefined);
         if ("password" in answer) {
           const why = isWindows(computer) ? NOT_CONFIRMED_ON_WINDOWS : NOT_CONFIRMED;
           // Without `unreachable: false`, by which the words of a result are those of a program there and no answer of the person's.
@@ -398,7 +398,7 @@ registerTool({
       } catch (error) {
         const failed = failedOn(computer, error);
         // Whether it has begun is not known when the connection ended, nor when this run was stopped in that moment.
-        if (failed.metadata?.["unreachable"] !== true && !signal.aborted) awaitUpdate(computer.id, undefined);
+        answered(failed.metadata?.["unreachable"] === true || signal.aborted ? undefined : false);
         return failed;
       }
     });

@@ -270,7 +270,7 @@ describe("posting into the conversation", () => {
   it("gives up on a conversation that stays busy, and writes nothing", async () => {
     const session = conversation();
     turnSteeringManager.armTurn("chat-1", "token-1", "r2");
-    expect(await postToConversation(watch(), "It is out.", mark("job-4"), noWait)).toBe("no_conversation");
+    expect(await postToConversation(watch(), "It is out.", mark("job-4"), noWait)).toBe("busy");
     expect(session.getHistory()).toHaveLength(2);
     turnSteeringManager.closeTurn("chat-1", "token-1");
   });

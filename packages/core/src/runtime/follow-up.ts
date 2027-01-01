@@ -142,12 +142,12 @@ async function conversationIdle(sessionId: string, wait: (ms: number) => Promise
   return true;
 }
 
-export type PostResult = "posted" | "no_conversation";
+export type PostResult = "posted" | "busy" | "no_conversation";
 
 /**
  * Write a schedule's message into the conversation it was made in and push it to its owner's open
  * pages. "no_conversation" when there is none to write to: the schedule names none, it is gone or
- * was archived by hand, it is another owner's by now, or it stayed busy for half an hour.
+ * was archived by hand, or it is another owner's by now. "busy" when it stayed so for half an hour.
  */
 export async function postToConversation(
   rec: PostSource,
@@ -166,7 +166,7 @@ export async function postToConversation(
   }
   if (!(await conversationIdle(session.id, wait))) {
     log.warn({ scheduleId: rec.id, sessionId: session.id }, "follow-up not posted: the conversation stayed busy");
-    return "no_conversation";
+    return "busy";
   }
   // Its own request id: two posts in a row with none would be merged into one transcript entry
   // (agent/session.ts toTranscript joins neighbouring assistant entries of one turn).
