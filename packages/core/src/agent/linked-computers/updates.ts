@@ -6,7 +6,11 @@
  * nobody waits for it: what was begun is kept with the computer. When its app says that updates are through, or is back
  * after a break, it is asked how they went, and the answer is written into that chat, as what a scheduled task found is
  * (runtime/follow-up.ts).
+ *
+ * The app knows of one installation only, the last. Several chats can wait all the same: one is busy for a long time, and
+ * meanwhile another has something installed. So each keeps when its own began, and what it is to be told.
  */
+import { randomUUID } from "node:crypto";
 import { logAudit } from "../../audit/logger.js";
 import { childLogger } from "../../logger.js";
 import type { FollowUpMark } from "../../runtime/follow-up-mark.js";
@@ -15,7 +19,7 @@ import { publishNotification } from "../../runtime/notifications.js";
 import { withUnseenShown } from "../../tools/shown-text.js";
 import { linkedComputerHub } from "./hub.js";
 import type { UpdateRun } from "./protocol.js";
-import { awaitUpdate, getLinkedComputer, type AwaitedUpdate, type LinkedComputer } from "./store.js";
+import { getLinkedComputer, keepAwaited, type AwaitedUpdate, type LinkedComputer } from "./store.js";
 
 const log = childLogger("agent:linked-computer-updates");
 
@@ -98,30 +102,37 @@ function whatFailed(name: string, failed: readonly string[], all: number, german
     : `Not all updates on '${name}' could be installed. ${well} of ${all} ${well === 1 ? "is" : "are"} up to date, but not ${names}.`;
 }
 
-/** A computer that was asked to install something and has not answered yet whether that begins. */
-interface Asked {
-  /** The chat that waited before this one did. */
-  before: AwaitedUpdate | undefined;
-  /** It spoke of updates meanwhile. */
-  news: boolean;
+const waitingOn = (computerId: string): AwaitedUpdate[] => getLinkedComputer(computerId)?.awaitedUpdates ?? [];
+
+/** What cannot be written down counts all the same, for as long as this gateway runs. */
+function keep(computerId: string, changed: (all: AwaitedUpdate[]) => AwaitedUpdate[]): void {
+  try {
+    keepAwaited(computerId, changed(waitingOn(computerId)));
+  } catch (err) {
+    log.warn({ err, computerId }, "Could not write down which chats wait to hear of updates");
+  }
 }
-const asked = new Map<string, Asked>();
+const note = (computerId: string, id: string, more: Partial<AwaitedUpdate>): void => keep(computerId, (all) => all.map((each) => (each.id === id ? { ...each, ...more } : each)));
+const drop = (computerId: string, id: string): void => keep(computerId, (all) => all.filter((each) => each.id !== id));
+
+/** What a computer was asked to install and has not said yet whether that begins. `news`: it spoke of updates meanwhile. */
+const asked = new Map<string, { id: string; news: boolean }>();
 
 /**
- * Have a chat wait to hear how updates went that a computer is asked for now: before its answer, for a short installation is
- * through by then. Undefined while it has not answered an earlier question. What this returns is to be called with whether they
- * have begun, undefined where nobody knows. If not, the chat that waited before goes on waiting: its installation can be the
- * one that is in the way.
+ * Have a chat wait to hear how the updates went that a computer is asked for now: before its answer, for a short installation is
+ * through by then. Undefined while it has not answered an earlier question. What this returns is to be called with when they
+ * have begun, with false where they have not, and with nothing where nobody knows.
  */
-export function awaitAnswered(computerId: string, awaited: AwaitedUpdate): ((began: boolean | undefined) => void) | undefined {
+export function awaitAnswered(computerId: string, awaited: Omit<AwaitedUpdate, "id">): ((began?: string | false) => void) | undefined {
   if (asked.has(computerId)) return undefined;
-  const now: Asked = { before: getLinkedComputer(computerId)?.awaitedUpdate, news: false };
+  const now = { id: randomUUID(), news: false };
   asked.set(computerId, now);
-  awaitUpdate(computerId, awaited);
+  keep(computerId, (all) => [...all, { id: now.id, ...awaited }]);
   return (began) => {
     if (asked.get(computerId) !== now) return;
     asked.delete(computerId);
-    if (began !== undefined) awaitUpdate(computerId, began ? { ...awaited, began } : now.before);
+    if (began) note(computerId, now.id, { startedAt: began });
+    else if (began === false) drop(computerId, now.id);
     if (now.news) void tellOfUpdates(computerId);
   };
 }
@@ -129,65 +140,79 @@ export function awaitAnswered(computerId: string, awaited: AwaitedUpdate): ((beg
 /** Each computer's questions one after the other: what is heard while one is under way is looked at after it. */
 const turns = new Map<string, Promise<void>>();
 
-/** Ask the computer how its updates went, if a chat waits to be told, and tell it once they are through. `noticed`: those its owner has had the notice of. */
-export function tellOfUpdates(computerId: string, post = postToConversation, noticed?: AwaitedUpdate): Promise<void> {
+/** Ask the computer how its updates went, if a chat waits to hear of them, and tell each chat whose own are over. */
+export async function tellOfUpdates(computerId: string, post = postToConversation): Promise<void> {
   const turn = (turns.get(computerId) ?? Promise.resolve())
-    .then(() => tell(computerId, post, noticed))
+    .then(() => hearOutcomes(computerId))
     // Asked again when the computer is back the next time.
-    .catch((err: unknown) => log.warn({ err, computerId }, "How the updates of a linked computer went is not told yet"))
+    .catch((err: unknown) => log.warn({ err, computerId }, "How the updates of a linked computer went is not known yet"))
     .finally(() => { if (turns.get(computerId) === turn) turns.delete(computerId); });
   turns.set(computerId, turn);
-  return turn;
+  await turn;
+  // None waits for another one's chat.
+  await Promise.all(waitingOn(computerId).filter(({ outcome }) => outcome).map(({ id }) => tellTheChat(computerId, id, post)));
 }
 
-async function tell(computerId: string, post: typeof postToConversation, noticed: AwaitedUpdate | undefined): Promise<void> {
+async function hearOutcomes(computerId: string): Promise<void> {
   const open = asked.get(computerId);
-  if (open) { open.news = true; return; } // which installation it speaks of is known once it has answered
-  const awaited = getLinkedComputer(computerId)?.awaitedUpdate;
-  if (!awaited) return;
+  // While it has not answered, what it has begun could be any of those of which nobody knows when they began. They are looked at then.
+  if (open) open.news = true;
+  const waiting = waitingOn(computerId).filter((each) => !each.outcome && (each.startedAt !== undefined || !open));
+  if (waiting.length === 0) return;
   const { last } = await linkedComputerHub.request(computerId, "updates.state", {});
   const computer = getLinkedComputer(computerId);
   if (!computer) return;
-  const run = last && isAwaited(last, awaited) ? last : undefined;
-  if (run?.state === "running") return; // the app says when it is through
-  if (!run) {
-    if (awaited.began) return; // it names the one before while the new one is just being written down there
-    log.info({ computerId }, "Updates that were asked for never began on the linked computer");
-  } else if ((await tellTheChat(computer, awaited, run, post, noticed === awaited)) === "busy") {
-    void tellOfUpdates(computerId, post, awaited);
-    return;
+  const its = waiting.find(({ startedAt }) => startedAt !== undefined && startedAt === last?.startedAt)
+    ?? waiting.find(({ startedAt, plan, before }) => startedAt === undefined && plan === last?.plan && before !== last.startedAt);
+  for (const { id, startedAt } of waiting) {
+    if (id === its?.id) continue;
+    // One that has begun is over without a word of it when the computer names a later one. Until then it may just not say yet.
+    if (startedAt !== undefined && !(last && last.startedAt > startedAt)) continue;
+    log.info({ computerId, startedAt }, "Updates of a linked computer never began, or how they went is not known there any more");
+    drop(computerId, id);
   }
-  // Not one that was asked for in the meantime.
-  const since = asked.get(computerId);
-  if (since?.before === awaited) since.before = undefined;
-  else if (getLinkedComputer(computerId)?.awaitedUpdate === awaited) awaitUpdate(computerId, undefined);
+  if (!its || !last) return;
+  if (last.state === "running") return note(computerId, its.id, { startedAt: last.startedAt }); // the app says when it is through
+  logAudit("computer_action", {
+    computerId, action: "updates_ended", state: last.state, packages: last.packages?.length ?? 0, ...(last.failed?.length ? { failed: last.failed } : {}),
+  }, { sessionId: its.sessionId });
+  note(computerId, its.id, { startedAt: last.startedAt, outcome: { content: howItWent(computer, last, its.german), failed: last.state !== "done" } });
 }
 
-/** The same list can have been tried before: then it is told by when it began which of the two this is. */
-const isAwaited = (run: UpdateRun, awaited: AwaitedUpdate): boolean => run.plan === awaited.plan && run.startedAt !== awaited.before;
+/** What is being written into a chat now, or waits until the chat is free. */
+const underWay = new Set<string>();
 
-/** A chat that is busy for half an hour waits on. Its owner has the notice by then, and gets it once. */
-async function tellTheChat(computer: LinkedComputer, awaited: AwaitedUpdate, run: UpdateRun, post: typeof postToConversation, noticed: boolean): Promise<PostResult> {
-  const failed = run.state !== "done";
-  const content = howItWent(computer, run, awaited.german);
-  if (!noticed) {
-    logAudit("computer_action", {
-      computerId: computer.id, action: "updates_ended", state: run.state, packages: run.packages?.length ?? 0, ...(run.failed?.length ? { failed: run.failed } : {}),
-    }, { sessionId: awaited.sessionId });
+/** One that is busy for half an hour waits on. Its owner has the notice by then, and gets it once. */
+async function tellTheChat(computerId: string, id: string, post: typeof postToConversation): Promise<void> {
+  if (underWay.has(id)) return;
+  underWay.add(id);
+  try {
+    for (let posted: PostResult = "busy"; posted === "busy";) {
+      const computer = getLinkedComputer(computerId);
+      const awaited = computer?.awaitedUpdates?.find((each) => each.id === id);
+      if (!computer || !awaited?.outcome) return;
+      const { sessionId, startedAt, noticed, outcome: { content, failed } } = awaited;
+      const mark: FollowUpMark = {
+        about: "updates", scheduleId: computerId, label: computer.name, jobId: `${computerId}:${startedAt}`, run: 1, ...(failed ? { failed: true } : {}),
+      };
+      posted = await post({ id: computerId, sessionId, ...computer.owner }, content, mark);
+      if (!noticed) {
+        publishNotification({
+          title: `Updates: ${computer.name}`,
+          message: unescaped(content.split("\n")[0] ?? content),
+          level: failed ? "warn" : "success",
+          category: "computer_updates",
+          ...(posted === "no_conversation" ? { targetPath: "/computers" } : { sessionId, targetPath: "/" }),
+          sticky: true,
+          owner: computer.owner,
+        });
+      }
+      if (posted === "busy") note(computerId, id, { noticed: true });
+      else drop(computerId, id);
+    }
+  } catch (err) {
+    log.warn({ err, computerId }, "How the updates of a linked computer went is not told yet"); // once more when the computer is back
+  } finally {
+    underWay.delete(id);
   }
-  const mark: FollowUpMark = {
-    about: "updates", scheduleId: computer.id, label: computer.name, jobId: `${computer.id}:${run.startedAt}`, run: 1, ...(failed ? { failed: true } : {}),
-  };
-  const posted = await post({ id: computer.id, sessionId: awaited.sessionId, ...computer.owner }, content, mark);
-  if (noticed) return posted;
-  publishNotification({
-    title: `Updates: ${computer.name}`,
-    message: unescaped(content.split("\n")[0] ?? content),
-    level: failed ? "warn" : "success",
-    category: "computer_updates",
-    ...(posted === "no_conversation" ? { targetPath: "/computers" } : { sessionId: awaited.sessionId, targetPath: "/" }),
-    sticky: true,
-    owner: computer.owner,
-  });
-  return posted;
 }

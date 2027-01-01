@@ -29,15 +29,20 @@ export interface StopState {
   stoppedAt?: number;
 }
 
-/** Updates that were begun there (linked-computers/updates.ts): the chat that is to be told how they went. */
+/** An installation that was asked for there (linked-computers/updates.ts), and the chat that is to be told how it went. */
 export interface AwaitedUpdate {
+  id: string;
   sessionId: string;
   /** The list that was approved. */
   plan: string;
   /** When the installation before it began, by the computer's clock. */
   before?: string;
-  /** The computer said that it has begun. Missing: nobody knows, for the connection ended before. */
-  began?: true;
+  /** When it began itself. Missing: the computer has not said so yet, or the connection ended before it could. */
+  startedAt?: string;
+  /** What the chat is to be told, once it is over. Kept until the chat has it. */
+  outcome?: { content: string; failed: boolean };
+  /** Its owner has had the notice. */
+  noticed?: true;
   /** They asked in German. */
   german: boolean;
 }
@@ -54,7 +59,7 @@ export interface LinkedComputer {
   lastSeenAt?: string;
   /** As the gateway heard it last. Missing until then: a stop from before is none it has to tell. */
   lastStop?: StopState;
-  awaitedUpdate?: AwaitedUpdate | undefined;
+  awaitedUpdates?: AwaitedUpdate[];
 }
 
 /** How long a code can be typed in. */
@@ -239,9 +244,9 @@ export function rememberStop(id: string, lastStop: StopState): void {
   if (known?.stopped !== lastStop.stopped || known.stoppedAt !== lastStop.stoppedAt) change(id, { lastStop });
 }
 
-/** Keep which updates a chat waits to hear of, or that none does. */
-export function awaitUpdate(id: string, awaitedUpdate: AwaitedUpdate | undefined): void {
-  change(id, { awaitedUpdate });
+/** Keep which installations chats wait to hear of. */
+export function keepAwaited(id: string, awaitedUpdates: AwaitedUpdate[]): void {
+  change(id, { awaitedUpdates });
 }
 
 /** Take the computer off the list: its key opens nothing any more. */

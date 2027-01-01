@@ -236,7 +236,6 @@ interface Shown {
   packages: SystemPackage[];
   /** Beside them the page of Windows for its own updates. */
   opensPage: boolean;
-  before?: string;
 }
 const shown = new WeakMap<Record<string, unknown>, Shown>();
 
@@ -351,7 +350,7 @@ registerTool({
       }
       // Nothing is installed by that, so there is nothing to approve either.
       if (wanted.packages.length === 0 && !found.unfinished) return doneOn(computer, await openPage(computer, ctx));
-      shown.set(args, { found, ...wanted, ...(last ? { before: last.startedAt } : {}) });
+      shown.set(args, { found, ...wanted });
       return undefined;
     } catch (error) {
       return failedOn(computer, error);
@@ -371,15 +370,19 @@ registerTool({
     if ("refused" in asked) return { success: false, output: "", error: asked.refused };
     if (!approved) return { success: false, output: "", error: "Nobody has seen what there is to install. Call this again." };
     const { computer } = asked;
-    const { found: { plan, packages: all }, packages, opensPage, before } = approved;
+    const { found: { plan, packages: all }, packages, opensPage } = approved;
     return whilePersonDecides(ctx, async (signal): Promise<ToolResult> => {
-      const answered = awaitAnswered(computer.id, { sessionId: owningChatSessionId(ctx.sessionId), plan, ...(before ? { before } : {}), german: inGerman() });
-      if (!answered) return { success: false, output: "", error: `This has not begun: '${listedName(computer)}' is asking the user right now whether another installation may begin. They have to answer that there first. Report that.` };
-      logAudit("computer_action", { computerId: computer.id, action: "install_updates", packages: packages.length, plan }, { sessionId: ctx.sessionId });
+      let answered: ReturnType<typeof awaitAnswered>;
       try {
+        // Another chat's can have begun while the person decided, and one that is over by now is not this one.
+        const { last } = await linkedComputerHub.request(computer.id, "updates.state", {}, { signal });
+        if (last?.state === "running") return { success: false, output: "", error: goesOn(computer, last), metadata: { machine: listedName(computer), unreachable: false } };
+        answered = awaitAnswered(computer.id, { sessionId: owningChatSessionId(ctx.sessionId), plan, ...(last ? { before: last.startedAt } : {}), german: inGerman() });
+        if (!answered) return { success: false, output: "", error: `This has not begun: another installation was asked for on '${listedName(computer)}' just before, and whether it begins is still open there. Report that.` };
+        logAudit("computer_action", { computerId: computer.id, action: "install_updates", packages: packages.length, plan }, { sessionId: ctx.sessionId });
         const only = packages.length < all.length ? { only: packages.map(({ id, name }) => id ?? name) } : {};
         const answer = await linkedComputerHub.request(computer.id, "updates.install", { plan, ...only }, { timeoutMs: CONFIRMED_MS, signal });
-        answered(answer.started);
+        answered(answer.started ? answer.startedAt : false);
         if (answer.started) {
           const things = isWindows(computer) ? "programs" : "packages";
           const what = packages.length === 0 ? "the installation that was cut off is being finished" : `${counted(computer, packages.length)} ${packages.length === 1 ? "is" : "are"} being updated`;
@@ -398,7 +401,7 @@ registerTool({
       } catch (error) {
         const failed = failedOn(computer, error);
         // Whether it has begun is not known when the connection ended, nor when this run was stopped in that moment.
-        answered(failed.metadata?.["unreachable"] === true || signal.aborted ? undefined : false);
+        answered?.(failed.metadata?.["unreachable"] === true || signal.aborted ? undefined : false);
         return failed;
       }
     });

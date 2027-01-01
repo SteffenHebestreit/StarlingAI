@@ -32,7 +32,7 @@ vi.mock("../audit/logger.js", async (importOriginal) => {
 import { endControlUnlessOwn } from "../agent/linked-computers/control.js";
 import { linkedComputerHub } from "../agent/linked-computers/hub.js";
 import type { SystemUpdates, UpdateMode, UpdateRun } from "../agent/linked-computers/protocol.js";
-import { _setLinkedComputersPathForTests, awaitUpdate, getLinkedComputer, issueLinkCode, listLinkedComputers, redeemLinkCode } from "../agent/linked-computers/store.js";
+import { _setLinkedComputersPathForTests, getLinkedComputer, issueLinkCode, keepAwaited, listLinkedComputers, redeemLinkCode } from "../agent/linked-computers/store.js";
 import { howItWent, tellOfUpdates } from "../agent/linked-computers/updates.js";
 import { createSession, getSessionTranscript, resetSessionsForTests } from "../agent/session.js";
 import { isApprovalGateFailure } from "../agent/sub-agent.js";
@@ -92,13 +92,15 @@ function werkstatt({ updates = "ask", found = FOUND, last }: { updates?: UpdateM
   const app = new TestApp(id, updates === "missing" ? {} : { updates });
   app.answers = {
     "updates.check": () => ({ found, ...(last ? { last } : {}) }),
-    "updates.install": () => ({ started: true, total: found.packages.length }),
+    "updates.install": () => ({ started: true, total: found.packages.length, startedAt: RUNNING.startedAt }),
     "updates.state": () => (last ? { last } : {}),
     "computer.restart": () => ({ inSeconds: 60 }),
   };
   return { id, app };
 }
 const asked = (app: TestApp, method: string) => app.asked.filter((each) => each.method === method);
+/** The installations that chats wait to hear of. */
+const waits = (id: string) => getLinkedComputer(id)?.awaitedUpdates ?? [];
 /** What the person there says at last to the installation that was asked for with "silence". */
 const answerThere = (app: TestApp, result: Record<string, unknown>) => app.say({ type: "response", id: app.ids[app.methods().lastIndexOf("updates.install")], ok: true, result });
 
@@ -118,7 +120,7 @@ const OF_WINDOWS = [{ title: "2026-12 Cumulative Update for Windows 11 (KB507203
 function laptop({ found = PROGRAMS, updates = "ask" }: { found?: SystemUpdates; updates?: UpdateMode } = {}): { id: string; app: TestApp } {
   const id = link(ALICE, "laptop", "windows");
   const app = new TestApp(id, { updates }, { system: "Windows 11 Pro" });
-  app.answers = { "updates.check": () => ({ found }), "updates.install": () => ({ started: true, total: found.packages.length }), "updates.open": () => ({}), "updates.state": () => ({}) };
+  app.answers = { "updates.check": () => ({ found }), "updates.install": () => ({ started: true, total: found.packages.length, startedAt: RUNNING.startedAt }), "updates.open": () => ({}), "updates.state": () => ({}) };
   return { id, app };
 }
 const onLaptop = (args: Record<string, unknown> = {}, more: { german?: boolean } = {}) => call("computer_updates_install", chat(), { computer: "laptop", args, ...more });
@@ -319,7 +321,7 @@ describe("computer_updates_install", () => {
       packages: "openssl 3.0.13-0ubuntu3.4 → 3.0.13-0ubuntu3.5 (security)\nlibnew1 1.0 (new)\nvim 2:9.1 → 2:9.2",
     } }]);
     expect(asked(app, "updates.install")).toEqual([{ method: "updates.install", params: { plan: "plan-1" } }]);
-    expect(getLinkedComputer(id)?.awaitedUpdate).toEqual({ sessionId: "chat-a", plan: "plan-1", before: BEFORE.startedAt, german: false, began: true });
+    expect(waits(id)).toEqual([{ id: expect.any(String), sessionId: "chat-a", plan: "plan-1", before: BEFORE.startedAt, startedAt: RUNNING.startedAt, german: false }]);
     expect(audited).toEqual([expect.objectContaining({ computerId: id, action: "install_updates", packages: 3, plan: "plan-1" })]);
   });
 
@@ -334,7 +336,7 @@ describe("computer_updates_install", () => {
       Rückweg: "Vorher wird ein Abbild des Systems angelegt (Timeshift).",
       Pakete: "openssl 3.0.13-0ubuntu3.4 → 3.0.13-0ubuntu3.5 (Sicherheit)\nlibnew1 1.0 (neu)\nvim 2:9.1 → 2:9.2",
     });
-    expect(getLinkedComputer(id)?.awaitedUpdate).toMatchObject({ german: true });
+    expect(waits(id)).toMatchObject([{ german: true }]);
   });
 
   it("finishes an installation that was cut off, also where nothing else is to install", async () => {
@@ -349,7 +351,7 @@ describe("computer_updates_install", () => {
     answer = false;
     expect(await call("computer_updates_install")).toMatchObject({ success: false, error: expect.stringMatching(/denied by user/) });
     expect(asked(app, "updates.install")).toEqual([]);
-    expect(getLinkedComputer(id)?.awaitedUpdate).toBeUndefined();
+    expect(waits(id)).toEqual([]);
   });
 
   it("asks nobody where there is nothing to decide", async () => {
@@ -413,7 +415,7 @@ describe("computer_updates_install", () => {
       } }]);
       expect(app.asked.slice(-2)).toEqual([{ method: "updates.install", params: { plan: "plan-w" } }, { method: "updates.open", params: {} }]);
       expect(output).toMatch(/^Begun, not finished: 3 programs are being updated on 'laptop' now.*None of the programs is updated yet.* The page of Windows for its own updates is open there now\. None of them has begun by that: the user starts them there/);
-      expect(getLinkedComputer(id)?.awaitedUpdate).toMatchObject({ plan: "plan-w", german: true });
+      expect(waits(id)).toMatchObject([{ plan: "plan-w", german: true }]);
     });
 
     it("says that there may be more where not everything could be looked at", async () => {
@@ -503,7 +505,7 @@ describe("computer_updates_install", () => {
       // As something that was left undone, it was then tried on the screen.
       expect([success, output]).toEqual([true, "The page of Windows for its own updates is open there now. None of them has begun by that: the user starts them there by hand, also where they have allowed it already, and no message about them comes into the chat. Report that and STOP: no command and no session for it."]);
       expect([cards, consent.about, asked(app, "updates.install")]).toEqual([[], [], []]);
-      expect(getLinkedComputer(id)?.awaitedUpdate).toBeUndefined();
+      expect(waits(id)).toEqual([]);
       expect(audited).toEqual([{ computerId: id, action: "open_updates_page" }]);
       app.answers["updates.open"] = () => ({ error: "It did not open." });
       expect((await onLaptop()).output).toMatch(/could not be opened there \(It did not open\.\)\. The user finds it in the settings there, under Windows Update/);
@@ -533,9 +535,9 @@ describe("computer_updates_install", () => {
     const { id, app } = werkstatt();
     app.answers["updates.install"] = () => ({ started: false, changed: true });
     expect((await call("computer_updates_install")).error).toMatch(/something else to install.*Nothing was installed\. Call this once more/);
-    expect(getLinkedComputer(id)?.awaitedUpdate).toBeUndefined();
+    expect(waits(id)).toEqual([]);
     app.answers["updates.check"] = () => ({ found: { ...FOUND, plan: "plan-2", packages: FOUND.packages.slice(0, 1) } });
-    app.answers["updates.install"] = () => ({ started: true, total: 1 });
+    app.answers["updates.install"] = () => ({ started: true, total: 1, startedAt: RUNNING.startedAt });
     expect((await call("computer_updates_install")).success).toBe(true);
     expect(cards.map(({ args }) => args["packages"])).toEqual([expect.stringMatching(/openssl/), "vim 2:9.1 → 2:9.2"]);
     expect(asked(app, "updates.install").map(({ params }) => params["plan"])).toEqual(["plan-1", "plan-2"]);
@@ -545,14 +547,14 @@ describe("computer_updates_install", () => {
     const { id, app } = werkstatt();
     app.answers["updates.install"] = () => ({ error: "The installation could not begin there." });
     expect(await call("computer_updates_install")).toMatchObject({ success: false, error: expect.stringMatching(/could not begin there/), metadata: { unreachable: false } });
-    expect(getLinkedComputer(id)?.awaitedUpdate).toBeUndefined();
+    expect(waits(id)).toEqual([]);
 
     app.answers["updates.install"] = () => "silence";
     const cut = call("computer_updates_install");
     await vi.waitFor(() => expect(asked(app, "updates.install")).toHaveLength(2));
     app.close(1006);
     expect(await cut).toMatchObject({ success: false, metadata: { unreachable: true }, dispatchUncertain: true });
-    expect(getLinkedComputer(id)?.awaitedUpdate).toMatchObject({ plan: "plan-1" });
+    expect(waits(id)).toMatchObject([{ plan: "plan-1" }]);
   });
 
   it.each([
@@ -570,7 +572,7 @@ describe("computer_updates_install", () => {
     // By this the agent's run takes the tool away (computer-updates-agent.test.ts).
     expect(isApprovalGateFailure(error)).toBe(true);
     expect(metadata).toEqual({ machine: "werkstatt" });
-    expect(getLinkedComputer(id)?.awaitedUpdate).toBeUndefined();
+    expect(waits(id)).toEqual([]);
   });
 
   describe("while another one is under way", () => {
@@ -591,7 +593,7 @@ describe("computer_updates_install", () => {
     it("leaves the chat waiting whose updates have begun, when a second yes comes to nothing", async () => {
       const { id, other } = await twoCards(() => ({ error: "Updates are being installed there already." }));
       expect(await other).toMatchObject({ success: false, error: "Updates are being installed there already." });
-      expect(getLinkedComputer(id)?.awaitedUpdate).toMatchObject({ sessionId: "chat-a", plan: "plan-1" });
+      expect(waits(id)).toMatchObject([{ sessionId: "chat-a", plan: "plan-1" }]);
     });
 
     it("does not have the person asked twice at once", async () => {
@@ -600,12 +602,12 @@ describe("computer_updates_install", () => {
       const first = call("computer_updates_install");
       await vi.waitFor(() => expect(asked(app, "updates.install")).toHaveLength(1));
       const second = await call("computer_updates_install", chat(ALICE, { sessionId: "chat-b" }));
-      expect(second).toMatchObject({ success: false, error: expect.stringMatching(/^This has not begun: 'werkstatt' is asking the user right now/) });
+      expect(second).toMatchObject({ success: false, error: expect.stringMatching(/^This has not begun: another installation was asked for on 'werkstatt' just before/) });
       expect(asked(app, "updates.install")).toHaveLength(1);
-      expect(getLinkedComputer(id)?.awaitedUpdate).toMatchObject({ sessionId: "chat-a" });
+      expect(waits(id)).toMatchObject([{ sessionId: "chat-a" }]);
       answerThere(app, { started: false, password: "closed" });
       expect((await first).success).toBe(false);
-      app.answers["updates.install"] = () => ({ started: true, total: 3 });
+      app.answers["updates.install"] = () => ({ started: true, total: 3, startedAt: RUNNING.startedAt });
       expect(await call("computer_updates_install", chat(ALICE, { sessionId: "chat-b" }))).toMatchObject({ success: true });
     });
 
@@ -620,20 +622,20 @@ describe("computer_updates_install", () => {
       await vi.waitFor(() => expect(asked(app, "updates.install")).toHaveLength(1));
       app.answers["updates.state"] = () => ({ last });
       await tellOfUpdates(id);
-      expect(asked(app, "updates.state")).toEqual([]);
-      expect(getLinkedComputer(id)?.awaitedUpdate).toMatchObject({ plan: "plan-1" });
-      answerThere(app, { started: true, total: 3 });
+      expect(asked(app, "updates.state")).toHaveLength(1); // before it was asked to install
+      expect(waits(id)).toMatchObject([{ plan: "plan-1" }]);
+      answerThere(app, { started: true, total: 3, startedAt: RUNNING.startedAt });
       expect((await installing).success).toBe(true);
-      await vi.waitFor(() => expect(asked(app, "updates.state")).toHaveLength(1));
+      await vi.waitFor(() => expect(asked(app, "updates.state")).toHaveLength(2));
       await tellOfUpdates(id);
       expect(listRecentNotifications()).toHaveLength(told);
-      expect(getLinkedComputer(id)?.awaitedUpdate === undefined).toBe(told === 1);
+      expect(waits(id)).toHaveLength(1 - told);
     });
 
     it("tells no chat twice when the next one comes to nothing while it is told", async () => {
       const ended: UpdateRun = { ...RUNNING, state: "done", packages: FOUND.packages, failed: [] };
       const { id, app } = werkstatt({ last: ended });
-      awaitUpdate(id, { sessionId: "chat-a", plan: "plan-1", german: false });
+      keepAwaited(id, [{ id: "w-1", sessionId: "chat-a", plan: "plan-1", german: false }]);
       app.answers["updates.install"] = () => "silence";
       const posts: string[] = [];
       let next: Promise<ToolResult> | undefined;
@@ -645,7 +647,7 @@ describe("computer_updates_install", () => {
       });
       answerThere(app, { started: false, password: "closed" });
       expect((await next!).success).toBe(false);
-      expect(getLinkedComputer(id)?.awaitedUpdate).toBeUndefined();
+      expect(waits(id)).toEqual([]);
       expect(posts).toEqual(["chat-a"]);
     });
   });
@@ -660,7 +662,7 @@ describe("computer_updates_install", () => {
     expect((await waiting).success).toBe(false);
     expect(app.cancelled).toEqual([app.ids.at(-1)]);
     // It may have begun in that very moment. Where it did not, nothing is told (tellOfUpdates).
-    expect(getLinkedComputer(id)?.awaitedUpdate).toMatchObject({ plan: "plan-1" });
+    expect(waits(id)).toMatchObject([{ plan: "plan-1" }]);
   });
 
   describe("where the person allowed it without the password", () => {
@@ -809,19 +811,19 @@ describe("how updates went", () => {
     const posts: Array<{ to: string | undefined; content: string; mark: FollowUpMark }> = [];
     let posted: PostResult = "posted";
     const post = async (rec: PostSource, content: string, mark: FollowUpMark): Promise<PostResult> => { posts.push({ to: rec.sessionId, content, mark }); return posted; };
-    const awaited = { sessionId: "chat-a", plan: "plan-1", before: BEFORE.startedAt, german: true };
+    const awaited = { id: "w-1", sessionId: "chat-a", plan: "plan-1", before: BEFORE.startedAt, german: true };
     beforeEach(() => { posts.length = 0; posted = "posted"; });
 
     it("once, with a notice for its owner", async () => {
       const { id } = werkstatt({ last: run({ restart: { needed: true, for: ["linux-image"] } }) });
-      awaitUpdate(id, awaited);
+      keepAwaited(id, [awaited]);
       await Promise.all([tellOfUpdates(id, post), tellOfUpdates(id, post)]);
       expect(posts).toEqual([{
         to: "chat-a", content: expect.stringMatching(/^Die Updates auf „werkstatt“ sind eingespielt: 3 Pakete.*Soll ich das machen\?$/),
         mark: { about: "updates", scheduleId: id, label: "werkstatt", jobId: `${id}:${RUNNING.startedAt}`, run: 1 },
       }]);
       expect(followUpMarkOf({ followUp: posts[0]!.mark })).toEqual(posts[0]!.mark);
-      expect(getLinkedComputer(id)?.awaitedUpdate).toBeUndefined();
+      expect(waits(id)).toEqual([]);
       expect(listRecentNotifications()).toEqual([expect.objectContaining({
         title: "Updates: werkstatt", level: "success", category: "computer_updates", sessionId: "chat-a", targetPath: "/", sticky: true, owner: ALICE,
       })]);
@@ -830,11 +832,11 @@ describe("how updates went", () => {
 
     it("later, when the chat is busy for so long, with one notice", async () => {
       const { id } = werkstatt({ last: run({}) });
-      awaitUpdate(id, awaited);
+      keepAwaited(id, [awaited]);
       const results: PostResult[] = ["busy", "busy", "posted"];
       const busy = vi.fn(async (): Promise<PostResult> => results.shift()!);
       await tellOfUpdates(id, busy);
-      await vi.waitFor(() => expect(getLinkedComputer(id)?.awaitedUpdate).toBeUndefined());
+      expect(waits(id)).toEqual([]);
       expect(busy).toHaveBeenCalledTimes(3);
       expect(listRecentNotifications()).toEqual([expect.objectContaining({ sessionId: "chat-a", targetPath: "/" })]);
       expect(audited).toHaveLength(1);
@@ -842,7 +844,7 @@ describe("how updates went", () => {
 
     it("as a failure, and on the page of the computers when the chat is gone", async () => {
       const { id } = werkstatt({ last: run({ state: "failed", failed: ["lib_x"], detail: "dpkg: error" }) });
-      awaitUpdate(id, awaited);
+      keepAwaited(id, [awaited]);
       posted = "no_conversation";
       await tellOfUpdates(id, post);
       expect(posts[0]?.mark).toMatchObject({ failed: true });
@@ -853,14 +855,14 @@ describe("how updates went", () => {
 
     it("not while it goes on, not of another one, and not of the same list tried before", async () => {
       const { id, app } = werkstatt({ last: RUNNING });
-      awaitUpdate(id, awaited);
+      keepAwaited(id, [awaited]);
       await tellOfUpdates(id, post);
-      expect(getLinkedComputer(id)?.awaitedUpdate).toEqual(awaited);
+      expect(waits(id)).toEqual([{ ...awaited, startedAt: RUNNING.startedAt }]);
       for (const last of [run({ plan: "plan-9" }), run({ startedAt: BEFORE.startedAt }), undefined]) {
-        awaitUpdate(id, awaited);
+        keepAwaited(id, [awaited]);
         app.answers["updates.state"] = () => (last ? { last } : {});
         await tellOfUpdates(id, post);
-        expect(getLinkedComputer(id)?.awaitedUpdate).toBeUndefined();
+        expect(waits(id)).toEqual([]);
       }
       expect(posts).toEqual([]);
       expect(listRecentNotifications()).toEqual([]);
@@ -868,16 +870,16 @@ describe("how updates went", () => {
 
     it("when it can be asked again, and not in place of what was asked for since", async () => {
       const { id, app } = werkstatt({ last: run({}) });
-      awaitUpdate(id, awaited);
+      keepAwaited(id, [awaited]);
       app.close(1006);
       await tellOfUpdates(id, post);
-      expect(getLinkedComputer(id)?.awaitedUpdate).toEqual(awaited);
+      expect(waits(id)).toEqual([awaited]);
       const back = new TestApp(id, { updates: "ask" });
       back.answers["updates.state"] = () => ({ last: run({}) });
-      const next = { ...awaited, plan: "plan-2", sessionId: "chat-b" };
-      await tellOfUpdates(id, async (rec, content, mark) => { awaitUpdate(id, next); return post(rec, content, mark); });
+      const next = { ...awaited, id: "w-2", plan: "plan-2", sessionId: "chat-b" };
+      await tellOfUpdates(id, async (rec, content, mark) => { keepAwaited(id, [...waits(id), next]); return post(rec, content, mark); });
       expect(posts).toHaveLength(1);
-      expect(getLinkedComputer(id)?.awaitedUpdate).toEqual(next);
+      expect(waits(id)).toEqual([next]);
     });
 
     describe("by the gateway itself", () => {
@@ -889,13 +891,13 @@ describe("how updates went", () => {
         const said = () => (getSessionTranscript("chat-a")?.transcript ?? []).map(({ content, followUp }) => [content, followUp?.about]);
         const { id, app } = werkstatt({ last: run({}) });
         await tellOfUpdates(id); // after the question its arrival made
-        awaitUpdate(id, awaited);
+        keepAwaited(id, [awaited]);
         app.say({ type: "updated" });
         await vi.waitFor(() => expect(said()).toEqual([[expect.stringMatching(/sind eingespielt/), "updates"]]));
-        await vi.waitFor(() => expect(getLinkedComputer(id)?.awaitedUpdate).toBeUndefined());
+        await vi.waitFor(() => expect(waits(id)).toEqual([]));
 
         app.close(1006);
-        awaitUpdate(id, { ...awaited, plan: "plan-2" });
+        keepAwaited(id, [{ ...awaited, plan: "plan-2" }]);
         const back = new TestApp(id, { updates: "ask" });
         back.answers["updates.state"] = () => ({ last: run({ plan: "plan-2", state: "interrupted" }) });
         await vi.waitFor(() => expect(said().at(-1)).toEqual([expect.stringMatching(/mittendrin unterbrochen/), "updates"]));

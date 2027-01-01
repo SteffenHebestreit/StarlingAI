@@ -357,7 +357,7 @@ Every public schema field, where it is declared, and how many production files r
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:119 | 8 |
 | `network` | packages/core/src/config/schema.ts:923 | 69 |
-| `node` | packages/core/src/config/schema.ts:1300 | 338 |
+| `node` | packages/core/src/config/schema.ts:1300 | 339 |
 | `normalizeDelegationToEnglish` | packages/core/src/config/schemas/orchestration.ts:632 | 3 |
 | `notes` | packages/core/src/config/schema.ts:1033 | 93 |
 | `oneLiner` | packages/core/src/config/schema.ts:1142 | 3 |
