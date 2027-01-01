@@ -30,6 +30,7 @@ import { childLogger } from "../logger.js";
 import type { LLMResponse } from "../providers/lmstudio.js";
 import { currentRequestContext } from "../runtime/request-context.js";
 import { requiresApproval } from "./tool-tiers.js";
+import { withoutUntrusted } from "./untrusted-content.js";
 import type { TurnUserWords } from "../agent/delegation-user-words.js";
 
 const log = childLogger("guardrails:consent-check");
@@ -230,7 +231,7 @@ export async function personEvidence(turnWords?: TurnUserWords): Promise<PersonE
         const message = history[i]!;
         if (message.role === "user") break;
         if (message.role === "assistant" && typeof message.content === "string" && message.content.trim()) {
-          answering = clipMiddle(message.content.trim(), ANSWERING_MAX_CHARS);
+          answering = clipMiddle(withoutUntrusted(message.content).trim(), ANSWERING_MAX_CHARS);
           break;
         }
       }

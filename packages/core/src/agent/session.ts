@@ -872,11 +872,9 @@ export class AgentSession {
     const preview = previewSource
       ? steering
         ? sanitizeTranscriptContent("user", steering.map((entry) => entry.text).join("\n"), false)
-        : sanitizeTranscriptContent(
-            previewSource.role,
-            previewSource.content,
-            Array.isArray((previewSource as { tool_calls?: unknown[] }).tool_calls) && (((previewSource as { tool_calls?: unknown[] }).tool_calls?.length ?? 0) > 0),
-          )
+        : Array.isArray(previewSource.tool_calls) && previewSource.tool_calls.length > 0
+          ? sanitizeTranscriptContent(previewSource.role, previewSource.content ?? "", true)
+          : getTranscriptDisplayContent(previewSource)
       : undefined;
 
     return {
@@ -1152,10 +1150,11 @@ function getTranscriptDisplayContent(message: SessionHistoryMessage): string {
   // What the person sent mid-turn, never the wrapper around it; nothing for the oversight redirect.
   const midTurn = midTurnUserMessages(message);
   if (midTurn) return sanitizeTranscriptContent("user", midTurn.map((entry) => entry.text).join("\n\n"), false);
-  if (message.role === "user") {
+  // Of the assistant's own only a post has one (runtime/follow-up.ts).
+  if (message.role === "user" || message.role === "assistant") {
     const displayContent = message.metadata?.["displayContent"];
     if (typeof displayContent === "string" && displayContent.trim()) {
-      return sanitizeTranscriptContent("user", displayContent, false);
+      return sanitizeTranscriptContent(message.role, displayContent, false);
     }
   }
   return sanitizeTranscriptContent(message.role, message.content ?? "", false);

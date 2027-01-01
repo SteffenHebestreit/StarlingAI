@@ -29,8 +29,9 @@ const DETAIL_LINES = 8;
 /** So many of what failed are named. */
 const NAMED = 12;
 
+/** Marked as text: of a block that says nothing of itself the page draws what looks like a drawing. */
 const quoted = (text: string): string =>
-  `\`\`\`\n${text.replaceAll("`", "'").split("\n").slice(0, DETAIL_LINES).join("\n").slice(0, DETAIL_CHARS).trimEnd()}\n\`\`\``;
+  `\`\`\`text\n${text.replaceAll("`", "'").split("\n").slice(0, DETAIL_LINES).join("\n").slice(0, DETAIL_CHARS).trimEnd()}\n\`\`\``;
 
 /** A name from that computer is text in the chat, whatever is in it: no link, no picture. */
 const asText = (name: string): string =>

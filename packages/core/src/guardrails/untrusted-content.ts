@@ -76,6 +76,9 @@ export function unframeUntrusted(text: string): string {
   return body.endsWith(CLOSE) ? body.slice(0, -CLOSE.length) : body;
 }
 
+/** A text without what stands in such blocks, for a reader that is to see none of it (consent-check.ts). */
+export const withoutUntrusted = (text: string): string => text.replace(new RegExp(`<${TAG} source="[^"]*">\\n[^]*?${CLOSE}`, "g"), "(…)");
+
 /** Whether results are framed at all (guardrails.untrustedContentFrame). */
 export function untrustedFramingEnabled(): boolean {
   try {

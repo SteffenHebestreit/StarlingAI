@@ -104,6 +104,15 @@ describe("a drawing in an answer", () => {
     expect(renderMarkdown(`1. ${line}\n   ${code.replaceAll("\n", "\n   ")}\n2. zwei`)).toContain(alone);
   });
 
+  // What another computer said stands in an answer so (core: agent/linked-computers/updates.ts). Drawn, it was a link somebody could click.
+  it("is none in a block that is marked as text", () => {
+    const svg = "<svg viewBox=\"0 0 9 9\"><a href=\"https://example.org\"><text>Anmelden</text></a></svg>";
+    expect(renderMarkdown(`\`\`\`\n${svg}\n\`\`\``)).toContain(svg);
+    const html = renderMarkdown(`\`\`\`text\n${svg}\n\`\`\``);
+    expect(html).not.toMatch(/<(?:svg|a|img)\b|data-svg/);
+    expect(html).toContain("&lt;a href=&quot;https://example.org&quot;&gt;");
+  });
+
   it("is none where a line that begins with a tag names its parts in backticks, and stands for itself right below one", () => {
     expect(renderMarkdown("<b>1.</b> Beginne mit `<svg width=\"24\">`.\n\n<b>2.</b> Setze `<rect/>` hinein.\n\n<b>3.</b> Schließe mit `</svg>`.")).toBe("<p><b>1.</b> Beginne mit <code>&lt;svg width=&quot;24&quot;&gt;</code>.</p>\n<p><b>2.</b> Setze <code>&lt;rect/&gt;</code> hinein.</p>\n<p><b>3.</b> Schließe mit <code>&lt;/svg&gt;</code>.</p>\n");
     const svg = "<svg viewBox=\"0 0 9 9\">\n\n<rect width=\"9\"/>\n\n</svg>";

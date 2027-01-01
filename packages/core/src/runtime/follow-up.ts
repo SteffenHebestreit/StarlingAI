@@ -27,6 +27,7 @@ import { applyActiveModelPreset, createChatProvider, getChatProviderForTier, tie
 import { resolveSession, type SessionTranscriptMessage } from "../agent/session.js";
 import { turnSteeringManager } from "../agent/turn-steering.js";
 import { userInputBroker } from "../agent/user-input-broker.js";
+import { frameOutsideResult } from "../guardrails/untrusted-content.js";
 import type { Identity } from "./accounts.js";
 import type { FollowUpEnded, FollowUpMark } from "./follow-up-mark.js";
 import { publishNotification } from "./notifications.js";
@@ -168,9 +169,12 @@ export async function postToConversation(
     log.warn({ scheduleId: rec.id, sessionId: session.id }, "follow-up not posted: the conversation stayed busy");
     return "busy";
   }
+  // What another computer said is quoted in it (agent/linked-computers/updates.ts), and would be the assistant's own words for
+  // whoever reads the conversation on: the page alone gets it as it is.
+  const read = mark.about === "updates" ? content.replace(/```text\n[^`]*\n```/, (said) => frameOutsideResult("computer_updates_install", said)) : content;
   // Its own request id: two posts in a row with none would be merged into one transcript entry
   // (agent/session.ts toTranscript joins neighbouring assistant entries of one turn).
-  session.addMessage({ role: "assistant", content, metadata: { followUp: mark }, requestId: followUpRequestId(mark.jobId) });
+  session.addMessage({ role: "assistant", content: read, metadata: { followUp: mark, ...(read === content ? {} : { displayContent: content }) }, requestId: followUpRequestId(mark.jobId) });
   const entry = session.toTranscript().at(-1);
   userInputBroker.emitToOwner(session.id, {
     type: "session.follow_up",
