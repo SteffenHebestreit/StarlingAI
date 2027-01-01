@@ -528,6 +528,14 @@ describe("updates of the system", () => {
     await assert.rejects(w.ask("updates.install", { plan: PLAN }), /only look.*\.deb/);
   });
 
+  // Somebody else's it can be as well, and the password would be typed for nothing.
+  it("are asked for nobody's password while some are being installed", async () => {
+    w.system.last = run;
+    w.system.install = async () => assert.fail("nobody is asked");
+    await assert.rejects(w.ask("updates.install", { plan: PLAN }), /being installed there already/);
+    assert.deepEqual(w.log, []);
+  });
+
   it("are installed all together, or where the gateway says so only some of them", async () => {
     /** @type {any[]} */ const asked = [];
     w.system.install = async (plan, { only }) => { asked.push([plan, only]); return { started: true, total: 1 }; };

@@ -132,7 +132,7 @@ export class LinuxUpdates extends Following {
     const answer = begun ?? this.#answer(ended, "install updates");
     if (answer.error === "changed") return { started: false, changed: true };
     this.follow(true);
-    return { started: true, total: Number(answer.total) || 0 };
+    return { started: true, total: answer.total, startedAt: answer.startedAt };
   }
 
   /** From now on without the password. The system asks for it once. @returns {Promise<"allowed" | "closed" | "refused">} */

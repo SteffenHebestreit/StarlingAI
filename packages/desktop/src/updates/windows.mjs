@@ -11,6 +11,7 @@
  */
 import { closeSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { POWERSHELL } from "../commands.mjs";
 import { execute, Following } from "./following.mjs";
 
@@ -50,10 +51,18 @@ export class WindowsUpdates extends Following {
 
   /** @returns {Run | undefined} */
   read() {
-    try {
-      this.#read = JSON.parse(readFileSync(join(this.kept, "updates.json"), "utf8"));
-    } catch { /* It is being written just now: what was read before holds. */ }
+    // Nothing there: it is being written just now, and what was read before holds.
+    this.#read = this.#written() ?? this.#read;
     return this.#read;
+  }
+
+  /** @returns {Run | undefined} */
+  #written() {
+    try {
+      return JSON.parse(readFileSync(join(this.kept, "updates.json"), "utf8"));
+    } catch {
+      return undefined;
+    }
   }
 
   /** The helper holds this file open for as long as it runs, and then nobody else can open it. */
@@ -68,7 +77,7 @@ export class WindowsUpdates extends Following {
 
   /** @param {AbortSignal} [signal] @returns {Promise<Found>} */
   async look(signal) {
-    const found = await this.#ask(["look"], "look for updates", { signal, timeoutMs: LOOK_MS });
+    const { answer: found } = await this.#ask(["look"], "look for updates", { signal, timeoutMs: LOOK_MS });
     if (!found) throw new Error("That computer did not look for updates: its time was up, or it was stopped there.");
     return { unfinished: false, tooSmall: null, snapshot: null, ...found };
   }
@@ -80,7 +89,7 @@ export class WindowsUpdates extends Following {
    * @returns {Promise<import("./following.mjs").Begun>}
    */
   async install(plan, { only, signal }) {
-    const answer = await this.#ask(["install", this.kept, plan], "install updates", { given: only, signal, timeoutMs: CONFIRM_MS });
+    const { answer, cut } = await this.#ask(["install", this.kept, plan], "install updates", { given: only, signal, timeoutMs: CONFIRM_MS });
     if (!answer) return { started: false, password: "late" };
     switch (answer.error) {
       case undefined: break;
@@ -89,22 +98,31 @@ export class WindowsUpdates extends Following {
       case "running": throw new Error("Updates are being installed there already, or Windows still waits there for the answer to its question from before.");
       default: throw new Error(`The installation did not begin. The system there says:\n${answer.detail}`);
     }
+    if (cut) {
+      // Ended in the moment of its answer: where it did not come to say go, what was written down before is there again.
+      await sleep(this.followMs);
+      if (!this.goesOn()) {
+        this.#read = this.#written();
+        if (this.#read?.startedAt !== answer.startedAt) return { started: false, password: "late" };
+      }
+    }
     this.follow(true);
-    return { started: true, total: Number(answer.total) || 0 };
+    return { started: true, total: answer.total, startedAt: answer.startedAt };
   }
 
   /**
    * What the helper answers, in one line. @param {string[]} args @param {string} what
    * @param {{ given?: unknown, signal?: AbortSignal, timeoutMs: number }} how given: what it reads from its input
-   * @returns {Promise<any>} undefined when its time was up, or it was stopped, before it had answered
+   * @returns {Promise<{ answer?: any, cut?: boolean }>} cut: its time was up, or it was stopped. It can have answered before
    */
   async #ask(args, what, { given = null, signal, timeoutMs }) {
     const { code, stdout, stderr } = await this.execute(POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", this.script, ...args],
       { signal, timeoutMs, given: JSON.stringify(given) });
+    const cut = code === undefined;
     try {
-      return JSON.parse(stdout);
+      return { answer: JSON.parse(stdout), cut };
     } catch {
-      if (code === undefined) return undefined;
+      if (cut) return { cut };
       throw new Error(`That computer could not ${what}: ${(stdout.trim() || stderr.trim()).split("\n")[0] || `exit code ${code}`}`);
     }
   }

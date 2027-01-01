@@ -264,7 +264,7 @@ function Invoke-Run {
   # Written down before the app is answered, which then follows it. It was stopped there when it does not say so: then it stays as it was.
   $before = if (Test-Path $kept) { [IO.File]::ReadAllText($kept, $utf8) }
   & $write (ConvertTo-Json $run -Compress -Depth 6)
-  try { Send-To $app @{ started = $true; total = $programs.Count } } catch { }
+  try { Send-To $app @{ started = $true; total = $programs.Count; startedAt = $run.startedAt } } catch { }
   if ((Read-From $app) -ne 'go') { if ($before) { & $write $before } else { Remove-Item $kept -Force }; return }
 
   $names = @{}; $programs | ForEach-Object { $names[(Get-Key $_)] = $_.name }

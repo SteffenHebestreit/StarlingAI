@@ -564,6 +564,7 @@ export class Computer extends EventEmitter {
     if (mode === "look") throw new Error("This copy of the app can only look for updates. The one that is installed from the .deb can install them, too. Until then the person does that with the system's own program.");
     // It becomes an argument of a program.
     if (!/^[0-9a-f]{64}$/.test(plan)) throw new Error("There is no such list of updates on that computer. Look for updates first.");
+    if (this.updates.last?.state === "running") throw new Error("Updates are being installed there already.");
     if (this.#restart) throw new Error("That computer starts anew in a moment, so nothing is installed now. Look for updates once it is back.");
     if (this.#installing) throw new Error("The system there is asking the person already whether it may. They have to answer that first.");
     const installing = (this.#installing = new AbortController());

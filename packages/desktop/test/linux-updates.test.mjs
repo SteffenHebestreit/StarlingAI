@@ -10,6 +10,7 @@ import { execute } from "../src/updates/following.mjs";
 import { LinuxUpdates } from "../src/updates/linux.mjs";
 
 const HELPERS = fileURLToPath(new URL("../helpers/updates/", import.meta.url));
+const BEGAN = "2026-01-01T00:10:00Z";
 const FOUND = { plan: "p1", packages: [{ name: "libc6", from: "2.39-1", to: "2.39-2", security: true }], keptBack: [] };
 
 /** @type {string} */ let folder;
@@ -23,7 +24,7 @@ beforeEach(() => {
   mkdirSync(join(folder, "programs"));
   writeFileSync(join(folder, "programs", "install"), "");
   ran = []; made = []; alive = true;
-  answers = { refresh: { code: 0, stdout: "{}" }, look: { code: 0, stdout: JSON.stringify(FOUND) }, install: { code: 0, stdout: '{"started": true, "total": 1}' } };
+  answers = { refresh: { code: 0, stdout: "{}" }, look: { code: 0, stdout: JSON.stringify(FOUND) }, install: { code: 0, stdout: `{"started": true, "total": 1, "startedAt": "${BEGAN}"}` } };
 });
 afterEach(() => {
   for (const each of made) each.close();
@@ -89,7 +90,7 @@ describe("looking for updates", () => {
 
 describe("installing them", () => {
   it("asks for the password, except where it is allowed without", async () => {
-    assert.deepEqual(await updates().install("p1", { unasked: false }), { started: true, total: 1 });
+    assert.deepEqual(await updates().install("p1", { unasked: false }), { started: true, total: 1, startedAt: BEGAN });
     assert.deepEqual(ran.at(-1)?.args, ["--disable-internal-agent", join(folder, "programs", "install"), "p1"]);
     answers["install-allowed"] = answers["install"];
     await updates().install("p1", { unasked: true });
@@ -125,20 +126,20 @@ describe("installing them", () => {
 
   // As root it goes on when the app gives it up, and looks then whether anybody still waits.
   it("that was given up has begun only where a new run says so, a moment later as well", async () => {
-    const [before, now] = ["2026-01-01T00:00:00Z", "2026-01-01T00:10:00Z"];
+    const before = "2026-01-01T00:00:00Z";
     for (const [first, started] of /** @type {const} */ ([
       [() => {}, false],
-      [() => write({ state: "running", startedAt: now }), true],
-      [() => void setTimeout(write, 1, { state: "running", startedAt: now }), true],
-      [() => write({ state: "failed", startedAt: now, failed: [] }), true],
-      [() => write({ state: "running", startedAt: now, plan: "another" }), false],
+      [() => write({ state: "running", startedAt: BEGAN }), true],
+      [() => void setTimeout(write, 1, { state: "running", startedAt: BEGAN }), true],
+      [() => write({ state: "failed", startedAt: BEGAN, failed: [] }), true],
+      [() => write({ state: "running", startedAt: BEGAN, plan: "another" }), false],
     ])) {
       for (const [task, unasked] of /** @type {const} */ ([["install", false], ["install-allowed", true]])) {
         write({ state: "failed", startedAt: before });
         ran = [];
         answers[task] = { code: undefined, first };
         const it = updates({ followMs: 50 });
-        assert.deepEqual(await it.install("p1", { unasked }), started ? { started, total: 1 } : { started, password: "late" }, String(first));
+        assert.deepEqual(await it.install("p1", { unasked }), started ? { started, total: 1, startedAt: BEGAN } : { started, password: "late" }, String(first));
         assert.deepEqual(tasks(), [task], "and nobody is asked for a password after a stop");
         it.close();
       }
@@ -358,8 +359,9 @@ except updates.Refused as refusal:
 answer = [said, begun, os.path.exists(updates.STATE)]
 sys.stdout = output`);
     assert.deepEqual(tried(true), [{ error: "stopped" }, [], false]);
-    const [said, [[unit]], written] = tried(false);
+    const [{ startedAt, ...said }, [[unit]], written] = tried(false);
     assert.deepEqual([said, written], [{ started: true, total: 0 }, true]);
+    assert.ok(Math.abs(Date.parse(startedAt) - Date.now()) < 60_000, startedAt);
     // What a package leaves running keeps the name of its installation.
     assert.match(unit, /^--unit=starlingai-updates-\d+$/);
   });

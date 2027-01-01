@@ -291,7 +291,7 @@ def install(wanted):
             detail = complaints(started.stdout + started.stderr)
             write({**state, "state": "failed", "failed": [], "endedAt": now(), "detail": detail, "restart": restart()})
             raise Refused("not_started", detail=detail)
-        return {"started": True, "total": len(found["packages"])}
+        return {"started": True, "total": state["total"], "startedAt": state["startedAt"]}
 
 
 def write(state):

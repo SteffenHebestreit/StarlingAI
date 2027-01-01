@@ -152,10 +152,10 @@ export interface AppRequests {
   /** Without `found` while updates are being installed there. */
   "updates.check": { params: Record<string, never>; result: { found?: SystemUpdates; last?: UpdateRun } };
   /** Answered once it has begun. Until then the person there confirms it. `password`: why they did not.
-   *  `only`: the ids of what is to be installed of the list, on Windows. */
+   *  `only`: the ids of what is to be installed of the list, on Windows. `startedAt`: that of its UpdateRun. */
   "updates.install": {
     params: { plan: string; only?: string[] };
-    result: { started: true; total: number } | { started: false; changed: true } | { started: false; password: "closed" | "refused" | "late" };
+    result: { started: true; total: number; startedAt: string } | { started: false; changed: true } | { started: false; password: "closed" | "refused" | "late" };
   };
   "updates.state": { params: Record<string, never>; result: { last?: UpdateRun } };
   /** Open the page there on which Windows installs its own updates. */

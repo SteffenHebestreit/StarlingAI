@@ -41,8 +41,8 @@ import { environment } from "../commands.mjs";
  *
  * @typedef {{ unasked?: boolean, only?: string[], signal?: AbortSignal }} How unasked: without asking the person here, where they
  *   allowed that. only: the ids of what is to be installed of the plan, where one goes without the others
- * @typedef {{ started: true, total: number } | { started: false, changed: true } | { started: false, password: "closed" | "refused" | "late" }} Begun
- *   password: why the person here did not allow it
+ * @typedef {{ started: true, total: number, startedAt: string } | { started: false, changed: true } | { started: false, password: "closed" | "refused" | "late" }} Begun
+ *   startedAt: that of its Run. password: why the person here did not allow it
  *
  * @typedef {{ code: number | undefined, stdout: string, stderr: string }} Ended code: undefined when its time was up, or it was stopped.
  *   One that has become root cannot be ended from here. It goes on then, and nobody hears its answer

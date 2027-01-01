@@ -33,12 +33,18 @@ function updates(parts = {}) {
 const write = (run) => writeFileSync(join(folder, "updates.json"), JSON.stringify({ plan: "p", startedAt: "2026-01-01T00:00:00Z", total: 1, ...run }));
 
 describe("the app's side of updates on Windows", () => {
-  /** A helper that ends like this, and what it was started with. @param {Partial<import("../src/updates/following.mjs").Ended>} ended */
-  function helper(ended) {
-    const about = { args: /** @type {string[]} */ ([]), given: /** @type {string | undefined} */ (undefined) };
+  const BEGAN = "2026-01-01T00:10:00.1234567Z";
+  const STARTED = `{"started":true,"total":1,"startedAt":"${BEGAN}"}\r\n`;
+  /**
+   * A helper that ends like this, and what it was started with.
+   * @param {Partial<import("../src/updates/following.mjs").Ended>} ended @param {() => void} [first] what it does before
+   */
+  function helper(ended, first) {
+    const about = { program: "", args: /** @type {string[]} */ ([]), given: /** @type {string | undefined} */ (undefined) };
     const it = updates({
-      execute: async (_, args, { given }) => {
-        Object.assign(about, { args: args.slice(args.indexOf(HELPER) + 1), given });
+      execute: async (program, args, { given }) => {
+        Object.assign(about, { program, args: args.slice(args.indexOf(HELPER) + 1), given });
+        first?.();
         return { code: 0, stdout: "", stderr: "", ...ended };
       },
     });
@@ -57,8 +63,8 @@ describe("the app's side of updates on Windows", () => {
   });
 
   it("hands over which programs are wanted", async () => {
-    const { it, about } = helper({ stdout: '{"started":true,"total":2}\r\n' });
-    assert.deepEqual(await it.install("a-b", { only: ["7zip.7zip", "Zoom.Zoom"] }), { started: true, total: 2 });
+    const { it, about } = helper({ stdout: STARTED });
+    assert.deepEqual(await it.install("a-b", { only: ["7zip.7zip", "Zoom.Zoom"] }), { started: true, total: 1, startedAt: BEGAN });
     assert.deepEqual([about.args, about.given], [["install", folder, "a-b"], '["7zip.7zip","Zoom.Zoom"]']);
     await it.install("a-b", {});
     assert.equal(about.given, "null");
@@ -72,12 +78,40 @@ describe("the app's side of updates on Windows", () => {
     assert.deepEqual(await answered({ code: undefined }), { started: false, password: "late" });
     await assert.rejects(answered({ stdout: '{"error":"running"}\n' }), /already/);
     await assert.rejects(answered({ stdout: '{"error":"not_started","detail":"no winget"}\n' }), /did not begin.*\nno winget/);
-    // Stopped in the moment in which it had already said so.
-    assert.deepEqual(await answered({ code: undefined, stdout: '{"started":true,"total":1}\n' }), { started: true, total: 1 });
+  });
+
+  // It answers, and then it says go to the one that installs. In between it can be ended.
+  it("that was stopped in the moment of its answer has begun only where that one goes on, or came to its end since", async () => {
+    /** @type {[then: () => void, last: string | undefined, started: boolean][]} */
+    const cases = [
+      [() => write({ state: "done", failed: [] }), "done", false],
+      [() => rmSync(join(folder, "updates.json")), undefined, false],
+      [() => write({ state: "done", failed: [], startedAt: BEGAN }), "done", true],
+    ];
+    for (const [then, last, started] of cases) {
+      const { it } = helper({ code: undefined, stdout: STARTED }, () => {
+        write({ state: "running", startedAt: BEGAN });
+        // The bar looks at it meanwhile.
+        void it.last;
+        setTimeout(then, 1);
+      });
+      it.followMs = 50;
+      assert.deepEqual(await it.install("p", {}), started ? { started, total: 1, startedAt: BEGAN } : { started, password: "late" }, String(then));
+      assert.equal(it.last?.state, last, String(then));
+      it.close();
+    }
+    // For a moment there is nothing to read while it writes how far it is.
+    const { it } = helper({ code: undefined, stdout: STARTED }, () => {
+      write({ state: "running", startedAt: BEGAN });
+      setTimeout(() => rmSync(join(folder, "updates.json")), 1);
+    });
+    it.followMs = 50;
+    it.goesOn = () => true;
+    assert.equal((await it.install("p", {})).started, true);
   });
 
   it("tells the end of an installation that was over before its answer was here", async () => {
-    const { it } = helper({ stdout: '{"started":true,"total":1}\n' });
+    const { it } = helper({ stdout: STARTED });
     const ended = new Promise((resolve) => it.once("ended", resolve));
     write({ state: "done", plan: "a-b", failed: [] });
     await it.install("a-b", {});
@@ -86,7 +120,7 @@ describe("the app's side of updates on Windows", () => {
 
   // Windows takes the file away for a moment while it is replaced.
   it("goes on looking where the first look found nothing written down", async () => {
-    const { it } = helper({ stdout: '{"started":true,"total":1}\n' });
+    const { it } = helper({ stdout: STARTED });
     const ended = new Promise((resolve) => it.once("ended", resolve));
     await it.install("a-b", {});
     await sleep(50);
@@ -298,8 +332,10 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
     /** @type {(number | undefined)[]} */ const percents = [];
     it.on("progress", () => percents.push(it.last?.percent));
     const ended = toItsEnd(it);
-    assert.deepEqual(await it.install(plan, { only: ["7zip.7zip", "Git.Git", "Zoom.Zoom", "astral-sh.uv", "DenoLand.Deno"] }), { started: true, total: 6 });
+    const begun = await it.install(plan, { only: ["7zip.7zip", "Git.Git", "Zoom.Zoom", "astral-sh.uv", "DenoLand.Deno"] });
     const { startedAt, endedAt, ...run } = await ended;
+    // By this the gateway knows which installation it was that somebody asked for.
+    assert.deepEqual(begun, { started: true, total: 6, startedAt });
     assert.ok(Date.parse(endedAt) >= Date.parse(startedAt));
     assert.deepEqual(run, {
       state: "failed", plan, total: 6,
@@ -335,7 +371,7 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
     const it = real({ refuses: SAYS_NO, restart: true });
     const { plan } = await it.look();
     const ended = toItsEnd(it);
-    assert.deepEqual(await it.install(plan, { only: ["astral-sh.uv"] }), { started: true, total: 1 });
+    assert.equal((await it.install(plan, { only: ["astral-sh.uv"] })).started, true);
     const { state, restart } = await ended;
     // No program wanted the restart: Windows itself waits for one.
     assert.deepEqual([state, restart], ["done", { needed: true, for: [] }]);
@@ -390,7 +426,7 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
     let said = "";
     app.stdout.setEncoding("utf8").on("data", (chunk) => { said += chunk; });
     await new Promise((resolve) => app.once("close", resolve));
-    assert.deepEqual(JSON.parse(said), { started: true, total: 2 });
+    assert.deepEqual(JSON.parse(said), { started: true, total: 2, startedAt: it.last?.startedAt });
     assert.deepEqual([it.last?.state, it.last?.percent], ["running", 0]);
     // While it goes on there is no second one.
     await assert.rejects(it.install(plan, {}), /being installed there already/);
@@ -451,7 +487,7 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
     const { plan, packages, problem } = await it.look();
     assert.deepEqual([packages.map(({ id }) => id), problem], [["Microsoft.AppInstaller", "astral-sh.uv"], "The winget there is too old to say which programs of the whole computer have updates. The Microsoft Store there renews it, as App Installer, and then a new look finds them."]);
     const ended = toItsEnd(it);
-    assert.deepEqual(await it.install(plan, {}), { started: true, total: 2 });
+    assert.equal((await it.install(plan, {})).started, true);
     assert.deepEqual([(await ended).state, installed().length, existsSync(join(folder, "gone"))], ["done", 2, false]);
   });
 
