@@ -35,7 +35,12 @@ function Write-Line($Answer) { [Console]::Out.WriteLine((ConvertTo-Json $Answer 
 # Starts one, and hands it what it needs.
 function Start-Copy([string]$Task, $Given, [hashtable]$How = @{}) {
   $name = [guid]::NewGuid().ToString('N')
-  $pipe = New-Object IO.Pipes.NamedPipeServerStream $name, 'InOut', 1, 'Byte', 'Asynchronous'
+  # For this person and administrators: anybody else who is signed in could take the one place there is, and it would wait for ever.
+  $forWhom = New-Object IO.Pipes.PipeSecurity
+  foreach ($who in [Security.Principal.WindowsIdentity]::GetCurrent().User, [Security.Principal.SecurityIdentifier]'S-1-5-32-544') {
+    $forWhom.AddAccessRule((New-Object IO.Pipes.PipeAccessRule $who, 'FullControl', 'Allow'))
+  }
+  $pipe = New-Object IO.Pipes.NamedPipeServerStream $name, 'InOut', 1, 'Byte', 'Asynchronous', 0, 0, $forWhom
   Start-Process "$PSHOME\powershell.exe" @How -WindowStyle Hidden -ArgumentList "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$PSCommandPath`" $Task $name"
   if (-not $pipe.WaitForConnectionAsync().Wait(60000)) { throw "The part of it that does this ($Task) did not answer." }
   $other = Open-Ends $pipe
@@ -57,9 +62,14 @@ function Read-From($Other) { try { $line = $Other.reader.ReadLine() } catch { };
 
 # ── winget ───────────────────────────────────────────────────────────────────
 
-# Its own folder is one only the system writes to. The name `winget` leads through a folder of the person's.
+# Microsoft's, in the folder that only the system writes to. The name `winget` leads through a folder of the person's, and a package
+# called like this one can be somebody else's: another account of the computer can bring one along.
+$MICROSOFT = '8wekyb3d8bbwe'
 function Find-Winget([switch]$ForAll) {
-  $found = Get-AppxPackage Microsoft.DesktopAppInstaller -AllUsers:$ForAll | Where-Object { Test-Path "$($_.InstallLocation)\winget.exe" } | Sort-Object { [version]$_.Version } | Select-Object -Last 1
+  $root = "$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx').PackageRoot)\"
+  $found = Get-AppxPackage Microsoft.DesktopAppInstaller -AllUsers:$ForAll |
+    Where-Object { $_.PublisherId -eq $MICROSOFT -and "$($_.InstallLocation)".StartsWith($root, 'OrdinalIgnoreCase') -and (Test-Path "$($_.InstallLocation)\winget.exe") } |
+    Sort-Object { [version]$_.Version } | Select-Object -Last 1
   if ($found) { "$($found.InstallLocation)\winget.exe" }
 }
 
@@ -84,56 +94,72 @@ function Invoke-Winget([string[]]$Arguments, [switch]$ForAll, [int]$TimeoutMs = 
   @{ code = $(if ($ended) { $process.ExitCode }); lines = $lines }
 }
 
-# The tables in what it prints, each a list of rows with name, id, version and the version to be had. It has no other
-# output for them, and its words are in the language of the system, so the columns are found by the line beneath the header.
-function Read-Tables([string[]]$Lines) {
-  $tables = New-Object Collections.ArrayList
-  $columns = $null; $rows = $null
-  for ($n = 0; $n -lt $Lines.Count; $n++) {
-    $line = $Lines[$n]
-    if ($n -gt 0 -and $line -match '^-{10,}$') {
-      $columns = @([regex]::Matches($Lines[$n - 1], '(?<!\S)\S+') | ForEach-Object { $_.Index })
-      $rows = New-Object Collections.ArrayList
-      [void]$tables.Add($rows)
-      continue
-    }
-    if (-not $columns -or $columns.Count -lt 4) { continue }
-    # A name in Chinese or Japanese is twice as wide as it is long, so the columns behind it stand further left.
-    for ($shift = 0; $shift -le 40; $shift++) {
-      $at = @($columns[1..3] | ForEach-Object { $_ - $shift })
-      if (@($at | Where-Object { $_ -lt 2 -or $_ -ge $line.Length -or $line[$_] -eq ' ' -or $line[$_ - 1] -ne ' ' }).Count -eq 0) { break }
-    }
-    if ($shift -gt 40) { continue }
-    $end = if ($columns.Count -gt 4 -and $columns[4] - $shift -lt $line.Length) { $columns[4] - $shift } else { $line.Length }
-    [void]$rows.Add(@{
-      name = $line.Substring(0, $at[0]).Trim(); id = $line.Substring($at[0], $at[1] - $at[0]).Trim()
-      from = $line.Substring($at[1], $at[2] - $at[1]).Trim(); to = $line.Substring($at[2], $end - $at[2]).Trim()
-    })
+# What stands in each column of the screen. A Chinese, Japanese or Korean character takes two, and has nothing in the second.
+$WIDE = '^([\u1100-\u115F\u2E80-\u303E\u3041-\uA4CF\uA960-\uA97F\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF01-\uFF60\uFFE0-\uFFE6]|[\uD83C-\uD83E\uD840-\uD8BF])'
+function Get-Columns([string]$Line) {
+  $each = [Globalization.StringInfo]::GetTextElementEnumerator($Line)
+  while ($each.MoveNext()) { $each.Current; if ($each.Current -match $WIDE) { '' } }
+}
+function Test-Begins($Columns, [int]$At) { $Columns[$At] -and $Columns[$At] -ne ' ' -and $Columns[$At - 1] -eq ' ' }
+
+# It has no other output for what it finds than tables, in the language of the system. So nothing here goes by its words: a table
+# is known by the line beneath its header, a row by its id, and what did not fit into its column ends like this.
+$A_RULE = '^-{10,}$'
+$AN_ID = '^[^\s.\\/:*?"<>|\u2026]+(\.[^\s.\\/:*?"<>|\u2026]+)+$'
+$CUT_SHORT = '\u2026$'
+
+# The rows of the table with this line, and which line is the last of them.
+function Read-Table([string[]]$Lines, [int]$Rule) {
+  $header = @(Get-Columns $Lines[$Rule - 1])
+  $table = @{ rows = @(); last = $Rule }
+  for ($n = $Rule + 1; $n -lt $Lines.Count -and $Lines[$n] -notmatch $A_RULE; $n++) {
+    $row = @(Get-Columns $Lines[$n])
+    # Where the header and the first row that can be read both begin something. A title alone can have two words.
+    if ($table.rows.Count -eq 0) { $starts = @(1..$header.Count | Where-Object { (Test-Begins $header $_) -and (Test-Begins $row $_) } | Select-Object -First 3) }
+    if (@($starts | Where-Object { Test-Begins $row $_ }).Count -lt 3) { continue }
+    $from = @(0) + $starts; $to = $starts + $row.Count
+    $name, $id, $old, $new = 0..3 | ForEach-Object { (-join $row[$from[$_]..($to[$_] - 1)]).Trim() }
+    if ($id -match $AN_ID -or $id -match $CUT_SHORT) { $table.rows += @{ name = $name; id = $id; from = $old; to = $new }; $table.last = $n }
   }
-  , $tables
+  $table
+}
+
+# The programs it renews, those it renews only when somebody names them, and whether that is all of them.
+function Read-Programs([string[]]$Lines) {
+  $list = @{ programs = @(); byName = @(); whole = $true }
+  $count = $null
+  foreach ($rule in 1..$Lines.Count | Where-Object { $Lines[$_] -match $A_RULE }) {
+    $table = Read-Table $Lines $rule
+    # Behind the first ones stands how many it has listed in all: in the first line without an id, which a row that could not be
+    # read has as well. When it tells how many others there are, it names an option for them.
+    $behind = "$($Lines | Select-Object -Skip ($table.last + 1) | Where-Object { $_ -notmatch '\S\.\S' } | Select-Object -First 1)"
+    $counted = $null -eq $count -and $behind -notmatch '--include-' -and $behind -match '(?<![\w.])(\d{1,6})(?!\w|\.\w)'
+    if ($counted) { $count = [int]$Matches[1] }
+    if ($counted -or $rule -eq 1) { $list.programs = $table.rows } else { $list.byName += $table.rows }
+    if ($table.rows.Count -eq 0) { $list.whole = $false }
+  }
+  if ($null -ne $count -and $count -ne $list.programs.Count + $list.byName.Count) { $list.whole = $false }
+  $list
 }
 
 # The programs winget can renew: those of the whole computer, or those only this person has.
 function Find-Programs([string]$Scope, [switch]$ForAll) {
   $asked = Invoke-Winget @('upgrade', '--source', 'winget', '--scope', $Scope, '--disable-interactivity') -ForAll:$ForAll
-  $tables = Read-Tables $asked.lines
   # The one that comes with Windows 11 (1.6), and that cannot renew itself without administrator rights either.
   if ($asked.code -eq $ACCESS_DENIED -and $Scope -eq 'machine') { throw 'The winget there is too old to say which programs of the whole computer have updates. The Microsoft Store there renews it, as App Installer, and then a new look finds them.' }
   if ($asked.code -ne 0 -and $asked.code -ne $NOTHING_FOUND) { throw "winget: $(($asked.lines | Select-Object -Last 3) -join ' ') ($($asked.code))" }
-  $first = if ($tables.Count -gt 0) { $tables[0] } else { @() }
-  $whole = '^[\w.+-]+$'
+  $list = Read-Programs $asked.lines
   @{
-    programs = @($first | Where-Object { $_.id -match $whole } | ForEach-Object { @{ scope = $Scope; id = $_.id; name = $_.name; from = $_.from; to = $_.to } })
-    # An id that did not fit into its column names nothing.
-    unnamed = @($first | Where-Object { $_.id -notmatch $whole } | ForEach-Object { $_.name })
-    # The tables behind it are of programs that are only renewed when somebody names them.
-    keptBack = @($tables | Select-Object -Skip 1 | ForEach-Object { $_ } | ForEach-Object { $_.name })
+    programs = @($list.programs | Where-Object { $_.id -notmatch $CUT_SHORT -and $_.to -notmatch $CUT_SHORT } | ForEach-Object { @{ scope = $Scope; id = $_.id; name = $_.name; from = $_.from; to = $_.to } })
+    # What did not fit into its column names nothing.
+    unnamed = @($list.programs | Where-Object { $_.id -match $CUT_SHORT -or $_.to -match $CUT_SHORT } | ForEach-Object { $_.name })
+    keptBack = @($list.byName | ForEach-Object { $_.name }); whole = $list.whole
   }
 }
 
 # Those of the whole computer and the person's own, and what kept it from seeing them all: what it sees can be renewed all the same.
 function Find-AllPrograms {
-  $none = @{ programs = @(); unnamed = @(); keptBack = @() }
+  $none = @{ programs = @(); unnamed = @(); keptBack = @(); whole = $true }
   if (-not (Find-Winget)) { return @{ machine = $none; user = $none; problem = @('winget is not installed there. It comes with the App Installer from the Microsoft Store.') } }
   $found = @{ problem = @() }
   foreach ($scope in 'machine', 'user') { try { $found[$scope] = Find-Programs $scope } catch { $found[$scope] = $none; $found.problem += "$_" } }
@@ -157,6 +183,13 @@ function Find-OfWindows {
   $searcher.Online = $false
   @($searcher.Search('IsInstalled=0 and IsHidden=0').Updates | Where-Object { @($_.Categories | ForEach-Object { $_.CategoryID }) -notcontains $VIRUS_LISTS } |
     ForEach-Object { @{ title = [string]$_.Title; optional = -not $_.AutoSelectOnWebSites } })
+}
+
+# Nothing, when it looked in the last days. A computer that was off for weeks does not know yet what there is.
+function Get-OldLook {
+  $at = (New-Object -ComObject Microsoft.Update.AutoUpdate).Results.LastSearchSuccessDate
+  if ($at -gt [DateTime]::UtcNow.AddDays(-3)) { return }
+  "Windows $(if ($at.Year -gt 2000) { "last looked for updates of its own on $($at.ToString('yyyy-MM-dd'))" } else { 'has never looked for updates of its own' }). The user can have it look on its page for them, in the settings there."
 }
 
 function Test-Restart { [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired }
@@ -285,8 +318,9 @@ function Invoke-Look {
   $all = $found.machine; $own = $found.user; $problem = $found.problem
   $unnamed = @($all.unnamed + $own.unnamed)
   if ($unnamed.Count -gt 0) { $problem += "winget did not print the whole id of $($unnamed -join ', ')." }
+  if (-not ($all.whole -and $own.whole)) { $problem += 'Not every program on the list of winget could be read.' }
   $ofWindows = @(); $restart = $false
-  try { $ofWindows = Find-OfWindows; $restart = Test-Restart } catch { $problem += "Windows does not say which updates of its own it has: $_" }
+  try { $ofWindows = Find-OfWindows; $restart = Test-Restart; $problem += @(Get-OldLook) } catch { $problem += "Windows does not say which updates of its own it has: $_" }
   $answer = @{
     plan = Get-Plan ($all.programs + $own.programs)
     packages = @($all.programs + $own.programs | ForEach-Object { @{ id = $_.id; name = $_.name; from = $_.from; to = $_.to; forAll = $_.scope -eq 'machine' } })

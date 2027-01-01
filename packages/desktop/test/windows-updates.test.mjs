@@ -1,7 +1,7 @@
 // @ts-check
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
@@ -112,15 +112,98 @@ describe("the app's side of updates on Windows", () => {
   });
 });
 
+/** winget's own words for its lists, from its source: name, id, version, what is to be had, how many there are, which want to be named, and which it cannot tell of. */
+const WORDS = {
+  English: ["Name", "Id", "Version", "Available", "{0} upgrades available.", "The following packages have an upgrade available, but require explicit targeting for upgrade:", "{0} package(s) have version numbers that cannot be determined. Use --include-unknown to see all results."],
+  German: ["Name", "ID", "Version", "Verfügbar", "{0} Aktualisierungen verfügbar.", "Für die folgenden Pakete ist ein Upgrade verfügbar, für das Upgrade ist jedoch eine explizite Zielgruppenadressierung erforderlich:", "Mindestens {0} Paket verfügt über Versionsnummern, die nicht ermittelt werden können. Verwenden Sie „--include-unknown“, um alle Ergebnisse anzuzeigen."],
+  Russian: ["Имя", "ИД", "Версия", "Доступно", "Доступны обновления: {0}.", "Для следующих пакетов доступно обновление, но для обновления требуется явный выбор целевого объекта.", "Несколько ({0}) пакетов содержат номера версий, которые невозможно определить. Используйте параметр --include-unknown для просмотра всех результатов."],
+  Japanese: ["名前", "ID", "バージョン", "利用可能", "{0} アップグレードを利用できます。", "次のパッケージにはアップグレードを適用可能ですが、アップグレードには明示的対象化が必要です:", "{0} 個のパッケージのバージョン番号を判別できません。すべての結果を表示するには、--include-unknown を使用してください。"],
+  Korean: ["이름", "장치 ID", "버전", "사용 가능", "{0} 업그레이드를 사용할 수 있습니다.", "다음 패키지에는 업그레이드를 사용할 수 있지만 업그레이드를 위해 명시적 대상 지정이 필요합니다.", "{0} 패키지에 확인할 수 없는 버전 번호가 있습니다. 모든 결과를 보려면 --include-unknown 사용하세요."],
+  "simplified Chinese": ["名称", "ID", "版本", "可用", "{0} 升级可用。", "以下程序包有可用的升级，但需要显式目标才能进行升级：", "{0} 程序包的版本号无法确定。使用 --include-unknown 查看所有结果。"],
+  "traditional Chinese": ["名稱", "識別碼", "版本", "可用", "{0} 個升級可供使用。", "以下套件有可用的升級，但需要升級的明確顯示目標:", "{0} 套件具有無法確認的版本號碼。使用--include-unknown (包含未知項目) 來看到所有結果。"],
+};
+/** @typedef {[name: string, id: string, from: string, to: string]} Row */
+/**
+ * What it prints, as its source does it (TableOutput.cpp, WorkflowBase.cpp): each column as wide as the longest in it, and a wide character as two.
+ * @param {Row[]} rows @param {{ words?: string[], byName?: Row[], unknown?: number }} [others] byName: those it renews only when they are named
+ */
+function printed(rows, { words = WORDS.German, byName = [], unknown = 0 } = {}) {
+  const width = (/** @type {string} */ cell) => [...cell].reduce((sum, c) => sum + (c > "⺀" ? 2 : 1), 0);
+  const table = (/** @type {Row[]} */ these) => {
+    if (these.length === 0) return [];
+    const wide = [0, 1, 2, 3].map((n) => Math.max(...[words, ...these].map((row) => width(row[n]))));
+    const line = (/** @type {string[]} */ row) => row.slice(0, 4).map((cell, n) => (n < 3 ? cell + " ".repeat(wide[n] - width(cell) + 1) : cell)).join("");
+    return [line(words), "-".repeat(wide.reduce((sum, each) => sum + each, 3)), ...these.map(line)];
+  };
+  const said = (/** @type {number} */ which, /** @type {number} */ n) => (n > 0 ? [words[which].replace("{0}", String(n))] : []);
+  return [...table(rows), ...said(4, rows.length && rows.length + byName.length), ...said(5, byName.length), ...table(byName), ...said(6, unknown)];
+}
+
+describe("the lists that winget prints", { skip: process.platform !== "win32" }, () => {
+  /** What the helper reads in them. @param {string[][]} lists @returns {{ programs: { name: string, id: string, from: string, to: string }[], byName: { name: string }[], whole: boolean }[]} */
+  function read(lists) {
+    const itsPart = readFileSync(HELPER, "utf8").split(/^# ── .*$/m).find((part) => part.includes("function Read-Programs"));
+    writeFileSync(join(folder, "lists.json"), JSON.stringify(lists));
+    writeFileSync(join(folder, "read.ps1"), `\u{feff}${itsPart}
+      [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+      $lists = ConvertFrom-Json ([IO.File]::ReadAllText('${join(folder, "lists.json")}'))
+      foreach ($each in $lists) { ConvertTo-Json (Read-Programs $each) -Compress -Depth 5 }`);
+    return execFileSync(POWERSHELL, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(folder, "read.ps1")], { encoding: "utf8" }).trim().split("\n").map((line) => JSON.parse(line));
+  }
+  /** @type {Row[]} */ const SOME = [["7-Zip 26.05 (x64 edition)", "7zip.7zip", "26.05", "26.07"], ["百度网盘", "Baidu.BaiduNetdisk", "< 7.1", "7.60.5"], ["Nsight", "Nvidia.Nsight", "7.2.5 (51704)", "7.3.0 (55624)"], ["Notepad++", "Notepad++.Notepad++", "8.8", "8.9"]];
+  /** @type {Row[]} */ const NAMED = [["Teams", "Microsoft.Teams", "1.0", "2.0"]];
+  const cells = (/** @type {{ name: string, id: string, from: string, to: string }[]} */ rows) => rows.map(({ name, id, from, to }) => [name, id, from, to]);
+
+  it("are read in every language, by where the columns stand, and what it says beside them is no program", () => {
+    const languages = Object.entries(WORDS);
+    const cases = languages.flatMap(([language, words]) => [
+      { language, rows: SOME, others: { words, byName: NAMED, unknown: 2 } }, { language, rows: SOME.slice(0, 1), others: { words } },
+      // Its second word begins where the second word of a title in Korean does.
+      { language, rows: /** @type {Row[]} */ ([["Probe", "Example.Probe", "9.9 (1)", "10.0 (5)"]]), others: { words } },
+      // Nothing else: then those that want to be named come first.
+      { language, rows: [], others: { words, byName: NAMED, unknown: 1 } }, { language, rows: [], others: { words, unknown: 3 } },
+    ]);
+    const found = read(cases.map(({ rows, others }) => printed(rows, others)));
+    cases.forEach(({ language, rows, others }, n) => {
+      const { programs, byName, whole } = found[n];
+      assert.deepEqual([cells(programs), byName.map(({ name }) => name), whole], [rows, ("byName" in others ? others.byName ?? [] : []).map(([name]) => name), true], `${language} ${n}`);
+    });
+  });
+
+  const counted = (/** @type {ReturnType<typeof read>} */ found) => found.map(({ programs, byName, whole }) => [programs.length, byName.length, whole]);
+
+  it("are not taken for all there is when a line of them cannot be read", () => {
+    const lines = printed(SOME, { byName: NAMED });
+    const close = (/** @type {string[]} */ these) => these.map((line) => line.replace(/ {2,}/g, " "));
+    // The first one, one in the middle, and the last one.
+    const shifted = ["7-Zip 26.05 (x64 edition) ", "Nsight ", "Notepad++ "].map((name) => lines.map((line) => line.replace(name, `${name} `)));
+    const found = read([lines, ...shifted, close(lines), close(printed([], { byName: NAMED }))]);
+    assert.deepEqual(counted(found), [[4, 1, true], [3, 1, false], [3, 1, false], [3, 1, false], [0, 0, false], [0, 0, false]]);
+    [0, 2, 3].forEach((missing, n) => assert.deepEqual(cells(found[n + 1].programs), SOME.filter((_, at) => at !== missing)));
+  });
+
+  it("are told apart from what stands around them", () => {
+    const lines = printed(SOME);
+    // By chance its words begin where the columns do.
+    const sentence = lines[2].replace("7zip.7zip", "verfügbar");
+    assert.deepEqual(counted(read([["Die Quelle konnte nicht aktualisiert werden: winget", ...lines], [...lines, sentence], lines.slice(0, -1)])), [[4, 0, true], [4, 0, true], [4, 0, true]]);
+  });
+});
+
 /** The helper itself, with a winget that only says what is written down for it, and without a question of Windows. */
 describe("the helper for updates on Windows", { skip: process.platform !== "win32" }, () => {
-  /** @type {string} */ let program;
+  /** The folder of the system for what comes from its store, and in it winget's own. @type {string} */ let apps, /** @type {string} */ program;
+  /** Newer ones that another account of the computer brought along: somebody else's, and one that only says it is Microsoft's. */
+  const strangers = () => [join(apps, "stranger"), `${apps}-elsewhere`];
   before(() => {
-    program = mkdtempSync(join(tmpdir(), "sai-winget-program-"));
-    // It writes down what it was called with. The first line of a text of its is its exit code, and how long it takes.
+    apps = mkdtempSync(join(tmpdir(), "sai-winget-apps-"));
+    program = join(apps, "winget");
+    for (const each of [program, ...strangers()]) mkdirSync(each);
+    // It writes down what it was called with, and which one it is. The first line of a text of its is its exit code, and how long it takes.
     writeFileSync(join(program, "winget.cs"), `using System; using System.IO; using System.Text; using System.Threading; class P { static int Main(string[] a) {
       Console.OutputEncoding = new UTF8Encoding(false); string at = Environment.GetEnvironmentVariable("SAI_WINGET");
       File.AppendAllText(Path.Combine(at, "calls.txt"), string.Join(" ", a) + "\\n");
+      File.AppendAllText(Path.Combine(at, "which.txt"), AppDomain.CurrentDomain.BaseDirectory + "\\n");
       int id = Array.IndexOf(a, "--id"), scope = Array.IndexOf(a, "--scope");
       string file = Path.Combine(at, (id < 0 ? "list-" : a[id + 1] + "-") + a[scope + 1] + ".txt");
       string[] text = File.ReadAllText(file, Encoding.UTF8).Split(new[] { '\\n' }, 2), first = text[0].Split(' ');
@@ -128,17 +211,12 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
       if (first.Length > 2) File.WriteAllText(Path.Combine(at, "gone"), first[2]);
       Console.Write(text[1]); return int.Parse(first[0]); } }`);
     execFileSync(join(process.env["SystemRoot"] ?? "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"), ["/nologo", `/out:${join(program, "winget.exe")}`, join(program, "winget.cs")]);
+    for (const each of strangers()) copyFileSync(join(program, "winget.exe"), join(each, "winget.exe"));
   });
-  after(() => rmSync(program, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
+  after(() => { for (const each of [apps, strangers()[1]]) rmSync(each, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
 
-  /** What winget prints: its table is as wide as the longest of each column. @param {[string, string, string, string][]} rows @param {string} [more] */
-  const table = (rows, more = "") => {
-    const all = [["Name", "ID", "Version", "Verfügbar"], ...rows];
-    const width = (/** @type {string} */ cell) => [...cell].reduce((sum, c) => sum + (c > "⺀" ? 2 : 1), 0);
-    const wide = [0, 1, 2].map((n) => Math.max(...all.map((row) => width(row[n]))) + 1);
-    const line = (/** @type {string[]} */ row) => row.map((cell, n) => (n < 3 ? cell + " ".repeat(wide[n] - width(cell)) : cell)).join("");
-    return `0\n\r   - \r   \\ \r${[line(all[0]), "-".repeat(line(all[0]).length + 8), ...rows.map(line), `${rows.length} Aktualisierungen verfügbar.`].join("\r\n")}\r\n${more}`;
-  };
+  /** The whole output, with its exit code first and the wheel it turns meanwhile. @param {Row[]} rows @param {Parameters<typeof printed>[1]} [others] */
+  const table = (rows, others) => `0\n\r   - \r   \\ \r${printed(rows, others).join("\r\n")}\r\n`;
   const NONE = "-1978335212\nEs wurde kein installiertes Paket gefunden, das den Eingabekriterien entspricht.\r\n";
   const WELL = "0 300\nErfolgreich installiert\r\n";
   /** @param {Record<string, string>} files */
@@ -147,17 +225,24 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
 
   /**
    * Its stand-ins for the system, which the copies it starts of itself know as well.
-   * @param {{ refuses?: string, late?: string, restart?: boolean, ofWindows?: string, winget?: string }} [there] refuses: what is thrown instead of
-   *   starting something with administrator rights. late: the question of Windows stands open until there is this file. There is no winget
-   *   for the moment as long as there is a file `gone` with a number in it: so many times it is not found
+   * @param {{ refuses?: string, late?: string, restart?: boolean, ofWindows?: string, looked?: string, winget?: string }} [there] refuses: what is thrown
+   *   instead of starting something with administrator rights. late: the question of Windows stands open until there is this file. looked: when
+   *   Windows looked for updates of its own. There is no winget for the moment as long as there is a file `gone` with a number in it: so many
+   *   times it is not found
    */
-  const system = ({ refuses, late, restart = false, ofWindows = "", winget = program } = {}) => `
+  const system = ({ refuses, late, restart = false, ofWindows = "", looked = "[DateTime]::UtcNow.AddDays(-1)", winget = program } = {}) => `
     $env:SAI_WINGET = '${folder}'
+    function Get-ItemProperty { [pscustomobject]@{ PackageRoot = '${apps}' } }
     function Get-AppxPackage { Add-Content '${folder}\\modules.txt' $env:PSModulePath
       if (Test-Path '${folder}\\gone') { $left = [int](Get-Content '${folder}\\gone') - 1; if ($left -lt 1) { Remove-Item '${folder}\\gone' } else { Set-Content '${folder}\\gone' $left }; return }
-      [pscustomobject]@{ InstallLocation = '${winget}'; Version = '1.30.0.0' } }
+      [pscustomobject]@{ PublisherId = '8wekyb3d8bbwe'; InstallLocation = '${winget}'; Version = '1.30.0.0' }
+      [pscustomobject]@{ PublisherId = 'abcdefghjkmnp'; InstallLocation = '${strangers()[0]}'; Version = '99.0.0.0' }
+      [pscustomobject]@{ PublisherId = '8wekyb3d8bbwe'; InstallLocation = '${strangers()[1]}'; Version = '98.0.0.0' } }
     function New-Object { param([Parameter(Position=0)][string]$TypeName, [Parameter(Position=1)][object[]]$ArgumentList, [string]$ComObject)
+      if ($TypeName -like '*NamedPipeServerStream') { $pipe = Microsoft.PowerShell.Utility\\New-Object @PSBoundParameters
+        $pipe.GetAccessControl().GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { Add-Content '${folder}\\pipes.txt' "$($_.IdentityReference) $($_.PipeAccessRights)" }; return $pipe }
       if ($ComObject -like '*SystemInfo') { return [pscustomobject]@{ RebootRequired = $${restart} } }
+      if ($ComObject -like '*AutoUpdate') { return [pscustomobject]@{ Results = [pscustomobject]@{ LastSearchSuccessDate = ${looked} } } }
       if ($ComObject) { $found = [pscustomobject]@{ Updates = @(${ofWindows}) }; $searcher = [pscustomobject]@{ Online = $true }
         $searcher | Add-Member ScriptMethod Search { $found }.GetNewClosure(); $session = [pscustomobject]@{}; $session | Add-Member ScriptMethod CreateUpdateSearcher { $searcher }.GetNewClosure(); return $session }
       Microsoft.PowerShell.Utility\\New-Object @PSBoundParameters }
@@ -184,10 +269,10 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
   /** @param {WindowsUpdates} it @returns {Promise<any>} */
   const toItsEnd = (it) => new Promise((resolve) => it.once("ended", resolve));
 
-  it("reads winget's table in any language, with names twice as wide, and what it leaves alone", async () => {
+  it("tells what winget finds, what it leaves alone, and what Windows itself has to install", async () => {
     says({
       "list-machine": table([["7-Zip 26.06 (x64)", "7zip.7zip", "26.06", "26.07"], ["百度网盘", "Baidu.BaiduNetdisk", "< 7.1", "7.60.5"], ["Nsight", "Nvidia.Nsight", "7.2.5 (51704)", "7.3.0 (55624)"], ["Edge", "Microsoft.Edg…", "1", "2"]],
-        `1 Paket(e) haben Versionsnummern, die nicht bestimmt werden können.\r\n\r\nFür die folgenden Pakete ist ein Upgrade verfügbar, sie müssen aber ausdrücklich genannt werden:\r\n${table([["Teams", "Microsoft.Teams", "1.0", "2.0"]]).slice(2)}`),
+        { byName: [["Teams", "Microsoft.Teams", "1.0", "2.0"]], unknown: 1 }),
       "list-user": NONE,
     });
     const found = await real({ restart: true, ofWindows: `[pscustomobject]@{ Title = 'Kumulatives Update'; AutoSelectOnWebSites = $true; Categories = @() }, [pscustomobject]@{ Title = 'Treiber'; AutoSelectOnWebSites = $false; Categories = @() },
@@ -238,6 +323,10 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
     assert.match(readFileSync(join(folder, "asked.txt"), "utf8"), /^RunAs .*-File "[^"]*updates-windows\.ps1" machine [0-9a-f]{32}\r?\n$/);
     // Nothing is loaded from a folder that the person, and so every program of theirs, can write to.
     assert.match(readFileSync(join(folder, "modules.txt"), "utf8"), /^([a-z]:\\Windows\\System32\\WindowsPowerShell\\v1\.0\\Modules\r?\n)+$/i);
+    // Of all that call themselves winget there, only Microsoft's own is started, and nobody else can listen to what its parts say to each other.
+    assert.deepEqual(new Set(readFileSync(join(folder, "which.txt"), "utf8").trim().split("\n")), new Set([`${program}\\`]));
+    const me = execFileSync(join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" }).trim().split(",").at(-1)?.replaceAll('"', "");
+    assert.deepEqual(readFileSync(join(folder, "pipes.txt"), "utf8").trim().split(/\r?\n/).sort(), [me, "S-1-5-32-544", me, "S-1-5-32-544"].map((who) => `${who} FullControl`).sort());
     assert.equal(it.last?.state, "failed");
   });
 
@@ -366,9 +455,22 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
     assert.deepEqual([(await ended).state, installed().length, existsSync(join(folder, "gone"))], ["done", 2, false]);
   });
 
-  it("says what winget complains of, and that there is none", async () => {
-    says({ "list-machine": "-1978335230\nUnbekannter Parameter\n", "list-user": "-1978335230\nNoch einer\n" });
+  // A computer that was off for weeks does not know yet what there is.
+  it("says when Windows itself has not looked for a while", async () => {
+    says({ "list-machine": NONE, "list-user": NONE });
+    const problem = async (/** @type {string} */ looked) => (await real({ looked }).look()).problem;
+    const page = "The user can have it look on its page for them, in the settings there.";
+    assert.equal(await problem("[DateTime]::UtcNow.AddDays(-2)"), undefined);
+    assert.equal(await problem("[DateTime]'2026-01-02'"), `Windows last looked for updates of its own on 2026-01-02. ${page}`);
+    for (const never of ["$null", "[DateTime]'1899-12-30'"]) assert.equal(await problem(never), `Windows has never looked for updates of its own. ${page}`);
+  });
+
+  it("says what winget complains of, that it could not read all of it, and that there is none", async () => {
     const it = real();
+    says({ "list-machine": NONE, "list-user": table([["Zoom", "Zoom.Zoom", "7.2", "7.3"], ["uv", "astral-sh.uv", "0.13", "0.14"]]).replace("uv  ", "uv ") });
+    const some = await it.look();
+    assert.deepEqual([some.packages.map(({ id }) => id), some.problem], [["Zoom.Zoom"], "Not every program on the list of winget could be read."]);
+    says({ "list-machine": "-1978335230\nUnbekannter Parameter\n", "list-user": "-1978335230\nNoch einer\n" });
     assert.equal((await it.look()).problem, "winget: Unbekannter Parameter (-1978335230) winget: Noch einer (-1978335230)");
     await assert.rejects(it.install("p", {}), /did not begin.*\nwinget: Unbekannter Parameter/);
     const none = real({ winget: join(folder, "nowhere") });
