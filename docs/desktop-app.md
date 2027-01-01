@@ -167,9 +167,11 @@ You can have them done from the chat: "Are there updates for the laptop?", "Inst
 1. When you want them installed, a card in the chat shows the list: every package or program with the version it has and the one it gets. Exactly that is installed. When there is something else to install by then, you are asked once more.
 2. You approve it, and then confirm it at that computer as well: on Ubuntu with your password, on Windows in the question Windows asks. So somebody has to be there for it.
 3. The installation goes on by itself, also when you quit the app or lose the connection, and on Ubuntu when you sign out as well. The bar at the top of the screen says how far it is. When it is through, how it went is written into the chat you asked in, as soon as the app is connected. When something cannot be installed, the chat says what, and what the system said.
-4. Nothing restarts by itself. The chat says whether the updates need a restart, and the assistant can do that as well. You approve it each time. It begins a minute later, the bar counts down to it, and stop calls it off. No message says when the computer is back.
+4. Nothing restarts by itself. The chat says whether the updates need a restart, and the assistant can do that as well. You approve it each time. It begins a minute later, the bar counts down to it, and stop calls it off. While updates are being installed there is none, and while it counts down no updates are installed. No message says when the computer is back.
 
 **On Ubuntu** all packages of the system are installed together. The app has to be installed from the `.deb` for that. The system asks for your password in a window of its own, for ten minutes at the most, and neither the app nor StarlingAI gets to see it. The packages come from the sources the system is set up with, and none is taken away for them. What would need that is left out, and so is what Ubuntu hands out in steps and not to this computer yet. A file of settings you have changed stays as it is.
+
+When the system there could not fetch its lists of packages, or last did so more than three days ago, the assistant says that there may be more.
 
 The card also says which packages are for security, how much there is to download, and whether there is a way back. The app makes no snapshot of the system itself. Where a tool is set up that makes one before every installation, it does so here as well: `timeshift-autosnap-apt`, `snapper` or `apt-btrfs-snapshot`.
 
@@ -177,13 +179,13 @@ Not among them are a new release of Ubuntu, programs installed as snaps, which r
 
 **On Windows** the programs that `winget` knows are renewed, all of them or only those you name: "Update Firefox on the laptop", "Install everything but Docker." For programs that are installed for all users, Windows asks there once whether "Windows PowerShell" may make changes. It takes its question back after two minutes. For programs that only you have it asks nothing. A program that is open can be closed for its update, and with it what you have not saved there. Others cannot be updated until you close them, and the message in the chat then says which ones that may be.
 
-On a new Windows 11 the `winget` that comes with it is too old to say which programs for all users have updates. The Microsoft Store renews it by itself, under the name *App Installer*. Until then only your own programs are found, and the assistant says that there may be more.
+On a new Windows 11 the `winget` that comes with it is too old to say which programs for all users have updates. The Microsoft Store renews it by itself, under the name *App Installer*. Until then only your own programs are found, and the assistant says that there may be more. It says so as well when it could not read everything `winget` lists, and when Windows has not looked for updates of its own for three days.
 
 What Windows itself has to install, its monthly updates and drivers for example, the assistant only tells you. It opens their page in the settings of Windows, and you start them there. Programs from the Microsoft Store are not looked for, nor is this app. A program can only be set back by hand.
 
-**Without asking** is for a computer nobody sits at, and only on Ubuntu. Switched on, what you want installed is installed at once, without the list and without the password. The system asks for the password once, to allow that. It holds for your account on that computer, until you switch it off, remove the computer or link it anew. The assistant still installs updates only when you ask for it yourself: no job and no schedule does, nor anybody else who writes in your chat.
+**Without asking** is for a computer nobody sits at, and only on Ubuntu. Switched on, what you want installed is installed at once, without the list and without the password. The system asks for the password once, to allow that. It holds for your account on that computer, until you switch it off, remove the computer or link it anew. The assistant still installs updates only when you ask for it yourself: no job and no schedule does, nor anybody else who writes in your chat. When it is not clear from your words that you want them now, the card comes after all.
 
-**Stop** ends the wait for your confirmation, and a restart that is about to begin. It does not end an installation: cut off half-way, that would leave the system or a program damaged. If the computer goes off in the middle of one, the next installation finishes it first.
+**Stop** calls off an installation until it begins, also when you have typed the password already, and a restart that is about to begin. It does not end an installation that runs: cut off half-way, that would leave the system or a program damaged. If the computer goes off in the middle of one, the next installation finishes it first.
 
 ### Other things that need administrator rights
 
@@ -201,7 +203,7 @@ A command runs with your rights, and there is no place to type a password. `sudo
 
 ## Remove it
 
-**Remove** on the page **Computers**, or **Remove this computer** in the app's settings, ends the connection and its key at once. Uninstalling the app alone leaves the computer on the list, where it stands as not connected. On Ubuntu that also takes back that updates may be installed without the password.
+**Remove** on the page **Computers**, or **Remove this computer** in the app's settings, ends the connection and its key at once. Uninstalling the app alone leaves the computer on the list, where it stands as not connected. On Ubuntu both also take back that updates may be installed without the password. When the app there is not connected while you remove the computer on the page, it does that as soon as it tries to connect again.
 
 Before you give a computer away, sign out in the app's window as well (**Sign out** in the account menu): removing the computer does not do that. Then uninstall the app and delete its folder, which stays with the log of what was done there: `%APPDATA%\StarlingAI` on Windows, `~/.config/StarlingAI` on Ubuntu.
 
