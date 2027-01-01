@@ -83,9 +83,11 @@ describe("looking for updates", () => {
     assert.deepEqual(tasks(), ["look"]);
   });
 
-  it("says what is wrong with the packages there", async () => {
+  it("says what is wrong with the packages there, and that another program is at them", async () => {
     answers["look"] = { code: 0, stdout: '{"error": "broken", "detail": "E: Unmet dependencies."}' };
     await assert.rejects(updates().look(), /put in order first[^]*Unmet dependencies/);
+    answers["look"] = { code: 0, stdout: '{"error": "busy"}' };
+    await assert.rejects(updates().look(), /Another program is installing something.*Try again in a few minutes/);
   });
 });
 
@@ -233,7 +235,7 @@ import json, os, subprocess, sys, time
 sys.path.insert(0, ${JSON.stringify(HELPERS)})
 import updates
 folder, says, called = sys.argv[1], json.loads(sys.argv[2]), []
-for name in ("FOLDER", "STATE", "ALLOWED", "LISTS", "FETCHED", "FETCHED_BY_SYSTEM"):
+for name in ("FOLDER", "STATE", "ALLOWED", "INSTALLING", "LISTS", "FETCHED", "FETCHED_BY_SYSTEM"):
     setattr(updates, name, os.path.join(folder, os.path.basename(getattr(updates, name))))
 def said(*command):
     called.append(" ".join(command))
@@ -243,7 +245,7 @@ if says is not None:
     updates.call = said
     updates.os.listdir = lambda path: []
 ${before}
-print(json.dumps(${code}))`, folder, JSON.stringify(says ?? null)], { encoding: "utf8" }));
+print(json.dumps(${code}))`, folder, JSON.stringify(says ?? null)], { encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" }));
 
   it("becomes the list, with what is a security update and what is kept back", () => {
     const simulated = `Reading package lists...
@@ -326,6 +328,26 @@ os.utime(updates.${stamp}, (time.time() - ${days} * 86400,) * 2)`;
     assert.equal(said(at("FETCHED_BY_SYSTEM", 1)), undefined);
     assert.equal(said(at("FETCHED_BY_SYSTEM", 20) + at("FETCHED", 0)), undefined);
   });
+
+  // In the middle of it a package is unpacked and not set up yet, which is how an installation that was cut off looks as well.
+  it("is not asked for while another program installs something", () => {
+    const answer = python("answer", {}, `
+def look():
+    try:
+        return updates.look()["unfinished"]
+    except updates.Refused as refusal:
+        return refusal.answer
+answer = [look()]
+open(updates.INSTALLING, "w").close()
+answer.append(look())
+holds = "import fcntl, sys; file = open(sys.argv[1], 'a'); fcntl.lockf(file, fcntl.LOCK_EX); print('mine', flush=True); sys.stdin.read()"
+other = subprocess.Popen([sys.executable, "-c", holds, updates.INSTALLING], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+other.stdout.readline()
+answer.append(look())
+other.communicate()
+answer.append(look())`);
+    assert.deepEqual(answer, [false, false, { error: "busy" }, false]);
+  });
 });
 
 describe("the installation as root", { skip: process.platform !== "linux" }, () => {
@@ -335,7 +357,7 @@ import json, os, subprocess, sys, time
 sys.path.insert(0, ${JSON.stringify(HELPERS)})
 import updates
 folder = sys.argv[1]
-for name in ("FOLDER", "STATE", "ALLOWED", "LISTS"):
+for name in ("FOLDER", "STATE", "LOG", "ALLOWED", "LISTS"):
     setattr(updates, name, os.path.join(folder, os.path.basename(getattr(updates, name))))
 for each in (updates.FOLDER, updates.LISTS):
     os.makedirs(each, exist_ok=True)
@@ -404,14 +426,14 @@ sys.stdout = output`);
     const order = python(`
 answer = []
 class Held:
-    def __enter__(self): answer.append("held")
+    def __enter__(self): answer.append("held"); return self
     def __exit__(self, *_): answer.append("free")
 class Awake:
     def communicate(self): answer.append("may sleep")
 def plan():
     answer.append("compared")
     return {"plan": "p1", "packages": [], "unfinished": False}
-def upgrade(state, unfinished):
+def upgrade(state, unfinished, lists):
     answer.append("installed")
     return 0, ""
 updates.hold_lists, updates.plan, updates.upgrade, updates.versions = Held, plan, upgrade, lambda names: {}
@@ -447,11 +469,54 @@ answer.append(taken())`);
     const began = Date.now();
     const [code, output] = python(`
 updates.ENVIRONMENT["PATH"] = os.path.join(folder, "bin")
-answer = updates.upgrade({"state": "running"}, True)`);
+answer = updates.upgrade({"state": "running"}, True, updates.hold_lists())`);
     assert.ok(Date.now() - began < 10_000);
     assert.deepEqual([code, output], [100, "configured\nunpacked\nE: no\n"]);
     const [configured, upgraded] = readFileSync(said, "utf8").trim().split("\n");
     assert.match(configured, /^dpkg .*--configure -a$/);
     assert.match(upgraded, /^apt-get .*--fix-broken --no-remove --with-new-pkgs upgrade$/);
+  });
+
+  // The script of a package fetches lists while it is set up. Kept from that it failed, and the package stayed unfinished.
+  it("lets others fetch lists once apt has read them, which is when it says how far it is", () => {
+    mkdirSync(join(folder, "bin"));
+    writeFileSync(join(folder, "bin", "apt-get"), `#!/usr/bin/python3
+import fcntl, os, sys, time
+def free():
+    with open(${JSON.stringify(join(folder, "lists", "lock"))}, "a") as file:
+        try:
+            fcntl.lockf(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+before = free()
+status = next(int(each.split("=")[1]) for each in sys.argv if each.startswith("-oAPT::Status-Fd="))
+os.write(status, b"pmstatus:dpkg-exec:0:Running dpkg\\n")
+until = time.monotonic() + 5
+while not free() and time.monotonic() < until:
+    time.sleep(0.01)
+print(before, free())
+`, { mode: 0o755 });
+    const answer = python(`
+updates.ENVIRONMENT["PATH"] = os.path.join(folder, "bin")
+answer = updates.upgrade({"state": "running"}, False, updates.hold_lists())`);
+    assert.deepEqual(answer, [0, "False True\n"]);
+  });
+
+  it("tells of a failure only what belongs to it, and not what a package of the one before goes on printing", () => {
+    mkdirSync(join(folder, "bin"));
+    const program = join(folder, "bin", "apt-get");
+    const go = join(folder, "go");
+    // apt's own pipe, one of 3 to 9, is not for what a package starts.
+    writeFileSync(program, `#!/bin/sh\necho first\n(while [ ! -e ${go} ]; do /bin/sleep 0.05; done; echo "E: from before"; /bin/touch ${go}ne) ${[3, 4, 5, 6, 7, 8, 9].map((each) => `${each}>&-`).join(" ")} &\n`, { mode: 0o755 });
+    const [first, second] = python(`
+updates.ENVIRONMENT["PATH"] = os.path.join(folder, "bin")
+def installs():
+    return updates.upgrade({"state": "running"}, False, updates.hold_lists())
+answer = [installs()]
+with open(${JSON.stringify(program)}, "w") as file:
+    file.write("#!/bin/sh\\n/bin/touch ${go}\\nwhile [ ! -e ${go}ne ]; do /bin/sleep 0.05; done\\necho second\\nexit 1\\n")
+answer.append(installs())`);
+    assert.deepEqual([first, second], [[0, "first\n"], [1, "second\n"]]);
   });
 });

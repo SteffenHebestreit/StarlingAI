@@ -23,9 +23,12 @@ from datetime import datetime, timezone
 
 FOLDER = "/var/lib/starlingai-desktop"
 STATE = f"{FOLDER}/updates.json"
+LOG = f"{FOLDER}/updates.log"
 ALLOWED = f"{FOLDER}/updates-allowed"
 UNIT = "starlingai-updates"
 
+#: apt, the software centre and the system's own updates hold it while they install.
+INSTALLING = "/var/lib/dpkg/lock-frontend"
 LISTS = "/var/lib/apt/lists"
 #: Written whenever they were all fetched. The folder of the lists changes with a fetch that failed, too.
 FETCHED = f"{FOLDER}/lists-fetched"
@@ -142,12 +145,23 @@ def snapshot():
     return next((name for name, needs in SNAPSHOTS.items() if name in hooks and os.path.exists(needs)), None)
 
 
+def installs_now():
+    """Whether another program installs something, asked without root: what there is to install changes with every moment then, and
+    what it is at looks like something that was cut off. Only root may open the lock, but everybody sees who holds which."""
+    number = os.stat(INSTALLING).st_ino if os.path.exists(INSTALLING) else None
+    with open("/proc/locks", encoding="utf-8") as file:
+        # "3: POSIX  ADVISORY  WRITE 4711 08:30:1051 0 EOF", and with "->" before it whoever waits for that one.
+        return any(line.split()[-3].endswith(f":{number}") for line in file)
+
+
 def fetched_at(*stamps):
     """When the lists were last fetched; 0 when nobody knows."""
     return max([os.stat(each).st_mtime for each in stamps if os.path.exists(each)], default=0)
 
 
 def look():
+    if installs_now():
+        raise Refused("busy")
     found = plan()
     download = download_bytes() if found["packages"] else 0
     lists_at = fetched_at(FETCHED, FETCHED_BY_SYSTEM)
@@ -228,8 +242,7 @@ def runs():
 
 
 def another_installs():
-    """The lock that apt, the software centre and the system's own updates hold while they install."""
-    with open("/var/lib/dpkg/lock-frontend", "a", encoding="utf-8") as file:
+    with open(INSTALLING, "a", encoding="utf-8") as file:
         try:
             fcntl.lockf(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -243,7 +256,7 @@ def for_root(path, flags):
 
 
 def hold_lists():
-    """For as long as this is held nobody fetches others. apt reads them once more when it installs, and until then it can wait
+    """For as long as this is open nobody fetches others. apt reads them once more when it installs, and until then it can wait
     for another program: with other lists it would install something else than what was approved."""
     file = open(f"{LISTS}/lock", "a", encoding="utf-8", opener=for_root)
     for _ in range(120):
@@ -313,10 +326,12 @@ def versions(names):
     return {name.removesuffix(f":{native}"): version for state, name, version in known if state[1] == "i"}
 
 
-def follow(status, state):
-    """Writes down how far apt is, once a second at most."""
+def follow(status, state, lists):
+    """Writes down how far apt is, once a second at most. When it says its first word it has read the lists, and whoever wants to
+    fetch others may: some packages do while they are set up."""
     written = 0.0
     for line in status:
+        lists.close()
         kind, _, rest = line.partition(":")
         what, _, rest = rest.partition(":")
         percent = re.match(r"[\d.]+", rest)
@@ -326,12 +341,15 @@ def follow(status, state):
         write({**state, "step": "download" if kind == "dlstatus" else "install", "percent": round(float(percent.group())), **({"package": what} if kind == "pmstatus" else {})})
 
 
-def upgrade(state, unfinished):
+def upgrade(state, unfinished, lists):
     """Exit code and output. Its own words on how far it is come through a pipe beside the output."""
     reads, writes = os.pipe()
     options = [f"-oDpkg::Options::={option}" for option in KEEP_SETTINGS]
-    # The output goes into a file: a pipe would be held open by whatever a package leaves running.
-    with open(f"{FOLDER}/updates.log", "w+", encoding="utf-8", errors="replace", opener=for_root) as log:
+    # The output goes into a file: a pipe would be held open by whatever a package leaves running. That one goes on writing into
+    # the file it has, so each time it is a new one.
+    if os.path.exists(LOG):
+        os.remove(LOG)
+    with open(LOG, "w+", encoding="utf-8", errors="replace", opener=for_root) as log:
         if unfinished:
             subprocess.run(["dpkg", *KEEP_SETTINGS, "--configure", "-a"], env=ENVIRONMENT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         with subprocess.Popen(
@@ -339,7 +357,7 @@ def upgrade(state, unfinished):
                 env=ENVIRONMENT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, pass_fds=[writes]) as child:
             os.close(writes)
             with os.fdopen(reads, encoding="utf-8", errors="replace") as status:
-                follow(status, state)
+                follow(status, state, lists)
         log.seek(0)
         return child.returncode, log.read()
 
@@ -353,12 +371,12 @@ def run(wanted):
     try:
         # For as long as it holds the pipe the computer neither sleeps nor, unless somebody insists, shuts down.
         awake = subprocess.Popen(["systemd-inhibit", "--what=shutdown:sleep", "--mode=block", "--who=StarlingAI", "--why=Updates are being installed", "cat"], stdin=subprocess.PIPE)
-        with hold_lists():
+        with hold_lists() as lists:
             found = plan()
             if found["plan"] != wanted:
                 end["error"] = "changed"
                 return
-            code, output = upgrade(state, found["unfinished"])
+            code, output = upgrade(state, found["unfinished"], lists)
         have = versions([each["name"] for each in found["packages"]])
         failed = [each["name"] for each in found["packages"] if have.get(each["name"]) != each["to"]]
         end = {

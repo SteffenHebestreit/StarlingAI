@@ -164,7 +164,7 @@ export class LinuxUpdates extends Following {
     }
     switch (answer.error) {
       case "running": throw new Error("Updates are being installed there already.");
-      case "busy": throw new Error("Another program is installing something there right now, the system's own updates for example. Nothing was started. Try again in a few minutes.");
+      case "busy": throw new Error("Another program is installing something there right now, the system's own updates for example. Until it is through, updates can neither be looked for there nor installed. Try again in a few minutes.");
       case "space": throw new Error(`There is too little room for it on that computer: ${size(answer.neededBytes)} are needed for ${answer.path}, ${size(answer.freeBytes)} are free. Nothing was installed.`);
       case "broken": throw new Error(`The packages on that computer have to be put in order first, which the person does there. It says:\n${answer.detail}`);
       case "not_started": throw new Error(`The installation did not begin. The system there says:\n${answer.detail}`);
