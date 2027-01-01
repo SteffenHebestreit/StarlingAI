@@ -684,6 +684,17 @@ describe("what the main assistant is told", () => {
     expect(linkedComputersGuidance(chat(ALICE, "chat-a"), ["computer_use_agent", "researcher"])).toBe(told);
   });
 
+  it("says where updates can only be looked for: asked whether it can install them there, it said yes", () => {
+    const ctx = chat(ALICE, "chat-a");
+    const apps = ["ask", "unasked", "off", "unsupported", undefined].map((updates, n) => new TestApp(link(ALICE, `pc${n}`, "linux"), {}, { abilities: { screen: true, input: true, commands: true, updates } }));
+    const rule = "Updates are installed only where the user wants that, not where they ask about them.";
+    expect(linkedComputersGuidance(ctx)).toContain(`${rule} Updates and a restart are only begun there,`);
+    for (const name of ["werkstatt", "lager"]) apps.push(new TestApp(link(ALICE, name, "linux"), { updates: "look" }));
+    expect(linkedComputersGuidance(ctx)).toContain(`${rule} On 'werkstatt', 'lager' you cannot install any, neither of the system nor of a program: you can only look which there are, because the StarlingAI app there was not installed from its .deb package. Asked for it or whether you can, say so. The user installs them there, with the system's own program, and no message comes about that. Updates and a restart are only begun there,`);
+    for (const app of apps) app.close();
+    expect(linkedComputersGuidance(ctx)).toContain(`${rule} Updates and a restart are only begun there,`);
+  });
+
   it("finds a computer in a task as words of their own, in any script, and only the caller's", () => {
     for (const name of ["nas", "server", "DESKTOP-7K2QF1", "Annas Laptop", "Бюро"]) link(ALICE, name);
     link(BOB, "lager");

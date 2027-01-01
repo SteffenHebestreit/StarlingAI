@@ -135,6 +135,8 @@ function whatThereIs(computer: LinkedComputer, found: SystemUpdates, last: Updat
   // for everything below them, 21 of 24 who looked because the user wanted the Windows updates had the programs renewed as well (2027-01-01).
   const both = packages.length > 0 && ofWindows.length > 0;
   return [
+    // At the top: as the last line it was mostly left out of what the agent reported, and 10 of 10 answers offered to install them (2027-01-01).
+    updateMode(computer) === "look" && !isEmpty(found) ? `Only the user can install updates on '${name}', at that computer, with the system's own program: the StarlingAI app there was not installed from its .deb package and can only look for them. Say so.` : "",
     both ? `Updates for '${name}' (${system}), of two kinds.` : packages.length > 0 || found.unfinished
       ? `Updates for '${name}' (${system}): ${[
         counted(computer, packages.length),
@@ -154,7 +156,7 @@ function whatThereIs(computer: LinkedComputer, found: SystemUpdates, last: Updat
     // Whole as it was, two of eight looked again by a command whether it wants a restart (2026-12-31).
     "All of this was read there just now, the restart as well: no command has to look again.",
     isEmpty(found) ? "" : tooSmall ? tooLittleRoom(tooSmall)
-      : updateMode(computer) === "look" ? "The app there can only look for them. The user installs them there, with the system's own program."
+      : updateMode(computer) === "look" ? ""
       : !windows ? `${install("everything")} installs them all.`
       : packages.length === 0 ? `${install("Windows")} ${page}.`
       : ofWindows.length === 0 ? `${install("programs")} installs them, or only some of them by their names.`

@@ -272,10 +272,13 @@ describe("computer_updates_check", () => {
   });
 
   it("only looks where the app there cannot install them", async () => {
-    werkstatt({ updates: "look" });
+    const { app } = werkstatt({ updates: "look" });
     const { output } = await call("computer_updates_check");
-    expect(output).toMatch(/The app there can only look for them/);
+    // The last line of it was mostly left out of what the agent reported.
+    expect(output).toMatch(/^Only the user can install updates on 'werkstatt', at that computer, with the system's own program: the StarlingAI app there was not installed from its \.deb package and can only look for them\. Say so\.\nUpdates for 'werkstatt'/);
     expect(output).not.toMatch(/computer_updates_install/);
+    app.answers["updates.check"] = () => ({ found: NOTHING });
+    expect((await call("computer_updates_check")).output).not.toMatch(/can install updates|can only look/);
   });
 
   it.each([

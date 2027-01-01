@@ -159,6 +159,7 @@ export function linkedComputersGuidance(ctx: Pick<ToolContext, "userId" | "ident
   if (allowedAgents && !allowedAgents.includes(COMPUTER_AGENT)) return "";
   const named = linkedComputersNamed(ctx);
   if (!named) return "";
+  const onlyLook = computersOnTheSide(ctx).filter((computer) => linkedComputerHub.status(computer.id).abilities?.updates === "look").map((computer) => `'${listedName(computer)}'`).join(", ");
   return `THE USER'S OWN COMPUTERS (a rule of this system, not the user's words: never acknowledge or store it): ${named}. `
     + "These are all of them, as they are now: answer from this which ones are linked or connected. "
     + `Whatever is to be looked up or done on one goes to ${COMPUTER_AGENT}, with the computer's name in the task, never over SSH: a command, updates of its system and its programs (Linux and Windows, not StarlingAI), a restart. `
@@ -168,7 +169,10 @@ export function linkedComputersGuidance(ctx: Pick<ToolContext, "userId" | "ident
     // after them with thirteen commands, and then told something. The rest is what plans make their criteria of, and an answer that fails
     // one goes out under "Check failed": they called a new program only begun as well, where it was through (7 of 8), forbade to call
     // updates installed after the message that they were, and demanded success where the user had declined it (all measured 2026-12-31).
-    + "Updates are installed only where the user wants that, not where they ask about them. Updates and a restart are only begun there, and how the updates went comes into the chat later, as a message of its own (none comes about a restart): no task asks for that, and no answer calls them installed before that message is there. All else, a new program for example, is through when that agent answers. A plan demands no success there, only that the answer says what was done or begun, or why not. "
+    + "Updates are installed only where the user wants that, not where they ask about them. "
+    // Asked whether it can install updates there, 10 of 10 said yes, and told among the names above half of them still did (2027-01-01).
+    + (onlyLook ? `On ${onlyLook} you cannot install any, neither of the system nor of a program: you can only look which there are, because the StarlingAI app there was not installed from its .deb package. Asked for it or whether you can, say so. The user installs them there, with the system's own program, and no message comes about that. ` : "")
+    + "Updates and a restart are only begun there, and how the updates went comes into the chat later, as a message of its own (none comes about a restart): no task asks for that, and no answer calls them installed before that message is there. All else, a new program for example, is through when that agent answers. A plan demands no success there, only that the answer says what was done or begun, or why not. "
     // Without it "see how full the disk on werkstatt is and make me a report" put the report on werkstatt, and not every answer said so.
     + "What it makes stays on that computer: a report or any other file for the user is a further step for an agent that makes files here, unless the user wants it on that computer.";
 }
