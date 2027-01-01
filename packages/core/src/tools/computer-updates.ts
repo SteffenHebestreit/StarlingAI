@@ -350,7 +350,7 @@ registerTool({
       return failedOn(computer, error);
     }
   },
-  personDecides: (args, ctx) => !isAllowed(args, ctx),
+  personDecides: () => true,
   approvedAlready: isAllowed,
   approvalView: async (args, ctx) => {
     const computer = linkedComputerNamed(args["computer"], ctx);

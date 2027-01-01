@@ -161,6 +161,18 @@ describe("a session on a linked computer", () => {
     expect(asked()).toEqual(["computer_session_start"]);
   });
 
+  // A scene can have single steps asked about.
+  it("leaves it to the person as well when a step in it is asked about all the same", async () => {
+    const app = new TestApp(link(ALICE, "Office PC"));
+    const { sessionId } = await open(chat(ALICE, "chat-a"));
+    const yes = vi.fn<ApprovalCallback>(async () => true);
+    const step = { ...chat(ALICE, "chat-a", yes), humanInLoopSteps: ["computer_click"] };
+    expect(await click(step, sessionId)).toMatchObject({ success: false, error: expect.stringMatching(/requires human approval by the person who asked/) });
+    expect(yes).toHaveBeenCalledOnce();
+    expect(app.methods()).toEqual(["session.start"]);
+    expect((await click({ ...step, approvalCallback: person }, sessionId)).success).toBe(true);
+  });
+
   it("is not an admin's who writes in the person's chat", async () => {
     const app = new TestApp(link(ALICE, "Office PC"));
     const ctx = chat(ALICE, "chat-a");

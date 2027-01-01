@@ -579,6 +579,16 @@ describe("computer_updates_install", () => {
       expect(asked(app, "updates.install")).toEqual([]);
     });
 
+    // An admin may answer for the chat: the page credits only the yes of who sent the message.
+    it.each(["ask", "unasked"] as const)("takes nobody else's yes for a card that is shown (%s)", async (updates) => {
+      const { app } = werkstatt({ updates });
+      consent.asks = true;
+      const other = vi.fn<ApprovalCallback>(async (_tool, _args, request) => { expect(request?.creditsSender).toBeDefined(); return true; });
+      expect(await call("computer_updates_install", chat(ALICE, { approvalCallback: other }))).toMatchObject({ success: false, error: expect.stringMatching(/by the person who asked, on the approval card in their own chat/) });
+      expect(other).toHaveBeenCalledOnce();
+      expect(asked(app, "updates.install")).toEqual([]);
+    });
+
     it("asks them after all when somebody else has written into the turn", async () => {
       werkstatt({ updates: "unasked" });
       turnSteeringManager.armTurn("chat-a", "turn-1");

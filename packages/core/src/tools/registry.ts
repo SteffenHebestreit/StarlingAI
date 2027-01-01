@@ -58,12 +58,13 @@ export interface ToolHandler {
    * This call is answered by the person who sent the message, on the card in their chat, under --auto too.
    * Nobody else's yes counts: not an approval channel's, whose link anybody may hold, and not an admin's who
    * may answer for the chat. For what reaches somebody's own computer (tools/computer-use.ts).
+   * With `approvedAlready` no card is shown for it. One that is shown all the same is still theirs alone.
    */
   personDecides?: (args: Record<string, unknown>, context: ToolContext) => boolean;
   /**
-   * A person has already said yes to what this call is a part of, so the tool's tier does not ask once
-   * more: a click in a session on a linked computer they allowed. What a scene or an effect contract asks
-   * for is still asked.
+   * A person has already said yes to what this call is a part of, so neither the tool's tier nor
+   * `personDecides` asks once more: a click in a session on a linked computer they allowed. What a scene,
+   * an effect contract or the consent check asks for is still asked.
    */
   approvedAlready?: (args: Record<string, unknown>, context: ToolContext) => boolean;
   /**
@@ -1361,8 +1362,9 @@ export async function executeTool(
   }
 
   const senderDecides = handler.personDecides?.(args, context) ?? false;
-  const sceneRequiresApproval = (context.humanInLoopSteps?.includes(name) ?? false) || senderDecides;
-  const tierRequiresApproval = (callAsksForApproval(def, args) && !(handler.approvedAlready?.(args, context) ?? false)) || sceneRequiresApproval;
+  const approvedAlready = handler.approvedAlready?.(args, context) ?? false;
+  const sceneRequiresApproval = (context.humanInLoopSteps?.includes(name) ?? false) || (senderDecides && !approvedAlready);
+  const tierRequiresApproval = (callAsksForApproval(def, args) && !approvedAlready) || sceneRequiresApproval;
   if (effectDemandsApproval && effectContractsMode === "shadow" && !tierRequiresApproval) {
     const wouldBlockTarget = safeEffectTarget(handler.effect!, args);
     logAudit("effect_approval_would_block", {

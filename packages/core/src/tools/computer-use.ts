@@ -250,17 +250,15 @@ const linkedStepView = async (args: Record<string, unknown>, ctx: ToolContext): 
   return computer ? { computer } : undefined;
 };
 
-/** Mouse and keyboard on a linked computer: covered by the person's yes to the session (approvedAlready).
- *  Without one, or when it ran out, a person answers for the step itself, under --auto too. */
+/** What is done on a linked computer its person answers for, under --auto too (personDecides). The clipboard and stored
+ *  passwords are asked about every time. */
+const onLinkedComputer = (args: Record<string, unknown>, ctx: ToolContext): boolean => decide(args, ctx) !== undefined;
+
+/** Mouse and keyboard there: covered by the person's yes to the session, until it runs out (approvedAlready). */
 const linkedInputIsApproved = (args: Record<string, unknown>, ctx: ToolContext): boolean => {
   const session = linkedSessionOf(args, ctx);
   return session !== undefined && computerSessionManager.controlIsApproved(session.id, ctx.sessionId);
 };
-const linkedInputNeedsPerson = (args: Record<string, unknown>, ctx: ToolContext): boolean =>
-  decide(args, ctx) !== undefined && !linkedInputIsApproved(args, ctx);
-
-/** The clipboard and stored passwords of a linked computer are asked about every time. */
-const onLinkedComputer = (args: Record<string, unknown>, ctx: ToolContext): boolean => decide(args, ctx) !== undefined;
 
 function enforcePacing(sessionId: string): void {
   const cuCfg = getComputerUseConfig();
@@ -1005,7 +1003,7 @@ registerTool({
     required: ["x", "y"],
   },
   refuse: refuseStep,
-  personDecides: linkedInputNeedsPerson,
+  personDecides: onLinkedComputer,
   approvalView: linkedStepView,
   approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
@@ -1058,7 +1056,7 @@ registerTool({
     required: ["text"],
   },
   refuse: refuseStep,
-  personDecides: linkedInputNeedsPerson,
+  personDecides: onLinkedComputer,
   approvalView: linkedStepView,
   approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
@@ -1093,7 +1091,7 @@ registerTool({
     required: ["keys"],
   },
   refuse: refuseStep,
-  personDecides: linkedInputNeedsPerson,
+  personDecides: onLinkedComputer,
   approvalView: linkedStepView,
   approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
@@ -1168,7 +1166,7 @@ registerTool({
     required: ["x", "y", "direction"],
   },
   refuse: refuseStep,
-  personDecides: linkedInputNeedsPerson,
+  personDecides: onLinkedComputer,
   approvalView: linkedStepView,
   approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
@@ -1210,7 +1208,7 @@ registerTool({
     required: ["startX", "startY", "endX", "endY"],
   },
   refuse: refuseStep,
-  personDecides: linkedInputNeedsPerson,
+  personDecides: onLinkedComputer,
   approvalView: linkedStepView,
   approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
@@ -1331,7 +1329,7 @@ registerTool({
     required: ["titlePattern"],
   },
   refuse: refuseStep,
-  personDecides: linkedInputNeedsPerson,
+  personDecides: onLinkedComputer,
   approvalView: linkedStepView,
   approvedAlready: linkedInputIsApproved,
   async execute(args, ctx) {
