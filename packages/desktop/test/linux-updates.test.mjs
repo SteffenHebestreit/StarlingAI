@@ -1,11 +1,12 @@
 // @ts-check
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { ChildProcess, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { execute } from "../src/updates/following.mjs";
 import { LinuxUpdates } from "../src/updates/linux.mjs";
 
 const HELPERS = fileURLToPath(new URL("../helpers/updates/", import.meta.url));
@@ -13,7 +14,7 @@ const FOUND = { plan: "p1", packages: [{ name: "libc6", from: "2.39-1", to: "2.3
 
 /** @type {string} */ let folder;
 /** @type {{ program: string, args: string[] }[]} */ let ran;
-/** What the programs answer, by their name. @type {Record<string, { code?: number, stdout?: string, stderr?: string }>} */ let answers;
+/** What the programs answer, by their name, and what they do before. @type {Record<string, { code?: number, stdout?: string, stderr?: string, first?: () => void }>} */ let answers;
 /** @type {boolean} */ let alive;
 /** @type {LinuxUpdates[]} */ let made;
 
@@ -36,7 +37,8 @@ function updates(parts = {}) {
     execute: async (program, args) => {
       ran.push({ program, args });
       const name = program === "pkexec" ? String(args[1]).split(/[\\/]/).at(-1) : String(args[2]);
-      const { code, stdout = "", stderr = "" } = answers[String(name)] ?? { code: 1 };
+      const { code, stdout = "", stderr = "", first } = answers[String(name)] ?? { code: 1 };
+      first?.();
       return { code, stdout, stderr };
     },
     ...parts,
@@ -121,12 +123,37 @@ describe("installing them", () => {
     }
   });
 
-  it("knows one that had begun when the answer was given up", async () => {
-    answers["install"] = { code: undefined };
-    write({ state: "running" });
-    assert.deepEqual(await updates().install("p1", { unasked: false }), { started: true, total: 1 });
-    write({ state: "running", plan: "another" });
-    assert.deepEqual(await updates().install("p1", { unasked: false }), { started: false, password: "late" });
+  // As root it goes on when the app gives it up, and looks then whether anybody still waits.
+  it("that was given up has begun only where a new run says so, a moment later as well", async () => {
+    const [before, now] = ["2026-01-01T00:00:00Z", "2026-01-01T00:10:00Z"];
+    for (const [first, started] of /** @type {const} */ ([
+      [() => {}, false],
+      [() => write({ state: "running", startedAt: now }), true],
+      [() => void setTimeout(write, 1, { state: "running", startedAt: now }), true],
+      [() => write({ state: "failed", startedAt: now, failed: [] }), true],
+      [() => write({ state: "running", startedAt: now, plan: "another" }), false],
+    ])) {
+      for (const [task, unasked] of /** @type {const} */ ([["install", false], ["install-allowed", true]])) {
+        write({ state: "failed", startedAt: before });
+        ran = [];
+        answers[task] = { code: undefined, first };
+        const it = updates({ followMs: 50 });
+        assert.deepEqual(await it.install("p1", { unasked }), started ? { started, total: 1 } : { started, password: "late" }, String(first));
+        assert.deepEqual(tasks(), [task], "and nobody is asked for a password after a stop");
+        it.close();
+      }
+    }
+  });
+
+  it("cannot be ended once it is root, which is not told as something that went wrong", async (test) => {
+    test.mock.method(ChildProcess.prototype, "kill", /** @this {ChildProcess} */ function kill() {
+      this.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM", syscall: "kill" }));
+      return false;
+    });
+    const goesOn = ["-e", "setTimeout(() => {}, 1000)"];
+    assert.equal((await execute(process.execPath, goesOn, { timeoutMs: 50 })).code, undefined);
+    assert.equal((await execute(process.execPath, goesOn, { timeoutMs: 60_000, signal: AbortSignal.timeout(50) })).code, undefined);
+    assert.deepEqual(await execute("/there/is/none", [], { timeoutMs: 60_000 }), { code: -1, stdout: "", stderr: "/there/is/none: ENOENT" });
   });
 
   it("is followed to its end, and one whose program is gone was cut off", async () => {
@@ -188,15 +215,28 @@ describe("the programs that polkit knows", () => {
 });
 
 describe("what apt says", { skip: process.platform !== "linux" }, () => {
-  /** Runs Python with apt's words in place of apt. @param {string} code @param {Record<string, string>} says */
-  const python = (code, says = {}) => JSON.parse(execFileSync("python3", ["-IBc", `
-import json, subprocess, sys
+  /**
+   * Runs the helper's own Python, with everything it keeps in the folder of the test.
+   * @param {string} code its value is what comes back
+   * @param {Record<string, string | { stdout?: string, stderr?: string, returncode?: number }>} [says] apt's words in place of apt, by how the command begins
+   * @param {string} [before] what is defined for it
+   */
+  const python = (code, says, before = "") => JSON.parse(execFileSync("python3", ["-IBc", `
+import json, os, subprocess, sys, time
 sys.path.insert(0, ${JSON.stringify(HELPERS)})
 import updates
-says = json.loads(sys.argv[1])
-updates.call = lambda *command: subprocess.CompletedProcess(command, 0, next((said for start, said in says.items() if " ".join(command).startswith(start)), ""))
-updates.os.listdir = lambda path: []
-print(json.dumps(${code}))`, JSON.stringify(says)], { encoding: "utf8" }));
+folder, says, called = sys.argv[1], json.loads(sys.argv[2]), []
+for name in ("FOLDER", "STATE", "ALLOWED", "LISTS", "FETCHED", "FETCHED_BY_SYSTEM"):
+    setattr(updates, name, os.path.join(folder, os.path.basename(getattr(updates, name))))
+def said(*command):
+    called.append(" ".join(command))
+    answer = next((answer for start, answer in says.items() if called[-1].startswith(start)), "")
+    return subprocess.CompletedProcess(command, **{"returncode": 0, "stdout": "", "stderr": "", **(answer if isinstance(answer, dict) else {"stdout": answer})})
+if says is not None:
+    updates.call = said
+    updates.os.listdir = lambda path: []
+${before}
+print(json.dumps(${code}))`, folder, JSON.stringify(says ?? null)], { encoding: "utf8" }));
 
   it("becomes the list, with what is a security update and what is kept back", () => {
     const simulated = `Reading package lists...
@@ -238,8 +278,144 @@ Inst libblkid1:i386 [2.41-1] (2.41-2 Ubuntu:26.04/resolute-updates [i386]) [util
     assert.equal(python('updates.complaints("one\\ntwo")'), "one\ntwo");
   });
 
+  // dpkg warns at every call of a package somebody once built by hand. Read as an answer, that ended a good installation as a failed one.
+  it("is not mixed with what it warns of beside it", () => {
+    assert.deepEqual(python("[answer.stdout, answer.stderr]", undefined, 'answer = updates.call("sh", "-c", "echo answer; echo warning >&2")'), ["answer\n", "warning\n"]);
+    const warned = { "dpkg --print": "amd64\n", "dpkg-query": { stdout: "ii \tlibc6:amd64\t2.39-2\n", stderr: "dpkg-query: warning: parsing file '/var/lib/dpkg/status' near line 9 package 'probe':\n missing 'Maintainer' field\n" } };
+    assert.deepEqual(python('updates.versions(["libc6"])', warned), { libc6: "2.39-2" });
+    assert.match(python("why()", { "apt-get -s": { returncode: 100, stdout: "Reading package lists...\n", stderr: "E: Unmet dependencies.\n" } }, `
+def why():
+    try:
+        updates.plan()
+    except updates.Refused as refusal:
+        return refusal.answer["detail"]`), /Unmet dependencies/);
+  });
+
   it("holds the sizes of what is to be downloaded", () => {
     const listed = "'http://archive.example.org/a_1.deb' a_1.deb 1000 SHA256:x\n'http://archive.example.org/b_1.deb' b_1.deb 234 SHA256:y\n";
     assert.equal(python("updates.download_bytes()", { "apt-get --print-uris": listed }), 1234);
+  });
+
+  it("while it fetches counts only when no list is missing, and then for five minutes", () => {
+    const missing = { stdout: "Hit:1 http://archive.example.org noble InRelease\nErr:2 http://archive.example.org noble-updates InRelease\n  Connection failed\n", stderr: "W: Failed to fetch http://archive.example.org/dists/noble-updates/InRelease  Connection failed\nW: Some index files failed to download. They have been ignored, or old ones used instead.\n" };
+    const twice = "[updates.refresh(), updates.refresh(), len(called)]";
+    for (const [said, problem] of /** @type {const} */ ([[missing, /Connection failed/], [{ returncode: 100, stderr: "E: Could not get lock /var/lib/apt/lists/lock.\n" }, /Could not get lock/]])) {
+      const [once, again, asked] = python(twice, { "apt-get -q": said });
+      assert.match(once.problem, problem);
+      assert.deepEqual([again, asked], [once, 2], "so it is tried again");
+    }
+    // Many systems have an old key, and hear of it each time for years. And a list can come at the second attempt.
+    const old = { stdout: "Err:1 http://archive.example.org noble InRelease\nGet:1 http://archive.example.org noble InRelease [1 kB]\n", stderr: "W: http://archive.example.org/dists/noble/InRelease: Key is stored in legacy trusted.gpg keyring (/etc/apt/trusted.gpg), see the DEPRECATION section in apt-key(8) for details.\n" };
+    assert.deepEqual(python(twice, { "apt-get -q": old }), [{}, {}, 1]);
+  });
+
+  it("is no news where the lists are old, which is said", () => {
+    const said = (/** @type {string} */ since) => python("updates.look()", {}, since).problem;
+    const at = (/** @type {string} */ stamp, /** @type {number} */ days) => `
+open(updates.${stamp}, "w").close()
+os.utime(updates.${stamp}, (time.time() - ${days} * 86400,) * 2)`;
+    assert.match(said(""), /^Nobody knows when/);
+    assert.match(said(at("FETCHED_BY_SYSTEM", 20)), /last fetched its lists of packages \d{4}-\d\d-\d\dT/);
+    assert.equal(said(at("FETCHED_BY_SYSTEM", 1)), undefined);
+    assert.equal(said(at("FETCHED_BY_SYSTEM", 20) + at("FETCHED", 0)), undefined);
+  });
+});
+
+describe("the installation as root", { skip: process.platform !== "linux" }, () => {
+  /** @param {string} program what the helper's functions are tried with, and `answer`, which comes back */
+  const python = (program) => JSON.parse(execFileSync("python3", ["-IBc", `
+import json, os, subprocess, sys, time
+sys.path.insert(0, ${JSON.stringify(HELPERS)})
+import updates
+folder = sys.argv[1]
+for name in ("FOLDER", "STATE", "LISTS"):
+    setattr(updates, name, os.path.join(folder, os.path.basename(getattr(updates, name))))
+for each in (updates.FOLDER, updates.LISTS):
+    os.makedirs(each, exist_ok=True)
+output = sys.stdout
+${program}
+print(json.dumps(answer), file=output)`, folder], { encoding: "utf8" }));
+
+  it("begins only while the app waits for its answer: after a stop, or the app's end, nobody does", () => {
+    const tried = (/** @type {boolean} */ gone) => python(`
+begun = []
+def call(*command):
+    begun.append([each for each in command if each.startswith("--unit=")])
+    updates.write({"state": "running", "pid": 1})
+    return subprocess.CompletedProcess(command, 0, "", "")
+updates.call = call
+updates.another_installs = lambda: False
+updates.plan = lambda: {"plan": "p1", "packages": []}
+updates.space = lambda packages, download: None
+updates.download_bytes = lambda: 0
+reads, writes = os.pipe()
+sys.stdout = os.fdopen(writes, "w")
+${gone ? "os.close(reads)" : ""}
+try:
+    said = updates.install("p1")
+except updates.Refused as refusal:
+    said = refusal.answer
+answer = [said, begun, os.path.exists(updates.STATE)]
+sys.stdout = output`);
+    assert.deepEqual(tried(true), [{ error: "stopped" }, [], false]);
+    const [said, [[unit]], written] = tried(false);
+    assert.deepEqual([said, written], [{ started: true, total: 0 }, true]);
+    // What a package leaves running keeps the name of its installation.
+    assert.match(unit, /^--unit=starlingai-updates-\d+$/);
+  });
+
+  it("compares what was approved, and installs it, while nobody can fetch other lists", () => {
+    const order = python(`
+answer = []
+class Held:
+    def __enter__(self): answer.append("held")
+    def __exit__(self, *_): answer.append("free")
+class Awake:
+    def communicate(self): answer.append("may sleep")
+def plan():
+    answer.append("compared")
+    return {"plan": "p1", "packages": [], "unfinished": False}
+def upgrade(state, unfinished):
+    answer.append("installed")
+    return 0, ""
+updates.hold_lists, updates.plan, updates.upgrade, updates.versions = Held, plan, upgrade, lambda names: {}
+updates.subprocess = type("Subprocess", (), {"Popen": lambda *_, **__: Awake(), "PIPE": None})
+updates.write({"state": "running", "plan": "p1", "startedAt": "2026-01-01T00:00:00Z", "total": 0})
+updates.run("p1")
+answer.append(updates.last()["state"])`);
+    assert.deepEqual(order, ["held", "compared", "installed", "free", "may sleep", "done"]);
+  });
+
+  it("waits for whoever fetches lists right now, and holds them then", () => {
+    // A lock is a process's own, so another one asks for it.
+    const answer = python(`
+asks = "import fcntl, sys; file = open(sys.argv[1], 'a'); fcntl.lockf(file, fcntl.LOCK_EX | fcntl.LOCK_NB)"
+lock = os.path.join(updates.LISTS, "lock")
+taken = lambda: subprocess.run([sys.executable, "-c", asks, lock], stderr=subprocess.DEVNULL).returncode != 0
+other = subprocess.Popen([sys.executable, "-c", asks + "; print('mine', flush=True); sys.stdin.read()", lock], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+other.stdout.readline()
+waited = []
+updates.time = type("Time", (), {"sleep": lambda seconds: (waited.append(seconds), other.communicate())})
+answer = [taken()]
+with updates.hold_lists():
+    answer += [len(waited), taken()]
+answer.append(taken())`);
+    assert.deepEqual(answer, [true, 1, true, false]);
+  });
+
+  it("finishes first what was cut off, waits for nothing that a package leaves running, and takes nothing away", () => {
+    mkdirSync(join(folder, "bin"));
+    const said = join(folder, "said");
+    writeFileSync(join(folder, "bin", "dpkg"), `#!/bin/sh\necho "dpkg $*" >> ${said}\n/bin/sleep 20 &\necho configured\n`, { mode: 0o755 });
+    writeFileSync(join(folder, "bin", "apt-get"), `#!/bin/sh\necho "apt-get $*" >> ${said}\necho unpacked\necho "E: no" >&2\nexit 100\n`, { mode: 0o755 });
+    const began = Date.now();
+    const [code, output] = python(`
+updates.ENVIRONMENT["PATH"] = os.path.join(folder, "bin")
+answer = updates.upgrade({"state": "running"}, True)`);
+    assert.ok(Date.now() - began < 10_000);
+    assert.deepEqual([code, output], [100, "configured\nunpacked\nE: no\n"]);
+    const [configured, upgraded] = readFileSync(said, "utf8").trim().split("\n");
+    assert.match(configured, /^dpkg .*--configure -a$/);
+    assert.match(upgraded, /^apt-get .*--fix-broken --no-remove --with-new-pkgs upgrade$/);
   });
 });

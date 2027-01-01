@@ -44,7 +44,8 @@ import { environment } from "../commands.mjs";
  * @typedef {{ started: true, total: number } | { started: false, changed: true } | { started: false, password: "closed" | "refused" | "late" }} Begun
  *   password: why the person here did not allow it
  *
- * @typedef {{ code: number | undefined, stdout: string, stderr: string }} Ended code: undefined when its time was up, or it was stopped
+ * @typedef {{ code: number | undefined, stdout: string, stderr: string }} Ended code: undefined when its time was up, or it was stopped.
+ *   One that has become root cannot be ended from here. It goes on then, and nobody hears its answer
  * @typedef {(program: string, args: string[], options: { signal?: AbortSignal, timeoutMs: number, given?: string }) => Promise<Ended>} Execute
  *   given: what the program reads from its input
  */
@@ -54,8 +55,8 @@ const FOLLOW_MS = 2_000;
 /** Never rejects. @type {Execute} */
 export const execute = (program, args, { signal, timeoutMs, given = "" }) => new Promise((resolve) => {
   const child = execFile(program, args, { signal, timeout: timeoutMs, maxBuffer: 20_000_000, windowsHide: true, env: environment(process.env) }, (error, stdout, stderr) => {
-    const { code, killed } = /** @type {{ code?: unknown, killed?: boolean }} */ (error ?? { code: 0 });
-    if (killed || signal?.aborted) resolve({ code: undefined, stdout, stderr });
+    const { code, killed, syscall } = /** @type {{ code?: unknown, killed?: boolean, syscall?: string }} */ (error ?? { code: 0 });
+    if (killed || signal?.aborted || syscall === "kill") resolve({ code: undefined, stdout, stderr });
     // Not even begun: the program is not there, for example.
     else resolve(typeof code === "number" ? { code, stdout, stderr } : { code: -1, stdout, stderr: `${program}: ${code}` });
   });

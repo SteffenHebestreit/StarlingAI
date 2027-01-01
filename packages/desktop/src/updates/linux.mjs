@@ -10,6 +10,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { execute, Following } from "./following.mjs";
 
 /**
@@ -117,12 +118,15 @@ export class LinuxUpdates extends Following {
    */
   async install(plan, { unasked, only, signal }) {
     if (only) throw new Error("On that computer the updates belong together: all of them are installed, or none.");
+    const before = this.last?.startedAt;
+    const itsRun = () => (this.last?.plan === plan && this.last.startedAt !== before ? this.last : undefined);
     let ended = unasked ? await this.#asRoot("install-allowed", [plan], LOOK_MS, signal) : undefined;
     // Not allowed any more, or not by whoever works from afar: then the password decides.
     if (!ended || ended.code === NOT_ALLOWED || /"not_allowed"/.test(ended.stdout)) ended = await this.#asRoot("install", [plan], PASSWORD_MS, signal);
-    // Stopped in the moment in which it had already begun.
-    const { last } = this;
-    const begun = ended.code === undefined && last?.state === "running" && last.plan === plan ? last : undefined;
+    // Stopped after the password was typed it still comes to its end, where it looks whether anybody waits for it. It can have
+    // begun the moment before.
+    if (ended.code === undefined && !itsRun()) await sleep(this.followMs);
+    const begun = ended.code === undefined ? itsRun() : undefined;
     const password = begun ? undefined : ended.code === undefined ? "late" : ended.code === CLOSED ? "closed" : ended.code === NOT_ALLOWED ? "refused" : undefined;
     if (password) return { started: false, password };
     const answer = begun ?? this.#answer(ended, "install updates");

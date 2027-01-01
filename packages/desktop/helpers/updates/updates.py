@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -25,8 +26,14 @@ ALLOWED = f"{FOLDER}/updates-allowed"
 UNIT = "starlingai-updates"
 
 LISTS = "/var/lib/apt/lists"
+#: Written whenever they were all fetched. The folder of the lists changes with a fetch that failed, too.
+FETCHED = f"{FOLDER}/lists-fetched"
+#: What Ubuntu writes itself, already when it could fetch some of them.
+FETCHED_BY_SYSTEM = "/var/lib/apt/periodic/update-success-stamp"
 #: Lists that were fetched so lately are not fetched again.
 FRESH_SECONDS = 5 * 60
+#: The system fetches them every day. Older ones do not say what there is.
+OLD_SECONDS = 3 * 24 * 60 * 60
 ENVIRONMENT = {
     "PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LC_ALL": "C.UTF-8",
     "DEBIAN_FRONTEND": "noninteractive", "APT_LISTCHANGES_FRONTEND": "none", "UCF_FORCE_CONFFOLD": "1",
@@ -35,8 +42,9 @@ ENVIRONMENT = {
 }
 #: A file of settings that somebody has changed here stays as it is.
 KEEP_SETTINGS = ["--force-confdef", "--force-confold"]
-#: Never takes a package away: what would need that is kept back.
-UPGRADE = ["--with-new-pkgs", "upgrade"]
+#: Never takes a package away: what would need that is kept back. What an installation that was cut off left without what it
+#: needs gets that first.
+UPGRADE = ["--fix-broken", "--no-remove", "--with-new-pkgs", "upgrade"]
 INSTALLS = re.compile(r"^Inst (\S+)(?: \[([^\]]*)\])? \((\S+) ([^)\[]*)")
 WAITING = ("The following packages have been kept back:", "The following upgrades have been deferred due to phasing:")
 #: What makes a snapshot before every installation where it is set up, and what it needs for that.
@@ -55,7 +63,8 @@ class Refused(Exception):
 
 
 def call(*command):
-    return subprocess.run(command, env=ENVIRONMENT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    """What it answers and what it complains of apart: dpkg warns of packages nobody asked about."""
+    return subprocess.run(command, env=ENVIRONMENT, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
 
 
 def complaints(output, most=16):
@@ -75,7 +84,7 @@ def now():
 def plan():
     simulated = call("apt-get", "-s", *UPGRADE)
     if simulated.returncode != 0:
-        raise Refused("broken", detail=complaints(simulated.stdout))
+        raise Refused("broken", detail=complaints(simulated.stdout + simulated.stderr))
     packages, waiting, listed = [], [], False
     for line in simulated.stdout.splitlines():
         found = INSTALLS.match(line)
@@ -132,30 +141,36 @@ def snapshot():
     return next((name for name, needs in SNAPSHOTS.items() if name in hooks and os.path.exists(needs)), None)
 
 
-def lists_age():
-    """Every fetch passes through this folder, also one that brings nothing new."""
-    try:
-        return time.time() - os.stat(f"{LISTS}/partial").st_mtime
-    except OSError:
-        return float("inf")
+def fetched_at(*stamps):
+    """When the lists were last fetched; 0 when nobody knows."""
+    return max([os.stat(each).st_mtime for each in stamps if os.path.exists(each)], default=0)
 
 
 def look():
     found = plan()
     download = download_bytes() if found["packages"] else 0
-    age = lists_age()
+    lists_at = fetched_at(FETCHED, FETCHED_BY_SYSTEM)
+    told = datetime.fromtimestamp(lists_at, timezone.utc).isoformat(timespec="seconds")
     return {
         **found, "downloadBytes": download, "tooSmall": space(found["packages"], download), "restart": restart(), "snapshot": snapshot(),
-        **({"listsAt": datetime.fromtimestamp(time.time() - age, timezone.utc).isoformat(timespec="seconds")} if age != float("inf") else {}),
+        **({"listsAt": told} if lists_at else {}),
+        **({"problem": f"The system there last fetched its lists of packages {told}." if lists_at else "Nobody knows when the system there last fetched its lists of packages."}
+           if time.time() - lists_at > OLD_SECONDS else {}),
     }
 
 
 def refresh():
-    if lists_age() < FRESH_SECONDS:
+    if 0 <= time.time() - fetched_at(FETCHED) < FRESH_SECONDS:
         return {}
     fetched = call("apt-get", "-q", "-o", "DPkg::Lock::Timeout=60", "update")
-    troubled = fetched.returncode != 0 or re.search(r"^W: ", fetched.stdout, re.M)
-    return {"problem": complaints(fetched.stdout)} if troubled else {}
+    said = fetched.stdout + fetched.stderr
+    # What it says when a list is missing. It warns of other things too: of an old key, for years on many systems.
+    if fetched.returncode != 0 or "Some index files failed to download" in said:
+        return {"problem": complaints(said)}
+    os.makedirs(FOLDER, exist_ok=True)
+    with open(FETCHED, "w", encoding="utf-8") as file:
+        file.write(f"{now()}\n")
+    return {}
 
 
 # Who may install without the password.
@@ -222,6 +237,27 @@ def for_root(path, flags):
     return os.open(path, flags, 0o600)
 
 
+def hold_lists():
+    """For as long as this is held nobody fetches others. apt reads them once more when it installs, and until then it can wait
+    for another program: with other lists it would install something else than what was approved."""
+    file = open(f"{LISTS}/lock", "a", encoding="utf-8", opener=for_root)
+    for _ in range(120):
+        try:
+            fcntl.lockf(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return file
+        except OSError:
+            time.sleep(1)
+    raise Refused("busy", detail="Another program was fetching the lists of packages all the time.")
+
+
+def somebody_waits():
+    """Whether the app does, for the answer. Once the password is typed it cannot end this any more: when somebody says stop, or
+    when it ends itself, it only goes away."""
+    output = select.poll()
+    output.register(sys.stdout, 0)
+    return not output.poll(0)
+
+
 def install(wanted):
     """Starts it, if it is still what was approved. It takes minutes, and nobody waits for it here."""
     os.makedirs(FOLDER, exist_ok=True)
@@ -238,9 +274,12 @@ def install(wanted):
         if too_small:
             raise Refused("space", **too_small)
         state = {"state": "running", "plan": wanted, "startedAt": now(), "total": len(found["packages"]), "percent": 0}
+        if not somebody_waits():
+            raise Refused("stopped")
         write(state)
         started = call(
-            "systemd-run", "--quiet", "--collect", f"--unit={UNIT}", "--description=Updates of the system, started with StarlingAI",
+            # A name of its own each time: whatever a package leaves running keeps the one before.
+            "systemd-run", "--quiet", "--collect", f"--unit={UNIT}-{int(time.time())}", "--description=Updates of the system, started with StarlingAI",
             # Asked to end, by a shutdown for example, it goes on to its end, and the system waits for that.
             "-p", "KillMode=process", "-p", "TimeoutStopSec=30min",
             sys.executable, "-IB", os.path.realpath(__file__), "run", wanted)
@@ -249,8 +288,9 @@ def install(wanted):
                 break
             time.sleep(0.1)
         if last() == state:
-            write({**state, "state": "failed", "failed": [], "endedAt": now(), "detail": complaints(started.stdout), "restart": restart()})
-            raise Refused("not_started", detail=complaints(started.stdout))
+            detail = complaints(started.stdout + started.stderr)
+            write({**state, "state": "failed", "failed": [], "endedAt": now(), "detail": detail, "restart": restart()})
+            raise Refused("not_started", detail=detail)
         return {"started": True, "total": len(found["packages"])}
 
 
@@ -281,11 +321,14 @@ def follow(status, state):
         write({**state, "step": "download" if kind == "dlstatus" else "install", "percent": round(float(percent.group())), **({"package": what} if kind == "pmstatus" else {})})
 
 
-def upgrade(state):
+def upgrade(state, unfinished):
     """Exit code and output. Its own words on how far it is come through a pipe beside the output."""
     reads, writes = os.pipe()
     options = [f"-oDpkg::Options::={option}" for option in KEEP_SETTINGS]
+    # The output goes into a file: a pipe would be held open by whatever a package leaves running.
     with open(f"{FOLDER}/updates.log", "w+", encoding="utf-8", errors="replace", opener=for_root) as log:
+        if unfinished:
+            subprocess.run(["dpkg", *KEEP_SETTINGS, "--configure", "-a"], env=ENVIRONMENT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         with subprocess.Popen(
                 ["apt-get", "-y", "-q", *options, f"-oAPT::Status-Fd={writes}", "-oDPkg::Lock::Timeout=120", "-oDpkg::Use-Pty=0", *UPGRADE],
                 env=ENVIRONMENT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, pass_fds=[writes]) as child:
@@ -305,13 +348,12 @@ def run(wanted):
     try:
         # For as long as it holds the pipe the computer neither sleeps nor, unless somebody insists, shuts down.
         awake = subprocess.Popen(["systemd-inhibit", "--what=shutdown:sleep", "--mode=block", "--who=StarlingAI", "--why=Updates are being installed", "cat"], stdin=subprocess.PIPE)
-        found = plan()
-        if found["plan"] != wanted:
-            end["error"] = "changed"
-            return
-        if found["unfinished"]:
-            call("dpkg", *KEEP_SETTINGS, "--configure", "-a")
-        code, output = upgrade(state)
+        with hold_lists():
+            found = plan()
+            if found["plan"] != wanted:
+                end["error"] = "changed"
+                return
+            code, output = upgrade(state, found["unfinished"])
         have = versions([each["name"] for each in found["packages"]])
         failed = [each["name"] for each in found["packages"] if have.get(each["name"]) != each["to"]]
         end = {
