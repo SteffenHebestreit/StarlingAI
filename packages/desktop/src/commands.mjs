@@ -69,7 +69,7 @@ export const environment = (env) => Object.fromEntries(Object.entries(withoutMou
 
 /** By its full path: for a bare name, Windows looks into the folder a command runs in before its own.
  *  @param {string} path in System32 */
-const windowsProgram = (path) => win32.join(process.env["SystemRoot"] || "C:\\Windows", "System32", path);
+export const windowsProgram = (path) => win32.join(process.env["SystemRoot"] || "C:\\Windows", "System32", path);
 export const POWERSHELL = windowsProgram("WindowsPowerShell\\v1.0\\powershell.exe");
 
 /** @param {string} command @param {NodeJS.Platform} platform @returns {[string, string[]]} */

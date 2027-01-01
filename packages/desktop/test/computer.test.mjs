@@ -32,6 +32,7 @@ function world() {
     look: async () => ({ plan: PLAN, packages: [] }),
     /** @type {(plan: string, how: { unasked: boolean, only?: string[], signal?: AbortSignal }) => Promise<any>} */ install: async () => ({ started: true, total: 2 }),
     /** @type {(() => void) | undefined} */ openSettings: undefined,
+    /** Somebody else is signed in. */ others: async () => false,
   };
   const settings = /** @type {any} */ ({ values, update: (/** @type {any} */ change) => Object.assign(values, change) });
   const computer = new Computer({
@@ -606,17 +607,23 @@ describe("a restart", () => {
     mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000 });
     restarted = [];
     w.computer.on("restart", () => restarted.push("now"));
+    w.computer.on("no-restart", (why) => restarted.push(why));
   });
   afterEach(() => mock.timers.reset());
+  /** Who else is signed in is looked at once more then. @param {number} ms */
+  const tick = async (ms) => {
+    mock.timers.tick(ms);
+    await new Promise(setImmediate);
+  };
 
   it("comes after a minute that is on the bar, however often it is asked for", async () => {
     assert.deepEqual(await w.ask("computer.restart"), { inSeconds: 60 });
-    mock.timers.tick(20_000);
+    await tick(20_000);
     assert.deepEqual(await w.ask("computer.restart"), { inSeconds: 40 });
     assert.equal(w.computer.activity.restartsAt, 61_000);
-    mock.timers.tick(39_999);
+    await tick(39_999);
     assert.deepEqual(restarted, []);
-    mock.timers.tick(1);
+    await tick(1);
     assert.deepEqual(restarted, ["now"]);
     assert.equal(w.computer.activity.restartsAt, undefined);
     assert.deepEqual(w.log.map(([what]) => what), ["restart-asked", "restart"]);
@@ -628,10 +635,56 @@ describe("a restart", () => {
       await w.ask("computer.restart");
       end();
       assert.equal(w.computer.activity.restartsAt, undefined);
-      mock.timers.tick(120_000);
+      await tick(120_000);
     }
     assert.deepEqual(restarted, []);
     assert.deepEqual(w.log.at(-1), ["restart-stopped", undefined]);
+  });
+
+  // It would close what they have open, and on Windows without a word: nothing there holds it up.
+  it("is not for a computer at which somebody else is signed in, when it is asked for and when its minute is over", async () => {
+    w.system.others = async () => true;
+    await assert.rejects(w.ask("computer.restart"), /Somebody else is signed in/);
+    assert.deepEqual([w.computer.activity.restartsAt, w.log], [undefined, []]);
+    w.system.others = async () => false;
+    await w.ask("computer.restart");
+    w.system.others = async () => true;
+    await tick(60_000);
+    assert.deepEqual([restarted, w.computer.activity.restartsAt, w.log.at(-1)], [["restartOthers"], undefined, ["restart-stopped", undefined]]);
+  });
+
+  it("does not begin where nobody can say who else is signed in, and comes all the same when that is so only at the end", async () => {
+    const unknown = async () => { throw new Error("It could not be found out."); };
+    w.system.others = unknown;
+    await assert.rejects(w.ask("computer.restart"), /could not be found out/);
+    assert.equal(w.computer.activity.restartsAt, undefined);
+    w.system.others = async () => false;
+    await w.ask("computer.restart");
+    w.system.others = unknown;
+    await tick(60_000);
+    assert.deepEqual(restarted, ["now"]);
+  });
+
+  it("does not come either when somebody says no while it is looked who else is signed in", async () => {
+    const ends = {
+      "the request": (/** @type {AbortController} */ request) => request.abort(),
+      "stop": () => w.computer.stop(),
+      "the switch": () => { w.values.abilities.updates = false; w.computer.abilitiesChanged(); },
+    };
+    for (const [name, end] of Object.entries(ends)) {
+      Object.assign(w.values, { stopped: false, abilities: { ...w.values.abilities, updates: true } });
+      const request = new AbortController();
+      w.system.others = async () => { end(request); return false; };
+      await assert.rejects(w.ask("computer.restart", {}, request.signal), /Stopped|pressed stop|switched off/, name);
+      assert.equal(w.computer.activity.restartsAt, undefined, name);
+    }
+    // And in the last moment of its minute.
+    Object.assign(w.values, { stopped: false, abilities: { ...w.values.abilities, updates: true } });
+    w.system.others = async () => false;
+    await w.ask("computer.restart");
+    w.system.others = async () => { w.computer.stop(); return false; };
+    await tick(60_000);
+    assert.deepEqual(restarted, []);
   });
 
   it("waits for updates that are being installed", async () => {
@@ -652,7 +705,7 @@ describe("a restart", () => {
     await assert.rejects(w.ask("updates.install", { plan: PLAN }), /starts anew in a moment/);
     // Somebody else who is signed in there can begin one all the same.
     w.system.last = { state: "running" };
-    mock.timers.tick(60_000);
-    assert.deepEqual([restarted, w.computer.activity.restartsAt, w.log.at(-1)], [[], undefined, ["restart-stopped", undefined]]);
+    await tick(60_000);
+    assert.deepEqual([restarted, w.computer.activity.restartsAt, w.log.at(-1)], [["restartUpdates"], undefined, ["restart-stopped", undefined]]);
   });
 });

@@ -54,7 +54,7 @@ export const RESTART_MS = 60_000;
  * @typedef {{ readText: () => string | Promise<string>, writeText: (text: string) => void | Promise<void> }} Clipboard
  * @typedef {(request: { command: string, cwd?: unknown, timeoutMs: number, signal?: AbortSignal, onAsked?: (asked: boolean) => void }) => Promise<import("./commands.mjs").CommandResult>} RunCommand
  * @typedef {{ add: (what: string, detail?: string, folder?: string) => void }} Log
- * @typedef {Pick<import("./updates/linux.mjs").LinuxUpdates, "possible" | "installs" | "allowed" | "last" | "look" | "install"> & { openSettings?: () => unknown }} SystemUpdates
+ * @typedef {Pick<import("./updates/linux.mjs").LinuxUpdates, "possible" | "installs" | "allowed" | "last" | "look" | "install" | "others"> & { openSettings?: () => unknown }} SystemUpdates
  */
 
 /** @param {AbortSignal} signal its reason is what the assistant is told, where there is more to say than that it was stopped */
@@ -85,7 +85,8 @@ const hasTheWordsOf = (pattern, title) => pattern.replace(/\\[a-z]/g, " ").split
 
 /**
  * Emits `activity` when something begins or ends here, `changed` when stop or allow was pressed, `keys` before the
- * assistant presses some, with their names, and once it has, and `restart` when the computer is to start anew now.
+ * assistant presses some, with their names, and once it has, `restart` when the computer is to start anew now, and
+ * `no-restart` when it does not after all, with why: "restartUpdates" or "restartOthers".
  */
 export class Computer extends EventEmitter {
   /** @type {Set<string>} */ #sessions = new Set();
@@ -158,9 +159,7 @@ export class Computer extends EventEmitter {
    */
   async handle(method, params, signal) {
     // How an installation went that somebody asked for is told all the same: it goes on to its end after a stop, too.
-    if (this.settings.values.stopped && method !== "session.stop" && method !== "updates.state") {
-      throw new Error("The person at this computer pressed stop. Nothing is done here until they allow the assistant again in the app. Tell them so.");
-    }
+    if (method !== "session.stop" && method !== "updates.state") this.#unlessStopped();
     switch (method) {
       case "session.start": return this.#startSession(String(params["sessionId"]));
       case "session.stop": return this.#endSession(String(params["sessionId"]));
@@ -172,9 +171,13 @@ export class Computer extends EventEmitter {
       case "updates.install": return this.#installUpdates(String(params["plan"]), params["only"], signal);
       case "updates.open": return this.#openUpdates();
       case "updates.state": return { last: this.updates.last };
-      case "computer.restart": return this.#startAnew();
+      case "computer.restart": return this.#startAnew(signal);
       default: throw new Error(`This version of the app does not know "${method}". It has to be updated on that computer.`);
     }
+  }
+
+  #unlessStopped() {
+    if (this.settings.values.stopped) throw new Error("The person at this computer pressed stop. Nothing is done here until they allow the assistant again in the app. Tell them so.");
   }
 
   /** The person here ends everything, and nothing begins again before allow(). */
@@ -593,26 +596,41 @@ export class Computer extends EventEmitter {
     return {};
   }
 
-  #startAnew() {
+  /** @param {AbortSignal} signal */
+  async #startAnew(signal) {
     this.#updatesAllowed();
+    if (await this.updates.others()) throw new Error("Somebody else is signed in at that computer as well, and a restart would close what they have open. It can start anew once they have signed out there.");
+    // That took a moment, in which somebody can have said no.
+    this.#unlessStopped();
+    this.#updatesAllowed();
+    unlessStopped(signal);
     if (this.updates.last?.state === "running") throw new Error("Updates are being installed there. It can start anew once they are through.");
     if (this.#installing) throw new Error("The system there is asking the person whether updates may be installed. It can start anew once that is answered, and they are through.");
     if (!this.#restart) {
       this.log.add("restart-asked");
-      const timer = setTimeout(() => {
-        // Begun by somebody else who is signed in there as well.
-        if (this.updates.last?.state === "running") {
-          this.#endUpdates();
-          this.emit("activity");
-          return;
-        }
-        this.#restart = undefined;
-        this.log.add("restart");
-        this.emit("restart");
-      }, RESTART_MS);
+      const timer = setTimeout(() => void this.#restartNow(), RESTART_MS);
       this.#restart = { at: Date.now() + RESTART_MS, timer };
       this.emit("activity");
     }
     return { inSeconds: Math.round((this.#restart.at - Date.now()) / 1000) };
+  }
+
+  /** Its minute is over, in which somebody else can have signed in, or had updates installed. */
+  async #restartNow() {
+    const restart = this.#restart;
+    // Nobody was there a minute ago, which holds where it cannot be found out any more.
+    const others = await this.updates.others().catch(() => false);
+    // Stopped while that was looked at.
+    if (this.#restart !== restart) return;
+    const against = this.updates.last?.state === "running" ? "restartUpdates" : others && "restartOthers";
+    if (against) {
+      this.#endUpdates();
+      this.emit("no-restart", against);
+      this.emit("activity");
+      return;
+    }
+    this.#restart = undefined;
+    this.log.add("restart");
+    this.emit("restart");
   }
 }

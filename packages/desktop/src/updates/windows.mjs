@@ -12,7 +12,7 @@
 import { closeSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { POWERSHELL } from "../commands.mjs";
+import { POWERSHELL, windowsProgram } from "../commands.mjs";
 import { execute, Following } from "./following.mjs";
 
 /**
@@ -23,6 +23,8 @@ import { execute, Following } from "./following.mjs";
 const LOOK_MS = 3 * 60_000;
 /** Windows takes its question back after two minutes. Before and after it the helper looks what there is. */
 const CONFIRM_MS = 10 * 60_000;
+/** The gateway waits twice as long for an answer. */
+const OTHERS_MS = 10_000;
 
 export class WindowsUpdates extends Following {
   /** @type {Run | undefined} */ #read;
@@ -73,6 +75,16 @@ export class WindowsUpdates extends Following {
     } catch (error) {
       return /** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT";
     }
+  }
+
+  /** Somebody else who is signed in has a desktop of their own, also while it is not the one in front. */
+  async others() {
+    const { stdout } = await this.execute(windowsProgram("tasklist.exe"), ["/FO", "CSV", "/NH"], { timeoutMs: OTHERS_MS });
+    // "explorer.exe","7564","Console","1","182.344 K"
+    const running = stdout.split("\n").map((line) => line.split('","'));
+    const here = running.find(([, pid]) => pid === String(process.pid))?.[3];
+    if (here === undefined) throw new Error("It could not be found out whether somebody else is signed in at that computer, whose programs a restart would close. It does not start anew. Try it once more.");
+    return running.some(([name, , , session]) => name.toLowerCase() === '"explorer.exe' && session !== here);
   }
 
   /** @param {AbortSignal} [signal] @returns {Promise<Found>} */

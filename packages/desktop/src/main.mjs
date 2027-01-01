@@ -322,12 +322,13 @@ function start({ settings, log, treatedAsSecure }) {
     refresh();
   });
 
+  /** @param {string} detail */
+  const noRestart = (detail) => notices.show({ message: say("restartFailed", { detail }) });
+  computer.on("no-restart", (/** @type {"restartUpdates" | "restartOthers"} */ why) => noRestart(say(why)));
   computer.on("restart", () => {
     // With /f, as the person approved it: a program with something unsaved would hold it up on Windows, once this app has ended already.
     const [program, args] = /** @type {[string, string[]]} */ (process.platform === "win32" ? ["shutdown", ["/r", "/f", "/t", "0"]] : ["systemctl", ["reboot"]]);
-    execFile(program, args, (error, _, told) => {
-      if (error) notices.show({ message: say("restartFailed", { detail: told.trim() || error.message }) });
-    });
+    execFile(program, args, (error, _, told) => { if (error) noRestart(told.trim() || error.message); });
     computer.emit("activity");
   });
 

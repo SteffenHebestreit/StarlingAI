@@ -93,6 +93,11 @@ export class Following extends EventEmitter {
     return true;
   }
 
+  /** Whether a restart would end what somebody else has open, who is signed in as well. Ubuntu looks for itself, and asks for an administrator then. */
+  async others() {
+    return false;
+  }
+
   /** What the installation wrote down last. @returns {(Run & { pid?: number }) | undefined} */
   read() {
     return undefined;

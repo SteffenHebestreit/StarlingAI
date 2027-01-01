@@ -747,12 +747,14 @@ describe("updates of the system", () => {
       const gateway = await gatewayHere();
       /** @type {{ task: string, about: string[], given: string }[]} */ const asked = [];
       /** @type {string[]} */ const ran = [];
-      const here = { /** The helper has written down that it installs. */ begins: () => {} };
+      const here = { others: false, /** The helper has written down that it installs. */ begins: () => {} };
+      const row = (/** @type {string} */ name, /** @type {number} */ pid, /** @type {number} */ session) => `"${name}","${pid}","Console","${session}","90.112 K"\r\n`;
       const app = await start({
         platform: "win32", args: ["--hidden"], figure: { signedIn: false },
         settings: { gateway: gateway.address, computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "key" } },
         program: (program, args, given) => {
           if (program === "shutdown") { ran.push([program, ...args].join(" ")); return ""; }
+          if (program.endsWith("tasklist.exe")) return row("StarlingAI.exe", process.pid, 1) + row("explorer.exe", 7564, 1) + (here.others ? row("explorer.exe", 8100, 4) : "");
           const [, task, ...about] = args.slice(args.indexOf("-File") + 1);
           asked.push({ task, about, given });
           here.begins();
@@ -793,6 +795,24 @@ describe("updates of the system", () => {
       await gateway.ask("computer.restart", {});
       await tick(60_000);
       assert.deepEqual(ran, ["shutdown /r /f /t 0"]);
+    });
+
+    // Their programs would be closed without a word, and with them updates that they are having installed.
+    it("end in no restart while somebody else is signed in, also when they came in its minute", async () => {
+      const { app, gateway, ran, here } = await laptop();
+      here.others = true;
+      const { ok, error } = await gateway.ask("computer.restart", {});
+      assert.equal(ok, false);
+      assert.match(String(error), /Somebody else is signed in/);
+      here.others = false;
+      assert.equal((await gateway.ask("computer.restart", {})).ok, true);
+      here.others = true;
+      await tick(30_000);
+      assert.equal(app.keys.has(KEY), true);
+      await tick(30_000);
+      assert.deepEqual([ran, app.notices.at(-1)?.body], [[], "The computer could not be restarted (somebody else is signed in as well)."]);
+      await tick(10_000);
+      assert.deepEqual([app.window("bar"), app.keys.has(KEY)], [undefined, false]);
     });
 
     // Windows asks each time.

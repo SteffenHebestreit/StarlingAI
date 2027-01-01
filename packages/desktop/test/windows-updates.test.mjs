@@ -110,6 +110,23 @@ describe("the app's side of updates on Windows", () => {
     assert.equal((await it.install("p", {})).started, true);
   });
 
+  it("knows who else is signed in by the desktop each of them has", async () => {
+    const row = (/** @type {[string, number, string, number]} */ [name, pid, where, session]) => `"${name}","${pid}","${where}","${session}","182.344 K"\r\n`;
+    const others = async (/** @type {[string, number, string, number][]} */ ...rows) => {
+      const { it, about } = helper({ stdout: rows.map(row).join("") });
+      const answer = await it.others();
+      assert.match(about.program, /System32\\tasklist\.exe$/);
+      return answer;
+    };
+    /** @type {[string, number, string, number][]} */
+    const mine = [["System Idle Process", 0, "Services", 0], ["StarlingAI.exe", process.pid, "Console", 3], ["explorer.exe", 7564, "Console", 3], ["explorer.exe", 7570, "Console", 3]];
+    assert.equal(await others(...mine), false);
+    assert.equal(await others(...mine, ["winlogon.exe", 900, "", 4], ["svchost.exe", 901, "Services", 0]), false, "nobody has signed in there yet");
+    assert.equal(await others(...mine, ["Explorer.EXE", 8100, "", 4]), true, "in the background, as after a change of users");
+    assert.equal(await others(["explorer.exe", 30, "RDP-Tcp#1", 13], ...mine), true);
+    await assert.rejects(others(), /could not be found out/, "its time was up, or Windows does not let it be asked");
+  });
+
   it("tells the end of an installation that was over before its answer was here", async () => {
     const { it } = helper({ stdout: STARTED });
     const ended = new Promise((resolve) => it.once("ended", resolve));
