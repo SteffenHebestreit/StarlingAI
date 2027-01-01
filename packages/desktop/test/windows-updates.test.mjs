@@ -191,7 +191,7 @@ function printed(rows, { words = WORDS.German, byName = [], unknown = 0 } = {}) 
 }
 
 describe("the lists that winget prints", { skip: process.platform !== "win32" }, () => {
-  /** What the helper reads in them. @param {string[][]} lists @returns {{ programs: { name: string, id: string, from: string, to: string }[], byName: { name: string }[], whole: boolean }[]} */
+  /** What the helper reads in them. @param {string[][]} lists @returns {{ programs: { name: string, id: string, from: string, to: string }[], byName: { name: string }[], whole: boolean, old: boolean }[]} */
   function read(lists) {
     const itsPart = readFileSync(HELPER, "utf8").split(/^# ── .*$/m).find((part) => part.includes("function Read-Programs"));
     writeFileSync(join(folder, "lists.json"), JSON.stringify(lists));
@@ -239,12 +239,22 @@ describe("the lists that winget prints", { skip: process.platform !== "win32" },
     const sentence = lines[2].replace("7zip.7zip", "verfügbar");
     assert.deepEqual(counted(read([["Die Quelle konnte nicht aktualisiert werden: winget", ...lines], [...lines, sentence], lines.slice(0, -1)])), [[4, 0, true], [4, 0, true], [4, 0, true]]);
   });
+
+  // Without the network it goes on with the list it has. One line says so, and its exit code says that all went well.
+  it("are not taken for new ones when it says first that it could not fetch its own, in whatever language", () => {
+    const COMPLAINTS = ["Failed in attempting to update the source: winget", "Fehler beim Versuch, die Quelle zu aktualisieren: winget", "ソースを更新できませんでした: winget", "원본을 업데이트하지 못했습니다. winget", "尝试更新源失败： winget"];
+    const NOTHING = "Es wurde kein installiertes Paket gefunden, das den Eingabekriterien entspricht.";
+    const old = (/** @type {string[][]} */ ...lists) => read(lists).map((each) => each.old);
+    assert.deepEqual(old(...COMPLAINTS.flatMap((line) => [[line, ...printed(SOME)], [line, NOTHING]])), COMPLAINTS.flatMap(() => [true, true]));
+    // Its own name can be that of a program, or stand in what it says behind.
+    assert.deepEqual(old(printed(SOME), printed([["App Installer", "Microsoft.AppInstaller", "1.6", "winget"]]), [...printed(SOME), "Das ist winget"], [NOTHING], ["Das ist nicht.winget", NOTHING]), [false, false, false, false, false]);
+  });
 });
 
 /** The helper itself, with a winget that only says what is written down for it, and without a question of Windows. */
 describe("the helper for updates on Windows", { skip: process.platform !== "win32" }, () => {
   /** The folder of the system for what comes from its store, and in it winget's own. @type {string} */ let apps, /** @type {string} */ program;
-  /** Newer ones that another account of the computer brought along: somebody else's, and one that only says it is Microsoft's. */
+  /** Newer ones that are called like it: somebody else's, and one that only says it is Microsoft's. */
   const strangers = () => [join(apps, "stranger"), `${apps}-elsewhere`];
   before(() => {
     apps = mkdtempSync(join(tmpdir(), "sai-winget-apps-"));
@@ -276,15 +286,19 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
 
   /**
    * Its stand-ins for the system, which the copies it starts of itself know as well.
-   * @param {{ refuses?: string, late?: string, restart?: boolean, ofWindows?: string, looked?: string, winget?: string }} [there] refuses: what is thrown
-   *   instead of starting something with administrator rights. late: the question of Windows stands open until there is this file. looked: when
-   *   Windows looked for updates of its own. There is no winget for the moment as long as there is a file `gone` with a number in it: so many
-   *   times it is not found
+   * @param {{ refuses?: string, late?: string, newcomer?: "welcome" | "turned away", restart?: boolean, ofWindows?: string, looked?: string, winget?: string, culture?: string }} [there]
+   *   refuses: what is thrown instead of starting something with administrator rights. late: the question of Windows stands open until there is this file.
+   *   newcomer: an account answers it that never signed in there, so it has no package before it asks for one, and does it get that? looked: when Windows
+   *   looked for updates of its own. culture: how dates are written there. There is no winget for the moment as long as there is a file `gone` with a number
+   *   in it: so many times it is not found
    */
-  const system = ({ refuses, late, restart = false, ofWindows = "", looked = "[DateTime]::UtcNow.AddDays(-1)", winget = program } = {}) => `
+  const system = ({ refuses, late, newcomer, restart = false, ofWindows = "", looked = "[DateTime]::UtcNow.AddDays(-1)", winget = program, culture } = {}) => `
     $env:SAI_WINGET = '${folder}'
+    ${culture ? `[Threading.Thread]::CurrentThread.CurrentCulture = '${culture}'` : ""}
     function Get-ItemProperty { [pscustomobject]@{ PackageRoot = '${apps}' } }
-    function Get-AppxPackage { Add-Content '${folder}\\modules.txt' $env:PSModulePath
+    function Add-AppxPackage { param([switch]$RegisterByFamilyName, $MainPackage) ${newcomer === "turned away" ? "throw 'no'" : `Add-Content '${folder}\\registered.txt' $MainPackage`} }
+    function Get-AppxPackage { param($Name) Add-Content '${folder}\\modules.txt' $env:PSModulePath
+      if ($env:SAI_NEWCOMER -and -not ((Test-Path '${folder}\\registered.txt') -and (Select-String -Quiet -SimpleMatch $Name '${folder}\\registered.txt'))) { return }
       if (Test-Path '${folder}\\gone') { $left = [int](Get-Content '${folder}\\gone') - 1; if ($left -lt 1) { Remove-Item '${folder}\\gone' } else { Set-Content '${folder}\\gone' $left }; return }
       [pscustomobject]@{ PublisherId = '8wekyb3d8bbwe'; InstallLocation = '${winget}'; Version = '1.30.0.0' }
       [pscustomobject]@{ PublisherId = 'abcdefghjkmnp'; InstallLocation = '${strangers()[0]}'; Version = '99.0.0.0' }
@@ -304,8 +318,9 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
         ${refuses ? `throw "Dieser Befehl kann nicht ausgeführt werden: ${refuses}."` : ""}
       }
       $call = ($ArgumentList -split '-File ')[1] -replace '"', "'"
+      if ($Verb) { $env:SAI_NEWCOMER = '${newcomer ?? ""}' }
       $started = Microsoft.PowerShell.Management\\Start-Process $FilePath -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command . '${folder}\\system.ps1'; & $call"
-      if ($Verb) { Set-Content '${folder}\\machine.pid' $started.Id } }`;
+      if ($Verb) { $env:SAI_NEWCOMER = ''; Set-Content '${folder}\\machine.pid' $started.Id } }`;
   const SAYS_NO = "$((New-Object ComponentModel.Win32Exception 1223).Message)";
   /** The same call of PowerShell, with the stand-ins. @param {string[]} args */
   const withStandIns = (args) => {
@@ -381,6 +396,20 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
     const me = execFileSync(join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" }).trim().split(",").at(-1)?.replaceAll('"', "");
     assert.deepEqual(readFileSync(join(folder, "pipes.txt"), "utf8").trim().split(/\r?\n/).sort(), [me, "S-1-5-32-544", me, "S-1-5-32-544"].map((who) => `${who} FullControl`).sort());
     assert.equal(it.last?.state, "failed");
+    assert.equal(existsSync(join(folder, "registered.txt")), false, "this account has what it needs");
+  });
+
+  // Who is no administrator there, a child for example, has one come, who types another name and password into the question.
+  it("can be confirmed by an account that never signed in there, and has no winget of its own yet", async () => {
+    says({ "list-machine": table([["Git", "Git.Git", "2.55", "2.56"]]), "list-user": NONE, "Git.Git-machine": WELL });
+    const it = real({ newcomer: "welcome" });
+    const { plan } = await it.look();
+    const ended = toItsEnd(it);
+    assert.equal((await it.install(plan, {})).started, true);
+    assert.equal((await ended).state, "done");
+    assert.equal(readFileSync(join(folder, "registered.txt"), "utf8"), "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\r\nMicrosoft.Winget.Source_8wekyb3d8bbwe\r\n");
+    rmSync(join(folder, "registered.txt"));
+    await assert.rejects(real({ newcomer: "turned away" }).install(plan, {}), /did not begin.*\nThe account that confirmed it has no winget\./);
   });
 
   it("asks nobody for programs only this person has", async () => {
@@ -519,6 +548,8 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
     const page = "The user can have it look on its page for them, in the settings there.";
     assert.equal(await problem("[DateTime]::UtcNow.AddDays(-2)"), undefined);
     assert.equal(await problem("[DateTime]'2026-01-02'"), `Windows last looked for updates of its own on 2026-01-02. ${page}`);
+    // In Thailand that is the year 2569.
+    assert.match(String((await real({ looked: "[DateTime]'2026-01-02'", culture: "th-TH" }).look()).problem), / on 2026-01-02\./);
     for (const never of ["$null", "[DateTime]'1899-12-30'"]) assert.equal(await problem(never), `Windows has never looked for updates of its own. ${page}`);
   });
 
@@ -527,6 +558,12 @@ describe("the helper for updates on Windows", { skip: process.platform !== "win3
     says({ "list-machine": NONE, "list-user": table([["Zoom", "Zoom.Zoom", "7.2", "7.3"], ["uv", "astral-sh.uv", "0.13", "0.14"]]).replace("uv  ", "uv ") });
     const some = await it.look();
     assert.deepEqual([some.packages.map(({ id }) => id), some.problem], [["Zoom.Zoom"], "Not every program on the list of winget could be read."]);
+    const listed = table([["Zoom", "Zoom.Zoom", "7.2", "7.3"]]).replace("Name", "Fehler beim Versuch, die Quelle zu aktualisieren: winget\r\nName");
+    for (const lists of [{ "list-machine": NONE, "list-user": listed }, { "list-machine": listed, "list-user": NONE }]) {
+      says(lists);
+      const before = await it.look();
+      assert.deepEqual([before.packages.map(({ id }) => id), before.problem], [["Zoom.Zoom"], "winget could not fetch its list of new versions there and goes by the one from before."]);
+    }
     says({ "list-machine": "-1978335230\nUnbekannter Parameter\n", "list-user": "-1978335230\nNoch einer\n" });
     assert.equal((await it.look()).problem, "winget: Unbekannter Parameter (-1978335230) winget: Noch einer (-1978335230)");
     await assert.rejects(it.install("p", {}), /did not begin.*\nwinget: Unbekannter Parameter/);

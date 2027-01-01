@@ -63,17 +63,17 @@ function Read-From($Other) { try { $line = $Other.reader.ReadLine() } catch { };
 # ── winget ───────────────────────────────────────────────────────────────────
 
 # Microsoft's, in the folder that only the system writes to. The name `winget` leads through a folder of the person's, and a package
-# called like this one can be somebody else's: another account of the computer can bring one along.
+# called like this one can be somebody else's.
 $MICROSOFT = '8wekyb3d8bbwe'
-function Find-Winget([switch]$ForAll) {
+function Find-Winget {
   $root = "$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx').PackageRoot)\"
-  $found = Get-AppxPackage Microsoft.DesktopAppInstaller -AllUsers:$ForAll |
+  $found = Get-AppxPackage Microsoft.DesktopAppInstaller |
     Where-Object { $_.PublisherId -eq $MICROSOFT -and "$($_.InstallLocation)".StartsWith($root, 'OrdinalIgnoreCase') -and (Test-Path "$($_.InstallLocation)\winget.exe") } |
     Sort-Object { [version]$_.Version } | Select-Object -Last 1
   if ($found) { "$($found.InstallLocation)\winget.exe" }
 }
 
-function Invoke-Winget([string[]]$Arguments, [switch]$ForAll, [int]$TimeoutMs = 120000) {
+function Invoke-Winget([string[]]$Arguments, [int]$TimeoutMs = 120000) {
   $start = New-Object Diagnostics.ProcessStartInfo
   $start.Arguments = ($Arguments | ForEach-Object { if ($_ -match '[\s"]') { "`"$($_ -replace '"')`"" } else { $_ } }) -join ' '
   $start.UseShellExecute = $false; $start.CreateNoWindow = $true
@@ -82,7 +82,7 @@ function Invoke-Winget([string[]]$Arguments, [switch]$ForAll, [int]$TimeoutMs = 
   # It can be among the programs. Renewed, it is put in its place once nobody uses the old one any more, somewhere else, and
   # for a dozen seconds there is none.
   for ($n = 1; ; $n++) {
-    try { $start.FileName = Find-Winget -ForAll:$ForAll; $process = [Diagnostics.Process]::Start($start); break } catch { if ($n -ge 20) { throw }; Start-Sleep -Seconds 2 }
+    try { $start.FileName = Find-Winget; $process = [Diagnostics.Process]::Start($start); break } catch { if ($n -ge 20) { throw }; Start-Sleep -Seconds 2 }
   }
   $output = $process.StandardOutput.ReadToEndAsync(); $errors = $process.StandardError.ReadToEndAsync()
   $ended = $process.WaitForExit($TimeoutMs)
@@ -124,11 +124,15 @@ function Read-Table([string[]]$Lines, [int]$Rule) {
   $table
 }
 
-# The programs it renews, those it renews only when somebody names them, and whether that is all of them.
+# The programs it renews, those it renews only when somebody names them, whether that is all of them, and whether it knows of new
+# versions only from before: when it cannot fetch its list it goes on with the one it has.
 function Read-Programs([string[]]$Lines) {
-  $list = @{ programs = @(); byName = @(); whole = $true }
+  $rules = @(1..$Lines.Count | Where-Object { $Lines[$_] -match $A_RULE })
+  # It says so before everything else, and in every language that ends with the name of the source.
+  $first = @($Lines | Select-Object -First $(if ($rules) { $rules[0] - 1 } else { $Lines.Count }))
+  $list = @{ programs = @(); byName = @(); whole = $true; old = @($first -match '(^|\s)winget$').Count -gt 0 }
   $count = $null
-  foreach ($rule in 1..$Lines.Count | Where-Object { $Lines[$_] -match $A_RULE }) {
+  foreach ($rule in $rules) {
     $table = Read-Table $Lines $rule
     # Behind the first ones stands how many it has listed in all: in the first line without an id, which a row that could not be
     # read has as well. When it tells how many others there are, it names an option for them.
@@ -143,8 +147,8 @@ function Read-Programs([string[]]$Lines) {
 }
 
 # The programs winget can renew: those of the whole computer, or those only this person has.
-function Find-Programs([string]$Scope, [switch]$ForAll) {
-  $asked = Invoke-Winget @('upgrade', '--source', 'winget', '--scope', $Scope, '--disable-interactivity') -ForAll:$ForAll
+function Find-Programs([string]$Scope) {
+  $asked = Invoke-Winget @('upgrade', '--source', 'winget', '--scope', $Scope, '--disable-interactivity')
   # The one that comes with Windows 11 (1.6), and that cannot renew itself without administrator rights either.
   if ($asked.code -eq $ACCESS_DENIED -and $Scope -eq 'machine') { throw 'The winget there is too old to say which programs of the whole computer have updates. The Microsoft Store there renews it, as App Installer, and then a new look finds them.' }
   if ($asked.code -ne 0 -and $asked.code -ne $NOTHING_FOUND) { throw "winget: $(($asked.lines | Select-Object -Last 3) -join ' ') ($($asked.code))" }
@@ -153,13 +157,13 @@ function Find-Programs([string]$Scope, [switch]$ForAll) {
     programs = @($list.programs | Where-Object { $_.id -notmatch $CUT_SHORT -and $_.to -notmatch $CUT_SHORT } | ForEach-Object { @{ scope = $Scope; id = $_.id; name = $_.name; from = $_.from; to = $_.to } })
     # What did not fit into its column names nothing.
     unnamed = @($list.programs | Where-Object { $_.id -match $CUT_SHORT -or $_.to -match $CUT_SHORT } | ForEach-Object { $_.name })
-    keptBack = @($list.byName | ForEach-Object { $_.name }); whole = $list.whole
+    keptBack = @($list.byName | ForEach-Object { $_.name }); whole = $list.whole; old = $list.old
   }
 }
 
 # Those of the whole computer and the person's own, and what kept it from seeing them all: what it sees can be renewed all the same.
 function Find-AllPrograms {
-  $none = @{ programs = @(); unnamed = @(); keptBack = @(); whole = $true }
+  $none = @{ programs = @(); unnamed = @(); keptBack = @(); whole = $true; old = $false }
   if (-not (Find-Winget)) { return @{ machine = $none; user = $none; problem = @('winget is not installed there. It comes with the App Installer from the Microsoft Store.') } }
   $found = @{ problem = @() }
   foreach ($scope in 'machine', 'user') { try { $found[$scope] = Find-Programs $scope } catch { $found[$scope] = $none; $found.problem += "$_" } }
@@ -189,7 +193,7 @@ function Find-OfWindows {
 function Get-OldLook {
   $at = (New-Object -ComObject Microsoft.Update.AutoUpdate).Results.LastSearchSuccessDate
   if ($at -gt [DateTime]::UtcNow.AddDays(-3)) { return }
-  "Windows $(if ($at.Year -gt 2000) { "last looked for updates of its own on $($at.ToString('yyyy-MM-dd'))" } else { 'has never looked for updates of its own' }). The user can have it look on its page for them, in the settings there."
+  "Windows $(if ($at.Year -gt 2000) { "last looked for updates of its own on $($at.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture))" } else { 'has never looked for updates of its own' }). The user can have it look on its page for them, in the settings there."
 }
 
 function Test-Restart { [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired }
@@ -200,12 +204,12 @@ function Test-Restart { [bool](New-Object -ComObject Microsoft.Update.SystemInfo
 function Get-Key($Program) { "$($Program.scope) $($Program.id)" }
 
 # Renews one program after the other, and tells before each which one it is and after each what became of it.
-function Update-Programs($Programs, [scriptblock]$Tell, [switch]$ForAll) {
+function Update-Programs($Programs, [scriptblock]$Tell) {
   foreach ($each in $Programs) {
     & $Tell @{ begins = Get-Key $each }
     try {
       $ended = Invoke-Winget @('upgrade', '--id', $each.id, '--exact', '--source', 'winget', '--scope', $each.scope, '--version', $each.to,
-        '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') -ForAll:$ForAll -TimeoutMs $ONE_PROGRAM_MS
+        '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') -TimeoutMs $ONE_PROGRAM_MS
       $said = if ($null -eq $ended.code) { 'It did not end within 45 minutes.' } else { ($ended.lines | Select-Object -Last 2) -join ' ' }
     } catch { $ended = @{ code = $null }; $said = "$_" }
     & $Tell @{ ended = Get-Key $each; well = $ended.code -in 0, $RESTART_TO_FINISH; restart = $ended.code -in $RESTART_TO_FINISH, $RESTART_TO_BEGIN; perhapsOpen = $ended.code -in $PERHAPS_OPEN; said = $said }
@@ -305,14 +309,19 @@ function Invoke-Machine {
   $caller = Connect-Caller $Where
   try {
     $wanted = Read-From $caller
-    if (-not (Find-Winget -ForAll)) { Send-To $caller @{ error = 'not_started'; detail = 'The account that confirmed it has no winget.' }; return }
-    $programs = @((Find-Programs 'machine' -ForAll).programs | Where-Object { $there = $_; @($wanted | Where-Object { $_.id -eq $there.id -and $_.from -eq $there.from -and $_.to -eq $there.to }).Count -gt 0 })
+    # Somebody else can have said yes, with an account of their own. One that has never signed in there has neither winget nor its list
+    # of programs, and may not use those of others. Windows has both already, and gives them to an account that asks for them by name.
+    foreach ($each in 'Microsoft.DesktopAppInstaller', 'Microsoft.Winget.Source') {
+      if (-not (Get-AppxPackage $each)) { try { Add-AppxPackage -RegisterByFamilyName -MainPackage "$($each)_$MICROSOFT" } catch { } }
+    }
+    if (-not (Find-Winget)) { Send-To $caller @{ error = 'not_started'; detail = 'The account that confirmed it has no winget.' }; return }
+    $programs = @((Find-Programs 'machine').programs | Where-Object { $there = $_; @($wanted | Where-Object { $_.id -eq $there.id -and $_.from -eq $there.from -and $_.to -eq $there.to }).Count -gt 0 })
     if ($programs.Count -eq 0 -or $programs.Count -ne $wanted.Count) { Send-To $caller @{ error = 'changed' }; return }
     Send-To $caller @{ ready = $true }
   } catch { Send-To $caller @{ error = 'not_started'; detail = "$_" }; return }
   if ((Read-From $caller) -ne 'go') { return }
   # When nobody is there any more to be told, it ends with the program it is at.
-  Update-Programs $programs { param($news) Send-To $caller $news } -ForAll
+  Update-Programs $programs { param($news) Send-To $caller $news }
 }
 
 function Invoke-Look {
@@ -321,6 +330,7 @@ function Invoke-Look {
   $unnamed = @($all.unnamed + $own.unnamed)
   if ($unnamed.Count -gt 0) { $problem += "winget did not print the whole id of $($unnamed -join ', ')." }
   if (-not ($all.whole -and $own.whole)) { $problem += 'Not every program on the list of winget could be read.' }
+  if ($all.old -or $own.old) { $problem += 'winget could not fetch its list of new versions there and goes by the one from before.' }
   $ofWindows = @(); $restart = $false
   try { $ofWindows = Find-OfWindows; $restart = Test-Restart; $problem += @(Get-OldLook) } catch { $problem += "Windows does not say which updates of its own it has: $_" }
   $answer = @{
