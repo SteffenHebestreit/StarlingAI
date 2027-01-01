@@ -278,7 +278,7 @@ Every public schema field, where it is declared, and how many production files r
 | `loginUrl` | packages/core/src/config/schema.ts:1028 | 7 |
 | `loopAwareDelegation` | packages/core/src/config/schemas/orchestration.ts:588 | 8 |
 | `loopBrake` | packages/core/src/config/schema.ts:2323 | 6 |
-| `match` | packages/core/src/config/schemas/models.ts:85 | 233 |
+| `match` | packages/core/src/config/schemas/models.ts:85 | 232 |
 | `matches` | packages/core/src/config/schema.ts:719 | 138 |
 | `maxActiveTimeMs` | packages/core/src/config/schema.ts:2036 | 2 |
 | `maxBaseCandidates` | packages/core/src/config/schemas/multimodal.ts:271 | 1 |
@@ -424,7 +424,7 @@ Every public schema field, where it is declared, and how many production files r
 | `promptPer1m` | packages/core/src/config/schema.ts:720 | 1 |
 | `protocol` | packages/core/src/config/schema.ts:941 | 66 |
 | `provider` | packages/core/src/config/schema.ts:641 | 190 |
-| `providers` | packages/core/src/config/schema.ts:1477 | 143 |
+| `providers` | packages/core/src/config/schema.ts:1477 | 144 |
 | `publicUrl` | packages/core/src/config/schema.ts:490 | 7 |
 | `qaContest` | packages/core/src/config/schemas/orchestration.ts:386 | 5 |
 | `qaDeliveryLoop` | packages/core/src/config/schemas/orchestration.ts:346 | 5 |
@@ -493,7 +493,7 @@ Every public schema field, where it is declared, and how many production files r
 | `selector` | packages/core/src/config/schema.ts:1761 | 29 |
 | `semanticUngroundedFactualGuard` | packages/core/src/config/schemas/orchestration.ts:184 | 1 |
 | `sendOff` | packages/core/src/config/schemas/models.ts:41 | 3 |
-| `servers` | packages/core/src/config/schema.ts:1005 | 37 |
+| `servers` | packages/core/src/config/schema.ts:1005 | 38 |
 | `serverSideScopeFilter` | packages/core/src/config/schemas/retrieval.ts:162 | 1 |
 | `serviceName` | packages/core/src/config/schema.ts:763 | 3 |
 | `serviceUrl` | packages/core/src/config/schema.ts:1424 | 2 |

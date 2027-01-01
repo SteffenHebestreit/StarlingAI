@@ -1393,8 +1393,10 @@ export async function executeTool(
       personApproves,
       allowedBefore: approvedAlready,
       sessionId: context.sessionId,
+      ...(context.signal ? { signal: context.signal } : {}),
       ...(context.turnUserWords ? { turnWords: context.turnUserWords } : {}),
     });
+  if (consent.kind === "stopped") return { success: false, output: "", error: new ApprovalWithdrawn(name).message };
   const consentAsks = consent.kind === "ask_person";
   // A step that is asked about only now gets the same card.
   if (consentAsks && shownArgs === args) shownArgs = await approvalShownArgs(handler, args, context);

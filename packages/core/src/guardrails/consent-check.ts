@@ -27,6 +27,7 @@ import { localizedFixedText } from "../agent/reply-language.js";
 import { logAudit } from "../audit/logger.js";
 import { getConfig } from "../config/loader.js";
 import { childLogger } from "../logger.js";
+import type { LLMResponse } from "../providers/lmstudio.js";
 import { currentRequestContext } from "../runtime/request-context.js";
 import { requiresApproval } from "./tool-tiers.js";
 import type { TurnUserWords } from "../agent/delegation-user-words.js";
@@ -287,18 +288,27 @@ export function consentCheckMessages(step: ConsentStep, evidence: PersonEvidence
   ];
 }
 
+/** What the checker answered. Cut off it is nothing: what it weighed up may stand there, but not what it came to. */
+const answerOf = ({ content, finishReason }: LLMResponse): string => (finishReason === "length" ? "" : content ?? "");
+
+/** The ids an answer names, in its order. Thoughts are none of it: some servers leave them there, with the end of them alone marked. */
+const idsIn = (answer: string, offered: RegExp): string[] =>
+  [...answer.replace(/^[^]*<\/(?:think|thought)>/i, "").matchAll(offered)].map(([id]) => id.toLowerCase());
+
 /**
  * The id the checker answered, turned into a verdict; the quote comes from the evidence, never from
  * the answer. "read" counts only for a step that can change nothing (`mayRead`): for any other it
  * was not offered, and is no answer.
+ *
+ * "ask" counts wherever it stands. Now and then the checker thinks aloud, and names the message it looks at
+ * before it comes to "ask": two updates were let through by that (4 of 3,300 answers, 2027-01-01).
  */
 export function readConsentAnswer(answer: string, evidence: PersonEvidence, mayRead = false): ConsentVerdict {
-  const match = /\b(read|ask|message:(\d+))\b/i.exec(answer.trim());
-  if (!match) return { run: false, why: "check_failed" };
-  const id = match[1]!.toLowerCase();
+  const ids = idsIn(answer, /\b(?:read|ask|message:\d+)\b/gi), id = ids[0];
+  if (id === undefined) return { run: false, why: "check_failed" };
+  if (ids.includes("ask")) return { run: false, why: "not_covered" };
   if (id === "read") return mayRead ? { run: true, because: "read" } : { run: false, why: "check_failed" };
-  if (id === "ask") return { run: false, why: "not_covered" };
-  const index = Number(match[2]);
+  const index = Number(id.slice("message:".length));
   const text = evidence.messages[index];
   if (text === undefined) return { run: false, why: "check_failed" };
   return { run: true, because: "message", source: `message:${index}`, quote: clipMiddle(text, QUOTE_MAX_CHARS) };
@@ -321,7 +331,7 @@ export async function checkConsent(step: ConsentStep, evidence: PersonEvidence, 
     const timeout = AbortSignal.timeout(allowedBefore ? THOUGHT_TIMEOUT_MS : CHECK_TIMEOUT_MS);
     const response = await runWithCallAttribution({ callSite: "routing_tier", agentName: "consent_check" }, () =>
       provider.complete(consentCheckMessages(step, evidence) as never, [], signal ? AbortSignal.any([signal, timeout]) : timeout, allowedBefore ? THINKING : undefined));
-    return readConsentAnswer(response.content ?? "", evidence, stepMayOnlyRead(step));
+    return readConsentAnswer(answerOf(response), evidence, stepMayOnlyRead(step));
   } catch (error) {
     log.warn({ err: error, tool: step.tool }, "Consent check failed");
     return { run: false, why: "check_failed" };
@@ -368,7 +378,9 @@ export function consentQuestion(step: ConsentStep): string {
 export type ConsentGateOutcome =
   | { kind: "proceed" }
   /** Enforce mode, not covered: a person must answer this step (humanInLoopStep). */
-  | { kind: "ask_person"; question: string };
+  | { kind: "ask_person"; question: string }
+  /** The run was stopped while it was checked: the step is not done, and nobody is asked. */
+  | { kind: "stopped" };
 
 /**
  * The check for one call, as executeTool runs it. In shadow mode the verdict is recorded beside
@@ -387,7 +399,7 @@ export async function consentGate(
   const started = Date.now();
   const evidence = await personEvidence(opts.turnWords);
   const verdictRun = checkConsent(step, evidence, opts.signal, opts.allowedBefore).then((verdict) => {
-    recordConsent(step, verdict, { mode, ms: Date.now() - started, sessionId: opts.sessionId });
+    if (!opts.signal?.aborted) recordConsent(step, verdict, { mode, ms: Date.now() - started, sessionId: opts.sessionId });
     return verdict;
   });
   if (mode === "shadow") {
@@ -395,6 +407,7 @@ export async function consentGate(
     return { kind: "proceed" };
   }
   const verdict = await verdictRun;
+  if (opts.signal?.aborted) return { kind: "stopped" };
   return verdict.run ? { kind: "proceed" } : { kind: "ask_person", question: consentQuestion(step) };
 }
 
@@ -422,10 +435,10 @@ export type SupportVerdict =
 
 /** The checker's answer to the support question; the quote comes from the evidence, never from the answer. */
 export function readSupportAnswer(answer: string, evidence: PersonEvidence): SupportVerdict {
-  const match = /\b(none|message:(\d+))\b/i.exec(answer.trim());
-  if (!match) return { supported: false, why: "check_failed" };
-  if (match[1]!.toLowerCase() === "none") return { supported: false, why: "not_stated" };
-  const index = Number(match[2]);
+  const ids = idsIn(answer, /\b(?:none|message:\d+)\b/gi), id = ids[0];
+  if (id === undefined) return { supported: false, why: "check_failed" };
+  if (ids.includes("none")) return { supported: false, why: "not_stated" };
+  const index = Number(id.slice("message:".length));
   const text = evidence.messages[index];
   if (text === undefined) return { supported: false, why: "check_failed" };
   return { supported: true, source: `message:${index}`, quote: clipMiddle(text, QUOTE_MAX_CHARS) };
@@ -448,7 +461,7 @@ export async function checkPersonStates(note: string, evidence: PersonEvidence, 
         { role: "system", content: SUPPORT_INSTRUCTIONS },
         { role: "user", content: JSON.stringify(facts) },
       ] as never, [], signal ? AbortSignal.any([signal, timeout]) : timeout));
-    return readSupportAnswer(response.content ?? "", evidence);
+    return readSupportAnswer(answerOf(response), evidence);
   } catch (error) {
     log.warn({ err: error }, "Memory support check failed");
     return { supported: false, why: "check_failed" };

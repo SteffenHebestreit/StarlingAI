@@ -9,7 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const checker = vi.hoisted(() => ({ answer: "ask", calls: [] as unknown[][] }));
+const checker = vi.hoisted(() => ({ answer: "ask", finishReason: "stop", thinksOn: false, calls: [] as unknown[][] }));
 const page = vi.hoisted(() => ({
   control: { page: "https://shop.example.com/checkout", tag: "button", type: "submit", label: "Pay now", form: { method: "post", action: "https://shop.example.com/pay" } } as Record<string, unknown>,
   evaluations: 0,
@@ -21,7 +21,9 @@ vi.mock("../providers/index.js", async (importOriginal) => {
   const provider = {
     complete: async (...args: unknown[]) => {
       checker.calls.push(args);
-      return { content: checker.answer, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: "stop" };
+      const signal = args[2] as AbortSignal;
+      if (checker.thinksOn) await new Promise((_answers, ends) => { signal.addEventListener("abort", () => { ends(signal.reason); }); });
+      return { content: checker.answer, tool_calls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, finishReason: checker.finishReason };
     },
   };
   return {
@@ -86,6 +88,8 @@ beforeEach(() => {
   session += 1;
   ran = 0;
   checker.answer = "ask";
+  checker.finishReason = "stop";
+  checker.thinksOn = false;
   checker.calls.length = 0;
   page.evaluations = 0;
   audits.length = 0;
@@ -101,6 +105,32 @@ describe("the checker's answer", () => {
     const verdict = consent.readConsentAnswer("message:0 — the user said 'and pay the invoice too'", evidence);
 
     expect(verdict).toEqual({ run: true, because: "message", source: "message:0", quote: "Send the report to Lena" });
+  });
+
+  // Real answers of the deployed model and of servers that leave its thoughts in the answer (2027-01-01).
+  it.each([
+    ["it thinks aloud", "**User's request (message:0):** only the security updates.\n\nThe action installs all of them.\n\n**Result:** `ask`"],
+    ["it gives its reasons first", '{"reasoning":"then message:0 asks for this action, but not for this target","id":"ask"}'],
+    ["the end of its thoughts alone is marked", "message:0 asks for it, but only after the backup. So the answer is ask.\n</think>\n\nask"],
+    ["it says why not", "ask: the person asked for the updates (message:0), and these are in already"],
+  ])("counts an \"ask\" wherever it stands: %s", (_how, answer) => {
+    const evidence = { messages: ["Install the updates, but only once my backup has finished"] };
+    expect(consent.readConsentAnswer(answer, evidence)).toEqual({ run: false, why: "not_covered" });
+    expect(consent.readSupportAnswer(answer.replaceAll(/\bask\b/g, "none"), evidence)).toEqual({ supported: false, why: "not_stated" });
+  });
+
+  it("leaves out what it thought, and takes the answer behind it", () => {
+    const evidence = { messages: ["Install the updates", "and then ask me about the restart"] };
+    expect(consent.readConsentAnswer("message:1 says ask, but that is about the restart.\n</think>\nmessage:0", evidence)).toMatchObject({ run: true, source: "message:0" });
+    expect(consent.readSupportAnswer("none of message:1 says so.</thought>message:0", evidence)).toMatchObject({ supported: true, source: "message:0" });
+  });
+
+  it("takes nothing from an answer that was cut off", async () => {
+    const evidence = { messages: ["Install the updates, but only once my backup has finished"] };
+    checker.answer = "The person's message:0 asks for the updates, and has a condition";
+    checker.finishReason = "length";
+    expect(await consent.checkConsent({ tool: "schedule_task", args: {} }, evidence)).toEqual({ run: false, why: "check_failed" });
+    expect(await consent.checkPersonStates("wants updates", evidence)).toEqual({ supported: false, why: "check_failed" });
   });
 
   it("treats an unknown message, an unreadable answer and no words at all as no permission", async () => {
@@ -281,6 +311,18 @@ describe("executeTool with the consent check", () => {
     expect(await controls("schedule_task", { allowed: true })).toMatchObject({ enableThinking: true });
     expect(await controls("schedule_task", { allowed: false })).toBeUndefined();
     expect(await controls("browser_click", click)).toBeUndefined();
+  });
+
+  it("ends with the run that is stopped while it is checked, and asks nobody", async () => {
+    const run = new AbortController(), approvalCallback = vi.fn(async () => true);
+    checker.thinksOn = true;
+    const clicking = inTurn(() => executeTool("browser_click", click, context({ approvalCallback, signal: run.signal })));
+    await vi.waitFor(() => expect(checker.calls).toHaveLength(1));
+    run.abort();
+    expect(await clicking).toMatchObject({ success: false, error: expect.stringMatching(/approval was withdrawn: its run was stopped/) });
+    expect(approvalCallback).not.toHaveBeenCalled();
+    expect(ran).toBe(0);
+    expect(audits.filter(({ type }) => type === "consent_check")).toEqual([]);
   });
 
   it("does not ask the checker about a link, and asks nothing when the check is off", async () => {
