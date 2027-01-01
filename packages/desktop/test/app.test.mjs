@@ -10,9 +10,15 @@ import { runInNewContext } from "node:vm";
 import { WebSocketServer } from "ws";
 import { back, end, GATEWAY, settled, start, tick } from "./life.mjs";
 
+/** Each closes one that the apps of a test were connected to. @type {(() => void)[]} */
+const gateways = [];
 beforeEach(() => mock.timers.enable({ apis: ["setTimeout", "setInterval"] }));
 afterEach(async () => {
   await end();
+  for (const close of gateways.splice(0)) close();
+  // A connection clears its clocks once it is closed, and in the next test others are in their place.
+  for (const until = Date.now() + 5_000; process.getActiveResourcesInfo().includes("TCPSocketWrap") && Date.now() < until;) await settled();
+  await settled();
   back();
   mock.timers.reset();
   mock.restoreAll();
@@ -27,17 +33,20 @@ const collect = async () => {
 const said = (url) => Object.fromEntries(new URLSearchParams(new URL(url).hash.slice(1)));
 /** What names a list of updates. */
 const PLAN = "a1".repeat(32);
+/** That of stop. */
+const KEY = "CommandOrControl+Shift+F12";
 const WAYLAND = { platform: /** @type {const} */ ("linux"), env: { XDG_SESSION_TYPE: "wayland", DISPLAY: ":0" } };
 
-/** A gateway on this computer, and the connection the app opens to it. @param {import("node:test").TestContext} test */
-async function gatewayHere(test) {
+/** A gateway on this computer, and the connection the app opens to it. @param {string} [silent] asked for this it says nothing */
+async function gatewayHere(silent) {
   /** @type {Record<string, unknown>} */
   const answers = { "/api/auth/mode": { authEnabled: true }, "/api/computers/link": { id: "pc-1", name: "Laptop", key: "key", owner: "Lena\nExample" }, "/api/product": {} };
-  const http = createServer((request, response) => void response.end(JSON.stringify(answers[String(request.url)])));
+  const http = createServer(({ url }, response) => { if (url !== silent) response.end(JSON.stringify(answers[String(url)])); });
   const sockets = new WebSocketServer({ server: http });
   await new Promise((resolve) => http.listen(0, "127.0.0.1", () => resolve(undefined)));
-  test.after(() => {
+  gateways.push(() => {
     for (const socket of sockets.clients) socket.terminate();
+    http.closeAllConnections();
     http.close();
   });
   const connected = new Promise((resolve) => sockets.once("connection", resolve));
@@ -410,9 +419,9 @@ describe("the app's window", () => {
   });
 });
 
-/** The assistant at the keyboard of this computer; next(): one piece of its text is through. @param {import("node:test").TestContext} test */
-async function typist(test) {
-  const gateway = await gatewayHere(test);
+/** The assistant at the keyboard of this computer; next(): one piece of its text is through. */
+async function typist() {
+  const gateway = await gatewayHere();
   let pieces = 0;
   /** @type {() => void} */ let next = () => {};
   /** @type {string[]} */ const pressed = [];
@@ -447,11 +456,10 @@ async function typist(test) {
 }
 
 describe("the stop key", () => {
-  const KEY = "CommandOrControl+Shift+F12";
   const ALL = [KEY, "F12", "CommandOrControl+F12", "Shift+F12"];
 
-  it("is what is left of it as well while a text is typed and just after, when somebody had begun to press it", async (test) => {
-    const { app, keys, type, piece, next, act } = await typist(test);
+  it("is what is left of it as well while a text is typed and just after, when somebody had begun to press it", async () => {
+    const { app, keys, type, piece, next, act } = await typist();
     assert.deepEqual(keys(), [KEY]);
     const typing = type(5);
     await piece(1);
@@ -468,8 +476,8 @@ describe("the stop key", () => {
     assert.match(String((await act({ type: "hotkey", keys: "enter" })).error), /pressed stop/);
   });
 
-  it("is that around a combination as well, but not where the assistant presses F12 itself", async (test) => {
-    const { keys, pressed, act } = await typist(test);
+  it("is that around a combination as well, but not where the assistant presses F12 itself", async () => {
+    const { keys, pressed, act } = await typist();
     for (const combination of ["ctrl+s", "shift+F12"]) {
       const pressing = act({ type: "hotkey", keys: combination });
       for (const until = Date.now() + 5_000; !pressed.at(-1)?.startsWith(combination); await settled()) assert.ok(Date.now() < until, combination);
@@ -483,8 +491,8 @@ describe("the stop key", () => {
 });
 
 describe("a lock", () => {
-  it("ends what is being typed", async (test) => {
-    const { type, piece, next, pieces, tell } = await typist(test);
+  it("ends what is being typed", async () => {
+    const { type, piece, next, pieces, tell } = await typist();
     const typing = type(100);
     await piece(1);
     await tell(true);
@@ -494,8 +502,8 @@ describe("a lock", () => {
     assert.deepEqual([ok, pieces()], [false, 1]);
   });
 
-  it("that was only a dark screen ends nothing when it is over: the assistant's own work wakes it", async (test) => {
-    const { type, piece, next, pieces, tell } = await typist(test);
+  it("that was only a dark screen ends nothing when it is over: the assistant's own work wakes it", async () => {
+    const { type, piece, next, pieces, tell } = await typist();
     await tell(true);
     const typing = type(40);
     await piece(1);
@@ -514,13 +522,16 @@ describe("a lock", () => {
 describe("updates of the system", () => {
   const RIGHT = `/var/lib/starlingai-desktop/updates-allowed/${process.getuid?.()}`;
 
-  /** A linked computer, and what the programs that polkit knows do on it. @param {import("node:test").TestContext} test @param {Parameters<typeof start>[0]} [about] */
-  async function updatable(test, about = {}) {
-    const gateway = await gatewayHere(test);
+  /**
+   * A linked computer, and what the programs that polkit knows do on it.
+   * @param {Parameters<typeof start>[0] & { gateway?: Awaited<ReturnType<typeof gatewayHere>>, connects?: boolean }} [about] connects: the app can open its key
+   */
+  async function updatable({ gateway: given, connects = true, files: more, ...about } = {}) {
+    const gateway = given ?? await gatewayHere();
     /** @type {Record<string, string>} */
-    const files = { "/usr/bin/apt-get": "", "/usr/bin/python3": "", "/opt/StarlingAI/resources/updates/install": "", "/proc/7/cmdline": "python3 updates.py run" };
+    const files = { "/usr/bin/apt-get": "", "/usr/bin/python3": "", "/opt/StarlingAI/resources/updates/install": "", "/proc/7/cmdline": "python3 updates.py run", ...more };
     const write = (/** @type {object} */ run) => { files["/var/lib/starlingai-desktop/updates.json"] = JSON.stringify({ plan: PLAN, startedAt: "2026-01-01T00:00:00Z", total: 2, pid: 7, ...run }); };
-    /** @type {Record<string, () => string | void>} */
+    /** @type {Record<string, () => string | void | Promise<string | void>>} */
     const programs = {
       install: () => { write({ state: "running", percent: 10 }); return '{"started": true, "total": 2}'; },
       allow: () => { files[RIGHT] = ""; },
@@ -530,14 +541,14 @@ describe("updates of the system", () => {
     const app = await start({
       platform: "linux", args: ["--hidden"], files,
       settings: { gateway: gateway.address, computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "key" } },
-      program: (program, args) => {
+      program: async (program, args) => {
         const name = program === "pkexec" ? String(args[1].split(/[\\/]/).at(-1)) : [program, ...args].join(" ");
         ran.push(name);
-        return programs[name]?.() || "{}";
+        return (await programs[name]?.()) || "{}";
       },
       ...about,
     });
-    await gateway.connected;
+    if (connects) await gateway.connected;
     await app.choose("Settings");
     return {
       app, gateway, files, write, programs, ran,
@@ -548,13 +559,13 @@ describe("updates of the system", () => {
     };
   }
 
-  it("are followed to their end, which the app tells itself only where the figure does not bring what the chat says", async (test) => {
+  it("are followed to their end, which the app tells itself only where the figure does not bring what the chat says", async () => {
     for (const [signedIn, connected, told] of /** @type {const} */ ([
       [true, true, []],
       [false, true, ["The updates are installed, 2 in all. The computer has to be restarted for them."]],
       [true, false, ["The updates are installed, 2 in all. The computer has to be restarted for them."]],
     ])) {
-      const { app, gateway, write, bar, notices, until } = await updatable(test, { figure: { signedIn } });
+      const { app, gateway, write, bar, notices, until } = await updatable({ figure: { signedIn } });
       assert.equal((await gateway.ask("updates.install", { plan: PLAN })).ok, true);
       assert.equal(bar(), "Updates are being installed (10 %)");
       write({ state: "running", percent: 40 });
@@ -572,47 +583,46 @@ describe("updates of the system", () => {
     }
   });
 
-  it("that were begun before the app was started are followed as well", async (test) => {
-    const files = { "/usr/bin/apt-get": "", "/usr/bin/python3": "", "/proc/7/cmdline": "python3 updates.py run", "/var/lib/starlingai-desktop/updates.json": JSON.stringify({ state: "running", plan: PLAN, pid: 7, total: 2, percent: 70 }) };
-    const { bar, notices } = await updatable(test, { files, figure: { signedIn: false } });
+  it("that were begun before the app was started are followed as well", async () => {
+    const { bar, notices, files } = await updatable({ files: { "/var/lib/starlingai-desktop/updates.json": JSON.stringify({ state: "running", plan: PLAN, pid: 7, total: 2, percent: 70 }) }, figure: { signedIn: false } });
     assert.equal(bar(), "Updates are being installed (70 %)");
-    delete (/** @type {Record<string, string>} */ (files))["/proc/7/cmdline"];
+    delete files["/proc/7/cmdline"];
     await tick(2_000);
     assert.deepEqual(notices(), ["The installation of the updates was cut off. The next one finishes it."]);
   });
 
-  it("go on after a stop, and the person is told why", async (test) => {
-    const { app, gateway, bar, notices } = await updatable(test);
+  it("go on after a stop, and the person is told why", async () => {
+    const { app, gateway, bar, notices } = await updatable();
     await gateway.ask("updates.install", { plan: PLAN });
     const { sent } = app.window("bar").webContents;
     const before = sent.length;
-    app.keys.get("CommandOrControl+Shift+F12")?.();
+    app.keys.get(KEY)?.();
     await tick(2_000);
     assert.match(String(notices().at(-1)), /go on to their end/);
     assert.deepEqual([sent.length, bar()], [before, undefined], "and the bar is gone, as after every stop");
   });
 
-  it("end in a restart after a minute, unless somebody there says stop", async (test) => {
+  it("end in a restart after a minute, unless somebody there says stop", async () => {
     for (const stop of [false, true]) {
-      const { app, gateway, ran, bar } = await updatable(test);
+      const { app, gateway, ran, bar } = await updatable();
       assert.deepEqual((await gateway.ask("computer.restart", {})).ok, true);
       assert.match(bar(), /^This computer restarts in (60|59) seconds$/);
-      if (stop) app.keys.get("CommandOrControl+Shift+F12")?.();
+      if (stop) app.keys.get(KEY)?.();
       await tick(60_000);
       assert.equal(ran.includes("systemctl reboot"), !stop);
     }
   });
 
-  it("say why there was no restart", async (test) => {
-    const { gateway, programs, notices } = await updatable(test);
+  it("say why there was no restart", async () => {
+    const { gateway, programs, notices } = await updatable();
     programs["systemctl reboot"] = () => { throw new Error("Access denied"); };
     await gateway.ask("computer.restart", {});
     await tick(60_000);
     assert.match(String(notices().at(-1)), /could not be restarted \(Access denied\)/);
   });
 
-  it("are allowed without the password by the password, for this gateway alone", async (test) => {
-    const { app, files, programs, ran } = await updatable(test);
+  it("are allowed without the password by the password, for this gateway alone", async () => {
+    const { app, files, programs, ran } = await updatable();
     const mode = async () => (await app.own("state")).updateMode;
     const allow = programs["allow"];
     for (const [code, error] of /** @type {const} */ ([[126, undefined], [127, /did not allow it/]])) {
@@ -636,8 +646,8 @@ describe("updates of the system", () => {
     assert.equal(RIGHT in files, false);
   });
 
-  it("are not allowed without the password any more once the computer was removed on the page", async (test) => {
-    const { app, gateway: { connections }, files, until } = await updatable(test);
+  it("are not allowed without the password any more once the computer was removed on the page", async () => {
+    const { app, gateway: { connections }, files, until } = await updatable();
     await app.own("updatesUnasked", true);
     // Whereas a gateway that starts anew takes nothing away.
     connections[0].close(1001);
@@ -651,11 +661,12 @@ describe("updates of the system", () => {
   });
 
   describe("on Windows", () => {
-    /** The same, with what the helper there answers. @param {import("node:test").TestContext} test @param {object} [answer] */
-    async function laptop(test, answer = { started: true, total: 2 }) {
-      const gateway = await gatewayHere(test);
+    /** The same, with what the helper there answers. @param {object} [answer] */
+    async function laptop(answer = { started: true, total: 2 }) {
+      const gateway = await gatewayHere();
       /** @type {{ task: string, about: string[], given: string }[]} */ const asked = [];
       /** @type {string[]} */ const ran = [];
+      const here = { /** The helper has written down that it installs. */ begins: () => {} };
       const app = await start({
         platform: "win32", args: ["--hidden"], figure: { signedIn: false },
         settings: { gateway: gateway.address, computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "key" } },
@@ -663,6 +674,7 @@ describe("updates of the system", () => {
           if (program === "shutdown") { ran.push([program, ...args].join(" ")); return ""; }
           const [, task, ...about] = args.slice(args.indexOf("-File") + 1);
           asked.push({ task, about, given });
+          here.begins();
           return JSON.stringify(answer);
         },
       });
@@ -670,7 +682,7 @@ describe("updates of the system", () => {
       await app.choose("Settings");
       const kept = `${app.folder.replaceAll("\\", "/")}/updates`;
       return {
-        app, gateway, asked, ran, kept,
+        app, gateway, asked, ran, kept, here,
         /** @param {object} run @param {boolean} goesOn whether the helper still runs */
         write: (run, goesOn) => {
           app.files[`${kept}/updates.json`] = JSON.stringify({ plan: PLAN, startedAt: "2026-01-01T00:00:00Z", total: 2, ...run });
@@ -679,9 +691,9 @@ describe("updates of the system", () => {
       };
     }
 
-    it("are left to the helper with what was chosen, and followed where it writes to", async (test) => {
-      const { app, gateway, asked, kept, write } = await laptop(test);
-      write({ state: "running", percent: 0, step: "install" }, true);
+    it("are left to the helper with what was chosen, and followed where it writes to", async () => {
+      const { app, gateway, asked, kept, write, here } = await laptop();
+      here.begins = () => write({ state: "running", percent: 0, step: "install" }, true);
       const { ok, result } = await gateway.ask("updates.install", { plan: PLAN, only: ["7zip.7zip", "Mozilla.Firefox"] });
       assert.deepEqual([ok, result], [true, { started: true, total: 2 }]);
       assert.deepEqual(asked.map(({ task, about: [folder, ...rest], given }) => [task, folder.replaceAll("\\", "/"), rest, JSON.parse(given)]), [["install", kept, [PLAN], ["7zip.7zip", "Mozilla.Firefox"]]]);
@@ -695,23 +707,23 @@ describe("updates of the system", () => {
     });
 
     // This app has ended by then: with a program that holds it up, nobody would reach the computer any more.
-    it("end in a restart that nothing open there holds up", async (test) => {
-      const { gateway, ran } = await laptop(test);
+    it("end in a restart that nothing open there holds up", async () => {
+      const { gateway, ran } = await laptop();
       await gateway.ask("computer.restart", {});
       await tick(60_000);
       assert.deepEqual(ran, ["shutdown /r /f /t 0"]);
     });
 
     // Windows asks each time.
-    it("cannot be allowed for good, and the settings do not offer it", async (test) => {
-      const { app } = await laptop(test);
+    it("cannot be allowed for good, and the settings do not offer it", async () => {
+      const { app } = await laptop();
       assert.match((await app.own("updatesUnasked", true)).error, /did not allow it/);
       const { updateMode, updatesAllowable } = await app.own("state");
       assert.deepEqual([updateMode, updatesAllowable], ["ask", false]);
     });
 
-    it("of Windows itself are for its own page, which is opened only while updates are switched on", async (test) => {
-      const { app, gateway } = await laptop(test);
+    it("of Windows itself are for its own page, which is opened only while updates are switched on", async () => {
+      const { app, gateway } = await laptop();
       assert.equal((await gateway.ask("updates.open", {})).ok, true);
       await app.own("ability", { ability: "updates", on: false });
       assert.equal((await gateway.ask("updates.open", {})).ok, false);
@@ -722,8 +734,8 @@ describe("updates of the system", () => {
 
 describe("a command", () => {
   // Seen on a real one: winget's own question stays in the taskbar while another window is in front.
-  it("on Windows has the bar say where its question lies, for as long as Windows asks", async (test) => {
-    const gateway = await gatewayHere(test);
+  it("on Windows has the bar say where its question lies, for as long as Windows asks", async () => {
+    const gateway = await gatewayHere();
     let asks = false;
     const app = await start({
       platform: "win32", args: ["--hidden"], figure: { signedIn: false },
@@ -863,8 +875,8 @@ describe("the settings", () => {
     assert.deepEqual([main.isDestroyed(), app.window("main").options.webPreferences.additionalArguments[0]], [true, `--gateway=${GATEWAY}`]);
   });
 
-  it("say whose assistant uses this computer, and so does the log", async (test) => {
-    const { address } = await gatewayHere(test);
+  it("say whose assistant uses this computer, and so does the log", async () => {
+    const { address } = await gatewayHere();
     const app = await start({ settings: { gateway: address } });
     await app.choose("Settings");
     assert.deepEqual(await app.own("link", { code: "ABCD", name: "Laptop" }), { ok: true });
@@ -876,9 +888,9 @@ describe("the settings", () => {
     assert.equal((await lost.own("state")).owner, undefined);
   });
 
-  it("tell the gateway which system this is: nobody has to allow a command for that", async (test) => {
+  it("tell the gateway which system this is: nobody has to allow a command for that", async () => {
     const { platform } = process; // the one this runs on: a name is read here, not made up
-    const { address, heard, connected } = await gatewayHere(test);
+    const { address, heard, connected } = await gatewayHere();
     await start({ platform, settings: { gateway: address, computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "key" } } });
     await connected;
     for (const end = Date.now() + 5_000; heard.length === 0; await settled()) assert.ok(Date.now() < end);
