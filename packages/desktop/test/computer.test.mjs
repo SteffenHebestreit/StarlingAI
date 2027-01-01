@@ -5,6 +5,8 @@ import { GOES_ON } from "../src/commands.mjs";
 import { Computer } from "../src/computer.mjs";
 
 const PNG = Buffer.from("png");
+/** What names a list of updates. */
+const PLAN = "a1".repeat(32);
 
 /** Everything around the rules, noted in one list in the order it happened. */
 function world() {
@@ -27,7 +29,7 @@ function world() {
   const system = {
     possible: true, installs: true, allowed: false,
     /** @type {any} */ last: undefined,
-    look: async () => ({ plan: "p1", packages: [] }),
+    look: async () => ({ plan: PLAN, packages: [] }),
     /** @type {(plan: string, how: { unasked: boolean, only?: string[], signal?: AbortSignal }) => Promise<any>} */ install: async () => ({ started: true, total: 2 }),
     /** @type {(() => void) | undefined} */ openSettings: undefined,
   };
@@ -481,7 +483,7 @@ describe("commands", () => {
 });
 
 describe("updates of the system", () => {
-  const run = { state: "running", plan: "p1", startedAt: "2026-01-01T00:00:00Z", total: 2, percent: 40 };
+  const run = { state: "running", plan: PLAN, startedAt: "2026-01-01T00:00:00Z", total: 2, percent: 40 };
 
   it("tells the gateway what may be done about them", () => {
     const told = () => w.computer.abilities.updates;
@@ -502,10 +504,10 @@ describe("updates of the system", () => {
   });
 
   it("are looked for, and while some are being installed it says that instead", async () => {
-    assert.deepEqual(await w.ask("updates.check"), { found: { plan: "p1", packages: [] } });
+    assert.deepEqual(await w.ask("updates.check"), { found: { plan: PLAN, packages: [] } });
     const before = { ...run, state: "done" };
     w.system.last = before;
-    assert.deepEqual(await w.ask("updates.check"), { found: { plan: "p1", packages: [] }, last: before });
+    assert.deepEqual(await w.ask("updates.check"), { found: { plan: PLAN, packages: [] }, last: before });
     w.system.last = run;
     w.system.look = async () => assert.fail("what is there to install changes by the second");
     assert.deepEqual(await w.ask("updates.check"), { last: run });
@@ -515,22 +517,30 @@ describe("updates of the system", () => {
   it("are installed with the password, or without where both allow it", async () => {
     /** @type {any[]} */ const asked = [];
     w.system.install = async (plan, { unasked }) => { asked.push([plan, unasked]); return { started: true, total: 2 }; };
-    assert.deepEqual(await w.ask("updates.install", { plan: "p1" }), { started: true, total: 2 });
+    assert.deepEqual(await w.ask("updates.install", { plan: PLAN }), { started: true, total: 2 });
     w.values.abilities.updatesUnasked = true;
     w.system.allowed = true;
-    await w.ask("updates.install", { plan: "p2" });
-    assert.deepEqual(asked, [["p1", false], ["p2", true]]);
+    const other = "b2".repeat(32);
+    await w.ask("updates.install", { plan: other });
+    assert.deepEqual(asked, [[PLAN, false], [other, true]]);
     assert.deepEqual(w.log.slice(0, 2), [["updates-asked", undefined], ["updates-started", "2"]]);
     w.system.installs = false;
-    await assert.rejects(w.ask("updates.install", { plan: "p1" }), /only look.*\.deb/);
+    await assert.rejects(w.ask("updates.install", { plan: PLAN }), /only look.*\.deb/);
   });
 
   it("are installed all together, or where the gateway says so only some of them", async () => {
     /** @type {any[]} */ const asked = [];
     w.system.install = async (plan, { only }) => { asked.push([plan, only]); return { started: true, total: 1 }; };
-    await w.ask("updates.install", { plan: "p1" });
-    await w.ask("updates.install", { plan: "p1", only: ["7zip.7zip"] });
-    assert.deepEqual(asked, [["p1", undefined], ["p1", ["7zip.7zip"]]]);
+    await w.ask("updates.install", { plan: PLAN });
+    await w.ask("updates.install", { plan: PLAN, only: ["7zip.7zip"] });
+    assert.deepEqual(asked, [[PLAN, undefined], [PLAN, ["7zip.7zip"]]]);
+  });
+
+  // It goes on to a program that runs as root, or as administrator, as one of its arguments.
+  it("are installed by nothing but the name of a list", async () => {
+    w.system.install = async () => assert.fail("nobody is asked for that");
+    for (const plan of [undefined, "", "p1", "-Kept", PLAN.toUpperCase(), `${PLAN}\n`, `${PLAN} C:\\elsewhere`, [PLAN, PLAN]]) await assert.rejects(w.ask("updates.install", { plan }), /no such list.*Look for updates first/, String(plan));
+    assert.deepEqual(w.log, []);
   });
 
   it("of the system itself are installed by the person, on a page the gateway may open where there is one", async () => {
@@ -545,10 +555,10 @@ describe("updates of the system", () => {
 
   it("whose list has changed, or that got no password, are not said to have begun", async () => {
     w.system.install = async () => ({ started: false, changed: true });
-    assert.deepEqual(await w.ask("updates.install", { plan: "old" }), { started: false, changed: true });
+    assert.deepEqual(await w.ask("updates.install", { plan: "0".repeat(64) }), { started: false, changed: true });
     assert.deepEqual(w.log, [["updates-asked", undefined]]);
     w.system.install = async () => ({ started: false, password: "closed" });
-    assert.deepEqual(await w.ask("updates.install", { plan: "p1" }), { started: false, password: "closed" });
+    assert.deepEqual(await w.ask("updates.install", { plan: PLAN }), { started: false, password: "closed" });
     assert.deepEqual(w.log.at(-1), ["updates-without-password", undefined]);
   });
 
@@ -564,8 +574,8 @@ describe("updates of the system", () => {
       w.values.stopped = false;
       w.values.abilities.updates = true;
       const request = new AbortController();
-      const waiting = assert.rejects(w.ask("updates.install", { plan: "p1" }, request.signal), /Given up/, name);
-      await assert.rejects(w.ask("updates.install", { plan: "p1" }), /is asking the person already/);
+      const waiting = assert.rejects(w.ask("updates.install", { plan: PLAN }, request.signal), /Given up/, name);
+      await assert.rejects(w.ask("updates.install", { plan: PLAN }), /is asking the person already/);
       end(request);
       await waiting;
     }
@@ -578,7 +588,7 @@ describe("updates of the system", () => {
     w.computer.stop();
     assert.deepEqual(await w.ask("updates.state"), { last: run });
     await assert.rejects(w.ask("updates.check"), /pressed stop/);
-    await assert.rejects(w.ask("updates.install", { plan: "p1" }), /pressed stop/);
+    await assert.rejects(w.ask("updates.install", { plan: PLAN }), /pressed stop/);
   });
 });
 
@@ -619,5 +629,22 @@ describe("a restart", () => {
   it("waits for updates that are being installed", async () => {
     w.system.last = { state: "running" };
     await assert.rejects(w.ask("computer.restart"), /being installed/);
+  });
+
+  // It would end them half-way: on Windows nothing holds it up.
+  it("and an installation keep out of each other's way, from the question for the password on", async () => {
+    w.system.install = (_, { signal }) => new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("Given up."))));
+    const request = new AbortController();
+    const waiting = assert.rejects(w.ask("updates.install", { plan: PLAN }, request.signal), /Given up/);
+    await assert.rejects(w.ask("computer.restart"), /asking the person whether updates may be installed/);
+    request.abort();
+    await waiting;
+    await w.ask("computer.restart");
+    w.system.install = async () => assert.fail("it is about to start anew");
+    await assert.rejects(w.ask("updates.install", { plan: PLAN }), /starts anew in a moment/);
+    // Somebody else who is signed in there can begin one all the same.
+    w.system.last = { state: "running" };
+    mock.timers.tick(60_000);
+    assert.deepEqual([restarted, w.computer.activity.restartsAt, w.log.at(-1)], [[], undefined, ["restart-stopped", undefined]]);
   });
 });

@@ -363,6 +363,8 @@ function start({ settings, log, treatedAsSecure }) {
       });
       link.on("state", (now) => {
         if (now === "online") void linking.learnName();
+        // It was removed on the page, so nobody may have updates installed from there any more.
+        if (now === "unlinked") void updates.disallow();
         refresh();
       });
       link.on("lost", () => computer.endAll());

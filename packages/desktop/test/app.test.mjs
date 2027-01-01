@@ -25,6 +25,8 @@ const collect = async () => {
 };
 /** @param {string} url of the page that says that the gateway is away */
 const said = (url) => Object.fromEntries(new URLSearchParams(new URL(url).hash.slice(1)));
+/** What names a list of updates. */
+const PLAN = "a1".repeat(32);
 const WAYLAND = { platform: /** @type {const} */ ("linux"), env: { XDG_SESSION_TYPE: "wayland", DISPLAY: ":0" } };
 
 /** A gateway on this computer, and the connection the app opens to it. @param {import("node:test").TestContext} test */
@@ -40,10 +42,14 @@ async function gatewayHere(test) {
   });
   const connected = new Promise((resolve) => sockets.once("connection", resolve));
   /** What the app says by itself. @type {{ type: string }[]} */ const heard = [];
-  sockets.on("connection", (socket) => socket.on("message", (data) => heard.push(JSON.parse(String(data)))));
+  /** One after the other. @type {import("ws").WebSocket[]} */ const connections = [];
+  sockets.on("connection", (socket) => {
+    connections.push(socket);
+    socket.on("message", (data) => heard.push(JSON.parse(String(data))));
+  });
   let count = 0;
   return {
-    heard, connected,
+    heard, connected, connections,
     address: `http://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (http.address()).port}`,
     /** @param {string} method @param {object} params @returns {Promise<{ ok: boolean, error?: string, result?: any }>} */
     ask: async (method, params) => {
@@ -513,7 +519,7 @@ describe("updates of the system", () => {
     const gateway = await gatewayHere(test);
     /** @type {Record<string, string>} */
     const files = { "/usr/bin/apt-get": "", "/usr/bin/python3": "", "/opt/StarlingAI/resources/updates/install": "", "/proc/7/cmdline": "python3 updates.py run" };
-    const write = (/** @type {object} */ run) => { files["/var/lib/starlingai-desktop/updates.json"] = JSON.stringify({ plan: "p", startedAt: "2026-01-01T00:00:00Z", total: 2, pid: 7, ...run }); };
+    const write = (/** @type {object} */ run) => { files["/var/lib/starlingai-desktop/updates.json"] = JSON.stringify({ plan: PLAN, startedAt: "2026-01-01T00:00:00Z", total: 2, pid: 7, ...run }); };
     /** @type {Record<string, () => string | void>} */
     const programs = {
       install: () => { write({ state: "running", percent: 10 }); return '{"started": true, "total": 2}'; },
@@ -549,7 +555,7 @@ describe("updates of the system", () => {
       [true, false, ["The updates are installed, 2 in all. The computer has to be restarted for them."]],
     ])) {
       const { app, gateway, write, bar, notices, until } = await updatable(test, { figure: { signedIn } });
-      assert.equal((await gateway.ask("updates.install", { plan: "p" })).ok, true);
+      assert.equal((await gateway.ask("updates.install", { plan: PLAN })).ok, true);
       assert.equal(bar(), "Updates are being installed (10 %)");
       write({ state: "running", percent: 40 });
       await tick(2_000);
@@ -567,7 +573,7 @@ describe("updates of the system", () => {
   });
 
   it("that were begun before the app was started are followed as well", async (test) => {
-    const files = { "/usr/bin/apt-get": "", "/usr/bin/python3": "", "/proc/7/cmdline": "python3 updates.py run", "/var/lib/starlingai-desktop/updates.json": JSON.stringify({ state: "running", plan: "p", pid: 7, total: 2, percent: 70 }) };
+    const files = { "/usr/bin/apt-get": "", "/usr/bin/python3": "", "/proc/7/cmdline": "python3 updates.py run", "/var/lib/starlingai-desktop/updates.json": JSON.stringify({ state: "running", plan: PLAN, pid: 7, total: 2, percent: 70 }) };
     const { bar, notices } = await updatable(test, { files, figure: { signedIn: false } });
     assert.equal(bar(), "Updates are being installed (70 %)");
     delete (/** @type {Record<string, string>} */ (files))["/proc/7/cmdline"];
@@ -577,7 +583,7 @@ describe("updates of the system", () => {
 
   it("go on after a stop, and the person is told why", async (test) => {
     const { app, gateway, bar, notices } = await updatable(test);
-    await gateway.ask("updates.install", { plan: "p" });
+    await gateway.ask("updates.install", { plan: PLAN });
     const { sent } = app.window("bar").webContents;
     const before = sent.length;
     app.keys.get("CommandOrControl+Shift+F12")?.();
@@ -630,6 +636,20 @@ describe("updates of the system", () => {
     assert.equal(RIGHT in files, false);
   });
 
+  it("are not allowed without the password any more once the computer was removed on the page", async (test) => {
+    const { app, gateway: { connections }, files, until } = await updatable(test);
+    await app.own("updatesUnasked", true);
+    // Whereas a gateway that starts anew takes nothing away.
+    connections[0].close(1001);
+    await until(({ link }) => link === "waiting");
+    assert.equal(RIGHT in files, true);
+    await tick(60_000);
+    await until(({ link }) => link === "online");
+    connections[1].close(4401);
+    await until(({ link }) => link === "unlinked");
+    assert.equal(RIGHT in files, false);
+  });
+
   describe("on Windows", () => {
     /** The same, with what the helper there answers. @param {import("node:test").TestContext} test @param {object} [answer] */
     async function laptop(test, answer = { started: true, total: 2 }) {
@@ -653,7 +673,7 @@ describe("updates of the system", () => {
         app, gateway, asked, ran, kept,
         /** @param {object} run @param {boolean} goesOn whether the helper still runs */
         write: (run, goesOn) => {
-          app.files[`${kept}/updates.json`] = JSON.stringify({ plan: "p", startedAt: "2026-01-01T00:00:00Z", total: 2, ...run });
+          app.files[`${kept}/updates.json`] = JSON.stringify({ plan: PLAN, startedAt: "2026-01-01T00:00:00Z", total: 2, ...run });
           app.files[`${kept}/updates.lock`] = goesOn ? "held" : "";
         },
       };
@@ -662,9 +682,9 @@ describe("updates of the system", () => {
     it("are left to the helper with what was chosen, and followed where it writes to", async (test) => {
       const { app, gateway, asked, kept, write } = await laptop(test);
       write({ state: "running", percent: 0, step: "install" }, true);
-      const { ok, result } = await gateway.ask("updates.install", { plan: "p", only: ["7zip.7zip", "Mozilla.Firefox"] });
+      const { ok, result } = await gateway.ask("updates.install", { plan: PLAN, only: ["7zip.7zip", "Mozilla.Firefox"] });
       assert.deepEqual([ok, result], [true, { started: true, total: 2 }]);
-      assert.deepEqual(asked.map(({ task, about: [folder, ...rest], given }) => [task, folder.replaceAll("\\", "/"), rest, JSON.parse(given)]), [["install", kept, ["p"], ["7zip.7zip", "Mozilla.Firefox"]]]);
+      assert.deepEqual(asked.map(({ task, about: [folder, ...rest], given }) => [task, folder.replaceAll("\\", "/"), rest, JSON.parse(given)]), [["install", kept, [PLAN], ["7zip.7zip", "Mozilla.Firefox"]]]);
       write({ state: "running", percent: 50, step: "install" }, true);
       await tick(2_000);
       assert.equal(app.window("bar")?.webContents.sent.at(-1)[1].what, "Updates are being installed (50 %)");
