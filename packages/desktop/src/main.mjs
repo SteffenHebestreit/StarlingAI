@@ -342,6 +342,17 @@ function start({ settings, log, treatedAsSecure }) {
     computer.emit("activity");
   });
 
+  /**
+   * Updates without the password are for the gateway there was when somebody here allowed them, and for as long as that switch is on.
+   * Whatever ends it, the system is told as well: every program of this account could go on having them installed otherwise.
+   */
+  async function keepPermission() {
+    const { computer: linked, abilities } = settings.values;
+    if (linked && link?.state !== "unlinked" && abilities.updates && abilities.updatesUnasked) return;
+    if (abilities.updatesUnasked) settings.update({ abilities: { ...abilities, updatesUnasked: false } });
+    if (!(await updates.disallow())) notices.show({ id: "updates-allowed", message: say("updatesStillAllowed") });
+  }
+
   function stopAll() {
     if (updates.last?.state === "running") notices.show({ id: "updates", message: say("updatesGoOn") });
     computer.stop();
@@ -363,13 +374,14 @@ function start({ settings, log, treatedAsSecure }) {
       });
       link.on("state", (now) => {
         if (now === "online") void linking.learnName();
-        // It was removed on the page, so nobody may have updates installed from there any more.
-        if (now === "unlinked") void updates.disallow();
+        // It was removed on the page.
+        if (now === "unlinked") void keepPermission();
         refresh();
       });
       link.on("lost", () => computer.endAll());
       link.start();
     }
+    void keepPermission();
     refresh();
   }
 
@@ -388,8 +400,6 @@ function start({ settings, log, treatedAsSecure }) {
   async function linkWith(request) {
     const outcome = await linking.link(request);
     if (outcome.ok) {
-      // What the system was told to allow for the gateway there was does not hold for this one.
-      void updates.disallow();
       const { gateway, computer: linked } = settings.values;
       log.add("linked", linked?.owner ? `${gateway} (${linked.owner})` : gateway);
       connect();
@@ -438,6 +448,7 @@ function start({ settings, log, treatedAsSecure }) {
   function setAbility(ability, on) {
     settings.update({ abilities: { ...settings.values.abilities, [ability]: on } });
     log.add("ability", `${say(/** @type {import("./texts.mjs").TextName} */ (`ability_${ability}`))}: ${on ? "✓" : "✗"}`);
+    void keepPermission();
     computer.abilitiesChanged();
     link?.sayHello();
     refresh();
@@ -467,23 +478,22 @@ function start({ settings, log, treatedAsSecure }) {
     link: ({ code, name }) => linkWith({ code, name: String(name ?? "").trim() || hostname() }),
     unlink: async () => {
       if (!(await linking.confirm({ message: say("unlinkQuestion"), detail: say("unlinkHint"), yes: say("unlinkYes"), about: "settings" }))) return { done: false };
-      const told = await linking.unlink();
-      void updates.disallow();
+      const told = linking.unlink();
       log.add("unlinked");
+      // The gateway can take its time to answer. Here it holds at once.
       connect();
-      return { done: true, told };
+      return { done: true, told: await told };
     },
     ability: ({ ability, on }) => {
       if (["screen", "input", "commands", "updates"].includes(ability)) setAbility(ability, on === true);
     },
     updatesUnasked: async (on) => {
-      if (on !== true) void updates.disallow();
-      else {
-        const outcome = await updates.allow();
-        if (outcome !== "allowed") return outcome === "refused" ? { error: say("updatesNotAllowed") } : {};
-      }
-      setAbility("updatesUnasked", on === true);
-      return {};
+      const { computer: linked } = settings.values;
+      const outcome = on === true ? await updates.allow() : undefined;
+      // While the system asked, this computer can have been linked anew. Whatever else ends it is looked after there.
+      if (on !== true || (outcome === "allowed" && settings.values.computer === linked)) setAbility("updatesUnasked", on === true);
+      else void keepPermission();
+      return outcome === "refused" ? { error: say("updatesNotAllowed") } : {};
     },
     display: (id) => {
       settings.update({ displayId: Number(id) });

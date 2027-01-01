@@ -631,6 +631,7 @@ describe("updates of the system", () => {
       if (error) assert.match(outcome.error, error);
       else assert.deepEqual(outcome, {});
       assert.equal(await mode(), "ask");
+      assert.deepEqual((await app.own("state")).log, [], "nothing was switched on");
     }
     programs["allow"] = allow;
     assert.deepEqual([await app.own("updatesUnasked", true), await mode()], [{}, "unasked"]);
@@ -658,6 +659,86 @@ describe("updates of the system", () => {
     connections[1].close(4401);
     await until(({ link }) => link === "unlinked");
     assert.equal(RIGHT in files, false);
+  });
+
+  // Every program of this account can use that right, whether the app does or not.
+  describe("without the password", () => {
+    const UNASKED = { screen: true, input: true, commands: false, updates: true, updatesUnasked: true };
+    const LINKED = { computer: { id: "pc-1", name: "Laptop" }, key: { sealed: false, value: "key" } };
+
+    it("end at once with the removal of this computer, though the gateway has not answered yet", async () => {
+      const { app, files } = await updatable({ gateway: await gatewayHere("/api/computers/self") });
+      await app.own("updatesUnasked", true);
+      app.answers = () => true;
+      void app.says(app.window("settings").webContents, "own", "unlink");
+      await settled();
+      const { linked } = await app.own("state");
+      assert.deepEqual([RIGHT in files, linked], [false, false]);
+    });
+
+    it("end with updates as a whole, and are not back with them", async () => {
+      const { app, files } = await updatable();
+      await app.own("updatesUnasked", true);
+      await app.own("ability", { ability: "commands", on: true });
+      assert.equal(RIGHT in files, true);
+      await app.own("ability", { ability: "updates", on: false });
+      assert.equal(RIGHT in files, false);
+      await app.own("ability", { ability: "updates", on: true });
+      assert.equal((await app.own("state")).updateMode, "ask");
+    });
+
+    it("are not allowed any more by a password that was typed after all of that", async () => {
+      /** @type {Record<string, (world: Awaited<ReturnType<typeof updatable>>) => Promise<unknown>>} */
+      const meanwhile = {
+        "removed on the page": async ({ gateway, until }) => { gateway.connections[0].close(4401); await until(({ link }) => link === "unlinked"); },
+        "removed and linked anew": async ({ app }) => { await app.own("unlink"); assert.deepEqual(await app.own("link", { code: "ABCD", name: "Laptop" }), { ok: true }); },
+        "switched off": ({ app }) => app.own("ability", { ability: "updates", on: false }),
+      };
+      for (const [name, happens] of Object.entries(meanwhile)) {
+        const world = await updatable();
+        const { app, files, programs } = world;
+        app.answers = () => true;
+        /** @type {(() => void) | undefined} */ let typed;
+        programs["allow"] = () => new Promise((resolve) => { typed = () => { files[RIGHT] = ""; resolve(); }; });
+        const allowing = app.says(app.window("settings").webContents, "own", "updatesUnasked", true);
+        await settled();
+        await happens(world);
+        typed?.();
+        assert.deepEqual(await allowing, {}, name);
+        await settled();
+        assert.equal(RIGHT in files, false, name);
+        assert.notEqual((await app.own("state")).updateMode, "unasked", name);
+      }
+    });
+
+    it("are looked after at every start: what was left over goes, and what the person wants stays", async () => {
+      for (const abilities of [{ ...UNASKED, updatesUnasked: false }, UNASKED]) {
+        const gateway = await gatewayHere();
+        const { files } = await updatable({ gateway, files: { [RIGHT]: "" }, settings: { gateway: gateway.address, ...LINKED, abilities } });
+        assert.equal(RIGHT in files, abilities.updatesUnasked);
+      }
+      const { files } = await updatable({ files: { [RIGHT]: "" }, settings: {}, connects: false });
+      assert.equal(RIGHT in files, false, "no computer is linked");
+    });
+
+    it("stay while the key cannot be opened, which can pass, and end when another gateway is chosen then", async () => {
+      const { app, gateway, files } = await updatable({ files: { [RIGHT]: "" }, settings: { gateway: "https://old.example.org", ...LINKED, key: { sealed: true, value: "AAAA" }, abilities: UNASKED }, connects: false });
+      assert.deepEqual([(await app.own("state")).link, RIGHT in files], ["keyLost", true]);
+      assert.deepEqual(await app.own("choose", gateway.address), { ok: true });
+      assert.equal(RIGHT in files, false);
+    });
+
+    it("are told to go on where the system does not take them back", async () => {
+      for (const [about, back] of /** @type {const} */ ([["updatesUnasked"], ["ability", { ability: "updates", on: true }]])) {
+        const { app, programs, notices } = await updatable();
+        await app.own("updatesUnasked", true);
+        programs["disallow"] = () => { throw Object.assign(new Error("pkexec"), { code: 127 }); };
+        await app.own(about, back && { ...back, on: false });
+        assert.match(String(notices().at(-1)), /can still be installed here without the password/, about);
+        if (back) await app.own(about, back);
+        assert.equal((await app.own("state")).updateMode, "ask", "the app itself does not use it");
+      }
+    });
   });
 
   describe("on Windows", () => {

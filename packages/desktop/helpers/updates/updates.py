@@ -11,6 +11,7 @@ import glob
 import hashlib
 import json
 import os
+import pwd
 import re
 import select
 import shutil
@@ -176,28 +177,32 @@ def refresh():
 # Who may install without the password.
 
 def person():
-    """Whoever started it through polkit."""
-    return str(int(os.environ["PKEXEC_UID"]))
+    """Whoever started it through polkit: where it stands that they may, and what is written there. The number of an account that
+    is removed goes to the next one that is made, so their name stands in it."""
+    number = int(os.environ["PKEXEC_UID"])
+    return f"{ALLOWED}/{number}", f"{pwd.getpwuid(number).pw_name}\n"
 
 
 def allow():
+    path, name = person()
     os.makedirs(ALLOWED, exist_ok=True)
-    with open(f"{ALLOWED}/{person()}", "w", encoding="utf-8") as file:
-        file.write(f"{now()}\n")
+    with open(path, "w", encoding="utf-8") as file:
+        file.write(name)
     return {}
 
 
 def disallow():
-    try:
-        os.remove(f"{ALLOWED}/{person()}")
-    except FileNotFoundError:
-        pass
+    path, _ = person()
+    if os.path.exists(path):
+        os.remove(path)
     return {}
 
 
 def install_allowed(wanted):
-    if not os.path.exists(f"{ALLOWED}/{person()}"):
-        raise Refused("not_allowed")
+    path, name = person()
+    with open(path if os.path.exists(path) else os.devnull, encoding="utf-8") as file:
+        if file.read() != name:
+            raise Refused("not_allowed")
     return install(wanted)
 
 

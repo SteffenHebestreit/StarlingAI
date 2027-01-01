@@ -50,7 +50,8 @@ function updates(parts = {}) {
 const tasks = () => ran.map(({ program, args }) => (program === "pkexec" ? String(args[1]).split(/[\\/]/).at(-1) : args[2]));
 /** @param {Record<string, unknown>} run */
 const write = (run) => writeFileSync(join(folder, "updates.json"), JSON.stringify({ plan: "p1", startedAt: "2026-01-01T00:00:00Z", total: 1, ...run }));
-const allowed = () => { mkdirSync(join(folder, "updates-allowed"), { recursive: true }); writeFileSync(join(folder, "updates-allowed", String(process.getuid?.())), ""); };
+const right = () => join(folder, "updates-allowed", String(process.getuid?.()));
+const allowed = () => { mkdirSync(join(folder, "updates-allowed"), { recursive: true }); writeFileSync(right(), ""); };
 
 describe("looking for updates", () => {
   it("fetches the lists first, as root, and looks through them as who is signed in", async () => {
@@ -183,12 +184,16 @@ it("is allowed without the password once, by the password, and taken back withou
     assert.equal(await updates().allow(), outcome);
   }
   ran = [];
-  await updates().disallow();
+  assert.equal(await updates().disallow(), true);
   assert.deepEqual(ran, [], "there is nothing to take back");
   allowed();
   assert.equal(updates().allowed, true);
-  await updates().disallow();
-  assert.deepEqual(tasks(), ["disallow"]);
+  // The system can refuse that as well, and then it is still allowed.
+  answers["disallow"] = { code: 127 };
+  assert.equal(await updates().disallow(), false);
+  answers["disallow"] = { code: 0, stdout: "{}", first: () => rmSync(right()) };
+  assert.equal(await updates().disallow(), true);
+  assert.deepEqual(tasks(), ["disallow", "disallow"]);
 });
 
 describe("the programs that polkit knows", () => {
@@ -201,7 +206,8 @@ describe("the programs that polkit knows", () => {
       assert.ok(existsSync(join(HELPERS, name)), name);
       assert.ok(action.includes(`<annotate key="org.freedesktop.policykit.exec.path">/opt/StarlingAI/resources/updates/${name}</annotate>`), name);
       const who = ["any", "inactive", "active"].map((each) => new RegExp(`<allow_${each}>(\\w+)<`).exec(action)?.[1]);
-      assert.deepEqual(who, name === "install" || name === "allow" ? ["auth_admin", "auth_admin", "auth_admin"] : ["no", "no", "yes"], name);
+      // Taking back what was allowed is for every session: allowing it is as well, with the password.
+      assert.deepEqual(who, name === "install" || name === "allow" ? ["auth_admin", "auth_admin", "auth_admin"] : name === "disallow" ? ["yes", "yes", "yes"] : ["no", "no", "yes"], name);
       assert.equal(action.match(/xml:lang="de"/g)?.length, 2, `${name} is said in German, too`);
     }
   });
@@ -329,13 +335,41 @@ import json, os, subprocess, sys, time
 sys.path.insert(0, ${JSON.stringify(HELPERS)})
 import updates
 folder = sys.argv[1]
-for name in ("FOLDER", "STATE", "LISTS"):
+for name in ("FOLDER", "STATE", "ALLOWED", "LISTS"):
     setattr(updates, name, os.path.join(folder, os.path.basename(getattr(updates, name))))
 for each in (updates.FOLDER, updates.LISTS):
     os.makedirs(each, exist_ok=True)
 output = sys.stdout
 ${program}
-print(json.dumps(answer), file=output)`, folder], { encoding: "utf8" }));
+print(json.dumps(answer), file=output)`, folder], { encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" }));
+
+  // The number of an account that is removed goes to the next one that is made.
+  it("without the password is for the account that it was allowed to, and not for the next one with its number", () => {
+    const answer = python(`
+import pwd
+updates.install = lambda wanted: f"installs {wanted}"
+names = ["anna"]
+updates.pwd = type("Accounts", (), {"getpwuid": lambda number: type("Account", (), {"pw_name": names[-1]})})
+os.environ["PKEXEC_UID"] = "1000"
+answer = []
+def asked():
+    try:
+        answer.append(updates.install_allowed("p1"))
+    except updates.Refused as refusal:
+        answer.append(refusal.answer["error"])
+asked()
+updates.allow()
+asked()
+for name in ("kim", "anna b", "ann", "nna"):
+    names.append(name)
+    asked()
+names.append("anna")
+asked()
+updates.disallow()
+updates.disallow()
+asked()`);
+    assert.deepEqual(answer, ["not_allowed", "installs p1", "not_allowed", "not_allowed", "not_allowed", "not_allowed", "installs p1", "not_allowed"]);
+  });
 
   it("begins only while the app waits for its answer: after a stop, or the app's end, nobody does", () => {
     const tried = (/** @type {boolean} */ gone) => python(`

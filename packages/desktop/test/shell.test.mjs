@@ -602,7 +602,7 @@ describe("texts", () => {
 
   it("say on Windows what holds there: that it asks for a yes, and for no password", () => {
     // There is no copy there that can only look, and nothing that can be allowed for good.
-    const never = /LookOnly|Unasked|NotAllowed/;
+    const never = /LookOnly|Unasked|NotAllowed|StillAllowed/;
     for (const language of /** @type {const} */ (["en", "de"])) {
       const about = (/** @type {string} */ platform) => Object.entries(settingsTexts(language, platform)).filter(([name]) => /updates/i.test(name) && !never.test(name)).map(([, text]) => text).join("\n");
       assert.match(about("linux"), /password|Passwort/);

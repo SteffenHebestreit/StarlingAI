@@ -88,7 +88,10 @@ export class Following extends EventEmitter {
     return "refused";
   }
 
-  async disallow() { /* nothing was allowed */ }
+  /** @returns {Promise<boolean>} false: it could not be taken back */
+  async disallow() {
+    return true;
+  }
 
   /** What the installation wrote down last. @returns {(Run & { pid?: number }) | undefined} */
   read() {

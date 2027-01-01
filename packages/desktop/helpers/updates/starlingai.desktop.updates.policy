@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <!-- Who may start the programs in /opt/StarlingAI/resources/updates as root. One action for each, by its path: polkit
-     on Ubuntu 22.04 does not tell one task of a program from another. "Active" is who sits at the computer. -->
+     on Ubuntu 22.04 does not tell one task of a program from another. "Active" is who sits at the computer. What was allowed
+     can be taken back from everywhere: it can have been allowed from afar as well, with the password. -->
 <policyconfig>
   <vendor>StarlingAI</vendor>
   <vendor_url>https://github.com/SteffenHebestreit/StarlingAI</vendor_url>
@@ -48,7 +49,7 @@
     <description xml:lang="de">StarlingAI vor Updates wieder nach dem Passwort fragen lassen</description>
     <message>StarlingAI will ask for the password again before it installs updates of the system</message>
     <message xml:lang="de">StarlingAI fragt vor Updates des Systems wieder nach dem Passwort</message>
-    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
+    <defaults><allow_any>yes</allow_any><allow_inactive>yes</allow_inactive><allow_active>yes</allow_active></defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/opt/StarlingAI/resources/updates/disallow</annotate>
   </action>
 </policyconfig>

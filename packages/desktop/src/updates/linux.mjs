@@ -143,6 +143,7 @@ export class LinuxUpdates extends Following {
 
   async disallow() {
     if (this.allowed) await this.#asRoot("disallow", [], LOOK_MS);
+    return !this.allowed;
   }
 
   /** @param {string} task @param {string[]} args @param {number} timeoutMs @param {AbortSignal} [signal] */
