@@ -540,9 +540,9 @@ describe("computer_updates_install", () => {
     expect(success).toBe(false);
     expect(error).toMatch(why);
     expect(error).toMatch(/Do not ask for it again in this turn or look for another way/);
-    // By this the agent's run takes the tool away. Told as an error it was called twice more, and then tried by clicks.
+    // By this the agent's run takes the tool away (computer-updates-agent.test.ts).
     expect(isApprovalGateFailure(error)).toBe(true);
-    expect(metadata).toEqual({ machine: "werkstatt", unreachable: false });
+    expect(metadata).toEqual({ machine: "werkstatt" });
     expect(getLinkedComputer(id)?.awaitedUpdate).toBeUndefined();
   });
 

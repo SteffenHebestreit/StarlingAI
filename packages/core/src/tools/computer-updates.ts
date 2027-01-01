@@ -384,7 +384,8 @@ registerTool({
         awaitUpdate(computer.id, undefined);
         if ("password" in answer) {
           const why = isWindows(computer) ? NOT_CONFIRMED_ON_WINDOWS : NOT_CONFIRMED;
-          return { success: false, output: "", error: `computer_updates_install: approval was not granted, for ${why[answer.password] ?? why.refused}. ${USER_DECLINED}`, metadata: { machine: listedName(computer), unreachable: false } };
+          // Without `unreachable: false`, by which the words of a result are those of a program there and no answer of the person's.
+          return { success: false, output: "", error: `computer_updates_install: approval was not granted, for ${why[answer.password] ?? why.refused}. ${USER_DECLINED}`, metadata: { machine: listedName(computer) } };
         }
         return { success: false, output: "", error: "There is something else to install there by now than what the user approved. Nothing was installed. Call this once more: they are shown the new list." };
       } catch (error) {
