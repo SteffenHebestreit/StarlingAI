@@ -44,6 +44,18 @@ export interface DraftSources {
 }
 
 /**
+ * What the assistant says of itself is no fact about the world. "What can you do?" and "can you install the updates
+ * on my laptop?" were answered rightly, and the judge called 199 of 210 such drafts recited: 13 of 20 turns went to
+ * the web researcher and came with a warning, after up to 169 seconds (2027-01-01). Left aside first, sentence by
+ * sentence, it is 84 of 280 drafts, and of 48 turns none went there; only named among what is 'no', it was still 53
+ * of 70. Recited facts are found as before (96 of 96), also among sentences about the assistant (48 of 48), a single
+ * one of them in 73 of 80. What is IN an account has to be said: without that, 3 of 40 drafts with invented mails or
+ * appointments passed, with it 2 of 80. Made to name the claim before its verdict, the judge let 15 of 40 of them pass.
+ */
+const ASSISTANT_ITSELF = "First leave aside every sentence of the draft about the assistant itself: what it can and cannot do here and how that goes, its agents, tools, approvals and messages, its own app (StarlingAI), and which of the user's computers and accounts it is connected with. "
+  + "It knows these from its own setup, so they need no source. What is in an account or a file or on a computer is not among them: that it would have had to look up. Judge only the sentences that are left; when none is left, the answer is 'no'.";
+
+/**
  * Build the routing-tier judge prompt. The draft was produced WITHOUT any retrieval this turn,
  * so the only question is whether it RELIES on specific external-world facts that a source would
  * be needed to trust. Deliberately conservative wording ("when genuinely unsure → no") so a
@@ -66,6 +78,7 @@ export function buildUngroundedClaimJudgeMessages(userMessage: string, draft: st
     sourced
       ? "You are a source-honesty checker inside an AI assistant. You are shown the user's question and the assistant's DRAFT answer, and before them, where there are any, the exchange before this question and what a calculator returned for the answer."
       : "You are a source-honesty checker inside an AI assistant. You are shown the user's question and the assistant's DRAFT answer.",
+    ASSISTANT_ITSELF,
     sourced
       ? `The draft was written WITHOUT any web search or document lookup this turn: ${calculated
         ? "what the calculator worked out has a source, but the calculator looks nothing up: a price, rate, rule or other real-world value it was given to calculate with, and that neither the user nor the earlier exchange gave, comes purely from the model's memory, like everything else the draft states that is not in the messages shown to you."

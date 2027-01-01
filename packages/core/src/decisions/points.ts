@@ -102,7 +102,7 @@ export const UNGROUNDED_DRAFT = point(
   + "answer no.",
   {
     yes: "Yes: it relies on specific external facts that would need a source.",
-    no: "No: general knowledge, a definition, reasoning, advice, a calculation, code, small talk, or the user's own content.",
+    no: "No: general knowledge, a definition, reasoning, advice, a calculation, code, small talk, the user's own content, or the assistant itself.",
   },
   { protect: "yes" },
 );

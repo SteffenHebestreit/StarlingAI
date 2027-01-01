@@ -18,8 +18,8 @@ Every public schema field, where it is declared, and how many production files r
 | `adaptive` | packages/core/src/config/schemas/decisions.ts:76 | 15 |
 | `addHosts` | packages/core/src/config/schema.ts:925 | 2 |
 | `admin` | packages/core/src/config/schema.ts:579 | 85 |
-| `after` | packages/core/src/config/schema.ts:1805 | 431 |
-| `agents` | packages/core/src/config/schema.ts:1793 | 233 |
+| `after` | packages/core/src/config/schema.ts:1805 | 432 |
+| `agents` | packages/core/src/config/schema.ts:1793 | 234 |
 | `alertmanager` | packages/core/src/config/schema.ts:1393 | 2 |
 | `all` | packages/core/src/config/schema.ts:1564 | 447 |
 | `allowedAgents` | packages/core/src/config/schema.ts:1584 | 33 |
@@ -353,7 +353,7 @@ Every public schema field, where it is declared, and how many production files r
 | `moderateToolOutputs` | packages/core/src/config/schema.ts:1513 | 1 |
 | `monthlyUsd` | packages/core/src/config/schema.ts:731 | 2 |
 | `mounts` | packages/core/src/config/schema.ts:922 | 19 |
-| `name` | packages/core/src/config/schema.ts:2403 | 585 |
+| `name` | packages/core/src/config/schema.ts:2403 | 586 |
 | `narration` | packages/core/src/config/schema.ts:304 | 16 |
 | `negativePrompt` | packages/core/src/config/schemas/multimodal.ts:119 | 8 |
 | `network` | packages/core/src/config/schema.ts:923 | 69 |
@@ -579,7 +579,7 @@ Every public schema field, where it is declared, and how many production files r
 | `toolName` | packages/core/src/config/schemas/multimodal.ts:20 | 84 |
 | `toolPolicy` | packages/core/src/config/schema.ts:1769 | 1 |
 | `toolRerankMinTools` | packages/core/src/config/schemas/orchestration.ts:717 | 2 |
-| `tools` | packages/core/src/config/schema.ts:902 | 342 |
+| `tools` | packages/core/src/config/schema.ts:902 | 343 |
 | `topK` | packages/core/src/config/schema.ts:193 | 7 |
 | `topLogprobs` | packages/core/src/config/schemas/decisions.ts:164 | 7 |
 | `topP` | packages/core/src/config/schema.ts:192 | 5 |

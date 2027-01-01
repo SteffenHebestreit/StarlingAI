@@ -6,6 +6,7 @@ import {
   parseUngroundedClaimVerdict,
   UNGROUNDED_JUDGE_MIN_CHARS,
 } from "../agent/ungrounded-claim-judge.js";
+import { UNGROUNDED_DRAFT } from "../decisions/points.js";
 
 describe("buildUngroundedClaimJudgeMessages", () => {
   it("puts the question and draft in the user turn and asks for a one-line VERDICT", () => {
@@ -42,6 +43,27 @@ describe("buildUngroundedClaimJudgeMessages", () => {
   });
 });
 
+describe("what the assistant says of itself", () => {
+  const firstLines = (sources?: Parameters<typeof buildUngroundedClaimJudgeMessages>[2]) => String(buildUngroundedClaimJudgeMessages("q", "d", sources)[0]!.content).split("\n").slice(0, 2);
+
+  it("is left aside before anything is decided, in a first question as in a conversation: it was sent to the web and shown with a warning", () => {
+    const [, aside] = firstLines();
+    expect(aside).toMatch(/^First leave aside every sentence of the draft about the assistant itself: what it can and cannot do here/);
+    expect(aside).toContain("which of the user's computers and accounts it is connected with");
+    expect(aside).toContain("when none is left, the answer is 'no'");
+    expect(firstLines({ earlier: "User: x" })[1]).toBe(aside);
+    expect(firstLines({ calculated: "51" })[1]).toBe(aside);
+  });
+
+  it("but not what it says is in an account, in a file or on a computer: mails and appointments it never looked up passed", () => {
+    expect(firstLines()[1]).toContain("What is in an account or a file or on a computer is not among them: that it would have had to look up.");
+  });
+
+  it("is a 'no' for the small model that may answer in the judge's place as well", () => {
+    expect(UNGROUNDED_DRAFT.options["no"]).toMatch(/the user's own content, or the assistant itself\.$/);
+  });
+});
+
 describe("what already has a source, beside the draft", () => {
   const sources = { earlier: "User: 245.000 € zu 3,65 %?\n\nAssistant: 1.153,54 € im Monat.", calculated: "Rate: 1.245,42 €" };
 
@@ -61,7 +83,7 @@ describe("what already has a source, beside the draft", () => {
     expect(buildUngroundedClaimJudgeMessages("q", "d", { earlier: "", calculated: "" })).toEqual(buildUngroundedClaimJudgeMessages("q", "d"));
     const [system, first] = buildUngroundedClaimJudgeMessages("q", "d").map(({ content }) => String(content));
     // The wording measured for first questions. Changed on purpose, it is to be measured again.
-    expect(createHash("sha256").update(system!).digest("hex")).toBe("5636b669758511a8009cb3469929746b66ee6b123e93e643707da25fcdad32d3");
+    expect(createHash("sha256").update(system!).digest("hex")).toBe("8395ced8f664efe5bf181a52d01877f126f9f947958a1e898fc924d2bd9a0f1f");
     expect(first).toBe("User question:\nq\n\nAssistant draft answer:\nd");
   });
 
