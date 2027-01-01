@@ -73,6 +73,9 @@ const ARGUMENTS_MAX_CHARS = 6_000;
 const QUOTE_MAX_CHARS = 200;
 const CHECK_TIMEOUT_MS = 20_000;
 const DESCRIBE_TIMEOUT_MS = 1_500;
+/** With thinking, which the deployed model does for 3 to 4 s on a quiet server. */
+const THOUGHT_TIMEOUT_MS = 60_000;
+const THINKING = { maxTokens: 4_000, controls: { enableThinking: true, reasoningEffort: "low" } } as const;
 
 export function consentMode(): ConsentMode {
   try {
@@ -301,8 +304,13 @@ export function readConsentAnswer(answer: string, evidence: PersonEvidence, mayR
   return { run: true, because: "message", source: `message:${index}`, quote: clipMiddle(text, QUOTE_MAX_CHARS) };
 }
 
-/** Asks the checker. Never throws: a failed or slow check is a verdict of its own ("check_failed"). */
-export async function checkConsent(step: ConsentStep, evidence: PersonEvidence, signal?: AbortSignal): Promise<ConsentVerdict> {
+/**
+ * Asks the checker. Never throws: a failed or slow check is a verdict of its own ("check_failed").
+ *
+ * `allowedBefore`: the person has allowed this kind of step for good, and only whether they want it now is open. There it
+ * thinks, for every needless "ask" brings the card they have switched off.
+ */
+export async function checkConsent(step: ConsentStep, evidence: PersonEvidence, signal?: AbortSignal, allowedBefore = false): Promise<ConsentVerdict> {
   if (evidence.messages.length === 0) return { run: false, why: "no_person_words" };
   try {
     // The routing tier, or under a model preset the turn's own model with the tier's controls
@@ -310,9 +318,9 @@ export async function checkConsent(step: ConsentStep, evidence: PersonEvidence, 
     const { resolveRoutingTierProvider } = await import("../agent/routing-tier-provider.js");
     const { runWithCallAttribution } = await import("../runtime/request-context.js");
     const provider = resolveRoutingTierProvider();
-    const timeout = AbortSignal.timeout(CHECK_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(allowedBefore ? THOUGHT_TIMEOUT_MS : CHECK_TIMEOUT_MS);
     const response = await runWithCallAttribution({ callSite: "routing_tier", agentName: "consent_check" }, () =>
-      provider.complete(consentCheckMessages(step, evidence) as never, [], signal ? AbortSignal.any([signal, timeout]) : timeout));
+      provider.complete(consentCheckMessages(step, evidence) as never, [], signal ? AbortSignal.any([signal, timeout]) : timeout, allowedBefore ? THINKING : undefined));
     return readConsentAnswer(response.content ?? "", evidence, stepMayOnlyRead(step));
   } catch (error) {
     log.warn({ err: error, tool: step.tool }, "Consent check failed");
@@ -369,7 +377,7 @@ export type ConsentGateOutcome =
 export async function consentGate(
   name: string,
   args: Record<string, unknown>,
-  opts: { externalMutation: boolean; requiresApproval: boolean; personApproves: boolean; sessionId?: string; signal?: AbortSignal; turnWords?: TurnUserWords },
+  opts: { externalMutation: boolean; requiresApproval: boolean; personApproves: boolean; allowedBefore?: boolean; sessionId?: string; signal?: AbortSignal; turnWords?: TurnUserWords },
 ): Promise<ConsentGateOutcome> {
   const mode = consentMode();
   if (mode === "off" || !consentCovers(name, args, opts)) return { kind: "proceed" };
@@ -378,7 +386,7 @@ export async function consentGate(
   const step: ConsentStep = { tool: name, args, ...(control ? { control } : {}) };
   const started = Date.now();
   const evidence = await personEvidence(opts.turnWords);
-  const verdictRun = checkConsent(step, evidence, opts.signal).then((verdict) => {
+  const verdictRun = checkConsent(step, evidence, opts.signal, opts.allowedBefore).then((verdict) => {
     recordConsent(step, verdict, { mode, ms: Date.now() - started, sessionId: opts.sessionId });
     return verdict;
   });

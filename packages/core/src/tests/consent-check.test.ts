@@ -263,6 +263,26 @@ describe("executeTool with the consent check", () => {
     expect(audits.find((entry) => entry.type === "consent_check")?.data).toMatchObject({ verdict: "covered", source: "message:1", quote: answer });
   });
 
+  // Every needless "ask" brings the card they have switched off. For anything else it does not think: it let sends go out
+  // whose condition was not met (live, 2026-12-20).
+  it("thinks about a step only where the person has allowed its kind beforehand", async () => {
+    checker.answer = "message:0";
+    registerTool({
+      name: "schedule_task", description: "test double", parameters: { type: "object", properties: {} },
+      approvedAlready: (args: Record<string, unknown>) => args["allowed"] === true,
+      execute: async () => ({ success: true, output: "done" }),
+    } as never);
+    const controls = async (tool: string, args: Record<string, unknown>) => {
+      checker.calls.length = 0;
+      expect((await inTurn(() => executeTool(tool, args, context({ approvalCallback: autoApprovingCallback(async () => true) })))).success).toBe(true);
+      expect(checker.calls).toHaveLength(1);
+      return (checker.calls[0]![3] as { controls?: unknown } | undefined)?.controls;
+    };
+    expect(await controls("schedule_task", { allowed: true })).toMatchObject({ enableThinking: true });
+    expect(await controls("schedule_task", { allowed: false })).toBeUndefined();
+    expect(await controls("browser_click", click)).toBeUndefined();
+  });
+
   it("does not ask the checker about a link, and asks nothing when the check is off", async () => {
     page.control = { page: "https://shop.example.com/", tag: "a", href: "https://shop.example.com/kettles", label: "Kettles" };
     await inTurn(() => executeTool("browser_click", click, context()));

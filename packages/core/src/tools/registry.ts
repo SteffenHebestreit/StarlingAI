@@ -1391,6 +1391,7 @@ export async function executeTool(
       externalMutation: isExternalMutation,
       requiresApproval,
       personApproves,
+      allowedBefore: approvedAlready,
       sessionId: context.sessionId,
       ...(context.turnUserWords ? { turnWords: context.turnUserWords } : {}),
     });

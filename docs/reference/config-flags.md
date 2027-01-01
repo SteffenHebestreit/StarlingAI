@@ -184,7 +184,7 @@ Every public schema field, where it is declared, and how many production files r
 | `embeddingBaseUrl` | packages/core/src/config/schema.ts:199 | 6 |
 | `embeddingModel` | packages/core/src/config/schema.ts:197 | 29 |
 | `enabled` | packages/core/src/config/schema.ts:449 | 165 |
-| `enableThinking` | packages/core/src/config/schema.ts:221 | 29 |
+| `enableThinking` | packages/core/src/config/schema.ts:221 | 30 |
 | `endpoint` | packages/core/src/config/schema.ts:666 | 126 |
 | `endpointUnits` | packages/core/src/config/schema.ts:2070 | 1 |
 | `enforce` | packages/core/src/config/schema.ts:741 | 27 |
@@ -320,7 +320,7 @@ Every public schema field, where it is declared, and how many production files r
 | `maxSteps` | packages/core/src/config/schema.ts:1939 | 4 |
 | `maxStreamTotalMs` | packages/core/src/config/schema.ts:191 | 4 |
 | `maxTemplateOutputChars` | packages/core/src/config/schema.ts:1941 | 2 |
-| `maxTokens` | packages/core/src/config/schema.ts:167 | 34 |
+| `maxTokens` | packages/core/src/config/schema.ts:167 | 35 |
 | `maxTokensPerTask` | packages/core/src/config/schema.ts:2337 | 1 |
 | `maxToolCalls` | packages/core/src/config/schema.ts:2034 | 3 |
 | `maxToolCallsPerTask` | packages/core/src/config/schema.ts:2339 | 1 |
@@ -449,7 +449,7 @@ Every public schema field, where it is declared, and how many production files r
 | `quorumStragglerGraceMs` | packages/core/src/config/schemas/orchestration.ts:697 | 1 |
 | `readOnly` | packages/core/src/config/schema.ts:1288 | 3 |
 | `readout` | packages/core/src/config/schemas/decisions.ts:158 | 29 |
-| `reasoningEffort` | packages/core/src/config/schema.ts:235 | 30 |
+| `reasoningEffort` | packages/core/src/config/schema.ts:235 | 31 |
 | `referenceEditModels` | packages/core/src/config/schemas/multimodal.ts:127 | 1 |
 | `reflector` | packages/core/src/config/schema.ts:1762 | 4 |
 | `refreshIntervalMs` | packages/core/src/config/schema.ts:864 | 1 |
