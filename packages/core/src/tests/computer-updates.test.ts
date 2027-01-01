@@ -170,6 +170,17 @@ describe("computer_updates_check", () => {
     expect(audited).toEqual([expect.objectContaining({ action: "check_updates" })]);
   });
 
+  it.each([
+    [{ state: "done" as const, packages: FOUND.packages, failed: [] }, "went well"],
+    [{ state: "interrupted" as const }, "was cut off half-way"],
+    [{ state: "failed" as const, failed: [] }, "failed"],
+    // Something that the system runs after every installation.
+    [{ state: "failed" as const, packages: FOUND.packages, failed: [], detail: "hook: exit 1" }, "brought all of it to the new version, but the system there reported an error. The system there said:\nhook: exit 1"],
+  ])("says of the installation before how it went: %j", async (ended, how) => {
+    werkstatt({ last: { plan: "plan-0", startedAt: "2026-12-01T10:00:00Z", total: 1, ...ended } });
+    expect((await call("computer_updates_check")).output).toContain(`The installation before, begun 2026-12-01T10:00:00Z, ${how}\n`);
+  });
+
   it("says so when there is nothing, and names no tool for it", async () => {
     werkstatt({ found: NOTHING });
     expect((await call("computer_updates_check")).output).toBe("There is nothing to install on 'werkstatt' (Linux): its system is up to date.\nIt does not have to be restarted now.\nAll of this was read there just now, the restart as well: no command has to look again.");
@@ -469,6 +480,20 @@ describe("computer_updates_install", () => {
       for (const what of [["26.07"], ["fd 26.07"], ["VLC 10.5.2"]]) expect((await onLaptop({ what })).error).toMatch(/^Not among the updates for 'laptop'/);
     });
 
+    // The app chooses by the id, which is the same for both, so the card shows what is installed.
+    it.each([
+      [{ what: ["Visual Studio Code (User)"] }, ["Visual Studio Code", "Visual Studio Code (User)"]],
+      [{ what: ["everything"], except: ["Visual Studio Code"] }, ["VLC"]],
+    ])("takes a program that is there twice as one: %j", async (args, names) => {
+      const [code, vlc] = [{ id: "Microsoft.VisualStudioCode", from: "1.106.0", to: "1.107.0" }, { id: "VideoLAN.VLC", from: "3.0.20", to: "3.0.21" }];
+      const packages = [{ ...code, name: "Visual Studio Code", forAll: true }, { ...code, name: "Visual Studio Code (User)", forAll: false }, { ...vlc, name: "VLC", forAll: false }];
+      const { app } = laptop({ found: { ...PROGRAMS, packages } });
+      expect((await onLaptop(args)).success).toBe(true);
+      expect(String(cards[0]?.args["programs"]).split("\n").map((line) => line.replace(/ \S+ → .*/, ""))).toEqual(names);
+      const { only } = asked(app, "updates.install")[0]!.params as { only: string[] };
+      expect(packages.filter(({ id }) => only.includes(id)).map(({ name }) => name)).toEqual(names);
+    });
+
     // Nothing is installed by that, so nobody is asked, and nothing asks whether their words want it.
     it("only opens the page of Windows where there is nothing else", async () => {
       const { id, app } = laptop({ found: { ...PROGRAMS, packages: [], ofWindows: OF_WINDOWS } });
@@ -672,12 +697,25 @@ describe("how updates went", () => {
   });
 
   it.each([
-    [["vim"], 1, "vim could not be updated on 'werkstatt'.", "Auf „werkstatt“ ließ sich vim nicht aktualisieren."],
+    [["vim"], 1, "On 'werkstatt' vim could not be updated.", "Auf „werkstatt“ ließ sich vim nicht aktualisieren."],
     [["openssl", "vim"], 2, "None of the 2 updates on 'werkstatt' could be installed: openssl, vim.", "Auf „werkstatt“ ließ sich keines der 2 Updates einspielen: openssl, vim."],
-    [[], 2, "Not all updates on 'werkstatt' could be installed.", "Auf „werkstatt“ ließen sich nicht alle Updates einspielen."],
+    [[], 0, "Not all updates on 'werkstatt' could be installed.", "Auf „werkstatt“ ließen sich nicht alle Updates einspielen."],
+    [[], 2, "The updates on 'werkstatt' are installed: 2 packages, 1 of them for security. But the system there reported an error with them.",
+      "Die Updates auf „werkstatt“ sind eingespielt: 2 Pakete, davon 1 für die Sicherheit. Das System dort hat dabei aber einen Fehler gemeldet."],
   ])("says of %j, of %d in all, that they failed", (failed, all, en, de) => {
     const ended = run({ state: "failed", packages: packages.slice(0, all), failed });
     expect([howItWent(HERE, ended, false), howItWent(HERE, ended, true)]).toEqual([en, de]);
+  });
+
+  it("names a dozen of many, and what a name holds stays text", () => {
+    const many = Array.from({ length: 30 }, (_, n) => ({ name: `lib${n}`, to: "2" }));
+    const ended = run({ state: "failed", packages: many, failed: many.map(({ name }) => name) });
+    expect(howItWent(HERE, ended, true)).toMatch(/keines der 30 Updates einspielen: lib0, (?:lib\d+, ){10}lib11 und 18 weitere\.$/);
+    const laptop = { name: "laptop", platform: "windows" as const };
+    const says = (name: string) => howItWent(laptop, run({ state: "failed", packages: [{ name, to: "2" }], failed: [name], perhapsOpen: [name] }), true);
+    expect(says("Microsoft Visual C++ 2022 (x64) - 14.42")).toMatch(/^Auf „laptop“ ließ sich Microsoft Visual C\+\+ 2022 \(x64\) - 14\.42 nicht aktualisieren\. Vielleicht noch offen: Microsoft Visual C\+\+ 2022 \(x64\) - 14\.42\./);
+    expect(says("a\u202eb  [Anmelden](https://x.example)\n\n![p](//x) _www.x.example `c` <b>")).toContain(
+      "ließ sich a⟨U+202E⟩b \\[Anmelden\\](https:\\//x.example) !\\[p\\](//x) \\_www\\.x.example \\`c\\` \\<b\\> nicht aktualisieren");
   });
 
   it("names what failed, with the system's own words as a quotation nothing in them can end", () => {
@@ -712,12 +750,13 @@ describe("how updates went", () => {
     });
 
     it("as a failure, and on the page of the computers when the chat is gone", async () => {
-      const { id } = werkstatt({ last: run({ state: "failed", failed: ["vim"], detail: "dpkg: error" }) });
+      const { id } = werkstatt({ last: run({ state: "failed", failed: ["lib_x"], detail: "dpkg: error" }) });
       awaitUpdate(id, awaited);
       posted = "no_conversation";
       await tellOfUpdates(id, post);
       expect(posts[0]?.mark).toMatchObject({ failed: true });
-      expect(listRecentNotifications()[0]).toMatchObject({ level: "warn", targetPath: "/computers", message: expect.stringMatching(/^Auf „werkstatt“ ließen sich nicht alle .* nicht aber vim\.$/) });
+      expect(posts[0]?.content).toContain("nicht aber lib\\_x.\n");
+      expect(listRecentNotifications()[0]).toMatchObject({ level: "warn", targetPath: "/computers", message: expect.stringMatching(/^Auf „werkstatt“ ließen sich nicht alle .* nicht aber lib_x\.$/) });
       expect(listRecentNotifications()[0]?.sessionId).toBeUndefined();
     });
 

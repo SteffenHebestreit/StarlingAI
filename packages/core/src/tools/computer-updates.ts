@@ -111,8 +111,9 @@ const tooLittleRoom = ({ path, neededBytes, freeBytes }: NonNullable<SystemUpdat
 const goesOn = (computer: LinkedComputer, { percent }: UpdateRun): string =>
   `Updates are being installed on '${listedName(computer)}' now${percent ? `, ${percent} % done` : ""}. When they are through, how it went is written by itself into the chat they were asked for in. Do not wait for it.`;
 
-function theLastOne({ state, startedAt, failed, detail }: UpdateRun): string {
-  const how = state === "done" ? "went well" : state === "interrupted" ? "was cut off half-way" : `failed${failed?.length ? ` for ${failed.join(", ")}` : ""}${detail ? `. The system there said:\n${detail}` : ""}`;
+function theLastOne({ state, startedAt, packages, failed, detail }: UpdateRun): string {
+  const ended = failed?.length ? `failed for ${failed.join(", ")}` : packages?.length ? "brought all of it to the new version, but the system there reported an error" : "failed";
+  const how = state === "done" ? "went well" : state === "interrupted" ? "was cut off half-way" : `${ended}${detail ? `. The system there said:\n${detail}` : ""}`;
   return `The installation before, begun ${startedAt}, ${how}`;
 }
 
@@ -241,8 +242,14 @@ const shown = new WeakMap<Record<string, unknown>, Shown>();
 
 const namesIn = (value: unknown): string[] => (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]).map((each) => String(each).trim()).filter(Boolean);
 
-/** What a call means by a name: the one that is called so, or else those that have it within their name. The person sees them on the card. */
+/** What a call means by a name: the one that is called so, or else those that have it within their name. The person sees them on the card.
+ *  A program can be there twice, for the whole computer and for this person. The app chooses by the id, which is the same, so both are meant. */
 function meantBy(name: string, packages: readonly SystemPackage[]): SystemPackage[] {
+  const named = calledSo(name, packages);
+  return packages.filter((each) => named.some((one) => one === each || (one.id !== undefined && one.id === each.id)));
+}
+
+function calledSo(name: string, packages: readonly SystemPackage[]): SystemPackage[] {
   const word = name.toLowerCase();
   const called = ({ name: own, id }: SystemPackage) => [own, ...(id ? [id] : [])].map((each) => each.toLowerCase());
   const find = (asked: (each: SystemPackage) => string) => {
